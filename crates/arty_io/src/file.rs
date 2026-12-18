@@ -94,7 +94,14 @@ impl OpenOptions {
 
     /// Configures unbuffered direct-DMA file I/O.
     ///
-    /// Uses `FILE_FLAG_NO_BUFFERING` on Windows.
+    /// Bypasses the OS page cache; pair with sector-aligned buffers via
+    /// [`File::read_at_into`] for zero-copy disk transfers.
+    ///
+    /// # Platform notes
+    ///
+    /// *Platform-specific behavior below is informational and may change in future releases.*
+    ///
+    /// Uses `FILE_FLAG_NO_BUFFERING` on Windows and `O_DIRECT` on Linux.
     #[must_use]
     pub const fn direct_io(mut self, policy: DirectIo) -> Self {
         self.direct_io = policy;
@@ -104,14 +111,27 @@ impl OpenOptions {
 
 /// Async file supporting positioned and sequential I/O.
 ///
-/// Implements [`bytesbuf_io::Read`] and [`bytesbuf_io::Write`] using an internal byte cursor
-/// (controlled via [`position`](Self::position) and [`set_position`](Self::set_position)),
-/// as well as stateless positioned [`read_at`](Self::read_at), [`read_at_any`](Self::read_at_any),
-/// and [`write_at`](Self::write_at) methods that leave the cursor unchanged.
+/// # Choosing a method
 ///
-/// On Windows 11 `IoRing`, [`read_at_any`](Self::read_at_any) and [`Read::read_any`] read
-/// straight into a registered slot of the runtime's shared [`PinnedSlabPool`](crate::pool::PinnedSlabPool)
-/// so writing the returned bytes to a RIO [`TcpStream`](crate::net::TcpStream) is zero-copy.
+/// * **Random-access or concurrent reads (`&self`)** — prefer [`read_at`](Self::read_at) so
+///   the runtime picks the best backing buffer (avoiding extra copies when forwarding data to
+///   the network). Use [`read_at_into`](Self::read_at_into) when you need a specific destination
+///   buffer, custom allocator, or page-aligned buffer for [`DirectIo`].
+/// * **Random-access or concurrent writes (`&self`)** — use [`write_at`](Self::write_at).
+///   Positioned methods never modify the sequential cursor and can be called concurrently on a
+///   shared `&File`.
+/// * **Sequential stream I/O (`&mut self`)** — use [`bytesbuf_io::Read`] and
+///   [`bytesbuf_io::Write`] (with [`position`](Self::position) /
+///   [`set_position`](Self::set_position)). Prefer [`Read::read`] over [`Read::read_into`]
+///   unless appending into an existing buffer.
+///
+/// # Platform notes
+///
+/// *Platform-specific behavior below is informational and may change in future releases.*
+///
+/// On Windows 11 (`IoRing`) and Linux (`io_uring`), [`read_at`](Self::read_at) and
+/// [`Read::read`] allocate directly from the runtime's shared registered
+/// [`PinnedSlabPool`](crate::pool::PinnedSlabPool), enabling zero-copy disk-to-network writes.
 #[derive(Debug)]
 pub struct File {
     inner: FileInner,
@@ -191,29 +211,12 @@ impl File {
         self.pos = offset;
     }
 
-    /// Reads up to `len` bytes at `offset` into `into`.
-    pub async fn read_at<A: Allocator + Clone + Send + 'static>(
-        &self,
-        offset: u64,
-        len: usize,
-        into: BytesBuf<A>,
-    ) -> io::Result<(usize, BytesBuf<A>)> {
-        match &self.inner {
-            #[cfg(windows)]
-            FileInner::IoRing(f) => f.read_at(offset, len, into).await,
-            #[cfg(windows)]
-            FileInner::Iocp(f) => f.read_at(offset, len, into).await,
-            #[cfg(target_os = "linux")]
-            FileInner::IoUring(f) => f.read_at(offset, len, into).await,
-            FileInner::BlockingPool(f) => f.read_at(offset, len, into).await,
-        }
-    }
-
-    /// Reads up to `len` bytes at `offset` into a [`BytesView`].
+    /// Reads up to `len` bytes at `offset` into a new [`BytesView`].
     ///
-    /// Uses a driver-selected buffer. On Windows 11 `IoRing` v3 and Linux `io_uring`,
-    /// allocates directly from the shared registered [`PinnedSlabPool`](crate::pool::PinnedSlabPool).
-    pub async fn read_at_any(&self, offset: u64, len: usize) -> io::Result<BytesView> {
+    /// Preferred default for positioned reads: lets the runtime choose an optimal buffer
+    /// (such as a registered slab slot) and leaves the sequential cursor unchanged. Returns
+    /// an empty view at or past EOF.
+    pub async fn read_at(&self, offset: u64, len: usize) -> io::Result<BytesView> {
         match &self.inner {
             #[cfg(windows)]
             FileInner::IoRing(f) => Ok(f.read_into_slab(offset, len).await?.into_view()),
@@ -228,6 +231,27 @@ impl File {
                 let (_, buf) = f.read_at(offset, len, BytesBuf::with_capacity(len)).await?;
                 Ok(buf.into_view())
             }
+        }
+    }
+
+    /// Reads up to `len` bytes at `offset` into `into`.
+    ///
+    /// Use when you need to append into an existing [`BytesBuf`], use a custom [`Allocator`],
+    /// or supply an aligned buffer for [`DirectIo`]. Leaves the sequential cursor unchanged.
+    pub async fn read_at_into<A: Allocator + Clone + Send + 'static>(
+        &self,
+        offset: u64,
+        len: usize,
+        into: BytesBuf<A>,
+    ) -> io::Result<(usize, BytesBuf<A>)> {
+        match &self.inner {
+            #[cfg(windows)]
+            FileInner::IoRing(f) => f.read_at(offset, len, into).await,
+            #[cfg(windows)]
+            FileInner::Iocp(f) => f.read_at(offset, len, into).await,
+            #[cfg(target_os = "linux")]
+            FileInner::IoUring(f) => f.read_at(offset, len, into).await,
+            FileInner::BlockingPool(f) => f.read_at(offset, len, into).await,
         }
     }
 
@@ -248,24 +272,7 @@ impl File {
 impl Read for File {
     type Error = io::Error;
 
-    async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        len: usize,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        let (n, buf) = self.read_at(self.pos, len, into).await?;
-        self.pos = self.pos.saturating_add(n as u64);
-        Ok((n, buf))
-    }
-
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        self.read_at_most_into(DEFAULT_READ_CHUNK_SIZE, into).await
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
+    async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
         let buf = match &self.inner {
             #[cfg(windows)]
             FileInner::IoRing(f) => f.read_into_slab(self.pos, DEFAULT_READ_CHUNK_SIZE).await?,
@@ -285,6 +292,20 @@ impl Read for File {
         };
         self.pos = self.pos.saturating_add(buf.len() as u64);
         Ok(buf)
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
+        self.read_at_most_into(DEFAULT_READ_CHUNK_SIZE, into).await
+    }
+
+    async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        len: usize,
+        into: BytesBuf<A>,
+    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
+        let (n, buf) = self.read_at_into(self.pos, len, into).await?;
+        self.pos = self.pos.saturating_add(n as u64);
+        Ok((n, buf))
     }
 }
 

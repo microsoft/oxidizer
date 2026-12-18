@@ -238,7 +238,7 @@ fn bench_ox_send_recv_arty(backend: NetBackend, chunk_size: usize, rounds: usize
                 }
                 let mut rem = OX_SEND_RECV_PAYLOAD;
                 while rem > 0 {
-                    let b = r.read_any().await.unwrap();
+                    let b = r.read().await.unwrap();
                     assert!(!b.is_empty());
                     rem -= b.len();
                 }
@@ -413,7 +413,7 @@ fn bench_tcp_rtt_arty(backend: NetBackend, size: usize, iters: usize) -> f64 {
                 s.set_nodelay(true).unwrap();
                 let (mut r, mut w) = s.into_split();
                 loop {
-                    let b = r.read_any().await.unwrap();
+                    let b = r.read().await.unwrap();
                     if b.is_empty() {
                         break;
                     }
@@ -433,7 +433,7 @@ fn bench_tcp_rtt_arty(backend: NetBackend, size: usize, iters: usize) -> f64 {
                 c.write(payload.clone()).await.unwrap();
                 let mut got = 0;
                 while got < size {
-                    got += c.read_any().await.unwrap().len();
+                    got += c.read().await.unwrap().len();
                 }
             }
             let t0 = Instant::now();
@@ -441,7 +441,7 @@ fn bench_tcp_rtt_arty(backend: NetBackend, size: usize, iters: usize) -> f64 {
                 c.write(payload.clone()).await.unwrap();
                 let mut got = 0;
                 while got < size {
-                    got += c.read_any().await.unwrap().len();
+                    got += c.read().await.unwrap().len();
                 }
             }
             let us = t0.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
@@ -579,7 +579,7 @@ fn bench_file_and_disk_to_net() {
                 mf.write_at(0, BytesView::copied_from_slice(&vec![0x11u8; size])).await.unwrap();
                 let t0 = Instant::now();
                 for _ in 0..iters {
-                    let (_, b) = mf.read_at(0, size, BytesBuf::with_capacity(size)).await.unwrap();
+                    let (_, b) = mf.read_at_into(0, size, BytesBuf::with_capacity(size)).await.unwrap();
                     std::hint::black_box(b);
                 }
                 t0.elapsed().as_nanos() as f64 / iters as f64 / 1000.0
@@ -597,7 +597,7 @@ fn bench_file_and_disk_to_net() {
                 bf.write_at(0, BytesView::copied_from_slice(&vec![0x22u8; size])).await.unwrap();
                 let t0 = Instant::now();
                 for _ in 0..iters {
-                    let (_, b) = bf.read_at(0, size, BytesBuf::with_capacity(size)).await.unwrap();
+                    let (_, b) = bf.read_at_into(0, size, BytesBuf::with_capacity(size)).await.unwrap();
                     std::hint::black_box(b);
                 }
                 let iocp_buf_r = t0.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
@@ -609,7 +609,7 @@ fn bench_file_and_disk_to_net() {
                 let dma_iters = (iters / 5).max(50);
                 let t0 = Instant::now();
                 for _ in 0..dma_iters {
-                    let (_, b) = df.read_at(0, size, BytesBuf::with_capacity_aligned(size, 4096)).await.unwrap();
+                    let (_, b) = df.read_at_into(0, size, BytesBuf::with_capacity_aligned(size, 4096)).await.unwrap();
                     std::hint::black_box(b);
                 }
                 let iocp_dma_r = t0.elapsed().as_nanos() as f64 / dma_iters as f64 / 1000.0;
@@ -620,13 +620,13 @@ fn bench_file_and_disk_to_net() {
                     let (mut s, _) = iocp_l.accept().await.unwrap();
                     let mut got = 0;
                     while got < total_d2n {
-                        got += s.read_any().await.unwrap().len();
+                        got += s.read().await.unwrap().len();
                     }
                 });
                 let mut iocp_tx = TcpStream::builder(&cx).nodelay(true).connect(iocp_addr).await.unwrap();
                 let t0 = Instant::now();
                 for _ in 0..d2n_iters {
-                    let (_, disk_buf) = bf.read_at(0, size, BytesBuf::with_capacity(size)).await.unwrap();
+                    let (_, disk_buf) = bf.read_at_into(0, size, BytesBuf::with_capacity(size)).await.unwrap();
                     iocp_tx.write(disk_buf.into_view()).await.unwrap();
                 }
                 iocp_tx.shutdown().await.unwrap();
@@ -648,7 +648,7 @@ fn bench_file_and_disk_to_net() {
                 rf.write_at(0, BytesView::copied_from_slice(&vec![0x44u8; size])).await.unwrap();
                 let t0 = Instant::now();
                 for _ in 0..iters {
-                    let v = rf.read_at_any(0, size).await.unwrap();
+                    let v = rf.read_at(0, size).await.unwrap();
                     std::hint::black_box(v);
                 }
                 let ioring_r = t0.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
@@ -659,13 +659,13 @@ fn bench_file_and_disk_to_net() {
                     let (mut s, _) = rio_l.accept().await.unwrap();
                     let mut got = 0;
                     while got < total_d2n {
-                        got += s.read_any().await.unwrap().len();
+                        got += s.read().await.unwrap().len();
                     }
                 });
                 let mut rio_tx = TcpStream::builder(&cx).nodelay(true).connect(rio_addr).await.unwrap();
                 let t0 = Instant::now();
                 for _ in 0..d2n_iters {
-                    let disk_view = rf.read_at_any(0, size).await.unwrap();
+                    let disk_view = rf.read_at(0, size).await.unwrap();
                     rio_tx.write(disk_view).await.unwrap();
                 }
                 rio_tx.shutdown().await.unwrap();

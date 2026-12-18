@@ -41,7 +41,7 @@ fn zero_ceremony_auto_defaults_tcp_udp_file() {
             let addr = listener.local_addr().unwrap();
             let server = cx.scheduler().spawn(move |_| async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let buf = stream.read_any().await.unwrap();
+                let buf = stream.read().await.unwrap();
                 stream.write(buf.into_view()).await.unwrap();
             });
             let mut client = TcpStream::connect(&cx, addr).await.unwrap();
@@ -49,7 +49,7 @@ fn zero_ceremony_auto_defaults_tcp_udp_file() {
             client.write(BytesView::from_static(b"hello unified arty_io")).await.unwrap();
             let mut reply = Vec::new();
             while reply.len() < 21 {
-                let b = client.read_any().await.unwrap();
+                let b = client.read().await.unwrap();
                 assert!(!b.is_empty());
                 reply.extend_from_slice(&b.into_view().to_vec());
             }
@@ -78,8 +78,8 @@ fn zero_ceremony_auto_defaults_tcp_udp_file() {
             assert_eq!(f.position(), 14);
             f.set_position(0);
             assert_eq!(f.read_exactly(14).await.unwrap().to_vec(), b"auto-file-data");
-            assert_eq!(f.read_any().await.unwrap().len(), 0);
-            assert_eq!(f.read_at_any(5, 4).await.unwrap().to_vec(), b"file");
+            assert_eq!(f.read().await.unwrap().len(), 0);
+            assert_eq!(f.read_at(5, 4).await.unwrap().to_vec(), b"file");
 
             // 4) Late configure() after lazy Auto init must fail loudly with AlreadyExists!
             let late = configure(&cx, IoConfig::default());
@@ -113,7 +113,7 @@ fn configure_override_to_rio_and_duplicate_guard() {
 
             let server = cx.scheduler().spawn(move |_| async move {
                 let (mut s, _) = listener.accept().await.unwrap();
-                let b = s.read_any().await.unwrap();
+                let b = s.read().await.unwrap();
                 s.write(b.into_view()).await.unwrap();
             });
 
@@ -126,7 +126,7 @@ fn configure_override_to_rio_and_duplicate_guard() {
 
             let mut rx = Vec::new();
             while rx.len() < 22 {
-                rx.extend_from_slice(&client.read_any().await.unwrap().into_view().to_vec());
+                rx.extend_from_slice(&client.read().await.unwrap().into_view().to_vec());
             }
             assert_eq!(&rx, b"configured-rio-default");
             server.await.unwrap();
@@ -157,7 +157,7 @@ fn file_and_tcp_share_dyn_read_write_trait_objects() {
             let addr = listener.local_addr().unwrap();
             let server = cx.scheduler().spawn(move |_| async move {
                 let (mut s, _) = listener.accept().await.unwrap();
-                let b = s.read_any().await.unwrap();
+                let b = s.read().await.unwrap();
                 s.write(b.into_view()).await.unwrap();
             });
 
@@ -211,7 +211,7 @@ fn direct_io_dma_file_and_unaligned_bounce() {
             let pat: Vec<u8> = (0..4096_usize).map(|i| u8::try_from(i % 251).unwrap()).collect();
             ab.put_slice(&pat);
             dma_file.write_at(0, ab.into_view()).await.unwrap();
-            let (n, unaligned) = dma_file.read_at(17, 64, BytesBuf::with_capacity(64)).await.unwrap();
+            let (n, unaligned) = dma_file.read_at_into(17, 64, BytesBuf::with_capacity(64)).await.unwrap();
             assert_eq!(n, 64);
             assert_eq!(unaligned.into_view().to_vec(), &pat[17..81]);
         })
@@ -233,7 +233,7 @@ fn iocp_cancel_io_ex_retains_memory_guard() {
             });
             let mut c_cancel = TcpStream::connect(&cx, a_cancel).await.unwrap();
             {
-                let mut fut = std::pin::pin!(c_cancel.read_more_into(BytesBuf::with_capacity(4096)));
+                let mut fut = std::pin::pin!(c_cancel.read_into(BytesBuf::with_capacity(4096)));
                 let mut tcx = std::task::Context::from_waker(std::task::Waker::noop());
                 assert!(fut.as_mut().poll(&mut tcx).is_pending());
                 // Drop pending future -> CancelIoEx while MemoryGuard stays pinned until completion.
@@ -266,7 +266,7 @@ fn rio_cloned_view_concurrent_writes_and_concurrent_reader() {
                 let (mut r, _) = s.into_concurrent_reader(8);
                 let mut got = 0;
                 while got < total {
-                    let b = r.read_any().await.unwrap();
+                    let b = r.read().await.unwrap();
                     if b.is_empty() {
                         break;
                     }
@@ -327,7 +327,7 @@ fn multi_worker_arty_relocation_and_concurrent_connections() {
                 for _ in 0..8 {
                     let (mut s, _) = listener.accept().await.unwrap();
                     tasks.push(scx.scheduler().spawn(move |_| async move {
-                        let b = s.read_any().await.unwrap();
+                        let b = s.read().await.unwrap();
                         s.write(b.into_view()).await.unwrap();
                         s.shutdown().await.unwrap();
                     }));
@@ -345,7 +345,7 @@ fn multi_worker_arty_relocation_and_concurrent_connections() {
                     c.write(BytesView::copied_from_slice(&payload)).await.unwrap();
                     let mut got = Vec::with_capacity(1024);
                     while got.len() < 1024 {
-                        let b = c.read_any().await.unwrap();
+                        let b = c.read().await.unwrap();
                         if b.is_empty() {
                             break;
                         }
@@ -372,7 +372,7 @@ where
     stream.write(BytesView::copied_from_slice(payload)).await.unwrap();
     let mut out = Vec::with_capacity(payload.len());
     while out.len() < payload.len() {
-        let b = stream.read_any().await.unwrap();
+        let b = stream.read().await.unwrap();
         if b.is_empty() {
             break;
         }
@@ -404,7 +404,7 @@ fn generic_protocol_handler_full_duplex_split_and_readiness_config() {
                     let _ = w.shutdown().await;
                 });
                 loop {
-                    let b = r.read_any().await.unwrap();
+                    let b = r.read().await.unwrap();
                     if b.is_empty() {
                         break;
                     }
@@ -448,10 +448,10 @@ fn file_eof_and_offset_consistency_across_all_backends() {
                 let mut f = File::open(&cx, &p, OpenOptions::new().read(true).write(true).create(true).truncate(true)).unwrap();
 
                 f.write_at(10, BytesView::from_static(b"0123456789")).await.unwrap();
-                let mid = f.read_at_any(12, 100).await.unwrap();
+                let mid = f.read_at(12, 100).await.unwrap();
                 assert_eq!(mid.to_vec(), b"23456789", "backend={backend:?}");
 
-                let eof = f.read_at_any(100, 64).await.unwrap();
+                let eof = f.read_at(100, 64).await.unwrap();
                 assert!(eof.is_empty(), "past-EOF read should return empty view on {backend:?}");
 
                 // Sequential Read/Write cursor consistency
@@ -500,7 +500,7 @@ fn ioring_concurrent_async_reads_and_cancellation() {
                 let f = Arc::clone(&file);
                 readers.push(cx.scheduler().spawn(move |_| async move {
                     let expected = u8::try_from((i + 1) * 7 % 251).unwrap();
-                    let view = f.read_at_any(i * 4096, 4096).await.unwrap();
+                    let view = f.read_at(i * 4096, 4096).await.unwrap();
                     assert_eq!(view.len(), 4096);
                     assert!(view.to_vec().iter().all(|&b| b == expected));
                 }));
@@ -512,11 +512,11 @@ fn ioring_concurrent_async_reads_and_cancellation() {
             // Drop a freshly submitted IoRing read future before awaiting it, then run
             // another read to prove the ring, MemoryGuard, and CQ stay completely healthy.
             {
-                let mut fut = std::pin::pin!(file.read_at(0, 4096, BytesBuf::with_capacity(4096)));
+                let mut fut = std::pin::pin!(file.read_at_into(0, 4096, BytesBuf::with_capacity(4096)));
                 let mut tcx = std::task::Context::from_waker(std::task::Waker::noop());
                 let _ = fut.as_mut().poll(&mut tcx);
             }
-            let check = file.read_at_any(0, 16).await.unwrap();
+            let check = file.read_at(0, 16).await.unwrap();
             assert_eq!(check.len(), 16);
             assert!(check.to_vec().iter().all(|&b| b == 7));
         })

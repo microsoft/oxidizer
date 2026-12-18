@@ -21,11 +21,11 @@ mod testing_null {
                 assert_eq!(bytes_read, 0);
                 assert_eq!(buffer.len(), 0);
 
-                let (bytes_read, buffer) = s.read_more_into(buffer).await.unwrap();
+                let (bytes_read, buffer) = s.read_into(buffer).await.unwrap();
                 assert_eq!(bytes_read, 0);
                 assert_eq!(buffer.len(), 0);
 
-                let mut buffer = s.read_any().await.unwrap();
+                let mut buffer = s.read().await.unwrap();
                 assert_eq!(buffer.len(), 0);
 
                 s.write(buffer.consume_all()).await.unwrap();

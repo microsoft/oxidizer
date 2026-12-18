@@ -1253,10 +1253,7 @@ impl UringTcpStream {
         uring_recv_into(&self.engine, self.fd.0, len, into).await
     }
 
-    pub(crate) async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &self,
-        mut into: BytesBuf<A>,
-    ) -> io::Result<(usize, BytesBuf<A>)> {
+    pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, mut into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
         if into.remaining_capacity() == 0 {
             into.reserve(DEFAULT_READ_CHUNK_SIZE);
         }
@@ -1264,7 +1261,7 @@ impl UringTcpStream {
         uring_recv_into(&self.engine, self.fd.0, max_len, into).await
     }
 
-    pub(crate) async fn read_any(&self) -> io::Result<BytesBuf> {
+    pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
         uring_recv_any(&self.engine, self.fd.0, &self.recv_pool).await
     }
 
@@ -1300,10 +1297,7 @@ impl UringTcpReadHalf {
         uring_recv_into(&self.engine, self.fd.0, len, into).await
     }
 
-    pub(crate) async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &self,
-        mut into: BytesBuf<A>,
-    ) -> io::Result<(usize, BytesBuf<A>)> {
+    pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, mut into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
         if into.remaining_capacity() == 0 {
             into.reserve(DEFAULT_READ_CHUNK_SIZE);
         }
@@ -1311,7 +1305,7 @@ impl UringTcpReadHalf {
         uring_recv_into(&self.engine, self.fd.0, max_len, into).await
     }
 
-    pub(crate) async fn read_any(&self) -> io::Result<BytesBuf> {
+    pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
         uring_recv_any(&self.engine, self.fd.0, &self.recv_pool).await
     }
 }

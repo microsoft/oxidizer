@@ -21,18 +21,18 @@ mod testing_pending {
     }
 
     #[test]
-    fn read_more_into_returns_pending_on_first_poll() {
+    fn read_into_returns_pending_on_first_poll() {
         let mut stream = Pending;
         let buffer = BytesBuf::new();
 
-        stream.read_more_into(buffer).unwrap_pending_for(1);
+        stream.read_into(buffer).unwrap_pending_for(1);
     }
 
     #[test]
-    fn read_any_returns_pending_on_first_poll() {
+    fn read_returns_pending_on_first_poll() {
         let mut stream = Pending::new();
 
-        Read::read_any(&mut stream).unwrap_pending_for(1);
+        Read::read(&mut stream).unwrap_pending_for(1);
     }
 
     #[test]

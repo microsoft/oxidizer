@@ -223,14 +223,11 @@ impl MioTcpStream {
         read_at_most_impl(&self.registered, len, into).await
     }
 
-    pub(crate) async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &self,
-        into: BytesBuf<A>,
-    ) -> io::Result<(usize, BytesBuf<A>)> {
+    pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
         read_more_impl(&self.registered, into).await
     }
 
-    pub(crate) async fn read_any(&self) -> io::Result<BytesBuf> {
+    pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
         read_any_impl(&self.registered, self.recv_pool.as_ref()).await
     }
 
@@ -248,14 +245,11 @@ impl MioTcpReadHalf {
         read_at_most_impl(&self.registered, len, into).await
     }
 
-    pub(crate) async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &self,
-        into: BytesBuf<A>,
-    ) -> io::Result<(usize, BytesBuf<A>)> {
+    pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
         read_more_impl(&self.registered, into).await
     }
 
-    pub(crate) async fn read_any(&self) -> io::Result<BytesBuf> {
+    pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
         read_any_impl(&self.registered, self.recv_pool.as_ref()).await
     }
 }

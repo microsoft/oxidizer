@@ -352,14 +352,11 @@ impl IocpTcpStream {
         read_at_most_impl(self.socket.raw, len, into).await
     }
 
-    pub(crate) async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &self,
-        into: BytesBuf<A>,
-    ) -> io::Result<(usize, BytesBuf<A>)> {
+    pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
         read_more_impl(self.socket.raw, into).await
     }
 
-    pub(crate) async fn read_any(&self) -> io::Result<BytesBuf> {
+    pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
         read_any_impl(self.socket.raw, self.recv_pool.as_ref()).await
     }
 
@@ -388,14 +385,11 @@ impl IocpTcpReadHalf {
         read_at_most_impl(self.socket.raw, len, into).await
     }
 
-    pub(crate) async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &self,
-        into: BytesBuf<A>,
-    ) -> io::Result<(usize, BytesBuf<A>)> {
+    pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
         read_more_impl(self.socket.raw, into).await
     }
 
-    pub(crate) async fn read_any(&self) -> io::Result<BytesBuf> {
+    pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
         read_any_impl(self.socket.raw, self.recv_pool.as_ref()).await
     }
 }

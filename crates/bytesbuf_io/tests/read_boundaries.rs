@@ -40,15 +40,12 @@ impl Read for SingleRead {
         )
     }
 
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        self.read_at_most_into(1, into).await
+    async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
+        self.read_at_most_into(1, BytesBuf::new()).await.map(|(_, buffer)| buffer)
     }
 
-    async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
-        self.read_at_most_into(1, BytesBuf::new()).await.map(|(_, buffer)| buffer)
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
+        self.read_at_most_into(1, into).await
     }
 }
 
@@ -88,13 +85,13 @@ fn fake_read_zero_and_preferred_size() {
         let (read, buffer) = source.read_at_most_into(0, buffer).await.unwrap();
         assert_eq!(read, 0);
         assert_eq!(buffer.peek(), b"pre");
-        let (read, mut buffer) = Read::read_more_into(&mut source, buffer).await.unwrap();
+        let (read, mut buffer) = Read::read_into(&mut source, buffer).await.unwrap();
         assert_eq!(read, 100);
         assert_eq!(buffer.consume(3), b"pre");
         assert_eq!(buffer.consume_all(), &content[..100]);
-        assert_eq!(source.read_any().await.unwrap().consume_all(), &content[100..200]);
-        assert_eq!(source.read_any().await.unwrap().consume_all(), &content[200..]);
-        assert!(source.read_any().await.unwrap().is_empty());
+        assert_eq!(source.read().await.unwrap().consume_all(), &content[100..200]);
+        assert_eq!(source.read().await.unwrap().consume_all(), &content[200..]);
+        assert!(source.read().await.unwrap().is_empty());
         let mut null = Null::new();
         let mut buffer = BytesBuf::with_capacity(9);
         buffer.put_slice(b"kept");
@@ -104,10 +101,10 @@ fn fake_read_zero_and_preferred_size() {
         let (read, buffer) = Read::read_at_most_into(&mut null, usize::MAX, buffer).await.unwrap();
         assert_eq!(read, 0);
         assert_eq!(buffer.peek(), b"kept");
-        let (read, buffer) = null.read_more_into(buffer).await.unwrap();
+        let (read, buffer) = null.read_into(buffer).await.unwrap();
         assert_eq!(read, 0);
         assert_eq!(buffer.peek(), b"kept");
-        let (read, buffer) = Read::read_more_into(&mut null, buffer).await.unwrap();
+        let (read, buffer) = Read::read_into(&mut null, buffer).await.unwrap();
         assert_eq!(read, 0);
         assert_eq!(buffer.peek(), b"kept");
         Write::write(&mut null, BytesView::from(b"discard".to_vec())).await.unwrap();
@@ -125,7 +122,7 @@ fn pending_read_and_write_stay_pending_without_runtime() {
         assert!(future.as_mut().poll(&mut context).is_pending());
     }
     {
-        let future = Read::read_more_into(&mut source, BytesBuf::new());
+        let future = Read::read_into(&mut source, BytesBuf::new());
         let mut future = pin!(future);
         assert!(future.as_mut().poll(&mut context).is_pending());
         assert!(future.as_mut().poll(&mut context).is_pending());
@@ -146,19 +143,7 @@ struct BorrowedRead {
 impl Read for BorrowedRead {
     type Error = std::convert::Infallible;
 
-    async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        _: usize,
-        _: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        pending().await
-    }
-
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(&mut self, _: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        pending().await
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
+    async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
         struct BorrowRelease<'a>(&'a mut bool);
         impl Drop for BorrowRelease<'_> {
             fn drop(&mut self) {
@@ -166,6 +151,18 @@ impl Read for BorrowedRead {
             }
         }
         let _release = BorrowRelease(&mut self.released);
+        pending().await
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, _: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
+        pending().await
+    }
+
+    async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        _: usize,
+        _: BytesBuf<A>,
+    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
         pending().await
     }
 }

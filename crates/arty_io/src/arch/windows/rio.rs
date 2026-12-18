@@ -404,14 +404,11 @@ impl RioTcpStream {
         read_at_most_impl(&self.inner, len, into).await
     }
 
-    pub(crate) async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &self,
-        into: BytesBuf<A>,
-    ) -> io::Result<(usize, BytesBuf<A>)> {
+    pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
         read_more_impl(&self.inner, into).await
     }
 
-    pub(crate) async fn read_any(&self) -> io::Result<BytesBuf> {
+    pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
         read_any_impl(&self.inner).await
     }
 
@@ -439,14 +436,11 @@ impl RioTcpReadHalf {
         read_at_most_impl(&self.inner, len, into).await
     }
 
-    pub(crate) async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &self,
-        into: BytesBuf<A>,
-    ) -> io::Result<(usize, BytesBuf<A>)> {
+    pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
         read_more_impl(&self.inner, into).await
     }
 
-    pub(crate) async fn read_any(&self) -> io::Result<BytesBuf> {
+    pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
         read_any_impl(&self.inner).await
     }
 }

@@ -1466,7 +1466,7 @@ mod tests {
                 let pattern: Vec<u8> = (0..16384_usize).map(|i| u8::try_from((i * 19) % 251).unwrap()).collect();
                 file.write(BytesView::copied_from_slice(&pattern)).await.unwrap();
                 file.set_position(0);
-                let disk_view = file.read_any().await.unwrap().into_view();
+                let disk_view = file.read().await.unwrap().into_view();
 
                 let mut listener = TcpListener::bind(&cx, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
                 let addr = listener.local_addr().unwrap();
@@ -1474,7 +1474,7 @@ mod tests {
                     let (mut stream, _) = listener.accept().await.unwrap();
                     let mut got = Vec::with_capacity(16384);
                     while got.len() < 16384 {
-                        got.extend_from_slice(&stream.read_any().await.unwrap().into_view().to_vec());
+                        got.extend_from_slice(&stream.read().await.unwrap().into_view().to_vec());
                     }
                     got
                 });

@@ -5,6 +5,10 @@ use bytesbuf::BytesView;
 
 /// Asynchronously writes immutable [`BytesView`] sequences.
 ///
+/// [`write`](Self::write) always writes the entire view or returns an error; callers do not
+/// need a manual partial-write loop. Passing a [`BytesView`] obtained from a reader or pooled
+/// buffer allows transports to send data without copying.
+///
 /// For dynamic dispatch (`dyn Write` / `dyn Read + Write`), see [`DynWrite`](crate::dynamic::DynWrite),
 /// [`DynWriter`](crate::dynamic::DynWriter), and [`DynStream`](crate::dynamic::DynStream).
 #[trait_variant::make(Send)]

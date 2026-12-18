@@ -55,14 +55,11 @@ impl Read for FakeRead {
         std::future::ready(Ok((count, into)))
     }
 
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        self.read_at_most_into(100, into).await
+    async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
+        Ok(self.read_at_most_into(100, BytesBuf::new()).await?.1)
     }
 
-    async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
-        Ok(self.read_at_most_into(100, BytesBuf::new()).await?.1)
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
+        self.read_at_most_into(100, into).await
     }
 }

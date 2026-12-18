@@ -47,14 +47,11 @@ mod read_futures {
             std::future::pending().await
         }
 
-        async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-            &mut self,
-            _: BytesBuf<A>,
-        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
+        async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
             std::future::pending().await
         }
 
-        async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
+        async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, _: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
             std::future::pending().await
         }
     }
@@ -103,7 +100,7 @@ mod read_futures {
         assert!(matches!(futures_stream.as_mut().poll_next(&mut cx), task::Poll::Pending));
 
         let mut inner = futures_stream.into_inner();
-        let read_future = pin!(inner.read_any());
+        let read_future = pin!(inner.read());
         assert!(read_future.poll(&mut cx).is_pending());
     }
 
@@ -115,6 +112,19 @@ mod read_futures {
     impl bytesbuf_io::Read for YieldThenRead {
         type Error = Infallible;
 
+        async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
+            YieldFuture::default().await;
+            self.inner.read().await
+        }
+
+        async fn read_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
+            YieldFuture::default().await;
+            self.inner.read_into(into).await
+        }
+
         async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
             &mut self,
             len: usize,
@@ -122,19 +132,6 @@ mod read_futures {
         ) -> Result<(usize, BytesBuf<A>), Self::Error> {
             YieldFuture::default().await;
             self.inner.read_at_most_into(len, into).await
-        }
-
-        async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-            &mut self,
-            into: BytesBuf<A>,
-        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-            YieldFuture::default().await;
-            self.inner.read_more_into(into).await
-        }
-
-        async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
-            YieldFuture::default().await;
-            self.inner.read_any().await
         }
     }
 
@@ -201,23 +198,23 @@ mod read_futures {
     impl bytesbuf_io::Read for ErroringRead {
         type Error = TestError;
 
+        fn read(&mut self) -> impl Future<Output = Result<BytesBuf, Self::Error>> {
+            ready(Err(TestError("read error".to_string())))
+        }
+
+        fn read_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            _into: BytesBuf<A>,
+        ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Self::Error>> {
+            ready(Err(TestError("read_into error".to_string())))
+        }
+
         fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
             &mut self,
             _len: usize,
             _into: BytesBuf<A>,
         ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Self::Error>> {
             ready(Err(TestError("read_at_most_into error".to_string())))
-        }
-
-        fn read_more_into<A: Allocator + Clone + Send + 'static>(
-            &mut self,
-            _into: BytesBuf<A>,
-        ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Self::Error>> {
-            ready(Err(TestError("read_more_into error".to_string())))
-        }
-
-        fn read_any(&mut self) -> impl Future<Output = Result<BytesBuf, Self::Error>> {
-            ready(Err(TestError("read_any error".to_string())))
         }
     }
 
@@ -231,7 +228,7 @@ mod read_futures {
 
             match result {
                 Some(Err(TestError(msg))) => {
-                    assert_eq!(msg, "read_any error");
+                    assert_eq!(msg, "read error");
                 }
                 _ => panic!("Expected Some(Err(TestError(_)))"),
             }

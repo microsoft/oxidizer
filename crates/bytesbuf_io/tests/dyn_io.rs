@@ -30,6 +30,15 @@ struct EchoStream {
 impl Read for EchoStream {
     type Error = Infallible;
 
+    async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+        let (_, buf) = self.read_into(BytesBuf::new()).await?;
+        Ok(buf)
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Infallible> {
+        self.read_at_most_into(usize::MAX, into).await
+    }
+
     fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         len: usize,
@@ -46,18 +55,6 @@ impl Read for EchoStream {
         }
         into.put_bytes(chunk);
         std::future::ready(Ok((take, into)))
-    }
-
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Infallible> {
-        self.read_at_most_into(usize::MAX, into).await
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Infallible> {
-        let (_, buf) = self.read_more_into(BytesBuf::new()).await?;
-        Ok(buf)
     }
 }
 
@@ -82,6 +79,15 @@ struct XorStream {
 impl Read for XorStream {
     type Error = Infallible;
 
+    async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+        let (_, buf) = self.read_into(BytesBuf::new()).await?;
+        Ok(buf)
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Infallible> {
+        self.read_at_most_into(usize::MAX, into).await
+    }
+
     async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         len: usize,
@@ -95,18 +101,6 @@ impl Read for XorStream {
             }
         }
         Ok((n, into))
-    }
-
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Infallible> {
-        self.read_at_most_into(usize::MAX, into).await
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Infallible> {
-        let (_, buf) = self.read_more_into(BytesBuf::new()).await?;
-        Ok(buf)
     }
 }
 
@@ -218,7 +212,7 @@ fn dyn_reader_and_dyn_writer_split_halves() {
 
         let mut null_stream = DynStream::new(Null::new());
         null_stream.write(BytesView::from_static(b"discard")).await.unwrap();
-        let buf = null_stream.read_any().await.unwrap();
+        let buf = null_stream.read().await.unwrap();
         assert!(buf.is_empty());
     });
 }
@@ -230,7 +224,7 @@ fn dyn_stream_cancellation_and_reuse_after_drop() {
 
     let mut pending = DynStream::new(Pending::new());
     {
-        let mut fut = pending.read_any();
+        let mut fut = pending.read();
         // SAFETY: `fut` is stack-pinned for this block and dropped before reuse.
         let pinned = unsafe { Pin::new_unchecked(&mut fut) };
         assert!(matches!(pinned.poll(&mut cx), Poll::Pending));
@@ -251,23 +245,23 @@ fn non_debug_type_implements_read_write_and_dyn_handles() {
     impl Read for OpaqueStream {
         type Error = Infallible;
 
+        async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+            self.0.read().await
+        }
+
+        async fn read_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Infallible> {
+            self.0.read_into(into).await
+        }
+
         async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
             &mut self,
             len: usize,
             into: BytesBuf<A>,
         ) -> Result<(usize, BytesBuf<A>), Infallible> {
             self.0.read_at_most_into(len, into).await
-        }
-
-        async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-            &mut self,
-            into: BytesBuf<A>,
-        ) -> Result<(usize, BytesBuf<A>), Infallible> {
-            self.0.read_more_into(into).await
-        }
-
-        async fn read_any(&mut self) -> Result<BytesBuf, Infallible> {
-            self.0.read_any().await
         }
     }
 

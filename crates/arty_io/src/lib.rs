@@ -24,7 +24,7 @@
 //! async fn roundtrip(cx: &Context, addr: SocketAddr) -> std::io::Result<BytesView> {
 //!     let mut stream = TcpStream::connect(cx, addr).await?;
 //!     stream.write(BytesView::from_static(b"ping")).await?;
-//!     Ok(stream.read_any().await?.into_view())
+//!     Ok(stream.read().await?.into_view())
 //! }
 //! ```
 

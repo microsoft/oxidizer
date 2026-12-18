@@ -26,6 +26,39 @@ impl Null {
         Self
     }
 
+    /// Reads 0 bytes.
+    ///
+    /// # Errors
+    ///
+    /// This call never fails.
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "API compatibility between trait and inherent fn"
+    )]
+    pub async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+        Ok(BytesBuf::new())
+    }
+
+    /// Reads 0 bytes into `into`, returning it unchanged.
+    ///
+    /// # Errors
+    ///
+    /// This call never fails.
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "API compatibility between trait and inherent fn"
+    )]
+    pub async fn read_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        into: BytesBuf<A>,
+    ) -> Result<(usize, BytesBuf<A>), Infallible> {
+        Ok((0, into))
+    }
+
     /// Reads 0 bytes into `into`, returning it unchanged.
     ///
     /// # Errors
@@ -43,39 +76,6 @@ impl Null {
         into: BytesBuf<A>,
     ) -> Result<(usize, BytesBuf<A>), Infallible> {
         Ok((0, into))
-    }
-
-    /// Reads 0 bytes into `into`, returning it unchanged.
-    ///
-    /// # Errors
-    ///
-    /// This call never fails.
-    #[expect(
-        clippy::needless_pass_by_ref_mut,
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "API compatibility between trait and inherent fn"
-    )]
-    pub async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Infallible> {
-        Ok((0, into))
-    }
-
-    /// Reads 0 bytes.
-    ///
-    /// # Errors
-    ///
-    /// This call never fails.
-    #[expect(
-        clippy::needless_pass_by_ref_mut,
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "API compatibility between trait and inherent fn"
-    )]
-    pub async fn read_any(&mut self) -> Result<BytesBuf, Infallible> {
-        Ok(BytesBuf::new())
     }
 
     /// Discards the provided data.
@@ -98,23 +98,20 @@ impl Null {
 impl Read for Null {
     type Error = Infallible;
 
+    async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+        self.read().await
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Infallible> {
+        self.read_into(into).await
+    }
+
     async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         len: usize,
         into: BytesBuf<A>,
     ) -> Result<(usize, BytesBuf<A>), Infallible> {
         self.read_at_most_into(len, into).await
-    }
-
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Infallible> {
-        self.read_more_into(into).await
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Infallible> {
-        self.read_any().await
     }
 }
 

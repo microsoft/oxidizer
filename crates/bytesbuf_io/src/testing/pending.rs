@@ -33,38 +33,38 @@ impl Pending {
     /// Never completes.
     #[cfg_attr(coverage_nightly, coverage(off))]
     #[expect(clippy::needless_pass_by_ref_mut, reason = "API compatibility between trait and inherent fn")]
+    pub async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+        future::pending::<()>().await;
+        unreachable!();
+    }
+
+    /// Starts a read operation that never completes.
+    ///
+    /// # Errors
+    ///
+    /// Never completes.
+    #[cfg_attr(coverage_nightly, coverage(off))]
+    #[expect(clippy::needless_pass_by_ref_mut, reason = "API compatibility between trait and inherent fn")]
+    pub async fn read_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        _into: BytesBuf<A>,
+    ) -> Result<(usize, BytesBuf<A>), Infallible> {
+        future::pending::<()>().await;
+        unreachable!();
+    }
+
+    /// Starts a read operation that never completes.
+    ///
+    /// # Errors
+    ///
+    /// Never completes.
+    #[cfg_attr(coverage_nightly, coverage(off))]
+    #[expect(clippy::needless_pass_by_ref_mut, reason = "API compatibility between trait and inherent fn")]
     pub async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         _len: usize,
         _into: BytesBuf<A>,
     ) -> Result<(usize, BytesBuf<A>), Infallible> {
-        future::pending::<()>().await;
-        unreachable!();
-    }
-
-    /// Starts a read operation that never completes.
-    ///
-    /// # Errors
-    ///
-    /// Never completes.
-    #[cfg_attr(coverage_nightly, coverage(off))]
-    #[expect(clippy::needless_pass_by_ref_mut, reason = "API compatibility between trait and inherent fn")]
-    pub async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        _into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Infallible> {
-        future::pending::<()>().await;
-        unreachable!();
-    }
-
-    /// Starts a read operation that never completes.
-    ///
-    /// # Errors
-    ///
-    /// Never completes.
-    #[cfg_attr(coverage_nightly, coverage(off))]
-    #[expect(clippy::needless_pass_by_ref_mut, reason = "API compatibility between trait and inherent fn")]
-    pub async fn read_any(&mut self) -> Result<BytesBuf, Infallible> {
         future::pending::<()>().await;
         unreachable!();
     }
@@ -86,23 +86,20 @@ impl Pending {
 impl Read for Pending {
     type Error = Infallible;
 
+    async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+        self.read().await
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Infallible> {
+        self.read_into(into).await
+    }
+
     async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         len: usize,
         into: BytesBuf<A>,
     ) -> Result<(usize, BytesBuf<A>), Infallible> {
         self.read_at_most_into(len, into).await
-    }
-
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Infallible> {
-        self.read_more_into(into).await
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Infallible> {
-        self.read_any().await
     }
 }
 

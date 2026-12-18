@@ -62,20 +62,17 @@ impl Read for InMemEcho {
         Ok((take, into))
     }
 
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        self.read_at_most_into(usize::MAX, into).await
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
+    async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
         let Some(view) = self.queue.pop_front() else {
             return Ok(BytesBuf::new());
         };
         let mut b = BytesBuf::with_capacity(view.len());
         b.put_bytes(view);
         Ok(b)
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
+        self.read_at_most_into(usize::MAX, into).await
     }
 }
 
@@ -105,7 +102,7 @@ async fn bench_tcp_pingpong_generic<S: Read + Write>(stream: &mut S, payload: &B
         stream.write(payload.clone()).await.unwrap();
         let mut got = 0;
         while got < msg_len {
-            let b = stream.read_any().await.unwrap();
+            let b = stream.read().await.unwrap();
             got += b.len();
         }
     }
@@ -114,7 +111,7 @@ async fn bench_tcp_pingpong_generic<S: Read + Write>(stream: &mut S, payload: &B
         stream.write(payload.clone()).await.unwrap();
         let mut got = 0;
         while got < msg_len {
-            let b = stream.read_any().await.unwrap();
+            let b = stream.read().await.unwrap();
             got += b.len();
         }
     }
@@ -128,12 +125,12 @@ pub(crate) fn run(alloc_label: &str) {
     let slab = PinnedSlabPool::new(4096, 32).unwrap();
     let iters = 300_000_u64;
 
-    // 2A) Pure in-memory zero-syscall write + read_any roundtrip
+    // 2A) Pure in-memory zero-syscall write + read roundtrip
     let mut s_static = InMemEcho::default();
     let ns_static_any = measure_median_ns(iters, || {
         block_on(async {
             s_static.write(black_box(view64.clone())).await.unwrap();
-            let b = s_static.read_any().await.unwrap();
+            let b = s_static.read().await.unwrap();
             black_box(b);
         });
     });
@@ -142,7 +139,7 @@ pub(crate) fn run(alloc_label: &str) {
     let ns_slot_any = measure_median_ns(iters, || {
         block_on(async {
             s_slot.write(black_box(view64.clone())).await.unwrap();
-            let b = s_slot.read_any().await.unwrap();
+            let b = s_slot.read().await.unwrap();
             black_box(b);
         });
     });
@@ -151,17 +148,17 @@ pub(crate) fn run(alloc_label: &str) {
     let ns_boxed_any = measure_median_ns(iters, || {
         block_on(async {
             s_boxed.write(black_box(view64.clone())).await.unwrap();
-            let b = s_boxed.read_any().await.unwrap();
+            let b = s_boxed.read().await.unwrap();
             black_box(b);
         });
     });
 
-    // 2B) Pure in-memory write + read_more_into(BytesBuf<PinnedSlabPool>) — tests swap_allocator cost!
+    // 2B) Pure in-memory write + read_into(BytesBuf<PinnedSlabPool>) — tests swap_allocator cost!
     let ns_static_into = measure_median_ns(iters, || {
         block_on(async {
             s_static.write(black_box(view64.clone())).await.unwrap();
             let buf = BytesBuf::with_capacity_in(64, slab.clone());
-            let (n, b) = s_static.read_more_into(buf).await.unwrap();
+            let (n, b) = s_static.read_into(buf).await.unwrap();
             black_box((n, b));
         });
     });
@@ -170,7 +167,7 @@ pub(crate) fn run(alloc_label: &str) {
         block_on(async {
             s_slot.write(black_box(view64.clone())).await.unwrap();
             let buf = BytesBuf::with_capacity_in(64, slab.clone());
-            let (n, b) = s_slot.read_more_into(buf).await.unwrap();
+            let (n, b) = s_slot.read_into(buf).await.unwrap();
             black_box((n, b));
         });
     });
@@ -179,7 +176,7 @@ pub(crate) fn run(alloc_label: &str) {
         block_on(async {
             s_boxed.write(black_box(view64.clone())).await.unwrap();
             let buf = BytesBuf::with_capacity_in(64, slab.clone());
-            let (n, b) = s_boxed.read_more_into(buf).await.unwrap();
+            let (n, b) = s_boxed.read_into(buf).await.unwrap();
             black_box((n, b));
         });
     });
@@ -214,7 +211,7 @@ pub(crate) fn run(alloc_label: &str) {
     );
     println!(
         "{:<34} {:>9.1} ns {:>11.1} ns ({:+.1}) {:>9.1} ns ({:+.1})",
-        "Echo write + read_any (64 B)",
+        "Echo write + read (64 B)",
         ns_static_any,
         ns_slot_any,
         ns_slot_any - ns_static_any,
@@ -223,7 +220,7 @@ pub(crate) fn run(alloc_label: &str) {
     );
     println!(
         "{:<34} {:>9.1} ns {:>11.1} ns ({:+.1}) {:>9.1} ns ({:+.1})",
-        "Echo write + read_more_into(Slab)",
+        "Echo write + read_into(Slab)",
         ns_static_into,
         ns_slot_into,
         ns_slot_into - ns_static_into,
@@ -285,7 +282,7 @@ fn run_dyn_tcp(backend: NetBackend, size: usize, iters: usize) -> (f64, f64, f64
                     s.set_nodelay(true).unwrap();
                     let (mut r, mut w) = s.into_split();
                     loop {
-                        let b = r.read_any().await.unwrap();
+                        let b = r.read().await.unwrap();
                         if b.is_empty() {
                             break;
                         }

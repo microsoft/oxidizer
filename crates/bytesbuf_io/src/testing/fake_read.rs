@@ -50,6 +50,30 @@ impl FakeRead {
         Self::builder().contents(contents).build()
     }
 
+    /// Reads an arbitrary number of bytes into a new [`BytesBuf`].
+    ///
+    /// # Errors
+    ///
+    /// This call never fails.
+    pub async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+        Ok(self.read_at_most_into(PREFERRED_READ_SIZE, BytesBuf::new()).await?.1)
+    }
+
+    /// Reads an implementation-chosen number of bytes into `into`.
+    ///
+    /// # Errors
+    ///
+    /// This call never fails.
+    pub async fn read_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        into: BytesBuf<A>,
+    ) -> Result<(usize, BytesBuf<A>), Infallible> {
+        let previous_len = into.len();
+        self.read_at_most_into(PREFERRED_READ_SIZE, into)
+            .await
+            .inspect(|result| debug_assert_eq!(previous_len + result.0, result.1.len()))
+    }
+
     /// Reads at most `len` bytes into `into`.
     ///
     /// # Errors
@@ -74,35 +98,19 @@ impl FakeRead {
         self.contents.advance(bytes_to_read);
         Ok((bytes_to_read, into))
     }
-
-    /// Reads an implementation-chosen number of bytes into `into`.
-    ///
-    /// # Errors
-    ///
-    /// This call never fails.
-    pub async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Infallible> {
-        let previous_len = into.len();
-        self.read_at_most_into(PREFERRED_READ_SIZE, into)
-            .await
-            .inspect(|result| debug_assert_eq!(previous_len + result.0, result.1.len()))
-    }
-
-    /// Reads an arbitrary number of bytes into a new [`BytesBuf`].
-    ///
-    /// # Errors
-    ///
-    /// This call never fails.
-    pub async fn read_any(&mut self) -> Result<BytesBuf, Infallible> {
-        Ok(self.read_at_most_into(PREFERRED_READ_SIZE, BytesBuf::new()).await?.1)
-    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 impl Read for FakeRead {
     type Error = Infallible;
+
+    async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+        self.read().await
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Infallible> {
+        self.read_into(into).await
+    }
 
     async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
@@ -110,17 +118,6 @@ impl Read for FakeRead {
         into: BytesBuf<A>,
     ) -> Result<(usize, BytesBuf<A>), Infallible> {
         self.read_at_most_into(len, into).await
-    }
-
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Infallible> {
-        self.read_more_into(into).await
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Infallible> {
-        self.read_any().await
     }
 }
 

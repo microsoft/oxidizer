@@ -201,6 +201,20 @@ impl TcpListener {
 /// Unified full-duplex async TCP stream.
 ///
 /// Implements [`bytesbuf_io::Read`] and [`bytesbuf_io::Write`].
+///
+/// # Choosing how to read and write
+///
+/// * **Standard request/response or sequential traffic** — call [`Read::read`] *(preferred)*
+///   and [`Write::write`] directly on the stream. Use [`Read::read_into`] or
+///   [`Read::read_at_most_into`] only when appending into an existing buffer or capping read
+///   length.
+/// * **Concurrent full-duplex traffic** — call [`into_split`](Self::into_split) to read and
+///   write simultaneously from separate tasks.
+/// * **High-throughput bulk downloads** — call
+///   [`into_concurrent_reader`](Self::into_concurrent_reader) to keep multiple receive buffers
+///   posted in flight simultaneously.
+/// * **Closing gracefully** — prefer awaiting [`shutdown`](Self::shutdown) before dropping the
+///   stream so all queued writes flush cleanly.
 #[derive(Debug)]
 pub struct TcpStream {
     inner: StreamInner,
@@ -232,7 +246,7 @@ impl TcpStreamBuilder<'_> {
         self
     }
 
-    /// Attaches a custom [`RecvPool`] used by [`Read::read_any`].
+    /// Attaches a custom [`RecvPool`] used by [`Read::read`].
     #[must_use]
     pub fn recv_pool(mut self, pool: RecvPool) -> Self {
         self.recv_pool = Some(pool);
@@ -344,9 +358,14 @@ impl TcpStream {
 
     /// Gracefully shuts down the connection asynchronously.
     ///
-    /// On Windows IOCP and Winsock RIO sockets this issues overlapped `DisconnectEx`,
-    /// flushing all queued send bytes before closing; on Linux `io_uring` it submits
-    /// `IORING_OP_SHUTDOWN`; on readiness sockets it calls `shutdown(Shutdown::Write)`.
+    /// Preferred way to finish writing and flush queued send bytes before closing.
+    ///
+    /// # Platform notes
+    ///
+    /// *Platform-specific behavior below is informational and may change in future releases.*
+    ///
+    /// Issues overlapped `DisconnectEx` on Windows IOCP/RIO, `IORING_OP_SHUTDOWN` on Linux
+    /// `io_uring`, and `Shutdown::Write` on readiness sockets.
     pub async fn shutdown(&mut self) -> io::Result<()> {
         match &mut self.inner {
             #[cfg(windows)]
@@ -361,8 +380,15 @@ impl TcpStream {
 
     /// Synchronously shuts down the write half of the TCP connection.
     ///
-    /// Prefer [`Self::shutdown`] for Winsock RIO streams, where Windows requires
-    /// overlapped `DisconnectEx` for graceful close.
+    /// Prefer [`shutdown`](Self::shutdown) in async code; use this only in synchronous
+    /// contexts where awaiting is not possible.
+    ///
+    /// # Platform notes
+    ///
+    /// *Platform-specific behavior below is informational and may change in future releases.*
+    ///
+    /// On Windows RIO sockets, graceful close requires asynchronous [`shutdown`](Self::shutdown)
+    /// (`DisconnectEx`).
     pub fn shutdown_write(&self) -> io::Result<()> {
         match &self.inner {
             #[cfg(windows)]
@@ -442,6 +468,30 @@ impl TcpStream {
 impl Read for TcpStream {
     type Error = io::Error;
 
+    async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
+        match &mut self.inner {
+            #[cfg(windows)]
+            StreamInner::Iocp(s) => s.read().await,
+            #[cfg(windows)]
+            StreamInner::Rio(s) => s.read().await,
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.read().await,
+            StreamInner::Readiness(s) => s.read().await,
+        }
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
+        match &mut self.inner {
+            #[cfg(windows)]
+            StreamInner::Iocp(s) => s.read_into(into).await,
+            #[cfg(windows)]
+            StreamInner::Rio(s) => s.read_into(into).await,
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.read_into(into).await,
+            StreamInner::Readiness(s) => s.read_into(into).await,
+        }
+    }
+
     async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         len: usize,
@@ -455,33 +505,6 @@ impl Read for TcpStream {
             #[cfg(target_os = "linux")]
             StreamInner::IoUring(s) => s.read_at_most_into(len, into).await,
             StreamInner::Readiness(s) => s.read_at_most_into(len, into).await,
-        }
-    }
-
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        match &mut self.inner {
-            #[cfg(windows)]
-            StreamInner::Iocp(s) => s.read_more_into(into).await,
-            #[cfg(windows)]
-            StreamInner::Rio(s) => s.read_more_into(into).await,
-            #[cfg(target_os = "linux")]
-            StreamInner::IoUring(s) => s.read_more_into(into).await,
-            StreamInner::Readiness(s) => s.read_more_into(into).await,
-        }
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
-        match &mut self.inner {
-            #[cfg(windows)]
-            StreamInner::Iocp(s) => s.read_any().await,
-            #[cfg(windows)]
-            StreamInner::Rio(s) => s.read_any().await,
-            #[cfg(target_os = "linux")]
-            StreamInner::IoUring(s) => s.read_any().await,
-            StreamInner::Readiness(s) => s.read_any().await,
         }
     }
 }
@@ -528,6 +551,30 @@ impl TcpReadHalf {
 impl Read for TcpReadHalf {
     type Error = io::Error;
 
+    async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
+        match &mut self.inner {
+            #[cfg(windows)]
+            ReadHalfInner::Iocp(r) => r.read().await,
+            #[cfg(windows)]
+            ReadHalfInner::Rio(r) => r.read().await,
+            #[cfg(target_os = "linux")]
+            ReadHalfInner::IoUring(r) => r.read().await,
+            ReadHalfInner::Readiness(r) => r.read().await,
+        }
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
+        match &mut self.inner {
+            #[cfg(windows)]
+            ReadHalfInner::Iocp(r) => r.read_into(into).await,
+            #[cfg(windows)]
+            ReadHalfInner::Rio(r) => r.read_into(into).await,
+            #[cfg(target_os = "linux")]
+            ReadHalfInner::IoUring(r) => r.read_into(into).await,
+            ReadHalfInner::Readiness(r) => r.read_into(into).await,
+        }
+    }
+
     async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         len: usize,
@@ -543,33 +590,6 @@ impl Read for TcpReadHalf {
             ReadHalfInner::Readiness(r) => r.read_at_most_into(len, into).await,
         }
     }
-
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        match &mut self.inner {
-            #[cfg(windows)]
-            ReadHalfInner::Iocp(r) => r.read_more_into(into).await,
-            #[cfg(windows)]
-            ReadHalfInner::Rio(r) => r.read_more_into(into).await,
-            #[cfg(target_os = "linux")]
-            ReadHalfInner::IoUring(r) => r.read_more_into(into).await,
-            ReadHalfInner::Readiness(r) => r.read_more_into(into).await,
-        }
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
-        match &mut self.inner {
-            #[cfg(windows)]
-            ReadHalfInner::Iocp(r) => r.read_any().await,
-            #[cfg(windows)]
-            ReadHalfInner::Rio(r) => r.read_any().await,
-            #[cfg(target_os = "linux")]
-            ReadHalfInner::IoUring(r) => r.read_any().await,
-            ReadHalfInner::Readiness(r) => r.read_any().await,
-        }
-    }
 }
 
 /// Write half of a split [`TcpStream`].
@@ -581,8 +601,14 @@ pub struct TcpWriteHalf {
 impl TcpWriteHalf {
     /// Gracefully shuts down the connection asynchronously.
     ///
-    /// Issues overlapped `DisconnectEx` on Windows IOCP/RIO, `IORING_OP_SHUTDOWN` on Linux `io_uring`,
-    /// and `Shutdown::Write` on readiness sockets.
+    /// Preferred way to finish writing and flush queued send bytes before closing.
+    ///
+    /// # Platform notes
+    ///
+    /// *Platform-specific behavior below is informational and may change in future releases.*
+    ///
+    /// Issues overlapped `DisconnectEx` on Windows IOCP/RIO, `IORING_OP_SHUTDOWN` on Linux
+    /// `io_uring`, and `Shutdown::Write` on readiness sockets.
     pub async fn shutdown(&mut self) -> io::Result<()> {
         match &mut self.inner {
             #[cfg(windows)]
@@ -627,10 +653,16 @@ impl Write for TcpWriteHalf {
 
 /// Pipelined concurrent TCP reader yielding chunks in order.
 ///
-/// Keeps multiple receive operations posted in the kernel simultaneously on completion
-/// backends (IOCP / RIO / `io_uring`) and yields chunks strictly in TCP stream order.
+/// Use for high-throughput streaming downloads where keeping multiple receive operations
+/// posted simultaneously improves bandwidth. Prefer calling [`Read::read`] (or
+/// [`read_next`](Self::read_next)) to consume each prefetched chunk without copying.
 ///
-/// Implements [`bytesbuf_io::Read`] directly so it composes with `ReadExt`, `DynReader`, etc.
+/// # Platform notes
+///
+/// *Platform-specific behavior below is informational and may change in future releases.*
+///
+/// Keeps multiple receives posted simultaneously on completion backends (Windows IOCP/RIO
+/// and Linux `io_uring`) and falls back to readiness reads elsewhere.
 #[derive(Debug)]
 pub struct TcpConcurrentReader {
     inner: ConcurrentReaderInner,
@@ -648,13 +680,27 @@ impl TcpConcurrentReader {
             ConcurrentReaderInner::Rio(r) => r.read_next().await,
             #[cfg(target_os = "linux")]
             ConcurrentReaderInner::IoUring(r) => r.read_next().await,
-            ConcurrentReaderInner::Readiness(r) => r.read_any().await,
+            ConcurrentReaderInner::Readiness(r) => r.read().await,
         }
     }
 }
 
 impl Read for TcpConcurrentReader {
     type Error = io::Error;
+
+    async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
+        self.read_next().await
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        mut into: BytesBuf<A>,
+    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
+        let next = self.read_next().await?;
+        let n = next.len();
+        into.put_bytes(next.into_view());
+        Ok((n, into))
+    }
 
     async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
@@ -669,19 +715,5 @@ impl Read for TcpConcurrentReader {
             into.put_slice(s);
         }
         Ok((take, into))
-    }
-
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        mut into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        let next = self.read_next().await?;
-        let n = next.len();
-        into.put_bytes(next.into_view());
-        Ok((n, into))
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
-        self.read_next().await
     }
 }

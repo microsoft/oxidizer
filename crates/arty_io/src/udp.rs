@@ -32,6 +32,14 @@ enum UdpInner {
 }
 
 /// Unified async UDP socket.
+///
+/// # Choosing a receive method
+///
+/// * **[`recv_from`](Self::recv_from) *(preferred default)*** — receives one datagram into a
+///   runtime-managed pooled buffer without per-packet allocation.
+/// * **[`recv_from_into`](Self::recv_from_into)** — receives one datagram directly into a
+///   caller-supplied [`BytesBuf`] (use when appending into an existing buffer or targeting a
+///   custom [`Allocator`]).
 #[derive(Debug)]
 pub struct UdpSocket {
     inner: UdpInner,
@@ -119,7 +127,8 @@ impl UdpSocket {
 
     /// Receives one datagram into a pooled [`BytesView`].
     ///
-    /// Returns `(payload, peer_addr)` backed by a zero-allocation receive pool slot.
+    /// Preferred default for receiving datagrams: returns `(payload, peer_addr)` backed by a
+    /// runtime-managed receive pool slot.
     pub async fn recv_from(&mut self) -> io::Result<(BytesView, SocketAddr)> {
         match &mut self.inner {
             #[cfg(windows)]
@@ -133,6 +142,8 @@ impl UdpSocket {
     }
 
     /// Receives one datagram directly into `into`.
+    ///
+    /// Use when appending into an existing [`BytesBuf`] or reading into a custom [`Allocator`].
     pub async fn recv_from_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         into: BytesBuf<A>,

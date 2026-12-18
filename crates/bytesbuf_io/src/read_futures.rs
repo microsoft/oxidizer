@@ -25,7 +25,7 @@ use crate::Read;
 /// Robust code working with untrusted sources should take precautions such as only processing
 /// read data when either a time or length threshold is reached and reusing buffers that
 /// have remaining capacity, appending additional data to existing buffers using
-/// [`read_more_into()`][crate::Read::read_more_into] instead of reserving new buffers
+/// [`read_into()`][crate::Read::read_into] instead of reserving new buffers
 /// for each read operation.
 pub struct ReadAsFuturesStream<S>
 where
@@ -82,7 +82,7 @@ where
             active_read
         } else {
             let inner = &mut *this.inner;
-            let future = async move { inner.read_any().await };
+            let future = async move { inner.read().await };
             let boxed_future = Box::pin(future);
 
             // SAFETY: We overwrite the lifetime of the future to 'static because in reality we

@@ -33,7 +33,7 @@ mod testing_fake_read {
             assert_eq!(payload.get_byte(), 2);
             assert_eq!(payload.get_byte(), 3);
 
-            let final_read = read_stream.read_any().await.unwrap();
+            let final_read = read_stream.read().await.unwrap();
             assert_eq!(final_read.len(), 0);
         });
     }
@@ -44,28 +44,28 @@ mod testing_fake_read {
             let test_data = BytesView::copied_from_slice(b"Hello, world!");
             let mut read_stream = FakeRead::builder().contents(test_data).max_read_size(nz!(2)).build();
 
-            let mut payload = Read::read_any(&mut read_stream).await.unwrap().consume_all();
+            let mut payload = Read::read(&mut read_stream).await.unwrap().consume_all();
             assert_eq!(payload.len(), 2);
             assert_eq!(payload.get_byte(), b'H');
             assert_eq!(payload.get_byte(), b'e');
 
-            payload = read_stream.read_any().await.unwrap().consume_all();
+            payload = read_stream.read().await.unwrap().consume_all();
             assert_eq!(payload, b"ll");
-            payload = read_stream.read_any().await.unwrap().consume_all();
+            payload = read_stream.read().await.unwrap().consume_all();
             assert_eq!(payload, b"o,");
-            payload = read_stream.read_any().await.unwrap().consume_all();
+            payload = read_stream.read().await.unwrap().consume_all();
             assert_eq!(payload, b" w");
-            payload = read_stream.read_any().await.unwrap().consume_all();
+            payload = read_stream.read().await.unwrap().consume_all();
             assert_eq!(payload, b"or");
-            payload = read_stream.read_any().await.unwrap().consume_all();
+            payload = read_stream.read().await.unwrap().consume_all();
             assert_eq!(payload, b"ld");
-            payload = read_stream.read_any().await.unwrap().consume_all();
+            payload = read_stream.read().await.unwrap().consume_all();
             assert_eq!(payload, b"!");
         });
     }
 
     #[test]
-    fn read_more() {
+    fn read_into_appends_to_buffer() {
         async_test(async || {
             let test_data = BytesView::copied_from_slice(b"Hello, world!");
             let mut read_stream = FakeRead::builder().contents(test_data.clone()).max_read_size(nz!(2)).build();
@@ -74,7 +74,7 @@ mod testing_fake_read {
 
             loop {
                 let previous_len = payload_buffer.len();
-                let (bytes_read, new_payload_buffer) = read_stream.read_more_into(payload_buffer).await.unwrap();
+                let (bytes_read, new_payload_buffer) = read_stream.read_into(payload_buffer).await.unwrap();
                 payload_buffer = new_payload_buffer;
                 assert_eq!(previous_len + bytes_read, payload_buffer.len());
                 if bytes_read == 0 {
