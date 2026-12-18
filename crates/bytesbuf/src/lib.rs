@@ -51,7 +51,7 @@
 //! # let mut incoming = BytesView::from_static(b"HDR!payload");
 //! let header = incoming.range(..4); // zero-copy slice
 //! incoming.advance(4); // strip header zero-copy
-//!     
+//!
 //! # assert_eq!(header, b"HDR!");
 //! # assert_eq!(incoming, b"payload");
 //! ```
@@ -74,17 +74,19 @@
 //! let mut buf = BytesBuf::with_capacity_in(64, sink_alloc);
 //! buf.put_slice(b"response body");
 //! let view = buf.into_view(); // zero-copy write into sink
-//!     
+//!
 //! # assert_eq!(view, b"response body");
 //! ```
 //!
-//! ## Writing library functions that transform bytes
+//! ## Writing bounded transforms and streaming chunk by chunk
 //!
-//! Library functions that read and emit bytes should accept [`BytesView`] for read-only input
-//! (non-generic and `'static`) and `&mut BytesBuf<A>` when writing into a caller-supplied
-//! output buffer. Because `A` is generic over [`Allocator`](core::alloc::Allocator), callers
-//! using `Global`, custom arenas, or registered I/O slabs keep full control over where output
-//! lives with zero dynamic dispatch or extra copies.
+//! When one input chunk produces a bounded amount of output (such as framing, encryption, or
+//! 1:1 transforms), accept [`BytesView`] for read-only input and `&mut BytesBuf<A>` for output.
+//! Because `A` is generic over [`Allocator`](core::alloc::Allocator), callers keep full control
+//! over where output lives with zero dynamic dispatch. To stream gigabytes in constant memory,
+//! reuse a single output buffer and drain it after each chunk with
+//! [`consume_all`](BytesBuf::consume_all), which detaches filled bytes as a [`BytesView`]
+//! zero-copy while keeping unused spare capacity for the next chunk.
 //!
 //! ```
 //! # use std::alloc::Allocator;
@@ -93,23 +95,31 @@
 //!     out.put_u32_be(payload.len() as u32);
 //!     out.put_bytes(payload); // zero-copy append
 //! }
-//! # let mut out = BytesBuf::new();
-//! # frame(BytesView::from_static(b"hi"), &mut out);
-//! # assert_eq!(out.into_view(), b"\x00\x00\x00\x02hi");
+//!
+//! # let chunks = [BytesView::from_static(b"hi")];
+//! let mut out = BytesBuf::new();
+//! for chunk in chunks {
+//!     frame(chunk, &mut out);
+//!     let ready = out.consume_all(); // flush chunk zero-copy; keep spare capacity
+//!     
+//! #   assert_eq!(ready, b"\x00\x00\x00\x02hi");
+//! }
 //! ```
 //!
-//! ## Storing an allocator in non-generic builders
+//! ## Building stateful or expanding streaming codecs
 //!
-//! Public structs that should not expose a generic allocator parameter — such as compression
-//! resource pools, HTTP body builders, or serialization codecs — should accept any
-//! `impl Allocator + Send + Sync + 'static` in their constructor and store a
-//! [`BufferAllocator`](alloc::BufferAllocator). Reading
-//! [`preferred_block_size`](alloc::BufferAllocator::preferred_block_size) lets streaming
-//! libraries default their output chunk size to match the backing slab automatically, falling
-//! back to a sensible default (such as 64 KiB) when no hint is present.
+//! When one input chunk can expand into arbitrarily many output bytes (such as decompression,
+//! compression, or streaming parsers), appending everything into `&mut BytesBuf<A>` would allow
+//! unbounded memory growth before the caller can flush. Instead, accept any
+//! `impl Allocator + Send + Sync + 'static` in your constructor, store a
+//! [`BufferAllocator`](alloc::BufferAllocator), and yield one bounded [`BytesView`] chunk at a
+//! time (via a pull method, stream, or `Read`/`Write` adapter) sized to
+//! [`preferred_block_size`](alloc::BufferAllocator::preferred_block_size). Consumer backpressure
+//! then keeps live memory bounded to a single chunk across arbitrary stream lengths.
 //!
 //! ```
 //! # use std::alloc::Allocator;
+//! # use bytesbuf::{BytesBuf, BytesView};
 //! # use bytesbuf::alloc::BufferAllocator;
 //! pub struct Codec {
 //!     alloc: BufferAllocator,
@@ -121,10 +131,14 @@
 //!         let chunk_size = alloc.preferred_block_size().map_or(65_536, |n| n.get());
 //!         Self { alloc, chunk_size }
 //!     }
+//!     pub fn next_chunk(&mut self, src: &[u8]) -> BytesView {
+//!         let mut buf = BytesBuf::with_capacity_in(self.chunk_size, self.alloc.clone());
+//!         buf.put_slice(&src[..src.len().min(self.chunk_size)]);
+//!         buf.into_view() // yield one bounded chunk under caller backpressure
+//!     }
 //! }
-//! # let c = Codec::new_in(BufferAllocator::global());
-//! # assert_eq!(c.chunk_size, 65_536);
-//! # assert!(c.alloc.is_global());
+//! # let mut c = Codec::new_in(BufferAllocator::global());
+//! # assert_eq!(c.next_chunk(b"abc"), b"abc");
 //! ```
 
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/bytesbuf/logo.png")]

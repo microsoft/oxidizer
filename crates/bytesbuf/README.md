@@ -55,7 +55,7 @@ memory remains eligible for zero-copy transmission downstream.
 ```rust
 let header = incoming.range(..4); // zero-copy slice
 incoming.advance(4); // strip header zero-copy
-    
+
 ```
 
 ### Allocating buffers for an I/O sink
@@ -73,33 +73,43 @@ is split automatically across multiple slab-sized spans.
 let mut buf = BytesBuf::with_capacity_in(64, sink_alloc);
 buf.put_slice(b"response body");
 let view = buf.into_view(); // zero-copy write into sink
-    
+
 ```
 
-### Writing library functions that transform bytes
+### Writing bounded transforms and streaming chunk by chunk
 
-Library functions that read and emit bytes should accept [`BytesView`][__link21] for read-only input
-(non-generic and `'static`) and `&mut BytesBuf<A>` when writing into a caller-supplied
-output buffer. Because `A` is generic over [`Allocator`][__link22], callers
-using `Global`, custom arenas, or registered I/O slabs keep full control over where output
-lives with zero dynamic dispatch or extra copies.
+When one input chunk produces a bounded amount of output (such as framing, encryption, or
+1:1 transforms), accept [`BytesView`][__link21] for read-only input and `&mut BytesBuf<A>` for output.
+Because `A` is generic over [`Allocator`][__link22], callers keep full control
+over where output lives with zero dynamic dispatch. To stream gigabytes in constant memory,
+reuse a single output buffer and drain it after each chunk with
+[`consume_all`][__link23], which detaches filled bytes as a [`BytesView`][__link24]
+zero-copy while keeping unused spare capacity for the next chunk.
 
 ```rust
 pub fn frame<A: Allocator + Clone + Send + 'static>(payload: BytesView, out: &mut BytesBuf<A>) {
     out.put_u32_be(payload.len() as u32);
     out.put_bytes(payload); // zero-copy append
 }
+
+let mut out = BytesBuf::new();
+for chunk in chunks {
+    frame(chunk, &mut out);
+    let ready = out.consume_all(); // flush chunk zero-copy; keep spare capacity
+    
+}
 ```
 
-### Storing an allocator in non-generic builders
+### Building stateful or expanding streaming codecs
 
-Public structs that should not expose a generic allocator parameter — such as compression
-resource pools, HTTP body builders, or serialization codecs — should accept any
-`impl Allocator + Send + Sync + 'static` in their constructor and store a
-[`BufferAllocator`][__link23]. Reading
-[`preferred_block_size`][__link24] lets streaming
-libraries default their output chunk size to match the backing slab automatically, falling
-back to a sensible default (such as 64 KiB) when no hint is present.
+When one input chunk can expand into arbitrarily many output bytes (such as decompression,
+compression, or streaming parsers), appending everything into `&mut BytesBuf<A>` would allow
+unbounded memory growth before the caller can flush. Instead, accept any
+`impl Allocator + Send + Sync + 'static` in your constructor, store a
+[`BufferAllocator`][__link25], and yield one bounded [`BytesView`][__link26] chunk at a
+time (via a pull method, stream, or `Read`/`Write` adapter) sized to
+[`preferred_block_size`][__link27]. Consumer backpressure
+then keeps live memory bounded to a single chunk across arbitrary stream lengths.
 
 ```rust
 pub struct Codec {
@@ -112,6 +122,11 @@ impl Codec {
         let chunk_size = alloc.preferred_block_size().map_or(65_536, |n| n.get());
         Self { alloc, chunk_size }
     }
+    pub fn next_chunk(&mut self, src: &[u8]) -> BytesView {
+        let mut buf = BytesBuf::with_capacity_in(self.chunk_size, self.alloc.clone());
+        buf.put_slice(&src[..src.len().min(self.chunk_size)]);
+        buf.into_view() // yield one bounded chunk under caller backpressure
+    }
 }
 ```
 
@@ -121,7 +136,7 @@ impl Codec {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbkQJgdk4bkr4bFUHaAGAMW2EbBHdN6SHcDCYbHx8dV73IUJNhZIGCaGJ5dGVzYnVmZjAuMTYuMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbQlT5ty2MtIUba7dlbdO7jGwbb5TQSv4NFfIbwy6NBEPXPMlhZIGCaGJ5dGVzYnVmZjAuMTYuMQ
  [__link0]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
  [__link1]: https://doc.rust-lang.org/stable/core/?search=alloc::Allocator
  [__link10]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::MemoryGuard
@@ -138,8 +153,11 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link20]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
  [__link21]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
  [__link22]: https://doc.rust-lang.org/stable/core/?search=alloc::Allocator
- [__link23]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
- [__link24]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
+ [__link23]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::consume_all
+ [__link24]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link25]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
+ [__link26]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link27]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
  [__link3]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/alloc/index.html
  [__link4]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
  [__link5]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/buf/index.html
