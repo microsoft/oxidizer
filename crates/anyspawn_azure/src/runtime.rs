@@ -168,7 +168,8 @@ impl AbortableTask for RuntimeTask {
 /// only in the nonempty entries of `PATH`: not in the current directory for an
 /// empty entry, and not in default directories if `PATH` is not set. The first
 /// executable file found starts; if it cannot start, for example because its
-/// interpreter is missing, later entries are not tried.
+/// interpreter is missing, later entries are not tried. The status of a
+/// command that a signal stopped never reports a core dump.
 ///
 /// Error messages show the arguments as `***`.
 #[cfg(any(test, feature = "azure-identity"))]
