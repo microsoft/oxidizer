@@ -1,16 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Fragment-retaining redaction recipe with overlay-merge support.
+//! Reusable redaction recipe for building [`RedactionEngine`] instances.
 //!
-//! [`RedactionPolicy`] holds the (`DataClass`, [`Redactor`]) entries used to
-//! construct a fresh [`RedactionEngine`] per destination. Unlike an opaque
-//! `RedactionEngine`, a `RedactionPolicy` can be **overlaid** onto another —
-//! the [`Builder`](crate::Builder) merges the sink-level
-//! baseline with each destination's overlay (set via
-//! [`MetricDestinationExt`](crate::MetricDestinationExt::extend_redaction) and
-//! [`LogDestinationExt`](crate::LogDestinationExt::extend_redaction)) and produces
-//! one engine per destination. Overlay entries win on `DataClass` conflict.
+//! [`RedactionPolicy`] holds the (`DataClass`, [`Redactor`]) entries used by
+//! [`Builder`](crate::Builder) and [`ProcessorBuilder`](crate::ProcessorBuilder)
+//! to construct the [`RedactionEngine`] instances for log and metric processors.
 
 use std::collections::HashMap;
 
@@ -21,11 +16,8 @@ use performables::arc::Arc;
 ///
 /// Construct with [`RedactionPolicy::new`] and add entries with
 /// [`class`](Self::class). Pass to
-/// [`Builder::redaction`](crate::Builder::redaction) for the
-/// sink-level baseline, or to
-/// [`MetricDestinationExt`](crate::MetricDestinationExt::extend_redaction) and
-///  [`LogDestinationExt`](crate::LogDestinationExt::extend_redaction)
-/// to overlay it on top of the baseline for one destination.
+/// [`Builder::redaction`](crate::Builder::redaction) or
+/// [`ProcessorBuilder::redaction`](crate::ProcessorBuilder::redaction).
 ///
 /// Cloning a policy is cheap — the inner redactor instances are shared via
 /// `Arc`.
@@ -36,18 +28,15 @@ use performables::arc::Arc;
 /// use data_privacy::DataClass;
 /// use data_privacy::simple_redactor::SimpleRedactor;
 /// use observed_destination_stdout::stdout_logs;
-/// use observed_otel::{LogDestinationExt, RedactionPolicy};
+/// use observed_otel::RedactionPolicy;
 ///
 /// const PUBLIC: DataClass = DataClass::new("test", "public");
-/// const DEBUG: DataClass = DataClass::new("test", "debug");
 ///
-/// let baseline = RedactionPolicy::new().class(PUBLIC, SimpleRedactor::new());
-///
-/// let debug_overlay = RedactionPolicy::new().class(DEBUG, SimpleRedactor::new());
+/// let policy = RedactionPolicy::new().class(PUBLIC, SimpleRedactor::new());
 ///
 /// let sink = observed_otel::builder()
-///     .redaction(baseline)
-///     .log(stdout_logs().extend_redaction(debug_overlay))
+///     .redaction(policy)
+///     .log(stdout_logs())
 ///     .build()?;
 /// # Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
 /// ```
@@ -67,10 +56,7 @@ impl RedactionPolicy {
 
     /// Adds a per-class redactor. Only one redactor can be active per
     /// `DataClass`: if `class` is called more than once with the same
-    /// `DataClass` on a single policy, the last call wins. The same rule
-    /// applies across layers — when this policy is later overlaid on top of
-    /// another (or vice versa), entries added on the overlay win on
-    /// `DataClass` conflict.
+    /// `DataClass` on a single policy, the last call wins.
     #[must_use]
     pub fn class(mut self, data_class: impl IntoDataClass, redactor: impl Redactor + Send + Sync + 'static) -> Self {
         self.classes.insert(
@@ -81,12 +67,14 @@ impl RedactionPolicy {
     }
 
     /// Constructs a fresh [`RedactionEngine`] from this policy's class
-    /// entries. Use as an escape hatch when a caller needs a concrete
-    /// engine; the framework's destination builders call this internally
-    /// (with overlay merging) and don't require callers to invoke it.
+    /// entries.
     #[must_use]
     pub fn build(&self) -> RedactionEngine {
-        engine_from_layers(self, None)
+        let mut builder = RedactionEngine::builder();
+        for (dc, redactor) in &self.classes {
+            builder = builder.add_class_redactor(dc.clone(), ArcRedactor(Arc::clone(redactor)));
+        }
+        builder.build()
     }
 }
 
@@ -110,21 +98,6 @@ impl Redactor for ArcRedactor {
     fn redact(&self, data_class: &DataClass, value: &str, output: &mut dyn std::fmt::Write) -> std::fmt::Result {
         self.0.redact(data_class, value, output)
     }
-}
-
-/// Builds a fresh [`RedactionEngine`] from a baseline policy plus an optional
-/// overlay. Entries are deduplicated by `DataClass` here (overlay entries win
-/// on conflict) before being registered with the upstream builder.
-pub(crate) fn engine_from_layers(baseline: &RedactionPolicy, overlay: Option<&RedactionPolicy>) -> RedactionEngine {
-    let mut merged = baseline.classes.clone();
-    if let Some(overlay) = overlay {
-        merged.extend(overlay.classes.iter().map(|(dc, redactor)| (dc.clone(), Arc::clone(redactor))));
-    }
-    let mut builder = RedactionEngine::builder();
-    for (dc, redactor) in merged {
-        builder = builder.add_class_redactor(dc, ArcRedactor(redactor));
-    }
-    builder.build()
 }
 
 #[cfg(test)]
@@ -178,27 +151,6 @@ mod tests {
     }
 
     #[test]
-    fn overlay_entry_wins_on_conflict() {
-        let baseline = RedactionPolicy::new().class(DC_A, SimpleRedactor::with_mode(SimpleRedactorMode::Erase));
-        let overlay = RedactionPolicy::new().class(DC_A, SimpleRedactor::with_mode(SimpleRedactorMode::Passthrough));
-
-        let merged = engine_from_layers(&baseline, Some(&overlay));
-        assert_eq!(redact(&merged, &DC_A, "secret"), "secret");
-    }
-
-    #[test]
-    fn overlay_entry_for_unrelated_class_does_not_disturb_baseline() {
-        let baseline = RedactionPolicy::new().class(DC_A, SimpleRedactor::with_mode(SimpleRedactorMode::Passthrough));
-        let overlay = RedactionPolicy::new().class(DC_B, SimpleRedactor::with_mode(SimpleRedactorMode::Erase));
-
-        let merged = engine_from_layers(&baseline, Some(&overlay));
-        // Baseline still applies to DC_A.
-        assert_eq!(redact(&merged, &DC_A, "secret"), "secret");
-        // Overlay applies to DC_B.
-        assert_eq!(redact(&merged, &DC_B, "secret"), "");
-    }
-
-    #[test]
     fn duplicate_class_within_single_policy_keeps_last_write() {
         // Only one redactor is active per DataClass; the second `.class()`
         // call for DC_A overrides the first.
@@ -206,13 +158,6 @@ mod tests {
             .class(DC_A, SimpleRedactor::with_mode(SimpleRedactorMode::Erase))
             .class(DC_A, SimpleRedactor::with_mode(SimpleRedactorMode::Passthrough));
         let engine = policy.build();
-        assert_eq!(redact(&engine, &DC_A, "secret"), "secret");
-    }
-
-    #[test]
-    fn no_overlay_yields_baseline_only() {
-        let baseline = RedactionPolicy::new().class(DC_A, SimpleRedactor::with_mode(SimpleRedactorMode::Passthrough));
-        let engine = engine_from_layers(&baseline, None);
         assert_eq!(redact(&engine, &DC_A, "secret"), "secret");
     }
 }
