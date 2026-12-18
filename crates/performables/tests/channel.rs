@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use performables::sync::channel::{Receiver, Sender, bounded, bounded_lazy, oneshot, unbounded, watch};
 use performables_testing::waker as waker_support;
-use testing::{execute_or_abandon, is_mutation_testing};
+use testing::{execute_or_abandon, watchdogs_disabled};
 use waker_support::clone_hook_waker;
 
 #[cfg(miri)]
@@ -48,7 +48,7 @@ fn test_waker(counter: &Arc<WakeCounter>) -> Waker {
 }
 
 fn block_on<F: Future>(future: F) -> F::Output {
-    let deadline = (!is_mutation_testing()).then(|| Instant::now() + TEST_DEADLINE);
+    let deadline = (!watchdogs_disabled()).then(|| Instant::now() + TEST_DEADLINE);
     let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);

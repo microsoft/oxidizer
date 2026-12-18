@@ -19,7 +19,7 @@ use performables_testing::{serializer as serializer_support, waker as waker_supp
 use serde::de::value::{Error as ValueError, U64Deserializer};
 use serde::{Deserialize, Serialize};
 use serializer_support::ValueSerializer;
-use testing::{execute_or_abandon, is_mutation_testing};
+use testing::{execute_or_abandon, watchdogs_disabled};
 use waker_support::clone_hook_waker;
 
 type Mutex<T> = mutex::Mutex<T, sync::Async>;
@@ -74,7 +74,7 @@ fn waker(counter: &StdArc<WakeCounter>) -> Waker {
 }
 
 fn block_on<F: Future>(future: F) -> F::Output {
-    let deadline = (!is_mutation_testing()).then(|| Instant::now() + TEST_DEADLINE);
+    let deadline = (!watchdogs_disabled()).then(|| Instant::now() + TEST_DEADLINE);
     let waker = Waker::from(StdArc::new(ThreadWaker(std::thread::current())));
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);

@@ -1343,7 +1343,13 @@ fn retired_rings() -> std::sync::MutexGuard<'static, RetiredRings> {
 }
 
 fn register_retired_ring(recorder: &'static ThreadRecorder, ring_bytes: usize) {
-    register_retired_ring_with_budget(recorder, ring_bytes, RETIRED_RING_BUDGET_BYTES);
+    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "register_retired_ring_with_budget returns unit.")]
+    register_retired_ring_with_budget(
+        recorder,
+        ring_bytes,
+        // #[gamma::skip(expr.decrement, expr.increment, tag = "equivalent", reason = "Every ring_bytes is a multiple of size_of::<Slot>() * MIN_EVENT_CAPACITY_PER_THREAD, so adjusting RETIRED_RING_BUDGET_BYTES by 1 cannot change eviction.")]
+        RETIRED_RING_BUDGET_BYTES,
+    );
 }
 
 fn register_retired_ring_with_budget(recorder: &'static ThreadRecorder, ring_bytes: usize, budget: usize) {
@@ -2878,6 +2884,37 @@ mod tests {
         recorder.release_ring_locked();
         assert_eq!(retired_rings().allocated_bytes, 0);
         assert!(retired_rings().rings.is_empty());
+        *retired_rings() = saved;
+    }
+
+    #[test]
+    fn retired_budget_retains_multiple_rings_within_budget() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let first_owner = OwnedRecorder::new();
+        let second_owner = OwnedRecorder::new();
+        let saved = {
+            let mut retired = retired_rings();
+            std::mem::replace(
+                &mut *retired,
+                RetiredRings {
+                    rings: VecDeque::new(),
+                    allocated_bytes: 0,
+                },
+            )
+        };
+        let ring_bytes = MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>();
+        let budget = 2 * ring_bytes;
+
+        register_retired_ring_with_budget(first_owner.recorder, ring_bytes, budget);
+        register_retired_ring_with_budget(second_owner.recorder, ring_bytes, budget);
+
+        let retired = retired_rings();
+        assert_eq!(retired.rings.len(), 2);
+        assert_eq!(retired.allocated_bytes, 2 * ring_bytes);
+        drop(retired);
+
+        first_owner.recorder.release_ring_locked();
+        second_owner.recorder.release_ring_locked();
         *retired_rings() = saved;
     }
 

@@ -371,12 +371,8 @@ impl Worker {
         self.begin_shutdown();
         // Final task cancellation can register a timer after the cycle sample.
         let now = self.cycle_clock.instant();
-        self.advance_final_timers_at(now);
-        ControlFlow::Break(())
-    }
-
-    fn advance_final_timers_at(&mut self, now: Instant) {
         _ = self.clock_driver.advance_timers(now);
+        ControlFlow::Break(())
     }
 
     fn process_system_commands(&mut self) -> Option<bool> {
@@ -2114,12 +2110,13 @@ mod tests {
         let mut timer = clock.delay(duration);
         let waker = Waker::from(Arc::into_std_arc(Arc::new(PanicWake)));
         assert!(Pin::new(&mut timer).poll(&mut std::task::Context::from_waker(&waker)).is_pending());
-        let due = clock.instant() + duration;
         // Forgetting a timer is legal and avoids a second panic from the poisoned timer lock.
         std::mem::forget(timer);
+        let control = ClockControl::new().auto_advance_timers(false);
+        worker.cycle_clock = control.to_simple_clock();
+        control.advance(Duration::from_secs(1));
 
-        worker.begin_shutdown();
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.advance_final_timers_at(due)));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.finish_shutdown()));
         assert_eq!(*outcome.unwrap_err().downcast::<&str>().unwrap(), "final timer callback");
         drop(commands);
     }

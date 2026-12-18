@@ -47,7 +47,7 @@ pub(super) fn accept_bounded(listener: &Listener) -> Connection {
 }
 
 pub(super) fn accept_bounded_while(listener: &Listener, mut should_abort: impl FnMut() -> bool) -> Connection {
-    let deadline = if testing::is_mutation_testing() {
+    let deadline = if testing::watchdogs_disabled() {
         None
     } else {
         Some(Instant::now() + testing::TEST_TIMEOUT)
@@ -68,7 +68,7 @@ pub(super) fn accept_bounded_while(listener: &Listener, mut should_abort: impl F
 }
 
 pub(super) fn recv_worker<T>(receiver: &performables::sync::channel::Receiver<T>) -> T {
-    if testing::is_mutation_testing() {
+    if testing::watchdogs_disabled() {
         receiver.recv().expect("fixture did not complete")
     } else {
         receiver.recv_timeout(testing::TEST_TIMEOUT).expect("fixture did not complete")
