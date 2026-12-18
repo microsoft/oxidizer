@@ -766,7 +766,13 @@ fn build_with_providers_returns_none_without_destinations() {
     assert_eq!(built.sink().id().label(), "no-destinations");
     assert!(built.meter_provider().is_none());
     assert!(built.logger_provider().is_none());
-    assert!(format!("{built:?}").contains("SinkWithProviders"));
+    assert_eq!(
+        format!("{built:?}"),
+        format!(
+            "SinkWithProviders {{ sink: {:?}, meter_provider: None, logger_provider: None }}",
+            built.sink()
+        )
+    );
 
     let sink = built.into_sink();
     assert_eq!(sink.id().label(), "no-destinations");
@@ -961,6 +967,9 @@ fn default_seconds_histogram_view_applies_only_to_seconds_histograms() {
     use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
 
     const EXPECTED_SECONDS_BOUNDARIES: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0];
+    const OTEL_DEFAULT_HISTOGRAM_BOUNDARIES: &[f64] = &[
+        0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 250.0, 500.0, 750.0, 1000.0, 2500.0, 5000.0, 7500.0, 10000.0,
+    ];
 
     #[event("test.seconds_latency")]
     #[histogram(latency_s, name = "observed.latency", unit = "s")]
@@ -1011,9 +1020,9 @@ fn default_seconds_histogram_view_applies_only_to_seconds_histograms() {
     assert_eq!(http_point.bounds().collect::<Vec<_>>(), EXPECTED_SECONDS_BOUNDARIES);
     assert_eq!(http_point.min(), Some(0.012));
     assert_eq!(http_point.max(), Some(0.012));
-    assert_ne!(
+    assert_eq!(
         find_histogram("request.duration.ms").bounds().collect::<Vec<_>>(),
-        EXPECTED_SECONDS_BOUNDARIES
+        OTEL_DEFAULT_HISTOGRAM_BOUNDARIES
     );
 
     let counter = metrics
