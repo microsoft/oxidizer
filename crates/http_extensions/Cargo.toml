@@ -60,7 +60,7 @@ test-util = ["tick/test-util"]
 
 [dependencies]
 bytes = { workspace = true, features = ["std"] }
-bytesbuf = { workspace = true, features = ["bytes-compat", "std"] }
+bytesbuf = { workspace = true, features = ["bytes", "std"] }
 derive_more = { workspace = true, features = ["debug"] }
 futures = { workspace = true, features = ["std"] }
 http = { workspace = true }
@@ -81,7 +81,7 @@ tick = { workspace = true }
 alloc_tracker = { workspace = true }
 argh = { workspace = true }
 benchmarking = { path = "../benchmarking" }
-bytesbuf = { path = "../bytesbuf", features = ["bytes-compat", "test-util"] }
+bytesbuf = { path = "../bytesbuf", features = ["bytes", "test-util"] }
 criterion = { workspace = true }
 futures = { workspace = true, features = ["std", "executor"] }
 hyper = { workspace = true, features = ["client", "http1"] }

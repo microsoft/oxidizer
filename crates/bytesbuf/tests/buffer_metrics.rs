@@ -24,7 +24,7 @@ fn view_metrics_report_exact_counts_and_conversion_paths() {
     assert_eq!(combined.to_vec(), [1, 2, 3, 4, 5]);
     let actual = metric("bytesbuf_view_created_spans");
     assert_eq!((actual.0 - created.0, actual.1 - created.1), (1, 2));
-    #[cfg(feature = "bytes-compat")]
+    #[cfg(feature = "bytes")]
     {
         let shared = metric("bytesbuf_view_to_bytes_shared");
         let copied = metric("bytesbuf_view_to_bytes_copied");

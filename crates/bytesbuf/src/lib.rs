@@ -20,7 +20,7 @@
 //! * **`std`** *(enabled by default)* enables [`std::io::Read`], [`std::io::BufRead`],
 //!   [`std::io::Write`], and `nm` metrics. Disable for `#![no_std]` environments
 //!   (requires `alloc` and pointer-width atomics).
-//! * **`bytes-compat`** enables interoperability with the `bytes` crate (`Buf`, `BufMut`,
+//! * **`bytes`** enables interoperability with the `bytes` crate (`Buf`, `BufMut`,
 //!   `From<Bytes>`, `to_bytes()`).
 //! * **`seismograph`** enables lazy logical buffer identities for I/O recording and implies `std`.
 //! * **`test-util`** enables test utilities and implies `std`.
@@ -46,7 +46,7 @@ extern crate alloc as std_alloc;
 mod block;
 mod buf_put;
 mod bytes_buf;
-#[cfg(any(test, feature = "bytes-compat"))]
+#[cfg(any(test, feature = "bytes"))]
 mod bytes_compat;
 mod bytes_view;
 mod constants;

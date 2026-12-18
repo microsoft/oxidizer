@@ -3,7 +3,7 @@
 
 use std::alloc::Allocator;
 
-#[cfg(feature = "json")]
+#[cfg(any(feature = "json", test))]
 use bytesbuf::BytesBuf;
 use bytesbuf::BytesView;
 use bytesbuf::alloc::DynAllocator;

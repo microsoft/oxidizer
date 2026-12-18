@@ -3,7 +3,7 @@
 
 //! Conversions between `BytesView`, `BytesBuf`, `Vec<u8>`, `Box<[u8]>`, `String`, and `bytes::Bytes`.
 
-#![cfg(feature = "bytes-compat")]
+#![cfg(feature = "bytes")]
 
 use bytes::{Buf, BufMut, Bytes};
 use bytesbuf::{BytesBuf, BytesView};

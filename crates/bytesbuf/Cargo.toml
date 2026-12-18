@@ -38,7 +38,7 @@ std = [
     "bytes?/std",
 ]
 # Interoperability with the `bytes` crate.
-bytes-compat = ["dep:bytes"]
+bytes = ["dep:bytes"]
 seismograph = ["std", "dep:seismograph_io"]
 test-util = ["std"]
 
@@ -79,19 +79,19 @@ required-features = ["std"]
 
 [[test]]
 name = "conversions"
-required-features = ["bytes-compat"]
+required-features = ["bytes"]
 
 [[test]]
 name = "buffer_metrics"
-required-features = ["std", "bytes-compat"]
+required-features = ["std", "bytes"]
 
 [[test]]
 name = "segmented_views"
-required-features = ["seismograph", "bytes-compat"]
+required-features = ["seismograph", "bytes"]
 
 [[test]]
 name = "buffer_boundaries"
-required-features = ["bytes-compat"]
+required-features = ["bytes"]
 
 [[test]]
 name = "views"

@@ -183,7 +183,7 @@ fn spare_split_writes_disjoint_tail_bytes() {
     assert_eq!(tail.peek().to_vec(), vec![0x71; split_len]);
 }
 
-#[cfg(feature = "bytes-compat")]
+#[cfg(feature = "bytes")]
 #[test]
 fn bytes_buf_copy_preserves_tail_and_empty_destination() {
     for width in [1, 3, 8] {
@@ -197,7 +197,7 @@ fn bytes_buf_copy_preserves_tail_and_empty_destination() {
     }
 }
 
-#[cfg(feature = "bytes-compat")]
+#[cfg(feature = "bytes")]
 #[test]
 fn vectored_chunks_fill_exactly_the_available_output_slots() {
     for width in [1, 2, 5] {
