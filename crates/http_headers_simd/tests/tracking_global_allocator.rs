@@ -3,6 +3,11 @@
 
 //! Verifies `TrackingAllocator` installed as the process `#[global_allocator]`.
 
+// Wrapping `std::alloc::System` in a custom `#[global_allocator]` triggers a known
+// Windows Miri Stacked Borrows false positive in `std::sys::alloc::windows::dealloc`
+// for over-aligned allocations inside libtest. Unit tests in `tracking.rs` retain
+// direct Miri coverage of `TrackingAllocator`'s `GlobalAlloc` methods.
+#![cfg(not(miri))]
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 
 use std::alloc::{GlobalAlloc, Layout};
