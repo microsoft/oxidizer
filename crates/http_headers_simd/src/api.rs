@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn either_byte_search_matches_scalar_across_boundaries() {
-        let lengths: &[usize] = if cfg!(miri) {
+        let lengths: &[usize] = if cfg!(all(miri, not(anvil_miri_exhaustive))) {
             &[0, 1, 15, 16, 17, 31, 32, 33, 64]
         } else {
             &[
@@ -475,7 +475,7 @@ mod tests {
             let mut bytes = vec![b'a'; length];
             assert_eq!(find_either(&bytes, b',', b'"'), None);
             for position in 0..length {
-                if cfg!(miri) && !matches!(position, 0 | 1 | 15 | 16 | 31 | 32) && position + 2 < length {
+                if cfg!(all(miri, not(anvil_miri_exhaustive))) && !matches!(position, 0 | 1 | 15 | 16 | 31 | 32) && position + 2 < length {
                     continue;
                 }
                 bytes[position] = if position % 2 == 0 { b',' } else { b'"' };
@@ -645,7 +645,7 @@ mod tests {
             assert_eq!(ascii_str(&bytes), Some(str::from_utf8(&bytes).expect("the probe is ASCII")),);
 
             for lane in 0..length {
-                if cfg!(miri) && !matches!(lane, 0 | 1 | 15 | 16 | 31 | 32) && lane + 2 < length {
+                if cfg!(all(miri, not(anvil_miri_exhaustive))) && !matches!(lane, 0 | 1 | 15 | 16 | 31 | 32) && lane + 2 < length {
                     continue;
                 }
                 for byte in [0x00_u8, 0x7f, 0x80, 0xc3, 0xff] {
@@ -770,14 +770,14 @@ mod tests {
 
     #[test]
     fn every_lane_is_checked_at_vector_boundaries() {
-        let lengths: &[usize] = if cfg!(miri) {
+        let lengths: &[usize] = if cfg!(all(miri, not(anvil_miri_exhaustive))) {
             &[16, 17, 31, 32, 33, 64]
         } else {
             &[16, 17, 31, 32, 33, 47, 48, 63, 64, 65]
         };
         for &length in lengths {
             for lane in 0..length {
-                if cfg!(miri) && !matches!(lane, 0 | 1 | 15 | 16 | 31 | 32) && lane + 2 < length {
+                if cfg!(all(miri, not(anvil_miri_exhaustive))) && !matches!(lane, 0 | 1 | 15 | 16 | 31 | 32) && lane + 2 < length {
                     continue;
                 }
                 let mut bytes = vec![b'a'; length];
@@ -997,7 +997,7 @@ mod tests {
     #[test]
     fn token_list_tails_match_scalar_for_every_short_ending() {
         let alphabet = b"a,\t x";
-        let prefixes: &[&[u8]] = if cfg!(miri) {
+        let prefixes: &[&[u8]] = if cfg!(all(miri, not(anvil_miri_exhaustive))) {
             &[b"abc, def, ghij", b"a,b,c,d,e,f,g,h,i,j,k,l"]
         } else {
             &[b"abc, def, ghij", b"a,b,c,d,e,f,g,h,i,j,k,l", b"  a  ,  b  ,  c  "]
@@ -1014,8 +1014,16 @@ mod tests {
     }
 
     fn check_pattern_at_boundaries(pattern: &[u8]) {
-        let fills: &[u8] = if cfg!(miri) { b"a," } else { b"a, \t" };
-        let leads: &[usize] = if cfg!(miri) { &[0, 15, 16] } else { &[0, 15, 16, 17] };
+        let fills: &[u8] = if cfg!(all(miri, not(anvil_miri_exhaustive))) {
+            b"a,"
+        } else {
+            b"a, \t"
+        };
+        let leads: &[usize] = if cfg!(all(miri, not(anvil_miri_exhaustive))) {
+            &[0, 15, 16]
+        } else {
+            &[0, 15, 16, 17]
+        };
         for &fill in fills {
             for &lead in leads {
                 let mut input = vec![fill; lead];

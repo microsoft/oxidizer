@@ -37,6 +37,12 @@ Move repository requirements to supported Anvil configuration where possible.
 Do not preserve an entire generated file to retain obsolete pins or comments.
 Send general runner fixes upstream rather than maintaining permanent local copies.
 
+The workspace Rust lint region is the only preserved generated customization.
+It adds `cfg(careful)` for Careful-specific test exclusions and retains the
+catalog cfg declarations, including `cfg(anvil_miri_exhaustive)`. Anvil 0.35.1
+has no separate configuration surface for additional cfg names. Its dry run
+therefore reports this region as refused and leaves it unchanged.
+
 External GitHub Actions require full-length commit SHA pins with release-version
 comments, including actions with immutable releases.
 Local action and workflow references remain local paths.
