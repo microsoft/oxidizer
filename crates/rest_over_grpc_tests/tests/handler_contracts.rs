@@ -47,7 +47,12 @@ fn library_filter_stream_and_genre_oracles() {
                 .await;
             assert_eq!(themes.into_iter().map(Result::unwrap).collect::<Vec<_>>(), response.shelves);
         }
-        for (genre, expected) in [(pb::Genre::History, "history"), (pb::Genre::Science, "science")] {
+        for (genre, expected) in [
+            (pb::Genre::History, "history"),
+            (pb::Genre::Science, "science"),
+            (pb::Genre::Inf, "inf"),
+            (pb::Genre::Nan, "nan"),
+        ] {
             let response = library
                 .list_shelves_by_genre(pb::ListShelvesByGenreRequest { genre: genre as i32 }, &mut Context::default())
                 .await
@@ -282,8 +287,12 @@ fn generated_query_scalar_shapes_and_alias_body_precedence() {
             tags: vec!["exact".into()],
             genre: 2,
             threshold: 3.25,
-            options: Some(pb::SearchOptions { enabled: true }),
+            options: Some(pb::SearchOptions {
+                enabled: true,
+                ..Default::default()
+            }),
             numeric_text: "001".into(),
+            ..Default::default()
         };
         assert_eq!(
             InMemoryLibrary

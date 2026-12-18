@@ -92,7 +92,7 @@ pub fn decode_request_with_enums<T: DeserializeOwned>(
     query: &[(&str, &str)],
     body: &[u8],
     body_kind: RequestBodyKind,
-    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
+    enum_number: impl Fn(&str, &str) -> Option<i32> + Copy,
 ) -> Result<T, TranscodeError> {
     validate_query_budget(query)?;
     if let Some(result) = try_decode_fast(&body_kind, query, body) {

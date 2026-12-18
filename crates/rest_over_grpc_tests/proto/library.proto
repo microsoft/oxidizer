@@ -137,6 +137,7 @@ message ListShelvesResponse {
 message SearchOptions {
   // Whether the nested option is enabled.
   bool enabled = 1;
+  Genre genre = 2;
 }
 
 // Query fields covering every protobuf scalar shape involved in the audit.
@@ -153,6 +154,8 @@ message SearchShelvesRequest {
   SearchOptions options = 5;
   // A numeric-looking value that must remain a string.
   string numeric_text = 6;
+  map<string, Genre> genres = 7;
+  map<string, SearchOptions> entries = 8;
 }
 
 // Request shared by the primary update binding and its additional binding.

@@ -21,13 +21,18 @@ use smallvec::{SmallVec, smallvec};
 use super::request_body_kind::RequestBodyKind;
 use super::{TranscodeError, percent};
 
-fn query_value<'a>(
-    key: &str,
-    raw: &'a str,
-    enum_number: impl Fn(&str, &str) -> Option<&'static str>,
-) -> Result<Cow<'a, str>, TranscodeError> {
-    let value = percent::decode_query(raw).ok_or_else(|| TranscodeError::invalid_encoding("query parameter value"))?;
-    Ok(enum_number(key, &value).map_or(value, Cow::Borrowed))
+#[derive(Debug)]
+struct QueryScalar<'a> {
+    text: Cow<'a, str>,
+    enum_number: Option<i32>,
+}
+
+fn query_value<'a>(key: &str, raw: &'a str, enum_number: impl Fn(&str, &str) -> Option<i32>) -> Result<QueryScalar<'a>, TranscodeError> {
+    let text = percent::decode_query(raw).ok_or_else(|| TranscodeError::invalid_encoding("query parameter value"))?;
+    Ok(QueryScalar {
+        enum_number: enum_number(key, &text),
+        text,
+    })
 }
 
 /// Decodes through the overlay when the direct field-body path does not apply.
@@ -35,7 +40,7 @@ pub(crate) fn try_decode_overlay<T: DeserializeOwned>(
     body_kind: &RequestBodyKind,
     query: &[(&str, &str)],
     body: &[u8],
-    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
+    enum_number: impl Fn(&str, &str) -> Option<i32> + Copy,
 ) -> Option<Result<T, TranscodeError>> {
     let whole_body = match body_kind {
         RequestBodyKind::None => None,
@@ -97,7 +102,7 @@ pub(crate) fn normalized_key(key: &str) -> Cow<'_, str> {
     Cow::Owned(normalized)
 }
 
-type QueryValues<'de> = SmallVec<[Cow<'de, str>; 2]>;
+type QueryValues<'de> = SmallVec<[QueryScalar<'de>; 2]>;
 type FlatOverlay<'de> = SmallVec<[(&'de str, QueryValues<'de>); 8]>;
 type FlatOverlayIndex<'de> = HashMap<&'de str, usize>;
 type GroupedFlatQuery<'de> = (FlatOverlay<'de>, Option<FlatOverlayIndex<'de>>);
@@ -105,7 +110,7 @@ type GroupedFlatQuery<'de> = (FlatOverlay<'de>, Option<FlatOverlayIndex<'de>>);
 fn decode_flat<T: DeserializeOwned>(
     body: Option<&[u8]>,
     query: &[(&str, &str)],
-    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
+    enum_number: impl Fn(&str, &str) -> Option<i32> + Copy,
 ) -> Result<T, TranscodeError> {
     let (overlay, _) = group_flat_query(query, enum_number)?;
 
@@ -130,7 +135,7 @@ fn decode_flat<T: DeserializeOwned>(
 
 fn group_flat_query<'de>(
     query: &[(&'de str, &'de str)],
-    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
+    enum_number: impl Fn(&str, &str) -> Option<i32> + Copy,
 ) -> Result<GroupedFlatQuery<'de>, TranscodeError> {
     let mut overlay = FlatOverlay::new();
     let mut overlay_index: Option<FlatOverlayIndex<'de>> = None;
@@ -174,12 +179,14 @@ struct BodyTop<'de> {
 
 struct BodyTopSeed<'a, 'q> {
     overrides: Option<&'a HashSet<Cow<'q, str>>>,
+    key: fn(&str) -> Cow<'_, str>,
 }
 
 fn parse_body_with_overrides<'de>(bytes: &'de [u8], overrides: &HashSet<Cow<'_, str>>) -> Result<BodyTop<'de>, JsonError> {
     let mut deserializer = JsonDeserializer::from_slice(bytes);
     let body = BodyTopSeed {
         overrides: Some(overrides),
+        key: normalized_key,
     }
     .deserialize(&mut deserializer)?;
     deserializer.end()?;
@@ -188,7 +195,11 @@ fn parse_body_with_overrides<'de>(bytes: &'de [u8], overrides: &HashSet<Cow<'_, 
 
 impl<'de> serde::Deserialize<'de> for BodyTop<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        BodyTopSeed { overrides: None }.deserialize(deserializer)
+        BodyTopSeed {
+            overrides: None,
+            key: normalized_key,
+        }
+        .deserialize(deserializer)
     }
 }
 
@@ -196,37 +207,33 @@ impl<'de> DeserializeSeed<'de> for BodyTopSeed<'_, '_> {
     type Value = BodyTop<'de>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        struct TopVisitor<'a, 'q> {
-            overrides: Option<&'a HashSet<Cow<'q, str>>>,
-        }
+        deserializer.deserialize_map(self)
+    }
+}
 
-        impl<'de> Visitor<'de> for TopVisitor<'_, '_> {
-            type Value = BodyTop<'de>;
+impl<'de> Visitor<'de> for BodyTopSeed<'_, '_> {
+    type Value = BodyTop<'de>;
 
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object")
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let value: &'de RawValue = map.next_value()?;
+            let normalized = (self.key)(&key);
+            let overridden = self.overrides.is_some_and(|overrides| overrides.contains(normalized.as_ref()));
+            // Validate duplicates before filtering overridden fields.
+            if !seen.insert(normalized.into_owned()) {
+                return Err(serde::de::Error::custom("request body contains a duplicate field"));
             }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut entries: Vec<(String, &'de RawValue)> = Vec::new();
-                let mut seen: HashMap<String, ()> = HashMap::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    let value: &'de RawValue = map.next_value()?;
-                    let normalized = normalized_key(&key);
-                    let overridden = self.overrides.is_some_and(|overrides| overrides.contains(normalized.as_ref()));
-                    // Validate duplicates before filtering overridden fields.
-                    if seen.insert(normalized.into_owned(), ()).is_some() {
-                        return Err(serde::de::Error::custom("request body contains a duplicate field"));
-                    }
-                    if !overridden {
-                        entries.push((key, value));
-                    }
-                }
-                Ok(BodyTop { entries })
+            if !overridden {
+                entries.push((key, value));
             }
         }
-
-        deserializer.deserialize_map(TopVisitor { overrides: self.overrides })
+        Ok(BodyTop { entries })
     }
 }
 
@@ -309,6 +316,10 @@ struct QueryValue<'de> {
 
 impl<'de> QueryValue<'de> {
     fn one(self) -> Result<Cow<'de, str>, JsonError> {
+        Ok(self.scalar()?.text)
+    }
+
+    fn scalar(self) -> Result<QueryScalar<'de>, JsonError> {
         if self.values.len() != 1 {
             return Err(serde::de::Error::custom(
                 "a non-repeated query field cannot receive multiple values",
@@ -360,8 +371,10 @@ impl<'de> Deserializer<'de> for QueryValue<'de> {
     type Error = JsonError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        let value = self.one()?;
-        if let Ok(number) = value.parse::<i64>() {
+        let QueryScalar { text: value, enum_number } = self.scalar()?;
+        if let Some(number) = enum_number {
+            visitor.visit_i64(i64::from(number))
+        } else if let Ok(number) = value.parse::<i64>() {
             visitor.visit_i64(number)
         } else if let Ok(number) = value.parse::<u64>() {
             visitor.visit_u64(number)
@@ -466,7 +479,7 @@ where
 }
 
 struct QuerySequence<'de> {
-    values: smallvec::IntoIter<[Cow<'de, str>; 2]>,
+    values: smallvec::IntoIter<[QueryScalar<'de>; 2]>,
 }
 
 impl<'de> SeqAccess<'de> for QuerySequence<'de> {
@@ -501,7 +514,8 @@ const MAX_QUERY_FIELD_DEPTH: usize = 64;
 #[test]
 fn empty_query_path_iterator_returns_structure_error() {
     let mut map = Vec::new();
-    let error = insert_query_node(&mut map, std::iter::empty(), Cow::Borrowed("value"), 64).unwrap_err();
+    let value = query_value("", "value", |_, _| None).unwrap();
+    let error = insert_query_node(&mut map, std::iter::empty(), value, 64).unwrap_err();
     assert!(error.to_string().contains("query parameter has an empty field path"), "{error}");
     assert!(map.is_empty());
 }
@@ -511,7 +525,11 @@ fn body_seed_duplicate_error_survives_without_public_reclassification() {
     use serde::de::DeserializeSeed as _;
 
     let mut deserializer = serde_json::Deserializer::from_str(r#"{"foo_bar":1,"fooBar":2}"#);
-    let Err(error) = (BodyTopSeed { overrides: None }).deserialize(&mut deserializer) else {
+    let Err(error) = (BodyTopSeed {
+        overrides: None,
+        key: normalized_key,
+    })
+    .deserialize(&mut deserializer) else {
         panic!("normalized duplicate fields must be rejected");
     };
     assert!(error.to_string().starts_with("request body contains a duplicate field"), "{error}");
@@ -521,7 +539,7 @@ fn body_seed_duplicate_error_survives_without_public_reclassification() {
 fn decode_tree<T: DeserializeOwned>(
     body: Option<&[u8]>,
     query: &[(&str, &str)],
-    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
+    enum_number: impl Fn(&str, &str) -> Option<i32> + Copy,
 ) -> Result<T, TranscodeError> {
     let body = match body {
         Some(bytes) if !bytes.is_empty() => match from_slice::<BodyTop<'_>>(bytes) {
@@ -536,7 +554,7 @@ fn decode_tree<T: DeserializeOwned>(
 fn decode_tree_entries<T: DeserializeOwned>(
     body: Vec<(String, &RawValue)>,
     query: &[(&str, &str)],
-    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
+    enum_number: impl Fn(&str, &str) -> Option<i32> + Copy,
 ) -> Result<T, TranscodeError> {
     let mut query_root = Vec::new();
     for (key, value) in query {
@@ -544,7 +562,11 @@ fn decode_tree_entries<T: DeserializeOwned>(
         let value = query_value(&key, value, enum_number)?;
         insert_query_node(&mut query_root, key.split('.'), value, MAX_QUERY_FIELD_DEPTH)?;
     }
-    T::deserialize(TreeDeserializer { body, query: query_root }).map_err(TranscodeError::deserialize)
+    T::deserialize(TreeDeserializer {
+        body: TreeBody::Root(body),
+        query: query_root,
+    })
+    .map_err(TranscodeError::deserialize)
 }
 
 /// Inserts `value` at the `.`-separated field `path`, descending one level per
@@ -556,7 +578,7 @@ fn decode_tree_entries<T: DeserializeOwned>(
 fn insert_query_node<'a, 'de>(
     map: &mut Vec<(String, QueryNode<'de>)>,
     mut path: impl Iterator<Item = &'a str> + Clone,
-    value: Cow<'de, str>,
+    value: QueryScalar<'de>,
     remaining_depth: usize,
 ) -> Result<(), TranscodeError> {
     let Some(remaining_depth) = remaining_depth.checked_sub(1) else {
@@ -593,34 +615,66 @@ fn insert_query_node<'a, 'de>(
     Ok(())
 }
 
+enum TreeBody<'de> {
+    Root(Vec<(String, &'de RawValue)>),
+    Nested(Option<&'de RawValue>),
+}
+
 struct TreeDeserializer<'de> {
-    body: Vec<(String, &'de RawValue)>,
+    body: TreeBody<'de>,
     query: Vec<(String, QueryNode<'de>)>,
+}
+
+impl<'de> TreeDeserializer<'de> {
+    fn visit<V: Visitor<'de>>(self, visitor: V, key_of: fn(&str) -> Cow<'_, str>) -> Result<V::Value, JsonError> {
+        let mut entries = match self.body {
+            TreeBody::Root(entries) => entries,
+            TreeBody::Nested(None) => Vec::new(),
+            TreeBody::Nested(Some(raw)) if raw.get().trim() == "null" => Vec::new(),
+            TreeBody::Nested(Some(raw)) => {
+                BodyTopSeed {
+                    overrides: None,
+                    key: key_of,
+                }
+                .deserialize(&mut JsonDeserializer::from_str(raw.get()))?
+                .entries
+            }
+        };
+        let mut query = Vec::with_capacity(self.query.len());
+        for (key, node) in self.query {
+            // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Searching an empty body also returns None but needlessly normalizes the query key")]
+            let body = if entries.is_empty() {
+                None
+            } else {
+                let normalized = key_of(&key);
+                entries
+                    .iter()
+                    .position(|(body_key, _)| key_of(body_key) == normalized)
+                    .map(|index| entries.remove(index).1)
+            };
+            query.push((key, node, body));
+        }
+        visitor.visit_map(TreeMap {
+            body: entries.into_iter(),
+            query: query.into_iter(),
+            pending: None,
+        })
+    }
 }
 
 impl<'de> Deserializer<'de> for TreeDeserializer<'de> {
     type Error = JsonError;
 
-    fn deserialize_any<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let mut query = Vec::with_capacity(self.query.len());
-        for (key, node) in self.query {
-            // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Searching an empty body also returns None but needlessly normalizes the query key")]
-            let body = if self.body.is_empty() {
-                None
-            } else {
-                let normalized = normalized_key(&key);
-                self.body
-                    .iter()
-                    .position(|(body_key, _)| normalized_key(body_key) == normalized)
-                    .map(|index| self.body.remove(index).1)
-            };
-            query.push((key, node, body));
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.visit(visitor, normalized_key)
+    }
+
+    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        // The root is always a request message. Nested map keys are data, not field names.
+        match self.body {
+            TreeBody::Root(_) => self.deserialize_any(visitor),
+            TreeBody::Nested(_) => self.visit(visitor, |key| Cow::Borrowed(key)),
         }
-        visitor.visit_map(TreeMap {
-            body: self.body.into_iter(),
-            query: query.into_iter(),
-            pending: None,
-        })
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
@@ -630,7 +684,7 @@ impl<'de> Deserializer<'de> for TreeDeserializer<'de> {
     serde::forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
         bytes byte_buf unit unit_struct newtype_struct seq tuple
-        tuple_struct map struct enum identifier ignored_any
+        tuple_struct struct enum identifier ignored_any
     }
 }
 
@@ -667,14 +721,10 @@ impl<'de> MapAccess<'de> for TreeMap<'de> {
                 seed.deserialize(&mut deserializer)
             }
             Some(TreePending::Node(QueryNode::Leaf(values), _)) => seed.deserialize(QueryValue { values }),
-            Some(TreePending::Node(QueryNode::Map(query), body)) => {
-                let body = match body {
-                    Some(raw) if raw.get().trim() == "null" => Vec::new(),
-                    Some(raw) => from_str::<BodyTop<'_>>(raw.get()).map_err(serde::de::Error::custom)?.entries,
-                    None => Vec::new(),
-                };
-                seed.deserialize(TreeDeserializer { body, query })
-            }
+            Some(TreePending::Node(QueryNode::Map(query), body)) => seed.deserialize(TreeDeserializer {
+                body: TreeBody::Nested(body),
+                query,
+            }),
             None => Err(serde::de::Error::custom("value requested before key")),
         }
     }
@@ -701,7 +751,7 @@ mod tests {
     use crate::handling::Code;
     use crate::path::{MAX_QUERY_KEY_BYTES, MAX_QUERY_PAIRS};
 
-    fn no_enum(_: &str, _: &str) -> Option<&'static str> {
+    fn no_enum(_: &str, _: &str) -> Option<i32> {
         None
     }
 
@@ -731,7 +781,10 @@ mod tests {
 
     #[test]
     fn duplicate_query_strings_return_the_cardinality_error() {
-        let values = smallvec![Cow::Borrowed("first"), Cow::Borrowed("second")];
+        let values = smallvec![
+            query_value("", "first", no_enum).unwrap(),
+            query_value("", "second", no_enum).unwrap()
+        ];
         let error = <&str>::deserialize(QueryValue { values }).unwrap_err();
         assert!(error.to_string().contains("repeated"), "{error}");
     }
@@ -810,7 +863,7 @@ mod tests {
         assert!(!overlay.spilled());
         assert!(index.is_none());
         assert!(overlay.iter().all(|(_, values)| !values.spilled()));
-        assert_eq!(overlay[0].1.as_slice(), ["1", "8"]);
+        assert!(overlay[0].1.iter().map(|value| value.text.as_ref()).eq(["1", "8"]));
     }
 
     #[test]

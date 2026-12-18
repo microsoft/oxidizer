@@ -151,6 +151,16 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryEn
         let id = ids[message.full_name()];
         let mut fields = HashMap::new();
         for field in message.fields() {
+            if field.json_name().contains('.') {
+                return Err(DescriptorError::request_field_conflict(
+                    rpc,
+                    format!(
+                        "JSON name `{}` of field `{}` contains the query path separator `.`",
+                        field.json_name(),
+                        field.full_name()
+                    ),
+                ));
+            }
             let names = std::iter::once(field.name()).chain((field.name() != field.json_name()).then(|| field.json_name()));
             for name in names.clone() {
                 let previous = fields.entry(normalized_key(name).into_owned()).or_insert_with(|| field.clone());
@@ -167,34 +177,24 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryEn
                     ));
                 }
             }
+            // A synthetic map entry consumes one arbitrary key. Its key field
+            // is always scalar, so only the value can contribute transitions.
+            let names = names.map(|name| (!message.is_map_entry()).then(|| name.to_owned()));
             match field.kind() {
                 Kind::Message(child) if !field.is_list() => {
-                    let child = if field.is_map() {
-                        let Kind::Message(value) = child.map_entry_value_field().kind() else {
-                            continue;
-                        };
-                        value
-                    } else {
-                        child
-                    };
                     let next_id = ids.len();
                     let child_id = *ids.entry(child.full_name().to_owned()).or_insert_with(|| {
                         messages.push_back(child);
                         next_id
                     });
-                    // A map key is data, not a field name in the enum lookup.
-                    if !field.is_map() {
-                        table.messages.extend(names.map(|name| (id, name.to_owned(), child_id)));
-                    }
+                    table.messages.extend(names.map(|name| (id, name, child_id)));
                 }
                 Kind::Enum(enumeration) => {
                     for value in enumeration.values() {
                         if is_special_float_name(value.name()) {
-                            table.values.extend(
-                                names
-                                    .clone()
-                                    .map(|name| (id, name.to_owned(), value.name().to_owned(), value.number().to_string())),
-                            );
+                            table
+                                .values
+                                .extend(names.clone().map(|name| (id, name, value.name().to_owned(), value.number())));
                         }
                     }
                 }
@@ -909,7 +909,7 @@ mod tests {
     }
 
     #[test]
-    fn enum_lookup_follows_recursive_message_aliases_but_not_dynamic_keys_or_lists() {
+    fn enum_lookup_follows_recursive_message_aliases_and_map_values_but_not_lists() {
         for (nested, expected) in [("", false), ("Node child_node = 2;", true)] {
             let source = format!(
                 r#"
@@ -933,9 +933,21 @@ mod tests {
             assert_eq!(
                 table.messages,
                 if expected {
-                    vec![(0, "child_node".into(), 1), (0, "childNode".into(), 1), (1, "next".into(), 1)]
+                    vec![
+                        (0, Some("child_node".into()), 1),
+                        (0, Some("childNode".into()), 1),
+                        (0, Some("entries".into()), 2),
+                        (0, Some("labels".into()), 3),
+                        (1, Some("next".into()), 1),
+                        (2, None, 1),
+                    ]
                 } else {
-                    vec![(1, "next".into(), 1)]
+                    vec![
+                        (0, Some("entries".into()), 1),
+                        (0, Some("labels".into()), 2),
+                        (1, None, 3),
+                        (3, Some("next".into()), 3),
+                    ]
                 }
             );
             let code = generated(&descriptor, &opts());
@@ -943,7 +955,7 @@ mod tests {
                 for field in ["genre", "genre name"] {
                     assert!(
                         code.contains(&format!(
-                            "(0usize , \"{field}\" , \"{name}\") => :: core :: option :: Option :: Some (\"{number}\")"
+                            "(0usize , \"{field}\" , \"{name}\") => :: core :: option :: Option :: Some ({number}i32)"
                         )),
                         "{code}"
                     );

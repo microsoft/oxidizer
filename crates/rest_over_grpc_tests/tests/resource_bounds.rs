@@ -3,6 +3,10 @@
 
 //! Per-request memory bounds for the generated dispatch and HTTP paths.
 
+// Windows Miri fails in System's aligned deallocation during test harness teardown
+// with alloc_tracker installed. Native Windows and Linux Miri retain these allocation checks.
+#![cfg(not(all(windows, miri)))]
+
 use std::convert::Infallible;
 
 use alloc_tracker::{Allocator, Session};

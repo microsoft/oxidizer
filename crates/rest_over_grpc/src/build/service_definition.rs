@@ -24,7 +24,8 @@ use super::{DescriptorError, DescriptorOptions};
 ///
 /// For manual registrations, ensure that distinct request fields in the same
 /// message have distinct names after converting `snake_case` to `lowerCamelCase`.
-/// This applies to aliases and custom JSON names too. [`from_fds`](Self::from_fds)
+/// This applies to aliases and custom JSON names too. Reserve `.` for nested
+/// query paths; do not use it in JSON names. [`from_fds`](Self::from_fds)
 /// checks this automatically for the request and its nested query fields.
 ///
 /// # Examples
@@ -1054,7 +1055,11 @@ fn query_enum_numbers(method: &ServiceMethod) -> TokenStream {
     if table.values.is_empty() {
         return quote! { |_, _| ::core::option::Option::None };
     }
-    let children = table.messages.iter().map(|(id, name, child)| quote! { (#id, #name) => #child, });
+    let pattern = |name: &Option<String>| name.as_ref().map_or_else(|| quote! { _ }, |name| quote! { #name });
+    let children = table.messages.iter().map(|(id, name, child)| {
+        let field = pattern(name);
+        quote! { (#id, #field) => #child, }
+    });
     let path_lookup = if table.messages.is_empty() {
         quote! { let (message, field) = (0usize, path); }
     } else {
@@ -1070,10 +1075,10 @@ fn query_enum_numbers(method: &ServiceMethod) -> TokenStream {
             }
         }
     };
-    let values = table
-        .values
-        .iter()
-        .map(|(id, field, name, number)| quote! { (#id, #field, #name) => ::core::option::Option::Some(#number), });
+    let values = table.values.iter().map(|(id, field, name, number)| {
+        let field = pattern(field);
+        quote! { (#id, #field, #name) => ::core::option::Option::Some(#number), }
+    });
     quote! {
         |path: &str, value: &str| {
             #path_lookup
