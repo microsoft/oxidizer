@@ -11,12 +11,11 @@ use core::ptr::NonNull;
 use std_alloc::alloc::{AllocError, Allocator, Global, Layout};
 use std_alloc::sync::Arc;
 
-/// A cheap-to-clone, type-erased [`Allocator`] handle (16 bytes) carrying an
-/// optional preferred block size for buffer chunking.
+/// Type-erased [`Allocator`] handle with an optional block-size hint.
 ///
-/// Use `BufferAllocator` at non-generic library and I/O boundaries (such as
-/// HTTP body builders, compression resource pools, or socket TX allocators)
-/// where exposing a generic `A` parameter on public types is undesirable.
+/// Cheap to clone (16 bytes). Use `BufferAllocator` at non-generic library and I/O
+/// boundaries (such as HTTP body builders, compression resource pools, or socket TX
+/// allocators) where exposing a generic `A` parameter on public types is undesirable.
 /// Prefer concrete allocator types (such as [`Global`]) everywhere else.
 ///
 /// The [`Global`](Self::global) / [`Default`] variant performs zero heap
