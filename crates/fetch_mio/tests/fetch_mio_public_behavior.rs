@@ -828,7 +828,12 @@ async fn request(context: &Context, uri: String, tls: TlsBackend) -> HttpRespons
     )
     .build(tls);
     let request = HttpRequestBuilder::new(&HttpBodyBuilder::new_fake()).get(uri).build().unwrap();
-    handler.execute(request).await.unwrap()
+    handler
+        .execute(request)
+        .timeout(context.clock(), LOOPBACK_TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 /// Creates a connector on the test task's Arty worker.
