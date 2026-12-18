@@ -26,6 +26,7 @@ async fn main() -> Result<(), ohno::AppError> {
     let client = create_builder(
         "tokio",
         "echo",
+        "echo",
         |cx| EchoHandler {
             body_builder: cx.body_builder,
         },

@@ -16,11 +16,12 @@ const SETUP_DURATION_BOUNDARIES: &[f64] = &[
 /// give these boundaries.
 const CONNECTION_DURATION_BOUNDARIES: &[f64] = &[0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0];
 
-/// The runtime, the transport and the name of the client that the transport serves.
+/// The runtime, transport, I/O subsystem and name of the client that the transport serves.
 #[derive(Clone, Debug)]
 pub(crate) struct ClientAttributes {
     pub(crate) runtime: Text,
     pub(crate) transport: Text,
+    pub(crate) io: Text,
     pub(crate) client_name: Text,
 }
 
@@ -48,6 +49,10 @@ pub(crate) struct ConnectionStart<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) transport: Option<Text>,
+    #[dimension(log = "fetch.io")]
+    #[unredacted]
+    #[if_none(drop)]
+    pub(crate) io: Option<Text>,
     #[dimension(log = "http.client.name")]
     #[unredacted]
     #[if_none(drop)]
@@ -92,6 +97,10 @@ pub(crate) struct ConnectionSuccess<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) transport: Option<Text>,
+    #[dimension(log = "fetch.io", metric = "fetch.io")]
+    #[unredacted]
+    #[if_none(drop)]
+    pub(crate) io: Option<Text>,
     #[dimension(log = "http.client.name", metric = "http.client.name")]
     #[unredacted]
     #[if_none(drop)]
@@ -139,6 +148,10 @@ pub(crate) struct ConnectionError<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) transport: Option<Text>,
+    #[dimension(log = "fetch.io", metric = "fetch.io")]
+    #[unredacted]
+    #[if_none(drop)]
+    pub(crate) io: Option<Text>,
     #[dimension(log = "http.client.name", metric = "http.client.name")]
     #[unredacted]
     #[if_none(drop)]
@@ -183,6 +196,10 @@ pub(crate) struct ConnectionAbandoned<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) transport: Option<Text>,
+    #[dimension(log = "fetch.io", metric = "fetch.io")]
+    #[unredacted]
+    #[if_none(drop)]
+    pub(crate) io: Option<Text>,
     #[dimension(log = "http.client.name", metric = "http.client.name")]
     #[unredacted]
     #[if_none(drop)]
@@ -224,6 +241,10 @@ pub(crate) struct ConnectionClosed<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) transport: Option<Text>,
+    #[dimension(log = "fetch.io", metric = "fetch.io")]
+    #[unredacted]
+    #[if_none(drop)]
+    pub(crate) io: Option<Text>,
     #[dimension(log = "http.client.name", metric = "http.client.name")]
     #[unredacted]
     #[if_none(drop)]
@@ -278,6 +299,7 @@ mod tests {
             url_full: &base_uri,
             runtime: Some(Text::from("tokio")),
             transport: Some(Text::from("hyper")),
+            io: Some(Text::from("tokio")),
             client_name: Some(Text::from("books")),
         };
         let success = ConnectionSuccess {
@@ -289,6 +311,7 @@ mod tests {
             setup_duration_secs: 0.0,
             runtime: Some(Text::from("tokio")),
             transport: Some(Text::from("hyper")),
+            io: Some(Text::from("tokio")),
             client_name: Some(Text::from("books")),
         };
         let error = ConnectionError {
@@ -301,6 +324,7 @@ mod tests {
             setup_duration_secs: 0.0,
             runtime: Some(Text::from("tokio")),
             transport: Some(Text::from("hyper")),
+            io: Some(Text::from("tokio")),
             client_name: Some(Text::from("books")),
         };
         let abandoned = ConnectionAbandoned {
@@ -312,6 +336,7 @@ mod tests {
             setup_duration_secs: 0.0,
             runtime: Some(Text::from("tokio")),
             transport: Some(Text::from("hyper")),
+            io: Some(Text::from("tokio")),
             client_name: Some(Text::from("books")),
         };
         let closed = ConnectionClosed {
@@ -322,8 +347,15 @@ mod tests {
             duration_secs: 0.0,
             runtime: Some(Text::from("tokio")),
             transport: Some(Text::from("hyper")),
+            io: Some(Text::from("tokio")),
             client_name: Some(Text::from("books")),
         };
+
+        assert!(log_fields(&start).contains(&"fetch.io"));
+        assert!(log_fields(&success).contains(&"fetch.io"));
+        assert!(log_fields(&error).contains(&"fetch.io"));
+        assert!(log_fields(&abandoned).contains(&"fetch.io"));
+        assert!(log_fields(&closed).contains(&"fetch.io"));
 
         assert_eq!(metric_fields(&start), (vec![], vec![]));
         assert_eq!(
@@ -336,6 +368,7 @@ mod tests {
                     "network.protocol.version",
                     "fetch.runtime",
                     "fetch.transport",
+                    "fetch.io",
                     "http.client.name"
                 ],
                 vec![SETUP_DURATION]
@@ -351,6 +384,7 @@ mod tests {
                     "error.type",
                     "fetch.runtime",
                     "fetch.transport",
+                    "fetch.io",
                     "http.client.name"
                 ],
                 vec![SETUP_DURATION]
@@ -366,6 +400,7 @@ mod tests {
                     "error.type",
                     "fetch.runtime",
                     "fetch.transport",
+                    "fetch.io",
                     "http.client.name"
                 ],
                 vec![SETUP_DURATION]
@@ -381,6 +416,7 @@ mod tests {
                     "network.protocol.version",
                     "fetch.runtime",
                     "fetch.transport",
+                    "fetch.io",
                     "http.client.name"
                 ],
                 vec![CONNECTION_DURATION]
@@ -409,5 +445,15 @@ mod tests {
             ControlFlow::Continue(())
         });
         (dimensions, instruments)
+    }
+
+    /// Returns the keys of the fields of `event` that are log fields.
+    fn log_fields(event: &(impl VisitFields + ?Sized)) -> Vec<&'static str> {
+        let mut fields = Vec::new();
+        let _ = event.visit_fields(&mut |field: &FieldDescriptor, _: &FieldValueFn<'_>| {
+            fields.extend(field.log().map(observed::metadata::LogFieldEntry::key));
+            ControlFlow::Continue(())
+        });
+        fields
     }
 }

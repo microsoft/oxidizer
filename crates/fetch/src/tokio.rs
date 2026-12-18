@@ -214,6 +214,7 @@ fn create_tokio_builder(
     HttpClient::builder_custom_internal(
         crate::constants::TOKIO_RUNTIME_NAME,
         crate::constants::HYPER_TRANSPORT_NAME,
+        crate::constants::TOKIO_IO_NAME,
         factory,
         Isolation::Shared,
         CustomDeps {
@@ -337,7 +338,7 @@ fn build_tokio_handler(cx: CustomContext<TokioDeps>, options: &TokioTransportOpt
 
     HyperTransportBuilder::new(connector, Spawner::new_tokio(None), cx.clock, cx.body_builder, cx.options, cx.sink)
         .pool_index(cx.pool_index)
-        .client_attributes(cx.runtime, cx.transport, cx.client_name)
+        .client_attributes(cx.runtime, cx.transport, cx.io, cx.client_name)
         .build(tls_backend)
 }
 

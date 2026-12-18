@@ -1425,7 +1425,7 @@ connect deadline and response/body timeout behavior are covered with controlled 
 
 `HttpClientWinHttpExt::builder_winhttp` (design.md §1.1) does not reimplement any
 pipeline wiring; it delegates to `fetch`'s custom-transport entry point, calling
-`fetch::custom::create_builder("winhttp", "winhttp", factory, Isolation::Isolated, deps)`.
+`fetch::custom::create_builder("winhttp", "winhttp", "winhttp", factory, Isolation::Isolated, deps)`.
 There is no `new_winhttp`: the timer-capable `Clock`, `OpaqueMemory`, and `Sink` are
 mandatory environment dependencies and have no runtime-neutral defaults. They are passed
 to `WinHttpDeps::builder(clock, memory, sink)`. TLS and WinHTTP-specific user
@@ -1435,6 +1435,7 @@ configuration default when omitted. The `create_builder` signature this targets 
 pub fn create_builder<F, R, Extras>(
     runtime: impl Into<Cow<'static, str>>,   // telemetry "fetch.runtime"
     transport: impl Into<Cow<'static, str>>, // telemetry "fetch.transport"
+    io: impl Into<Cow<'static, str>>,        // telemetry "fetch.io"
     factory: F,                              // Fn(CustomContext<Extras>) -> R
     isolation: Isolation,
     deps: impl Into<CustomDeps<Extras>>,

@@ -194,18 +194,22 @@ where
         self
     }
 
-    /// Sets the runtime, the transport and the name of the client, which each connection event has as
-    /// `fetch.runtime`, `fetch.transport` and `http.client.name`. When not set, the events do not have them.
+    /// Sets the runtime, transport, I/O subsystem and name of the client.
+    ///
+    /// Each connection event has these values as `fetch.runtime`, `fetch.transport`, `fetch.io` and
+    /// `http.client.name`. When not set, the events do not have them.
     #[must_use]
     pub fn client_attributes(
         mut self,
         runtime: impl Into<Cow<'static, str>>,
         transport: impl Into<Cow<'static, str>>,
+        io: impl Into<Cow<'static, str>>,
         client_name: impl Into<Cow<'static, str>>,
     ) -> Self {
         self.client_attributes = Some(ClientAttributes {
             runtime: Text::from(runtime.into()),
             transport: Text::from(transport.into()),
+            io: Text::from(io.into()),
             client_name: Text::from(client_name.into()),
         });
         self
@@ -822,7 +826,7 @@ mod tests {
             http_and_https_options(),
             sink,
         )
-        .client_attributes("tokio", "hyper", "books")
+        .client_attributes("tokio", "hyper", "tokio", "books")
         .build(tls());
         handler.execute(crate::testing::create_test_request()).await.unwrap();
 
@@ -833,11 +837,12 @@ mod tests {
                 event
                     .dimensions()
                     .into_iter()
-                    .filter(|(key, _)| ["fetch.runtime", "fetch.transport", "http.client.name"].contains(&key.as_str()))
+                    .filter(|(key, _)| ["fetch.runtime", "fetch.transport", "fetch.io", "http.client.name"].contains(&key.as_str()))
                     .collect::<Vec<_>>()
             })
             .collect();
         let expected = vec![
+            ("fetch.io".to_owned(), Value::from("tokio")),
             ("fetch.runtime".to_owned(), Value::from("tokio")),
             ("fetch.transport".to_owned(), Value::from("hyper")),
             ("http.client.name".to_owned(), Value::from("books")),

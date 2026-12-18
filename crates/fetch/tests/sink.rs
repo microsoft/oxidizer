@@ -40,6 +40,7 @@ fn configured_sink_reaches_custom_transport() {
     let client = create_builder(
         "test-runtime",
         "test",
+        "test-io",
         |context: CustomContext| {
             let sink = context.sink;
             FakeHandler::from_fn(move |_| {
@@ -72,6 +73,7 @@ fn isolated_pipeline_keeps_supplied_sink() {
     let builder = create_builder(
         "test-runtime",
         "test",
+        "test-io",
         |_: CustomContext| FakeHandler::from(StatusCode::OK),
         Isolation::Isolated,
         deps,

@@ -10,20 +10,23 @@
 //!
 //! # Client attributes
 //!
-//! Every client has runtime, transport, and name attributes. Request events and bundled connection
-//! events include them as fields. Related metrics record the same values as attributes:
+//! Every client has runtime, transport, I/O subsystem and name attributes. Request events and
+//! bundled connection events include them as fields. Related metrics record the same values as
+//! attributes:
 //!
 //! | Key | Description | Sample value |
 //! |-----|-------------|--------------|
 //! | `fetch.runtime` | Identifies the async runtime the client is built for | `"arty"` (or `"tokio"`) |
 //! | `fetch.transport` | Identifies the transport handler the client dispatches through | `"hyper"` |
+//! | `fetch.io` | Identifies the I/O subsystem the client uses | `"mio"` (or `"tokio"`) |
 //! | `http.client.name` | Identifies the client. [`HttpClientBuilder::name`](crate::HttpClientBuilder::name) sets it. The default is `"http_client"`. | `"crates_api_client"` |
 //!
-//! Bundled transports report `"arty"` or `"tokio"` as `fetch.runtime` and `"hyper"` as
-//! `fetch.transport`. Fake clients report `"fake"` for both values. Custom transports report the
-//! names passed to
-//! [`custom::create_builder`](crate::custom::create_builder). Transports receive all three
-//! attributes in [`CustomContext`](crate::custom::CustomContext) for their own events.
+//! The bundled Tokio transport reports `"tokio"` for `fetch.runtime`, `"hyper"` for
+//! `fetch.transport` and `"tokio"` for `fetch.io`. The bundled Arty transport reports `"arty"`,
+//! `"hyper"` and `"mio"`. Fake clients report `"fake"` for all three values. Custom clients report
+//! the values passed to [`custom::create_builder`](crate::custom::create_builder). Transports
+//! receive all four attributes in [`CustomContext`](crate::custom::CustomContext) for their own
+//! events.
 //!
 //! # Request telemetry
 //!
