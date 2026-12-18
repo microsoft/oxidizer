@@ -135,6 +135,19 @@
 //!
 //! Invalidation and clear are sent to **all** tiers concurrently.
 //!
+//! # Refresh with a Per-Access Loader
+//!
+//! A memory-only cache can refresh an unexpired value with the current access's loader.
+//! Configure [`CacheBuilder::loader_time_to_refresh`] and call
+//! [`Cache::try_get_or_insert_refresh`]. A hit past the refresh threshold returns
+//! immediately while one background loader per key runs. A successful load replaces
+//! the value and resets its age. A failed load preserves the value and its expiration
+//! and emits `cache.refresh_error` telemetry.
+//!
+//! Missing or expired entries still await loading. The companion method requires an
+//! owned `Send + 'static` loader and future. Use [`Cache::try_get_or_insert`] for
+//! borrowed loaders without background refresh. Neither API retains loaders for later accesses.
+//!
 //! # Companion Crates
 //!
 //! `cachet` is the main entry point. The ecosystem is split into focused crates:

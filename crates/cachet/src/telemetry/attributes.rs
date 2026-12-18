@@ -89,13 +89,17 @@ pub const EVENT_CLEARED: &str = "cache.cleared";
 /// An error occurred during a clear operation.
 pub const EVENT_CLEAR_ERROR: &str = "cache.clear_error";
 
-/// A background refresh found data in the fallback tier.
+/// A background refresh loaded data from a loader or fallback tier.
+///
+/// [`CacheTierEvent::fallback`](super::handler::CacheTierEvent::fallback) identifies the source.
 pub const EVENT_REFRESH_HIT: &str = "cache.refresh_hit";
 
 /// A background refresh did not find data in the fallback tier.
 pub const EVENT_REFRESH_MISS: &str = "cache.refresh_miss";
 
-/// A background refresh failed to read from the fallback tier.
+/// A background refresh failed to load data or insert the loaded value.
+///
+/// [`CacheTierEvent::fallback`](super::handler::CacheTierEvent::fallback) is false for a per-access loader.
 pub const EVENT_REFRESH_ERROR: &str = "cache.refresh_error";
 
 /// An entry was evicted/removed due to cache size constraints.

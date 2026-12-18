@@ -107,7 +107,7 @@ mod tests {
         telemetry.record_promotion_accepted(CACHE_NAME);
         telemetry.record_promotion_rejected(CACHE_NAME);
         telemetry.record_promotion_failed(CACHE_NAME);
-        telemetry.record_refresh_suppressed(CACHE_NAME);
+        telemetry.record_refresh_suppressed(CACHE_NAME, true);
 
         let snapshot = seismograph::snapshot(SnapshotOptions::default().event_buffers(EventBufferDisposition::Release)).unwrap();
         let decoded = seismograph::snapshot::decode(snapshot.as_bytes()).unwrap();
