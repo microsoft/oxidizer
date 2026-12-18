@@ -292,6 +292,11 @@ fn expand_target(target: Target, metabench: &TokenStream2) -> TokenStream2 {
         }
 
         #[doc(hidden)]
+        pub(crate) fn __metabench_run_probe() -> ::std::result::Result<(), ::std::string::String> {
+            #target_module::__metabench_run_probe()
+        }
+
+        #[doc(hidden)]
         pub(crate) fn __metabench_run_probe_with(arguments: &[::std::string::String]) -> ::std::result::Result<(), ::std::string::String> {
             #target_module::__metabench_run_probe_with(arguments)
         }

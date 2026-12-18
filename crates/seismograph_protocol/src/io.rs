@@ -429,6 +429,7 @@ impl MonitorIo {
         self.checkpoint(IoOperation::DiscoverDirectories)?;
         match &self.core {
             Core::Native(root) => match root {
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "native adapter: current-process owner lookup cannot be forced to fail in tests without mocking; mocked registry_directories covers error propagation")]
                 Some(root) => platform::registry_directories_in(root, &platform::current_owner()?),
                 None => platform::registry_directories(),
             },

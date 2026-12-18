@@ -82,11 +82,17 @@ impl Memory for TransparentMemory {
 }
 
 fn reserve(min_bytes: usize) -> crate::BytesBuf {
+    // #[gamma::skip(expr.decrement, reason = "internal block-size cap of BlockSize::MAX - 1 produces an observably identical result; exercising > BlockSize::MAX requires >4 GiB allocation")]
     reserve_with_max_block_size(min_bytes, BlockSize::MAX as usize)
 }
 
 /// Runs the reservation path with a controlled block limit for bounded tests.
 fn reserve_with_max_block_size(min_bytes: usize, max_block_size: usize) -> crate::BytesBuf {
+    debug_assert!(
+        max_block_size <= BlockSize::MAX as usize,
+        "max_block_size must not exceed BlockSize::MAX"
+    );
+
     let Some(min_bytes) = NonZero::new(min_bytes) else {
         return BytesBuf::default();
     };

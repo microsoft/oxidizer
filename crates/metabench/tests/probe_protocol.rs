@@ -10,8 +10,6 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
 
-const CHILD_FLAG: &str = "--metabench-probe-contract";
-
 static TEST_OPTIONS: OnceLock<TestOptions> = OnceLock::new();
 
 struct TestOptions {
@@ -37,11 +35,11 @@ fn assert_rejected(executable: &Path, directory: &Path, arguments: &[String], ex
     let _ = std::fs::remove_file(&events);
     let mut command = Command::new(executable);
     command
-        .arg(CHILD_FLAG)
         .args(arguments)
         .env("TMPDIR", directory)
         .env("TMP", directory)
         .env("TEMP", directory)
+        .env("METABENCH_TEST_PROBE_CHILD", "1")
         .env("METABENCH_INTERNAL_WORKER_MODE", "allocations")
         .env("METABENCH_INTERNAL_WORKER_TOKEN", token.path())
         .env("METABENCH_TEST_LIFECYCLE", &events);
@@ -74,10 +72,46 @@ fn assert_rejected(executable: &Path, directory: &Path, arguments: &[String], ex
     );
 }
 
+fn assert_accepted(executable: &Path, directory: &Path, arguments: &[String]) {
+    let token = tempfile::Builder::new().prefix("metabench-worker-").tempdir_in(directory).unwrap();
+    let mut command = Command::new(executable);
+    command
+        .args(arguments)
+        .env("TMPDIR", directory)
+        .env("TMP", directory)
+        .env("TEMP", directory)
+        .env("METABENCH_TEST_PROBE_CHILD", "1")
+        .env("METABENCH_INTERNAL_WORKER_MODE", "allocations")
+        .env("METABENCH_INTERNAL_WORKER_TOKEN", token.path());
+    for name in [
+        "BENCH_ENGINE",
+        "METABENCH_INTERNAL_PROBE_DISCOVERY",
+        "METABENCH_INTERNAL_PERF_CONTROL",
+        "METABENCH_INTERNAL_PERF_ACK",
+        "METABENCH_INTERNAL_VTUNE_RESULT_DIR",
+        "METABENCH_INTERNAL_ALLOCATION_IDENTITY",
+        "METABENCH_INTERNAL_ALLOCATION_ARTIFACT",
+        "CARGO_CRITERION_PORT",
+        "METABENCH_TEST_LIFECYCLE",
+        "METABENCH_TEST_ORDERING",
+        "METABENCH_TEST_PANIC_WORKLOAD",
+        "METABENCH_TEST_REQUIRE_UNTRACKED",
+    ] {
+        command.env_remove(name);
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{arguments:?}: {output:?}");
+    assert!(!token.path().exists(), "worker must consume its authentication token");
+    assert!(output.stderr.is_empty(), "{arguments:?}: {output:?}");
+}
+
 fn run_parent() {
     let executable = std::env::current_exe().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let base = ["--metabench-probe", "0", "0", "0", "-"].map(String::from);
+    let mut accepted = base.clone();
+    accepted[4] = "0".into();
+    assert_accepted(&executable, directory.path(), &accepted);
     let protocol_error = "expected private native probe worker arguments";
     for count in 0..5 {
         assert_rejected(&executable, directory.path(), &base[..count], protocol_error);
@@ -198,14 +232,12 @@ mod fixture {
 }
 
 fn main() {
-    let mut arguments = std::env::args().skip(1);
-    if arguments.next().as_deref() == Some(CHILD_FLAG) {
+    if std::env::var_os("METABENCH_TEST_PROBE_CHILD").is_some() {
         if let Err(error) = metabench::__private::consume_worker_token() {
             eprintln!("metabench: native benchmark worker authorization failed: {error}");
             std::process::exit(2);
         }
-        let arguments = arguments.collect::<Vec<_>>();
-        if let Err(error) = fixture::__metabench_run_probe_with(&arguments) {
+        if let Err(error) = fixture::__metabench_run_probe() {
             eprintln!("metabench: native benchmark probe failed: {error}");
             std::process::exit(2);
         }
