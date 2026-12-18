@@ -233,44 +233,44 @@ as an Axum fallback service.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_grpc">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb0gNZS9ZRZXUbzHkst6844QsbNSx6Zzh4_wobdFDeeMI0szthZIOCZ2xheWVyZWRmMC4zLjEygm5yZXN0X292ZXJfZ3JwY2UwLjMuNINtdG93ZXItc2VydmljZWUwLjMuM210b3dlcl9zZXJ2aWNl
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbqNnW3XQuwlwbfc-EP_pFWPMb7cz_Wff7d6UbcV_hslJKE65hZIGCbnJlc3Rfb3Zlcl9ncnBjZTAuMy40
  [__link0]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=handling::Status
- [__link1]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::RestService::new
+ [__link1]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
  [__link10]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=transcoding::Transcode::try_transcode
  [__link11]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=transcoding::HttpResponse
  [__link12]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=transcoding::StreamingResponse
  [__link13]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=transcoding::Transcode::transcode
  [__link14]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=transcoding::Transcode::try_transcode
  [__link15]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=handling::Context
- [__link16]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/build/index.html
+ [__link16]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/
  [__link17]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=handling::ResponseStream
  [__link18]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=handling::Status
  [__link19]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/Cargo.toml
- [__link2]: https://docs.rs/tower-service/0.3.3/tower_service/?search=Service
- [__link20]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=build::Generator::builder
- [__link21]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=build::GeneratorBuilder::emit_tonic_bridge
+ [__link2]: https://docs.rs/tower-service/latest/tower_service/trait.Service.html
+ [__link20]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/struct.Generator.html#method.builder
+ [__link21]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/struct.GeneratorBuilder.html#method.emit_tonic_bridge
  [__link22]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/build.rs
  [__link23]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/src/tonic_bridge.rs
  [__link24]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/src/tonic_bridge.rs
  [__link25]: https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_grpc_examples#examples
  [__link26]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc/examples/generate_service.rs
  [__link27]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/build.rs
- [__link28]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/build/index.html
- [__link29]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::serve_http
- [__link3]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::RestService
- [__link30]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::serve_http_fn
- [__link31]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::RestBody
- [__link32]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::RestService
- [__link33]: https://docs.rs/tower-service/0.3.3/tower_service/?search=Service
- [__link34]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::RestService
- [__link35]: https://docs.rs/layered/0.3.12/layered/?search=Service
+ [__link28]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/
+ [__link29]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http.html
+ [__link3]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
+ [__link30]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http_fn.html
+ [__link31]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestBody.html
+ [__link32]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
+ [__link33]: https://docs.rs/tower-service/latest/tower_service/trait.Service.html
+ [__link34]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
+ [__link35]: https://docs.rs/layered/latest/layered/trait.Service.html
  [__link36]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=transcoding::HttpResponse
  [__link37]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=transcoding::StreamingResponse
  [__link38]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=transcoding::TranscodeResponse
- [__link39]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::RestService
- [__link4]: https://docs.rs/layered/0.3.12/layered/?search=Service
- [__link5]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::RestService
+ [__link39]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
+ [__link4]: https://docs.rs/layered/latest/layered/trait.Service.html
+ [__link5]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
  [__link6]: https://docs.rs/axum-core/latest/axum_core/response/trait.IntoResponse.html
- [__link7]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::serve_http
- [__link8]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::serve_http_fn
+ [__link7]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http.html
+ [__link8]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http_fn.html
  [__link9]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=transcoding::Transcode::transcode

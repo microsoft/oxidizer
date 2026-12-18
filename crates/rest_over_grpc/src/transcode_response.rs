@@ -10,15 +10,16 @@
 //! than being buffered first.
 //!
 //! These are the framework-neutral value types; a serving adapter
-//! ([`serve_http`](crate::serving::serve_http) /
-//! [`RestService`](crate::serving::RestService)) turns a
+//! ([`serve_http`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http.html) /
+//! [`RestService`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html)) turns a
 //! [`TranscodeResponse`] into an [`http::Response`] with a
-//! [`http_body::Body`] — buffered for a unary reply, streaming for a
+//! [`http_body::Body`](https://docs.rs/http-body/latest/http_body/trait.Body.html) — buffered for a unary reply, streaming for a
 //! server-streaming one.
 
 use core::fmt;
 use core::pin::Pin;
 
+use futures_util::{StreamExt as _, stream};
 #[cfg(any(test, feature = "serving", feature = "axum"))]
 use http::header;
 use http::{HeaderMap, HeaderValue};
@@ -104,16 +105,63 @@ impl StreamingResponse {
     ///
     /// Most callers want [`StreamingResponse::encode`], which frames a stream of
     /// handler messages in a negotiated [`StreamEncoding`]. This lower-level
-    /// constructor is for adapters that produce their own framing.
+    /// constructor passes frames through unchanged and stops polling `frames`
+    /// after its first error.
+    ///
+    /// # Examples
+    ///
+    /// Use [`Self::into_parts`] to recover the headers along with the frames,
+    /// or [`Self::into_frames`] if you need only the body.
+    ///
+    /// ```
+    /// use futures_util::{StreamExt as _, stream};
+    /// use http::{HeaderMap, HeaderValue};
+    /// use rest_over_grpc::handling::Status;
+    /// use rest_over_grpc::transcoding::StreamingResponse;
+    ///
+    /// # futures::executor::block_on(async {
+    /// let frames = stream::iter([
+    ///     Ok(b"data: hello\n\n".to_vec()),
+    ///     Err(Status::internal("disconnected")),
+    ///     Ok(b"data: ignored\n\n".to_vec()),
+    /// ]);
+    /// let mut response =
+    ///     StreamingResponse::new(HeaderValue::from_static("text/event-stream"), frames);
+    /// let mut headers = HeaderMap::new();
+    /// headers.insert("x-trace", HeaderValue::from_static("abc"));
+    /// response.merge_headers(headers);
+    ///
+    /// let (content_type, headers, mut frames) = response.into_parts();
+    /// assert_eq!(content_type, "text/event-stream");
+    /// assert_eq!(headers["x-trace"], "abc");
+    /// assert_eq!(frames.next().await.unwrap().unwrap(), b"data: hello\n\n");
+    /// assert_eq!(
+    ///     frames.next().await.unwrap(),
+    ///     Err(Status::internal("disconnected"))
+    /// );
+    /// assert!(frames.next().await.is_none());
+    /// # });
+    /// ```
     #[must_use]
     pub fn new<S>(content_type: HeaderValue, frames: S) -> Self
     where
         S: Stream<Item = Result<Vec<u8>, Status>> + Send + 'static,
     {
+        let frames = stream::unfold(Some(Box::pin(frames)), |source| async move {
+            let mut source = source?;
+            let frame = source.next().await?;
+            let remaining = frame.is_ok().then_some(source);
+            Some((frame, remaining))
+        });
+        Self::from_frames(content_type, frames.fuse().boxed())
+    }
+
+    // The message encoders already stop at the first error.
+    fn from_frames(content_type: HeaderValue, frames: FrameStream) -> Self {
         Self {
             content_type,
             headers: HeaderMap::new(),
-            frames: Box::pin(frames),
+            frames,
         }
     }
 
@@ -147,7 +195,10 @@ impl StreamingResponse {
         S: Stream<Item = Result<T, Status>> + Send + 'static,
         T: Serialize + 'static,
     {
-        Self::new(HeaderValue::from_static(encoding.content_type()), encode_frames(items, encoding))
+        Self::from_frames(
+            HeaderValue::from_static(encoding.content_type()),
+            encode_frames(items, encoding).boxed(),
+        )
     }
 
     /// Builds a streaming response while applying an `HttpRule.response_body`
@@ -159,9 +210,9 @@ impl StreamingResponse {
         S: Stream<Item = Result<T, Status>> + Send + 'static,
         T: Serialize + 'static,
     {
-        Self::new(
+        Self::from_frames(
             HeaderValue::from_static(encoding.content_type()),
-            encode_frames_response(items, encoding, response_body),
+            encode_frames_response(items, encoding, response_body).boxed(),
         )
     }
 
@@ -191,6 +242,8 @@ impl StreamingResponse {
     }
 
     /// Consumes the response, returning its stream of encoded body frames.
+    ///
+    /// See [`Self::new`] for a raw frame example.
     #[must_use]
     pub fn into_frames(self) -> FrameStream {
         self.frames
@@ -198,6 +251,8 @@ impl StreamingResponse {
 
     /// Consumes the response, returning its content type, custom headers, and
     /// stream of encoded body frames.
+    ///
+    /// See [`Self::new`] for a raw frame example.
     #[must_use]
     pub fn into_parts(self) -> (HeaderValue, HeaderMap, FrameStream) {
         (self.content_type, self.headers, self.frames)
@@ -217,7 +272,8 @@ impl fmt::Debug for StreamingResponse {
 ///
 /// The `rest_over_grpc::build`-generated `try_transcode` / `transcode` return
 /// this so a single transcode call serves both RPC shapes, and a serving adapter
-/// can render each variant with the appropriate [`http_body::Body`].
+/// can render each variant with the appropriate
+/// [`http_body::Body`](https://docs.rs/http-body/latest/http_body/trait.Body.html).
 ///
 /// # Examples
 ///
@@ -252,7 +308,7 @@ impl From<StreamingResponse> for TranscodeResponse {
 }
 
 /// A server-streaming failure observed *after* the response headers were sent,
-/// carried as an [`http_body::Body`] / stream error so the transport truncates
+/// carried as an [`http_body::Body`](https://docs.rs/http-body/latest/http_body/trait.Body.html) / stream error so the transport truncates
 /// the response.
 ///
 /// Shared by the streaming HTTP adapter and the optional `axum` integration.
@@ -284,8 +340,6 @@ pub(crate) fn apply_stream_headers(dst: &mut HeaderMap, content_type: HeaderValu
 
 #[cfg(test)]
 mod tests {
-    use futures_util::stream;
-
     use super::*;
 
     #[cfg(any(test, feature = "serving", feature = "axum"))]

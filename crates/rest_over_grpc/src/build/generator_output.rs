@@ -13,9 +13,9 @@ use proc_macro2::TokenStream;
 ///   `tonic`-generated server, present only when
 ///   [`GeneratorBuilder::emit_tonic_bridge`](crate::build::GeneratorBuilder::emit_tonic_bridge)
 ///   is enabled.
-/// - [`openapi_spec`](Self::openapi_spec) — the OpenAPI 3.1 document (as
+/// - [`openapi_spec`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/struct.GeneratedOutput.html#method.openapi_spec) (`build-openapi`) — the OpenAPI 3.1 document (as
 ///   pretty-printed JSON), present only when
-///   [`GeneratorBuilder::emit_openapi_spec`](crate::build::GeneratorBuilder::emit_openapi_spec)
+///   [`GeneratorBuilder::emit_openapi_spec`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/struct.GeneratorBuilder.html#method.emit_openapi_spec)
 ///   is set and the service carries OpenAPI schema state.
 #[derive(Debug, Clone)]
 pub struct GeneratedOutput {

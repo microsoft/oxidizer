@@ -117,6 +117,8 @@ enum Genre {
   HISTORY = 1;
   // Scientific works.
   SCIENCE = 2;
+  INF = 3;
+  NAN = 4;
 }
 
 // Request for listing shelves of a given genre.

@@ -99,7 +99,7 @@ where
     let TranscodeResponse::Unary(response) = library.transcode(method.as_str(), &target, headers, &bytes).await else {
         return text(StatusCode::INTERNAL_SERVER_ERROR, "unexpected streaming response");
     };
-    json(response.status(), response.into_body())
+    response.into_http()
 }
 
 fn json(status: StatusCode, body: Vec<u8>) -> Response<Vec<u8>> {
@@ -127,8 +127,27 @@ mod tests {
     use std::io;
 
     use futures_util::stream;
+    use http::header::{ETAG, LOCATION};
+    use http_body_util::Full;
 
     use super::*;
+
+    #[tokio::test]
+    async fn unary_routes_preserve_handler_headers() {
+        let library = Transcoder::new(InMemoryLibrary);
+        let read = Request::get("/v1/shelves/history").body(Empty::<Bytes>::new()).unwrap();
+        let response = route(&library, read).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[ETAG], "\"shelf-v1\"");
+
+        let create = Request::post("/v1/shelves")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from_static(br#"{"theme":"mystery"}"#)))
+            .unwrap();
+        let response = route(&library, create).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[LOCATION], "/v1/shelves/created");
+    }
 
     #[tokio::test]
     async fn unary_body_read_failure_returns_bad_request() {

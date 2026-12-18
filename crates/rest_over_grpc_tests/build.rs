@@ -57,6 +57,7 @@ fn main() {
     let proto_dir = manifest.join("proto");
     build_tonic_bridge(&proto_dir, &out_dir.join("tonic_bridge"));
     build_bridge_path_fixture(&proto_dir, &out_dir.join("bridge_path_fixture"));
+    build_manual_bridge_fixture(&out_dir.join("manual_bridge"));
     build_custom(&proto_dir, &out_dir.join("custom"));
 
     println!("cargo:rerun-if-changed=bench_routes.rs");
@@ -95,6 +96,22 @@ fn build_bridge_path_fixture(proto_dir: &std::path::Path, out_dir: &std::path::P
         .expect("pbjson generates the bridge path fixture serde impls");
 
     compile_fds(&descriptor_bytes, out_dir).expect("the bridge path fixture REST code is written");
+}
+
+/// Reuse the fixture's `KeywordService` RPC under names that collide with
+/// generated handler fields or the tonic bridge's generic parameters.
+fn build_manual_bridge_fixture(out_dir: &std::path::Path) {
+    fs::create_dir_all(out_dir).expect("the manual bridge output directory is created");
+    let mut generator = Generator::new();
+    for (module, name) in [("a", "Library"), ("b", "Library"), ("c", "Library_0"), ("t", "T"), ("g", "G")] {
+        let path = format!("/{module}/{{state}}");
+        let template = PathTemplate::parse(&path, Grammar::default()).expect("the manual bridge routes are valid templates");
+        let rule = HttpRule::new("KeywordService", HttpMethod::GET, template).path_field_enum("state", "super::State");
+        let mut service = ServiceDefinition::new(name, None);
+        service.set_module_name(module).add_method(rule, "self::Input", "self::Input", None);
+        generator.add(service);
+    }
+    generator.write(out_dir).expect("the manual bridge fixture is written");
 }
 
 /// The tonic-bridge modality: the greeter service.

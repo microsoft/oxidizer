@@ -111,6 +111,18 @@ fn generator_renders_and_inspects_services() {
 }
 
 #[test]
+fn generator_rejects_invalid_service_identifiers_and_escapes_keywords() {
+    for name in ["", "Bad-Name", "Name ", "r#type", "__"] {
+        let error = Generator::new().add(ServiceDefinition::new(name, None)).generate().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains(&format!("service name `{name}`")), "{error}");
+    }
+    let (transcoder, output) = Generator::new().add(ServiceDefinition::new("type", None)).generate().unwrap();
+    assert!(output[0].service_trait().to_string().contains("trait r#type"));
+    assert!(transcoder.to_string().contains("r#type :: r#type"));
+}
+
+#[test]
 fn generator_writes_one_file_per_module() {
     let dir = ScratchDir::new("write");
     assert!(!dir.join("library.rest.rs").exists());
@@ -240,6 +252,26 @@ mod descriptor {
         compile_fds(&descriptor, &out).expect("compiles and writes");
         let written = std::fs::read_to_string(out.join("api.rest.rs")).expect("output file exists");
         assert!(written.contains("trait ThingService"));
+    }
+
+    #[test]
+    fn decode_error_retains_the_descriptor_pool_cause() {
+        let error = ServiceDefinition::from_fds([0xff], &DescriptorOptions::new()).unwrap_err();
+        assert!(error.is_decode());
+        let source = std::error::Error::source(&error).unwrap();
+        assert!(source.is::<prost_reflect::DescriptorError>());
+        assert_eq!(error.to_string(), format!("failed to decode the descriptor set: {source}"));
+    }
+
+    #[test]
+    fn compile_fds_rejects_a_package_named_like_the_dispatcher_before_writing() {
+        let descriptor = descriptor_set(&PROTO.replace("package api;", "package transcoder;"));
+        let dir = super::ScratchDir::new("dispatcher_conflict");
+        let error = compile_fds(&descriptor, &dir).unwrap_err();
+        let source = std::error::Error::source(&error).unwrap().downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("transcoder.rest.rs"), "{error}");
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
     }
 
     #[test]

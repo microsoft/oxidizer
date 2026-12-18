@@ -6,11 +6,17 @@
 //! via the generated guarded adapter, also a `rest_over_grpc` service whose
 //! `transcode` transcodes REST/JSON requests.
 
+use std::time::Duration;
+
 use futures::StreamExt as _;
 use futures::executor::block_on;
 use rest_over_grpc::transcoding::{HttpResponse, Transcode, TranscodeResponse};
 use rest_over_grpc_tests::tonic_bridge::greeter::__rest_over_grpc_bridge_Greeter::GreeterRestBridge;
 use rest_over_grpc_tests::tonic_bridge::{GreeterService, Transcoder};
+use tokio::task::JoinSet;
+
+#[path = "bridge/paths.rs"]
+mod paths;
 
 // Both the protobuf message and the generated adapter must remain addressable.
 const _: Option<rest_over_grpc_tests::tonic_bridge::greeter::GreeterRestBridge> = None;
@@ -251,6 +257,42 @@ fn tonic_bridge_rejects_unauthenticated_unary_and_stream_before_invocation() {
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
+const PHASE_LIMIT: Duration = Duration::from_secs(10);
+
+#[expect(clippy::panic, reason = "the test must identify which loopback phase timed out")]
+async fn within<T>(limit: Duration, phase: &str, operation: impl Future<Output = T>) -> T {
+    tokio::time::timeout(limit, operation)
+        .await
+        .unwrap_or_else(|_| panic!("loopback bridge timed out during {phase}"))
+}
+
+async fn expect_stream_end(stream: &mut (impl futures::Stream + Unpin), limit: Duration) {
+    assert!(within(limit, "gRPC stream EOF", stream.next()).await.is_none());
+}
+
+#[expect(clippy::unwrap_used, reason = "the fixture must have exactly one server that exited successfully")]
+async fn join_server(mut server: JoinSet<Result<(), tonic::transport::Error>>, limit: Duration) {
+    within(limit, "server shutdown", server.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+#[should_panic(expected = "loopback bridge timed out during gRPC stream EOF")]
+async fn pending_stream_identifies_stalled_eof() {
+    expect_stream_end(&mut futures::stream::pending::<()>(), Duration::ZERO).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "loopback bridge timed out during server shutdown")]
+async fn pending_server_identifies_stalled_shutdown() {
+    let mut server = JoinSet::new();
+    server.spawn(std::future::pending());
+    join_server(server, Duration::ZERO).await;
+}
+
 #[cfg_attr(miri, ignore)] // Miri isolation does not permit the test's TCP listener.
 #[tokio::test]
 #[expect(
@@ -308,10 +350,14 @@ async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks
     let calls = Arc::new(AtomicUsize::new(0));
     let service = ProtectedGreeter(Arc::clone(&calls));
     let transcoder = Transcoder::new(GreeterRestBridge::with_guard(service.clone(), greeting_policy));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = within(PHASE_LIMIT, "listener bind", tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .await
+        .unwrap();
     let addr = listener.local_addr().unwrap();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let server = tokio::spawn(async move {
+    // Dropping the set aborts the server if any phase times out or an assertion fails.
+    let mut server = JoinSet::new();
+    server.spawn(async move {
         tonic::transport::Server::builder()
             .add_service(greeter_server::GreeterServer::with_interceptor(
                 service,
@@ -325,11 +371,8 @@ async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks
             })
             .await
     });
-    let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
-        .unwrap()
-        .connect()
-        .await
-        .unwrap();
+    let endpoint = tonic::transport::Endpoint::from_shared(format!("http://{addr}")).unwrap();
+    let channel = within(PHASE_LIMIT, "gRPC connect", endpoint.connect()).await.unwrap();
     let mut grpc = tonic::client::Grpc::new(channel);
 
     for (credential, rest_status, grpc_code) in [
@@ -344,25 +387,35 @@ async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks
             ("/v1/greet/World", "/greeter.Greeter/SayHello"),
             ("/v1/greet/World:stream", "/greeter.Greeter/StreamGreetings"),
         ] {
-            let response = unary(transcoder.transcode("GET", path, headers.clone(), b"").await);
+            let response = unary(
+                within(
+                    PHASE_LIMIT,
+                    "REST rejection",
+                    transcoder.transcode("GET", path, headers.clone(), b""),
+                )
+                .await,
+            );
             assert_eq!(response.status(), rest_status);
             let mut request = tonic::Request::new(HelloRequest { name: "World".to_owned() });
             if let Some(credential) = credential {
                 request.metadata_mut().insert("authorization", credential.parse().unwrap());
             }
             let rpc = http::uri::PathAndQuery::from_static(rpc);
-            grpc.ready().await.unwrap();
-            let error = if path.ends_with(":stream") {
-                grpc.server_streaming::<HelloRequest, HelloReply, _>(request, rpc, tonic_prost::ProstCodec::default())
-                    .await
-                    .err()
-                    .unwrap()
-            } else {
-                grpc.unary::<HelloRequest, HelloReply, _>(request, rpc, tonic_prost::ProstCodec::default())
-                    .await
-                    .err()
-                    .unwrap()
-            };
+            let error = within(PHASE_LIMIT, "gRPC rejection", async {
+                grpc.ready().await.unwrap();
+                if path.ends_with(":stream") {
+                    grpc.server_streaming::<HelloRequest, HelloReply, _>(request, rpc, tonic_prost::ProstCodec::default())
+                        .await
+                        .err()
+                        .unwrap()
+                } else {
+                    grpc.unary::<HelloRequest, HelloReply, _>(request, rpc, tonic_prost::ProstCodec::default())
+                        .await
+                        .err()
+                        .unwrap()
+                }
+            })
+            .await;
             assert_eq!(error.code(), grpc_code);
         }
     }
@@ -370,15 +423,27 @@ async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks
 
     let mut headers = http::HeaderMap::new();
     headers.insert(http::header::AUTHORIZATION, http::HeaderValue::from_static(READER));
-    let response = unary(transcoder.transcode("GET", "/v1/greet/World", headers.clone(), b"").await);
+    let response = unary(
+        within(
+            PHASE_LIMIT,
+            "REST unary",
+            transcoder.transcode("GET", "/v1/greet/World", headers.clone(), b""),
+        )
+        .await,
+    );
     assert_eq!(response.status(), http::StatusCode::OK);
     let body: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
     assert_eq!(body["message"], "Hello, World!");
-    let response = transcoder.transcode("GET", "/v1/greet/World:stream", headers, b"").await;
+    let response = within(
+        PHASE_LIMIT,
+        "REST stream start",
+        transcoder.transcode("GET", "/v1/greet/World:stream", headers, b""),
+    )
+    .await;
     let TranscodeResponse::Streaming(stream) = response else {
         panic!("expected authorized REST stream");
     };
-    let frames: Vec<_> = stream.into_frames().collect().await;
+    let frames: Vec<_> = within(PHASE_LIMIT, "REST stream EOF", stream.into_frames().collect()).await;
     assert!(frames.iter().all(Result::is_ok));
     let body = frames.into_iter().map(Result::unwrap).collect::<Vec<_>>().concat();
     let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -387,35 +452,40 @@ async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks
 
     let mut unary_request = tonic::Request::new(HelloRequest { name: "World".to_owned() });
     unary_request.metadata_mut().insert("authorization", READER.parse().unwrap());
-    grpc.ready().await.unwrap();
-    let response: tonic::Response<HelloReply> = grpc
-        .unary(
+    let response: tonic::Response<HelloReply> = within(PHASE_LIMIT, "gRPC unary", async {
+        grpc.ready().await.unwrap();
+        grpc.unary(
             unary_request,
             http::uri::PathAndQuery::from_static("/greeter.Greeter/SayHello"),
             tonic_prost::ProstCodec::default(),
         )
         .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(response.into_inner().message, "Hello, World!");
     let mut stream_request = tonic::Request::new(HelloRequest { name: "World".to_owned() });
     stream_request.metadata_mut().insert("authorization", READER.parse().unwrap());
-    grpc.ready().await.unwrap();
-    let response: tonic::Response<tonic::Streaming<HelloReply>> = grpc
-        .server_streaming(
+    let response: tonic::Response<tonic::Streaming<HelloReply>> = within(PHASE_LIMIT, "gRPC stream start", async {
+        grpc.ready().await.unwrap();
+        grpc.server_streaming(
             stream_request,
             http::uri::PathAndQuery::from_static("/greeter.Greeter/StreamGreetings"),
             tonic_prost::ProstCodec::default(),
         )
         .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     let mut stream = response.into_inner();
-    assert_eq!(stream.message().await.unwrap().unwrap().message, "Hello, World!");
-    assert!(stream.message().await.unwrap().is_none());
+    let first = within(PHASE_LIMIT, "gRPC first message", stream.message()).await.unwrap().unwrap();
+    assert_eq!(first.message, "Hello, World!");
+    expect_stream_end(&mut stream, PHASE_LIMIT).await;
     assert_eq!(calls.load(Ordering::Relaxed), 4);
     drop(stream);
     drop(grpc);
     shutdown_tx.send(()).unwrap();
-    server.await.unwrap().unwrap();
+    join_server(server, PHASE_LIMIT).await;
 }
 
 #[test]

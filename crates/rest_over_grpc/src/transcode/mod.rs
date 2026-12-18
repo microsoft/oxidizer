@@ -19,6 +19,8 @@ mod rest_parse;
 pub use error::TranscodeError;
 use field_deserializer::FieldDeserializer;
 use field_serializer::{FieldSerError, FieldSerializer};
+#[cfg(any(test, feature = "build"))]
+pub(crate) use overlay::normalized_key;
 #[doc(inline)]
 pub use request_body_kind::RequestBodyKind;
 #[doc(inline)]
@@ -38,6 +40,12 @@ use crate::path::{MAX_QUERY_BYTES, MAX_QUERY_KEY_BYTES, MAX_QUERY_PAIRS};
 /// **path** variables are *not* handled here — the generated transcoder pokes
 /// them straight into `T`'s fields afterwards (see [`parse_path_field`]), since
 /// they take highest precedence.
+///
+/// When matching query and body keys, `foo_bar` and `fooBar` refer to the
+/// same field. For manually defined requests, ensure that the names and
+/// aliases of distinct fields in each message remain distinct after this
+/// conversion. Use the same spelling in both sources for custom JSON names
+/// that do not follow this convention.
 ///
 /// Query-parameter values are percent-decoded before binding (treating `+` as a
 /// space); body JSON is used as-is. Every call, including calls that supply raw
@@ -133,8 +141,9 @@ fn try_decode_fast<T: DeserializeOwned>(
 ///
 /// # Errors
 ///
-/// Returns a [`TranscodeError`] if `message` fails to serialize, or if
-/// `kind` selects a field that the serialized message does not contain.
+/// Returns a [`TranscodeError`] if serialization fails or a non-struct
+/// representation (such as a map) lacks the selected field. For a struct,
+/// an omitted field instead emits the configured JSON default.
 ///
 /// # Examples
 ///
@@ -165,6 +174,13 @@ fn try_decode_fast<T: DeserializeOwned>(
 ///     },
 /// )?;
 /// assert_eq!(title, br#""The Rust Book""#);
+///
+/// let rating = ResponseBodyKind::Field {
+///     name: "rating",
+///     default: "0",
+/// };
+/// assert_eq!(encode_response(&book, rating)?, b"0");
+/// assert!(encode_response(&serde_json::json!({}), rating).is_err());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn encode_response<T: Serialize>(message: &T, kind: ResponseBodyKind) -> Result<Vec<u8>, TranscodeError> {

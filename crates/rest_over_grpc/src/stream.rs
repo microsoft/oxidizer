@@ -133,7 +133,7 @@ impl StreamEncoding {
     /// # }
     /// ```
     #[must_use]
-    pub fn from_accept(accept: &str) -> Self {
+    pub fn from_accept(accept: impl AsRef<str>) -> Self {
         Self::from_accept_values([accept])
     }
 
@@ -148,43 +148,53 @@ impl StreamEncoding {
     /// ```
     /// use rest_over_grpc::transcoding::StreamEncoding;
     ///
+    /// let values = vec![
+    ///     String::from("application/json;q=0.1"),
+    ///     String::from("text/event-stream;q=1"),
+    /// ];
     /// assert_eq!(
-    ///     StreamEncoding::from_accept_values(["application/json;q=0.1", "text/event-stream;q=1",]),
-    ///     StreamEncoding::Sse,
+    ///     StreamEncoding::from_accept_values(&values),
+    ///     StreamEncoding::Sse
+    /// );
+    /// assert_eq!(
+    ///     StreamEncoding::from_accept_values(std::iter::empty::<&str>()),
+    ///     StreamEncoding::JsonArray
     /// );
     /// ```
     #[must_use]
-    pub fn from_accept_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
+    pub fn from_accept_values(values: impl IntoIterator<Item: AsRef<str>>) -> Self {
         let mut selected = None;
-        for media in values.into_iter().flat_map(|value| value.split(',')) {
-            let mut parts = media.split(';');
-            // #[gamma::skip(literal.str_to_xyzzy, reason = "str::split always yields a first element, including for empty input, so this fallback is unreachable")]
-            let media_type = parts.next().unwrap_or("").trim();
-            let encoding = if media_type.eq_ignore_ascii_case("text/event-stream") {
-                Self::Sse
-            // #[gamma::skip(collection.reverse_array, reason = "The any predicate has no side effects and both candidates select the same encoding")]
-            } else if ["application/x-ndjson", "application/jsonl"]
-                .iter()
-                .any(|candidate| media_type.eq_ignore_ascii_case(candidate))
-            {
-                Self::NdJson
-            // #[gamma::skip(collection.reverse_array, reason = "The any predicate has no side effects and every candidate selects the same encoding")]
-            } else if ["application/json", "*/*", "application/*"]
-                .iter()
-                .any(|candidate| media_type.eq_ignore_ascii_case(candidate))
-            {
-                Self::JsonArray
-            } else {
-                continue;
-            };
-            let Some(quality) = accept_quality(parts) else {
-                continue;
-            };
-            if selected.is_none_or(|(_, current)| quality > current) {
-                selected = Some((encoding, quality));
+        for value in values {
+            for (encoding, quality) in value.as_ref().split(',').filter_map(Self::accept_range) {
+                if selected.is_none_or(|(_, current)| quality > current) {
+                    selected = Some((encoding, quality));
+                }
             }
         }
         selected.map_or(Self::JsonArray, |(encoding, _)| encoding)
+    }
+
+    fn accept_range(media: &str) -> Option<(Self, u16)> {
+        let mut parts = media.split(';');
+        let media_type = parts.next()?.trim();
+        let encoding = if media_type.eq_ignore_ascii_case("text/event-stream") {
+            Self::Sse
+        // #[gamma::skip(collection.reverse_array, reason = "The any predicate has no side effects and both candidates select the same encoding")]
+        } else if ["application/x-ndjson", "application/jsonl"]
+            .iter()
+            .any(|candidate| media_type.eq_ignore_ascii_case(candidate))
+        {
+            Self::NdJson
+        // #[gamma::skip(collection.reverse_array, reason = "The any predicate has no side effects and every candidate selects the same encoding")]
+        } else if ["application/json", "*/*", "application/*"]
+            .iter()
+            .any(|candidate| media_type.eq_ignore_ascii_case(candidate))
+        {
+            Self::JsonArray
+        } else {
+            return None;
+        };
+        Some((encoding, accept_quality(parts)?))
     }
 }
 
@@ -282,6 +292,8 @@ struct FrameState<S> {
     capacity_hint: usize,
 }
 
+// A 128-byte JSON item plus the longest framing (`data: ` and two newlines)
+// fits without growing the buffer. Smaller items trade unused space for that headroom.
 const MIN_FRAME_CAPACITY: usize = 136;
 const MAX_FRAME_CAPACITY: usize = 65_536;
 
@@ -572,7 +584,10 @@ mod tests {
             StreamEncoding::from_accept_values(["text/plain", "application/jsonl;q=0"]),
             StreamEncoding::JsonArray
         );
-        assert_eq!(StreamEncoding::from_accept_values(std::iter::empty()), StreamEncoding::JsonArray);
+        assert_eq!(
+            StreamEncoding::from_accept_values(std::iter::empty::<&str>()),
+            StreamEncoding::JsonArray
+        );
     }
 
     #[test]

@@ -14,7 +14,11 @@ service ABCServiceX {
   }
 
   rpc CrossPackage(other.Thing) returns (other.Thing) {
-    option (google.api.http) = { post: "/v1/cross-package" body: "*" };
+    option (google.api.http) = {
+      post: "/v1/cross-package"
+      body: "*"
+      additional_bindings { get: "/v1/cross-state/{state}" }
+    };
   }
 }
 

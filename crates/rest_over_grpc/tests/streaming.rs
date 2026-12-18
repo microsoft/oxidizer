@@ -5,6 +5,10 @@
 
 #![cfg(not(miri))] // the tokio runtime is unsupported under Miri.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
+
 use futures_util::{Stream, StreamExt as _, stream};
 use rest_over_grpc::codegen_helpers::{StreamEncoding, encode_frames, map_stream_status};
 use rest_over_grpc::handling::{Code, ResponseStream, Status};
@@ -217,6 +221,38 @@ fn bridge_future_is_send() {
 }
 
 #[tokio::test]
+async fn custom_frames_stop_polling_after_the_first_error() {
+    for use_parts in [false, true] {
+        let error = Status::internal("disconnected").with_detail(serde_json::json!({"frame": 2}));
+        let mut source = [Ok(b"a\n".to_vec()), Err(error.clone()), Ok(b"b\n".to_vec())].into_iter();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&polls);
+        let frames = stream::poll_fn(move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Poll::Ready(source.next())
+        });
+        let response = StreamingResponse::new(http::HeaderValue::from_static("application/x-ndjson"), frames);
+        let mut frames = if use_parts {
+            response.into_parts().2
+        } else {
+            response.into_frames()
+        };
+
+        assert_eq!(frames.next().await, Some(Ok(b"a\n".to_vec())));
+        assert_eq!(frames.next().await, Some(Err(error)));
+        assert!(frames.next().await.is_none());
+        assert_eq!(polls.load(Ordering::Relaxed), 2);
+    }
+}
+
+#[tokio::test]
+async fn custom_frames_pass_through_unchanged_until_eof() {
+    let frames = [Ok(b"a\n".to_vec()), Ok(b"b\n".to_vec())];
+    let response = StreamingResponse::new(http::HeaderValue::from_static("application/x-ndjson"), stream::iter(frames.clone()));
+    assert_eq!(response.into_frames().collect::<Vec<_>>().await, frames);
+}
+
+#[tokio::test]
 async fn streaming_response_encodes_ndjson_frames_lazily() {
     let items = stream::iter(vec![Ok::<_, Status>(Msg { n: 1 }), Ok(Msg { n: 2 })]);
     let response = StreamingResponse::encode(items, StreamEncoding::NdJson);
@@ -257,4 +293,66 @@ fn transcode_response_from_conversions_pick_the_variant() {
     let empty = stream::iter(Vec::<Result<Msg, Status>>::new());
     let streaming: TranscodeResponse = StreamingResponse::encode(empty, StreamEncoding::JsonArray).into();
     assert!(matches!(streaming, TranscodeResponse::Streaming(_)));
+}
+
+#[cfg(any(feature = "serving", feature = "axum"))]
+mod backpressure {
+    use std::pin::Pin;
+    use std::task::{Context, Waker};
+
+    use bytes::Bytes;
+    use http_body::Body;
+
+    use super::*;
+
+    fn check_first_frame<B: Body<Data = Bytes> + Unpin>(adapt: impl FnOnce(StreamingResponse) -> B) {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&polls);
+        let producer = stream::poll_fn(move |_| {
+            if counter.fetch_add(1, Ordering::Relaxed) == 0 {
+                Poll::Ready(Some(Ok(Msg { n: 1 })))
+            } else {
+                Poll::Pending
+            }
+        });
+        let mut body = adapt(StreamingResponse::encode(producer, StreamEncoding::NdJson));
+        assert_eq!(polls.load(Ordering::Relaxed), 0, "no demand before the first body poll");
+
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            matches!(
+                Pin::new(&mut body).poll_frame(&mut cx),
+                Poll::Ready(Some(Ok(frame))) if frame.data_ref().is_some_and(|data| data.as_ref() == b"{\"n\":1}\n")
+            ),
+            "the first frame must not wait for a second message"
+        );
+        assert_eq!(polls.load(Ordering::Relaxed), 1, "the adapter must not prefetch");
+        assert_eq!(Arc::strong_count(&polls), 2, "the producer is still live");
+        drop(body);
+        assert_eq!(Arc::strong_count(&polls), 1, "dropping the body cancels the producer");
+    }
+
+    #[cfg(feature = "serving")]
+    #[test]
+    fn http_delivers_one_frame_and_cancels_on_drop() {
+        use futures_util::FutureExt as _;
+        use http_body_util::Empty;
+        use rest_over_grpc::serving::serve_http_fn;
+
+        check_first_frame(|response| {
+            let request = http::Request::new(Empty::<Bytes>::new());
+            serve_http_fn(request, |_, _, _, _| std::future::ready(response))
+                .now_or_never()
+                .unwrap()
+                .into_body()
+        });
+    }
+
+    #[cfg(feature = "axum")]
+    #[test]
+    fn axum_delivers_one_frame_and_cancels_on_drop() {
+        use axum_core::response::IntoResponse as _;
+
+        check_first_frame(|response| response.into_response().into_body());
+    }
 }
