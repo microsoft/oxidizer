@@ -259,6 +259,14 @@ fn request_field_conflicts_are_checked_per_message_for_both_spellings() {
 
     // Input and Nested can each have a book_id, and bookid is distinct from bookId.
     decode("other", "bookid").unwrap();
+    let error = decode("other", "options.genre").unwrap_err();
+    assert!(error.is_request_field_conflict(), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("JSON name `options.genre` of field `demo.api.Nested.other` contains the query path separator `.`"),
+        "{error}"
+    );
     for (name, json_name, key) in [("other", "book_Id", "bookId"), ("record_Key", "other", "recordKey")] {
         let error = decode(name, json_name).unwrap_err();
         assert!(!error.is_malformed(), "{error}");

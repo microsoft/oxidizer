@@ -19,10 +19,11 @@ pub(crate) struct ServiceMethod {
 }
 
 /// Enum names that `deserialize_any` would otherwise treat as floats.
+/// A missing field name matches a single dynamic map key.
 #[derive(Debug, Default, Clone)]
 pub(super) struct QueryEnums {
-    pub(super) messages: Vec<(usize, String, usize)>,
-    pub(super) values: Vec<(usize, String, String, String)>,
+    pub(super) messages: Vec<(usize, Option<String>, usize)>,
+    pub(super) values: Vec<(usize, Option<String>, String, i32)>,
 }
 
 impl ServiceMethod {

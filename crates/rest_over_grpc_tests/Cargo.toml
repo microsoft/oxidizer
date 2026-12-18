@@ -72,7 +72,7 @@ matchit = { workspace = true }
 metabench = { path = "../metabench" }
 protox = { workspace = true }
 rest_over_grpc = { path = "../rest_over_grpc", features = ["build-openapi"] }
-tokio = { workspace = true, features = ["rt", "macros", "io-util", "sync", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "io-util", "sync", "time", "test-util"] }
 tonic = { workspace = true, features = ["router", "transport"] }
 tower = { workspace = true, features = ["util"] }
 tower-service = { workspace = true }

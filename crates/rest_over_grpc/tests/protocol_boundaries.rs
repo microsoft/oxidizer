@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 #[test]
 fn enum_lookup_uses_decoded_query_fields_and_charges_raw_bytes() {
     let lookup = |key: &str, value: &str| match (key, value) {
-        ("genre name" | "genre", "INF") => Some("-2147483648"),
+        ("genre name" | "genre", "INF") => Some(i32::MIN),
         _ => None,
     };
     for key in ["genre+name", "genre%20name", "genre"] {
@@ -28,11 +28,42 @@ fn enum_lookup_uses_decoded_query_fields_and_charges_raw_bytes() {
         let query = format!("{query}{}", "x".repeat(16 * 1024 - query.len()));
         let pairs = QueryPairs::parse_limited(&query).unwrap();
         let result = decode_request_with_enums::<Value>(pairs.as_slice(), b"", RequestBodyKind::None, lookup).unwrap();
-        assert_eq!(result[if key == "genre" { "genre" } else { "genre name" }], i32::MIN);
+        let field = if key == "genre" { "genre" } else { "genre name" };
+        assert_eq!(result[field], i32::MIN);
+        let strings = decode_request_with_enums::<BTreeMap<String, String>>(pairs.as_slice(), b"", RequestBodyKind::None, lookup).unwrap();
+        assert_eq!(strings[field], "INF");
     }
     for (key, value, part) in [("genre%zz", "INF", "name"), ("genre", "%zz", "value")] {
         let error = decode_request_with_enums::<Value>(&[(key, value)], b"", RequestBodyKind::None, lookup).unwrap_err();
         assert!(error.to_string().contains(&format!("query parameter {part}")), "{error}");
+    }
+}
+
+#[test]
+fn nested_map_keys_are_literal_but_message_fields_still_accept_aliases() {
+    #[derive(Debug, Deserialize)]
+    struct Request {
+        labels: BTreeMap<String, String>,
+        entries: BTreeMap<String, Entry>,
+    }
+    #[derive(Debug, Deserialize)]
+    struct Entry {
+        #[serde(alias = "bookId")]
+        book_id: String,
+    }
+    let query = [("labels.book_id", "query"), ("entries.first.book_id", "new")];
+    let body = br#"{"labels":{"bookId":"body","book_id":"old"},"entries":{"first":{"bookId":"old"}}}"#;
+    let request = decode_request::<Request>(&query, body, RequestBodyKind::Whole).unwrap();
+    assert_eq!(request.labels["bookId"], "body");
+    assert_eq!(request.labels["book_id"], "query");
+    assert_eq!(request.entries["first"].book_id, "new");
+
+    for body in [
+        br#"{"labels":{"book_id":"a","book_id":"b"},"entries":{}}"#.as_slice(),
+        br#"{"labels":{},"entries":{"first":{"bookId":"a","book_id":"b"}}}"#,
+    ] {
+        let error = decode_request::<Request>(&query, body, RequestBodyKind::Whole).unwrap_err();
+        assert!(error.to_string().contains("duplicate field"), "{error}");
     }
 }
 

@@ -132,7 +132,7 @@ impl DescriptorError {
         matches!(self.kind, DescriptorErrorKind::Malformed { .. })
     }
 
-    /// Whether distinct request fields have conflicting normalized names.
+    /// Whether a request field name conflicts with another field or the query path separator.
     #[must_use]
     pub fn is_request_field_conflict(&self) -> bool {
         matches!(self.kind, DescriptorErrorKind::RequestFieldConflict { .. })

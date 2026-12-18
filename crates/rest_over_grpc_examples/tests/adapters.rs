@@ -6,6 +6,7 @@
 use std::io;
 
 use bytes::Bytes;
+use futures::executor::block_on;
 use futures_util::stream;
 use http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE, ETAG, LOCATION};
 use http::{Request, StatusCode};
@@ -20,11 +21,11 @@ mod client_streaming_upload;
 #[expect(dead_code, reason = "the example's main function is not a test entry point")]
 mod custom_body_handling;
 
-#[tokio::test]
-async fn unary_routes_preserve_handler_headers() {
+#[test]
+fn unary_routes_preserve_handler_headers() {
     let library = Transcoder::new(InMemoryLibrary);
     let read = Request::get("/v1/shelves/history").body(Empty::<Bytes>::new()).unwrap();
-    let response = client_streaming_upload::route(&library, read).await;
+    let response = block_on(client_streaming_upload::route(&library, read));
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[ETAG], "\"shelf-v1\"");
 
@@ -32,33 +33,33 @@ async fn unary_routes_preserve_handler_headers() {
         .header(CONTENT_TYPE, "application/json")
         .body(Full::new(Bytes::from_static(br#"{"theme":"mystery"}"#)))
         .unwrap();
-    let response = client_streaming_upload::route(&library, create).await;
+    let response = block_on(client_streaming_upload::route(&library, create));
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[LOCATION], "/v1/shelves/created");
 }
 
-#[tokio::test]
-async fn unary_body_read_failure_returns_bad_request() {
+#[test]
+fn unary_body_read_failure_returns_bad_request() {
     let library = Transcoder::new(InMemoryLibrary);
     let body = StreamBody::new(stream::iter([Err::<Frame<Bytes>, _>(io::Error::other("body read failed"))]));
     let request = Request::post("/v1/shelves").body(body).unwrap();
-    let response = client_streaming_upload::route(&library, request).await;
+    let response = block_on(client_streaming_upload::route(&library, request));
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(response.body(), b"error reading request body");
 }
 
-#[tokio::test]
-async fn read_preserves_etag_alongside_cors_header() {
+#[test]
+fn read_preserves_etag_alongside_cors_header() {
     let library = Transcoder::new(InMemoryLibrary);
     let request = Request::get("/v1/shelves/history").body(Full::new(Bytes::new())).unwrap();
-    let response = custom_body_handling::handle(&library, request).await;
+    let response = block_on(custom_body_handling::handle(&library, request));
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[ETAG], "\"shelf-v1\"");
     assert_eq!(response.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], "*");
 }
 
-#[tokio::test]
-async fn create_accepts_only_json_and_preserves_location() {
+#[test]
+fn create_accepts_only_json_and_preserves_location() {
     let library = Transcoder::new(InMemoryLibrary);
     for (content_type, expected) in [
         (Some("application/json; charset=utf-8"), StatusCode::OK),
@@ -71,7 +72,7 @@ async fn create_accepts_only_json_and_preserves_location() {
             request = request.header(CONTENT_TYPE, value);
         }
         let request = request.body(Full::new(Bytes::from_static(br#"{"theme":"mystery"}"#))).unwrap();
-        let response = custom_body_handling::handle(&library, request).await;
+        let response = block_on(custom_body_handling::handle(&library, request));
         assert_eq!(response.status(), expected, "{content_type:?}");
         if expected == StatusCode::OK {
             assert_eq!(response.headers()[LOCATION], "/v1/shelves/created");

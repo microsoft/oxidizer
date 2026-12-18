@@ -279,26 +279,45 @@ async fn join_server(mut server: JoinSet<Result<(), tonic::transport::Error>>, l
         .unwrap();
 }
 
-#[tokio::test]
+// Duplex streams need timers but not Tokio's OS I/O driver, which Windows Miri cannot start.
+fn bridge_runtime() -> tokio::runtime::Builder {
+    let mut builder = tokio::runtime::Builder::new_current_thread();
+    builder.enable_time();
+    builder
+}
+
+#[test]
 #[should_panic(expected = "loopback bridge timed out during gRPC stream EOF")]
-async fn pending_stream_identifies_stalled_eof() {
-    expect_stream_end(&mut futures::stream::pending::<()>(), Duration::ZERO).await;
+fn pending_stream_identifies_stalled_eof() {
+    bridge_runtime()
+        .start_paused(true)
+        .build()
+        .unwrap()
+        .block_on(expect_stream_end(&mut futures::stream::pending::<()>(), PHASE_LIMIT));
 }
 
-#[tokio::test]
+#[test]
 #[should_panic(expected = "loopback bridge timed out during server shutdown")]
-async fn pending_server_identifies_stalled_shutdown() {
-    let mut server = JoinSet::new();
-    server.spawn(std::future::pending());
-    join_server(server, Duration::ZERO).await;
+fn pending_server_identifies_stalled_shutdown() {
+    bridge_runtime().start_paused(true).build().unwrap().block_on(async {
+        let mut server = JoinSet::new();
+        server.spawn(std::future::pending());
+        join_server(server, PHASE_LIMIT).await;
+    });
 }
 
-#[tokio::test]
+#[test]
+fn protected_bridge_matches_tonic_transport_identity_and_permission_checks() {
+    bridge_runtime().build().unwrap().block_on(check_authorization_parity());
+}
+
 #[expect(
     clippy::too_many_lines,
+    clippy::unwrap_used,
+    clippy::panic,
     reason = "one end-to-end authorization parity scenario across both transports"
 )]
-async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks() {
+async fn check_authorization_parity() {
     use std::pin::Pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

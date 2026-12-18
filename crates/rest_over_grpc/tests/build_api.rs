@@ -22,6 +22,9 @@ use rest_over_grpc::build::generate_router;
 use rest_over_grpc::build::{Binding, Generator, HttpRule, ResponseBody, ServiceDefinition};
 use routerama::HttpMethod;
 
+#[path = "support/protos.rs"]
+mod protos;
+
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
 struct ScratchDir(PathBuf);
@@ -228,15 +231,7 @@ mod descriptor {
     /// Compiles an inline proto (with the vendored `google.api` annotations) into
     /// an encoded `FileDescriptorSet`, mirroring what a `build.rs` produces.
     fn descriptor_set(source: &str) -> Vec<u8> {
-        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let scratch = super::ScratchDir::new("descriptor");
-        std::fs::write(scratch.join("api.proto"), source).expect("write proto");
-
-        let annotations = manifest.join("tests").join("proto");
-        let mut compiler = protox::Compiler::new([scratch.0.as_path(), annotations.as_path()]).expect("compiler");
-        compiler.include_imports(true);
-        compiler.open_file("api.proto").expect("proto compiles");
-        compiler.encode_file_descriptor_set()
+        super::protos::compile_files(&[("api.proto", source)], true)
     }
 
     const PROTO: &str = r#"

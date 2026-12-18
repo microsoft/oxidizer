@@ -109,22 +109,24 @@ impl Builder {
     /// Adds one route as an OpenAPI operation, collecting any referenced schemas.
     pub(crate) fn add_operation(&mut self, route: &Route, input: &MessageDescriptor, output: &MessageDescriptor, streaming: bool) {
         let method = route.method().as_str();
-        let reason = if !matches!(method, "GET" | "PUT" | "POST" | "DELETE" | "OPTIONS" | "HEAD" | "PATCH" | "TRACE") {
-            Some("OpenAPI 3.1 does not support this HTTP method")
+        let omission = if !matches!(method, "GET" | "PUT" | "POST" | "DELETE" | "OPTIONS" | "HEAD" | "PATCH" | "TRACE") {
+            Some((method.to_owned(), "OpenAPI 3.1 does not support this HTTP method"))
         } else if route.template().segments().iter().any(|segment| match segment {
             Segment::Literal(_) => false,
             Segment::Variable(variable) => !representable_capture(variable),
             _ => true,
         }) {
-            Some("OpenAPI path parameters cannot capture multiple segments or unnamed wildcards")
+            Some((
+                method.to_ascii_lowercase(),
+                "OpenAPI path parameters cannot capture multiple segments or unnamed wildcards",
+            ))
         } else {
             None
         };
-        let verb = method.to_ascii_lowercase();
-        if let Some(reason) = reason {
+        if let Some((method, reason)) = omission {
             self.omitted_operations.push(OmittedOperation {
                 operation_id: route.rpc().to_owned(),
-                method: verb,
+                method,
                 path: route.pattern().to_owned(),
                 reason,
             });
@@ -141,7 +143,7 @@ impl Builder {
             responses,
         };
 
-        self.insert_operation(&openapi_path(&route.template()), &verb, operation);
+        self.insert_operation(&openapi_path(&route.template()), &method.to_ascii_lowercase(), operation);
     }
 
     fn insert_operation(&mut self, path: &str, verb: &str, mut operation: Operation) {
@@ -798,8 +800,12 @@ impl Schema {
     }
 }
 
-#[cfg(all(test, not(miri)))]
-mod tests {
+#[cfg(test)]
+mod model_tests {
+    use serde_json::Value;
+
+    use super::*;
+
     #[test]
     fn path_identity_preserves_capture_positions_and_literal_suffixes() {
         let mut paths = PathNames::default();
@@ -828,7 +834,7 @@ mod tests {
             module.merge(&service).unwrap();
         }
         module.merge(&Builder::default()).unwrap();
-        let json: Value = serde_json::from_str(&module.render(&info()).unwrap()).unwrap();
+        let json: Value = serde_json::from_str(&module.render(&OpenApiInfo::new("Test", "v1")).unwrap()).unwrap();
         assert_eq!(
             json["components"]["schemas"],
             serde_json::json!({"A": {}, "B": {}, "R": {"type":"string"}})
@@ -861,7 +867,10 @@ mod tests {
             assert_eq!(serde_json::to_value(&builder.schemas).unwrap(), before);
         }
     }
+}
 
+#[cfg(all(test, not(miri)))]
+mod tests {
     use serde_json::Value;
 
     use super::*;
@@ -1155,7 +1164,10 @@ mod tests {
             message R {}
             service S {
                 rpc Probe(R) returns (R) { option (google.api.http) = { custom {kind: "HEAD" path: "/items"} }; }
-                rpc Search(R) returns (R) { option (google.api.http) = { custom {kind: "M-SEARCH" path: "/items"} }; }
+                rpc Search(R) returns (R) { option (google.api.http) = {
+                    custom {kind: "M-SEARCH" path: "/items"}
+                    additional_bindings { custom {kind: "m-search" path: "/items"} }
+                }; }
             }
         "#,
         );
@@ -1171,9 +1183,10 @@ mod tests {
         assert_eq!(item.len(), 1);
         assert_eq!(item["head"]["operationId"], "Probe");
         let omissions = doc["x-rest-over-grpc-omitted-operations"].as_array().unwrap();
-        assert_eq!(omissions.len(), 1);
+        assert_eq!(omissions.len(), 2);
         assert_eq!(omissions[0]["operationId"], "Search");
-        assert_eq!(omissions[0]["method"], "m-search");
+        assert_eq!(omissions[0]["method"], "M-SEARCH");
+        assert_eq!(omissions[1]["method"], "m-search");
         assert_eq!(omissions[0]["path"], "/items");
         assert!(omissions[0]["reason"].as_str().unwrap().contains("HTTP method"));
     }

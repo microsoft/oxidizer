@@ -212,6 +212,27 @@ async fn enum_names_that_look_like_floats_are_field_specific() {
 }
 
 #[tokio::test]
+async fn enum_lookup_consumes_one_literal_key_for_each_map() {
+    let target = concat!(
+        "/v1/shelves:search?genres.bookId=INF&genres.book_id=NAN&",
+        "entries.first.genre=INF&entries.other+key.genre=NAN&entries.first.enabled=true"
+    );
+    let response = unary(
+        Transcoder::new(InMemoryLibrary)
+            .transcode("GET", target, HeaderMap::new(), b"")
+            .await,
+    );
+    assert_eq!(response.status(), 200, "{}", String::from_utf8_lossy(response.body()));
+    assert_eq!(
+        body(&response),
+        serde_json::json!({
+            "genres": {"bookId":"INF", "book_id":"NAN"},
+            "entries": {"first":{"genre":"INF","enabled":true}, "other key":{"genre":"NAN"}}
+        })
+    );
+}
+
+#[tokio::test]
 async fn malformed_query_encoding_and_noncanonical_float_are_rejected() {
     for target in [
         "/v1/shelves:search?numeric_text=%FF",
