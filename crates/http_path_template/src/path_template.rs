@@ -87,21 +87,15 @@ impl<'a> PathTemplate<'a> {
         // The leading `/` is the most fundamental structural requirement, so
         // check it before the verb split (which could otherwise surface a later
         // error such as an unbalanced brace first).
-        if template.as_bytes().first() != Some(&b'/') {
+        let Some(template) = template.strip_prefix('/') else {
             return Err(ParseError::new(ParseErrorKind::MissingLeadingSlash));
-        }
+        };
 
-        let (body, verb) = split_verb(template)?;
-
-        // `body` keeps the leading `/`: the verb split only trims a trailing
-        // `:verb`, and the top-level `:` cannot be at index 0 given the check
-        // above.
-        let rest = &body[1..];
-
-        let segments = if rest.is_empty() {
+        let (body, verb, segment_count) = split_verb(template)?;
+        let segments = if body.is_empty() {
             Box::default()
         } else {
-            split_and_parse_segments(rest, grammar.segment_affixes())?
+            split_and_parse_segments(body, segment_count, grammar.segment_affixes())?
         };
 
         // `**` may only be the final atom of the flattened template.
@@ -218,11 +212,12 @@ fn validate_rest_position(segments: &[Segment]) -> Result<(), ParseError> {
                 seen_rest = true;
             }
             Segment::Variable(var) => {
-                for sub in var.segments() {
+                // The atoms are already validated. Avoid counting them for `Variable::segments`.
+                for sub in var.sub().as_bytes().split(|&b| b == b'/') {
                     if seen_rest {
                         return Err(ParseError::new(ParseErrorKind::RestNotLast));
                     }
-                    if matches!(sub, Segment::Rest) {
+                    if sub == b"**" {
                         seen_rest = true;
                     }
                 }
@@ -232,13 +227,15 @@ fn validate_rest_position(segments: &[Segment]) -> Result<(), ParseError> {
     Ok(())
 }
 
-/// Splits a template into its body and optional verb at the first top-level `:`.
-fn split_verb(template: &str) -> Result<(&str, Option<&str>), ParseError> {
-    // The characters that matter here (`{`, `}`, `:`) are ASCII, so scan bytes.
+/// Splits off the optional verb and counts outer segments for a nonempty body.
+/// The caller has already removed the leading `/`.
+fn split_verb(template: &str) -> Result<(&str, Option<&str>, usize), ParseError> {
     let mut depth = 0_usize;
     let mut verb_at = None;
+    let mut segment_count = 1;
     for (idx, &b) in template.as_bytes().iter().enumerate() {
         match b {
+            b'/' if depth == 0 && verb_at.is_none() => segment_count += 1,
             b'{' => depth += 1,
             b'}' if depth > 0 => depth -= 1,
             // A `}` with no matching `{` before the verb separator is the first
@@ -270,9 +267,9 @@ fn split_verb(template: &str) -> Result<(&str, Option<&str>), ParseError> {
             if !is_valid_literal(verb) {
                 return Err(ParseError::new(ParseErrorKind::InvalidVerb));
             }
-            Ok((&template[..idx], Some(verb)))
+            Ok((&template[..idx], Some(verb), segment_count))
         }
-        None => Ok((template, None)),
+        None => Ok((template, None, segment_count)),
     }
 }
 
@@ -282,11 +279,9 @@ fn split_verb(template: &str) -> Result<(&str, Option<&str>), ParseError> {
 ///
 /// All structural delimiters (`/`, `{`, `}`) are ASCII, so the byte offsets used
 /// to slice `body` always land on UTF-8 boundaries.
-fn split_and_parse_segments(body: &str, extended: bool) -> Result<Box<[Segment<'_>]>, ParseError> {
-    // Pre-size to the segment count so pushing never reallocates (a hint only;
-    // see `segment_count_hint`).
+fn split_and_parse_segments(body: &str, segment_count: usize, extended: bool) -> Result<Box<[Segment<'_>]>, ParseError> {
     // #[gamma::skip(call.replace_with_default, call_result.default, reason = "The capacity hint is discarded when the parsed segments become a boxed slice")]
-    let mut out = Vec::with_capacity(segment_count_hint(body));
+    let mut out = Vec::with_capacity(segment_count);
 
     let mut depth = 0_usize;
     let mut start = 0_usize;
@@ -313,36 +308,18 @@ fn split_and_parse_segments(body: &str, extended: bool) -> Result<Box<[Segment<'
     Ok(out.into_boxed_slice())
 }
 
-/// Counts the depth-0 segments in `body` to pre-size the output vector. An
-/// incorrect count only affects whether that vector reallocates, never the
-/// parsed result.
-fn segment_count_hint(body: &str) -> usize {
-    let mut depth = 0_usize;
-    let mut count = 1_usize;
-    for &b in body.as_bytes() {
-        match b {
-            b'{' => depth += 1,
-            b'}' => depth = depth.saturating_sub(1),
-            b'/' if depth == 0 => count += 1,
-            _ => {}
-        }
-    }
-    count
-}
-
 #[test]
-fn segment_count_hint_tracks_only_outer_slashes() {
-    for (body, expected) in [
-        ("", 1),
+fn split_verb_counts_only_outer_segments() {
+    for (template, expected) in [
         ("a", 1),
         ("a/b/c", 3),
-        ("{name=projects/*/locations/*}/next", 2),
+        ("{name=projects/*/locations/*}/next:read", 2),
         ("{a={b/x}/y}/last", 2),
         ("{name=a/b}", 1),
-        ("}/a/b", 3),
         ("a/{unclosed/x", 2),
     ] {
-        assert_eq!(segment_count_hint(body), expected, "{body}");
+        let (_, _, segment_count) = split_verb(template).unwrap();
+        assert_eq!(segment_count, expected, "{template}");
     }
 }
 
