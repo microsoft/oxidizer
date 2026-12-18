@@ -595,9 +595,9 @@ unsafe impl Allocator for PinnedSlabPool {
         }
         // SAFETY: Caller upholds `Allocator::grow_zeroed` preconditions.
         let new_ptr = unsafe { self.grow(ptr, old_layout, new_layout) }?;
-        let extra = new_layout.size() - old_layout.size();
+        let extra = new_ptr.len() - old_layout.size();
         if extra > 0 {
-            // SAFETY: `old_layout.size() <= new_layout.size()` stays within the allocation.
+            // SAFETY: `old_layout.size() <= new_ptr.len()` stays within the returned allocation.
             let tail = unsafe { new_ptr.as_ptr().cast::<u8>().add(old_layout.size()) };
             // SAFETY: `tail` owns `extra` writable bytes within `new_ptr`.
             unsafe { tail.write_bytes(0, extra) };
@@ -807,8 +807,23 @@ mod tests {
         // SAFETY: `zeroed` is uniquely owned and initialized across all 4096 bytes.
         let bytes = unsafe { slice::from_raw_parts(zeroed.cast::<u8>().as_ptr(), zeroed.len()) };
         assert!(bytes.iter().all(|&b| b == 0));
-        // SAFETY: Matches `allocate_zeroed(small)`.
-        unsafe { pool.deallocate(zeroed.cast::<u8>(), small) };
+
+        // Dirty bytes 16..4096, then `grow_zeroed(16 -> 32)` in-place; the entire returned
+        // 4096-byte slice tail (16..4096) must be zeroed while preserving 0..16.
+        // SAFETY: Exclusive owner of the 4096-byte slot.
+        let slot_mut = unsafe { slice::from_raw_parts_mut(zeroed.cast::<u8>().as_ptr(), zeroed.len()) };
+        slot_mut[..16].fill(0x55);
+        slot_mut[16..].fill(0xCC);
+        let bigger = Layout::from_size_align(32, 16).unwrap();
+        // SAFETY: Valid live allocation from `pool` with `small` layout growing to `bigger`.
+        let grown = unsafe { pool.grow_zeroed(zeroed.cast::<u8>(), small, bigger).unwrap() };
+        assert_eq!(grown.len(), 4096);
+        // SAFETY: `grown` is uniquely owned and initialized across all 4096 bytes.
+        let grown_bytes = unsafe { slice::from_raw_parts(grown.cast::<u8>().as_ptr(), grown.len()) };
+        assert!(grown_bytes[..16].iter().all(|&b| b == 0x55));
+        assert!(grown_bytes[16..].iter().all(|&b| b == 0));
+        // SAFETY: Matches `grow_zeroed(..., bigger)`.
+        unsafe { pool.deallocate(grown.cast::<u8>(), bigger) };
     }
 
     #[test]

@@ -866,6 +866,14 @@ fn rio_udp_multispan_send_succeeds_with_full_rx_prepost() {
             assert_eq!(sent, 2);
             let (pkt, _) = sock.recv_from().await.unwrap();
             assert_eq!(pkt, b"ab");
+
+            // A custom RecvPool with fewer than 8 slots must bind cleanly and receive datagrams.
+            let tiny_pool = arty_io::pool::RecvPool::new(PinnedSlabPool::new(4096, 2).unwrap());
+            let mut tiny_sock = UdpSocket::builder(&cx).recv_pool(tiny_pool).bind(localhost_any()).unwrap();
+            let tiny_addr = tiny_sock.local_addr().unwrap();
+            sock.send_to(BytesView::from_static(b"tiny-pool-udp"), tiny_addr).await.unwrap();
+            let (tiny_pkt, _) = tiny_sock.recv_from().await.unwrap();
+            assert_eq!(tiny_pkt, b"tiny-pool-udp");
         })
         .unwrap();
 }

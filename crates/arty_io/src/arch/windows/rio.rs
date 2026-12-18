@@ -1046,7 +1046,13 @@ impl RioUdpSocket {
             free_send_slots,
         };
         for slot in 0..UDP_PREPOST_RECV_COUNT {
-            udp.post_recv_slot(slot)?;
+            match udp.post_recv_slot(slot) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    udp.free_addr_slots.push(slot);
+                }
+                Err(err) => return Err(err),
+            }
         }
         Ok(udp)
     }
@@ -1065,10 +1071,14 @@ impl RioUdpSocket {
     }
 
     fn post_recv_slot(&mut self, addr_slot: usize) -> io::Result<()> {
-        let mut buf = self
+        let buf = self
             .recv_pool
             .try_acquire_buf()
             .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
+        self.post_recv_slot_with_buf(addr_slot, buf)
+    }
+
+    fn post_recv_slot_with_buf(&mut self, addr_slot: usize, mut buf: BytesBuf) -> io::Result<()> {
         let cap = buf.remaining_capacity();
         let (data_rio, guard, locks) = self.rio.prepare_recv_buf(&mut buf, cap)?;
         let addr_rio = RIO_BUF {
@@ -1129,15 +1139,21 @@ impl RioUdpSocket {
 
     pub(crate) async fn recv_from(&mut self) -> io::Result<(BytesView, SocketAddr)> {
         self.refill_free_slots();
+        if self.preposted.is_empty() {
+            let slot = self
+                .free_addr_slots
+                .pop()
+                .ok_or_else(|| io::Error::other("RIO UDP socket has no available receive address slots"))?;
+            let buf = self.recv_pool.acquire_buf_async().await;
+            if let Err(err) = self.post_recv_slot_with_buf(slot, buf) {
+                self.free_addr_slots.push(slot);
+                return Err(err);
+            }
+        }
         // Poll the front pre-posted entry IN PLACE so dropping/cancelling this future
         // leaves the pending `RIOReceiveEx` intact on the socket instead of leaking a slot.
         let res = {
-            let Some(front) = self.preposted.front_mut() else {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "no pre-posted RIO UDP receive slots available",
-                ));
-            };
+            let front = self.preposted.front_mut().expect("preposted ensured non-empty above");
             (&mut front.fut).await
         };
         // Once the front future resolves (Ok OR Err), pop it and recycle `addr_slot` so a
