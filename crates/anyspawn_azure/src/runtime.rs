@@ -160,9 +160,10 @@ impl AbortableTask for RuntimeTask {
 /// first, so `cmd` starts the first `cmd.com` or `cmd.exe` in `PATH`. On Unix,
 /// a name is not looked up in default directories if `PATH` is not set, and
 /// later entries are not tried if the first executable file found cannot
-/// start. A program file that exists but cannot be executed gives an
-/// [`std::io::ErrorKind::NotFound`] error, not
-/// [`std::io::ErrorKind::PermissionDenied`].
+/// start. If the lookup finds no program, `run` returns an
+/// [`std::io::ErrorKind::NotFound`] error, also when the files it found are
+/// not executable. If the program is found but cannot start, the error keeps
+/// the kind that the operating system reports.
 ///
 /// On Unix, when a signal terminates a command, the returned status never
 /// reports a core dump. Error messages show the arguments as `***`.
