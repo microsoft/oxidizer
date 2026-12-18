@@ -3,7 +3,7 @@
 
 use std::alloc::Allocator;
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 use futures::{Stream, TryStreamExt};
 use http_body::{Body, Frame};
@@ -19,7 +19,7 @@ use crate::{HttpError, Result};
 
 /// A builder for HTTP bodies.
 ///
-/// Uses [`DynAllocator`] (defaulting to [`Global`](std::alloc::Global) with zero heap
+/// Uses [`BufferAllocator`] (defaulting to [`Global`](std::alloc::Global) with zero heap
 /// overhead) for body allocations.
 ///
 /// # Examples
@@ -38,7 +38,7 @@ use crate::{HttpError, Result};
 #[derive(Debug, Clone, ThreadAware)]
 pub struct HttpBodyBuilder {
     #[thread_aware(skip)]
-    allocator: DynAllocator,
+    allocator: BufferAllocator,
     clock: Clock,
     pub(super) options: HttpBodyOptions,
 }
@@ -55,7 +55,7 @@ impl HttpBodyBuilder {
     #[must_use]
     pub fn new(clock: &Clock) -> Self {
         Self {
-            allocator: DynAllocator::global(),
+            allocator: BufferAllocator::global(),
             clock: clock.clone(),
             options: HttpBodyOptions::default(),
         }
@@ -65,7 +65,7 @@ impl HttpBodyBuilder {
     #[must_use]
     pub fn new_in<A: Allocator + Send + Sync + 'static>(allocator: A, clock: &Clock) -> Self {
         Self {
-            allocator: DynAllocator::new(allocator),
+            allocator: BufferAllocator::new(allocator),
             clock: clock.clone(),
             options: HttpBodyOptions::default(),
         }
@@ -73,7 +73,7 @@ impl HttpBodyBuilder {
 
     /// Returns the allocator backing body allocations created by this builder.
     #[must_use]
-    pub fn allocator(&self) -> &DynAllocator {
+    pub fn allocator(&self) -> &BufferAllocator {
         &self.allocator
     }
 

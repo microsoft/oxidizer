@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 use std::fmt::Debug;
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use http_extensions::{HttpBodyBuilder, RequestHandler};
 use observed::Sink;
 use performables::arc::{Arc, PerThread};
@@ -44,7 +44,7 @@ where
     pub clock: Clock,
     /// Allocator for HTTP body allocations.
     #[thread_aware(skip)]
-    pub allocator: DynAllocator,
+    pub allocator: BufferAllocator,
     /// Sink for `observed` telemetry.
     pub sink: Sink,
     /// Extra dependencies copied to [`CustomContext::extras`].
@@ -245,7 +245,7 @@ pub(crate) struct Transport {
     inner: Arc<TransportFn, PerThread>,
     clock: Clock,
     #[thread_aware(skip)]
-    allocator: DynAllocator,
+    allocator: BufferAllocator,
     sink: Sink,
     isolation: Isolation,
 }
@@ -289,7 +289,7 @@ impl Debug for Transport {
     }
 }
 
-pub(crate) fn create_body_builder(allocator: &DynAllocator, clock: &Clock, options: &ClientOptions) -> HttpBodyBuilder {
+pub(crate) fn create_body_builder(allocator: &BufferAllocator, clock: &Clock, options: &ClientOptions) -> HttpBodyBuilder {
     HttpBodyBuilder::new_in(allocator.clone(), clock).with_options(options.response_body_options)
 }
 
@@ -312,7 +312,7 @@ mod tests {
     fn custom_deps() -> CustomDeps {
         CustomDeps {
             clock: ClockControl::new().to_clock(),
-            allocator: bytesbuf::alloc::DynAllocator::global(),
+            allocator: bytesbuf::alloc::BufferAllocator::global(),
             sink: Sink::noop(),
             extras: (),
         }
@@ -356,7 +356,7 @@ mod tests {
         let counter = Arc::new(AtomicUsize::new(0));
         let deps = CustomDeps {
             clock: ClockControl::new().to_clock(),
-            allocator: bytesbuf::alloc::DynAllocator::global(),
+            allocator: bytesbuf::alloc::BufferAllocator::global(),
             sink: Sink::noop(),
             extras: unaware(Arc::clone(&counter)),
         };

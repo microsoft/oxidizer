@@ -19,7 +19,7 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/fetch"
 
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
-    "bytesbuf::dyn_allocator::DynAllocator",
+    "bytesbuf::buffer_allocator::BufferAllocator",
     "fetch_options::*",
     "fetch_tls::*",
     "http::*",

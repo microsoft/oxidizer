@@ -35,7 +35,7 @@ pub(crate) struct LinuxIoContext {
     config: IoConfig,
     net: NetBackend,
     file: FileBackend,
-    slab: Option<PinnedSlabPool>,
+    tx_pool: Option<PinnedSlabPool>,
     engine: Option<Arc<UringEngine>>,
 }
 
@@ -114,14 +114,15 @@ impl IoContext for LinuxIoContext {
             config,
             net,
             file,
-            slab: None,
+            tx_pool: None,
             engine: None,
         }
     }
 
     fn driver(&mut self, options: DriverOptions) -> Result<Self::Driver, DriverError> {
-        let slab = PinnedSlabPool::new(self.config.slot_size, self.config.slot_count).map_err(DriverError::from_source)?;
-        self.slab = Some(slab.clone());
+        let rx_pool = PinnedSlabPool::new(self.config.rx_slot_size, self.config.rx_slot_count).map_err(DriverError::from_source)?;
+        let tx_pool = PinnedSlabPool::new(self.config.tx_slot_size, self.config.tx_slot_count).map_err(DriverError::from_source)?;
+        self.tx_pool = Some(tx_pool.clone());
 
         let needs_uring = self.net == NetBackend::IoUring || self.file == FileBackend::IoUring;
         if !needs_uring {
@@ -134,7 +135,7 @@ impl IoContext for LinuxIoContext {
 
         match options.role() {
             DriverRole::Primary => {
-                let engine = UringEngine::new(slab, thread::current().id()).map_err(DriverError::from_source)?;
+                let engine = UringEngine::new(rx_pool, tx_pool, thread::current().id()).map_err(DriverError::from_source)?;
                 self.engine = Some(Arc::clone(&engine));
                 Ok(LinuxDriver {
                     engine: Some(engine),
@@ -149,7 +150,7 @@ impl IoContext for LinuxIoContext {
                 let owner_waker = options.owner_waker().clone();
                 let handle = thread::Builder::new()
                     .name("arty-io-uring-secondary".into())
-                    .spawn(move || match UringEngine::new(slab, thread::current().id()) {
+                    .spawn(move || match UringEngine::new(rx_pool, tx_pool, thread::current().id()) {
                         Ok(engine) => {
                             let _ = tx.send(Ok(Arc::clone(&engine)));
                             while !engine.closed.load(Ordering::Acquire) {
@@ -279,7 +280,7 @@ impl LinuxIoContext {
             .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "io_uring engine is not initialized on this worker"))
     }
 
-    pub(crate) fn slab_pool(&self) -> Option<PinnedSlabPool> {
-        self.slab.clone()
+    pub(crate) fn tx_pool(&self) -> Option<PinnedSlabPool> {
+        self.tx_pool.clone()
     }
 }

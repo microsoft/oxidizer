@@ -261,7 +261,7 @@ fn bench_ox_send_recv_arty(backend: NetBackend, chunk_size: usize, rounds: usize
                 let (mut r, mut w) = stream.into_split();
 
                 let mut to_write = if is_registered_net(backend) {
-                    let slab = PinnedSlabPool::for_runtime(&cx).unwrap().unwrap();
+                    let slab = PinnedSlabPool::for_worker(&cx).unwrap().unwrap();
                     let num_chunks = OX_SEND_RECV_PAYLOAD / (64 * 1024);
                     let mut views = Vec::with_capacity(num_chunks);
                     for _ in 0..num_chunks {
@@ -466,7 +466,7 @@ fn bench_tcp_rtt_arty(backend: NetBackend, size: usize, iters: usize) -> f64 {
             });
             let mut c = TcpStream::builder(&cx).nodelay(true).connect(addr).await.unwrap();
             let payload = if is_registered_net(backend) {
-                let slab = PinnedSlabPool::for_runtime(&cx).unwrap().unwrap();
+                let slab = PinnedSlabPool::for_worker(&cx).unwrap().unwrap();
                 let mut pb = BytesBuf::with_capacity_in(size, slab);
                 pb.put_byte_repeated(0x5A, size);
                 pb.into_view()
@@ -549,7 +549,7 @@ fn bench_udp_rtt_arty(backend: NetBackend, size: usize, iters: usize) -> f64 {
             let mut b = UdpSocket::bind(&cx, localhost_any()).unwrap();
             let addr_b = b.local_addr().unwrap();
             let payload = if is_registered_net(backend) {
-                let slab = PinnedSlabPool::for_runtime(&cx).unwrap().unwrap();
+                let slab = PinnedSlabPool::for_worker(&cx).unwrap().unwrap();
                 let mut pb = BytesBuf::with_capacity_in(size, slab);
                 pb.put_byte_repeated(0x33, size);
                 pb.into_view()

@@ -657,6 +657,7 @@ pub(crate) struct UringEngine {
     woken: AtomicBool,
     pub(crate) closed: AtomicBool,
     pub(crate) recv_pool: RecvPool,
+    tx_pool: PinnedSlabPool,
     registry: SlabRegistry<u16>,
     buffers_registered: bool,
 }
@@ -686,7 +687,7 @@ impl Drop for UringEngine {
 }
 
 impl UringEngine {
-    pub(crate) fn new(slab_pool: PinnedSlabPool, owner_thread: ThreadId) -> io::Result<Arc<Self>> {
+    pub(crate) fn new(rx_pool: PinnedSlabPool, tx_pool: PinnedSlabPool, owner_thread: ThreadId) -> io::Result<Arc<Self>> {
         let (ring_fd, params) = setup_ring_tiered(RING_SQ_ENTRIES, RING_CQ_ENTRIES)?;
         let caps = match probe_opcodes(ring_fd, &params) {
             Ok(c) => c,
@@ -710,21 +711,32 @@ impl UringEngine {
             return Err(err);
         }
 
-        // Tier 3: Try `IORING_REGISTER_BUFFERS` for zero-copy fixed file I/O.
+        // Tier 3: Try `IORING_REGISTER_BUFFERS` for zero-copy fixed I/O across both RX and TX pools.
         // Gracefully tolerate `ENOMEM` (`RLIMIT_MEMLOCK`) or `EINVAL` by leaving `buffers_registered = false`.
         let registry = SlabRegistry::<u16>::new();
         let mut buffers_registered = false;
-        if caps.has_read_write_fixed && u16::try_from(slab_pool.slot_count()).is_ok() {
-            let iovecs: Vec<libc::iovec> = (0..slab_pool.slot_count())
-                .map(|i| {
-                    let idx = u32::try_from(i).expect("slot index fits u32");
-                    libc::iovec {
-                        iov_base: slab_pool.slot_ptr(idx).as_ptr().cast::<c_void>(),
-                        iov_len: slab_pool.slot_size(),
-                    }
-                })
-                .collect();
-            // SAFETY: `iovecs` reference live pinned slots inside `slab_pool`.
+        let rx_count = rx_pool.slot_count();
+        let tx_count = tx_pool.slot_count();
+        if caps.has_read_write_fixed
+            && let Some(total) = rx_count.checked_add(tx_count)
+            && u16::try_from(total).is_ok()
+        {
+            let mut iovecs: Vec<libc::iovec> = Vec::with_capacity(total);
+            for i in 0..rx_count {
+                let idx = u32::try_from(i).expect("slot index fits u32");
+                iovecs.push(libc::iovec {
+                    iov_base: rx_pool.slot_ptr(idx).as_ptr().cast::<c_void>(),
+                    iov_len: rx_pool.slot_size(),
+                });
+            }
+            for i in 0..tx_count {
+                let idx = u32::try_from(i).expect("slot index fits u32");
+                iovecs.push(libc::iovec {
+                    iov_base: tx_pool.slot_ptr(idx).as_ptr().cast::<c_void>(),
+                    iov_len: tx_pool.slot_size(),
+                });
+            }
+            // SAFETY: `iovecs` reference live pinned slots inside `rx_pool` and `tx_pool`.
             let reg_res = unsafe {
                 io_uring_register(
                     ring_fd,
@@ -733,7 +745,8 @@ impl UringEngine {
                     u32::try_from(iovecs.len()).expect("slot count fits u32"),
                 )
             };
-            if reg_res.is_ok() && registry.register_pool(&slab_pool, 0).is_some() {
+            let tx_base = u16::try_from(rx_count).expect("rx_count fits u16");
+            if reg_res.is_ok() && registry.register_pool(&rx_pool, 0).is_some() && registry.register_pool(&tx_pool, tx_base).is_some() {
                 buffers_registered = true;
             }
         }
@@ -754,7 +767,7 @@ impl UringEngine {
         };
         rings.arm_wake_poll(wake_fd);
 
-        let recv_pool = RecvPool::new(slab_pool);
+        let recv_pool = RecvPool::new(rx_pool);
         Ok(Arc::new(Self {
             ring: Mutex::new(rings),
             ring_fd,
@@ -765,9 +778,20 @@ impl UringEngine {
             woken: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             recv_pool,
+            tx_pool,
             registry,
             buffers_registered,
         }))
+    }
+
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        if self.buffers_registered {
+            let block_size = std::num::NonZeroUsize::new(self.tx_pool.slot_size()).expect("slot_size is nonzero");
+            bytesbuf::alloc::BufferAllocator::with_preferred_block_size(self.tx_pool.clone(), block_size)
+        } else {
+            bytesbuf::alloc::BufferAllocator::global()
+        }
     }
 
     pub(crate) fn wake(&self) {
@@ -1031,7 +1055,7 @@ impl UringEngine {
         }
         let m = self.registry.lookup(ptr, len)?;
         if m.first_slot == m.last_slot {
-            u16::try_from(m.first_slot).ok()
+            m.meta.checked_add(u16::try_from(m.first_slot).ok()?)
         } else {
             None
         }
@@ -1237,6 +1261,11 @@ impl UringTcpStream {
         })
     }
 
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        self.engine.tx_allocator()
+    }
+
     pub(crate) fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
         set_tcp_nodelay(self.fd.0, nodelay)
     }
@@ -1351,6 +1380,11 @@ pub(crate) struct UringTcpWriteHalf {
 }
 
 impl UringTcpWriteHalf {
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        self.engine.tx_allocator()
+    }
+
     pub(crate) async fn shutdown(&self) -> io::Result<()> {
         shutdown_fd(&self.engine, self.fd.0).await
     }
@@ -1572,6 +1606,11 @@ impl UringUdpSocket {
         })
     }
 
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        self.engine.tx_allocator()
+    }
+
     pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
         socket_local_addr(self.fd.0)
     }
@@ -1708,6 +1747,11 @@ pub(crate) struct UringFile {
 }
 
 impl UringFile {
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        self.engine.tx_allocator()
+    }
+
     pub(crate) fn open(engine: Arc<UringEngine>, path: &Path, opts: crate::fs::OpenOptions) -> io::Result<Self> {
         let mut std_opts = StdOpenOptions::new();
         std_opts

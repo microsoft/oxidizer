@@ -14,7 +14,7 @@ use std_alloc::string::ToString;
 #[cfg(not(any(test, feature = "std")))]
 use std_alloc::vec::Vec;
 
-use crate::block::{BlockHandle, BlockSize, RawBlockHeader, allocate_span_builder, box_raw_owner};
+use crate::block::{BlockHandle, BlockSize, RawBlockHeader, allocate_span_builder, box_raw_owner, preferred_block_size_of};
 use crate::memory_guard::MemoryGuard;
 use crate::telemetry::BufferIdentity;
 use crate::{BytesView, MAX_INLINE_SPANS, Span, SpanBuilder};
@@ -216,7 +216,8 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         if capacity == 0 {
             return Self::new_in(alloc);
         }
-        if capacity <= MAX_SPAN as usize
+        let max_span = (MAX_SPAN as usize).min(preferred_block_size_of(&alloc).unwrap_or(BlockSize::MAX as usize));
+        if capacity <= max_span
             && let Ok(cap_u32) = BlockSize::try_from(capacity)
             && let Some(cap_nz) = NonZero::new(cap_u32)
         {
@@ -532,11 +533,12 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             deficit
         };
 
+        let max_span = preferred_block_size_of(alloc).map_or(BlockSize::MAX as usize, |limit| limit.min(BlockSize::MAX as usize));
         let mut new_builders: SmallVec<[SpanBuilder; 4]> = SmallVec::new_const();
         let mut added = 0usize;
 
         while target > 0 {
-            let chunk = target.min(BlockSize::MAX as usize);
+            let chunk = target.min(max_span);
             #[expect(clippy::cast_possible_truncation, reason = "clamped to BlockSize::MAX above")]
             let chunk_nz = NonZero::new(chunk as BlockSize).expect("target > 0");
             let builder = allocate_span_builder(chunk_nz, align, alloc);

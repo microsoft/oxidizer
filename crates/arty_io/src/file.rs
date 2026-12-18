@@ -9,6 +9,7 @@ use std::io;
 use std::path::Path;
 
 use arty::task::Context;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::{Read, Write};
 
@@ -205,6 +206,24 @@ impl File {
         Ok(Self { inner, pos: 0 })
     }
 
+    /// Returns the preferred allocator for buffers written to this file.
+    ///
+    /// Returns a slab-backed [`BufferAllocator`] carrying the worker TX pool's slot size
+    /// on registered backends (`IoRing`, Linux `io_uring`), and [`BufferAllocator::global()`]
+    /// on `Iocp` and `BlockingPool`.
+    #[must_use]
+    pub fn tx_allocator(&self) -> BufferAllocator {
+        match &self.inner {
+            #[cfg(windows)]
+            FileInner::IoRing(f) => f.tx_allocator(),
+            #[cfg(target_os = "linux")]
+            FileInner::IoUring(f) => f.tx_allocator(),
+            #[cfg(windows)]
+            FileInner::Iocp(_) => BufferAllocator::global(),
+            FileInner::BlockingPool(_) => BufferAllocator::global(),
+        }
+    }
+
     /// Returns the current sequential read/write cursor offset.
     #[must_use]
     pub const fn position(&self) -> u64 {
@@ -316,6 +335,11 @@ impl Read for File {
 
 impl Write for File {
     type Error = io::Error;
+
+    #[inline]
+    fn tx_allocator(&self) -> BufferAllocator {
+        Self::tx_allocator(self)
+    }
 
     async fn write(&mut self, data: BytesView) -> Result<(), Self::Error> {
         let n = self.write_at(self.pos, data).await?;

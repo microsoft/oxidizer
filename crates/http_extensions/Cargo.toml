@@ -25,7 +25,7 @@ ignored = ["uuid"]
 allowed_external_types = [
     "futures_core::stream::Stream",
     "bytes::bytes::Bytes",
-    "bytesbuf::dyn_allocator::DynAllocator",
+    "bytesbuf::buffer_allocator::BufferAllocator",
     "bytesbuf::bytes_view::BytesView",
     "http::*",
     "http_body::Body",

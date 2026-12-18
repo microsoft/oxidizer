@@ -9,6 +9,7 @@ use std::io;
 use std::net::SocketAddr;
 
 use arty::task::Context;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::{Read, Write};
 
@@ -304,6 +305,25 @@ impl TcpStream {
         }
     }
 
+    /// Returns the preferred allocator for outgoing buffers written to this stream.
+    ///
+    /// Returns a slab-backed [`BufferAllocator`] carrying the worker TX pool's slot size
+    /// as [`preferred_block_size`](BufferAllocator::preferred_block_size) on registered
+    /// backends (Winsock RIO, Linux `io_uring`), and [`BufferAllocator::global()`] on
+    /// IOCP and Readiness backends.
+    #[must_use]
+    pub fn tx_allocator(&self) -> BufferAllocator {
+        match &self.inner {
+            #[cfg(windows)]
+            StreamInner::Rio(s) => s.tx_allocator(),
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.tx_allocator(),
+            #[cfg(windows)]
+            StreamInner::Iocp(_) => BufferAllocator::global(),
+            StreamInner::Readiness(_) => BufferAllocator::global(),
+        }
+    }
+
     /// Enables or disables `TCP_NODELAY`.
     pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
         match &self.inner {
@@ -518,6 +538,11 @@ impl Read for TcpStream {
 impl Write for TcpStream {
     type Error = io::Error;
 
+    #[inline]
+    fn tx_allocator(&self) -> BufferAllocator {
+        Self::tx_allocator(self)
+    }
+
     async fn write(&mut self, data: BytesView) -> Result<(), Self::Error> {
         match &mut self.inner {
             #[cfg(windows)]
@@ -611,6 +636,20 @@ pub struct TcpWriteHalf {
 }
 
 impl TcpWriteHalf {
+    /// Returns the preferred allocator for outgoing buffers written to this half.
+    #[must_use]
+    pub fn tx_allocator(&self) -> BufferAllocator {
+        match &self.inner {
+            #[cfg(windows)]
+            WriteHalfInner::Rio(w) => w.tx_allocator(),
+            #[cfg(target_os = "linux")]
+            WriteHalfInner::IoUring(w) => w.tx_allocator(),
+            #[cfg(windows)]
+            WriteHalfInner::Iocp(_) => BufferAllocator::global(),
+            WriteHalfInner::Readiness(_) => BufferAllocator::global(),
+        }
+    }
+
     /// Gracefully shuts down the connection asynchronously.
     ///
     /// Preferred way to finish writing and flush queued send bytes before closing.
@@ -649,6 +688,11 @@ impl TcpWriteHalf {
 
 impl Write for TcpWriteHalf {
     type Error = io::Error;
+
+    #[inline]
+    fn tx_allocator(&self) -> BufferAllocator {
+        Self::tx_allocator(self)
+    }
 
     async fn write(&mut self, data: BytesView) -> Result<(), Self::Error> {
         match &mut self.inner {

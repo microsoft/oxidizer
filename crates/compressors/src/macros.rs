@@ -53,7 +53,7 @@ macro_rules! define_compressor_build {
             #[inline]
             pub fn build(self, resources: &$crate::Resources) -> Compressor {
                 Compressor {
-                    pump: Pump::new(resources.allocator().clone(), self.chunk_size),
+                    pump: Pump::new(resources.allocator().clone(), self.resolved_chunk_size(resources)),
                     codec: $new_compressor(self.level, &self.format, resources.pool().clone()),
                 }
             }
@@ -113,7 +113,7 @@ macro_rules! define_compressor_build {
             #[inline]
             pub fn build(self, resources: &$crate::Resources) -> ::core::result::Result<Compressor, $crate::BuildError> {
                 Ok(Compressor {
-                    pump: Pump::new(resources.allocator().clone(), self.chunk_size),
+                    pump: Pump::new(resources.allocator().clone(), self.resolved_chunk_size(resources)),
                     codec: $new_compressor(self.level, &self.format, resources.pool().clone())?,
                 })
             }
@@ -182,7 +182,7 @@ macro_rules! define_decompressor_build {
             #[inline]
             pub fn build(self, resources: &$crate::Resources) -> Decompressor {
                 Decompressor {
-                    pump: Pump::new(resources.allocator().clone(), self.chunk_size)
+                    pump: Pump::new(resources.allocator().clone(), self.resolved_chunk_size(resources))
                         .with_buffered_fallbacks(self.limits.buffered_fallbacks()),
                     codec: $new_decompressor(
                         self.limits.resolve($default_limits),
@@ -291,7 +291,7 @@ macro_rules! define_decompressor_build {
             #[inline]
             pub fn build(self, resources: &$crate::Resources) -> ::core::result::Result<Decompressor, $crate::BuildError> {
                 Ok(Decompressor {
-                    pump: Pump::new(resources.allocator().clone(), self.chunk_size)
+                    pump: Pump::new(resources.allocator().clone(), self.resolved_chunk_size(resources))
                         .with_buffered_fallbacks(self.limits.buffered_fallbacks()),
                     codec: $new_decompressor(
                         self.limits.resolve($default_limits),

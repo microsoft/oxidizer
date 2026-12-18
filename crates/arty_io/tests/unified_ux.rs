@@ -120,7 +120,7 @@ fn configure_override_to_rio_and_duplicate_guard() {
 
             let mut client = TcpStream::connect(&cx, addr).await.unwrap();
 
-            let pool = PinnedSlabPool::for_runtime(&cx).unwrap().unwrap();
+            let pool = PinnedSlabPool::for_worker(&cx).unwrap().unwrap();
             let mut tx = BytesBuf::with_capacity_in(64, pool);
             tx.put_slice(b"configured-rio-default");
             client.write(tx.into_view()).await.unwrap();
@@ -327,7 +327,12 @@ fn rio_cloned_view_concurrent_writes_and_concurrent_reader() {
 
             let mut c1 = TcpStream::connect(&cx, a1).await.unwrap();
             let mut c2 = TcpStream::connect(&cx, a2).await.unwrap();
-            let pool = PinnedSlabPool::for_runtime(&cx).unwrap().unwrap();
+            assert!(!c1.tx_allocator().is_global());
+            let pool = PinnedSlabPool::for_worker(&cx).unwrap().unwrap();
+            assert_eq!(
+                c1.tx_allocator().preferred_block_size(),
+                std::num::NonZeroUsize::new(pool.slot_size())
+            );
             let mut sb = BytesBuf::with_capacity_in(chunk, pool);
             sb.put_byte_repeated(0xCD, chunk);
             let shared_view = sb.into_view();

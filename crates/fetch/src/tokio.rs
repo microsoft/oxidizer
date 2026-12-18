@@ -10,7 +10,7 @@
 //! These APIs require the `tokio` feature and at least one TLS backend: `rustls` or `native-tls`.
 
 use anyspawn::Spawner;
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use fetch_hyper::HyperTransportBuilder;
 use fetch_options::{SocketOptions, TransportOptions};
 use fetch_tls::{TlsBackend, TlsBackendBuilder};
@@ -49,7 +49,7 @@ pub struct TokioDeps {
     pub clock: Clock,
     /// Allocator for HTTP body allocations.
     #[thread_aware(skip)]
-    pub allocator: DynAllocator,
+    pub allocator: BufferAllocator,
     /// Sink for `observed` telemetry.
     pub sink: Sink,
 }
@@ -58,12 +58,12 @@ impl TokioDeps {
     /// Creates dependencies with an application-owned clock and sink using the global allocator.
     #[must_use]
     pub fn new(clock: &Clock, sink: Sink) -> Self {
-        Self::new_in(clock, DynAllocator::global(), sink)
+        Self::new_in(clock, BufferAllocator::global(), sink)
     }
 
     /// Creates dependencies with an application-owned clock, allocator and sink.
     #[must_use]
-    pub fn new_in(clock: &Clock, allocator: impl Into<DynAllocator>, sink: Sink) -> Self {
+    pub fn new_in(clock: &Clock, allocator: impl Into<BufferAllocator>, sink: Sink) -> Self {
         Self {
             allocator: allocator.into(),
             clock: clock.clone(),
@@ -383,7 +383,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use bytesbuf::BytesBuf;
-    use bytesbuf::alloc::DynAllocator;
+    use bytesbuf::alloc::BufferAllocator;
     use http::StatusCode;
     use http_extensions::FakeHandler;
     use observed::{Sink, SinkId};
@@ -507,7 +507,7 @@ mod tests {
         }
 
         let allocations = Arc::new(Mutex::new(Vec::new()));
-        let alloc = DynAllocator::new(CountingAlloc(Arc::clone(&allocations)));
+        let alloc = BufferAllocator::new(CountingAlloc(Arc::clone(&allocations)));
         let client = create_tokio_builder(
             TokioDeps {
                 clock: Clock::new_frozen(),

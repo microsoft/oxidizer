@@ -919,11 +919,11 @@ impl Write for ZstStream {
 }
 
 #[test]
-fn dyn_read_into_preserves_custom_and_dyn_allocator_on_growth() {
+fn dyn_read_into_preserves_custom_and_buffer_allocator_on_growth() {
     use std::alloc::{AllocError, Layout};
     use std::ptr::NonNull;
 
-    use bytesbuf::alloc::DynAllocator;
+    use bytesbuf::alloc::BufferAllocator;
 
     #[derive(Clone)]
     struct CountingAlloc {
@@ -989,7 +989,7 @@ fn dyn_read_into_preserves_custom_and_dyn_allocator_on_growth() {
     assert_eq!(out.into_view().to_vec(), b"hello-boxed");
     assert!(allocs.load(Ordering::Relaxed) >= 1);
 
-    // Layer 2: `DynReader` growing an empty custom-allocator buffer AND an existing `DynAllocator` buffer.
+    // Layer 2: `DynReader` growing an empty custom-allocator buffer AND an existing `BufferAllocator` buffer.
     let prev = allocs.load(Ordering::Relaxed);
     let mut reader = DynReader::new(SliceGrowingRead(b"hello-slot"));
     let (n, out) = block_on_noop(reader.read_at_most_into(10, BytesBuf::new_in(alloc.clone()))).unwrap();
@@ -998,13 +998,81 @@ fn dyn_read_into_preserves_custom_and_dyn_allocator_on_growth() {
     assert!(allocs.load(Ordering::Relaxed) > prev);
 
     let prev = allocs.load(Ordering::Relaxed);
-    let dyn_alloc = DynAllocator::new(alloc);
+    let dyn_alloc = BufferAllocator::new(alloc);
     let mut reader2 = DynReader::new(SliceGrowingRead(b"hello-dyn"));
     let (n, out) = block_on_noop(reader2.read_into(BytesBuf::new_in(dyn_alloc))).unwrap();
     assert_eq!(n, 9);
     assert_eq!(out.into_view().to_vec(), b"hello-dyn");
     assert!(allocs.load(Ordering::Relaxed) > prev);
     assert_eq!(deallocs.load(Ordering::Relaxed), allocs.load(Ordering::Relaxed));
+}
+
+#[test]
+fn dyn_write_forwards_tx_allocator_and_preferred_block_size() {
+    use std::num::NonZeroUsize;
+
+    use bytesbuf::alloc::BufferAllocator;
+
+    struct CustomSink(BufferAllocator);
+
+    impl Read for CustomSink {
+        type Error = Infallible;
+
+        async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+            Ok(BytesBuf::new())
+        }
+
+        async fn read_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Infallible> {
+            Ok((0, into))
+        }
+
+        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            _len: usize,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Infallible> {
+            Ok((0, into))
+        }
+    }
+
+    impl Write for CustomSink {
+        type Error = Infallible;
+
+        fn tx_allocator(&self) -> BufferAllocator {
+            self.0.clone()
+        }
+
+        async fn write(&mut self, _data: BytesView) -> Result<(), Infallible> {
+            Ok(())
+        }
+    }
+
+    // Default `Write::tx_allocator` returns `Global`.
+    assert!(Null::new().tx_allocator().is_global());
+
+    let hint = NonZeroUsize::new(16_384).unwrap();
+    let alloc = BufferAllocator::with_preferred_block_size(Global, hint);
+
+    let w: &dyn DynWrite = &CustomSink(alloc.clone());
+    assert_eq!(w.tx_allocator().preferred_block_size(), Some(hint));
+
+    let rw: &dyn DynReadWrite = &CustomSink(alloc.clone());
+    assert_eq!(rw.tx_allocator().preferred_block_size(), Some(hint));
+
+    let boxed_writer: Box<dyn DynWrite> = Box::new(CustomSink(alloc.clone()));
+    assert_eq!(boxed_writer.tx_allocator().preferred_block_size(), Some(hint));
+
+    let boxed_stream: Box<dyn DynReadWrite> = Box::new(CustomSink(alloc.clone()));
+    assert_eq!(boxed_stream.tx_allocator().preferred_block_size(), Some(hint));
+
+    let dyn_writer = DynWriter::new(CustomSink(alloc.clone()));
+    assert_eq!(dyn_writer.tx_allocator().preferred_block_size(), Some(hint));
+
+    let dyn_stream = DynStream::new(CustomSink(alloc));
+    assert_eq!(dyn_stream.tx_allocator().preferred_block_size(), Some(hint));
 }
 
 #[test]

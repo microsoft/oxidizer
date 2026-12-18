@@ -18,7 +18,8 @@ Types for creating and manipulating byte sequences.
 * [`BytesBuf`][__link0] is an append-only, auto-growing byte sequence builder parameterized by its
   [`Allocator`][__link1] (defaulting to `Global`).
 * [`BytesView`][__link2] is an immutable, `'static`, zero-copy view over one or more byte spans.
-* [`alloc`][__link3] provides [`DynAllocator`][__link4] for type-erased allocators.
+* [`alloc`][__link3] provides [`BufferAllocator`][__link4] for type-erased allocators
+  with optional block-size hints.
 * [`buf`][__link5] and [`view`][__link6] contain iterator and guard types returned by [`BytesBuf`][__link7] and [`BytesView`][__link8].
 * [`raw`][__link9] provides [`MemoryGuard`][__link10] and [`RawBlockHeader`][__link11]
   for DMA, FFI, and external buffer-ring interop.
@@ -57,13 +58,112 @@ let view: BytesView = buf.into_view();
 assert_eq!(view, b"Hello, world!");
 ```
 
+## Recommended Patterns
+
+### Service authors: zero-copy forwarding (source → sink)
+
+Pass [`BytesView`][__link27] directly from reads to writes — slicing and cloning are zero-copy
+reference-counted operations.
+
+```rust
+use bytesbuf::{BytesBuf, BytesView};
+
+fn forward_without_header(mut incoming: BytesView) -> BytesView {
+    let _header = incoming.range(..4); // zero-copy header view
+    incoming.advance(4);               // advance past header zero-copy
+    incoming                           // forward remaining payload zero-copy
+}
+
+let incoming = BytesBuf::from_slice(b"HDR!payload").into_view();
+assert_eq!(forward_without_header(incoming), b"payload");
+```
+
+### Service authors: allocate from the sink’s [`BufferAllocator`][__link28]
+
+When generating data that will be written to a registered I/O sink (such as Winsock RIO
+or `io_uring`), allocate output from the sink’s [`BufferAllocator`][__link29]
+so the transport transmits it without a shadow copy. Large reservations automatically split
+along [`preferred_block_size`][__link30].
+
+```rust
+use bytesbuf::BytesBuf;
+use bytesbuf::alloc::BufferAllocator;
+
+fn build_response(sink_alloc: BufferAllocator, body: &[u8]) -> bytesbuf::BytesView {
+    let mut buf = BytesBuf::with_capacity_in(body.len(), sink_alloc);
+    buf.put_slice(body);
+    buf.into_view()
+}
+
+let view = build_response(BufferAllocator::global(), b"ok");
+assert_eq!(view, b"ok");
+```
+
+### Library authors: accept [`BytesView`][__link31] for input, `&mut BytesBuf<A>` for output
+
+Take [`BytesView`][__link32] for read-only input (non-generic, `'static`) and `&mut BytesBuf<A>`
+when writing into a caller-supplied buffer so the caller keeps control of allocation
+(including custom slabs or arenas) with zero dynamic dispatch.
+
+```rust
+use std::alloc::Allocator;
+use bytesbuf::{BytesBuf, BytesView};
+
+pub fn encode_frame<A: Allocator + Clone + Send + 'static>(
+    payload: BytesView,
+    out: &mut BytesBuf<A>,
+) {
+    out.put_u32_be(payload.len() as u32);
+    out.put_bytes(payload); // zero-copy append
+}
+
+let mut out = BytesBuf::new();
+encode_frame(BytesView::from_static(b"hi"), &mut out);
+assert_eq!(out.into_view(), b"\x00\x00\x00\x02hi");
+```
+
+### Library authors: store [`BufferAllocator`][__link33] on non-generic builders
+
+When a public struct (such as a codec resource pool or HTTP body builder) should not expose
+a generic allocator type parameter, accept `impl Allocator + Send + Sync + 'static` in its
+constructor, store [`BufferAllocator`][__link34], and respect
+[`preferred_block_size`][__link35] for default chunking.
+
+```rust
+use std::alloc::Allocator;
+use bytesbuf::{BytesBuf, BytesView};
+use bytesbuf::alloc::BufferAllocator;
+
+pub struct Encoder {
+    alloc: BufferAllocator,
+    chunk_size: usize,
+}
+
+impl Encoder {
+    pub fn new_in(alloc: impl Allocator + Send + Sync + 'static) -> Self {
+        let alloc = BufferAllocator::new(alloc);
+        let chunk_size = alloc.preferred_block_size().map_or(65_536, |n| n.get());
+        Self { alloc, chunk_size }
+    }
+
+    pub fn encode(&self, data: &[u8]) -> BytesView {
+        let mut buf = BytesBuf::with_capacity_in(data.len().min(self.chunk_size), self.alloc.clone());
+        buf.put_slice(data);
+        buf.into_view()
+    }
+}
+
+let enc = Encoder::new_in(BufferAllocator::global());
+assert_eq!(enc.encode(b"abc"), b"abc");
+```
+
 
 <hr/>
 <sub>
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbMEb1OCvWMNcbTrUO_-txdIAbW23FzdzvNa0bWA7JT1JTiq1hZIGCaGJ5dGVzYnVmZjAuMTYuMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbPdaf3xBw9s4bsvzUbvpKT6kb3Y2nnPClrlwbvnH52mBRTzVhZIGCaGJ5dGVzYnVmZjAuMTYuMQ
  [__link0]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
  [__link1]: https://doc.rust-lang.org/stable/core/?search=alloc::Allocator
  [__link10]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::MemoryGuard
@@ -84,8 +184,17 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link24]: https://doc.rust-lang.org/stable/std/?search=io::Read
  [__link25]: https://doc.rust-lang.org/stable/std/?search=io::BufRead
  [__link26]: https://doc.rust-lang.org/stable/std/?search=io::Write
+ [__link27]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link28]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
+ [__link29]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
  [__link3]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/alloc/index.html
- [__link4]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::DynAllocator
+ [__link30]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
+ [__link31]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link32]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link33]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
+ [__link34]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
+ [__link35]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
+ [__link4]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
  [__link5]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/buf/index.html
  [__link6]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/view/index.html
  [__link7]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf

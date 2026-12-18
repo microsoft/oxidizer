@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use fetch::options::TransportOptions;
 use fetch::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, RecoveryInfo};
 use layered::Service;
@@ -129,7 +129,7 @@ struct ReadyTransport {
     session: Arc<WinHttpSession>,
     body_builder: HttpBodyBuilder,
     clock: Clock,
-    allocator: DynAllocator,
+    allocator: BufferAllocator,
     contexts: ContextPool,
     options: TransportOptions,
     tls: WinHttpTlsConfig,
@@ -154,7 +154,7 @@ struct FailedTransport {
 pub(crate) struct TransportInputs {
     pub(crate) body_builder: HttpBodyBuilder,
     pub(crate) clock: Clock,
-    pub(crate) allocator: DynAllocator,
+    pub(crate) allocator: BufferAllocator,
     pub(crate) sink: Sink,
     pub(crate) runtime: Cow<'static, str>,
     pub(crate) transport: Cow<'static, str>,
@@ -172,7 +172,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use bytesbuf::alloc::DynAllocator;
+    use bytesbuf::alloc::BufferAllocator;
     use bytesbuf::{BytesBuf, BytesView};
     use fetch::options::TransportOptions;
     use fetch::{HttpBodyBuilder, HttpError, HttpRequest, HttpRequestBuilder, Recovery, RecoveryInfo};
@@ -579,7 +579,7 @@ mod tests {
         TransportInputs {
             body_builder: HttpBodyBuilder::new(&clock),
             clock,
-            allocator: DynAllocator::global(),
+            allocator: BufferAllocator::global(),
             sink,
             runtime: "my-runtime".into(),
             transport: "my-transport".into(),

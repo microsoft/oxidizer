@@ -169,8 +169,10 @@ pub(crate) struct RioEngine {
     /// Deferred until `WindowsIoDriver` is actually about to sleep in IOCP so
     /// busy user-space polling (`try_dequeue_ready`) avoids `RIONotify` syscalls!
     notify_armed: AtomicBool,
-    pub(crate) slab_pool: PinnedSlabPool,
+    pub(crate) rx_pool: PinnedSlabPool,
+    pub(crate) tx_pool: PinnedSlabPool,
     pub(crate) recv_pool: RecvPool,
+    pub(crate) tx_staging_pool: RecvPool,
     pub(crate) registry: Arc<SlabRegistry<RIO_BUFFERID>>,
     pub(crate) stats: RioStatsAtomic,
 }
@@ -182,7 +184,7 @@ impl std::fmt::Debug for RioEngine {
 }
 
 impl RioEngine {
-    fn new(port: PortHandle, slab_pool: &PinnedSlabPool, recv_pool: RecvPool) -> io::Result<Arc<Self>> {
+    fn new(port: PortHandle, rx_pool: &PinnedSlabPool, tx_pool: &PinnedSlabPool, recv_pool: RecvPool) -> io::Result<Arc<Self>> {
         let fns = load_rio_table()?;
         // SAFETY: `OVERLAPPED` is valid when zeroed; pinned for the lifetime of `RIO_CQ`.
         let notify_overlapped = Box::pin(unsafe { std::mem::zeroed::<OVERLAPPED>() });
@@ -207,6 +209,7 @@ impl RioEngine {
         }
 
         let registry = Arc::new(SlabRegistry::<RIO_BUFFERID>::new());
+        let tx_staging_pool = RecvPool::new(tx_pool.clone());
         let engine = Arc::new(Self {
             fns,
             cq_lock: Mutex::new(CqState {
@@ -214,17 +217,34 @@ impl RioEngine {
                 _notify_overlapped: PinnedOverlapped(notify_overlapped),
             }),
             notify_armed: AtomicBool::new(false),
-            slab_pool: slab_pool.clone(),
+            rx_pool: rx_pool.clone(),
+            tx_pool: tx_pool.clone(),
             recv_pool,
+            tx_staging_pool,
             registry: Arc::clone(&registry),
             stats: RioStatsAtomic::default(),
         });
 
-        let buf_id = engine.register_region(slab_pool.region())?;
+        let rx_buf_id = engine.register_region(rx_pool.region())?;
         let _ = registry
-            .register_pool(slab_pool, buf_id)
+            .register_pool(rx_pool, rx_buf_id)
+            .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
+        let tx_buf_id = engine.register_region(tx_pool.region())?;
+        let _ = registry
+            .register_pool(tx_pool, tx_buf_id)
             .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
         Ok(engine)
+    }
+
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        let block_size = std::num::NonZeroUsize::new(self.tx_pool.slot_size()).expect("slot_size is nonzero");
+        bytesbuf::alloc::BufferAllocator::with_preferred_block_size(self.tx_pool.clone(), block_size)
+    }
+
+    #[inline]
+    pub(crate) fn max_send_slot_size(&self) -> usize {
+        self.tx_pool.slot_size().min(self.rx_pool.slot_size())
     }
 
     #[inline]
@@ -277,8 +297,9 @@ impl RioEngine {
 
         self.stats.shadow_copy_sends.fetch_add(1, Ordering::Relaxed);
         let mut copy_buf = self
-            .recv_pool
+            .tx_staging_pool
             .try_acquire_buf()
+            .or_else(|| self.recv_pool.try_acquire_buf())
             .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
         let dst = copy_buf.first_unfilled_slice();
         let copy_len = slice.len().min(dst.len());
@@ -290,13 +311,13 @@ impl RioEngine {
         let m = self
             .registry
             .lookup(dst_ptr, copy_len)
-            .ok_or_else(|| io::Error::other("fresh RecvPool slot missing from RIO registry"))?;
+            .ok_or_else(|| io::Error::other("fresh staging slot missing from RIO registry"))?;
         let rio_buf = RIO_BUF {
             BufferId: m.meta,
             Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
             Length: u32::try_from(copy_len).expect("slot len fits u32"),
         };
-        // This slot was just popped exclusively from `recv_pool` and never exposed outside this op,
+        // This slot was just popped exclusively from our staging pool and never exposed outside this op,
         // so `BorrowedLocks::Empty` is sound without taking an extra atomic slot lock.
         let guard = copy_buf.extend_lifetime();
         Ok((rio_buf, guard, BorrowedLocks::Empty))
@@ -307,9 +328,9 @@ impl RioEngine {
         buf: &mut BytesBuf<A>,
         max_len: usize,
     ) -> io::Result<(RIO_BUF, MemoryGuard, BorrowedLocks)> {
-        let want = max_len.min(self.slab_pool.slot_size());
+        let want = max_len.min(self.rx_pool.slot_size());
         if buf.remaining_capacity() == 0 {
-            buf.reserve_in(want, &self.slab_pool);
+            buf.reserve_in(want, &self.rx_pool);
         }
         let (ptr, cap) = {
             let unfilled = buf.first_unfilled_slice();
@@ -481,13 +502,15 @@ impl Drop for RioEngine {
 
 /// Shared worker state owned by [`WindowsIoContext`] and [`WindowsIoDriver`].
 ///
-/// Holds the single worker IOCP port, shared `PinnedSlabPool`/`RecvPool`,
-/// and lazily initialized Winsock RIO + Windows 11 `IoRing` v3 sub-engines.
+/// Holds the single worker IOCP port, separate kernel RX and application TX
+/// `PinnedSlabPool`s, `RecvPool` (backed by `rx_pool`), and lazily initialized
+/// Winsock RIO + Windows 11 `IoRing` v3 sub-engines.
 pub(crate) struct WinShared {
     pub(crate) config: IoConfig,
     pub(crate) port: PortHandle,
     pub(crate) closed: AtomicBool,
-    pub(crate) slab_pool: PinnedSlabPool,
+    pub(crate) rx_pool: PinnedSlabPool,
+    pub(crate) tx_pool: PinnedSlabPool,
     pub(crate) recv_pool: RecvPool,
     rio: OnceLock<Result<Arc<RioEngine>, String>>,
     ioring: OnceLock<Result<Arc<ioring::IoRingEngine>, String>>,
@@ -523,7 +546,7 @@ impl WinShared {
     pub(crate) fn rio(&self) -> io::Result<Arc<RioEngine>> {
         let res = self
             .rio
-            .get_or_init(|| RioEngine::new(self.port, &self.slab_pool, self.recv_pool.clone()).map_err(|e| e.to_string()));
+            .get_or_init(|| RioEngine::new(self.port, &self.rx_pool, &self.tx_pool, self.recv_pool.clone()).map_err(|e| e.to_string()));
         match res {
             Ok(engine) => Ok(Arc::clone(engine)),
             Err(msg) => Err(io::Error::new(io::ErrorKind::Unsupported, msg.clone())),
@@ -532,7 +555,7 @@ impl WinShared {
 
     pub(crate) fn ioring(&self) -> io::Result<Arc<ioring::IoRingEngine>> {
         let res = self.ioring.get_or_init(|| {
-            ioring::IoRingEngine::new(self.port, self.slab_pool.clone())
+            ioring::IoRingEngine::new(self.port, self.rx_pool.clone(), self.tx_pool.clone())
                 .map(Arc::new)
                 .map_err(|e| e.to_string())
         });
@@ -636,13 +659,15 @@ impl IoContext for WindowsIoContext {
         if raw.is_null() {
             return Err(DriverError::from_source(io::Error::last_os_error()));
         }
-        let slab_pool = PinnedSlabPool::new(self.config.slot_size, self.config.slot_count).map_err(DriverError::from_source)?;
-        let recv_pool = RecvPool::new(slab_pool.clone());
+        let rx_pool = PinnedSlabPool::new(self.config.rx_slot_size, self.config.rx_slot_count).map_err(DriverError::from_source)?;
+        let tx_pool = PinnedSlabPool::new(self.config.tx_slot_size, self.config.tx_slot_count).map_err(DriverError::from_source)?;
+        let recv_pool = RecvPool::new(rx_pool.clone());
         let shared = Arc::new(WinShared {
             config: self.config,
             port: PortHandle(raw.expose_provenance()),
             closed: AtomicBool::new(false),
-            slab_pool,
+            rx_pool,
+            tx_pool,
             recv_pool,
             rio: OnceLock::new(),
             ioring: OnceLock::new(),
@@ -1810,6 +1835,74 @@ mod tests {
                 assert_eq!(zc_after, zc_before + 1);
                 assert_eq!(sc_after, sc_before);
                 assert_eq!(server.await.unwrap(), pattern);
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn rio_split_rx_tx_pools_prevent_rx_starvation_and_preserve_zero_copy() {
+        let runtime = Runtime::builder().build().unwrap();
+        runtime
+            .scheduler()
+            .block_on(|cx| async move {
+                // Small 4-slot TX pool and 8-slot RX pool on RIO.
+                configure(
+                    &cx,
+                    IoConfig::new()
+                        .net(NetBackend::Rio)
+                        .rx_slab_pool(16 * 1024, 8)
+                        .tx_slab_pool(16 * 1024, 4),
+                )
+                .unwrap();
+
+                let mut listener = TcpListener::bind(&cx, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
+                let addr = listener.local_addr().unwrap();
+                let server = cx.scheduler().spawn(move |_| async move {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let first = stream.read().await.unwrap().into_view();
+                    // Forward RX-pool view directly back to client — must be zero-copy via SlabRegistry!
+                    stream.write(first).await.unwrap();
+                    let second = stream.read().await.unwrap().into_view();
+                    stream.shutdown().await.unwrap();
+                    second.to_vec()
+                });
+
+                let mut client = TcpStream::connect(&cx, addr).await.unwrap();
+                let tx_alloc = client.tx_allocator();
+                assert_eq!(tx_alloc.preferred_block_size(), std::num::NonZeroUsize::new(16 * 1024));
+
+                let win = windows_context(&cx).unwrap();
+                let (zc_before, sc_before, _) = win.shared().unwrap().rio_stats();
+
+                // 1) Allocate from `tx_allocator()` -> zero-copy RIO send!
+                let mut tx_buf = BytesBuf::with_capacity_in(4096, tx_alloc.clone());
+                tx_buf.put_slice(b"hello-tx-pool");
+                client.write(tx_buf.into_view()).await.unwrap();
+
+                // 2) Exhaust ALL 4 TX pool slots concurrently — RX pool must remain completely unstarved!
+                let mut held_tx = Vec::new();
+                for _ in 0..4 {
+                    let mut b = BytesBuf::with_capacity_in(16 * 1024, tx_alloc.clone());
+                    b.put_byte_repeated(0xAA, 1024);
+                    held_tx.push(b.into_view());
+                }
+                // Receiving server's echoed RX-pool view still succeeds without WouldBlock!
+                let echoed = client.read().await.unwrap().into_view();
+                assert_eq!(echoed, b"hello-tx-pool");
+
+                let (zc_mid, sc_mid, _) = win.shared().unwrap().rio_stats();
+                // Both client's TX-pool send AND server's RX-pool echo hit zero-copy (0 shadow copies)!
+                assert_eq!(zc_mid, zc_before + 2);
+                assert_eq!(sc_mid, sc_before);
+
+                // 3) Overflowing TX pool falls back gracefully to Global and still sends cleanly!
+                let mut overflow_buf = BytesBuf::with_capacity_in(16 * 1024, tx_alloc);
+                overflow_buf.put_slice(b"overflow-ok");
+                client.write(overflow_buf.into_view()).await.unwrap();
+                client.shutdown().await.unwrap();
+                drop(held_tx);
+
+                assert_eq!(server.await.unwrap(), b"overflow-ok");
             })
             .unwrap();
     }

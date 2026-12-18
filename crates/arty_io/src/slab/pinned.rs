@@ -332,21 +332,27 @@ impl PinnedSlabPool {
         })
     }
 
-    /// Returns the runtime's shared registered [`PinnedSlabPool`].
+    /// Returns the current Arty worker's registered TX [`PinnedSlabPool`].
     ///
-    /// Returns `Ok(None)` when the active runtime does not manage a registered slab pool.
-    /// Buffers allocated via `BytesBuf::with_capacity_in(n, pool)` reside in kernel-registered
-    /// memory for zero-copy I/O.
-    pub fn for_runtime(cx: &arty::task::Context) -> io::Result<Option<Self>> {
+    /// Each Arty worker owns separate kernel RX and application TX slab pools registered
+    /// in the same slab registry, so draining this TX pool never starves kernel receives
+    /// while buffers allocated from either pool remain zero-copy on registered transports
+    /// owned by this worker.
+    ///
+    /// Returns `Ok(None)` when the active platform/worker does not manage a registered
+    /// slab pool. Prefer [`Write::tx_allocator`](bytesbuf_io::Write::tx_allocator) when
+    /// you already have an endpoint handle so non-registered backends (such as IOCP or
+    /// Readiness) automatically return `BufferAllocator::global()`.
+    pub fn for_worker(cx: &arty::task::Context) -> io::Result<Option<Self>> {
         #[cfg(windows)]
         {
             let win = crate::arch::windows::windows_context(cx)?;
-            Ok(Some(win.shared()?.slab_pool.clone()))
+            Ok(Some(win.shared()?.tx_pool.clone()))
         }
         #[cfg(target_os = "linux")]
         {
             let lin = crate::arch::linux::linux_context(cx)?;
-            Ok(lin.slab_pool())
+            Ok(lin.tx_pool())
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         {

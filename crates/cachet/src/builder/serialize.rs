@@ -7,7 +7,7 @@ use std::alloc::Allocator;
 use std::hash::Hash;
 
 use bytesbuf::BytesView;
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -45,7 +45,7 @@ where
         K: Serialize,
         V: Serialize + DeserializeOwned,
     {
-        self.serialize_in(DynAllocator::global())
+        self.serialize_in(BufferAllocator::global())
     }
 
     /// Applies a serialization boundary that allocates serialized buffers from `allocator`.
@@ -55,7 +55,7 @@ where
         K: Serialize,
         V: Serialize + DeserializeOwned,
     {
-        let alloc = DynAllocator::new(allocator);
+        let alloc = BufferAllocator::new(allocator);
         self.transform(PostcardEncoder::new(alloc.clone()), PostcardCodec::new(alloc))
     }
 }
@@ -74,7 +74,7 @@ where
         K: Serialize,
         V: Serialize + DeserializeOwned,
     {
-        self.serialize_in(DynAllocator::global())
+        self.serialize_in(BufferAllocator::global())
     }
 
     /// Applies a serialization boundary on a fallback builder allocating from `allocator`.
@@ -84,7 +84,7 @@ where
         K: Serialize,
         V: Serialize + DeserializeOwned,
     {
-        let alloc = DynAllocator::new(allocator);
+        let alloc = BufferAllocator::new(allocator);
         self.transform(PostcardEncoder::new(alloc.clone()), PostcardCodec::new(alloc))
     }
 }

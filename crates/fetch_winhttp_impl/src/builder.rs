@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
 use fetch::{HttpClient, HttpClientBuilder};
 use observed::Sink;
@@ -16,14 +16,14 @@ use crate::transport::{TransportInputs, WinHttpTransport};
 ///
 /// The clock and telemetry sink are mandatory application services that the
 /// transport cannot create for itself. The allocator defaults to
-/// [`DynAllocator::global()`], and TLS / WinHTTP-specific options use strict
+/// [`BufferAllocator::global()`], and TLS / WinHTTP-specific options use strict
 /// or unlimited defaults when omitted.
 #[derive(Clone, Debug, ThreadAware)]
 #[non_exhaustive]
 pub struct WinHttpDeps {
     clock: Clock,
     #[thread_aware(skip)]
-    allocator: DynAllocator,
+    allocator: BufferAllocator,
     sink: Sink,
     tls: WinHttpTlsConfig,
 }
@@ -34,13 +34,13 @@ impl WinHttpDeps {
     pub fn builder(clock: Clock, sink: Sink) -> WinHttpDepsBuilder {
         WinHttpDepsBuilder {
             clock,
-            allocator: DynAllocator::global(),
+            allocator: BufferAllocator::global(),
             sink,
             tls: WinHttpTlsConfig::default(),
         }
     }
 
-    pub(crate) fn allocator(&self) -> &DynAllocator {
+    pub(crate) fn allocator(&self) -> &BufferAllocator {
         &self.allocator
     }
 
@@ -55,7 +55,7 @@ impl WinHttpDeps {
 pub struct WinHttpDepsBuilder {
     clock: Clock,
     #[thread_aware(skip)]
-    allocator: DynAllocator,
+    allocator: BufferAllocator,
     sink: Sink,
     tls: WinHttpTlsConfig,
 }
@@ -63,7 +63,7 @@ pub struct WinHttpDepsBuilder {
 impl WinHttpDepsBuilder {
     /// Sets a custom allocator for request-body and response-body allocations.
     #[must_use]
-    pub fn allocator(mut self, allocator: impl Into<DynAllocator>) -> Self {
+    pub fn allocator(mut self, allocator: impl Into<BufferAllocator>) -> Self {
         self.allocator = allocator.into();
         self
     }
@@ -171,7 +171,7 @@ mod tests {
     use std::time::Duration;
 
     use bytesbuf::BytesBuf;
-    use bytesbuf::alloc::DynAllocator;
+    use bytesbuf::alloc::BufferAllocator;
     use fetch::options::{ConnectionLifetime, ConnectionPoolOptions, Http2Options, PoolSelection};
     use fetch::tls::TlsOptions;
     use fetch::{Recovery, RecoveryInfo};
@@ -272,7 +272,7 @@ mod tests {
         }
 
         let allocations = Arc::new(Mutex::new(Vec::new()));
-        let alloc = DynAllocator::new(CountingAlloc(Arc::clone(&allocations)));
+        let alloc = BufferAllocator::new(CountingAlloc(Arc::clone(&allocations)));
         let deps = WinHttpDeps::builder(clock(), Sink::noop()).allocator(alloc).build();
         let custom_deps = into_custom_deps(deps.clone());
         assert!(BytesBuf::with_capacity_in(17, custom_deps.allocator).capacity() >= 17);

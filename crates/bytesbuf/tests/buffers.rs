@@ -10,18 +10,19 @@ use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::cell::Cell;
 use std::io::Write;
 use std::marker::PhantomData;
+use std::num::NonZeroUsize;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::raw::RawBlockHeader;
 use bytesbuf::{BytesBuf, BytesView};
 use static_assertions::assert_impl_all;
 
 assert_impl_all!(BytesBuf: Send, Sync);
-assert_impl_all!(BytesBuf<DynAllocator>: Send, Sync);
-assert_impl_all!(DynAllocator: Allocator, Clone, Send, Sync, Default, std::fmt::Debug);
+assert_impl_all!(BytesBuf<BufferAllocator>: Send, Sync);
+assert_impl_all!(BufferAllocator: Allocator, Clone, Send, Sync, Default, std::fmt::Debug);
 
 #[derive(Clone, Debug)]
 struct CountingAllocator {
@@ -146,16 +147,18 @@ fn custom_allocator_inline_out_of_line_and_reserve_in() {
 }
 
 #[test]
-fn dyn_allocator_global_and_shared_round_trip() {
-    let g = DynAllocator::new(Global);
+fn buffer_allocator_global_and_shared_round_trip() {
+    let g = BufferAllocator::new(Global);
     assert!(g.is_global());
-    let g2 = DynAllocator::new(g);
+    assert_eq!(g.preferred_block_size(), None);
+    let g2 = BufferAllocator::new(g);
     assert!(g2.is_global());
 
     let counting = CountingAllocator::new();
-    let d = DynAllocator::new(counting.clone());
+    let d = BufferAllocator::new(counting.clone());
     assert!(!d.is_global());
-    let d2 = DynAllocator::new(d.clone());
+    assert_eq!(d.preferred_block_size(), None);
+    let d2 = BufferAllocator::new(d.clone());
     assert!(!d2.is_global());
 
     let mut buf = BytesBuf::with_capacity_in(512, d);
@@ -165,6 +168,39 @@ fn dyn_allocator_global_and_shared_round_trip() {
     assert_eq!(counting.allocs.load(Ordering::Relaxed), 1);
     drop(view);
     assert_eq!(counting.deallocs.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn buffer_allocator_preferred_block_size_splits_large_reservations_and_fits_exact_slab() {
+    let counting = CountingAllocator::new();
+    let hint_16k = NonZeroUsize::new(16_384).unwrap();
+    let alloc = BufferAllocator::with_preferred_block_size(counting.clone(), hint_16k);
+    assert!(!alloc.is_global());
+    assert_eq!(alloc.preferred_block_size(), Some(hint_16k));
+
+    // Re-wrapping via `new` or `with_preferred_block_size` with the same hint reuses without double-wrapping.
+    let reused_new = BufferAllocator::new(alloc.clone());
+    assert_eq!(reused_new.preferred_block_size(), Some(hint_16k));
+    let reused_same = BufferAllocator::with_preferred_block_size(alloc.clone(), hint_16k);
+    assert_eq!(reused_same.preferred_block_size(), Some(hint_16k));
+
+    // Overriding with a different hint wraps cleanly and reports the new size.
+    let hint_4k = NonZeroUsize::new(4096).unwrap();
+    let overridden = BufferAllocator::with_preferred_block_size(alloc.clone(), hint_4k);
+    assert_eq!(overridden.preferred_block_size(), Some(hint_4k));
+
+    // Reserving 48 KiB splits cleanly into 3 x 16 KiB spans, each requesting <= 16 KiB.
+    let mut buf = BytesBuf::with_capacity_in(48 * 1024, alloc);
+    assert_eq!(buf.remaining_capacity(), 48 * 1024);
+    assert_eq!(counting.allocs.load(Ordering::Relaxed), 3);
+    buf.put_byte_repeated(0xAB, 48 * 1024);
+    let view = buf.into_view();
+    assert_eq!(view.slices().len(), 3);
+    for slice in view.slices() {
+        assert_eq!(slice.len(), 16 * 1024);
+    }
+    drop(view);
+    assert_eq!(counting.deallocs.load(Ordering::Relaxed), 3);
 }
 
 #[test]
@@ -410,15 +446,16 @@ fn non_equivalent_clone_allocator_always_deallocates_on_same_instance() {
 }
 
 #[test]
-fn dyn_allocator_exercises_all_allocator_methods_debug_and_default() {
-    let default_global = DynAllocator::default();
+fn buffer_allocator_exercises_all_allocator_methods_debug_and_default() {
+    let default_global = BufferAllocator::default();
     assert!(default_global.is_global());
-    assert_eq!(format!("{default_global:?}"), "DynAllocator::Global");
+    assert_eq!(default_global.preferred_block_size(), None);
+    assert_eq!(format!("{default_global:?}"), "BufferAllocator::Global");
 
     let counting = CountingAllocator::new();
-    let shared = DynAllocator::new(counting.clone());
+    let shared = BufferAllocator::new(counting.clone());
     assert!(!shared.is_global());
-    assert_eq!(format!("{shared:?}"), "DynAllocator::Shared(..)");
+    assert!(format!("{shared:?}").starts_with("BufferAllocator::Shared"));
 
     for alloc in [&default_global, &shared] {
         let small = Layout::from_size_align(16, 8).unwrap();

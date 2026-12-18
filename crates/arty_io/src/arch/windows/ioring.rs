@@ -477,7 +477,8 @@ pub(crate) struct IoRingEngine {
     _wait_bridge: IoRingWaitBridge,
     ring: Mutex<RingGuard>,
     recv_pool: RecvPool,
-    registry: SlabRegistry<u32>,
+    tx_pool: PinnedSlabPool,
+    registry: SlabRegistry<(u32, usize)>,
 }
 
 impl std::fmt::Debug for IoRingEngine {
@@ -490,7 +491,7 @@ impl std::fmt::Debug for IoRingEngine {
 }
 
 impl IoRingEngine {
-    pub(crate) fn new(port: PortHandle, slab_pool: PinnedSlabPool) -> io::Result<Self> {
+    pub(crate) fn new(port: PortHandle, rx_pool: PinnedSlabPool, tx_pool: PinnedSlabPool) -> io::Result<Self> {
         let fns = load_ioring_fns()?;
         let mut caps = IoRingCapabilities {
             max_version: 0,
@@ -516,23 +517,31 @@ impl IoRingEngine {
         hr_to_io(unsafe { (fns.create_io_ring)(IORING_VERSION_3, flags, 256, 512, &raw mut ring) })?;
         let guard = RingGuard { ring, fns };
 
-        let slot_count = slab_pool.slot_count();
-        let slot_size = u32::try_from(slab_pool.slot_size()).expect("slot_size fits u32");
-        let buf_infos: Vec<IoRingBufferInfo> = (0..slot_count)
-            .map(|i| {
-                let idx = u32::try_from(i).expect("slot index fits u32");
-                IoRingBufferInfo {
-                    address: slab_pool.slot_ptr(idx).as_ptr().cast(),
-                    length: slot_size,
-                }
-            })
-            .collect();
+        let rx_count = rx_pool.slot_count();
+        let rx_size = u32::try_from(rx_pool.slot_size()).expect("rx slot_size fits u32");
+        let tx_count = tx_pool.slot_count();
+        let tx_size = u32::try_from(tx_pool.slot_size()).expect("tx slot_size fits u32");
+        let mut buf_infos: Vec<IoRingBufferInfo> = Vec::with_capacity(rx_count + tx_count);
+        for i in 0..rx_count {
+            let idx = u32::try_from(i).expect("slot index fits u32");
+            buf_infos.push(IoRingBufferInfo {
+                address: rx_pool.slot_ptr(idx).as_ptr().cast(),
+                length: rx_size,
+            });
+        }
+        for i in 0..tx_count {
+            let idx = u32::try_from(i).expect("slot index fits u32");
+            buf_infos.push(IoRingBufferInfo {
+                address: tx_pool.slot_ptr(idx).as_ptr().cast(),
+                length: tx_size,
+            });
+        }
         let reg_user_data = 1usize;
-        // SAFETY: Registering live pinned slots inside `slab_pool` before attaching completion event.
+        // SAFETY: Registering live pinned slots inside `rx_pool` and `tx_pool` before attaching completion event.
         hr_to_io(unsafe {
             (guard.fns.build_register_buffers)(
                 guard.ring,
-                u32::try_from(buf_infos.len()).expect("slot_count fits u32"),
+                u32::try_from(buf_infos.len()).expect("total slot count fits u32"),
                 buf_infos.as_ptr(),
                 reg_user_data,
             )
@@ -580,16 +589,27 @@ impl IoRingEngine {
 
         let registry = SlabRegistry::new();
         let _ = registry
-            .register_pool(&slab_pool, 0)
+            .register_pool(&rx_pool, (0, rx_pool.slot_size()))
             .ok_or_else(|| io::Error::other("IoRing SlabRegistry full"))?;
-        let recv_pool = RecvPool::new(slab_pool);
+        let tx_base = u32::try_from(rx_count).expect("rx slot_count fits u32");
+        let _ = registry
+            .register_pool(&tx_pool, (tx_base, tx_pool.slot_size()))
+            .ok_or_else(|| io::Error::other("IoRing SlabRegistry full"))?;
+        let recv_pool = RecvPool::new(rx_pool);
 
         Ok(Self {
             _wait_bridge: wait_bridge,
             ring: Mutex::new(guard),
             recv_pool,
+            tx_pool,
             registry,
         })
+    }
+
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        let block_size = std::num::NonZeroUsize::new(self.tx_pool.slot_size()).expect("slot_size is nonzero");
+        bytesbuf::alloc::BufferAllocator::with_preferred_block_size(self.tx_pool.clone(), block_size)
     }
 
     /// Non-blocking opportunistic CQ drain used on `IoRingOpFuture::poll()` fast path.
@@ -771,8 +791,9 @@ impl IoRingEngine {
         if let Some(m) = self.registry.lookup(ptr, len)
             && m.first_slot == m.last_slot
         {
-            let slot_index = u32::try_from(m.first_slot).expect("slot index fits u32");
-            let slot_offset = u32::try_from(m.offset - m.first_slot * self.recv_pool.slot_size()).expect("in-slot offset fits u32");
+            let (base_index, slot_size) = m.meta;
+            let slot_index = base_index + u32::try_from(m.first_slot).expect("slot index fits u32");
+            let slot_offset = u32::try_from(m.offset - m.first_slot * slot_size).expect("in-slot offset fits u32");
             IoRingBufferRef {
                 kind: IORING_REF_REGISTERED,
                 buffer: IoRingBufferRefUnion {
@@ -852,6 +873,11 @@ impl Drop for IoRingFile {
 }
 
 impl IoRingFile {
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        self.engine.tx_allocator()
+    }
+
     pub(crate) fn open(engine: Arc<IoRingEngine>, path: &Path, opts: crate::fs::OpenOptions) -> io::Result<Self> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
         let mut access = 0u32;

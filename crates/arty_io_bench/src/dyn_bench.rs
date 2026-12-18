@@ -317,7 +317,7 @@ fn run_dyn_tcp(backend: NetBackend, size: usize, iters: usize) -> (f64, f64, f64
             });
 
             let payload = if is_registered_net(backend) {
-                let slab = PinnedSlabPool::for_runtime(&cx).unwrap().unwrap();
+                let slab = PinnedSlabPool::for_worker(&cx).unwrap().unwrap();
                 let mut pb = BytesBuf::with_capacity_in(size, slab);
                 pb.put_byte_repeated(0x7A, size);
                 pb.into_view()

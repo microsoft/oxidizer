@@ -8,7 +8,7 @@
 //!
 //! This module re-exports [`FakeHandler`] for canned responses.
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 #[doc(no_inline)]
 pub use http_extensions::FakeHandler;
 use observed::Sink;
@@ -29,7 +29,7 @@ pub struct FakeDeps {
     pub clock: Clock,
     /// Allocator for fake HTTP body allocations.
     #[thread_aware(skip)]
-    pub allocator: DynAllocator,
+    pub allocator: BufferAllocator,
     /// Sink for `observed` telemetry.
     pub sink: Sink,
 }
@@ -49,7 +49,7 @@ impl From<&Clock> for FakeDeps {
 impl FakeDeps {
     /// Creates fake-client dependencies with application-owned test resources.
     #[must_use]
-    pub fn new(clock: &Clock, allocator: impl Into<DynAllocator>, sink: Sink) -> Self {
+    pub fn new(clock: &Clock, allocator: impl Into<BufferAllocator>, sink: Sink) -> Self {
         Self {
             clock: clock.clone(),
             allocator: allocator.into(),
@@ -60,7 +60,7 @@ impl FakeDeps {
     /// Creates demo fake-client dependencies with the default global allocator.
     #[must_use]
     pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
-        Self::new(clock, DynAllocator::global(), sink)
+        Self::new(clock, BufferAllocator::global(), sink)
     }
 }
 

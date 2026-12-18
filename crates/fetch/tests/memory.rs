@@ -7,7 +7,7 @@ use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
 #[cfg(feature = "test-util")]
@@ -68,7 +68,7 @@ fn client(isolation: Isolation, allocations: &Arc<Mutex<Vec<usize>>>, options: H
         isolation,
         CustomDeps {
             clock: Clock::new_frozen(),
-            allocator: DynAllocator::new(ObservedAllocator {
+            allocator: BufferAllocator::new(ObservedAllocator {
                 allocations: Arc::clone(allocations),
             }),
             sink: Sink::noop(),
@@ -109,7 +109,7 @@ fn fake_allocator_reaches_request_bodies() {
         http::StatusCode::OK,
         FakeDeps::new(
             &Clock::new_frozen(),
-            DynAllocator::new(ObservedAllocator {
+            BufferAllocator::new(ObservedAllocator {
                 allocations: Arc::clone(&allocations),
             }),
             Sink::noop(),

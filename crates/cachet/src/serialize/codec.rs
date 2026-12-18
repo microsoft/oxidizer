@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -22,12 +22,12 @@ const FORMAT_VERSION: u8 = 1;
 /// An encoder that serializes values to [`BytesView`] using postcard (one-directional).
 #[derive(Debug, Clone)]
 pub(crate) struct PostcardEncoder {
-    allocator: DynAllocator,
+    allocator: BufferAllocator,
 }
 
 impl PostcardEncoder {
     #[must_use]
-    pub(crate) fn new(allocator: DynAllocator) -> Self {
+    pub(crate) fn new(allocator: BufferAllocator) -> Self {
         Self { allocator }
     }
 }
@@ -41,12 +41,12 @@ impl<T: Serialize + Send + Sync> Encoder<T, BytesView> for PostcardEncoder {
 /// A bidirectional codec that serializes and deserializes values using postcard.
 #[derive(Debug, Clone)]
 pub(crate) struct PostcardCodec {
-    allocator: DynAllocator,
+    allocator: BufferAllocator,
 }
 
 impl PostcardCodec {
     #[must_use]
-    pub(crate) fn new(allocator: DynAllocator) -> Self {
+    pub(crate) fn new(allocator: BufferAllocator) -> Self {
         Self { allocator }
     }
 }
@@ -75,7 +75,7 @@ impl<T: Serialize + DeserializeOwned + Send + Sync> Codec<T, BytesView> for Post
     }
 }
 
-fn encode<T: Serialize + Send + Sync>(value: &T, allocator: &DynAllocator) -> Result<BytesView, Error> {
+fn encode<T: Serialize + Send + Sync>(value: &T, allocator: &BufferAllocator) -> Result<BytesView, Error> {
     let mut buf = BytesBuf::new_in(allocator.clone());
     buf.put_byte(FORMAT_VERSION);
     postcard::to_io(value, &mut buf).map_err(Error::from_source)?;
@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn decode_empty_payload_returns_soft_failure() {
-        let codec = PostcardCodec::new(DynAllocator::global());
+        let codec = PostcardCodec::new(BufferAllocator::global());
         let empty = BytesView::from(Vec::<u8>::new());
         let result: Result<DecodeOutcome<String>, Error> = codec.decode(empty);
         assert!(matches!(result.unwrap(), DecodeOutcome::SoftFailure("empty payload")));
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn decode_wrong_format_version_returns_soft_failure() {
-        let codec = PostcardCodec::new(DynAllocator::global());
+        let codec = PostcardCodec::new(BufferAllocator::global());
         let mut data = vec![0xFF];
         data.extend_from_slice(&postcard::to_allocvec(&"hello".to_string()).unwrap());
         let view = BytesView::from(data);
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn decode_corrupt_payload_returns_soft_failure() {
-        let codec = PostcardCodec::new(DynAllocator::global());
+        let codec = PostcardCodec::new(BufferAllocator::global());
         let data = vec![FORMAT_VERSION, 0xFF, 0xFE, 0xFD];
         let view = BytesView::from(data);
         let result: Result<DecodeOutcome<String>, Error> = codec.decode(view);

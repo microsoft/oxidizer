@@ -420,6 +420,16 @@ fn try_allocate_global(type_id: TypeId, min_cap: usize, align: usize) -> Option<
 }
 
 #[inline]
+pub(crate) fn preferred_block_size_of<A: Allocator + 'static>(alloc: &A) -> Option<usize> {
+    if TypeId::of::<A>() == TypeId::of::<crate::alloc::BufferAllocator>() {
+        // SAFETY: `TypeId` guarantees `A` is `BufferAllocator`.
+        let ba = unsafe { &*core::ptr::from_ref(alloc).cast::<crate::alloc::BufferAllocator>() };
+        return ba.preferred_block_size().map(core::num::NonZeroUsize::get);
+    }
+    None
+}
+
+#[inline]
 #[cfg_attr(coverage_nightly, coverage(off))] // OOM abort path via `handle_alloc_error` terminates the process.
 fn alloc_or_oom<A: Allocator>(alloc: &A, layout: Layout) -> NonNull<[u8]> {
     alloc.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout))
@@ -491,6 +501,7 @@ fn allocate_global_span_builder(min_cap: usize, align: usize) -> SpanBuilder {
 fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: usize, align: usize, alloc: &A) -> SpanBuilder {
     let hdr_align = align_of::<AllocInlineHeader<A>>().max(INLINE_ALIGN);
     let hdr_size = size_of::<AllocInlineHeader<A>>().next_multiple_of(hdr_align);
+    let preferred_limit = preferred_block_size_of(alloc);
 
     // Clone BEFORE allocating so the exact `block_alloc` instance that allocates the block
     // is moved into the header and later calls `deallocate` (sound without `AllocatorClone`,
@@ -501,6 +512,7 @@ fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: 
         && align <= hdr_align
         && hdr_align <= INLINE_ALIGN
         && let Some(total) = min_cap.checked_add(hdr_size).and_then(round_to_snmalloc_step)
+        && preferred_limit.is_none_or(|limit| total <= limit)
     {
         let layout = Layout::from_size_align(total, hdr_align).expect("inline custom allocator layout is valid");
         let block = alloc_or_oom(&block_alloc, layout);

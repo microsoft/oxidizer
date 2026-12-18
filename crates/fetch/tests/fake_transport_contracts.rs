@@ -5,7 +5,7 @@
 
 #![cfg(feature = "test-util")]
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use fetch::fake::{FakeDeps, FakeHandler};
 use fetch::handlers::Buffering;
 use fetch::{HttpBodyBuilder, HttpClient, HttpError, HttpResponseBuilder};
@@ -56,7 +56,7 @@ fn two_pool_custom_factory_receives_tls_options() {
     let expected_tls = format!("{tls:?}");
     let deps = CustomDeps {
         clock: Clock::new_frozen(),
-        allocator: DynAllocator::global(),
+        allocator: BufferAllocator::global(),
         sink: Sink::noop(),
         extras: (),
     };

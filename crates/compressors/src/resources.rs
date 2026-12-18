@@ -8,7 +8,7 @@
 
 use std::alloc::Allocator;
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use thread_aware::{Thread, ThreadAware};
 
 use crate::pool::Pool;
@@ -34,7 +34,7 @@ use crate::pool::Pool;
 /// ```
 #[derive(Clone, Debug)]
 pub struct Resources {
-    allocator: DynAllocator,
+    allocator: BufferAllocator,
     pool: Pool,
 }
 
@@ -49,7 +49,7 @@ impl Resources {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            allocator: DynAllocator::global(),
+            allocator: BufferAllocator::global(),
             pool: Pool::new(),
         }
     }
@@ -58,7 +58,7 @@ impl Resources {
     #[must_use]
     pub fn new_in<A: Allocator + Send + Sync + 'static>(allocator: A) -> Self {
         Self {
-            allocator: DynAllocator::new(allocator),
+            allocator: BufferAllocator::new(allocator),
             pool: Pool::new(),
         }
     }
@@ -75,7 +75,7 @@ impl Resources {
 
     /// The allocator output buffers are drawn from.
     #[must_use]
-    pub fn allocator(&self) -> &DynAllocator {
+    pub fn allocator(&self) -> &BufferAllocator {
         &self.allocator
     }
 
@@ -89,7 +89,7 @@ impl Resources {
     }
 }
 
-/// Preserves `ThreadAware` compatibility; both `DynAllocator` and the shared engine pool
+/// Preserves `ThreadAware` compatibility; both `BufferAllocator` and the shared engine pool
 /// are thread-agnostic.
 impl ThreadAware for Resources {
     fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
@@ -117,5 +117,17 @@ mod tests {
         let mut default_resources = Resources::default();
         assert!(default_resources.allocator().is_global());
         let _ = thread_aware::Relocator::between_threads().relocate(&mut default_resources);
+
+        let hint = std::num::NonZeroUsize::new(16_384).unwrap();
+        let hinted = Resources::new_in(BufferAllocator::with_preferred_block_size(std::alloc::Global, hint));
+        assert_eq!(crate::CompressorBuilder::new().resolved_chunk_size(&hinted), hint);
+        assert_eq!(crate::DecompressorBuilder::new().resolved_chunk_size(&hinted), hint);
+        let explicit = std::num::NonZeroUsize::new(4096).unwrap();
+        assert_eq!(
+            crate::CompressorBuilder::new()
+                .output_chunk_size(explicit)
+                .resolved_chunk_size(&hinted),
+            explicit
+        );
     }
 }

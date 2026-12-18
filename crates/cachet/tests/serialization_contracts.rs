@@ -15,7 +15,7 @@ mod serialization {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use bytesbuf::BytesView;
-    use bytesbuf::alloc::DynAllocator;
+    use bytesbuf::alloc::BufferAllocator;
     use cachet::{Cache, CacheEntry, CacheOp, CacheTier, Error};
     use cachet_tier::MockCache;
     use serde::{Deserialize, Serialize};
@@ -46,12 +46,12 @@ mod serialization {
         }
     }
 
-    fn counting_allocator() -> (DynAllocator, Arc<AtomicUsize>) {
+    fn counting_allocator() -> (BufferAllocator, Arc<AtomicUsize>) {
         let count = Arc::new(AtomicUsize::new(0));
-        (DynAllocator::new(CountingAllocator(Arc::clone(&count))), count)
+        (BufferAllocator::new(CountingAllocator(Arc::clone(&count))), count)
     }
 
-    fn encode<T>(value: T, alloc: DynAllocator) -> Result<BytesView, Error>
+    fn encode<T>(value: T, alloc: BufferAllocator) -> Result<BytesView, Error>
     where
         T: Clone + Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
     {
@@ -90,13 +90,13 @@ mod serialization {
 
     #[test]
     fn encode_serialization_failure_returns_err() {
-        encode(FailSerialize, DynAllocator::global()).unwrap_err();
+        encode(FailSerialize, BufferAllocator::global()).unwrap_err();
     }
 
     #[test]
     fn encode_decode_roundtrip() {
         let original = "hello, world!".to_string();
-        let encoded = encode(original.clone(), DynAllocator::global()).unwrap();
+        let encoded = encode(original.clone(), BufferAllocator::global()).unwrap();
         assert_eq!(decode(encoded), original);
     }
 
@@ -152,7 +152,7 @@ mod serialization {
     #[test]
     fn decode_multi_span_view() {
         let original = "multi-span test".to_string();
-        let bytes = encode(original.clone(), DynAllocator::global()).unwrap().to_vec();
+        let bytes = encode(original.clone(), BufferAllocator::global()).unwrap().to_vec();
         let mid = bytes.len() / 2;
         let mut first_half = BytesView::from(bytes[..mid].to_vec());
         first_half.append(BytesView::from(bytes[mid..].to_vec()));

@@ -7,7 +7,8 @@
 pub(crate) const DEFAULT_READ_CHUNK_SIZE: usize = 64 * 1024;
 
 const DEFAULT_SLAB_SLOT_SIZE: usize = 64 * 1024;
-const DEFAULT_SLAB_SLOT_COUNT: usize = 256;
+const DEFAULT_RX_SLAB_SLOT_COUNT: usize = 128;
+const DEFAULT_TX_SLAB_SLOT_COUNT: usize = 128;
 
 /// Selects which network I/O backend to use.
 ///
@@ -105,14 +106,19 @@ pub enum DirectIo {
 
 /// Runtime-wide configuration passed to [`configure`](crate::config::configure).
 ///
-/// Defaults to [`NetBackend::Auto`], [`FileBackend::Auto`], and a 256 × 64 KiB
-/// registered slab pool (16 MiB).
+/// Defaults to [`NetBackend::Auto`], [`FileBackend::Auto`], and separate per-worker
+/// kernel RX (`128 × 64 KiB`) and application TX (`128 × 64 KiB`) registered slab pools
+/// (16 MiB total per worker). Keeping RX and TX pools separate ensures unbounded TX
+/// allocations never starve kernel receive rings, while registering both in the same
+/// slab registry keeps RX-to-TX forwarding and TX-to-wire writes zero-copy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IoConfig {
     pub(crate) net: NetBackend,
     pub(crate) file: FileBackend,
-    pub(crate) slot_size: usize,
-    pub(crate) slot_count: usize,
+    pub(crate) rx_slot_size: usize,
+    pub(crate) rx_slot_count: usize,
+    pub(crate) tx_slot_size: usize,
+    pub(crate) tx_slot_count: usize,
 }
 
 impl Default for IoConfig {
@@ -128,8 +134,10 @@ impl IoConfig {
         Self {
             net: NetBackend::Auto,
             file: FileBackend::Auto,
-            slot_size: DEFAULT_SLAB_SLOT_SIZE,
-            slot_count: DEFAULT_SLAB_SLOT_COUNT,
+            rx_slot_size: DEFAULT_SLAB_SLOT_SIZE,
+            rx_slot_count: DEFAULT_RX_SLAB_SLOT_COUNT,
+            tx_slot_size: DEFAULT_SLAB_SLOT_SIZE,
+            tx_slot_count: DEFAULT_TX_SLAB_SLOT_COUNT,
         }
     }
 
@@ -147,13 +155,35 @@ impl IoConfig {
         self
     }
 
-    /// Configures the shared registered slab pool geometry.
+    /// Configures both the RX and TX registered slab pools with the same geometry.
     ///
     /// `slot_size` must be a power of two >= 4096.
     #[must_use]
     pub const fn slab_pool(mut self, slot_size: usize, slot_count: usize) -> Self {
-        self.slot_size = slot_size;
-        self.slot_count = slot_count;
+        self.rx_slot_size = slot_size;
+        self.rx_slot_count = slot_count;
+        self.tx_slot_size = slot_size;
+        self.tx_slot_count = slot_count;
+        self
+    }
+
+    /// Configures the kernel RX registered slab pool geometry independently.
+    ///
+    /// `slot_size` must be a power of two >= 4096.
+    #[must_use]
+    pub const fn rx_slab_pool(mut self, slot_size: usize, slot_count: usize) -> Self {
+        self.rx_slot_size = slot_size;
+        self.rx_slot_count = slot_count;
+        self
+    }
+
+    /// Configures the application TX registered slab pool geometry independently.
+    ///
+    /// `slot_size` must be a power of two >= 4096.
+    #[must_use]
+    pub const fn tx_slab_pool(mut self, slot_size: usize, slot_count: usize) -> Self {
+        self.tx_slot_size = slot_size;
+        self.tx_slot_count = slot_count;
         self
     }
 }

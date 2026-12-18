@@ -27,12 +27,12 @@ use std::ptr::NonNull;
 use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 
 use crate::{Error, Read, Write};
 
-/// Wraps any `Allocator + Send + 'static` (even `!Sync`) so it can be erased into [`DynAllocator`]
+/// Wraps any `Allocator + Send + 'static` (even `!Sync`) so it can be erased into [`BufferAllocator`]
 /// across dynamic dispatch without losing custom-allocator growth semantics.
 struct SendAlloc<A>(Mutex<A>);
 
@@ -48,16 +48,16 @@ unsafe impl<A: Allocator + Send> Allocator for SendAlloc<A> {
     }
 }
 
-/// Swaps a buffer's concrete allocator `A` to a type-erased [`DynAllocator`] while preserving
+/// Swaps a buffer's concrete allocator `A` to a type-erased [`BufferAllocator`] while preserving
 /// growth allocation behavior for custom allocators and performing zero allocations for [`Global`].
 #[inline]
-fn erase_buf<A: Allocator + Clone + Send + 'static>(into: BytesBuf<A>) -> (BytesBuf<DynAllocator>, A) {
+fn erase_buf<A: Allocator + Clone + Send + 'static>(into: BytesBuf<A>) -> (BytesBuf<BufferAllocator>, A) {
     let dyn_alloc = if TypeId::of::<A>() == TypeId::of::<Global>() {
-        DynAllocator::global()
-    } else if let Some(existing) = (into.allocator() as &dyn Any).downcast_ref::<DynAllocator>() {
+        BufferAllocator::global()
+    } else if let Some(existing) = (into.allocator() as &dyn Any).downcast_ref::<BufferAllocator>() {
         existing.clone()
     } else {
-        DynAllocator::new(SendAlloc(Mutex::new(into.allocator().clone())))
+        BufferAllocator::new(SendAlloc(Mutex::new(into.allocator().clone())))
     };
     into.swap_allocator(dyn_alloc)
 }
@@ -91,16 +91,16 @@ pub trait DynRead: Send {
     #[expect(clippy::type_complexity, reason = "explicit boxed future avoids exporting a BoxFuture alias")]
     fn read_into_dyn(
         &mut self,
-        into: BytesBuf<DynAllocator>,
-    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<DynAllocator>), Error>> + Send + '_>>;
+        into: BytesBuf<BufferAllocator>,
+    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<BufferAllocator>), Error>> + Send + '_>>;
 
     /// Dynamically dispatched equivalent of [`Read::read_at_most_into`].
     #[expect(clippy::type_complexity, reason = "explicit boxed future avoids exporting a BoxFuture alias")]
     fn read_at_most_into_dyn(
         &mut self,
         len: usize,
-        into: BytesBuf<DynAllocator>,
-    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<DynAllocator>), Error>> + Send + '_>>;
+        into: BytesBuf<BufferAllocator>,
+    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<BufferAllocator>), Error>> + Send + '_>>;
 }
 
 /// Dyn-compatible counterpart to [`Write`].
@@ -108,6 +108,10 @@ pub trait DynRead: Send {
 /// Returns boxed futures and erases the concrete error type into [`crate::Error`].
 /// Automatically implemented for every `T: Write + Send`.
 pub trait DynWrite: Send {
+    /// Dynamically dispatched equivalent of [`Write::tx_allocator`].
+    #[must_use]
+    fn tx_allocator_dyn(&self) -> BufferAllocator;
+
     /// Dynamically dispatched equivalent of [`Write::write`].
     fn write_dyn(&mut self, data: BytesView) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>>;
 }
@@ -130,8 +134,8 @@ impl<T: Read + Send> DynRead for T {
     #[inline]
     fn read_into_dyn(
         &mut self,
-        into: BytesBuf<DynAllocator>,
-    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<DynAllocator>), Error>> + Send + '_>> {
+        into: BytesBuf<BufferAllocator>,
+    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<BufferAllocator>), Error>> + Send + '_>> {
         Box::pin(async move { self.read_into(into).await.map_err(wrap_error) })
     }
 
@@ -139,13 +143,18 @@ impl<T: Read + Send> DynRead for T {
     fn read_at_most_into_dyn(
         &mut self,
         len: usize,
-        into: BytesBuf<DynAllocator>,
-    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<DynAllocator>), Error>> + Send + '_>> {
+        into: BytesBuf<BufferAllocator>,
+    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<BufferAllocator>), Error>> + Send + '_>> {
         Box::pin(async move { self.read_at_most_into(len, into).await.map_err(wrap_error) })
     }
 }
 
 impl<T: Write + Send> DynWrite for T {
+    #[inline]
+    fn tx_allocator_dyn(&self) -> BufferAllocator {
+        self.tx_allocator()
+    }
+
     #[inline]
     fn write_dyn(&mut self, data: BytesView) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>> {
         Box::pin(async move { self.write(data).await.map_err(wrap_error) })
@@ -186,6 +195,11 @@ impl Read for DynReadObj<'_> {
 impl Write for DynWriteObj<'_> {
     type Error = Error;
 
+    #[inline]
+    fn tx_allocator(&self) -> BufferAllocator {
+        self.tx_allocator_dyn()
+    }
+
     async fn write(&mut self, data: BytesView) -> Result<(), Error> {
         self.write_dyn(data).await
     }
@@ -218,6 +232,11 @@ impl Read for DynReadWriteObj<'_> {
 impl Write for DynReadWriteObj<'_> {
     type Error = Error;
 
+    #[inline]
+    fn tx_allocator(&self) -> BufferAllocator {
+        self.tx_allocator_dyn()
+    }
+
     async fn write(&mut self, data: BytesView) -> Result<(), Error> {
         self.write_dyn(data).await
     }
@@ -246,6 +265,11 @@ impl Read for Box<dyn DynRead + '_> {
 impl Write for Box<dyn DynWrite + '_> {
     type Error = Error;
 
+    #[inline]
+    fn tx_allocator(&self) -> BufferAllocator {
+        (**self).tx_allocator()
+    }
+
     async fn write(&mut self, data: BytesView) -> Result<(), Error> {
         (**self).write(data).await
     }
@@ -273,6 +297,11 @@ impl Read for Box<dyn DynReadWrite + '_> {
 
 impl Write for Box<dyn DynReadWrite + '_> {
     type Error = Error;
+
+    #[inline]
+    fn tx_allocator(&self) -> BufferAllocator {
+        (**self).tx_allocator()
+    }
 
     async fn write(&mut self, data: BytesView) -> Result<(), Error> {
         (**self).write(data).await
@@ -574,18 +603,19 @@ trait SlotReadErased: SlotLifecycle + Send {
     fn poll_read_or_slot<'a>(&'a mut self, cx: &mut Context<'_>) -> PollOrSlot<'a, Result<BytesBuf, Error>>;
     fn poll_read_into_or_slot<'a>(
         &'a mut self,
-        into: BytesBuf<DynAllocator>,
+        into: BytesBuf<BufferAllocator>,
         cx: &mut Context<'_>,
-    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<DynAllocator>), Error>>;
+    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<BufferAllocator>), Error>>;
     fn poll_read_at_most_into_or_slot<'a>(
         &'a mut self,
         len: usize,
-        into: BytesBuf<DynAllocator>,
+        into: BytesBuf<BufferAllocator>,
         cx: &mut Context<'_>,
-    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<DynAllocator>), Error>>;
+    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<BufferAllocator>), Error>>;
 }
 
 trait SlotWriteErased: SlotLifecycle + Send {
+    fn tx_allocator_erased(&self) -> BufferAllocator;
     fn poll_write_or_slot<'a>(&'a mut self, data: BytesView, cx: &mut Context<'_>) -> PollOrSlot<'a, Result<(), Error>>;
 }
 
@@ -599,6 +629,11 @@ struct SlotBox<T: SlotLifecycle + ?Sized>(ManuallyDrop<Box<T>>);
 impl<T: SlotLifecycle + ?Sized> SlotBox<T> {
     fn new(inner: Box<T>) -> Self {
         Self(ManuallyDrop::new(inner))
+    }
+
+    #[inline]
+    fn get(&self) -> &T {
+        self.0.as_ref()
     }
 
     #[inline]
@@ -668,9 +703,9 @@ impl<T: Read + Send> SlotReadErased for SlotAdapter<T> {
     #[inline]
     fn poll_read_into_or_slot<'a>(
         &'a mut self,
-        into: BytesBuf<DynAllocator>,
+        into: BytesBuf<BufferAllocator>,
         cx: &mut Context<'_>,
-    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<DynAllocator>), Error>> {
+    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<BufferAllocator>), Error>> {
         self.slot.poll_or_place(MapErrFuture(self.inner.read_into(into)), cx)
     }
 
@@ -678,14 +713,19 @@ impl<T: Read + Send> SlotReadErased for SlotAdapter<T> {
     fn poll_read_at_most_into_or_slot<'a>(
         &'a mut self,
         len: usize,
-        into: BytesBuf<DynAllocator>,
+        into: BytesBuf<BufferAllocator>,
         cx: &mut Context<'_>,
-    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<DynAllocator>), Error>> {
+    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<BufferAllocator>), Error>> {
         self.slot.poll_or_place(MapErrFuture(self.inner.read_at_most_into(len, into)), cx)
     }
 }
 
 impl<T: Write + Send> SlotWriteErased for SlotAdapter<T> {
+    #[inline]
+    fn tx_allocator_erased(&self) -> BufferAllocator {
+        self.inner.tx_allocator()
+    }
+
     #[inline]
     fn poll_write_or_slot<'a>(&'a mut self, data: BytesView, cx: &mut Context<'_>) -> PollOrSlot<'a, Result<(), Error>> {
         self.slot.poll_or_place(MapErrFuture(self.inner.write(data)), cx)
@@ -732,7 +772,7 @@ impl Future for DynReadFuture<'_> {
 enum DynReadIntoFuture<'a, A: Allocator + Clone + Send + 'static> {
     Start(Option<(&'a mut dyn SlotReadErased, BytesBuf<A>, Option<usize>)>),
     Pending {
-        fut: SlotFuture<'a, Result<(usize, BytesBuf<DynAllocator>), Error>>,
+        fut: SlotFuture<'a, Result<(usize, BytesBuf<BufferAllocator>), Error>>,
         alloc: Option<A>,
     },
 }
@@ -888,6 +928,11 @@ impl Write for DynWriter {
     type Error = Error;
 
     #[inline]
+    fn tx_allocator(&self) -> BufferAllocator {
+        self.inner.get().tx_allocator_erased()
+    }
+
+    #[inline]
     fn write(&mut self, data: BytesView) -> impl Future<Output = Result<(), Error>> + Send {
         DynWriteFuture::Start(Some((self.inner.get_mut(), data)))
     }
@@ -949,6 +994,11 @@ impl Read for DynStream {
 
 impl Write for DynStream {
     type Error = Error;
+
+    #[inline]
+    fn tx_allocator(&self) -> BufferAllocator {
+        self.inner.get().tx_allocator_erased()
+    }
 
     #[inline]
     fn write(&mut self, data: BytesView) -> impl Future<Output = Result<(), Error>> + Send {

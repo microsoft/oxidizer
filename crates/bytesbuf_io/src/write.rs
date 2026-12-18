@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use bytesbuf::BytesView;
+use bytesbuf::alloc::BufferAllocator;
 
 /// Asynchronously writes immutable [`BytesView`] sequences.
 ///
@@ -15,6 +16,18 @@ use bytesbuf::BytesView;
 pub trait Write {
     /// Type used to signal errors by the implementation of this trait.
     type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Returns the preferred allocator for buffers written to this sink.
+    ///
+    /// Defaults to [`BufferAllocator::global()`]. Kernel-registered transports (such as
+    /// Winsock RIO or Linux `io_uring`) override this to return a slab-backed
+    /// [`BufferAllocator`] carrying their slot size as
+    /// [`preferred_block_size`](BufferAllocator::preferred_block_size), enabling zero-copy
+    /// writes without backend-specific caller logic.
+    #[must_use]
+    fn tx_allocator(&self) -> BufferAllocator {
+        BufferAllocator::global()
+    }
 
     /// Writes the entire provided byte sequence.
     ///

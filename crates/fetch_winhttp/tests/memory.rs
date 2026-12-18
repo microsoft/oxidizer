@@ -5,7 +5,7 @@
 
 #![cfg(windows)]
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use fetch::HttpClient;
 use fetch_winhttp::{HttpClientWinHttpExt as _, WinHttpDeps};
 use observed::Sink;
@@ -21,7 +21,7 @@ fn facade_accepts_default_global_allocator_without_building_a_client() {
 #[test]
 fn facade_accepts_custom_allocator_dependencies_without_building_a_client() {
     let deps = WinHttpDeps::builder(Clock::new_frozen(), Sink::noop())
-        .allocator(DynAllocator::new(std::alloc::Global))
+        .allocator(BufferAllocator::new(std::alloc::Global))
         .build();
     let _builder = HttpClient::builder_winhttp(deps).minimal_pipeline();
 }

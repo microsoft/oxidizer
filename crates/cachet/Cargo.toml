@@ -30,7 +30,7 @@ all-features = true
 allowed_external_types = [
     # Workspace sibling crates
     "anyspawn::spawner::Spawner",
-    "bytesbuf::dyn_allocator::DynAllocator",
+    "bytesbuf::buffer_allocator::BufferAllocator",
     "bytesbuf::bytes_view::BytesView",
     "cachet_memory::*",
     "cachet_service::*",

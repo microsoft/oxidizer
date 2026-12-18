@@ -367,6 +367,11 @@ impl RioTcpStream {
         read_any_impl(&self.inner).await
     }
 
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        self.inner.rio.tx_allocator()
+    }
+
     pub(crate) async fn write(&self, data: BytesView) -> io::Result<()> {
         write_impl(&self.inner, data).await
     }
@@ -407,6 +412,11 @@ impl RioTcpWriteHalf {
 
     pub(crate) async fn shutdown(&self) -> io::Result<()> {
         super::disconnect_ex_socket(self.inner.socket).await
+    }
+
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        self.inner.rio.tx_allocator()
     }
 
     pub(crate) async fn write(&self, data: BytesView) -> io::Result<()> {
@@ -639,7 +649,7 @@ async fn read_more_impl<A: Allocator + Clone + Send + 'static>(
     inner: &RioSocketInner,
     into: BytesBuf<A>,
 ) -> io::Result<(usize, BytesBuf<A>)> {
-    let want = inner.rio.slab_pool.slot_size();
+    let want = inner.rio.rx_pool.slot_size();
     read_at_most_impl(inner, want, into).await
 }
 
@@ -690,7 +700,7 @@ async fn read_any_impl(inner: &RioSocketInner) -> io::Result<BytesBuf> {
 
 async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<()> {
     let send_fn = inner.rio.fns.0.RIOSend.ok_or_else(|| io::Error::other("RIOSend missing"))?;
-    let max_slot = inner.rio.slab_pool.slot_size();
+    let max_slot = inner.rio.max_send_slot_size();
 
     // Fast path: single-slice send fitting inside one slot — skips both `SmallVec`s and `Arc::clone`.
     if data.slices().len() == 1 && !data.is_empty() && data.len() <= max_slot {
@@ -1012,13 +1022,18 @@ impl RioUdpSocket {
         Ok((take, peer, into))
     }
 
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        self.rio.tx_allocator()
+    }
+
     #[expect(
         clippy::needless_pass_by_ref_mut,
         reason = "matches cross-backend UdpSocket::send_to(&mut self) signature"
     )]
     pub(crate) async fn send_to(&mut self, data: BytesView, target: SocketAddr) -> io::Result<usize> {
         let total_len = data.len();
-        if total_len > self.rio.slab_pool.slot_size() {
+        if total_len > self.rio.max_send_slot_size() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "UDP datagram exceeds registered slab slot size",

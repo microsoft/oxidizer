@@ -8,6 +8,7 @@ use std::io;
 use std::net::SocketAddr;
 
 use arty::task::Context;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 
 #[cfg(target_os = "linux")]
@@ -97,6 +98,25 @@ impl UdpSocket {
     #[must_use]
     pub const fn builder(cx: &Context) -> UdpSocketBuilder<'_> {
         UdpSocketBuilder { cx, recv_pool: None }
+    }
+
+    /// Returns the preferred allocator for outgoing datagrams written to this socket.
+    ///
+    /// Returns a slab-backed [`BufferAllocator`] carrying the worker TX pool's slot size
+    /// as [`preferred_block_size`](BufferAllocator::preferred_block_size) on registered
+    /// backends (Winsock RIO, Linux `io_uring`), and [`BufferAllocator::global()`] on
+    /// IOCP and Readiness backends.
+    #[must_use]
+    pub fn tx_allocator(&self) -> BufferAllocator {
+        match &self.inner {
+            #[cfg(windows)]
+            UdpInner::Rio(u) => u.tx_allocator(),
+            #[cfg(target_os = "linux")]
+            UdpInner::IoUring(u) => u.tx_allocator(),
+            #[cfg(windows)]
+            UdpInner::Iocp(_) => BufferAllocator::global(),
+            UdpInner::Readiness(_) => BufferAllocator::global(),
+        }
     }
 
     /// Returns the bound local socket address.

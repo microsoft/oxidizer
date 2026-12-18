@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 use std::{fmt, mem};
 
 use bytesbuf::BytesBuf;
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use fetch::HttpError;
 use http::HeaderMap;
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, TRANSFER_ENCODING};
@@ -49,14 +49,19 @@ const DESIRED_READ_SIZE: usize = 256 * 1024;
 pub(crate) struct WinHttpBodyReader {
     guard: Option<RequestGuard>,
     bindings: BindingsFacade,
-    allocator: DynAllocator,
+    allocator: BufferAllocator,
     trailers: Option<HeaderMap>,
     eof: bool,
     remaining: Option<u64>,
 }
 
 impl WinHttpBodyReader {
-    pub(crate) const fn new(guard: RequestGuard, bindings: BindingsFacade, allocator: DynAllocator, declared_length: Option<u64>) -> Self {
+    pub(crate) const fn new(
+        guard: RequestGuard,
+        bindings: BindingsFacade,
+        allocator: BufferAllocator,
+        declared_length: Option<u64>,
+    ) -> Self {
         Self {
             guard: Some(guard),
             bindings,
@@ -466,7 +471,7 @@ mod tests {
     use std::task::{Context, Waker};
 
     use bytesbuf::BytesBuf;
-    use bytesbuf::alloc::DynAllocator;
+    use bytesbuf::alloc::BufferAllocator;
     use http::{HeaderMap, HeaderValue};
     use http_body::Body as _;
     use ohno::Labeled as _;
@@ -555,7 +560,7 @@ mod tests {
 
         let mut harness = reader_with_length([ReadBehavior::data(b"x".to_vec())], TrailerBehavior::None, Some(300_000));
         let requests = Arc::new(Mutex::new(Vec::new()));
-        harness.reader.allocator = DynAllocator::new(CountingAlloc(Arc::clone(&requests)));
+        harness.reader.allocator = BufferAllocator::new(CountingAlloc(Arc::clone(&requests)));
         let into = BytesBuf::with_capacity(8);
         let (_, into) = drive(harness.reader.read_into(into)).unwrap();
         assert_eq!(requests.lock().unwrap().len(), 1);
@@ -1458,7 +1463,7 @@ mod tests {
         let context = installed_context(&guard);
         drop((session, contexts));
         ReaderHarness {
-            reader: WinHttpBodyReader::new(guard, facade, DynAllocator::global(), declared_length),
+            reader: WinHttpBodyReader::new(guard, facade, BufferAllocator::global(), declared_length),
             context,
             record,
         }

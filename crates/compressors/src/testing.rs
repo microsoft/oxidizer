@@ -12,14 +12,14 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 
 use crate::core::{Compress, Compression, CompressionInternal, Destination, Output};
 use crate::{Error, Resources, Result};
 
 /// The general-purpose allocator owned by the unit-test binary.
-pub(crate) static MEMORY: LazyLock<DynAllocator> = LazyLock::new(DynAllocator::global);
+pub(crate) static MEMORY: LazyLock<BufferAllocator> = LazyLock::new(BufferAllocator::global);
 
 /// The general-purpose compression resources owned by the unit-test binary.
 pub(crate) static RESOURCES: LazyLock<Resources> = LazyLock::new(Resources::new);

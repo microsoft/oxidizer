@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use fetch::options::{RequestFilter, TransportOptions};
 use fetch::{HttpBody, HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, HttpResponseBuilder};
 use http::uri::Authority;
@@ -108,7 +108,7 @@ pub(crate) struct RequestDriver<'body, 'contexts> {
     body_builder: &'contexts HttpBodyBuilder,
     clock: Clock,
     connect_timeout: Duration,
-    allocator: DynAllocator,
+    allocator: BufferAllocator,
     contexts: &'contexts ContextPool,
     request: TranslatedRequest,
     settings: RequestSettings,
@@ -127,7 +127,7 @@ impl<'body, 'contexts> RequestDriver<'body, 'contexts> {
         session: Arc<WinHttpSession>,
         body_builder: &'contexts HttpBodyBuilder,
         clock: &Clock,
-        allocator: DynAllocator,
+        allocator: BufferAllocator,
         contexts: &'contexts ContextPool,
         options: &TransportOptions,
         tls: &WinHttpTlsConfig,
@@ -632,7 +632,7 @@ mod tests {
     use std::time::Duration;
     use std::{slice, thread};
 
-    use bytesbuf::alloc::DynAllocator;
+    use bytesbuf::alloc::BufferAllocator;
     use bytesbuf::{BytesBuf, BytesView};
     use fetch::options::{ConnectionLifetime, ConnectionPoolOptions, Http2Options, RequestFilter, TransportOptions};
     use fetch::{HttpBodyBuilder, HttpError, HttpRequest};
@@ -676,7 +676,7 @@ mod tests {
     fn header_capacity_failures_escape_request_construction_before_native_io() {
         for length in [(usize::try_from(u32::MAX).unwrap(), 1), (usize::MAX, 1)] {
             let clock = Clock::new_frozen();
-            let memory = DynAllocator::global();
+            let memory = BufferAllocator::global();
             let bodies = HttpBodyBuilder::new(&clock);
             let polls = Arc::new(AtomicUsize::new(0));
             let observed = Arc::clone(&polls);
@@ -1555,7 +1555,7 @@ mod tests {
 
     #[test]
     fn unknown_length_upload_waits_for_terminal_write_completion_before_receiving_response() {
-        let memory = DynAllocator::global();
+        let memory = BufferAllocator::global();
         let clock = Clock::new_frozen();
         let body_builder = HttpBodyBuilder::new(&clock);
         let completed_writes = Arc::new(AtomicUsize::new(0));
@@ -1816,7 +1816,7 @@ mod tests {
 
     #[test]
     fn cancelling_an_active_upload_retains_the_buffer_and_parents_until_handle_closing() {
-        let memory = DynAllocator::global();
+        let memory = BufferAllocator::global();
         let body_builder = HttpBodyBuilder::new(&Clock::new_frozen());
         let completed_writes = Arc::new(AtomicUsize::new(0));
         let body = body_builder.body(ScriptedBody::new(
@@ -1902,7 +1902,7 @@ mod tests {
         let facade = lifecycle_bindings(Arc::new(config), Arc::clone(&record));
         let session = session(facade);
         let contexts = ContextPool::new(Pool::new());
-        let memory = DynAllocator::global();
+        let memory = BufferAllocator::global();
         let body_builder = HttpBodyBuilder::new(&clock);
         let mut options = TransportOptions::default();
         options.connect_timeout = Duration::from_secs(1);
@@ -1965,7 +1965,7 @@ mod tests {
     fn completed_send_cancels_connect_timeout_before_upload() {
         let control = ClockControl::new();
         let clock = control.to_clock();
-        let memory = DynAllocator::global();
+        let memory = BufferAllocator::global();
         let body_builder = HttpBodyBuilder::new(&clock);
         let completed_writes = Arc::new(AtomicUsize::new(0));
         let body = body_builder.body(ScriptedBody::new(
@@ -2047,7 +2047,7 @@ mod tests {
         let facade = lifecycle_bindings(Arc::new(config), Arc::clone(&record));
         let session = session(facade);
         let contexts = ContextPool::new(Pool::new());
-        let memory = DynAllocator::global();
+        let memory = BufferAllocator::global();
         let clock = ClockControl::new().auto_advance_timers(true).to_clock();
         let body_builder = HttpBodyBuilder::new(&clock);
         let options = TransportOptions::default();
@@ -2375,7 +2375,7 @@ mod tests {
         let facade = lifecycle_bindings(Arc::new(config), Arc::clone(&record));
         let session = session(facade);
         let contexts = ContextPool::new(Pool::new());
-        let memory = DynAllocator::global();
+        let memory = BufferAllocator::global();
         let clock = Clock::new_frozen();
         let body_builder = HttpBodyBuilder::new(&clock);
         let mut body_polled = false;

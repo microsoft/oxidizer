@@ -4,7 +4,7 @@
 use std::mem::MaybeUninit;
 use std::num::{NonZeroU64, NonZeroUsize};
 
-use bytesbuf::alloc::DynAllocator;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 
 use crate::core::{Destination, Output};
@@ -166,7 +166,7 @@ enum StreamContinuation {
 pub(crate) struct Pump {
     chunk_size: usize,
     input: BytesView,
-    output: BytesBuf<DynAllocator>,
+    output: BytesBuf<BufferAllocator>,
     total_in: u64,
     total_out: u64,
     streams: u64,
@@ -206,7 +206,7 @@ fn tighter(engine: Option<u64>, buffered: Option<u64>) -> Option<u64> {
 }
 
 impl Pump {
-    pub(crate) fn new(allocator: DynAllocator, chunk_size: NonZeroUsize) -> Self {
+    pub(crate) fn new(allocator: BufferAllocator, chunk_size: NonZeroUsize) -> Self {
         Self {
             chunk_size: chunk_size.get(),
             input: BytesView::new(),
@@ -1633,7 +1633,7 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use bytesbuf::alloc::DynAllocator;
+        use bytesbuf::alloc::BufferAllocator;
 
         #[derive(Clone)]
         struct CountingAlloc(Arc<AtomicUsize>);
@@ -1652,7 +1652,7 @@ mod tests {
         }
 
         let allocs = Arc::new(AtomicUsize::new(0));
-        let mut pump = Pump::new(DynAllocator::new(CountingAlloc(Arc::clone(&allocs))), chunk(256));
+        let mut pump = Pump::new(BufferAllocator::new(CountingAlloc(Arc::clone(&allocs))), chunk(256));
         let mut codec = Passthrough::default();
         let mut out = Vec::new();
 
