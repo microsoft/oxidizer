@@ -9,7 +9,7 @@ use futures::executor::block_on;
 use futures::{StreamExt, stream};
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use rest_over_grpc::codegen_helpers::{
-    QueryPairs, RequestBodyKind, ResponseBodyKind, decode_request, decode_request_with_enums, encode_frames, encode_response,
+    QueryPairs, RequestBodyKind, ResponseBodyKind, decode_request, decode_request_with_fields, encode_frames, encode_response,
     parse_path_enum_value, parse_path_field, parse_query, parse_reserved_path_enum_value, parse_reserved_path_field, split_query,
 };
 use rest_over_grpc::handling::{Code, Context, Status};
@@ -19,24 +19,50 @@ use serde_json::{Value, json};
 
 #[test]
 fn enum_lookup_uses_decoded_query_fields_and_charges_raw_bytes() {
-    let lookup = |key: &str, value: &str| match (key, value) {
-        ("genre name" | "genre", "INF") => Some(i32::MIN),
+    let lookup = |message, key: &str, value: &str| match (message, key, value) {
+        (0, "genre name" | "genre", "INF") => Some(i32::MIN),
         _ => None,
     };
     for key in ["genre+name", "genre%20name", "genre"] {
         let query = format!("{key}=%49NF&pad=");
         let query = format!("{query}{}", "x".repeat(16 * 1024 - query.len()));
         let pairs = QueryPairs::parse_limited(&query).unwrap();
-        let result = decode_request_with_enums::<Value>(pairs.as_slice(), b"", RequestBodyKind::None, lookup).unwrap();
+        let result = decode_request_with_fields::<Value>(pairs.as_slice(), b"", RequestBodyKind::None, |_, _| None, lookup).unwrap();
         let field = if key == "genre" { "genre" } else { "genre name" };
         assert_eq!(result[field], i32::MIN);
-        let strings = decode_request_with_enums::<BTreeMap<String, String>>(pairs.as_slice(), b"", RequestBodyKind::None, lookup).unwrap();
+        let strings =
+            decode_request_with_fields::<BTreeMap<String, String>>(pairs.as_slice(), b"", RequestBodyKind::None, |_, _| None, lookup)
+                .unwrap();
         assert_eq!(strings[field], "INF");
     }
     for (key, value, part) in [("genre%zz", "INF", "name"), ("genre", "%zz", "value")] {
-        let error = decode_request_with_enums::<Value>(&[(key, value)], b"", RequestBodyKind::None, lookup).unwrap_err();
+        let error = decode_request_with_fields::<Value>(&[(key, value)], b"", RequestBodyKind::None, |_, _| None, lookup).unwrap_err();
         assert!(error.to_string().contains(&format!("query parameter {part}")), "{error}");
     }
+}
+
+#[test]
+fn manual_nested_message_using_a_map_visitor_keeps_query_precedence() {
+    #[derive(Deserialize)]
+    struct Request {
+        entry: Entry,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        #[serde(alias = "bookId")]
+        book_id: String,
+        #[serde(flatten)]
+        extra: BTreeMap<String, String>,
+    }
+
+    let request = decode_request::<Request>(
+        &[("entry.book_id", "new")],
+        br#"{"entry":{"bookId":"old","title":"retained"}}"#,
+        RequestBodyKind::Whole,
+    )
+    .unwrap();
+    assert_eq!(request.entry.book_id, "new");
+    assert_eq!(request.entry.extra["title"], "retained");
 }
 
 #[test]
@@ -52,8 +78,21 @@ fn nested_map_keys_are_literal_but_message_fields_still_accept_aliases() {
         book_id: String,
     }
     let query = [("labels.book_id", "query"), ("entries.first.book_id", "new")];
+    let decode = |body: &[u8]| {
+        decode_request_with_fields::<Request>(
+            &query,
+            body,
+            RequestBodyKind::Whole,
+            |message, key| match (message, key) {
+                (0, "labels" | "entries") => Some((1, true)),
+                (1, _) => Some((2, false)),
+                _ => None,
+            },
+            |_, _, _| None,
+        )
+    };
     let body = br#"{"labels":{"bookId":"body","book_id":"old"},"entries":{"first":{"bookId":"old"}}}"#;
-    let request = decode_request::<Request>(&query, body, RequestBodyKind::Whole).unwrap();
+    let request = decode(body).unwrap();
     assert_eq!(request.labels["bookId"], "body");
     assert_eq!(request.labels["book_id"], "query");
     assert_eq!(request.entries["first"].book_id, "new");
@@ -62,7 +101,7 @@ fn nested_map_keys_are_literal_but_message_fields_still_accept_aliases() {
         br#"{"labels":{"book_id":"a","book_id":"b"},"entries":{}}"#.as_slice(),
         br#"{"labels":{},"entries":{"first":{"bookId":"a","book_id":"b"}}}"#,
     ] {
-        let error = decode_request::<Request>(&query, body, RequestBodyKind::Whole).unwrap_err();
+        let error = decode(body).unwrap_err();
         assert!(error.to_string().contains("duplicate field"), "{error}");
     }
 }

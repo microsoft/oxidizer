@@ -358,7 +358,7 @@ pub mod codegen_helpers {
     pub use crate::path::{QueryPairs, parse_query, split_query};
     pub use crate::stream::{Stream, StreamEncoding, encode_frames, map_stream_status};
     pub use crate::transcode::{
-        RequestBodyKind, ResponseBodyKind, RestParse, TranscodeError, decode_request, decode_request_with_enums, encode_response,
+        RequestBodyKind, ResponseBodyKind, RestParse, TranscodeError, decode_request, decode_request_with_fields, encode_response,
         parse_path_enum_value, parse_path_field, parse_reserved_path_enum_value, parse_reserved_path_field,
     };
 

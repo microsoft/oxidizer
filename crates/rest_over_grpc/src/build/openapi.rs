@@ -312,9 +312,8 @@ impl Builder {
             ResponseBody::Whole => self.message_schema(output),
             ResponseBody::Field(field) => {
                 let field_desc = output
-                    .get_field_by_name(field.as_str())
-                    .or_else(|| output.get_field_by_json_name(field.as_str()))
-                    .expect("response_body field is validated to exist on the response message by read_http_rule");
+                    .get_field_by_json_name(field.as_str())
+                    .expect("read_http_rule replaces the selected response field with its canonical JSON name");
                 let schema = self.field_schema(&field_desc);
                 if field_desc.supports_presence() { schema.or_null() } else { schema }
             }
@@ -561,8 +560,8 @@ fn well_known_schema(full_name: &str) -> Option<Schema> {
     let schema = match full_name {
         "google.protobuf.Timestamp" => Schema::scalar("string", Some("date-time")),
         "google.protobuf.Duration" | "google.protobuf.FieldMask" | "google.protobuf.StringValue" => Schema::scalar("string", None),
-        "google.protobuf.DoubleValue" => Schema::scalar("number", Some("double")),
-        "google.protobuf.FloatValue" => Schema::scalar("number", Some("float")),
+        "google.protobuf.DoubleValue" => Schema::float_wrapper("double"),
+        "google.protobuf.FloatValue" => Schema::float_wrapper("float"),
         "google.protobuf.Int32Value" => Schema::scalar("integer", Some("int32")),
         "google.protobuf.UInt32Value" => Schema::scalar("integer", Some("uint32")),
         "google.protobuf.Int64Value" => Schema::scalar("string", Some("int64")),
@@ -745,6 +744,16 @@ struct Schema {
 }
 
 impl Schema {
+    fn float_wrapper(format: &'static str) -> Self {
+        Self {
+            any_of: vec![
+                Self::scalar("number", Some(format)),
+                Self::enumeration(vec!["NaN".into(), "Infinity".into(), "-Infinity".into()]),
+            ],
+            ..Self::default()
+        }
+    }
+
     fn or_null(self) -> Self {
         Self {
             any_of: vec![self, Self::scalar("null", None)],
@@ -1486,17 +1495,23 @@ mod tests {
             package test;
             import "google/api/annotations.proto";
             message R {}
-            message Reply { R item = 1; optional int32 count = 2; int32 total = 3; }
+            message Reply {
+                R item = 1; optional int32 count = 2; int32 total = 3;
+                optional string display_name = 4 [json_name = "title"];
+                int32 title = 5 [json_name = "heading"];
+            }
             service S {
                 rpc Read(R) returns (Reply) { option (google.api.http) = {
                     get: "/item" response_body: "item"
                     additional_bindings { get: "/count" response_body: "count" }
                     additional_bindings { get: "/total" response_body: "total" }
+                    additional_bindings { get: "/title" response_body: "display_name" }
                 }; }
                 rpc Watch(R) returns (stream Reply) { option (google.api.http) = {
                     get: "/item:watch" response_body: "item"
                     additional_bindings { get: "/count:watch" response_body: "count" }
                     additional_bindings { get: "/total:watch" response_body: "total" }
+                    additional_bindings { get: "/title:watch" response_body: "display_name" }
                 }; }
             }
         "#);
@@ -1508,11 +1523,32 @@ mod tests {
             ),
             ("/count", serde_json::json!({"anyOf":[integer,{"type":"null"}]})),
             ("/total", integer),
+            ("/title", serde_json::json!({"anyOf":[{"type":"string"},{"type":"null"}]})),
         ] {
             let unary = &doc["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
             let stream = &doc["paths"][format!("{path}:watch")]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
             assert_eq!(unary, &schema, "{path}");
             assert_eq!(stream, &serde_json::json!({"type":"array", "items":schema}), "{path}");
+        }
+    }
+
+    #[test]
+    fn whole_float_wrappers_allow_numbers_and_only_the_three_protojson_special_strings() {
+        let doc = doc(r#"
+            syntax = "proto3";
+            import "google/api/annotations.proto";
+            import "google/protobuf/wrappers.proto";
+            message Request {}
+            service S {
+                rpc Single(Request) returns (google.protobuf.FloatValue) { option (google.api.http) = { get: "/single" }; }
+                rpc Double(Request) returns (google.protobuf.DoubleValue) { option (google.api.http) = { get: "/double" }; }
+            }
+        "#);
+        for (path, format) in [("/single", "float"), ("/double", "double")] {
+            assert_eq!(
+                doc["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"],
+                serde_json::json!({"anyOf":[{"type":"number","format":format},{"type":"string","enum":["NaN","Infinity","-Infinity"]}]})
+            );
         }
     }
 
@@ -1732,8 +1768,12 @@ mod tests {
         assert_eq!(props["ts"], serde_json::json!({"type":"string","format":"date-time"}));
         assert_eq!(props["dur"], serde_json::json!({"type":"string"}));
         assert_eq!(props["mask"], serde_json::json!({"type":"string"}));
-        assert_eq!(props["dv"], serde_json::json!({"type":"number","format":"double"}));
-        assert_eq!(props["fv"], serde_json::json!({"type":"number","format":"float"}));
+        for (field, format) in [("dv", "double"), ("fv", "float")] {
+            assert_eq!(
+                props[field],
+                serde_json::json!({"anyOf":[{"type":"number","format":format},{"type":"string","enum":["NaN","Infinity","-Infinity"]}]})
+            );
+        }
         assert_eq!(props["i32v"], serde_json::json!({"type":"integer","format":"int32"}));
         assert_eq!(props["u32v"], serde_json::json!({"type":"integer","format":"uint32"}));
         assert_eq!(props["i64v"], serde_json::json!({"type":"string","format":"int64"}));

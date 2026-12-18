@@ -27,6 +27,8 @@ use super::{DescriptorError, DescriptorOptions};
 /// This applies to aliases and custom JSON names too. Reserve `.` for nested
 /// query paths; do not use it in JSON names. [`from_fds`](Self::from_fds)
 /// checks this automatically for the request and its nested query fields.
+/// Use [`from_fds`](Self::from_fds) to match protobuf map keys literally.
+/// Manual registrations treat nested keys as message field names.
 ///
 /// # Examples
 ///
@@ -1048,44 +1050,38 @@ fn stream_encoding_binding() -> TokenStream {
     }
 }
 
-// pbjson requests deserialize_any for both enums and numeric fields. Resolve
-// ambiguous declared enum names here, where the descriptor is still known.
-fn query_enum_numbers(method: &ServiceMethod) -> TokenStream {
-    let table = &method.query_enums;
-    if table.values.is_empty() {
-        return quote! { |_, _| ::core::option::Option::None };
-    }
+// Serde does not distinguish map visitors from custom message visitors, or
+// enum names from numbers in deserialize_any. Supply both from the descriptor.
+fn query_lookups(method: &ServiceMethod) -> TokenStream {
+    let table = &method.query_fields;
     let pattern = |name: &Option<String>| name.as_ref().map_or_else(|| quote! { _ }, |name| quote! { #name });
-    let children = table.messages.iter().map(|(id, name, child)| {
+    let children = table.messages.iter().map(|(id, name, child, is_map)| {
         let field = pattern(name);
-        quote! { (#id, #field) => #child, }
+        quote! { (#id, #field) => ::core::option::Option::Some((#child, #is_map)), }
     });
-    let path_lookup = if table.messages.is_empty() {
-        quote! { let (message, field) = (0usize, path); }
-    } else {
+    let needs_children = table.messages.iter().any(|&(_, _, _, is_map)| is_map || !table.values.is_empty());
+    let child_lookup = if needs_children {
         quote! {
-            let mut parts = path.split('.');
-            let field = parts.next_back().unwrap_or_default();
-            let mut message = 0usize;
-            for part in parts {
-                message = match (message, part) {
-                    #(#children)*
-                    _ => return ::core::option::Option::None,
-                };
+            |message, field| match (message, field) {
+                #(#children)*
+                _ => ::core::option::Option::None,
             }
         }
+    } else {
+        quote! { |_, _| ::core::option::Option::None }
     };
+    if table.values.is_empty() {
+        return quote! { #child_lookup, |_, _, _| ::core::option::Option::None };
+    }
     let values = table.values.iter().map(|(id, field, name, number)| {
         let field = pattern(field);
         quote! { (#id, #field, #name) => ::core::option::Option::Some(#number), }
     });
     quote! {
-        |path: &str, value: &str| {
-            #path_lookup
-            match (message, field, value) {
-                #(#values)*
-                _ => ::core::option::Option::None,
-            }
+        #child_lookup,
+        |message, field, value| match (message, field, value) {
+            #(#values)*
+            _ => ::core::option::Option::None,
         }
     }
 }
@@ -1096,10 +1092,10 @@ fn query_enum_numbers(method: &ServiceMethod) -> TokenStream {
 /// `?` operator on the decode and each poke can early-return a status.
 fn decode_and_poke(variant: &RouteVariant, req_ty: &TokenStream, body_kind: &TokenStream, method: &ServiceMethod) -> TokenStream {
     let pokes = variant_pokes(variant);
-    let query = query_enum_numbers(method);
+    let query = query_lookups(method);
     quote! {
         (|| -> ::core::result::Result<#req_ty, ::rest_over_grpc::handling::Status> {
-            let mut request = ::rest_over_grpc::codegen_helpers::decode_request_with_enums::<#req_ty>(query_pairs.as_slice(), body, #body_kind, #query)
+            let mut request = ::rest_over_grpc::codegen_helpers::decode_request_with_fields::<#req_ty>(query_pairs.as_slice(), body, #body_kind, #query)
                 .map_err(::rest_over_grpc::codegen_helpers::TranscodeError::into_status)?;
             #pokes
             ::core::result::Result::Ok(request)

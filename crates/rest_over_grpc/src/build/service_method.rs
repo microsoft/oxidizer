@@ -15,14 +15,14 @@ pub(crate) struct ServiceMethod {
     doc: Option<String>,
     enum_fields: Vec<(Vec<String>, EnumTypePath)>,
     response_body_defaults: Vec<Option<String>>,
-    pub(super) query_enums: QueryEnums,
+    pub(super) query_fields: QueryFields,
 }
 
-/// Enum names that `deserialize_any` would otherwise treat as floats.
+/// Message transitions and enum names that `deserialize_any` would otherwise treat as floats.
 /// A missing field name matches a single dynamic map key.
 #[derive(Debug, Default, Clone)]
-pub(super) struct QueryEnums {
-    pub(super) messages: Vec<(usize, Option<String>, usize)>,
+pub(super) struct QueryFields {
+    pub(super) messages: Vec<(usize, Option<String>, usize, bool)>,
     pub(super) values: Vec<(usize, Option<String>, String, i32)>,
 }
 
@@ -60,7 +60,7 @@ impl ServiceMethod {
             doc,
             enum_fields,
             response_body_defaults,
-            query_enums: QueryEnums::default(),
+            query_fields: QueryFields::default(),
         }
     }
 

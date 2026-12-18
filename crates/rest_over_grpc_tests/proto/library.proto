@@ -50,6 +50,7 @@ service Library {
   rpc SearchShelves(SearchShelvesRequest) returns (SearchShelvesRequest) {
     option (google.api.http) = {
       get: "/v1/shelves:search"
+      additional_bindings { post: "/v1/shelves:search" body: "*" }
     };
   }
 

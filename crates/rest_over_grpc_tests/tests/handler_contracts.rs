@@ -251,6 +251,28 @@ fn generated_transcoder_route_query_errors_and_headers() {
 }
 
 #[test]
+fn generated_map_overlay_preserves_distinct_body_keys() {
+    let transcoder = Transcoder::new(InMemoryLibrary);
+    let response = block_on(transcoder.transcode(
+        "POST",
+        "/v1/shelves:search?genres.book_id=INF&entries.book_id.genre=NAN",
+        HeaderMap::new(),
+        br#"{"genres":{"bookId":"HISTORY","book_id":"SCIENCE"},"entries":{"bookId":{"enabled":true}}}"#,
+    ));
+    let TranscodeResponse::Unary(response) = response else {
+        panic!("expected unary")
+    };
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(response.body()).unwrap(),
+        serde_json::json!({
+            "genres":{"bookId":"HISTORY","book_id":"INF"},
+            "entries":{"bookId":{"enabled":true},"book_id":{"genre":"NAN"}}
+        })
+    );
+}
+
+#[test]
 fn generated_query_scalar_shapes_and_alias_body_precedence() {
     block_on(async {
         let transcoder = Transcoder::new(InMemoryLibrary);
