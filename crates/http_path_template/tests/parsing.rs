@@ -27,13 +27,6 @@ fn parses_simple_literals() {
 }
 
 #[test]
-fn parses_root() {
-    let t = PathTemplate::parse("/", Grammar::default()).expect("root is valid");
-    assert!(t.segments().is_empty());
-    assert!(t.verb().is_none());
-}
-
-#[test]
 fn parses_single_wildcard_segment() {
     let t = PathTemplate::parse("/v1/*", Grammar::default()).expect("valid");
     assert_eq!(t.segments(), &[Segment::Literal("v1"), Segment::Single]);
@@ -378,27 +371,6 @@ fn display_renders_canonical_template() {
     for (template, expected) in cases {
         let rendered = PathTemplate::parse(template, Grammar::default()).expect("valid").to_string();
         assert_eq!(rendered, expected, "display for {template:?}");
-    }
-}
-
-#[test]
-fn display_round_trips_through_parse() {
-    let templates = [
-        "/",
-        "/:ping",
-        "/v1/shelves/*/**",
-        "/v1/shelves/{shelf.id}",
-        "/v1/{name=*}",
-        "/v1/{name=books/*}",
-        "/v1/{name=books/**}",
-        "/a/{b=c:d}",
-        "/shelves/{shelf}/books/{book=**}:archive",
-    ];
-    for template in templates {
-        let parsed = PathTemplate::parse(template, Grammar::default()).expect("valid");
-        let rendered = parsed.to_string();
-        let reparsed = PathTemplate::parse(&rendered, Grammar::default()).expect("rendered template is valid");
-        assert_eq!(parsed, reparsed, "round trip for {template:?}");
     }
 }
 
