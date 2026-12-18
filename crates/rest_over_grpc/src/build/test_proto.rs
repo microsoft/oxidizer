@@ -61,6 +61,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "checks pure-Rust build-time GoogleFileResolver validation without unsafe code; native and cargo careful cover the scenario"
+    )]
     fn resolver_rejects_unknown_imports() {
         let resolver = InMemoryResolver::new(&[]);
         assert!(resolver.open_file("unknown.proto").unwrap_err().is_file_not_found());
