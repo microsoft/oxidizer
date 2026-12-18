@@ -41,17 +41,16 @@
 //! ## Forwarding data without copying
 //!
 //! Services that inspect, frame, or proxy payloads should pass [`BytesView`] values straight
-//! from reads to writes. Slicing with [`range`](BytesView::range), trimming with
-//! [`advance`](BytesView::advance), and cloning a view only adjust offsets and atomic
-//! reference counts — the underlying bytes are never copied, and kernel-registered slab
-//! memory remains eligible for zero-copy transmission downstream.
+//! from reads to writes. Detaching a prefix with [`get_bytes`](BytesView::get_bytes),
+//! slicing with [`range`](BytesView::range), or cloning a view only adjusts offsets and
+//! handles — whole leading spans move with zero atomic operations, bytes are never copied,
+//! and kernel-registered slab memory stays eligible for zero-copy transmission downstream.
 //!
 //! ```
 //! # use bytesbuf::BytesView;
 //! # let mut incoming = BytesView::from_static(b"HDR!payload");
-//! let header = incoming.range(..4); // zero-copy slice
-//! incoming.advance(4); // strip header zero-copy
-//!
+//! let header = incoming.get_bytes(4); // zero-copy detach
+//!     
 //! # assert_eq!(header, b"HDR!");
 //! # assert_eq!(incoming, b"payload");
 //! ```
@@ -101,7 +100,7 @@
 //! for chunk in chunks {
 //!     frame(chunk, &mut out);
 //!     let ready = out.consume_all(); // flush chunk zero-copy; keep spare capacity
-//!     
+//!
 //! #   assert_eq!(ready, b"\x00\x00\x00\x02hi");
 //! }
 //! ```

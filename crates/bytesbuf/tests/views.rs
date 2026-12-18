@@ -225,6 +225,46 @@ fn consume_all_slices_get_byte_and_copy_to_uninit_slice() {
 }
 
 #[test]
+fn get_bytes_detaches_whole_and_partial_spans_and_checks_bounds() {
+    let mut view = BytesView::from_views([
+        BytesBuf::from_slice(b"AAA").into_view(),
+        BytesBuf::from_slice(b"BBBB").into_view(),
+        BytesBuf::from_slice(b"CCCCC").into_view(),
+    ]);
+
+    // Out-of-bounds returns None without mutating the view.
+    assert_eq!(view.get_bytes_checked(13), None);
+    assert_eq!(view.len(), 12);
+
+    // Zero-length detaches an empty view without mutating.
+    assert!(view.get_bytes(0).is_empty());
+    assert_eq!(view.len(), 12);
+
+    // Detach spanning whole first span + partial second span.
+    let head = view.get_bytes(5);
+    assert_eq!(head, b"AAABB");
+    assert_eq!(head.slices().len(), 2);
+    assert_eq!(view, b"BBCCCCC");
+
+    // Detach whole remaining front span cleanly.
+    let mid = view.get_bytes(2);
+    assert_eq!(mid, b"BB");
+    assert_eq!(view, b"CCCCC");
+
+    // Detach exact remaining length moves the whole view cleanly.
+    let tail = view.get_bytes(5);
+    assert_eq!(tail, b"CCCCC");
+    assert!(view.is_empty());
+}
+
+#[test]
+#[should_panic(expected = "requested byte count exceeds remaining view length")]
+fn get_bytes_panics_when_out_of_bounds() {
+    let mut view = BytesView::from_static(b"hi");
+    let _ = view.get_bytes(3);
+}
+
+#[test]
 fn partial_eq_variants_and_mismatches() {
     let view = BytesView::from_views([BytesView::from_static(b"he"), BytesView::from_static(b"llo")]);
 

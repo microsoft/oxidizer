@@ -47,15 +47,14 @@ let view = buf.into_view();
 ### Forwarding data without copying
 
 Services that inspect, frame, or proxy payloads should pass [`BytesView`][__link15] values straight
-from reads to writes. Slicing with [`range`][__link16], trimming with
-[`advance`][__link17], and cloning a view only adjust offsets and atomic
-reference counts — the underlying bytes are never copied, and kernel-registered slab
-memory remains eligible for zero-copy transmission downstream.
+from reads to writes. Detaching a prefix with [`get_bytes`][__link16],
+slicing with [`range`][__link17], or cloning a view only adjusts offsets and
+handles — whole leading spans move with zero atomic operations, bytes are never copied,
+and kernel-registered slab memory stays eligible for zero-copy transmission downstream.
 
 ```rust
-let header = incoming.range(..4); // zero-copy slice
-incoming.advance(4); // strip header zero-copy
-
+let header = incoming.get_bytes(4); // zero-copy detach
+    
 ```
 
 ### Allocating buffers for an I/O sink
@@ -96,7 +95,7 @@ let mut out = BytesBuf::new();
 for chunk in chunks {
     frame(chunk, &mut out);
     let ready = out.consume_all(); // flush chunk zero-copy; keep spare capacity
-    
+
 }
 ```
 
@@ -136,7 +135,7 @@ impl Codec {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbQlT5ty2MtIUba7dlbdO7jGwbb5TQSv4NFfIbwy6NBEPXPMlhZIGCaGJ5dGVzYnVmZjAuMTYuMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbBbZYY1HoIZ8bM4FImjO9eSwbpVtgcazRQtsbbBjVY8C5319hZIGCaGJ5dGVzYnVmZjAuMTYuMQ
  [__link0]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
  [__link1]: https://doc.rust-lang.org/stable/core/?search=alloc::Allocator
  [__link10]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::MemoryGuard
@@ -145,8 +144,8 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link13]: https://doc.rust-lang.org/stable/std/?search=io::BufRead
  [__link14]: https://doc.rust-lang.org/stable/std/?search=io::Write
  [__link15]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link16]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::range
- [__link17]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::advance
+ [__link16]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::get_bytes
+ [__link17]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::range
  [__link18]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
  [__link19]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::with_capacity_in
  [__link2]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView

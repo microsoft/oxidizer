@@ -435,6 +435,88 @@ impl BytesView {
         bytes
     }
 
+    /// Detaches and returns the first `len` bytes as a new [`BytesView`].
+    ///
+    /// Advances `self` past the detached prefix. Whole leading spans are moved by
+    /// value with zero atomic reference-count operations; only a span split across
+    /// the boundary clones its backing handle.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use bytesbuf::BytesView;
+    /// let mut view = BytesView::from_static(b"HDR!payload");
+    /// let header = view.get_bytes(4);
+    /// assert_eq!(header, b"HDR!");
+    /// assert_eq!(view, b"payload");
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if `len > self.len()`. Use [`get_bytes_checked`](Self::get_bytes_checked)
+    /// for a fallible alternative.
+    #[must_use]
+    #[inline]
+    pub fn get_bytes(&mut self, len: usize) -> Self {
+        self.get_bytes_checked(len)
+            .expect("requested byte count exceeds remaining view length")
+    }
+
+    /// Detaches and returns the first `len` bytes as a new [`BytesView`], or `None` if short.
+    ///
+    /// Returns `None` without modifying `self` if `len > self.len()`. Whole leading
+    /// spans are moved by value with zero atomic reference-count operations.
+    #[must_use]
+    #[expect(clippy::missing_panics_doc, reason = "only internal length invariants are checked")]
+    pub fn get_bytes_checked(&mut self, len: usize) -> Option<Self> {
+        if len > self.len {
+            return None;
+        }
+        if len == 0 {
+            return Some(Self::new());
+        }
+        if len == self.len {
+            return Some(core::mem::take(self));
+        }
+
+        let mut out_spans_in_order: SmallVec<[Span; MAX_INLINE_SPANS]> = SmallVec::new_const();
+        let mut remaining = len;
+
+        while remaining > 0 {
+            let front_len = self
+                .spans_reversed
+                .last()
+                .expect("remaining <= self.len guarantees a front span exists")
+                .len() as usize;
+
+            if front_len <= remaining {
+                // Move the entire span by value with zero atomic operations.
+                let span = self.spans_reversed.pop().expect("checked non-empty above");
+                out_spans_in_order.push(span);
+                remaining = remaining.wrapping_sub(front_len);
+            } else {
+                #[expect(clippy::cast_possible_truncation, reason = "remaining < front_len <= BlockSize::MAX")]
+                let split = remaining as BlockSize;
+                let front = self.spans_reversed.last_mut().expect("checked non-empty above");
+                out_spans_in_order.push(front.slice(0..split));
+                // SAFETY: `remaining < front_len` stays strictly inside the span.
+                unsafe {
+                    front.advance(remaining);
+                }
+                remaining = 0;
+            }
+        }
+
+        out_spans_in_order.reverse();
+        self.len = self.len.wrapping_sub(len);
+
+        Some(Self {
+            identity: BufferIdentity::new(),
+            spans_reversed: out_spans_in_order,
+            len,
+        })
+    }
+
     /// Removes the first `count` bytes from the front of the view.
     ///
     /// # Panics

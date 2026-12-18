@@ -276,8 +276,8 @@ fn bench_ox_send_recv_arty(backend: NetBackend, chunk_size: usize, rounds: usize
 
                 let t0 = Instant::now();
                 while !to_write.is_empty() {
-                    let c = to_write.range(0..chunk_size.min(to_write.len()));
-                    to_write.advance(c.len());
+                    let take = chunk_size.min(to_write.len());
+                    let c = to_write.get_bytes(take);
                     w.write(c).await.unwrap();
                 }
                 let mut rem = OX_SEND_RECV_PAYLOAD;
