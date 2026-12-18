@@ -1366,6 +1366,10 @@ mod tests {
         blocking_pool.schedule_growth();
         assert!(!blocking_pool.growth_scheduled.load(Ordering::SeqCst));
         assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 2);
+
+        // Overloaded at the configured thread limit: must not report needing growth.
+        blocking_pool.in_flight_count.store(3, Ordering::SeqCst);
+        assert!(!blocking_pool.needs_growth());
         blocking_pool.join();
     }
 
