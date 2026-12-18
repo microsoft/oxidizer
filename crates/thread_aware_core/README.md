@@ -127,38 +127,38 @@ Without `std`, the crate needs `alloc` and pointer-width atomics.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/thread_aware_core">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbcUvg2BU-ME0bUHsBXIzoeE4bTaqWKtFb7SsbIftxniPQPmdhZIGCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS41
- [__link0]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
- [__link1]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
- [__link10]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
- [__link11]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware::relocate
- [__link12]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbcUvg2BU-ME0bUHsBXIzoeE4bTaqWKtFb7SsbIftxniPQPmdhZIGCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS42
+ [__link0]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware
+ [__link1]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=Thread
+ [__link10]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware
+ [__link11]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware::relocate
+ [__link12]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware
  [__link13]: https://docs.rs/thread_aware/latest/thread_aware/derive.ThreadAware.html
- [__link14]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
- [__link15]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware::relocate
+ [__link14]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=Thread
+ [__link15]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware::relocate
  [__link16]: https://doc.rust-lang.org/stable/std/?search=ops::Drop::drop
  [__link17]: https://docs.rs/thread_aware
  [__link18]: https://docs.rs/thread_aware
- [__link19]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
- [__link2]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
- [__link20]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware::relocate
- [__link21]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
- [__link22]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
- [__link23]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=NumaNode
- [__link24]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Owner
- [__link25]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
- [__link26]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
+ [__link19]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=Thread
+ [__link2]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=Thread
+ [__link20]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware::relocate
+ [__link21]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=Thread
+ [__link22]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=Thread
+ [__link23]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=NumaNode
+ [__link24]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=Owner
+ [__link25]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=Thread
+ [__link26]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware
  [__link27]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
  [__link28]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
- [__link29]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
+ [__link29]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware
  [__link3]: https://doc.rust-lang.org/stable/std/?search=thread::Thread
  [__link30]: https://docs.rs/thread_aware
  [__link31]: https://docs.rs/performables/latest/performables/arc/struct.Arc.html
- [__link32]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread::id
- [__link33]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
+ [__link32]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=Thread::id
+ [__link33]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware
  [__link4]: https://docs.rs/thread_aware
  [__link5]: https://docs.rs/thread_aware/latest/thread_aware/derive.ThreadAware.html
  [__link6]: https://docs.rs/thread_aware/latest/thread_aware/documentation/index.html
- [__link7]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
- [__link8]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Owner
- [__link9]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=NumaNode
+ [__link7]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=Thread
+ [__link8]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=Owner
+ [__link9]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=NumaNode
