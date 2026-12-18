@@ -13,7 +13,7 @@ use http_headers::headers::{
     self, CacheControlOwned, ContentTypeOwned, ETagOwned, LocationOwned, SetCookie, SetCookieOwned, UserAgentOwned,
 };
 use http_headers::sink::{EncodedValues, FieldSink};
-use http_headers::{DecodeError, Field, FieldSensitivity, FieldValue};
+use http_headers::{DecodeError, DecodeErrorKind, FieldSensitivity, FieldValue};
 
 use self::common::TestMap;
 
@@ -59,7 +59,9 @@ fn set_cookie_public_helpers_cover_empty_invalid_and_view_states() {
     let mut cookies = SetCookieOwned::default();
     assert!(cookies.is_empty());
     assert!(cookies.iter_mut().next().is_none());
-    assert!(cookies.push_str("\n").is_err());
+    let push_err = cookies.push_str("\n").expect_err("newline cookie must fail");
+    assert_eq!(push_err.header(), SetCookie::name());
+    assert_eq!(push_err.kind(), DecodeErrorKind::InvalidSyntax);
 
     let parsed = "a=1".parse::<SetCookieOwned>().expect("valid cookie");
     assert!(!parsed.is_empty());
@@ -73,8 +75,11 @@ fn set_cookie_public_helpers_cover_empty_invalid_and_view_states() {
     table
         .set_values(SetCookie::name(), EncodedValues::single(FieldValue::from_static("")))
         .expect("table accepts raw empty field value");
-    SetCookie::view(&table).expect_err("empty cookie is invalid");
-    SetCookie::owned(&table).expect_err("empty cookie is invalid");
+    let view_err = SetCookie::view(&table).expect_err("empty cookie is invalid");
+    let owned_err = SetCookie::owned(&table).expect_err("empty cookie is invalid");
+    assert_eq!(view_err, owned_err);
+    assert_eq!(view_err.header(), SetCookie::name());
+    assert_eq!(view_err.kind(), DecodeErrorKind::InvalidSyntax);
 
     #[cfg(feature = "http")]
     {
@@ -83,25 +88,49 @@ fn set_cookie_public_helpers_cover_empty_invalid_and_view_states() {
         assert!(SetCookie::view(&map).expect("valid HTTP view").is_some());
         assert!(SetCookie::owned(&map).expect("valid HTTP value").is_some());
         map.insert(header::SET_COOKIE, HeaderValue::from_static(""));
-        SetCookie::view(&map).expect_err("empty cookie is invalid");
-        SetCookie::owned(&map).expect_err("empty cookie is invalid");
+        let map_view_err = SetCookie::view(&map).expect_err("empty cookie is invalid");
+        let map_owned_err = SetCookie::owned(&map).expect_err("empty cookie is invalid");
+        assert_eq!(map_view_err, map_owned_err);
+        assert_eq!(map_view_err.header(), SetCookie::name());
+        assert_eq!(map_view_err.kind(), DecodeErrorKind::InvalidSyntax);
     }
 }
 
 #[test]
 fn shared_from_str_error_mapping_covers_foundational_headers() {
-    "\n".parse::<CacheControlOwned>().expect_err("invalid field");
-    "\n".parse::<ContentTypeOwned>().expect_err("invalid field");
-    "\n".parse::<ETagOwned>().expect_err("invalid field");
-    "\n".parse::<LocationOwned>().expect_err("invalid field");
-    "\n".parse::<UserAgentOwned>().expect_err("invalid field");
+    assert_eq!(
+        "\n".parse::<CacheControlOwned>().expect_err("invalid field").kind(),
+        DecodeErrorKind::InvalidSyntax
+    );
+    assert_eq!(
+        "\n".parse::<ContentTypeOwned>().expect_err("invalid field").kind(),
+        DecodeErrorKind::InvalidSyntax
+    );
+    assert_eq!(
+        "\n".parse::<ETagOwned>().expect_err("invalid field").kind(),
+        DecodeErrorKind::InvalidSyntax
+    );
+    assert_eq!(
+        "\n".parse::<LocationOwned>().expect_err("invalid field").kind(),
+        DecodeErrorKind::InvalidSyntax
+    );
+    assert_eq!(
+        "\n".parse::<UserAgentOwned>().expect_err("invalid field").kind(),
+        DecodeErrorKind::InvalidSyntax
+    );
 }
 
 #[test]
 fn shared_from_str_error_mapping_covers_every_generated_impl() {
     macro_rules! assert_invalid {
         ($($owned:path),+ $(,)?) => {
-            $("\n".parse::<$owned>().expect_err("invalid field");)+
+            $(
+                assert_eq!(
+                    "\n".parse::<$owned>().expect_err("invalid field").kind(),
+                    DecodeErrorKind::InvalidSyntax,
+                    stringify!($owned),
+                );
+            )+
         };
     }
 

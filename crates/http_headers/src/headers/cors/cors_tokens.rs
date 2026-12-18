@@ -42,4 +42,15 @@ impl<'a> Iterator for CorsTokens<'a> {
             }
         }
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let upper = self
+            .values
+            .as_slice()
+            .iter()
+            .try_fold(self.remaining.len().div_ceil(2), |acc, value| {
+                acc.checked_add(value.as_bytes().len().div_ceil(2))
+            });
+        (0, upper)
+    }
 }

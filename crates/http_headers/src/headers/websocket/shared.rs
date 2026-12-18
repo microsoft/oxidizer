@@ -9,17 +9,18 @@ use crate::source::FieldLines;
 use crate::{DecodeError, DecodeErrorKind, FieldName, FieldValue, FieldValueRef};
 
 pub(super) fn encode_fixed_base64(input: &[u8]) -> FieldValue {
+    if input.len() <= 24 {
+        let mut stack = [0_u8; 32];
+        let written = STANDARD
+            .encode_slice(input, &mut stack)
+            .expect("up to 24 bytes always encode into at most 32 base64 bytes");
+        return FieldValue::from_validated_bytes(&stack[..written], false);
+    }
     FieldValue::try_from(STANDARD.encode(input)).expect("the standard base64 alphabet is always a valid field value")
 }
 
 fn base64_encoded_length(decoded_length: usize) -> Option<usize> {
     decoded_length.checked_add(2).and_then(|length| (length / 3).checked_mul(4))
-}
-
-pub(super) fn increment_item_count(value: usize, name: &'static FieldName) -> Result<usize, DecodeError> {
-    value
-        .checked_add(1)
-        .ok_or_else(|| DecodeError::new(name, DecodeErrorKind::InvalidNumber))
 }
 
 #[expect(
@@ -130,7 +131,7 @@ pub(super) fn validate_bare_list(
         // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "The complete list parser validates the same retained values; bare recognition only avoids redundant splitting and validation")]
         if !accepts_bare_item(value.as_bytes()) {
             let mut validate_item = validate_item;
-            return validate_list(values, &mut validate_item);
+            return validate_list_after_budget(values, &mut validate_item);
         }
     }
     Ok(())
@@ -142,27 +143,36 @@ pub(super) fn validate_bare_list(
 /// no quote or backslash are split by a tight scan that needs no per-item
 /// iterator state. On the first quoted member, the delimiter-aware scan
 /// resumes at that member and continues through the remaining field lines.
-#[inline(never)]
 pub(super) fn validate_list(
     values: &FieldLines<'_>,
     validate_item: &mut dyn FnMut(&[u8]) -> Result<(), DecodeError>,
 ) -> Result<(), DecodeError> {
     values.validate_list_item_limit(b',', true)?;
+    validate_list_after_budget(values, validate_item)
+}
+
+/// Validates every comma-delimited member of a header's field lines after the
+/// caller has already enforced the comma list-item budget.
+#[inline(never)]
+pub(super) fn validate_list_after_budget(
+    values: &FieldLines<'_>,
+    validate_item: &mut dyn FnMut(&[u8]) -> Result<(), DecodeError>,
+) -> Result<(), DecodeError> {
     let mut present = false;
     let mut lines = values.repeated().enumerate();
     while let Some((value_index, value)) = lines.next() {
         let mut item_start = 0_usize;
         for raw_item in value.as_bytes().split(|byte| *byte == b',') {
-            if raw_item.iter().any(|byte| matches!(byte, b'"' | b'\\')) {
+            if http_headers_simd::find_either(raw_item, b'"', b'\\').is_some() {
                 validate_quoted_line(
                     values.name(),
                     &value.as_bytes()[item_start..],
-                    value_index,
+                    Some(value_index),
                     validate_item,
                     &mut present,
                 )?;
                 for (value_index, value) in lines {
-                    validate_quoted_line(values.name(), value.as_bytes(), value_index, validate_item, &mut present)?;
+                    validate_quoted_line(values.name(), value.as_bytes(), Some(value_index), validate_item, &mut present)?;
                 }
                 return Ok(());
             }
@@ -185,7 +195,7 @@ pub(super) fn validate_list(
 fn validate_quoted_line(
     name: &'static FieldName,
     bytes: &[u8],
-    value_index: usize,
+    value_index: Option<usize>,
     validate_item: &mut dyn FnMut(&[u8]) -> Result<(), DecodeError>,
     present: &mut bool,
 ) -> Result<(), DecodeError> {
@@ -194,6 +204,17 @@ fn validate_quoted_line(
     let mut quoted = false;
     let mut escaped = false;
     while position < bytes.len() {
+        if !quoted {
+            let Some(skip) = http_headers_simd::find_either(&bytes[position..], b',', b'"') else {
+                break;
+            };
+            position += skip;
+        } else if !escaped {
+            let Some(skip) = http_headers_simd::find_either(&bytes[position..], b'"', b'\\') else {
+                break;
+            };
+            position += skip;
+        }
         let byte = bytes[position];
         if escaped {
             // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "false is exactly bool::default(); the assignment still executes")]
@@ -215,7 +236,11 @@ fn validate_quoted_line(
     if
     // #[gamma::skip(logical.or_remove_right, tag = "equivalent", reason = "escaped becomes true only within a quoted string, and an escaped quote cannot close that string")]
     quoted || escaped {
-        return Err(DecodeError::new(name, DecodeErrorKind::UnterminatedQuote).at_value(value_index));
+        let error = DecodeError::new(name, DecodeErrorKind::UnterminatedQuote);
+        return Err(match value_index {
+            Some(index) => error.at_value(index),
+            None => error,
+        });
     }
     let item = trim_ows(&bytes[start..]);
     *present |= validate_present_item(item, validate_item)?;
@@ -239,7 +264,7 @@ fn quoted_line_reports_presence_before_and_after_the_last_comma() {
         validate_quoted_line(
             &FieldName::SecWebSocketExtensions,
             bytes,
-            0,
+            Some(0),
             &mut |item| {
                 observed.push(item.to_vec());
                 Ok(())
@@ -271,15 +296,11 @@ pub(super) fn trim_ows(bytes: &[u8]) -> &[u8] {
 pub(super) fn validate_header_value_list(
     value: FieldValueRef<'_>,
     name: &'static FieldName,
-    validate_item: fn(&[u8]) -> Result<(), DecodeError>,
+    mut validate_item: fn(&[u8]) -> Result<(), DecodeError>,
 ) -> Result<bool, DecodeError> {
-    let mut count = 0_usize;
-    for item in CommaItems::new(value.as_bytes()) {
-        validate_item(item)?;
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "A single field-value slice has at most isize::MAX bytes and no more nonempty comma items than bytes, so this counter cannot overflow usize")]
-        count = increment_item_count(count, name)?;
-    }
-    Ok(count != 0)
+    let mut present = false;
+    validate_quoted_line(name, value.as_bytes(), None, &mut validate_item, &mut present)?;
+    Ok(present)
 }
 
 pub(super) struct CommaItems<'a> {
@@ -371,7 +392,7 @@ mod tests {
             super::validate_quoted_line(
                 &crate::FieldName::SecWebSocketExtensions,
                 wire,
-                3,
+                Some(3),
                 &mut |item| {
                     observed.push(item.to_vec());
                     Ok(())
@@ -391,8 +412,14 @@ mod tests {
         }
 
         for wire in [b"\"a\\".as_slice(), b"\"a"] {
-            let error =
-                super::validate_quoted_line(&crate::FieldName::SecWebSocketExtensions, wire, 3, &mut |_| Ok(()), &mut false).unwrap_err();
+            let error = super::validate_quoted_line(
+                &crate::FieldName::SecWebSocketExtensions,
+                wire,
+                Some(3),
+                &mut |_| Ok(()),
+                &mut false,
+            )
+            .unwrap_err();
             assert_eq!(error.kind(), crate::DecodeErrorKind::UnterminatedQuote);
             assert_eq!(error.value_index(), Some(3));
         }
@@ -408,7 +435,14 @@ mod tests {
         .unwrap();
         assert_eq!(observed, [b"aa".to_vec(), b"bbb".to_vec(), b"x;p=\"y\"".to_vec()]);
         let mut present = false;
-        super::validate_quoted_line(&crate::FieldName::SecWebSocketExtensions, b"a,b", 0, &mut |_| Ok(()), &mut present).unwrap();
+        super::validate_quoted_line(
+            &crate::FieldName::SecWebSocketExtensions,
+            b"a,b",
+            Some(0),
+            &mut |_| Ok(()),
+            &mut present,
+        )
+        .unwrap();
         assert!(present);
     }
 
@@ -416,9 +450,9 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
 
     use super::{
-        CommaItems, base64_encoded_length, base64_sextet, canonical_tail_table, encode_fixed_base64, increment_item_count,
-        is_canonical_tail_pad1, is_canonical_tail_pad2, trim_ows, validate_bare_list, validate_canonical_base64,
-        validate_header_value_list, validate_list, validate_present_item,
+        CommaItems, base64_encoded_length, base64_sextet, canonical_tail_table, encode_fixed_base64, is_canonical_tail_pad1,
+        is_canonical_tail_pad2, trim_ows, validate_bare_list, validate_canonical_base64, validate_header_value_list, validate_list,
+        validate_present_item,
     };
     use crate::headers::{SecWebSocketExtensions, SecWebSocketProtocol};
     use crate::source::{FieldLines, FieldSource, MAX_CUSTOM_FIELD_LINES, MAX_CUSTOM_LIST_ITEMS};
@@ -647,16 +681,6 @@ mod tests {
         assert_eq!(base64_encoded_length(3), Some(4));
         assert_eq!(base64_encoded_length(usize::MAX - 2), None);
         assert_eq!(base64_encoded_length(usize::MAX), None);
-        assert_eq!(
-            increment_item_count(usize::MAX - 1, &FieldName::SecWebSocketProtocol).expect("last count is representable"),
-            usize::MAX
-        );
-        assert_eq!(
-            increment_item_count(usize::MAX, &FieldName::SecWebSocketProtocol)
-                .expect_err("count overflow is rejected")
-                .kind(),
-            DecodeErrorKind::InvalidNumber
-        );
 
         assert_eq!(validate_canonical_base64(b"YWJj", 3, &FieldName::SecWebSocketKey), Ok(()));
 

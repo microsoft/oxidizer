@@ -20,8 +20,16 @@ const STACK_NORMALIZATION_CAPACITY: usize = 64;
 /// let error: InvalidFieldName = FieldName::try_from_bytes(b"bad header").unwrap_err();
 /// assert_eq!(error.to_string(), "invalid HTTP field name");
 /// ```
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub struct InvalidFieldName;
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct InvalidFieldName {
+    _private: (),
+}
+
+impl InvalidFieldName {
+    pub(crate) const fn new() -> Self {
+        Self { _private: () }
+    }
+}
 
 impl fmt::Display for InvalidFieldName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -30,6 +38,121 @@ impl fmt::Display for InvalidFieldName {
 }
 
 impl Error for InvalidFieldName {}
+
+/// An opaque validated custom HTTP field name carried by [`FieldName::Custom`].
+///
+/// Construct custom names through [`FieldName::from_static`] or
+/// [`FieldName::try_from_bytes`]. Cloning is cheap.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::{CustomFieldName, FieldName};
+///
+/// let name = FieldName::from_static("x-trace-id");
+/// if let FieldName::Custom(custom) = &name {
+///     let custom: &CustomFieldName = custom;
+///     assert_eq!(custom.as_str(), "x-trace-id");
+/// }
+/// ```
+#[derive(Clone)]
+pub struct CustomFieldName(Arc<str>);
+
+impl CustomFieldName {
+    /// Returns the lowercase field name.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use http_headers::FieldName;
+    ///
+    /// let name = FieldName::from_static("x-trace-id");
+    /// if let FieldName::Custom(custom) = &name {
+    ///     assert_eq!(custom.as_str(), "x-trace-id");
+    /// }
+    /// ```
+    #[must_use]
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Returns the lowercase field-name bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use http_headers::FieldName;
+    ///
+    /// let name = FieldName::from_static("x-trace-id");
+    /// if let FieldName::Custom(custom) = &name {
+    ///     assert_eq!(custom.as_bytes(), b"x-trace-id");
+    /// }
+    /// ```
+    #[must_use]
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+impl fmt::Debug for CustomFieldName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl fmt::Display for CustomFieldName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq for CustomFieldName {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str().eq_ignore_ascii_case(other.as_str())
+    }
+}
+
+impl Eq for CustomFieldName {}
+
+impl Hash for CustomFieldName {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        hash_name_bytes(self.as_bytes(), true, state);
+    }
+}
+
+impl AsRef<str> for CustomFieldName {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<[u8]> for CustomFieldName {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl PartialEq<str> for CustomFieldName {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str().eq_ignore_ascii_case(other)
+    }
+}
+
+impl PartialEq<&str> for CustomFieldName {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str().eq_ignore_ascii_case(other)
+    }
+}
+
+impl PartialEq<CustomFieldName> for str {
+    fn eq(&self, other: &CustomFieldName) -> bool {
+        self.eq_ignore_ascii_case(other.as_str())
+    }
+}
 
 macro_rules! known_headers {
     ($(($variant:ident, $konst:ident, $text:literal),)+) => {
@@ -48,6 +171,11 @@ macro_rules! known_headers {
         /// [`crate::sink::FieldSink`] traits instead require static descriptors;
         /// a locally constructed name cannot be used at that boundary. Use
         /// the container's native API for dynamic name operations.
+        ///
+        /// When the `http` feature is enabled, conversions from `http::HeaderName`
+        /// and Serde deserialization intentionally admit lowercase names
+        /// containing `"` that `http`'s HTTP/2 table accepts, whereas
+        /// [`FieldName::try_from_bytes`] enforces strict RFC 9110 `tchar` tokens.
         ///
         /// # Examples
         ///
@@ -78,8 +206,7 @@ macro_rules! known_headers {
             /// [`FieldName::try_from_bytes`] for runtime input.
             ///
             /// The shared representation makes cloning a custom name cheap.
-            #[non_exhaustive]
-            Custom(Arc<str>),
+            Custom(CustomFieldName),
         }
 
         impl FieldName {
@@ -143,7 +270,7 @@ macro_rules! known_headers {
             pub fn as_str(&self) -> &str {
                 match self {
                     $(Self::$variant => $text,)+
-                    Self::Custom(name) => name,
+                    Self::Custom(name) => name.as_str(),
                 }
             }
 
@@ -176,7 +303,7 @@ macro_rules! known_headers {
                     "invalid static HTTP field name: {name:?}"
                 );
                 Self::known_from_bytes(name.as_bytes())
-                    .unwrap_or_else(|| Self::Custom(Arc::from(name)))
+                    .unwrap_or_else(|| Self::Custom(CustomFieldName(Arc::from(name))))
             }
 
             /// Returns the static `http` name of a well-known header.
@@ -426,19 +553,38 @@ impl FieldName {
     /// ```
     pub fn try_from_bytes(bytes: impl AsRef<[u8]>) -> Result<Self, InvalidFieldName> {
         let bytes = bytes.as_ref();
-        if bytes.is_empty() || bytes.len() > MAX_NAME_LEN || !bytes.iter().copied().all(crate::validate::token_byte) {
-            return Err(InvalidFieldName);
+        if bytes.is_empty() || bytes.len() > MAX_NAME_LEN {
+            return Err(InvalidFieldName::new());
         }
+        let has_uppercase = if bytes.len() >= 16 {
+            if !http_headers_simd::is_token(bytes) {
+                return Err(InvalidFieldName::new());
+            }
+            None
+        } else {
+            let mut upper = false;
+            for &byte in bytes {
+                if !crate::validate::token_byte(byte) {
+                    return Err(InvalidFieldName::new());
+                }
+                upper |= byte.is_ascii_uppercase();
+            }
+            Some(upper)
+        };
         if let Some(known) = Self::known_from_bytes(bytes) {
             return Ok(known);
         }
         // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "The fallback lowercases every validated ASCII byte and constructs the same Arc<str>; lowercase input is unchanged by that complete path")]
-        if bytes.iter().all(|byte| !byte.is_ascii_uppercase()) {
+        let is_lowercase = match has_uppercase {
+            Some(upper) => !upper,
+            None => !bytes.iter().any(u8::is_ascii_uppercase),
+        };
+        if is_lowercase {
             // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The preceding token-byte validation admits only ASCII, so these bytes are necessarily valid UTF-8")]
-            let lowercase = str::from_utf8(bytes).map_err(|_invalid| InvalidFieldName)?;
-            return Ok(Self::Custom(Arc::from(lowercase)));
+            let lowercase = str::from_utf8(bytes).map_err(|_invalid| InvalidFieldName::new())?;
+            return Ok(Self::Custom(CustomFieldName(Arc::from(lowercase))));
         }
-        Ok(Self::Custom(lowercase_custom_name(bytes)))
+        Ok(Self::Custom(CustomFieldName(lowercase_custom_name(bytes))))
     }
 
     /// Returns the well-known name these bytes denote, if any.
@@ -481,7 +627,7 @@ impl FieldName {
     /// would reject a name it considers valid.
     #[cfg(any(test, feature = "http"))]
     fn from_validated_lowercase(name: &str) -> Self {
-        Self::known_from_bytes(name.as_bytes()).unwrap_or_else(|| Self::Custom(Arc::from(name)))
+        Self::known_from_bytes(name.as_bytes()).unwrap_or_else(|| Self::Custom(CustomFieldName(Arc::from(name))))
     }
 
     /// Converts this name into an `http::HeaderName` without panicking.
@@ -516,7 +662,7 @@ impl FieldName {
             // A name that came from the `http` crate can hold `"`, which only
             // that crate's HTTP/2 table accepts.
             .or_else(|_invalid| http::HeaderName::from_lowercase(bytes))
-            .map_err(|_invalid| InvalidFieldName)
+            .map_err(|_invalid| InvalidFieldName::new())
     }
 }
 
@@ -565,12 +711,29 @@ impl PartialEq for FieldName {
 
 impl Eq for FieldName {}
 
-impl Hash for FieldName {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_str().len().hash(state);
-        for byte in self.as_bytes() {
-            byte.to_ascii_lowercase().hash(state);
+#[inline]
+fn hash_name_bytes<H: Hasher>(bytes: &[u8], may_have_uppercase: bool, state: &mut H) {
+    bytes.len().hash(state);
+    if may_have_uppercase && bytes.iter().any(u8::is_ascii_uppercase) {
+        if bytes.len() <= STACK_NORMALIZATION_CAPACITY {
+            let mut buf = [0_u8; STACK_NORMALIZATION_CAPACITY];
+            for (dst, &src) in buf.iter_mut().zip(bytes) {
+                *dst = src.to_ascii_lowercase();
+            }
+            state.write(&buf[..bytes.len()]);
+        } else {
+            let lowered: Vec<u8> = bytes.iter().map(u8::to_ascii_lowercase).collect();
+            state.write(&lowered);
         }
+    } else {
+        state.write(bytes);
+    }
+}
+
+impl Hash for FieldName {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        hash_name_bytes(self.as_bytes(), matches!(self, Self::Custom(_)), state);
     }
 }
 
@@ -686,11 +849,12 @@ mod http_conversions {
 
     /// Reports a `FieldName::Custom` that violates its structural invariant.
     ///
-    /// The `Custom` variant is `#[non_exhaustive]`, so it is built only by
-    /// this crate's own constructors, each of which enforces a lowercase
-    /// field-name token of at most 65,535 bytes — exactly what the `http`
-    /// name type accepts. No name a caller can construct reaches this, and
-    /// in-crate code that built one would have broken the type's invariant.
+    /// [`CustomFieldName`] has a private inner representation, so it is built
+    /// only by this crate's own constructors, each of which enforces a
+    /// lowercase field-name token of at most 65,535 bytes — exactly what the
+    /// `http` name type accepts. No name a caller can construct reaches this,
+    /// and in-crate code that built one would have broken the type's
+    /// invariant.
     #[expect(
         clippy::panic,
         reason = "an infallible conversion cannot report a broken in-crate invariant any other way"
@@ -720,7 +884,7 @@ mod tests {
     use std::hash::{Hash, Hasher};
     use std::sync::Arc;
 
-    use super::{FieldName, InvalidFieldName, STACK_NORMALIZATION_CAPACITY};
+    use super::{CustomFieldName, FieldName, InvalidFieldName, STACK_NORMALIZATION_CAPACITY};
 
     #[test]
     fn known_names_are_dense_case_insensitive_and_round_trip() {
@@ -738,19 +902,19 @@ mod tests {
             assert_eq!(name.http_name().expect("known http constant").as_str(), name.as_str());
         }
 
-        let disguised_known = FieldName::Custom(Arc::from("accept"));
+        let disguised_known = FieldName::Custom(CustomFieldName(Arc::from("accept")));
         assert_eq!(disguised_known, FieldName::Accept);
         assert_eq!(FieldName::Accept, disguised_known);
         assert_eq!(
-            FieldName::Custom(Arc::from("ACCEPT")),
+            FieldName::Custom(CustomFieldName(Arc::from("ACCEPT"))),
             FieldName::Accept,
             "a custom name spelling a well-known one stays equal regardless of case"
         );
         assert_ne!(disguised_known, FieldName::AcceptEncoding);
         assert_ne!(FieldName::Accept, FieldName::AcceptEncoding);
         assert_ne!(
-            FieldName::Custom(Arc::from("x-trace-id")),
-            FieldName::Custom(Arc::from("x-request-id"))
+            FieldName::Custom(CustomFieldName(Arc::from("x-trace-id"))),
+            FieldName::Custom(CustomFieldName(Arc::from("x-request-id")))
         );
         assert_eq!(disguised_known.index(), None);
         #[cfg(any(test, feature = "http"))]
@@ -759,7 +923,7 @@ mod tests {
 
     #[test]
     fn custom_names_validation_formatting_hashing_and_conversions_are_consistent() {
-        let error = InvalidFieldName;
+        let error = InvalidFieldName::new();
         assert_eq!(error.to_string(), "invalid HTTP field name");
         let error: &dyn Error = &error;
         assert!(error.source().is_none());
@@ -781,7 +945,7 @@ mod tests {
         assert_eq!(FieldName::try_from(b"x-trace-id".as_slice()).expect("valid"), custom);
         assert_eq!(FieldName::try_from("x-trace-id").expect("valid"), custom);
 
-        let mixed = FieldName::Custom(Arc::from("X-Trace-ID"));
+        let mixed = FieldName::Custom(CustomFieldName(Arc::from("X-Trace-ID")));
         let mut lower_hash = DefaultHasher::new();
         custom.hash(&mut lower_hash);
         let mut mixed_hash = DefaultHasher::new();
@@ -818,7 +982,7 @@ mod tests {
         assert_eq!(FieldName::from(&custom_http), custom);
         assert_eq!(FieldName::from(custom_http), custom);
 
-        let invalid_custom = FieldName::Custom(Arc::from("bad name"));
+        let invalid_custom = FieldName::Custom(CustomFieldName(Arc::from("bad name")));
         std::panic::catch_unwind(|| http::HeaderName::from(&invalid_custom))
             .expect_err("only a broken in-crate invariant reaches the panic");
         invalid_custom

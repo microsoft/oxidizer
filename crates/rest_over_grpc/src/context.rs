@@ -95,6 +95,39 @@ impl Context {
     ///     "curl/8"
     /// );
     /// ```
+    ///
+    /// With `http_headers` (`http`, `headers-authorization`, `headers-user-agent`), decode typed
+    /// request headers directly from `request_headers()` and handle malformed input as
+    /// `http_headers::DecodeError`:
+    ///
+    /// ```rust
+    /// use http::{HeaderMap, HeaderValue, header};
+    /// use http_headers::headers::{Authorization, Bearer, UserAgent};
+    /// use rest_over_grpc::handling::Context;
+    ///
+    /// let mut request = HeaderMap::new();
+    /// request.insert(
+    ///     header::AUTHORIZATION,
+    ///     HeaderValue::from_static("Bearer t0ken"),
+    /// );
+    /// request.insert(header::USER_AGENT, HeaderValue::from_static("curl/8"));
+    /// let cx = Context::new(request);
+    ///
+    /// let bearer =
+    ///     Authorization::<Bearer>::view(cx.request_headers())?.expect("authorization present");
+    /// assert_eq!(bearer.token(), b"t0ken");
+    /// let ua = UserAgent::view(cx.request_headers())?.expect("user-agent present");
+    /// assert_eq!(ua.to_str()?, "curl/8");
+    ///
+    /// let mut bad = HeaderMap::new();
+    /// bad.insert(
+    ///     header::AUTHORIZATION,
+    ///     HeaderValue::from_static("Basic not-bearer"),
+    /// );
+    /// let bad_cx = Context::new(bad);
+    /// assert!(Authorization::<Bearer>::view(bad_cx.request_headers()).is_err());
+    /// # Ok::<(), http_headers::DecodeError>(())
+    /// ```
     #[must_use]
     pub const fn request_headers(&self) -> &HeaderMap {
         &self.request_headers
@@ -158,6 +191,50 @@ impl Context {
     ///         .count(),
     ///     2
     /// );
+    /// ```
+    ///
+    /// With `http_headers` (`http`, `headers-location`, `headers-etag`, `headers-set-cookie`),
+    /// encode typed response fields into `response_headers_mut()`:
+    ///
+    /// ```rust
+    /// use http_headers::headers::{
+    ///     ETag, ETagOwned, Location, LocationOwned, SetCookie, SetCookieOwned,
+    /// };
+    /// use http_headers::sink::FieldSinkExt;
+    /// use rest_over_grpc::handling::Context;
+    ///
+    /// let mut cx = Context::new(http::HeaderMap::new());
+    /// let mut first = SetCookieOwned::new();
+    /// first.push_str("session=abc; Path=/; HttpOnly")?;
+    /// let mut second = SetCookieOwned::new();
+    /// second.push_str("theme=dark; Path=/")?;
+    ///
+    /// cx.response_headers_mut()
+    ///     .set_location(LocationOwned::try_from("/v1/shelves/7")?)?
+    ///     .set_etag(ETagOwned::strong("v1")?)?
+    ///     .append_set_cookie(first)?
+    ///     .append_set_cookie(second)?;
+    ///
+    /// assert_eq!(
+    ///     Location::view(cx.response_headers())?
+    ///         .expect("location")
+    ///         .to_str()?,
+    ///     "/v1/shelves/7"
+    /// );
+    /// assert_eq!(
+    ///     ETag::view(cx.response_headers())?
+    ///         .expect("etag")
+    ///         .opaque_tag(),
+    ///     b"v1"
+    /// );
+    /// assert_eq!(
+    ///     SetCookie::view(cx.response_headers())?
+    ///         .expect("cookies")
+    ///         .iter()
+    ///         .count(),
+    ///     2
+    /// );
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn response_headers_mut(&mut self) -> &mut HeaderMap {
         &mut self.response_headers

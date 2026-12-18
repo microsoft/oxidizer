@@ -24,8 +24,16 @@ use crate::validate;
 /// let error: InvalidFieldValue = FieldValue::from_bytes(b"line\r\nbreak").unwrap_err();
 /// assert_eq!(error.to_string(), "invalid HTTP field value");
 /// ```
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub struct InvalidFieldValue;
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct InvalidFieldValue {
+    _private: (),
+}
+
+impl InvalidFieldValue {
+    pub(crate) const fn new() -> Self {
+        Self { _private: () }
+    }
+}
 
 impl fmt::Display for InvalidFieldValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -48,6 +56,17 @@ impl Error for InvalidFieldValue {}
 ///
 /// Mark sensitive values to keep their bytes out of [`Debug`] output. The
 /// sensitivity marker does not affect equality, ordering, or hashing.
+///
+/// # Memory retention and Serde budgets
+///
+/// Sensitive inline buffers (values up to 64 bytes) are zeroized on drop when
+/// the `headers-authorization` feature is enabled. Refcounted shared storage
+/// (values longer than 64 bytes, static strings, or retained `http::HeaderValue`
+/// buffers) is not zeroized on drop; use [`crate::headers::BasicCredentials`]
+/// when zeroized decoded credential storage is needed.
+///
+/// With the `serde` feature enabled, raw `FieldValue` deserialization is
+/// exempt from the 64 KiB custom-source budget enforced on typed headers.
 ///
 /// [RFC 9110 field-value grammar]: https://www.rfc-editor.org/rfc/rfc9110#section-5.5
 /// [`comma_items`]: crate::source::FieldLines::comma_items
@@ -83,11 +102,32 @@ impl Default for FieldValue {
 const INLINE_CAPACITY: usize = 64;
 
 #[derive(Clone)]
+struct InlineBytes {
+    sensitive: bool,
+    buf: [u8; INLINE_CAPACITY],
+}
+
+#[cfg(any(test, feature = "headers-authorization"))]
+impl InlineBytes {
+    fn clear_if_sensitive(&mut self) {
+        if self.sensitive {
+            zeroize::Zeroize::zeroize(&mut self.buf);
+        }
+    }
+}
+
+#[cfg(any(test, feature = "headers-authorization"))]
+impl Drop for InlineBytes {
+    fn drop(&mut self) {
+        self.clear_if_sensitive();
+    }
+}
+
+#[derive(Clone)]
 enum Repr {
     Inline {
         len: u8,
-        sensitive: bool,
-        buf: [u8; INLINE_CAPACITY],
+        bytes: InlineBytes,
     },
     Shared {
         bytes: Bytes,
@@ -117,8 +157,7 @@ impl Repr {
             #[expect(clippy::cast_possible_truncation, reason = "guarded by the INLINE_CAPACITY check above")]
             Self::Inline {
                 len: bytes.len() as u8,
-                sensitive,
-                buf,
+                bytes: InlineBytes { sensitive, buf },
             }
         } else {
             Self::Shared {
@@ -161,19 +200,10 @@ impl Repr {
         }
     }
 
-    /// Shares `owner`'s stable projection when the value is too long to inline.
-    #[cfg(any(test, feature = "http"))]
-    fn from_owner<T>(owner: T, sensitive: bool) -> Self
-    where
-        T: AsRef<[u8]> + Send + 'static,
-    {
-        Self::from_owner_bytes(Bytes::from_owner(owner), sensitive)
-    }
-
     #[inline]
     fn as_bytes(&self) -> &[u8] {
         match self {
-            Self::Inline { len, buf, .. } => &buf[..*len as usize],
+            Self::Inline { len, bytes } => &bytes.buf[..*len as usize],
             Self::Shared { bytes, .. } => bytes,
             #[cfg(any(test, feature = "http"))]
             Self::Http { value, .. } => value.as_bytes(),
@@ -183,7 +213,8 @@ impl Repr {
     #[inline]
     const fn sensitive(&self) -> bool {
         match self {
-            Self::Inline { sensitive, .. } | Self::Shared { sensitive, .. } => *sensitive,
+            Self::Inline { bytes, .. } => bytes.sensitive,
+            Self::Shared { sensitive, .. } => *sensitive,
             #[cfg(any(test, feature = "http"))]
             Self::Http { sensitive, .. } => *sensitive,
         }
@@ -192,7 +223,8 @@ impl Repr {
     #[inline]
     const fn set_sensitive(&mut self, value: bool) {
         match self {
-            Self::Inline { sensitive, .. } | Self::Shared { sensitive, .. } => *sensitive = value,
+            Self::Inline { bytes, .. } => bytes.sensitive = value,
+            Self::Shared { sensitive, .. } => *sensitive = value,
             #[cfg(any(test, feature = "http"))]
             Self::Http { sensitive, .. } => *sensitive = value,
         }
@@ -202,7 +234,7 @@ impl Repr {
     /// bytes were held inline.
     fn into_shared(self) -> Bytes {
         match self {
-            Self::Inline { len, buf, .. } => Bytes::copy_from_slice(&buf[..len as usize]),
+            Self::Inline { len, bytes } => Bytes::copy_from_slice(&bytes.buf[..len as usize]),
             Self::Shared { bytes, .. } => bytes,
             #[cfg(any(test, feature = "http"))]
             Self::Http { value, .. } => Bytes::from_owner(value),
@@ -211,6 +243,28 @@ impl Repr {
 }
 
 impl FieldValue {
+    /// Validates and adopts a sensitive buffer, zeroing the temporary
+    /// `Vec<u8>` on validation failure or when short bytes are promoted to
+    /// inline storage.
+    #[cfg(any(test, feature = "headers-authorization"))]
+    pub(crate) fn try_from_sensitive_vec(mut bytes: Vec<u8>) -> Result<Self, InvalidFieldValue> {
+        if !validate::field_value(&bytes) {
+            zeroize::Zeroize::zeroize(&mut bytes);
+            return Err(InvalidFieldValue::new());
+        }
+        if bytes.len() <= INLINE_CAPACITY {
+            let repr = Repr::new(&bytes, true);
+            zeroize::Zeroize::zeroize(&mut bytes);
+            Ok(Self { repr })
+        } else {
+            Ok(Self {
+                repr: Repr::Shared {
+                    bytes: Bytes::from(bytes),
+                    sensitive: true,
+                },
+            })
+        }
+    }
     /// Creates a field value from bytes that already satisfy the field-value
     /// grammar.
     ///
@@ -228,7 +282,17 @@ impl FieldValue {
     ///
     /// Callers must establish the field-value grammar before handing over the
     /// buffer. Longer values retain its allocation without copying the bytes.
-    #[cfg(any(test, feature = "headers-negotiation"))]
+    #[cfg(any(
+        test,
+        feature = "headers-cache-control",
+        feature = "headers-content-type",
+        feature = "headers-cors",
+        feature = "headers-etag",
+        feature = "headers-negotiation",
+        feature = "headers-range",
+        feature = "headers-security",
+        feature = "headers-websocket",
+    ))]
     pub(crate) fn from_validated_owned_bytes(bytes: Vec<u8>, sensitive: bool) -> Self {
         debug_assert!(validate::field_value(&bytes));
         Self {
@@ -261,6 +325,17 @@ impl FieldValue {
         }
     }
 
+    #[cfg(any(test, feature = "headers-security"))]
+    pub(crate) const fn from_static_with_sensitivity(value: &'static str, sensitive: bool) -> Self {
+        assert!(is_field_value(value.as_bytes()), "invalid static HTTP field value");
+        Self {
+            repr: Repr::Shared {
+                bytes: Bytes::from_static(value.as_bytes()),
+                sensitive,
+            },
+        }
+    }
+
     /// Creates a value from a static string without panicking.
     ///
     /// # Errors
@@ -279,7 +354,7 @@ impl FieldValue {
         if is_field_value(value.as_bytes()) {
             Ok(Self::from_static(value))
         } else {
-            Err(InvalidFieldValue)
+            Err(InvalidFieldValue::new())
         }
     }
 
@@ -302,7 +377,7 @@ impl FieldValue {
         if validate::field_value(bytes) {
             Ok(Self::from_validated_bytes(bytes, false))
         } else {
-            Err(InvalidFieldValue)
+            Err(InvalidFieldValue::new())
         }
     }
 
@@ -349,7 +424,7 @@ impl FieldValue {
                 repr: Repr::Shared { bytes, sensitive: false },
             })
         } else {
-            Err(InvalidFieldValue)
+            Err(InvalidFieldValue::new())
         }
     }
 
@@ -384,7 +459,7 @@ impl FieldValue {
                 repr: Repr::from_owner_bytes(bytes, false),
             })
         } else {
-            Err(InvalidFieldValue)
+            Err(InvalidFieldValue::new())
         }
     }
 
@@ -428,13 +503,13 @@ impl FieldValue {
     ///
     /// ```rust
     /// assert_eq!(
-    ///     http_headers::FieldValue::from_static("gzip").try_as_str()?,
+    ///     http_headers::FieldValue::from_static("gzip").to_str()?,
     ///     "gzip"
     /// );
     /// # Ok::<(), std::str::Utf8Error>(())
     /// ```
     #[inline]
-    pub fn try_as_str(&self) -> Result<&str, Utf8Error> {
+    pub fn to_str(&self) -> Result<&str, Utf8Error> {
         str::from_utf8(self.as_bytes())
     }
 
@@ -1098,7 +1173,7 @@ mod tests {
 
     #[test]
     fn constructors_accessors_sensitivity_and_debug_validate_real_bytes() {
-        let error = InvalidFieldValue;
+        let error = InvalidFieldValue::new();
         assert_eq!(error.to_string(), "invalid HTTP field value");
         let error: &dyn Error = &error;
         assert!(error.source().is_none());
@@ -1112,7 +1187,7 @@ mod tests {
 
         let copied = FieldValue::from_bytes(b"\t visible \xff").expect("valid field bytes");
         assert_eq!(copied.as_bytes(), b"\t visible \xff");
-        copied.try_as_str().expect_err("obs-text is not UTF-8");
+        copied.to_str().expect_err("obs-text is not UTF-8");
         assert_eq!(
             format!("{copied:?}"),
             "FieldValue([9, 32, 118, 105, 115, 105, 98, 108, 101, 32, 255])"
@@ -1122,7 +1197,7 @@ mod tests {
         FieldValue::from_str("line\nbreak").expect_err("newline is invalid");
 
         let shared = FieldValue::from_shared(Bytes::from_static(b"shared")).expect("valid");
-        assert_eq!(shared.try_as_str().expect("UTF-8"), "shared");
+        assert_eq!(shared.to_str().expect("UTF-8"), "shared");
         FieldValue::from_shared(Bytes::from_static(b"\r")).expect_err("carriage return is invalid");
         assert_eq!(shared.into_shared(), Bytes::from_static(b"shared"));
 
@@ -1316,6 +1391,35 @@ mod tests {
     }
 
     #[test]
+    fn sensitive_inline_bytes_are_zeroized_on_drop_and_from_vec() {
+        let mut inline = super::InlineBytes {
+            sensitive: true,
+            buf: [b's'; INLINE_CAPACITY],
+        };
+        inline.clear_if_sensitive();
+        assert!(inline.buf.iter().all(|&byte| byte == 0));
+
+        let mut plain = super::InlineBytes {
+            sensitive: false,
+            buf: [b'p'; INLINE_CAPACITY],
+        };
+        plain.clear_if_sensitive();
+        assert!(plain.buf.iter().all(|&byte| byte == b'p'));
+
+        let short = FieldValue::try_from_sensitive_vec(b"Bearer tok".to_vec()).unwrap();
+        assert!(short.is_sensitive());
+        assert!(matches!(short.repr, Repr::Inline { .. }));
+        drop(short);
+
+        let long = FieldValue::try_from_sensitive_vec(vec![b't'; INLINE_CAPACITY + 1]).unwrap();
+        assert!(long.is_sensitive());
+        assert!(matches!(long.repr, Repr::Shared { .. }));
+        drop(long);
+
+        let _ = FieldValue::try_from_sensitive_vec(b"bad\nval".to_vec()).unwrap_err();
+    }
+
+    #[test]
     fn owner_validation_and_storage_use_one_stable_projection() {
         struct StatefulOwner {
             valid: Vec<u8>,
@@ -1353,17 +1457,22 @@ mod tests {
 mod http_conversions_owned {
     use http::HeaderValue;
 
-    use super::{FieldValue, FieldValueRef, InvalidFieldValue, Repr};
+    use super::{FieldValue, FieldValueRef, INLINE_CAPACITY, InvalidFieldValue, Repr};
 
     impl From<HeaderValue> for FieldValue {
         /// Converts an `http` field value while preserving its sensitivity marker.
         ///
-        /// A value too long to inline is retained rather than copied.
+        /// A value too long to inline is retained directly as an `http` value
+        /// rather than copied or wrapped in an extra owner box.
         fn from(value: HeaderValue) -> Self {
             let sensitive = value.is_sensitive();
-            Self {
-                repr: Repr::from_owner(value, sensitive),
-            }
+            let bytes = value.as_bytes();
+            let repr = if bytes.len() <= INLINE_CAPACITY {
+                Repr::new(bytes, sensitive)
+            } else {
+                Repr::retain_http(value, sensitive)
+            };
+            Self { repr }
         }
     }
 
@@ -1378,7 +1487,7 @@ mod http_conversions_owned {
             let sensitive = value.is_sensitive();
             let mut converted = match value.repr {
                 Repr::Http { value, .. } => value,
-                repr => Self::from_maybe_shared(repr.into_shared()).map_err(|_invalid| InvalidFieldValue)?,
+                repr => Self::from_maybe_shared(repr.into_shared()).map_err(|_invalid| InvalidFieldValue::new())?,
             };
             converted.set_sensitive(sensitive);
             Ok(converted)
@@ -1389,7 +1498,7 @@ mod http_conversions_owned {
         type Error = InvalidFieldValue;
 
         fn try_from(value: FieldValueRef<'_>) -> Result<Self, Self::Error> {
-            let mut converted = Self::from_bytes(value.as_bytes()).map_err(|_invalid| InvalidFieldValue)?;
+            let mut converted = Self::from_bytes(value.as_bytes()).map_err(|_invalid| InvalidFieldValue::new())?;
             converted.set_sensitive(value.is_sensitive());
             Ok(converted)
         }

@@ -62,11 +62,21 @@ pub enum DecodeErrorKind {
 /// assert_eq!(error.header(), &FieldName::ContentType);
 /// assert_eq!(error.kind(), DecodeErrorKind::InvalidSyntax);
 /// ```
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct DecodeError {
     header: &'static FieldName,
     value_index: u32,
     kind: DecodeErrorKind,
+}
+
+impl fmt::Debug for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecodeError")
+            .field("header", &self.header)
+            .field("value_index", &self.value_index())
+            .field("kind", &self.kind)
+            .finish()
+    }
 }
 
 #[cfg(target_pointer_width = "64")]

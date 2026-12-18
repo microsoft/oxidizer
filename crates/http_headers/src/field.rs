@@ -24,7 +24,11 @@ use crate::{DecodeError, FieldName, FieldValue, FieldValueRef};
 /// - `UTC`, outer whitespace, and one-digit components in IMF-style HTTP
 ///   dates;
 /// - UTF-8 internationalized `Host` names that pass IDNA conversion; and
-/// - backslashes normalized to slashes while validating `Location`.
+/// - non-authority-altering backslashes normalized to slashes while validating
+///   `Location` (raw wire bytes are retained by `LocationOwned::to_str`,
+///   `LocationView::as_str`, and forwarding, while
+///   `uri_reference` exposes the slash-normalized spelling; mixed `/\`/`\/`
+///   authority delimiters and `\@` authority/path splits are rejected).
 ///
 /// Original field bytes are preserved. Relaxed mode still enforces numeric
 /// bounds, token and list structure, entity-tag contents, range ordering,
@@ -51,6 +55,24 @@ pub enum DecodeMode {
 ///
 /// Prefer [`Field::view`] when the result can borrow from the source. Use
 /// [`Field::owned`] when the result must outlive the source borrow.
+///
+/// # Implementing custom fields
+///
+/// Prefer implementing [`SingleValueField`] for custom single-value headers:
+/// its blanket [`Field`] implementation enforces raw field-value byte validity
+/// as well as [`MAX_CUSTOM_FIELD_BYTES`](crate::source::MAX_CUSTOM_FIELD_BYTES)
+/// and [`MAX_CUSTOM_FIELD_LINES`](crate::source::MAX_CUSTOM_FIELD_LINES) on
+/// custom sources.
+///
+/// If you implement [`Field`] directly, use
+/// [`FieldLines::comma_items`] or [`FieldLines::semicolon_items`] for
+/// delimited lists so custom-source limits and byte checks are applied
+/// automatically. The raw accessors [`FieldLines::exactly_one`],
+/// [`FieldLines::iter`], and [`FieldLines::repeated`] do not validate raw
+/// custom-source bytes or enforce those budgets, so manual implementations
+/// that read raw lines directly must validate untrusted custom-source bytes
+/// (rejecting control characters such as `CR`, `LF`, and `NUL`) and bound
+/// line count and total bytes themselves.
 ///
 /// # Examples
 ///
@@ -205,11 +227,7 @@ pub trait Field: Sized + 'static {
 ///     <UserAgent as SingleValueField>::name().as_str(),
 ///     "user-agent"
 /// );
-/// assert!(
-///     UserAgent::view(&map)
-///         .expect("stored header is valid")
-///         .is_some()
-/// );
+/// assert!(UserAgent::view(&map)?.is_some());
 /// # Ok(())
 /// # }
 /// # #[cfg(not(all(feature = "http", feature = "headers-user-agent")))]
@@ -259,7 +277,7 @@ pub trait SingleValueField: Sized + 'static {
     /// use http_headers::{FieldValueRef, SingleValueField};
     ///
     /// let view = <UserAgent as SingleValueField>::decode_view(FieldValueRef::new(b"client/1"))?;
-    /// assert_eq!(view.as_str()?, "client/1");
+    /// assert_eq!(view.to_str()?, "client/1");
     /// # Ok::<(), http_headers::DecodeError>(())
     /// # }
     /// # #[cfg(not(feature = "headers-user-agent"))]
@@ -362,6 +380,7 @@ pub trait SingleValueField: Sized + 'static {
     fn into_field_value(value: Self::Owned) -> FieldValue;
 }
 
+#[inline]
 fn validate_single_value_list_limit<T: SingleValueField>(lines: &FieldLines<'_>) -> Result<(), DecodeError> {
     if T::name() == &FieldName::Range {
         lines.validate_list_item_limit(b',', true)
@@ -372,6 +391,7 @@ fn validate_single_value_list_limit<T: SingleValueField>(lines: &FieldLines<'_>)
     }
 }
 
+#[inline]
 fn validate_single_value_view<T: SingleValueField>(lines: &FieldLines<'_>) -> Result<(), DecodeError> {
     if T::name() == &FieldName::Range || T::name() == &FieldName::StrictTransportSecurity {
         validate_single_value_list_limit::<T>(lines)

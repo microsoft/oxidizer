@@ -6,12 +6,7 @@
 #[cfg(any(test, feature = "headers-cors"))]
 use std::time::Duration;
 
-#[cfg(any(
-    test,
-    feature = "headers-authorization",
-    feature = "headers-conditional",
-    feature = "headers-location",
-))]
+#[cfg(any(test, feature = "headers-authorization", feature = "headers-location"))]
 use crate::FieldValueRef;
 #[cfg(any(test, feature = "headers-negotiation"))]
 use crate::headers::{
@@ -83,7 +78,7 @@ use crate::sink::U64Encoder;
 use crate::sink::ValueRefsEncoder;
 use crate::sink::{FieldSink, InsertError};
 use crate::source::FieldSource;
-use crate::{DecodeError, Field};
+use crate::{DecodeError, DecodeMode, Field, FieldName};
 
 macro_rules! built_in_fields {
     ($macro:ident) => {
@@ -203,6 +198,13 @@ macro_rules! inherent_field_operations {
         $(
             $(#[$meta])*
             impl $header {
+                /// Returns the canonical lowercase field name for this field.
+                #[inline]
+                #[must_use]
+                pub fn name() -> &'static FieldName {
+                    <Self as Field>::name()
+                }
+
                 /// Reads a borrowed typed view from `source`.
                 ///
                 /// # Errors
@@ -218,6 +220,22 @@ macro_rules! inherent_field_operations {
                     <Self as Field>::view(source)
                 }
 
+                /// Reads a borrowed typed view from `source` using `mode`.
+                ///
+                /// # Errors
+                ///
+                /// Returns an error when a present field is malformed under `mode`.
+                #[inline]
+                pub fn view_with<S>(
+                    source: &S,
+                    mode: DecodeMode,
+                ) -> Result<Option<<Self as Field>::View<'_>>, DecodeError>
+                where
+                    S: FieldSource + ?Sized,
+                {
+                    <Self as Field>::view_with(source, mode)
+                }
+
                 /// Reads an independently owned field from `source`.
                 ///
                 /// # Errors
@@ -229,6 +247,22 @@ macro_rules! inherent_field_operations {
                     S: FieldSource + ?Sized,
                 {
                     <Self as Field>::owned(source)
+                }
+
+                /// Reads an independently owned field from `source` using `mode`.
+                ///
+                /// # Errors
+                ///
+                /// Returns an error when a present field is malformed under `mode`.
+                #[inline]
+                pub fn owned_with<S>(
+                    source: &S,
+                    mode: DecodeMode,
+                ) -> Result<Option<$owned>, DecodeError>
+                where
+                    S: FieldSource + ?Sized,
+                {
+                    <Self as Field>::owned_with(source, mode)
                 }
 
                 /// Inserts a field, replacing every existing value with that name.
@@ -454,20 +488,10 @@ macro_rules! insert_conditional_tags {
                 where
                     S: FieldSink,
                 {
-                    if self.is_wildcard() {
-                        sink.set_encoded(
-                            <$header as Field>::name(),
-                            FieldValueRef::new(b"*"),
-                        )
-                    } else {
-                        sink.set_encoded(
-                            <$header as Field>::name(),
-                            ValueRefsEncoder::new(
-                                self.tags()
-                                    .map(|tag| FieldValueRef::new(tag.as_bytes())),
-                            ),
-                        )
-                    }
+                    sink.set_encoded(
+                        <$header as Field>::name(),
+                        ValueRefsEncoder::new(self.field_values()),
+                    )
                 }
             }
         )+
@@ -678,7 +702,7 @@ impl<S> FieldSinkExt for S where S: FieldSink {}
 mod tests {
     use super::*;
     use crate::source::FieldLines;
-    use crate::{FieldName, FieldValue, TestSink};
+    use crate::{FieldValue, TestSink};
 
     struct Source<'a> {
         name: &'static FieldName,
@@ -715,133 +739,150 @@ mod tests {
         }
     }
 
+    fn assert_sink_lines(sink: &TestSink, name: &'static FieldName, expected: &[&str], expected_sensitive: bool) {
+        assert_eq!(sink.len(), 1, "unexpected extra header keys stored for {name}");
+        let stored: Vec<_> = sink
+            .lines(name)
+            .expect("header must be stored under its canonical name")
+            .repeated()
+            .collect();
+        let expected_bytes: Vec<&[u8]> = expected.iter().map(|value| value.as_bytes()).collect();
+        let actual_bytes: Vec<&[u8]> = stored.iter().map(|value| value.as_bytes()).collect();
+        assert_eq!(actual_bytes, expected_bytes, "stored wire bytes mismatch for {name}");
+        for value in stored {
+            assert_eq!(value.is_sensitive(), expected_sensitive, "stored sensitivity mismatch for {name}");
+        }
+    }
+
+    fn expected_sensitivity(name: &'static FieldName, input_sensitive: bool) -> bool {
+        match name {
+            FieldName::Authorization | FieldName::Location | FieldName::SetCookie => true,
+            FieldName::AccessControlAllowCredentials
+            | FieldName::AccessControlMaxAge
+            | FieldName::ContentLength
+            | FieldName::SecWebSocketVersion => false,
+            _ => input_sensitive,
+        }
+    }
+
     macro_rules! exercise_insert {
         ($header:ty, [$($value:literal),+ $(,)?]) => {{
+            let expected: &[&str] = &[$($value),+];
+            let name = <$header as Field>::name();
+            for input_sensitive in [false, true] {
+                let expected_sensitive = expected_sensitivity(name, input_sensitive);
+                let values = [$(FieldValue::from_static($value).with_sensitive(input_sensitive)),+];
+                let source = Source { name, values: &values };
+
+                let mut owned_sink = TestSink::new();
+                <$header as Field>::owned(&source)
+                    .expect("fixture is valid")
+                    .expect("fixture is present")
+                    .insert_into(&mut owned_sink)
+                    .expect("owned insertion succeeds");
+                assert_sink_lines(&owned_sink, name, expected, expected_sensitive);
+
+                let mut view_sink = TestSink::new();
+                <$header as Field>::view(&source)
+                    .expect("fixture is valid")
+                    .expect("fixture is present")
+                    .insert_into(&mut view_sink)
+                    .expect("view insertion succeeds");
+                assert_sink_lines(&view_sink, name, expected, expected_sensitive);
+            }
             let values = [$(FieldValue::from_static($value)),+];
-            let source = Source {
-                name: <$header as Field>::name(),
-                values: &values,
-            };
+            let source = Source { name, values: &values };
             let mut sink = TestSink::new();
             <$header as Field>::owned(&source)
                 .expect("fixture is valid")
                 .expect("fixture is present")
                 .insert_into(&mut sink)
                 .expect("owned insertion succeeds");
-            <$header as Field>::view(&source)
-                .expect("fixture is valid")
-                .expect("fixture is present")
-                .insert_into(&mut sink)
-                .expect("view insertion succeeds");
             sink
         }};
     }
 
     macro_rules! exercise {
         ($header:ty, $setter:ident, [$($value:literal),+ $(,)?]) => {{
-            let values = [$(FieldValue::from_static($value)),+];
-            let source = Source {
-                name: <$header as Field>::name(),
-                values: &values,
-            };
-            let mut sink = exercise_insert!($header, [$($value),+]);
-            sink.$setter(
-                <$header as Field>::owned(&source)
-                    .expect("fixture is valid")
-                    .expect("fixture is present"),
-            )
-            .expect("fluent insertion succeeds");
-            sink
+            let expected: &[&str] = &[$($value),+];
+            let name = <$header as Field>::name();
+            let _ = exercise_insert!($header, [$($value),+]);
+            for input_sensitive in [false, true] {
+                let expected_sensitive = expected_sensitivity(name, input_sensitive);
+                let values = [$(FieldValue::from_static($value).with_sensitive(input_sensitive)),+];
+                let source = Source { name, values: &values };
+                let mut fluent_sink = TestSink::new();
+                fluent_sink
+                    .$setter(
+                        <$header as Field>::owned(&source)
+                            .expect("fixture is valid")
+                            .expect("fixture is present"),
+                    )
+                    .expect("fluent insertion succeeds");
+                assert_sink_lines(&fluent_sink, name, expected, expected_sensitive);
+            }
         }};
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "pure safe generated field-sink matrix is covered natively and under cargo careful")]
     fn every_generated_owned_view_and_fluent_path_inserts() {
-        drop(exercise!(Accept, set_accept, ["text/html"]));
-        drop(exercise!(AcceptEncoding, set_accept_encoding, ["gzip"]));
-        drop(exercise!(AcceptLanguage, set_accept_language, ["en-US"]));
-        drop(exercise!(Allow, set_allow, ["GET, POST"]));
-        drop(exercise!(Host, set_host, ["example.com:443"]));
-        drop(exercise!(Server, set_server, ["example/1.0"]));
-        drop(exercise!(Vary, set_vary, ["accept-encoding, origin"]));
-        drop(exercise!(AcceptRanges, set_accept_ranges, ["bytes"]));
-        drop(exercise!(ContentRange, set_content_range, ["bytes 0-1/2"]));
-        drop(exercise!(Range, set_range, ["bytes=0-1"]));
-        drop(exercise!(ETag, set_etag, ["\"a\""]));
-        drop(exercise!(Location, set_location, ["/docs"]));
-        drop(exercise!(UserAgent, set_user_agent, ["client/1"]));
-        drop(exercise!(ContentType, set_content_type, ["application/json"]));
-        drop(exercise!(IfMatch, set_if_match, ["\"a\""]));
-        drop(exercise!(IfNoneMatch, set_if_none_match, ["W/\"a\""]));
-        drop(exercise!(IfModifiedSince, set_if_modified_since, ["Sun, 06 Nov 1994 08:49:37 GMT"]));
-        drop(exercise!(
-            IfUnmodifiedSince,
-            set_if_unmodified_since,
-            ["Sun, 06 Nov 1994 08:49:37 GMT"]
-        ));
-        drop(exercise!(IfRange, set_if_range, ["\"a\""]));
-        drop(exercise!(LastModified, set_last_modified, ["Sun, 06 Nov 1994 08:49:37 GMT"]));
-        drop(exercise!(
-            AccessControlAllowCredentials,
-            set_access_control_allow_credentials,
-            ["true"]
-        ));
-        drop(exercise!(
+        exercise!(Accept, set_accept, ["text/html"]);
+        exercise!(AcceptEncoding, set_accept_encoding, ["gzip"]);
+        exercise!(AcceptLanguage, set_accept_language, ["en-US"]);
+        exercise!(Allow, set_allow, ["GET, POST"]);
+        exercise!(Host, set_host, ["example.com:443"]);
+        exercise!(Server, set_server, ["example/1.0"]);
+        exercise!(Vary, set_vary, ["accept-encoding, origin"]);
+        exercise!(AcceptRanges, set_accept_ranges, ["bytes"]);
+        exercise!(ContentRange, set_content_range, ["bytes 0-1/2"]);
+        exercise!(Range, set_range, ["bytes=0-1"]);
+        exercise!(ETag, set_etag, ["\"a\""]);
+        exercise!(Location, set_location, ["/docs"]);
+        exercise!(UserAgent, set_user_agent, ["client/1"]);
+        exercise!(ContentType, set_content_type, ["application/json"]);
+        exercise!(IfMatch, set_if_match, ["\"a\""]);
+        exercise!(IfNoneMatch, set_if_none_match, ["W/\"a\""]);
+        exercise!(IfModifiedSince, set_if_modified_since, ["Sun, 06 Nov 1994 08:49:37 GMT"]);
+        exercise!(IfUnmodifiedSince, set_if_unmodified_since, ["Sun, 06 Nov 1994 08:49:37 GMT"]);
+        exercise!(IfRange, set_if_range, ["\"a\""]);
+        exercise!(LastModified, set_last_modified, ["Sun, 06 Nov 1994 08:49:37 GMT"]);
+        exercise!(AccessControlAllowCredentials, set_access_control_allow_credentials, ["true"]);
+        exercise!(
             AccessControlAllowHeaders,
             set_access_control_allow_headers,
             ["content-type, x-request-id"]
-        ));
-        drop(exercise!(
-            AccessControlAllowMethods,
-            set_access_control_allow_methods,
-            ["GET, POST"]
-        ));
-        drop(exercise!(
-            AccessControlAllowOrigin,
-            set_access_control_allow_origin,
-            ["https://example.com"]
-        ));
-        drop(exercise!(
+        );
+        exercise!(AccessControlAllowMethods, set_access_control_allow_methods, ["GET, POST"]);
+        exercise!(AccessControlAllowOrigin, set_access_control_allow_origin, ["https://example.com"]);
+        exercise!(
             AccessControlExposeHeaders,
             set_access_control_expose_headers,
             ["etag, x-request-id"]
-        ));
-        drop(exercise!(AccessControlMaxAge, set_access_control_max_age_value, ["600"]));
-        drop(exercise!(
+        );
+        exercise!(AccessControlMaxAge, set_access_control_max_age_value, ["600"]);
+        exercise!(
             AccessControlRequestHeaders,
             set_access_control_request_headers,
             ["content-type, x-request-id"]
-        ));
-        drop(exercise!(AccessControlRequestMethod, set_access_control_request_method, ["POST"]));
-        drop(exercise!(
-            ContentSecurityPolicy,
-            set_content_security_policy,
-            ["default-src 'self'"]
-        ));
-        drop(exercise!(ReferrerPolicy, set_referrer_policy, ["no-referrer"]));
-        drop(exercise!(
+        );
+        exercise!(AccessControlRequestMethod, set_access_control_request_method, ["POST"]);
+        exercise!(ContentSecurityPolicy, set_content_security_policy, ["default-src 'self'"]);
+        exercise!(ReferrerPolicy, set_referrer_policy, ["no-referrer"]);
+        exercise!(
             StrictTransportSecurity,
             set_strict_transport_security,
             ["max-age=60; includeSubDomains"]
-        ));
-        drop(exercise!(XContentTypeOptions, set_x_content_type_options, ["nosniff"]));
-        drop(exercise!(
-            SecWebSocketAccept,
-            set_sec_websocket_accept,
-            ["s3pPLMBiTxaQ9kYGzzhZRbK+xOo="]
-        ));
-        drop(exercise!(
-            SecWebSocketExtensions,
-            set_sec_websocket_extensions,
-            ["permessage-deflate"]
-        ));
-        drop(exercise!(SecWebSocketKey, set_sec_websocket_key, ["dGhlIHNhbXBsZSBub25jZQ=="]));
-        drop(exercise!(SecWebSocketProtocol, set_sec_websocket_protocol, ["chat, superchat"]));
-        drop(exercise!(SecWebSocketVersion, set_sec_websocket_version, ["13"]));
-        drop(exercise!(Authorization<Basic>, set_basic_authorization, ["Basic Zm9vOmJhcg=="]));
-        drop(exercise!(Authorization<Bearer>, set_bearer_authorization, ["Bearer token"]));
-        drop(exercise!(SetCookie, set_set_cookie, ["a=1"]));
+        );
+        exercise!(XContentTypeOptions, set_x_content_type_options, ["nosniff"]);
+        exercise!(SecWebSocketAccept, set_sec_websocket_accept, ["s3pPLMBiTxaQ9kYGzzhZRbK+xOo="]);
+        exercise!(SecWebSocketExtensions, set_sec_websocket_extensions, ["permessage-deflate"]);
+        exercise!(SecWebSocketKey, set_sec_websocket_key, ["dGhlIHNhbXBsZSBub25jZQ=="]);
+        exercise!(SecWebSocketProtocol, set_sec_websocket_protocol, ["chat, superchat"]);
+        exercise!(SecWebSocketVersion, set_sec_websocket_version, ["13"]);
+        exercise!(Authorization<Basic>, set_basic_authorization, ["Basic Zm9vOmJhcg=="]);
+        exercise!(Authorization<Bearer>, set_bearer_authorization, ["Bearer token"]);
+        exercise!(SetCookie, set_set_cookie, ["a=1"]);
     }
 
     #[test]
@@ -856,9 +897,17 @@ mod tests {
                 .extension_value("x-test", "enabled"),
         )
         .expect("cache plan inserts");
-        sink.set_cache_control(CacheControl::private())
-            .expect("private plan inserts")
-            .set_cache_control(CacheControl::no_cache())
+        assert_sink_lines(
+            &sink,
+            &FieldName::CacheControl,
+            &["public, no-store, must-revalidate, immutable, max-age=18446744073709551615, x-test=enabled"],
+            false,
+        );
+
+        sink.set_cache_control(CacheControl::private()).expect("private plan inserts");
+        assert_sink_lines(&sink, &FieldName::CacheControl, &["private"], false);
+
+        sink.set_cache_control(CacheControl::no_cache())
             .expect("no-cache plan inserts")
             .set_content_length(u64::MAX)
             .expect("content length inserts")
@@ -868,6 +917,26 @@ mod tests {
             .expect("duration inserts")
             .set_content_type(ContentType::json())
             .expect("JSON content type inserts");
+        assert_eq!(
+            sink.lines(&FieldName::CacheControl).unwrap().exactly_one().unwrap().as_bytes(),
+            b"no-cache"
+        );
+        assert_eq!(
+            sink.lines(&FieldName::ContentLength).unwrap().exactly_one().unwrap().as_bytes(),
+            b"18446744073709551615"
+        );
+        assert_eq!(
+            sink.lines(&FieldName::AccessControlMaxAge)
+                .unwrap()
+                .exactly_one()
+                .unwrap()
+                .as_bytes(),
+            b"300"
+        );
+        assert_eq!(
+            sink.lines(&FieldName::ContentType).unwrap().exactly_one().unwrap().as_bytes(),
+            b"application/json"
+        );
 
         let mut cookies = SetCookieOwned::new();
         cookies.push_str("a=1").expect("cookie is valid");
@@ -875,10 +944,20 @@ mod tests {
         let mut cookies = SetCookieOwned::new();
         cookies.push_str("b=2").expect("cookie is valid");
         sink.append_set_cookie(cookies).expect("second cookie append succeeds");
+        let stored_cookies: Vec<_> = sink.lines(&FieldName::SetCookie).unwrap().repeated().collect();
+        assert_eq!(
+            stored_cookies.iter().map(|v| v.as_bytes()).collect::<Vec<_>>(),
+            vec![b"a=1".as_slice(), b"b=2".as_slice()]
+        );
+        assert!(stored_cookies.iter().all(|v| v.is_sensitive()));
 
         ContentLengthOwned::new(42)
             .insert_into(&mut sink)
             .expect("numeric owned insertion succeeds");
+        assert_eq!(
+            sink.lines(&FieldName::ContentLength).unwrap().exactly_one().unwrap().as_bytes(),
+            b"42"
+        );
     }
 
     #[test]

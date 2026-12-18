@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::fmt;
+
 use super::content_coding::ContentCoding;
 use super::negotiation_members::{append_weight, checked_len, weight_len, weighted_parts};
 use super::quality::QualityView;
@@ -10,6 +12,19 @@ use crate::{DecodeError, FieldName};
 ///
 /// Wildcard, identity and extension codings remain distinct. No implicit
 /// identity entry, sorting or codec selection is performed.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{
+///     AcceptEncodingEntry, ContentCoding, ContentCodingKind, QualityView,
+/// };
+///
+/// let entry = AcceptEncodingEntry::new(ContentCoding::parse("zstd")?, Some(QualityView::ONE))?;
+/// assert_eq!(entry.coding().kind(), ContentCodingKind::Zstd);
+/// assert_eq!(entry.quality(), QualityView::ONE);
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct AcceptEncodingEntry<'a> {
     coding: ContentCoding<'a>,
@@ -63,8 +78,18 @@ impl<'a> AcceptEncodingEntry<'a> {
         checked_len([self.coding.as_str().len(), weight_len(self.quality)], &FieldName::AcceptEncoding)
     }
 
-    pub(super) fn append_to(&self, bytes: &mut Vec<u8>) {
-        bytes.extend_from_slice(self.coding.as_str().as_bytes());
+    pub(super) fn append_to(&self, bytes: &mut super::super::shared::WireBuf) {
+        bytes.push_str(self.coding.as_str());
         append_weight(bytes, self.quality);
+    }
+}
+
+impl fmt::Display for AcceptEncodingEntry<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.coding.fmt(f)?;
+        if let Some(quality) = self.quality {
+            write!(f, ";q={quality}")?;
+        }
+        Ok(())
     }
 }

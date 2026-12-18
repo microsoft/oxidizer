@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::fmt;
+
 use super::language_range::LanguageRange;
 use super::negotiation_members::{append_weight, checked_len, weight_len, weighted_parts};
 use super::quality::QualityView;
@@ -10,6 +12,17 @@ use crate::{DecodeError, FieldName};
 ///
 /// The basic language-range grammar does not perform locale selection,
 /// normalization or fallback. Missing quality remains distinct from `q=1`.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{AcceptLanguageEntry, LanguageRange, QualityView};
+///
+/// let entry = AcceptLanguageEntry::new(LanguageRange::parse("en-US")?, None)?;
+/// assert_eq!(entry.range().primary().map(|t| t.as_str()), Some("en"));
+/// assert_eq!(entry.quality(), QualityView::ONE);
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct AcceptLanguageEntry<'a> {
     range: LanguageRange<'a>,
@@ -63,8 +76,18 @@ impl<'a> AcceptLanguageEntry<'a> {
         checked_len([self.range.as_str().len(), weight_len(self.quality)], &FieldName::AcceptLanguage)
     }
 
-    pub(super) fn append_to(&self, bytes: &mut Vec<u8>) {
-        bytes.extend_from_slice(self.range.as_str().as_bytes());
+    pub(super) fn append_to(&self, bytes: &mut super::super::shared::WireBuf) {
+        bytes.push_str(self.range.as_str());
         append_weight(bytes, self.quality);
+    }
+}
+
+impl fmt::Display for AcceptLanguageEntry<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.range.fmt(f)?;
+        if let Some(quality) = self.quality {
+            write!(f, ";q={quality}")?;
+        }
+        Ok(())
     }
 }

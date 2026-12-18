@@ -42,27 +42,44 @@ pub fn ascii_str(bytes: &[u8]) -> Option<&str> {
 
 /// Returns whether every byte is below `0x80`.
 ///
-/// Chunking keeps the reduction inside a fixed-width accumulator so the
-/// compiler emits one vector OR per block instead of a per-byte compare and
-/// branch.
+/// Reduces 16-byte chunks into a `u128` mask with an overlapping final block
+/// when `bytes.len() >= 16`, uses overlapping `u64`/`u32` SWAR masks for
+/// 4..16 bytes, and checks 0..4 bytes directly with no per-byte branches.
 fn all_ascii(bytes: &[u8]) -> bool {
     const BLOCK: usize = 16;
+    const HIGH_BITS_128: u128 = 0x8080_8080_8080_8080_8080_8080_8080_8080;
+    const HIGH_BITS_64: u64 = 0x8080_8080_8080_8080;
+    const HIGH_BITS_32: u32 = 0x8080_8080;
 
-    let mut chunks = bytes.chunks_exact(
-        // #[gamma::skip(expr.decrement, expr.increment, tag = "equivalent", reason = "Chunk size changes grouping only; every chunk byte and every remainder byte still participate in the OR reduction")]
-        BLOCK,
-    );
-    // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "The result tests only the high bit; starting the OR accumulator with low bit 1 cannot change whether bit 7 is set")]
-    let mut high = 0_u8;
-    for chunk in &mut chunks {
-        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Only bit 7 of the combined OR reduction is observed; an initial low bit 1 cannot affect it")]
-        let mut block = 0_u8;
-        for &byte in chunk {
-            block |= byte;
+    let len = bytes.len();
+    if len >= BLOCK {
+        let mut acc = 0_u128;
+        let mut chunks = bytes.chunks_exact(BLOCK);
+        for chunk in &mut chunks {
+            let block: [u8; BLOCK] = chunk.try_into().expect("chunks_exact yields 16-byte slices");
+            acc |= u128::from_ne_bytes(block);
         }
-        high |= block;
+        if !chunks.remainder().is_empty() {
+            let tail: [u8; BLOCK] = bytes[len - BLOCK..].try_into().expect("len >= BLOCK guarantees a 16-byte tail");
+            acc |= u128::from_ne_bytes(tail);
+        }
+        return (acc & HIGH_BITS_128) == 0;
     }
-    for &byte in chunks.remainder() {
+
+    if len >= 8 {
+        let head = u64::from_ne_bytes(bytes[..8].try_into().expect("len >= 8 guarantees an 8-byte head"));
+        let tail = u64::from_ne_bytes(bytes[len - 8..].try_into().expect("len >= 8 guarantees an 8-byte tail"));
+        return ((head | tail) & HIGH_BITS_64) == 0;
+    }
+
+    if len >= 4 {
+        let head = u32::from_ne_bytes(bytes[..4].try_into().expect("len >= 4 guarantees a 4-byte head"));
+        let tail = u32::from_ne_bytes(bytes[len - 4..].try_into().expect("len >= 4 guarantees a 4-byte tail"));
+        return ((head | tail) & HIGH_BITS_32) == 0;
+    }
+
+    let mut high = 0_u8;
+    for &byte in bytes {
         high |= byte;
     }
     high < 0x80
@@ -857,7 +874,13 @@ mod tests {
                 assert_eq!(is_field_value(left), scalar::is_field_value(left));
                 assert_eq!(eq_ignore_ascii_case(left, right), scalar::eq_ignore_ascii_case(left, right));
                 assert_eq!(find_interesting(left), scalar::find_interesting(left));
+                let first = right.first().copied().unwrap_or(b',');
+                let second = right.get(1).copied().unwrap_or(b';');
+                assert_eq!(find_either(left, first, second), scalar::find_either(left, first, second));
+                assert_eq!(all_base64_alphabet(left), base64::all_base64_alphabet(left));
+                assert_eq!(ascii_str(left), left.is_ascii().then(|| core::str::from_utf8(left).unwrap()));
                 assert_eq!(is_simple_uri_path(left), uri::is_simple_uri_path(left));
+                assert_eq!(as_simple_uri_reference(left).is_some(), uri::is_simple_uri_reference(left));
                 for empty in [EmptyMembers::Skip, EmptyMembers::Reject] {
                     let expected = list::oracle(left, empty);
                     assert_eq!(scan_token_list(left, empty), expected);

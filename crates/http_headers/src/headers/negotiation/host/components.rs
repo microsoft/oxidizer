@@ -9,6 +9,16 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 ///
 /// Registered names are not necessarily DNS names. Numeric-looking names that
 /// are not strict dotted-decimal IPv4 addresses remain registered names.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{HostKind, HostOwned};
+///
+/// let host = HostOwned::try_from("example.com:8080")?;
+/// assert!(matches!(host.kind(), HostKind::RegisteredName(_)));
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum HostKind<'a> {
     /// A URI registered name, without percent decoding or DNS resolution.
@@ -21,7 +31,31 @@ pub enum HostKind<'a> {
     IpvFuture(IpvFutureView<'a>),
 }
 
+impl fmt::Display for HostKind<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RegisteredName(name) => name.fmt(f),
+            Self::Ipv4(address) => address.fmt(f),
+            Self::Ipv6(address) => write!(f, "[{address}]"),
+            Self::IpvFuture(address) => write!(f, "[{address}]"),
+        }
+    }
+}
+
 /// A validated URI registered name and its retained ASCII normalization.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{HostKind, HostOwned};
+///
+/// let host = HostOwned::try_from("example.com")?;
+/// if let HostKind::RegisteredName(name) = host.kind() {
+///     assert_eq!(name.as_str(), "example.com");
+///     assert_eq!(name.normalized(), "example.com");
+/// }
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct RegisteredNameView<'a> {
     pub(super) original: &'a str,
@@ -55,7 +89,27 @@ impl fmt::Display for RegisteredNameView<'_> {
     }
 }
 
+impl AsRef<str> for RegisteredNameView<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.original
+    }
+}
+
 /// Validated version and address components of an `IPvFuture` literal.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{HostKind, HostOwned};
+///
+/// let host = HostOwned::try_from("[v1.fe80::a]")?;
+/// if let HostKind::IpvFuture(future) = host.kind() {
+///     assert_eq!(future.version(), "1");
+///     assert_eq!(future.address(), "fe80::a");
+/// }
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct IpvFutureView<'a> {
     pub(super) version: &'a str,
@@ -85,6 +139,17 @@ impl fmt::Display for IpvFutureView<'_> {
 }
 
 /// A validated textual URI port, which may be empty or exceed `u16`.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::HostPortView;
+///
+/// let port = HostPortView::new("8080")?;
+/// assert_eq!(port.as_str(), "8080");
+/// assert_eq!(port.to_u16(), Ok(8080));
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct HostPortView<'a> {
     pub(super) text: &'a str,
@@ -129,8 +194,38 @@ impl fmt::Display for HostPortView<'_> {
     }
 }
 
+impl AsRef<str> for HostPortView<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.text
+    }
+}
+
+impl TryFrom<HostPortView<'_>> for u16 {
+    type Error = PortConversionError;
+
+    #[inline]
+    fn try_from(value: HostPortView<'_>) -> Result<Self, Self::Error> {
+        value.to_u16()
+    }
+}
+
 /// Why a validated textual URI port is not a network port.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{HostPortView, PortConversionErrorKind};
+///
+/// let empty = HostPortView::new("")?;
+/// assert_eq!(
+///     empty.to_u16().map_err(|e| e.kind()),
+///     Err(PortConversionErrorKind::Empty)
+/// );
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub enum PortConversionErrorKind {
     /// The colon is present but its port text is empty.
     Empty,
@@ -139,6 +234,19 @@ pub enum PortConversionErrorKind {
 }
 
 /// A checked conversion failure for a syntactically valid URI port.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{HostPortView, PortConversionErrorKind};
+///
+/// let overflow = HostPortView::new("70000")?;
+/// assert_eq!(
+///     overflow.to_u16().map_err(|e| e.kind()),
+///     Err(PortConversionErrorKind::Overflow)
+/// );
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PortConversionError {
     pub(super) kind: PortConversionErrorKind,

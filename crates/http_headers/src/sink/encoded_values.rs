@@ -92,6 +92,9 @@ pub struct EncodedValuesIntoIter {
 /// exposes their contents.
 ///
 /// # Examples
+/// With the `serde` feature enabled, raw `EncodedValues` deserialization is
+/// exempt from the custom-source byte and line budgets enforced on typed
+/// headers.
 ///
 /// ```rust
 /// let values =

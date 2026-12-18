@@ -237,6 +237,49 @@ impl HttpResponse {
     ///     "no-store"
     /// );
     /// ```
+    ///
+    /// With `http_headers` (`http`, `headers-location`, `headers-etag`, `headers-set-cookie`),
+    /// encode typed response headers directly onto `headers_mut()`:
+    ///
+    /// ```rust
+    /// use http_headers::headers::{
+    ///     ETag, ETagOwned, Location, LocationOwned, SetCookie, SetCookieOwned,
+    /// };
+    /// use http_headers::sink::FieldSinkExt;
+    /// use rest_over_grpc::transcoding::HttpResponse;
+    ///
+    /// let mut response = HttpResponse::ok_json(b"{}".to_vec());
+    /// let mut first = SetCookieOwned::new();
+    /// first.push_str("session=abc; Path=/; HttpOnly")?;
+    /// let mut second = SetCookieOwned::new();
+    /// second.push_str("theme=dark; Path=/")?;
+    ///
+    /// response
+    ///     .headers_mut()
+    ///     .set_location(LocationOwned::try_from("/v1/shelves/7")?)?
+    ///     .set_etag(ETagOwned::strong("v1")?)?
+    ///     .append_set_cookie(first)?
+    ///     .append_set_cookie(second)?;
+    ///
+    /// assert_eq!(
+    ///     Location::view(response.headers())?
+    ///         .expect("location")
+    ///         .to_str()?,
+    ///     "/v1/shelves/7"
+    /// );
+    /// assert_eq!(
+    ///     ETag::view(response.headers())?.expect("etag").opaque_tag(),
+    ///     b"v1"
+    /// );
+    /// assert_eq!(
+    ///     SetCookie::view(response.headers())?
+    ///         .expect("cookies")
+    ///         .iter()
+    ///         .count(),
+    ///     2
+    /// );
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn headers_mut(&mut self) -> &mut HeaderMap {
         &mut self.headers
     }

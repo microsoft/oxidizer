@@ -16,7 +16,7 @@ import '.anvil/anvil.just'
 # Repository-specific utilities outside Cargo Anvil.
 
 # Test feature combinations excluded by all-features and no-default-features runs.
-[arg("package", long, pattern='(?:compressors|fetch)')]
+[arg("package", long, pattern='(?:compressors|fetch|http_headers|http_headers_simd)')]
 [script("pwsh", "-NoProfile")]
 test-feature-regressions package: anvil-tool-rustc-validate-prereqs
     $ErrorActionPreference = 'Stop'
@@ -46,6 +46,20 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
                         'arty_native_tls_automatic_backend_builds: test'
                     )
                 }
+            )
+        }
+        'http_headers' {
+            $testArgs += @('--features', 'serde,headers-range', '--test', 'feature_boundaries', '--test', 'field_lines_iteration', '--test', 'range_invariants')
+            $requiredTests = @(
+                'core_types_work_without_any_header_family_features: test',
+                'core_types_round_trip_through_serde_without_http: test',
+                'range_family_round_trips_at_runtime: test'
+            )
+        }
+        'http_headers_simd' {
+            $testArgs += @('--features', 'test-util', '--test', 'test_util', '--test', 'scanner_boundaries', '--test', 'vector_lane_boundaries')
+            $requiredTests = @(
+                'test_util_exports_backend_queries_and_thresholds: test'
             )
         }
     }

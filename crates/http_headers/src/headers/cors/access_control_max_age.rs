@@ -41,8 +41,9 @@ pub struct AccessControlMaxAge {
 /// Owned value for the `Access-Control-Max-Age` header.
 ///
 /// The field value carries nothing but a delta-seconds count, so that count is
-/// all this type keeps: leading zeroes and surrounding whitespace are accepted
-/// when decoding and dropped, and encoding renders the canonical decimal.
+/// all this type keeps: leading zeroes, surrounding whitespace, and any caller
+/// sensitivity marker are dropped on decode, and encoding or Serde
+/// serialization renders the nonsensitive canonical decimal.
 ///
 /// # Specification
 ///
@@ -232,6 +233,20 @@ impl TryFrom<Duration> for AccessControlMaxAgeOwned {
 
     fn try_from(duration: Duration) -> Result<Self, Self::Error> {
         Self::from_duration(duration)
+    }
+}
+
+impl From<u64> for AccessControlMaxAgeOwned {
+    #[inline]
+    fn from(seconds: u64) -> Self {
+        Self::new(seconds)
+    }
+}
+
+impl From<AccessControlMaxAgeOwned> for u64 {
+    #[inline]
+    fn from(value: AccessControlMaxAgeOwned) -> Self {
+        value.seconds
     }
 }
 

@@ -46,10 +46,10 @@ allowed_external_types = [
 [package.metadata.docs.rs]
 all-features = true
 
-# `testing_aids::init_tracing!` expands to `#[::ctor::ctor]`. cargo-machete does not scan
-# macro expansions, so it reports `ctor` as unused.
+# `testing_aids::init_tracing!` expands to `#[::ctor::ctor]`, and doctests use
+# `http_headers`. cargo-machete does not scan macro expansions or doctests.
 [package.metadata.cargo-machete]
-ignored = ["ctor"]
+ignored = ["ctor", "http_headers"]
 
 [package.metadata.anvil.examples]
 # These examples need explicit client certificates and command-line arguments.
@@ -180,6 +180,14 @@ future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["executor", "std"] }
 http_compression = { path = "../http_compression", features = ["brotli", "deflate", "gzip", "zstd"] }
 http_extensions = { path = "../http_extensions", features = ["test-util", "json"] }
+http_headers = { path = "../http_headers", features = [
+    "http",
+    "headers-authorization",
+    "headers-etag",
+    "headers-location",
+    "headers-set-cookie",
+    "headers-user-agent",
+] }
 hyper-util = { workspace = true, features = ["tokio", "http1", "http2", "client-legacy"] }
 insta = { workspace = true }
 native-tls = { workspace = true, features = ["alpn"] }

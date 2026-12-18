@@ -3,6 +3,7 @@
 
 //! Opaque repeated `Set-Cookie` field-line storage.
 
+use std::iter::FusedIterator;
 use std::str::FromStr;
 use std::{fmt, slice, vec};
 
@@ -101,6 +102,188 @@ impl fmt::Debug for SetCookieView<'_> {
     }
 }
 
+/// Borrowed iterator over the field values stored in [`SetCookieOwned`].
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{SetCookieIter, SetCookieOwned};
+///
+/// let mut cookies = SetCookieOwned::new();
+/// cookies.push_str("a=1")?;
+/// let mut iter: SetCookieIter<'_> = cookies.iter();
+/// assert_eq!(iter.len(), 1);
+/// assert_eq!(iter.next().map(|v| v.as_bytes()), Some(b"a=1".as_slice()));
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
+#[derive(Clone)]
+pub struct SetCookieIter<'a>(slice::Iter<'a, FieldValue>);
+
+impl fmt::Debug for SetCookieIter<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SetCookieIter").field("remaining", &self.0.len()).finish()
+    }
+}
+
+impl<'a> Iterator for SetCookieIter<'a> {
+    type Item = &'a FieldValue;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for SetCookieIter<'_> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back()
+    }
+}
+
+impl ExactSizeIterator for SetCookieIter<'_> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl FusedIterator for SetCookieIter<'_> {}
+
+/// Mutable borrowed iterator over the field values stored in [`SetCookieOwned`].
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::FieldSensitivity;
+/// use http_headers::headers::{SetCookieIterMut, SetCookieOwned};
+///
+/// let mut cookies = SetCookieOwned::new();
+/// cookies.push_str("a=1")?;
+/// let mut iter: SetCookieIterMut<'_> = cookies.iter_mut();
+/// assert_eq!(iter.len(), 1);
+/// iter.for_each(|cookie| cookie.set_sensitivity(FieldSensitivity::Sensitive));
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
+pub struct SetCookieIterMut<'a>(slice::IterMut<'a, FieldValue>);
+
+impl fmt::Debug for SetCookieIterMut<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SetCookieIterMut").field("remaining", &self.0.len()).finish()
+    }
+}
+
+impl<'a> Iterator for SetCookieIterMut<'a> {
+    type Item = &'a mut FieldValue;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for SetCookieIterMut<'_> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back()
+    }
+}
+
+impl ExactSizeIterator for SetCookieIterMut<'_> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl FusedIterator for SetCookieIterMut<'_> {}
+
+enum SetCookieIntoIterInner {
+    One(Option<FieldValue>),
+    Many(vec::IntoIter<FieldValue>),
+}
+
+/// Owning iterator over the field values stored in [`SetCookieOwned`].
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::FieldValue;
+/// use http_headers::headers::{SetCookieIntoIter, SetCookieOwned};
+///
+/// let mut cookies = SetCookieOwned::new();
+/// cookies.push_str("a=1")?;
+/// let mut iter: SetCookieIntoIter = cookies.into_iter();
+/// assert_eq!(iter.len(), 1);
+/// assert_eq!(
+///     iter.next().as_ref().map(FieldValue::as_bytes),
+///     Some(b"a=1".as_slice())
+/// );
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
+pub struct SetCookieIntoIter(SetCookieIntoIterInner);
+
+impl fmt::Debug for SetCookieIntoIter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SetCookieIntoIter").field("remaining", &self.len()).finish()
+    }
+}
+
+impl Iterator for SetCookieIntoIter {
+    type Item = FieldValue;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.0 {
+            SetCookieIntoIterInner::One(value) => value.take(),
+            SetCookieIntoIterInner::Many(iter) => iter.next(),
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.0 {
+            SetCookieIntoIterInner::One(value) => {
+                let len = usize::from(value.is_some());
+                (len, Some(len))
+            }
+            SetCookieIntoIterInner::Many(iter) => iter.size_hint(),
+        }
+    }
+}
+
+impl DoubleEndedIterator for SetCookieIntoIter {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        match &mut self.0 {
+            SetCookieIntoIterInner::One(value) => value.take(),
+            SetCookieIntoIterInner::Many(iter) => iter.next_back(),
+        }
+    }
+}
+
+impl ExactSizeIterator for SetCookieIntoIter {
+    #[inline]
+    fn len(&self) -> usize {
+        match &self.0 {
+            SetCookieIntoIterInner::One(value) => usize::from(value.is_some()),
+            SetCookieIntoIterInner::Many(iter) => iter.len(),
+        }
+    }
+}
+
+impl FusedIterator for SetCookieIntoIter {}
+
 impl SetCookieOwned {
     /// Creates an empty collection.
     ///
@@ -159,8 +342,8 @@ impl SetCookieOwned {
     /// assert_eq!(cookies.len(), 1);
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn push_str(&mut self, value: &str) -> Result<(), DecodeError> {
-        let value = match FieldValue::from_str(value) {
+    pub fn push_str(&mut self, value: impl AsRef<str>) -> Result<(), DecodeError> {
+        let value = match FieldValue::from_str(value.as_ref()) {
             Ok(value) => value,
             Err(_invalid) => return Err(super::invalid_syntax(&FieldName::SetCookie)),
         };
@@ -177,8 +360,8 @@ impl SetCookieOwned {
     /// assert!(cookies.iter().any(|cookie| cookie == "a=1"));
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn iter(&self) -> slice::Iter<'_, FieldValue> {
-        self.values.iter()
+    pub fn iter(&self) -> SetCookieIter<'_> {
+        SetCookieIter(self.values.iter())
     }
 
     /// Mutably iterates the stored field values.
@@ -198,8 +381,8 @@ impl SetCookieOwned {
     ///     .for_each(|cookie| cookie.set_sensitivity(FieldSensitivity::Sensitive));
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn iter_mut(&mut self) -> slice::IterMut<'_, FieldValue> {
-        self.values.iter_mut()
+    pub fn iter_mut(&mut self) -> SetCookieIterMut<'_> {
+        SetCookieIterMut(self.values.iter_mut())
     }
 
     /// Returns the number of cookie field values.
@@ -230,19 +413,24 @@ impl SetCookieOwned {
     }
 
     pub(crate) fn into_sensitive_encoded_values(self) -> Result<crate::sink::EncodedValues, InsertError> {
-        fn restore_sensitivity(mut value: FieldValue) -> FieldValue {
-            value.set_sensitive(true);
-            value
-        }
-
-        if self.values.iter().any(FieldValue::is_empty) {
-            return Err(InsertError::new(InsertErrorKind::InvalidValue));
-        }
-
         Ok(match self.values {
             FieldLinesIter::Empty => crate::sink::EncodedValues::new(),
-            FieldLinesIter::One(value) => crate::sink::EncodedValues::single(restore_sensitivity(value)),
-            FieldLinesIter::Many(values) => crate::sink::EncodedValues::from_vec(values.into_iter().map(restore_sensitivity).collect()),
+            FieldLinesIter::One(mut value) => {
+                if value.is_empty() {
+                    return Err(InsertError::new(InsertErrorKind::InvalidValue));
+                }
+                value.set_sensitive(true);
+                crate::sink::EncodedValues::single(value)
+            }
+            FieldLinesIter::Many(mut values) => {
+                for value in &mut values {
+                    if value.is_empty() {
+                        return Err(InsertError::new(InsertErrorKind::InvalidValue));
+                    }
+                    value.set_sensitive(true);
+                }
+                crate::sink::EncodedValues::from_vec(values)
+            }
         })
     }
 }
@@ -354,28 +542,32 @@ impl<'a> SetCookieView<'a> {
 
 impl<'a> IntoIterator for &'a SetCookieOwned {
     type Item = &'a FieldValue;
-    type IntoIter = slice::Iter<'a, FieldValue>;
+    type IntoIter = SetCookieIter<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.values.iter()
+        self.iter()
     }
 }
 
 impl<'a> IntoIterator for &'a mut SetCookieOwned {
     type Item = &'a mut FieldValue;
-    type IntoIter = slice::IterMut<'a, FieldValue>;
+    type IntoIter = SetCookieIterMut<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.values.iter_mut()
+        self.iter_mut()
     }
 }
 
 impl IntoIterator for SetCookieOwned {
     type Item = FieldValue;
-    type IntoIter = vec::IntoIter<FieldValue>;
+    type IntoIter = SetCookieIntoIter;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.values.into_vec().into_iter()
+        SetCookieIntoIter(match self.values {
+            FieldLinesIter::Empty => SetCookieIntoIterInner::One(None),
+            FieldLinesIter::One(value) => SetCookieIntoIterInner::One(Some(value)),
+            FieldLinesIter::Many(values) => SetCookieIntoIterInner::Many(values.into_iter()),
+        })
     }
 }
 

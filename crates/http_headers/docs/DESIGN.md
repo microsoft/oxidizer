@@ -82,15 +82,22 @@ according to the typed header's grammar rather than being confused with
 absence. Slice, borrowed, and `http::HeaderMap` constructors return `None` when
 given no lines.
 
-Custom sources are bounded at the shared decode boundary: one field name may
-contribute at most 64 KiB across at most 128 field lines, and one delimited
-decode may yield at most 1,024 list items. Owned decoding checks the byte and
-line budgets before copying source data, while `DelimitedItems` applies the
-item budget before yielding another item. Specialized list parsers invoke the
-same `FieldLines` item-budget check before their optimized scans. Opaque
-single-value parsers do not interpret delimiters as list members. The
+Custom sources are bounded by built-in typed decoders, `SingleValueField`, and
+`DelimitedItems` (`comma_items`/`semicolon_items`): one field name may
+contribute at most 64 KiB across at most 128 field lines, raw bytes from
+`Repr::Single` and `Repr::Borrowed` must satisfy HTTP field-value grammar, and
+one delimited decode may yield at most 1,024 list items. Owned decoding checks
+the byte and line budgets before copying source data, while `DelimitedItems`
+applies the item budget before yielding another item. Specialized list parsers
+invoke the same `FieldLines` item-budget check before their optimized scans.
+Opaque single-value parsers do not interpret delimiters as list members. The
 `http::HeaderMap` representation is exempt because that adapter exposes
-already validated values and is not a custom `FieldSource`.
+already validated values and is not a custom `FieldSource`. Raw `FieldLines`
+accessors (`exactly_one`, `iter`, `repeated`) return the underlying source
+bytes without performing these checks; manual downstream `Field`
+implementations that read raw lines directly rather than using
+`SingleValueField` or `DelimitedItems` are responsible for enforcing byte
+validity and source budgets themselves.
 
 Validated `FieldValue` slices supplied by custom sources remain subject to the
 same budgets. A budget rejection is `DecodeErrorKind::SourceLimitExceeded`,
@@ -226,7 +233,11 @@ as a Unicode string.
 - **Conditional requests and dates:** entity-tag lists preserve wildcard and
   weak/strong semantics. HTTP dates accept the three recipient date formats;
   semantic constructors emit IMF-fixdate. `If-Range` accepts only a strong
-  entity tag or an HTTP date.
+  entity tag or an HTTP date. To keep decoding deterministic without consulting
+  a wall clock and aligned with `SystemTime` / `httpdate`, two RFC 9110 §5.6.7
+  edge cases are intentionally fixed: RFC 850 two-digit years use `httpdate`'s
+  fixed `1970..=2069` pivot rather than a rolling 50-year future window, and
+  `:60` leap seconds are rejected.
 - **Ranges:** byte-range and content-range components are parsed without
   flattening field lines. Unknown syntactically valid range units remain
   visible rather than being rewritten as bytes.
@@ -317,14 +328,23 @@ Immutable iteration preserves validity, but `iter_mut` and
 nonemptiness before changing the sink and restore cookie sensitivity.
 An empty collection remains valid; it is an empty stored entry that fails.
 
-**Built-in descriptors forward essential `Field` operations.** Every built-in
-descriptor exposes inherent `view`, `owned`, `insert`, and `remove` methods so
-callers can discover and invoke its essential operations without importing the
-`Field` trait. These methods are generated from the same built-in field list
-and delegate directly to `Field`, keeping their behavior and signatures tied
-to the trait implementation instead of maintaining hand-written duplicates.
-`Field` remains the generic contract and the extension point for downstream
-field descriptors.
+**`bytes::Bytes` is an intentional unconditional interoperability type.**
+`FieldValue` exposes zero-copy conversions with `bytes::Bytes` (`from_shared`,
+`into_shared`, `TryFrom<Bytes>`, and `From<FieldValue> for Bytes`) without a
+Cargo feature gate. `bytes` 1.x is a stable, ubiquitous Rust networking buffer
+vocabulary type (also shared with `http` and async HTTP stacks) and is
+explicitly allowlisted in `package.metadata.anvil` / `allowed_external_types`.
+Making `bytes` optional would fragment `FieldValue`'s core shared-buffer API
+without reducing dependencies for typical HTTP callers.
+
+**Built-in descriptors forward all `Field` operations.** Every built-in
+descriptor exposes inherent `name`, `view`, `view_with`, `owned`, `owned_with`,
+`insert`, and `remove` methods so callers can discover and invoke its
+operations without importing the `Field` trait. These methods are generated
+from the same built-in field list and delegate directly to `Field`, keeping
+their behavior and signatures tied to the trait implementation instead of
+maintaining hand-written duplicates. `Field` remains the generic contract and
+the extension point for downstream field descriptors.
 
 **Type names follow RFC 9110; the crate name follows common usage.** RFC 9110
 calls the genus a *field*: a field has a field name and a field value, and a

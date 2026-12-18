@@ -45,7 +45,6 @@
 //! # #[cfg(all(feature = "http", feature = "headers-all"))]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! use http::HeaderMap;
-//! use http_headers::Field;
 //! use http_headers::headers::{ContentType, UserAgent};
 //!
 //! // create a HeaderMap to show how to read from it
@@ -60,7 +59,7 @@
 //! );
 //!
 //! if let Some(agent) = UserAgent::view(&headers)? {
-//!     assert_eq!(agent.as_str()?, "example-client/1.0");
+//!     assert_eq!(agent.to_str()?, "example-client/1.0");
 //! }
 //!
 //! if let Some(content_type) = ContentType::view(&headers)? {
@@ -85,7 +84,6 @@
 //! # #[cfg(all(feature = "http", feature = "headers-all"))]
 //! # fn main() -> Result<(), http_headers::DecodeError> {
 //! use http::HeaderMap;
-//! use http_headers::Field;
 //! use http_headers::headers::UserAgent;
 //!
 //! let mut headers = HeaderMap::new();
@@ -194,7 +192,6 @@
 //! # #[cfg(all(feature = "http", feature = "headers-all"))]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! use http::HeaderMap;
-//! use http_headers::Field;
 //! use http_headers::headers::UserAgent;
 //!
 //! let mut incoming = HeaderMap::new();
@@ -221,7 +218,6 @@
 //! # #[cfg(all(feature = "http", feature = "headers-all"))]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! use http::HeaderMap;
-//! use http_headers::Field;
 //! use http_headers::headers::{UserAgent, UserAgentOwned};
 //!
 //! let mut headers = HeaderMap::new();
@@ -243,7 +239,6 @@
 //! # #[cfg(all(feature = "http", feature = "headers-all"))]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! use http::HeaderMap;
-//! use http_headers::Field;
 //! use http_headers::headers::{SetCookie, SetCookieOwned};
 //!
 //! let mut cookies = SetCookieOwned::new();
@@ -265,8 +260,13 @@
 //! struct, [`FieldName`], [`FieldValue`], and [`sink::EncodedValues`].
 //! Headers serialize as an ordered sequence of physical field values and
 //! deserialize through relaxed validation, which includes strict syntax and
-//! the documented interoperability deviations. This preserves round trips for
-//! every owned value produced by the public API:
+//! the documented interoperability deviations. Typed header deserialization
+//! enforces the custom-source decode budgets (64 KiB total bytes, 128 lines,
+//! and 1,024 list items), so owned values within those limits round-trip
+//! losslessly while larger values constructed directly or decoded from
+//! `http::HeaderMap` serialize cleanly and fail deserialization with
+//! [`DecodeErrorKind::SourceLimitExceeded`]. Raw [`FieldValue`] and
+//! [`sink::EncodedValues`] are exempt from those budgets:
 //!
 //! ```rust
 //! # #[cfg(all(feature = "serde", feature = "headers-all"))]
@@ -332,8 +332,8 @@
 //! ```rust
 //! # #[cfg(all(feature = "http", feature = "headers-all"))]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use http_headers::DecodeMode;
 //! use http_headers::headers::AcceptEncoding;
-//! use http_headers::{DecodeMode, Field};
 //!
 //! let mut headers = http::HeaderMap::new();
 //! headers.insert(
@@ -363,7 +363,6 @@
 //! # #[cfg(all(feature = "http", feature = "headers-all"))]
 //! # fn main() -> Result<(), http_headers::DecodeError> {
 //! use http::HeaderMap;
-//! use http_headers::Field;
 //! use http_headers::headers::{Authorization, Basic, BasicCredentials};
 //!
 //! let mut headers = HeaderMap::new();
@@ -476,6 +475,15 @@
 //! Disable default features to use only the core source, sink, name, and value
 //! APIs, then enable only the header families an application needs.
 //!
+//! ## Public dependency policy
+//!
+//! [`FieldValue`] intentionally exposes unconditional conversions with
+//! [`bytes::Bytes`](https://docs.rs/bytes/latest/bytes/struct.Bytes.html)
+//! (`FieldValue::from_shared`, `FieldValue::into_shared`, `TryFrom<Bytes>`, and
+//! `From<FieldValue> for Bytes`) as a stable 1.x ecosystem interoperability type
+//! for zero-copy shared header buffers. Integration with the `http` and `serde`
+//! crates remains opt-in behind their respective Cargo features.
+//!
 //! # What about trailers?
 //!
 //! Although this crate is named `http_headers`, it fully supports trailers as well.
@@ -536,7 +544,7 @@ pub use decode_error::{DecodeError, DecodeErrorKind};
 #[doc(inline)]
 pub use field::{DecodeMode, Field, SingleValueField};
 #[doc(inline)]
-pub use field_name::{FieldName, InvalidFieldName};
+pub use field_name::{CustomFieldName, FieldName, InvalidFieldName};
 #[doc(inline)]
 pub use field_value::{FieldValue, FieldValueRef, InvalidFieldValue};
 #[doc(inline)]

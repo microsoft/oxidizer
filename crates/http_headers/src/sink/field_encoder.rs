@@ -18,7 +18,6 @@ use crate::{FieldValue, FieldValueRef};
 /// assert!(!FieldSensitivity::NonSensitive.is_sensitive());
 /// assert!(FieldSensitivity::Sensitive.is_sensitive());
 /// ```
-#[cfg_attr(any(test, feature = "serde"), derive(serde::Deserialize, serde::Serialize))]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FieldSensitivity {
     /// The value may be logged or displayed normally.
@@ -33,6 +32,7 @@ impl FieldSensitivity {
     }
 
     /// Returns whether the value is sensitive.
+    #[inline]
     #[must_use]
     pub const fn is_sensitive(self) -> bool {
         matches!(self, Self::Sensitive)
@@ -171,19 +171,9 @@ pub trait FieldEncodeOutput {
     /// # Errors
     ///
     /// Returns an error when the destination cannot retain the value.
-    fn push_u64(&mut self, mut value: u64) -> Result<(), InsertError> {
-        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Every returned digit is overwritten before reading; changing the fill byte or adding an unused leading storage slot cannot change serialization")]
-        let mut storage = [0_u8; 20];
-        let mut start = storage.len();
-        loop {
-            start -= 1;
-            storage[start] = b'0' + (value % 10) as u8;
-            value /= 10;
-            if value == 0 {
-                break;
-            }
-        }
-        let digits = &storage[start..];
+    fn push_u64(&mut self, value: u64) -> Result<(), InsertError> {
+        let mut buffer = itoa::Buffer::new();
+        let digits = buffer.format(value).as_bytes();
         let mut writer = self.begin_value(digits.len(), FieldSensitivity::NonSensitive)?;
         writer.write_bytes(digits)?;
         writer.finish()
