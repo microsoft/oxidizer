@@ -56,26 +56,6 @@ fn reserve_exact_size() {
     let view2 = buf2.consume_all();
     assert_eq!(view1, b"exact");
     assert_eq!(view2, b"other");
-
-    // Verify `alloc_uninit_slice_arc(min_bytes)` passes exact `min_bytes` (neither `min_bytes - 1`
-    // nor `min_bytes + 1`): in a single bump chunk, the allocation stride for 65 bytes must
-    // strictly exceed the allocation stride for 64 bytes (since 64 is aligned to the chunk's
-    // Arc header alignment, `64 + 1` crosses an alignment boundary while `65 - 1` drops below it).
-    let arena_stride = Arena::builder().with_capacity(64 * 1024).build();
-    let mut b64_a = arena_stride.reserve(64);
-    let mut b64_b = arena_stride.reserve(64);
-    let mut b65_a = arena_stride.reserve(65);
-    let mut b65_b = arena_stride.reserve(65);
-    let p64_a = b64_a.first_unfilled_slice().as_ptr().addr();
-    let p64_b = b64_b.first_unfilled_slice().as_ptr().addr();
-    let p65_a = b65_a.first_unfilled_slice().as_ptr().addr();
-    let p65_b = b65_b.first_unfilled_slice().as_ptr().addr();
-    let stride_64 = p64_b.abs_diff(p64_a);
-    let stride_65 = p65_b.abs_diff(p65_a);
-    assert!(
-        stride_65 > stride_64,
-        "65-byte arena reserve stride ({stride_65}) must exceed 64-byte stride ({stride_64})"
-    );
 }
 
 #[test]

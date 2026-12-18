@@ -56,3 +56,27 @@ impl<A: Allocator + Clone + Send + Sync + 'static> Arena<A> {
         unsafe { BytesBuf::from_raw_owner_mut(arc, ptr, min_bytes) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserve_allocates_exact_requested_slice_length_in_bump_chunk() {
+        let arena = Arena::builder().with_capacity(64 * 1024).build();
+        let mut b64_a = arena.reserve(64);
+        let mut b64_b = arena.reserve(64);
+        let mut b65_a = arena.reserve(65);
+        let mut b65_b = arena.reserve(65);
+        let p64_a = b64_a.first_unfilled_slice().as_ptr().addr();
+        let p64_b = b64_b.first_unfilled_slice().as_ptr().addr();
+        let p65_a = b65_a.first_unfilled_slice().as_ptr().addr();
+        let p65_b = b65_b.first_unfilled_slice().as_ptr().addr();
+        let stride_64 = p64_b.abs_diff(p64_a);
+        let stride_65 = p65_b.abs_diff(p65_a);
+        assert!(
+            stride_65 > stride_64,
+            "65-byte arena reserve stride ({stride_65}) must exceed 64-byte stride ({stride_64})"
+        );
+    }
+}

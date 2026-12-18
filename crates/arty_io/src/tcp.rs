@@ -566,7 +566,7 @@ impl TcpReadHalf {
     /// Converts this read half into a pipelined [`TcpConcurrentReader`].
     ///
     /// Keeps up to `in_flight` receive buffers pre-posted simultaneously for high-throughput
-    /// bulk downloads; see [`TcpConcurrentReader`] for the memory-vs-bandwidth tradeoff.
+    /// bulk downloads; see [`TcpConcurrentReader`] for the memory-vs-bandwidth trade-off.
     #[must_use]
     pub fn into_concurrent(self, in_flight: usize) -> TcpConcurrentReader {
         let inner = match self.inner {

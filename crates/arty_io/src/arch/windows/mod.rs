@@ -2147,6 +2147,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "exercises Windows RIO kernel syscalls unsupported by Miri")]
     fn rio_split_rx_tx_pools_prevent_rx_starvation_and_preserve_zero_copy() {
         let runtime = Runtime::builder().build().unwrap();
         runtime
