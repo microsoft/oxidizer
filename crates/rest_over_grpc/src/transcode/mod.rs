@@ -20,7 +20,7 @@ pub use error::TranscodeError;
 use field_deserializer::FieldDeserializer;
 use field_serializer::{FieldSerError, FieldSerializer};
 #[cfg(any(test, feature = "build"))]
-pub(crate) use overlay::normalized_key;
+pub(crate) use overlay::{is_special_float_name, normalized_key};
 #[doc(inline)]
 pub use request_body_kind::RequestBodyKind;
 #[doc(inline)]
@@ -80,12 +80,26 @@ use crate::path::{MAX_QUERY_BYTES, MAX_QUERY_KEY_BYTES, MAX_QUERY_PAIRS};
 /// # Ok::<(), rest_over_grpc::codegen_helpers::TranscodeError>(())
 /// ```
 pub fn decode_request<T: DeserializeOwned>(query: &[(&str, &str)], body: &[u8], body_kind: RequestBodyKind) -> Result<T, TranscodeError> {
+    decode_request_with_enums(query, body, body_kind, |_, _| None)
+}
+
+/// Decodes a request with a generated lookup for enum names that resemble floats.
+///
+/// # Errors
+///
+/// Returns the same errors as [`decode_request`].
+pub fn decode_request_with_enums<T: DeserializeOwned>(
+    query: &[(&str, &str)],
+    body: &[u8],
+    body_kind: RequestBodyKind,
+    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
+) -> Result<T, TranscodeError> {
     validate_query_budget(query)?;
     if let Some(result) = try_decode_fast(&body_kind, query, body) {
         return result;
     }
 
-    if let Some(result) = overlay::try_decode_overlay(&body_kind, query, body) {
+    if let Some(result) = overlay::try_decode_overlay(&body_kind, query, body, enum_number) {
         return result;
     }
 

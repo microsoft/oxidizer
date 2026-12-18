@@ -261,7 +261,8 @@ fn request_field_conflicts_are_checked_per_message_for_both_spellings() {
     decode("other", "bookid").unwrap();
     for (name, json_name, key) in [("other", "book_Id", "bookId"), ("record_Key", "other", "recordKey")] {
         let error = decode(name, json_name).unwrap_err();
-        assert!(error.is_malformed(), "{error}");
+        assert!(!error.is_malformed(), "{error}");
+        assert!(error.is_request_field_conflict(), "{error}");
         let detail = error.to_string();
         for expected in ["GetBook", "demo.api.Nested", "book_id", name, key] {
             assert!(detail.contains(expected), "{detail}");

@@ -14,7 +14,7 @@ use rest_over_grpc_tests::tonic_bridge::bridge_path_fixture::{bridge_paths, othe
 use tonic::{Request, Response, Status};
 
 use self::bridge_paths::AbcServiceXRestBridge;
-use self::other::{State, Thing};
+use self::other::Thing;
 use super::unary;
 
 mod descriptor {
@@ -90,62 +90,4 @@ fn descriptor_dispatches_across_packages_and_escaped_traits() {
         reply(&dispatcher, "POST", "/v1/keyword-service"),
         serde_json::json!({"value": "keyword"})
     );
-}
-
-// The five manual services share the same tonic RPC. Only the package defines
-// `Input`, and only the dispatcher's parent imports `State`.
-macro_rules! package {
-    ($module:ident, $server:ident, $service:ident, $bridge_module:ident, $bridge:ident) => {
-        #[allow(
-            non_camel_case_types,
-            dead_code,
-            clippy::renamed_function_params,
-            clippy::needless_pass_by_value,
-            clippy::unnecessary_wraps,
-            reason = "generated fixture includes Library_0 and unused bridge constructors"
-        )]
-        mod $module {
-            pub(super) use super::Thing as Input;
-            mod $server {
-                pub(super) use super::super::bridge_paths::self__server::Self_ as $service;
-            }
-            include!(concat!(env!("OUT_DIR"), "/manual_bridge/", stringify!($module), ".rest.rs"));
-            pub(super) use $bridge_module::$bridge as Bridge;
-        }
-    };
-}
-
-package!(a, library_server, Library, __rest_over_grpc_bridge_Library, LibraryRestBridge);
-package!(b, library_server, Library, __rest_over_grpc_bridge_Library, LibraryRestBridge);
-package!(c, library0_server, Library0, __rest_over_grpc_bridge_Library_0, Library_0RestBridge);
-package!(t, t_server, T, __rest_over_grpc_bridge_T, TRestBridge);
-package!(g, g_server, G, __rest_over_grpc_bridge_G, GRestBridge);
-
-mod manual {
-    use super::{a, b, c, g, t};
-
-    include!(concat!(env!("OUT_DIR"), "/manual_bridge/transcoder.rest.rs"));
-}
-
-#[test]
-fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
-    let dispatcher = manual::Transcoder::new(
-        a::Bridge::externally_authenticated(Handler("first")),
-        b::Bridge::externally_authenticated(Handler("second")),
-        c::Bridge::externally_authenticated(Handler("natural")),
-        t::Bridge::externally_authenticated(Handler("type")),
-        g::Bridge::externally_authenticated(Handler("guard")),
-    );
-    for (path, handler) in [
-        ("/a/ACTIVE", "first"),
-        ("/b/ACTIVE", "second"),
-        ("/c/ACTIVE", "natural"),
-        ("/t/ACTIVE", "type"),
-        ("/g/ACTIVE", "guard"),
-    ] {
-        assert_eq!(
-            reply(&dispatcher, "GET", path),
-            serde_json::json!({"value": handler, "state": "ACTIVE"})
-        );
-    }
 }

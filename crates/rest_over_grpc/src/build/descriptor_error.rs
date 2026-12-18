@@ -41,6 +41,10 @@ enum DescriptorErrorKind {
         rpc: String,
         detail: String,
     },
+    RequestFieldConflict {
+        rpc: String,
+        detail: String,
+    },
     NoPattern {
         rpc: String,
     },
@@ -77,6 +81,13 @@ impl DescriptorError {
         Self::new(DescriptorErrorKind::Malformed {
             rpc: rpc.to_owned(),
             detail: detail.to_owned(),
+        })
+    }
+
+    pub(crate) fn request_field_conflict(rpc: &str, detail: String) -> Self {
+        Self::new(DescriptorErrorKind::RequestFieldConflict {
+            rpc: rpc.to_owned(),
+            detail,
         })
     }
 
@@ -121,6 +132,12 @@ impl DescriptorError {
         matches!(self.kind, DescriptorErrorKind::Malformed { .. })
     }
 
+    /// Whether distinct request fields have conflicting normalized names.
+    #[must_use]
+    pub fn is_request_field_conflict(&self) -> bool {
+        matches!(self.kind, DescriptorErrorKind::RequestFieldConflict { .. })
+    }
+
     /// Whether an RPC's `google.api.http` annotation carried no URL pattern.
     #[must_use]
     pub fn is_missing_pattern(&self) -> bool {
@@ -162,6 +179,9 @@ impl fmt::Display for DescriptorError {
             }
             DescriptorErrorKind::Malformed { rpc, detail } => {
                 write!(f, "RPC `{rpc}` has a malformed http annotation: {detail}")
+            }
+            DescriptorErrorKind::RequestFieldConflict { rpc, detail } => {
+                write!(f, "RPC `{rpc}` has conflicting request fields: {detail}")
             }
             DescriptorErrorKind::NoPattern { rpc } => {
                 write!(f, "RPC `{rpc}` http annotation has no URL pattern")
@@ -211,15 +231,17 @@ mod tests {
         let errors = [
             DescriptorError::decode(prost_reflect::DescriptorPool::decode(&[0xff][..]).unwrap_err()),
             DescriptorError::malformed("Rpc", "detail"),
+            DescriptorError::request_field_conflict("Rpc", "detail".into()),
             DescriptorError::no_pattern("Rpc"),
             DescriptorError::streaming("pkg.Svc.Rpc"),
             DescriptorError::template("Rpc", "bad", template_source),
             DescriptorError::unknown_field("Rpc", "body", "field", "pkg.Msg"),
             DescriptorError::io(io::Error::other("disk full")),
         ];
-        let predicates: [fn(&DescriptorError) -> bool; 7] = [
+        let predicates: [fn(&DescriptorError) -> bool; 8] = [
             DescriptorError::is_decode,
             DescriptorError::is_malformed,
+            DescriptorError::is_request_field_conflict,
             DescriptorError::is_missing_pattern,
             DescriptorError::is_streaming,
             DescriptorError::is_invalid_template,

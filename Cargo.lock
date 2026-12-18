@@ -5046,6 +5046,7 @@ dependencies = [
  "axum-core",
  "base64 0.23.1",
  "bytes",
+ "foldhash 0.2.0",
  "futures",
  "futures-core",
  "futures-util",
@@ -5111,6 +5112,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "http_path_template",
+ "hyper-util",
  "matchit 0.9.2",
  "metabench",
  "pbjson",
@@ -5123,10 +5125,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tokio-stream",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+ "tower",
  "tower-service",
 ]
 

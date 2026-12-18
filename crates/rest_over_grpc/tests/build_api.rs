@@ -67,16 +67,36 @@ impl Drop for ScratchDir {
 }
 
 #[test]
-fn scratch_directories_are_fresh_and_cleaned_up() {
-    let old_path = {
-        let old = ScratchDir::new("owned");
-        std::fs::write(old.join("stale.rest.rs"), "stale").unwrap();
-        let fresh = ScratchDir::new("owned");
-        assert_ne!(old.0, fresh.0);
-        assert!(!fresh.join("stale.rest.rs").exists());
-        old.0.clone()
-    };
-    assert!(!old_path.exists());
+fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
+    let services = [
+        ("a", "Library", "library_0_"),
+        ("b", "Library", "library_1"),
+        ("c", "Library_0", "library_0"),
+        ("t", "T", "t"),
+        ("g", "G", "g"),
+    ];
+    let mut generator = Generator::new();
+    for (module, name, _) in services {
+        let mapping = rule("KeywordService", HttpMethod::GET, &format!("/{module}/{{state}}")).path_field_enum("state", "super :: State");
+        let mut service = ServiceDefinition::new(name, None);
+        service
+            .set_module_name(module)
+            .add_method(mapping, "self :: Input", "self :: Input", None);
+        generator.add(service);
+    }
+    let (dispatcher, outputs) = generator.generate().unwrap();
+    let dispatcher = prettyplease::unparse(&syn::parse2(dispatcher).unwrap());
+    assert_eq!(outputs.len(), services.len());
+    let compact: String = dispatcher.split_whitespace().collect();
+    assert!(compact.contains("super::State::from_str_name"));
+    for (index, ((module, name, field), output)) in services.into_iter().zip(outputs).enumerate() {
+        assert!(dispatcher.contains(&format!("{field}: T{index},")), "{field}");
+        assert!(compact.contains(&format!("self.{field}.")), "{field}");
+        assert!(dispatcher.contains(&format!("{module}::Input")));
+        let bridge = prettyplease::unparse(&syn::parse2(output.tonic_bridge().unwrap().clone()).unwrap());
+        assert!(bridge.contains("super::Input"));
+        assert!(bridge.contains(&format!("super::{name} for {name}RestBridge")), "{name}");
+    }
 }
 
 fn rule(rpc: &str, method: HttpMethod, pattern: &str) -> HttpRule {

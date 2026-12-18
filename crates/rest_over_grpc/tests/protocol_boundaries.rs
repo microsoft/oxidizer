@@ -9,13 +9,32 @@ use futures::executor::block_on;
 use futures::{StreamExt, stream};
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use rest_over_grpc::codegen_helpers::{
-    QueryPairs, RequestBodyKind, ResponseBodyKind, decode_request, encode_frames, encode_response, parse_path_enum_value, parse_path_field,
-    parse_query, parse_reserved_path_enum_value, parse_reserved_path_field, split_query,
+    QueryPairs, RequestBodyKind, ResponseBodyKind, decode_request, decode_request_with_enums, encode_frames, encode_response,
+    parse_path_enum_value, parse_path_field, parse_query, parse_reserved_path_enum_value, parse_reserved_path_field, split_query,
 };
 use rest_over_grpc::handling::{Code, Context, Status};
 use rest_over_grpc::transcoding::{HttpResponse, StreamEncoding, StreamingResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+#[test]
+fn enum_lookup_uses_decoded_query_fields_and_charges_raw_bytes() {
+    let lookup = |key: &str, value: &str| match (key, value) {
+        ("genre name" | "genre", "INF") => Some("-2147483648"),
+        _ => None,
+    };
+    for key in ["genre+name", "genre%20name", "genre"] {
+        let query = format!("{key}=%49NF&pad=");
+        let query = format!("{query}{}", "x".repeat(16 * 1024 - query.len()));
+        let pairs = QueryPairs::parse_limited(&query).unwrap();
+        let result = decode_request_with_enums::<Value>(pairs.as_slice(), b"", RequestBodyKind::None, lookup).unwrap();
+        assert_eq!(result[if key == "genre" { "genre" } else { "genre name" }], i32::MIN);
+    }
+    for (key, value, part) in [("genre%zz", "INF", "name"), ("genre", "%zz", "value")] {
+        let error = decode_request_with_enums::<Value>(&[(key, value)], b"", RequestBodyKind::None, lookup).unwrap_err();
+        assert!(error.to_string().contains(&format!("query parameter {part}")), "{error}");
+    }
+}
 
 #[test]
 fn reserved_path_keeps_literal_plus_and_encoded_slash() {

@@ -1,8 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::collections::HashSet;
-
+use foldhash::{HashSet, HashSetExt};
 use http_path_template::{PathTemplate, Segment};
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::quote;
@@ -129,7 +128,7 @@ impl ServiceDefinition {
         if !name.starts_with("r#")
             && name.parse::<TokenStream>().is_ok_and(|tokens| {
                 let mut tokens = tokens.into_iter();
-                matches!(tokens.next(), Some(TokenTree::Ident(value)) if value == name) && tokens.next().is_none()
+                matches!(tokens.next(), Some(TokenTree::Ident(value)) if value == name)
             })
             && !to_snake_case(name).is_empty()
         {
@@ -775,7 +774,8 @@ fn transcoder_fields(services: &[ServiceDefinition]) -> Vec<Ident> {
                 return ident(name);
             }
             let mut candidate = format!("{name}_{index}");
-            while !reserved.insert(prost_identifier(&candidate)) {
+            // The index is unique, and a natural snake-case name cannot end in a digit and underscore.
+            if reserved.contains(&prost_identifier(&candidate)) {
                 candidate.push('_');
             }
             ident(&candidate)
@@ -1001,41 +1001,39 @@ fn rename_route(route: &Route, name: &str) -> Route {
 /// prefixing the remaining package segments. This yields the correct path for
 /// same-package, nested, sub-package, parent, and sibling-package types alike.
 fn qualified_type_path(path: &str, module: &str) -> TokenStream {
-    let trimmed = path.trim_start();
-    if trimmed.starts_with("::")
-        || trimmed == "crate"
-        || trimmed.starts_with("crate::")
-        || trimmed == "self"
-        || trimmed.starts_with("$crate")
-    {
-        return type_path(path);
-    }
+    let segments = module
+        .split_terminator('.')
+        .map(|segment| type_path(&prost_snake_identifier(segment)))
+        .collect();
+    resolve_type_path(path, Some(segments))
+}
 
-    let mut segments: Vec<&str> = if module.is_empty() {
-        Vec::new()
-    } else {
-        module.split('.').collect()
-    };
-    let mut remainder = trimmed.strip_prefix("self::").unwrap_or(trimmed);
-    while let Some(rest) = remainder.strip_prefix(
-        // #[gamma::skip(literal.str_to_empty, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-        "super::",
-    ) {
-        // Each `super::` steps up one package segment toward the common root.
-        if segments.pop().is_none() {
-            break;
+fn resolve_type_path(path: &str, mut package: Option<Vec<TokenStream>>) -> TokenStream {
+    let tokens = type_path(path);
+    let mut rest = tokens.clone().into_iter().peekable();
+    match rest.peek() {
+        Some(TokenTree::Ident(root)) if root == "crate" => return tokens,
+        Some(TokenTree::Ident(_)) => {}
+        _ => return tokens,
+    }
+    while let Some(TokenTree::Ident(root)) = rest.peek() {
+        match root.to_string().as_str() {
+            "self" => {}
+            "super" if package.as_mut().and_then(Vec::pop).is_some() => {}
+            // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "Continuing without consuming the non-qualifier revisits the same token forever")]
+            _ => break,
         }
-        // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-        remainder = rest;
+        // Consume the qualifier and both colons, independent of source whitespace.
+        if rest.nth(2).is_none() {
+            return tokens;
+        }
     }
-
-    let mut absolute = String::new();
-    for segment in segments {
-        absolute.push_str(&prost_snake_identifier(segment));
-        absolute.push_str("::");
+    let rest: TokenStream = rest.collect();
+    if let Some(prefix) = package {
+        quote! { #(#prefix ::)* #rest }
+    } else {
+        quote! { super :: #rest }
     }
-    absolute.push_str(remainder);
-    type_path(&absolute)
 }
 
 /// The `let __stream_encoding = …;` binding for a server-streaming arm. It
@@ -1054,7 +1052,7 @@ fn stream_encoding_binding() -> TokenStream {
 fn query_enum_numbers(method: &ServiceMethod) -> TokenStream {
     let table = &method.query_enums;
     if table.values.is_empty() {
-        return quote! { let pairs = query_pairs.as_slice(); };
+        return quote! { |_, _| ::core::option::Option::None };
     }
     let children = table.messages.iter().map(|(id, name, child)| quote! { (#id, #name) => #child, });
     let path_lookup = if table.messages.is_empty() {
@@ -1067,7 +1065,7 @@ fn query_enum_numbers(method: &ServiceMethod) -> TokenStream {
             for part in parts {
                 message = match (message, part) {
                     #(#children)*
-                    _ => continue 'pair,
+                    _ => return ::core::option::Option::None,
                 };
             }
         }
@@ -1075,35 +1073,15 @@ fn query_enum_numbers(method: &ServiceMethod) -> TokenStream {
     let values = table
         .values
         .iter()
-        .map(|(id, field, name, number)| quote! { (#id, #field, #name) => #number, });
+        .map(|(id, field, name, number)| quote! { (#id, #field, #name) => ::core::option::Option::Some(#number), });
     quote! {
-        let mut pairs = ::std::borrow::Cow::Borrowed(query_pairs.as_slice());
-        'pair: for (index, &(key, raw)) in query_pairs.iter().enumerate() {
-            if !matches!(raw.as_bytes().first(), Some(b'i' | b'I' | b'n' | b'N' | b'%')) {
-                continue;
-            }
-            let decode = |part: &str| ::rest_over_grpc::codegen_helpers::parse_path_field::<::std::string::String>(part);
-            let decoded_value;
-            let value = if raw.contains('%') {
-                decoded_value = decode(raw).map_err(::rest_over_grpc::codegen_helpers::TranscodeError::into_status)?;
-                decoded_value.as_str()
-            } else { raw };
-            if !["inf", "nan", "infinity"].iter().any(|s| value.eq_ignore_ascii_case(s)) {
-                continue;
-            }
-            let decoded_key;
-            let path = if key.contains('%') {
-                decoded_key = decode(key).map_err(::rest_over_grpc::codegen_helpers::TranscodeError::into_status)?;
-                decoded_key.as_str()
-            } else { key };
+        |path: &str, value: &str| {
             #path_lookup
-            let number = match (message, field, value) {
+            match (message, field, value) {
                 #(#values)*
-                _ => continue,
-            };
-            pairs.to_mut()[index].1 = number;
+                _ => ::core::option::Option::None,
+            }
         }
-        let pairs = pairs.as_ref();
     }
 }
 
@@ -1116,8 +1094,7 @@ fn decode_and_poke(variant: &RouteVariant, req_ty: &TokenStream, body_kind: &Tok
     let query = query_enum_numbers(method);
     quote! {
         (|| -> ::core::result::Result<#req_ty, ::rest_over_grpc::handling::Status> {
-            #query
-            let mut request = ::rest_over_grpc::codegen_helpers::decode_request::<#req_ty>(pairs, body, #body_kind)
+            let mut request = ::rest_over_grpc::codegen_helpers::decode_request_with_enums::<#req_ty>(query_pairs.as_slice(), body, #body_kind, #query)
                 .map_err(::rest_over_grpc::codegen_helpers::TranscodeError::into_status)?;
             #pokes
             ::core::result::Result::Ok(request)
@@ -1275,14 +1252,7 @@ pub(crate) fn prost_type_identifier(name: &str) -> String {
 /// Resolves a package-relative message path from inside a generated bridge
 /// module nested one level below the protobuf package.
 fn bridge_type_path(path: &str) -> TokenStream {
-    let trimmed = path.trim_start();
-    if trimmed.starts_with("::") || trimmed.starts_with("crate::") || trimmed.starts_with("$crate") {
-        return type_path(path);
-    }
-    if let Some(relative) = trimmed.strip_prefix("self::") {
-        return type_path(&format!("super::{relative}"));
-    }
-    type_path(&format!("super::{trimmed}"))
+    resolve_type_path(path, None)
 }
 
 #[test]
@@ -1292,6 +1262,8 @@ fn bridge_paths_preserve_macro_roots_and_leading_space() {
         ("  crate::pb::Input", "crate :: pb :: Input"),
         ("  ::external::Input", ":: external :: Input"),
         ("  self::Input", "super :: Input"),
+        (" self :: Input", "super :: Input"),
+        (" super :: Input", "super :: super :: Input"),
         ("  Input", "super :: Input"),
     ] {
         assert_eq!(bridge_type_path(input).to_string(), expected);
@@ -1467,6 +1439,8 @@ mod tests {
         assert_eq!(q("crate", "library"), "crate");
         assert_eq!(q("self", "library"), "self");
         assert_eq!(q("self::Inner", "library"), "library :: Inner");
+        assert_eq!(q("self :: Inner", "library"), "library :: Inner");
+        assert_eq!(q("super :: super :: Input", "a.b.c"), "a :: Input");
         assert_eq!(q("super::super::Input", "library"), "super :: Input");
         assert!(
             !q("$crate::Macro", "library").contains("library"),

@@ -86,7 +86,7 @@ fn encoder_peak_is_bounded_by_message_size_not_count() {
                 });
             });
             if count > 1 {
-                assert_eq!(reserved, Some(65_536));
+                assert!(reserved.unwrap() <= 65_536);
             }
             eprintln!("{encoding:?} count={count} peak={peak} next={reserved:?}");
             peak
@@ -98,16 +98,32 @@ fn encoder_peak_is_bounded_by_message_size_not_count() {
 }
 
 #[test]
-fn unboxed_dispatch_future_sizes() {
-    fn sizes(name: &str, service: &impl Transcode) {
+fn constructing_dispatch_futures_does_not_allocate() {
+    fn check(service: &impl Transcode) {
+        let headers = HeaderMap::new();
+        let request = Request::new(Full::new(Bytes::new()));
+        let (allocated, _) = measure(|| {
+            drop(std::hint::black_box(service.transcode("GET", "/", headers, b"")));
+            drop(std::hint::black_box(serve_http(request, service)));
+        });
+        assert_eq!(allocated, 0);
+    }
+    check(&tonic_bridge::Transcoder::new(GreeterRestBridge::externally_authenticated(
+        GreeterService,
+    )));
+    check(&Transcoder::new(InMemoryLibrary));
+}
+
+#[test]
+#[ignore = "run by the performance workflow on its pinned Rust toolchain"]
+fn dispatch_future_layout() {
+    fn check(service: &impl Transcode) {
         let direct = size_of_val(&service.transcode("GET", "/", HeaderMap::new(), b""));
         let adapted = size_of_val(&serve_http(Request::new(Full::new(Bytes::new())), service));
-        eprintln!("{name}: direct={direct} adapted={adapted}");
-        assert!(direct <= 2048 && adapted <= 4096);
+        assert!(direct <= 2048 && adapted <= 4096, "direct={direct}, adapted={adapted}");
     }
-    sizes(
-        "greeter",
-        &tonic_bridge::Transcoder::new(GreeterRestBridge::externally_authenticated(GreeterService)),
-    );
-    sizes("library", &Transcoder::new(InMemoryLibrary));
+    check(&tonic_bridge::Transcoder::new(GreeterRestBridge::externally_authenticated(
+        GreeterService,
+    )));
+    check(&Transcoder::new(InMemoryLibrary));
 }

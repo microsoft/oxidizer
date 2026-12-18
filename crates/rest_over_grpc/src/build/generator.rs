@@ -205,10 +205,13 @@ impl Generator {
 fn render_modules(outputs: Vec<GeneratedOutput>) -> std::io::Result<Vec<(String, String)>> {
     let mut by_module: Vec<(String, String)> = Vec::new();
     for output in outputs {
-        if output.module_name() == "transcoder" {
+        if output.module_name().eq_ignore_ascii_case("transcoder") {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "module `transcoder` conflicts with the dispatcher file `transcoder.rest.rs`",
+                format!(
+                    "module `{}` conflicts with the dispatcher file `transcoder.rest.rs`",
+                    output.module_name()
+                ),
             ));
         }
         let mut code = output.service_trait().to_string();
@@ -318,6 +321,19 @@ pub fn compile_fds(descriptor_set: impl AsRef<[u8]>, out_dir: impl AsRef<Path>) 
 mod tests {
     use super::*;
 
+    #[test]
+    fn invalid_names_fail_before_writing() {
+        for (name, module) in [("Bad Name", "safe"), ("Good", "Transcoder")] {
+            let mut service = ServiceDefinition::new(name, None);
+            service.set_module_name(module);
+            let error = Generator::new()
+                .add(service)
+                .write_with("unused", &mut |_, _| panic!("unexpected write"))
+                .unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        }
+    }
+
     #[cfg(any(test, feature = "build-openapi"))]
     #[test]
     fn render_failure_returns_before_invoking_any_output_writer() {
@@ -353,25 +369,27 @@ mod tests {
         let mut generator = Generator::builder()
             .emit_openapi_spec(Some(OpenApiInfo::new("fixture", "v1")))
             .build();
-        generator.add(service);
+        generator.add(ServiceDefinition::new("Manual", None)).add(service);
         let (_, outputs) = generator.generate().unwrap();
+        let mut spec = None;
         generator
             .write_with("unused", &mut |path, bytes| {
                 if path.ends_with("fixture.openapi.json") {
-                    assert_eq!(bytes, outputs[0].openapi_spec().unwrap().as_bytes());
+                    spec = Some(bytes.to_vec());
                 }
                 Ok(())
             })
             .unwrap();
+        assert_eq!(spec.unwrap(), outputs[1].openapi_spec().unwrap().as_bytes());
         let mut second = ServiceDefinition::new("Second", None);
         second.set_module_name("fixture");
         second.set_openapi(openapi.clone());
         generator.add(second);
-        for same_service in [false, true] {
-            if same_service {
+        for invalid in [None, Some(2), Some(1)] {
+            if let Some(index) = invalid {
                 openapi.add_operation(&route, &input, &input, false);
-                generator.services.truncate(1);
-                generator.services[0].set_openapi(openapi.clone());
+                generator.services.truncate(index + 1);
+                generator.services[index].set_openapi(openapi.clone());
             }
             let error = generator
                 .write_with("unused", &mut |_, _| panic!("conflict must precede writes"))
@@ -528,6 +546,7 @@ mod tests {
             .map(|op| op["operationId"].as_str().unwrap())
             .collect();
         assert_eq!(ids.len(), 4);
+        assert_eq!(ids, ["Lookup", "Lookup.2", "Lookup.3", "Lookup.4"]);
         assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
     }
 

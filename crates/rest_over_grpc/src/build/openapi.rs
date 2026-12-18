@@ -146,6 +146,7 @@ impl Builder {
 
     fn insert_operation(&mut self, path: &str, verb: &str, mut operation: Operation) {
         let canonical = self.path_names.resolve(path);
+        // #[gamma::skip(cond.always_true, reason = "Reassigning the original capture names only repeats work")]
         if canonical != path {
             let parameters = operation.parameters.iter_mut().filter(|p| p.location == "path");
             for (parameter, name) in parameters.zip(capture_names(canonical)) {
@@ -510,27 +511,23 @@ struct PathNames(BTreeMap<String, String>);
 
 impl PathNames {
     fn resolve<'a>(&'a mut self, path: &'a str) -> &'a str {
-        if !path.contains('{') {
+        let Some((prefix, captures)) = path.split_once('{') else {
             return path;
-        }
-        let mut shape = String::new();
-        let mut rest = path;
-        while let Some((literal, capture)) = rest.split_once('{') {
-            shape.push_str(literal);
+        };
+        let mut shape = prefix.to_owned();
+        for capture in captures.split('{') {
             shape.push_str("{}");
-            (_, rest) = capture
+            let (_, suffix) = capture
                 .split_once('}')
                 .expect("rendered OpenAPI captures always have a closing brace");
+            shape.push_str(suffix);
         }
-        shape.push_str(rest);
         self.0.entry(shape).or_insert_with(|| path.to_owned())
     }
 }
 
 fn capture_names(path: &str) -> impl Iterator<Item = &str> {
-    path.split('{')
-        .skip(1)
-        .filter_map(|capture| capture.split_once('}').map(|(name, _)| name))
+    path.split('{').filter_map(|capture| capture.split_once('}').map(|(name, _)| name))
 }
 
 /// A dot cannot occur in a proto RPC name, so suffixes cannot shadow another
@@ -804,6 +801,18 @@ impl Schema {
 #[cfg(all(test, not(miri)))]
 mod tests {
     #[test]
+    fn path_identity_preserves_capture_positions_and_literal_suffixes() {
+        let mut paths = PathNames::default();
+        for path in ["/a/{id}/b", "/a//b", "/a/{id}/c", "/a//b{id}", "/a/{id}/b{key}"] {
+            assert_eq!(paths.resolve(path), path);
+        }
+        assert_eq!(paths.resolve("/a/{other}/b"), "/a/{id}/b");
+        assert_eq!(paths.resolve("/a//b{other}"), "/a//b{id}");
+        assert_eq!(paths.resolve("/a/{x}/b{y}"), "/a/{id}/b{key}");
+        assert_eq!(paths.0["/a/{}/b{}"], "/a/{id}/b{key}");
+    }
+
+    #[test]
     fn merged_services_share_identical_schemas_and_keep_omissions_in_order() {
         let mut module = Builder::default();
         for name in ["A", "B"] {
@@ -852,9 +861,6 @@ mod tests {
             assert_eq!(serde_json::to_value(&builder.schemas).unwrap(), before);
         }
     }
-
-    use std::fs;
-    use std::path::PathBuf;
 
     use serde_json::Value;
 
@@ -1026,21 +1032,8 @@ mod tests {
         compile_files(&[("test.proto", source)])
     }
 
-    #[expect(clippy::unwrap_used, reason = "fixture setup must fail if the temporary files cannot be created")]
     fn compile_files(files: &[(&str, &str)]) -> Vec<u8> {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, source) in files {
-            fs::write(dir.path().join(name), source).unwrap();
-        }
-
-        let annotations = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("proto");
-        let includes = [dir.path(), annotations.as_path()];
-        let mut compiler = protox::Compiler::new(includes).expect("compiler");
-        compiler.include_imports(true);
-        for (name, _) in files {
-            compiler.open_file(name).expect("proto compiles");
-        }
-        compiler.encode_file_descriptor_set()
+        crate::build::compile_files(files, true)
     }
 
     fn info() -> OpenApiInfo {

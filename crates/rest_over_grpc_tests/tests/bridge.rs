@@ -293,7 +293,6 @@ async fn pending_server_identifies_stalled_shutdown() {
     join_server(server, Duration::ZERO).await;
 }
 
-#[cfg_attr(miri, ignore)] // Miri isolation does not permit the test's TCP listener.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -305,8 +304,8 @@ async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use futures::stream::{self, Stream};
+    use hyper_util::rt::TokioIo;
     use rest_over_grpc_tests::tonic_bridge::greeter::{HelloReply, HelloRequest, greeter_server};
-    use tokio_stream::wrappers::TcpListenerStream;
 
     const READER: &str = "Bearer reader-1";
     const GUEST: &str = "Bearer guest-1";
@@ -350,15 +349,20 @@ async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks
     let calls = Arc::new(AtomicUsize::new(0));
     let service = ProtectedGreeter(Arc::clone(&calls));
     let transcoder = Transcoder::new(GreeterRestBridge::with_guard(service.clone(), greeting_policy));
-    let listener = within(PHASE_LIMIT, "listener bind", tokio::net::TcpListener::bind("127.0.0.1:0"))
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
+    let (client, connection) = tokio::io::duplex(64 * 1024);
+    let incoming = stream::iter([Ok::<_, std::io::Error>(connection)]).chain(stream::pending());
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     // Dropping the set aborts the server if any phase times out or an assertion fails.
     let mut server = JoinSet::new();
     server.spawn(async move {
         tonic::transport::Server::builder()
+            // Otherwise Hyper reads the host clock to generate the Date header.
+            .layer(tower::util::MapResponseLayer::new(|mut response: http::Response<_>| {
+                response
+                    .headers_mut()
+                    .insert(http::header::DATE, http::HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT"));
+                response
+            }))
             .add_service(greeter_server::GreeterServer::with_interceptor(
                 service,
                 |request: tonic::Request<()>| {
@@ -366,13 +370,24 @@ async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks
                     Ok(request)
                 },
             ))
-            .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
+            .serve_with_incoming_shutdown(incoming, async {
                 let _ = shutdown_rx.await;
             })
             .await
     });
-    let endpoint = tonic::transport::Endpoint::from_shared(format!("http://{addr}")).unwrap();
-    let channel = within(PHASE_LIMIT, "gRPC connect", endpoint.connect()).await.unwrap();
+    let endpoint = tonic::transport::Endpoint::from_static("http://greeter.test");
+    let mut client = Some(client);
+    let connector = tower::service_fn(move |_| {
+        std::future::ready(
+            client
+                .take()
+                .map(TokioIo::new)
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotConnected)),
+        )
+    });
+    let channel = within(PHASE_LIMIT, "gRPC connect", endpoint.connect_with_connector(connector))
+        .await
+        .unwrap();
     let mut grpc = tonic::client::Grpc::new(channel);
 
     for (credential, rest_status, grpc_code) in [
