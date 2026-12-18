@@ -525,6 +525,7 @@ impl Pool {
             return;
         }
         let Some(dispatcher) = self.dispatcher.get().and_then(Weak::upgrade) else {
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Deleting the no-dispatcher fallback disables growth for standalone pools and stalls earlier tests waiting for a second blocking worker.")]
             self.grow_if_overloaded();
             return;
         };
@@ -1353,13 +1354,15 @@ mod tests {
     fn schedule_growth_ignores_idle_pool_and_grows_immediately_without_dispatcher() {
         let blocking_pool = pool(Some(limit(2)));
 
-        // Not overloaded: must neither grow nor mark growth as scheduled.
+        // Not overloaded: must not need growth, grow, or mark growth as scheduled.
+        assert!(!blocking_pool.needs_growth());
         blocking_pool.schedule_growth();
         assert!(!blocking_pool.growth_scheduled.load(Ordering::SeqCst));
         assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 1);
 
-        // Overloaded without a dispatcher: must grow immediately.
+        // Overloaded without a dispatcher: must need growth and grow immediately.
         blocking_pool.in_flight_count.store(2, Ordering::SeqCst);
+        assert!(blocking_pool.needs_growth());
         blocking_pool.schedule_growth();
         assert!(!blocking_pool.growth_scheduled.load(Ordering::SeqCst));
         assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 2);
