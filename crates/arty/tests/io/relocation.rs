@@ -132,7 +132,9 @@ fn relocating_context_handle_when_destination_driver_fails_shuts_down_runtime() 
 
     // Moving to worker 1 triggers the failing second driver attempt during relocation,
     // which is fatal and terminates the runtime.
-    let join_result = workers[0]
+    // The driver failure starts cooperative shutdown, so the task can complete before
+    // cancellation. `runtime.stop()` must surface the fatal driver construction error.
+    _ = workers[0]
         .spawn(async move |cx| {
             cx.scheduler()
                 .spawn_at(&target, handle, |relocated| async move {
@@ -141,7 +143,6 @@ fn relocating_context_handle_when_destination_driver_fails_shuts_down_runtime() 
                 .await
         })
         .join();
-    assert!(join_result.is_err() || join_result.unwrap().is_err());
 
     let error = runtime.stop().unwrap_err();
     assert!(error.to_string().contains("driver construction failed"));
