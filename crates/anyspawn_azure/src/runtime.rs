@@ -150,12 +150,19 @@ impl AbortableTask for RuntimeTask {
 /// dropped first. A process that left the container, for example with `setsid`
 /// on Unix, keeps running.
 ///
-/// Like [`std::process::Command`], a program name is looked up on Windows in
-/// the system directories (from `SystemRoot`) before `PATH`, so `cmd` starts
-/// the system shell. Unlike [`std::process::Command`], a program name is
-/// looked up only in the nonempty entries of `PATH`: not in the current
-/// directory for an empty entry, and not in default directories if `PATH` is
-/// not set. Error messages show the arguments as `***`.
+/// On Windows, like [`std::process::Command`], a program name is looked up in
+/// the system directories before `PATH`, so `cmd` starts the system shell.
+/// Unlike [`std::process::Command`], the system directories come from
+/// `SystemRoot` and are not searched if it is not set, and the directory of
+/// the application is not searched.
+///
+/// On Unix, unlike [`std::process::Command`], a program name is looked up
+/// only in the nonempty entries of `PATH`: not in the current directory for an
+/// empty entry, and not in default directories if `PATH` is not set. The first
+/// executable file found starts; if it cannot start, for example because its
+/// interpreter is missing, later entries are not tried.
+///
+/// Error messages show the arguments as `***`.
 #[cfg(any(test, feature = "azure-identity"))]
 #[async_trait::async_trait]
 impl azure_identity::Executor for Runtime {

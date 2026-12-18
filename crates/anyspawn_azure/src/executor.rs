@@ -90,13 +90,17 @@ impl Lookup {
     /// Creates a lookup from `PATH` and, on Windows, `SystemRoot` of this
     /// process.
     pub(crate) fn from_env() -> Self {
-        let path_dirs = env::var_os("PATH")
-            .map(|path| env::split_paths(&path).collect())
-            .unwrap_or_default();
+        Self::from_vars(|name| env::var_os(name))
+    }
+
+    /// Creates a lookup from the variables that `var` returns. An empty
+    /// `SystemRoot` counts as not set.
+    fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Self {
+        let path_dirs = var("PATH").map(|path| env::split_paths(&path).collect()).unwrap_or_default();
         Self {
             path_dirs,
             #[cfg(windows)]
-            system_root: env::var_os("SystemRoot"),
+            system_root: var("SystemRoot").filter(|root| !root.is_empty()),
             exists: Box::new(probe_file),
         }
     }
@@ -105,6 +109,9 @@ impl Lookup {
     /// Offspring tries `.com` before `.exe`, so it gets the resolved file.
     #[cfg(windows)]
     fn resolve(&self, program: &OsStr) -> io::Result<OsString> {
+        if !is_windows_program(program) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "program path has no file name"));
+        }
         windows_program(program, self.system_root.as_deref(), self.path_dirs.iter().cloned(), &self.exists)
             .map(PathBuf::into_os_string)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "program not found"))
@@ -115,6 +122,9 @@ impl Lookup {
     /// Offspring searches only the nonempty entries of `PATH`. So, unlike
     /// [`process::Command`], it does not search the current directory for an
     /// empty entry, and it finds no program for a name if `PATH` is not set.
+    /// It starts the first executable file that it finds, and it does not try
+    /// later entries if that file cannot start, for example because its
+    /// interpreter is missing.
     #[cfg(not(windows))]
     #[expect(clippy::unused_self, clippy::unnecessary_wraps, reason = "Same signature as the Windows lookup.")]
     fn resolve(&self, program: &OsStr) -> io::Result<OsString> {
@@ -160,7 +170,8 @@ fn probe_file(path: &Path) -> bool {
 /// searched. A path is used as given if it ends with `.exe` or if
 /// `<path>.exe` does not exist; a path without an extension then gives `None`,
 /// because Offspring would add one. A name whose only dot is its first
-/// character also gives `None`, for the same reason.
+/// character also gives `None`, for the same reason. A program that
+/// [`is_windows_program`] rejects gives `None` too.
 #[cfg(any(windows, test))]
 pub(crate) fn windows_program(
     program: &OsStr,
@@ -168,10 +179,10 @@ pub(crate) fn windows_program(
     path_dirs: impl IntoIterator<Item = PathBuf>,
     exists: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
-    let bytes = program.as_encoded_bytes();
-    if bytes.is_empty() {
-        return Some(PathBuf::from(program));
+    if !is_windows_program(program) {
+        return None;
     }
+    let bytes = program.as_encoded_bytes();
     // A drive prefix such as `C:tool` also makes a path, not a name to look up.
     let separator = bytes.iter().rposition(|byte| matches!(byte, b'/' | b'\\' | b':'));
     if let Some(separator) = separator {
@@ -204,6 +215,14 @@ pub(crate) fn windows_program(
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(|dir| dir.join(&name))
         .find(|candidate| exists(candidate))
+}
+
+/// Returns `true` if `program` names a file. Like the standard library on
+/// Windows, an empty program or a path that ends with a separator is invalid
+/// input.
+#[cfg(any(windows, test))]
+fn is_windows_program(program: &OsStr) -> bool {
+    program.as_encoded_bytes().last().is_some_and(|byte| !matches!(byte, b'/' | b'\\'))
 }
 
 /// Returns `true` if the file name `name` has an extension by the rules of
@@ -307,21 +326,50 @@ mod tests {
         assert!(token.is_cancelled());
     }
 
-    #[cfg(windows)]
     #[test]
-    fn lookup_from_env_reads_the_system_root() {
-        assert_eq!(Lookup::from_env().system_root, env::var_os("SystemRoot"));
+    fn lookup_from_vars_reads_path_and_system_root() {
+        let path = env::join_paths(["a", "b"]).unwrap();
+        let lookup = Lookup::from_vars(|name| match name {
+            "PATH" => Some(path.clone()),
+            "SystemRoot" => Some(OsString::from(r"C:\Windows")),
+            _ => None,
+        });
+
+        assert_eq!(lookup.path_dirs, dirs(&["a", "b"]));
+        #[cfg(windows)]
+        assert_eq!(lookup.system_root.as_deref(), Some(OsStr::new(r"C:\Windows")));
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri does not forward PATH.")]
-    fn lookup_from_env_reads_path() {
-        let expected: Vec<PathBuf> = env::var_os("PATH")
-            .map(|path| env::split_paths(&path).collect())
-            .unwrap_or_default();
+    fn lookup_from_vars_ignores_missing_and_empty_variables() {
+        let lookup = Lookup::from_vars(|name| (name == "SystemRoot").then(OsString::new));
 
-        assert!(!expected.is_empty());
-        assert_eq!(Lookup::from_env().path_dirs, expected);
+        assert!(lookup.path_dirs.is_empty());
+        #[cfg(windows)]
+        assert_eq!(lookup.system_root, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lookup_rejects_a_program_without_a_file_name() {
+        let lookup = Lookup::new(Vec::new(), |_| true);
+
+        for program in ["", r"dir\", "dir/"] {
+            let error = lookup.resolve(OsStr::new(program)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{program:?}");
+            assert_eq!(error.to_string(), "program path has no file name");
+        }
+    }
+
+    #[test]
+    fn windows_program_rejects_a_program_without_a_file_name() {
+        assert_eq!(find("", &["bin"], &[Path::new("bin").join(".exe")]), None);
+        assert_eq!(find(r"dir\", &[], &[PathBuf::from(r"dir\.exe")]), None);
+        assert_eq!(find("dir/", &[], &[PathBuf::from("dir/.exe")]), None);
+        assert_eq!(
+            find("dir", &["bin"], &[Path::new("bin").join("dir.exe")]),
+            Some(Path::new("bin").join("dir.exe"))
+        );
     }
 
     #[test]
@@ -411,7 +459,6 @@ mod tests {
             Some(PathBuf::from("C:tool.exe"))
         );
         assert_eq!(find("dir.d/tool", &[], &[PathBuf::from("dir.d/tool")]), None);
-        assert_eq!(find("", &[], &[]), Some(PathBuf::new()));
     }
 
     #[test]
