@@ -15,7 +15,7 @@
 use http_headers::headers::*;
 use http_headers::sink::EncodedValues;
 use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_FIELD_BYTES, MAX_CUSTOM_FIELD_LINES, MAX_CUSTOM_LIST_ITEMS};
-use http_headers::{Field, FieldName, FieldSensitivity, FieldValue};
+use http_headers::{DecodeErrorKind, Field, FieldName, FieldSensitivity, FieldValue};
 use serde::de::value::{BorrowedBytesDeserializer, Error as ValueError};
 use serde::de::{DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, forward_to_deserialize_any};
@@ -305,21 +305,26 @@ fn all_21_list_budget_headers_fail_fast_before_reading_trailing_element() {
         format!("[{first},{{}}]")
     }
 
-    fn assert_fails_fast<T: DeserializeOwned>(payload: &str, label: &str) {
-        let err = serde_json::from_str::<T>(payload)
+    fn assert_fails_fast<H>(payload: &str, label: &str)
+    where
+        H: Field,
+        H::Owned: DeserializeOwned,
+    {
+        let err = serde_json::from_str::<H::Owned>(payload)
             .err()
             .unwrap_or_else(|| panic!("{label} must reject over-limit list"));
         let msg = err.to_string();
-        assert!(
-            !msg.contains("missing field"),
-            "{label} parsed trailing invalid element instead of failing fast on list budget: {msg}"
+        let core_msg = msg.split(" at line ").next().unwrap_or(&msg);
+        let expected = format!("invalid {} header: {}", H::name().as_str(), DecodeErrorKind::SourceLimitExceeded);
+        assert_eq!(
+            core_msg, expected,
+            "{label} must fail fast on list budget instead of reporting an unrelated error: {msg}"
         );
     }
 
     let comma_tokens = over_limit_payload(',', "a");
     let comma_digits = over_limit_payload(',', "1");
     let comma_etags = over_limit_payload(',', "\"a\"");
-    let comma_ranges = over_limit_payload(',', "0-1");
     let range_header = {
         let mut wire = String::from("bytes=");
         for idx in 0..=MAX_CUSTOM_LIST_ITEMS {
@@ -357,37 +362,36 @@ fn all_21_list_budget_headers_fail_fast_before_reading_trailing_element() {
     };
 
     // All 15 comma-budgeted headers
-    assert_fails_fast::<CacheControlOwned>(&comma_tokens, "CacheControlOwned");
-    assert_fails_fast::<AcceptOwned>(&over_limit_payload(',', "a/b"), "AcceptOwned");
-    assert_fails_fast::<AcceptEncodingOwned>(&comma_tokens, "AcceptEncodingOwned");
-    assert_fails_fast::<AcceptLanguageOwned>(&comma_tokens, "AcceptLanguageOwned");
-    assert_fails_fast::<AllowOwned>(&comma_tokens, "AllowOwned");
-    assert_fails_fast::<VaryOwned>(&comma_tokens, "VaryOwned");
-    assert_fails_fast::<AcceptRangesOwned>(&comma_tokens, "AcceptRangesOwned");
-    assert_fails_fast::<RangeOwned>(&range_header, "RangeOwned");
-    assert_fails_fast::<AccessControlAllowHeadersOwned>(&comma_tokens, "AccessControlAllowHeadersOwned");
-    assert_fails_fast::<AccessControlAllowMethodsOwned>(&comma_tokens, "AccessControlAllowMethodsOwned");
-    assert_fails_fast::<AccessControlExposeHeadersOwned>(&comma_tokens, "AccessControlExposeHeadersOwned");
-    assert_fails_fast::<AccessControlRequestHeadersOwned>(&comma_tokens, "AccessControlRequestHeadersOwned");
-    assert_fails_fast::<ReferrerPolicyOwned>(&over_limit_payload(',', "no-referrer"), "ReferrerPolicyOwned");
-    assert_fails_fast::<SecWebSocketProtocolOwned>(&comma_tokens, "SecWebSocketProtocolOwned");
-    assert_fails_fast::<SecWebSocketVersionOwned>(&comma_digits, "SecWebSocketVersionOwned");
+    assert_fails_fast::<CacheControl>(&comma_tokens, "CacheControlOwned");
+    assert_fails_fast::<Accept>(&over_limit_payload(',', "a/b"), "AcceptOwned");
+    assert_fails_fast::<AcceptEncoding>(&comma_tokens, "AcceptEncodingOwned");
+    assert_fails_fast::<AcceptLanguage>(&comma_tokens, "AcceptLanguageOwned");
+    assert_fails_fast::<Allow>(&comma_tokens, "AllowOwned");
+    assert_fails_fast::<Vary>(&comma_tokens, "VaryOwned");
+    assert_fails_fast::<AcceptRanges>(&comma_tokens, "AcceptRangesOwned");
+    assert_fails_fast::<Range>(&range_header, "RangeOwned");
+    assert_fails_fast::<AccessControlAllowHeaders>(&comma_tokens, "AccessControlAllowHeadersOwned");
+    assert_fails_fast::<AccessControlAllowMethods>(&comma_tokens, "AccessControlAllowMethodsOwned");
+    assert_fails_fast::<AccessControlExposeHeaders>(&comma_tokens, "AccessControlExposeHeadersOwned");
+    assert_fails_fast::<AccessControlRequestHeaders>(&comma_tokens, "AccessControlRequestHeadersOwned");
+    assert_fails_fast::<ReferrerPolicy>(&over_limit_payload(',', "no-referrer"), "ReferrerPolicyOwned");
+    assert_fails_fast::<SecWebSocketProtocol>(&comma_tokens, "SecWebSocketProtocolOwned");
+    assert_fails_fast::<SecWebSocketVersion>(&comma_digits, "SecWebSocketVersionOwned");
 
     // ContentLength (comma, skip_empty = false)
-    assert_fails_fast::<ContentLengthOwned>(&comma_digits, "ContentLengthOwned");
+    assert_fails_fast::<ContentLength>(&comma_digits, "ContentLengthOwned");
 
     // ContentType & StrictTransportSecurity (semicolon)
-    assert_fails_fast::<ContentTypeOwned>(&semicolon_ct, "ContentTypeOwned");
-    assert_fails_fast::<StrictTransportSecurityOwned>(&semicolon_hsts, "StrictTransportSecurityOwned");
+    assert_fails_fast::<ContentType>(&semicolon_ct, "ContentTypeOwned");
+    assert_fails_fast::<StrictTransportSecurity>(&semicolon_hsts, "StrictTransportSecurityOwned");
 
     // IfMatch & IfNoneMatch (comma, escapes = false)
-    assert_fails_fast::<IfMatchOwned>(&comma_etags, "IfMatchOwned");
-    assert_fails_fast::<IfNoneMatchOwned>(&comma_etags, "IfNoneMatchOwned");
+    assert_fails_fast::<IfMatch>(&comma_etags, "IfMatchOwned");
+    assert_fails_fast::<IfNoneMatch>(&comma_etags, "IfNoneMatchOwned");
 
     // SecWebSocketExtensions (both comma and semicolon budgets)
-    assert_fails_fast::<SecWebSocketExtensionsOwned>(&comma_tokens, "SecWebSocketExtensionsOwned (comma)");
-    assert_fails_fast::<SecWebSocketExtensionsOwned>(&semicolon_ws_ext, "SecWebSocketExtensionsOwned (semicolon)");
-    let _ = comma_ranges;
+    assert_fails_fast::<SecWebSocketExtensions>(&comma_tokens, "SecWebSocketExtensionsOwned (comma)");
+    assert_fails_fast::<SecWebSocketExtensions>(&semicolon_ws_ext, "SecWebSocketExtensionsOwned (semicolon)");
 }
 
 #[test]

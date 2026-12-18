@@ -1308,7 +1308,13 @@ mod tests {
         let ssse3 = super::ssse3_available();
         let avx2 = super::avx2_available();
         let baseline = sse2.then_some("sse2");
-        let packed = if sse42 { Some("sse42") } else { baseline };
+        let packed = if !sse2 {
+            None
+        } else if sse42 {
+            Some("sse42")
+        } else {
+            baseline
+        };
         let wide = if !sse2 {
             None
         } else if avx2 {
@@ -1336,12 +1342,12 @@ mod tests {
         assert_eq!(FEATURES.get(), (false, false, sse2));
         #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
         {
-            let expected = if sse42 {
-                crate::Backend::Sse42
-            } else if sse2 {
-                crate::Backend::Sse2
-            } else {
+            let expected = if !sse2 {
                 crate::Backend::Scalar
+            } else if sse42 {
+                crate::Backend::Sse42
+            } else {
+                crate::Backend::Sse2
             };
             assert_eq!(super::backend_for(bytes.len()), expected);
             assert_eq!(FEATURES.get(), (sse42, false, sse2));
@@ -1366,14 +1372,13 @@ mod tests {
             selected(wide, || super::optimized_eq_ignore_ascii_case(bytes, bytes)),
             sse2.then_some(true)
         );
-        assert_eq!(
-            selected(packed, || super::optimized_is_token68(bytes)),
-            (sse42 || sse2).then_some(true)
-        );
+        assert_eq!(selected(packed, || super::optimized_is_token68(bytes)), sse2.then_some(true));
         assert_eq!(FEATURES.get(), (sse42, false, sse2));
         assert!(selected(wide_base64, || super::all_base64_alphabet(bytes)));
         assert_eq!(FEATURES.get(), (sse42, false, sse2));
-        let uri_kernel = if sse42 {
+        let uri_kernel = if !sse2 {
+            None
+        } else if sse42 {
             Some("sse42")
         } else if ssse3 {
             Some("ssse3")
@@ -1389,12 +1394,12 @@ mod tests {
         };
         assert!(selected(wide_uri_kernel, || super::simple_uri_tail(bytes)));
         assert_eq!(FEATURES.get(), (sse42, ssse3, sse2));
-        let list_kernel = if sse42 {
-            Some("sse42-two")
-        } else if sse2 {
-            Some("sse2-two")
-        } else {
+        let list_kernel = if !sse2 {
             None
+        } else if sse42 {
+            Some("sse42-two")
+        } else {
+            Some("sse2-two")
         };
         assert_eq!(
             selected(list_kernel, || super::scan_token_list(bytes, crate::list::EmptyMembers::Skip)),
@@ -1410,14 +1415,12 @@ mod tests {
             assert!(selected(if vectorized { uri_kernel } else { None }, || super::simple_uri_tail(
                 short
             )));
-            let expected = if !vectorized {
+            let expected = if !vectorized || !sse2 {
                 None
             } else if sse42 {
                 Some(if length == super::WIDTH { "sse42-one" } else { "sse42-two" })
-            } else if sse2 {
-                Some(if length == super::WIDTH { "sse2-one" } else { "sse2-two" })
             } else {
-                None
+                Some(if length == super::WIDTH { "sse2-one" } else { "sse2-two" })
             };
             assert_eq!(
                 selected(expected, || super::scan_token_list(short, crate::list::EmptyMembers::Skip)),
