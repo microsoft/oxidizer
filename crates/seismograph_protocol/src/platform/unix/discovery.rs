@@ -400,6 +400,103 @@ fn socket_directory(mut line: &str) -> Option<&Path> {
     (name == "seismograph" || temporary_name(name)).then_some(directory)
 }
 
+/// Gives native integration tests controlled access to Unix discovery operations.
+#[cfg(any(test, feature = "private-test-util"))]
+pub(crate) mod private_test_util {
+    use super::*;
+
+    /// Stores the observable output of a native directory scan.
+    #[derive(Debug, Default)]
+    pub(crate) struct Scan {
+        directories: BTreeMap<PathBuf, MonitorOwner>,
+        errors: DirectoryEntries,
+    }
+
+    impl Scan {
+        /// Adds one native path when its owner permits the caller to discover it.
+        pub(crate) fn add_directory(&mut self, path: PathBuf, caller: u32) {
+            super::add_directory(path, caller, &mut self.directories, &mut self.errors);
+        }
+
+        /// Returns the directories and diagnostics accumulated by the scan.
+        pub(crate) fn into_parts(self) -> (BTreeMap<PathBuf, MonitorOwner>, Vec<io::Error>) {
+            (
+                self.directories,
+                self.errors
+                    .into_iter()
+                    .map(|entry| entry.expect_err("native scan records diagnostics as errors"))
+                    .collect(),
+            )
+        }
+
+        /// Scans the conventional per-user runtime roots.
+        pub(crate) fn runtime_users(&mut self, root: &Path, caller: u32) {
+            scan_runtime_users(root, caller, &mut self.directories, &mut self.errors);
+        }
+
+        /// Scans private registries beneath a shared temporary root.
+        pub(crate) fn temporary(&mut self, root: &Path, caller: u32) {
+            scan_temporary(root, caller, &mut self.directories, &mut self.errors);
+        }
+
+        #[cfg(target_os = "linux")]
+        /// Scans a fixture representing the Linux Unix socket table.
+        pub(crate) fn socket_table(&mut self, table: &Path, caller: u32) {
+            scan_socket_table(table, caller, &mut self.directories, &mut self.errors);
+        }
+    }
+
+    /// Runs complete discovery with fixture roots instead of host roots.
+    pub(crate) fn registries(
+        caller: u32,
+        runtime: Option<&Path>,
+        runtime_users: &Path,
+        temporary: &Path,
+        #[cfg(target_os = "linux")] socket_table: &Path,
+    ) -> Vec<io::Result<(PathBuf, MonitorOwner)>> {
+        registry_directories_in(
+            caller,
+            runtime,
+            runtime_users,
+            temporary,
+            #[cfg(target_os = "linux")]
+            socket_table,
+        )
+        .into_iter()
+        .map(|entry| entry.map(|entry| (entry.path, entry.owner)))
+        .collect()
+    }
+
+    /// Creates or opens a runtime registry beneath the supplied fixture root.
+    pub(crate) fn runtime_directory(runtime: &Path, owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+        super::runtime_directory(runtime, owner)
+    }
+
+    /// Selects a fixture runtime registry or an isolated temporary fallback.
+    pub(crate) fn current_directory_in(
+        runtime: Option<&Path>,
+        temporary_root: &Path,
+        owner: &MonitorOwner,
+    ) -> io::Result<RegistryDirectory> {
+        super::current_directory_in(runtime, temporary_root, owner)
+    }
+
+    /// Creates a temporary registry directly beneath an explicit shared root.
+    pub(crate) fn temporary_directory(root: &Path, owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+        super::temporary_directory(root, owner)
+    }
+
+    /// Creates a temporary registry through custom native effects.
+    pub(crate) fn temporary_directory_with(
+        root: &Path,
+        owner: &MonitorOwner,
+        root_metadata: impl FnOnce(&Path) -> io::Result<(u32, u32)>,
+        create: impl FnOnce(&Path, u32) -> io::Result<tempfile::TempDir>,
+    ) -> io::Result<RegistryDirectory> {
+        super::temporary_directory_with(root, owner, root_metadata, create)
+    }
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {

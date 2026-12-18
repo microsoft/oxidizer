@@ -252,6 +252,10 @@ fn tonic_bridge_rejects_unauthenticated_unary_and_stream_before_invocation() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    miri,
+    ignore = "tonic transport isolation reaches Windows IOCP and Linux clock_gettime(CLOCK_REALTIME), which Miri cannot support; native tests retain bridge transport coverage"
+)]
 #[expect(
     clippy::too_many_lines,
     reason = "one end-to-end authorization parity scenario across both transports"

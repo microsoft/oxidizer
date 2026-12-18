@@ -8,6 +8,16 @@ const ABORT_MARKER: &[u8] = b"rallocator test build: abort() reached\n";
 pub(crate) fn abort() -> ! {
     #[cfg(feature = "private-test-util")]
     write_abort_marker();
+    #[cfg(all(any(test, feature = "private-test-util"), coverage_nightly))]
+    {
+        unsafe extern "C" {
+            fn __llvm_profile_write_file() -> std::ffi::c_int;
+        }
+        // Abort does not run the coverage runtime's normal exit handler.
+        // SAFETY: Instrumented test binaries link this runtime entrypoint;
+        // fatal-path subprocesses call it synchronously before genuine termination.
+        let _profile_status = unsafe { __llvm_profile_write_file() };
+    }
     std::process::abort()
 }
 
