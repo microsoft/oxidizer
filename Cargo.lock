@@ -2708,6 +2708,7 @@ version = "0.2.6"
 dependencies = [
  "criterion",
  "gungraun",
+ "metabench",
 ]
 
 [[package]]
@@ -4343,14 +4344,11 @@ version = "0.6.1"
 dependencies = [
  "alloc_tracker",
  "bolero",
- "criterion",
  "derive_more",
  "futures-core",
  "futures-sink",
  "libc",
  "loom",
- "many_cpus",
- "metabench",
  "seismograph",
  "seismograph_protocol",
  "serde",
@@ -4361,6 +4359,19 @@ dependencies = [
  "thread_aware_core",
  "tokio",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "performables_benches"
+version = "0.0.0"
+dependencies = [
+ "criterion",
+ "many_cpus",
+ "metabench",
+ "performables",
+ "seismograph",
+ "thread_aware",
+ "tokio",
 ]
 
 [[package]]
@@ -6090,11 +6101,9 @@ name = "tick"
 version = "0.11.1"
 dependencies = [
  "alloc_tracker",
- "criterion",
  "futures",
  "jiff",
  "libc",
- "metabench",
  "ohno 0.5.4",
  "performables",
  "pin-project-lite",
@@ -6103,6 +6112,15 @@ dependencies = [
  "thread_aware",
  "tokio",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "tick_benches"
+version = "0.0.0"
+dependencies = [
+ "criterion",
+ "metabench",
+ "tick",
 ]
 
 [[package]]

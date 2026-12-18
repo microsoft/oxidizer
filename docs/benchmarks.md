@@ -71,7 +71,7 @@ For a polymorphic cloning workload, use a `Deref<Target = T>` input with
 `T: Clone`: a native `Box<T>` and Criterion's `&T` both clone the underlying
 value rather than a reference. See
 [`ae_basic_operations.rs`](../crates/arty_executor/benches/ae_basic_operations.rs)
-and [`performables_arc_clone.rs`](../crates/performables/benches/performables_arc_clone.rs).
+and [`performables_arc_clone.rs`](../crates/performables_benches/benches/performables_arc_clone.rs).
 Regenerate native instruction-count baselines after changing input representation;
 ownership plumbing can affect counts even when setup and teardown stay excluded.
 

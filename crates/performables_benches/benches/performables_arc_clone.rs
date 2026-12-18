@@ -9,7 +9,7 @@
 //! storage construction are outside the measured region. All workloads are
 //! single-threaded and uncontended.
 //!
-//! Run with `cargo bench -p performables --bench performables_arc_clone`.
+//! Run with `cargo bench -p performables_benches --bench performables_arc_clone`.
 //! Repeat with `--features seismograph` to compare disabled recording with
 //! runtime-enabled recording in the `_recording` cases. Every object is
 //! recorded, without backtraces. The bounded event ring overwrites old events
