@@ -117,13 +117,22 @@ impl ProcessorBuilder {
     /// Adds an OpenTelemetry metric view applied to every registered metric
     /// destination's [`SdkMeterProvider`].
     ///
-    /// Views are forwarded to [`MeterProviderBuilder::with_view`]. By default,
-    /// `observed_otel` also installs a fallback view applying the OpenTelemetry
+    /// Views are evaluated in registration order (first matching view wins,
+    /// with each callback invoked at most once per instrument). By default,
+    /// `observed_otel` also applies a fallback view with the OpenTelemetry
     /// HTTP semantic convention bucket boundaries
     /// (`[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0]`)
-    /// to any [`InstrumentKind::Histogram`] instrument with unit `"s"`. Any
-    /// view registered via `metric_view` that matches an instrument takes
-    /// precedence over that default.
+    /// to any [`InstrumentKind::Histogram`] instrument with unit `"s"` when no
+    /// caller-registered view matches.
+    ///
+    /// # Per-instrument boundary advice
+    ///
+    /// Because [`opentelemetry_sdk::metrics::Instrument`] does not expose
+    /// per-instrument histogram boundary advice, the default `"s"` fallback
+    /// view overrides explicit boundaries set on individual `"s"` histograms
+    /// (such as `#[histogram(..., boundaries = ...)]` or
+    /// `HistogramBuilder::with_boundaries`). To use custom boundaries for a
+    /// specific `"s"` histogram, register a matching view via `metric_view`.
     pub fn metric_view<T>(mut self, view: T) -> Self
     where
         T: Fn(&Instrument) -> Option<Stream> + Send + Sync + 'static,
@@ -260,16 +269,12 @@ fn assemble_processors(
             builder = builder.with_resource(r);
         }
         builder = (dest.apply)(builder)?;
-        for view in metric_views {
-            let view = StdArc::clone(view);
-            builder = builder.with_view(move |inst: &Instrument| view(inst));
-        }
         let caller_views = metric_views.to_vec();
         builder = builder.with_view(move |inst: &Instrument| {
-            if caller_views.iter().any(|view| view(inst).is_some()) {
-                return None;
-            }
-            default_seconds_histogram_view(inst)
+            caller_views
+                .iter()
+                .find_map(|view| view(inst))
+                .or_else(|| default_seconds_histogram_view(inst))
         });
         let provider = builder.build();
         meter_providers.push(provider.clone());

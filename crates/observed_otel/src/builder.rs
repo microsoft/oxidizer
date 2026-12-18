@@ -199,6 +199,17 @@ impl Builder {
     /// providers with other telemetry consumers without constructing duplicate
     /// pipelines or exporters.
     ///
+    /// # Redaction and sampling
+    ///
+    /// Telemetry recorded directly through the returned raw
+    /// [`SdkMeterProvider`] or [`SdkLoggerProvider`] **bypasses `observed`'s
+    /// processors** — [`RedactionPolicy`], [`EventSampler`], and
+    /// [`sampling::LogSampler`](crate::sampling::LogSampler) do **not** run on
+    /// direct OpenTelemetry emissions. Callers must ensure sensitive or
+    /// classified data is not passed directly to raw OpenTelemetry instruments
+    /// or log records; emit through the [`Sink`] for redacted and sampled
+    /// application telemetry.
+    ///
     /// # Errors
     ///
     /// Returns an error when destination setup fails, for example when a file
@@ -259,6 +270,19 @@ impl Builder {
 /// - Dropping the [`Sink`] does not shut down a provider while another handle
 ///   is still retained; OpenTelemetry shuts down a provider when its last
 ///   handle is dropped.
+///
+/// # Redaction and sampling
+///
+/// Direct emissions through [`meter_providers`](Self::meter_providers) or
+/// [`logger_providers`](Self::logger_providers) **bypass `observed`'s
+/// [`LogEventProcessor`](crate::LogEventProcessor) and
+/// [`MetricEventProcessor`](crate::MetricEventProcessor)**. Consequently,
+/// [`RedactionPolicy`], [`EventSampler`], and
+/// [`sampling::LogSampler`](crate::sampling::LogSampler) are **not** applied
+/// to telemetry recorded directly against these raw providers. Callers must
+/// ensure sensitive attributes or payloads are never passed directly to raw
+/// OpenTelemetry instruments or loggers; use the [`Sink`] for redacted and
+/// sampled application telemetry.
 #[derive(Clone, Debug)]
 pub struct SinkWithProviders {
     sink: Sink,

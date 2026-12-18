@@ -1187,6 +1187,9 @@ fn default_seconds_histogram_view_applies_only_to_seconds_histograms() {
     ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn metric_view_overrides_default_seconds_view_across_destinations() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use opentelemetry::metrics::MeterProvider;
     use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
     use opentelemetry_sdk::metrics::{Aggregation, Instrument, Stream};
@@ -1196,21 +1199,26 @@ fn metric_view_overrides_default_seconds_view_across_destinations() {
 
     let first_exporter = InMemoryMetricExporter::default();
     let second_exporter = InMemoryMetricExporter::default();
+    let view_invocations = Arc::new(AtomicUsize::new(0));
+    let invocations = Arc::clone(&view_invocations);
 
     let built = observed_otel::builder()
         .metric(FlushedMetrics(first_exporter.clone()))
         .metric(FlushedMetrics(second_exporter.clone()))
-        .metric_view(|inst: &Instrument| match inst.name() {
-            "custom.duration" => Stream::builder()
-                .with_aggregation(Aggregation::ExplicitBucketHistogram {
-                    boundaries: CUSTOM_BOUNDARIES.to_vec(),
-                    record_min_max: true,
-                })
-                .build()
-                .ok(),
-            "dropped.duration" => Stream::builder().with_aggregation(Aggregation::Drop).build().ok(),
-            "renamed.duration" => Stream::builder().with_name("renamed.duration.v2").build().ok(),
-            _ => None,
+        .metric_view(move |inst: &Instrument| {
+            invocations.fetch_add(1, Ordering::Relaxed);
+            match inst.name() {
+                "custom.duration" => Stream::builder()
+                    .with_aggregation(Aggregation::ExplicitBucketHistogram {
+                        boundaries: CUSTOM_BOUNDARIES.to_vec(),
+                        record_min_max: true,
+                    })
+                    .build()
+                    .ok(),
+                "dropped.duration" => Stream::builder().with_aggregation(Aggregation::Drop).build().ok(),
+                "renamed.duration" => Stream::builder().with_name("renamed.duration.v2").build().ok(),
+                _ => None,
+            }
         })
         .clock(tick::SimpleClock::new_frozen())
         .build_with_providers()
@@ -1223,6 +1231,9 @@ fn metric_view_overrides_default_seconds_view_across_destinations() {
         meter.f64_histogram("renamed.duration").with_unit("s").build().record(0.5, &[]);
         meter.f64_histogram("default.duration").with_unit("s").build().record(0.5, &[]);
     }
+
+    // 4 instruments across 2 destinations: the caller view must run once per instrument per destination.
+    assert_eq!(view_invocations.load(Ordering::Relaxed), 8);
 
     built.sink().flush().unwrap();
 
