@@ -2677,6 +2677,7 @@ version = "0.2.5"
 dependencies = [
  "criterion",
  "gungraun",
+ "metabench",
 ]
 
 [[package]]
