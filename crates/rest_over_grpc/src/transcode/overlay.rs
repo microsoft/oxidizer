@@ -20,11 +20,22 @@ use smallvec::{SmallVec, smallvec};
 
 use super::request_body_kind::RequestBodyKind;
 use super::{TranscodeError, percent};
+
+fn query_value<'a>(
+    key: &str,
+    raw: &'a str,
+    enum_number: impl Fn(&str, &str) -> Option<&'static str>,
+) -> Result<Cow<'a, str>, TranscodeError> {
+    let value = percent::decode_query(raw).ok_or_else(|| TranscodeError::invalid_encoding("query parameter value"))?;
+    Ok(enum_number(key, &value).map_or(value, Cow::Borrowed))
+}
+
 /// Decodes through the overlay when the direct field-body path does not apply.
 pub(crate) fn try_decode_overlay<T: DeserializeOwned>(
     body_kind: &RequestBodyKind,
     query: &[(&str, &str)],
     body: &[u8],
+    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
 ) -> Option<Result<T, TranscodeError>> {
     let whole_body = match body_kind {
         RequestBodyKind::None => None,
@@ -42,14 +53,14 @@ pub(crate) fn try_decode_overlay<T: DeserializeOwned>(
                 };
                 vec![(field.to_string(), raw)]
             };
-            return Some(decode_tree_entries(entries, query));
+            return Some(decode_tree_entries(entries, query, enum_number));
         }
     };
 
     if all_flat(query) && !query.iter().any(|(key, _)| percent::needs_decoding(key, true)) {
-        Some(decode_flat(whole_body, query))
+        Some(decode_flat(whole_body, query, enum_number))
     } else {
-        Some(decode_tree(whole_body, query))
+        Some(decode_tree(whole_body, query, enum_number))
     }
 }
 
@@ -91,8 +102,12 @@ type FlatOverlay<'de> = SmallVec<[(&'de str, QueryValues<'de>); 8]>;
 type FlatOverlayIndex<'de> = HashMap<&'de str, usize>;
 type GroupedFlatQuery<'de> = (FlatOverlay<'de>, Option<FlatOverlayIndex<'de>>);
 
-fn decode_flat<T: DeserializeOwned>(body: Option<&[u8]>, query: &[(&str, &str)]) -> Result<T, TranscodeError> {
-    let (overlay, _) = group_flat_query(query)?;
+fn decode_flat<T: DeserializeOwned>(
+    body: Option<&[u8]>,
+    query: &[(&str, &str)],
+    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
+) -> Result<T, TranscodeError> {
+    let (overlay, _) = group_flat_query(query, enum_number)?;
 
     let body_entries = match body {
         Some(bytes) if !bytes.is_empty() => {
@@ -113,11 +128,14 @@ fn decode_flat<T: DeserializeOwned>(body: Option<&[u8]>, query: &[(&str, &str)])
     T::deserialize(OverlayDeserializer { map }).map_err(TranscodeError::deserialize)
 }
 
-fn group_flat_query<'de>(query: &[(&'de str, &'de str)]) -> Result<GroupedFlatQuery<'de>, TranscodeError> {
+fn group_flat_query<'de>(
+    query: &[(&'de str, &'de str)],
+    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
+) -> Result<GroupedFlatQuery<'de>, TranscodeError> {
     let mut overlay = FlatOverlay::new();
     let mut overlay_index: Option<FlatOverlayIndex<'de>> = None;
     for (key, value) in query {
-        let decoded = percent::decode_query(value).ok_or_else(|| TranscodeError::invalid_encoding("query parameter value"))?;
+        let decoded = query_value(key, value, enum_number)?;
         let existing = match &overlay_index {
             Some(index) => index.get(key).copied(),
             None => overlay.iter().position(|(existing, _)| existing == key),
@@ -327,9 +345,11 @@ fn looks_like_noncanonical_number(value: &str) -> bool {
         .as_bytes()
         .first()
         .is_some_and(|first| first.is_ascii_digit() || matches!(first, b'+' | b'-' | b'.'))
-        || value.eq_ignore_ascii_case("inf")
-        || value.eq_ignore_ascii_case("infinity")
-        || value.eq_ignore_ascii_case("nan")
+        || is_special_float_name(value)
+}
+
+pub(crate) fn is_special_float_name(value: &str) -> bool {
+    value.eq_ignore_ascii_case("inf") || value.eq_ignore_ascii_case("infinity") || value.eq_ignore_ascii_case("nan")
 }
 
 fn visit_query_number<'de, V: Visitor<'de>>(number: Option<f64>, visitor: V) -> Result<V::Value, JsonError> {
@@ -498,7 +518,11 @@ fn body_seed_duplicate_error_survives_without_public_reclassification() {
 }
 /// The caller checks pair, name, and value budgets before constructing this
 /// vector-backed tree; percent-decoding cannot increase the name byte length.
-fn decode_tree<T: DeserializeOwned>(body: Option<&[u8]>, query: &[(&str, &str)]) -> Result<T, TranscodeError> {
+fn decode_tree<T: DeserializeOwned>(
+    body: Option<&[u8]>,
+    query: &[(&str, &str)],
+    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
+) -> Result<T, TranscodeError> {
     let body = match body {
         Some(bytes) if !bytes.is_empty() => match from_slice::<BodyTop<'_>>(bytes) {
             Ok(top) => top.entries,
@@ -506,14 +530,18 @@ fn decode_tree<T: DeserializeOwned>(body: Option<&[u8]>, query: &[(&str, &str)])
         },
         _ => Vec::new(),
     };
-    decode_tree_entries(body, query)
+    decode_tree_entries(body, query, enum_number)
 }
 
-fn decode_tree_entries<T: DeserializeOwned>(body: Vec<(String, &RawValue)>, query: &[(&str, &str)]) -> Result<T, TranscodeError> {
+fn decode_tree_entries<T: DeserializeOwned>(
+    body: Vec<(String, &RawValue)>,
+    query: &[(&str, &str)],
+    enum_number: impl Fn(&str, &str) -> Option<&'static str> + Copy,
+) -> Result<T, TranscodeError> {
     let mut query_root = Vec::new();
     for (key, value) in query {
         let key = percent::decode_query(key).ok_or_else(|| TranscodeError::invalid_encoding("query parameter name"))?;
-        let value = percent::decode_query(value).ok_or_else(|| TranscodeError::invalid_encoding("query parameter value"))?;
+        let value = query_value(&key, value, enum_number)?;
         insert_query_node(&mut query_root, key.split('.'), value, MAX_QUERY_FIELD_DEPTH)?;
     }
     T::deserialize(TreeDeserializer { body, query: query_root }).map_err(TranscodeError::deserialize)
@@ -576,6 +604,7 @@ impl<'de> Deserializer<'de> for TreeDeserializer<'de> {
     fn deserialize_any<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
         let mut query = Vec::with_capacity(self.query.len());
         for (key, node) in self.query {
+            // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Searching an empty body also returns None but needlessly normalizes the query key")]
             let body = if self.body.is_empty() {
                 None
             } else {
@@ -655,7 +684,8 @@ impl<'de> MapAccess<'de> for TreeMap<'de> {
 mod tests {
     #[test]
     fn flat_overlay_reports_query_failure_before_body_failure() {
-        let result = super::try_decode_overlay::<serde_json::Value>(&super::RequestBodyKind::Whole, &[("value", "%ZZ")], b"{").unwrap();
+        let result =
+            super::try_decode_overlay::<serde_json::Value>(&super::RequestBodyKind::Whole, &[("value", "%ZZ")], b"{", no_enum).unwrap();
         let error = result.unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -670,6 +700,10 @@ mod tests {
     use crate::codegen_helpers::decode_request;
     use crate::handling::Code;
     use crate::path::{MAX_QUERY_KEY_BYTES, MAX_QUERY_PAIRS};
+
+    fn no_enum(_: &str, _: &str) -> Option<&'static str> {
+        None
+    }
 
     #[test]
     fn number_conversion_errors_preserve_the_exact_diagnostic_without_calling_the_visitor() {
@@ -755,7 +789,7 @@ mod tests {
             ("h", "qh"),
             ("i", "qi"),
         ];
-        let decoded: Nine = decode_flat(Some(br#"{"a":"body"}"#), &query).expect("decodes");
+        let decoded: Nine = decode_flat(Some(br#"{"a":"body"}"#), &query, no_enum).expect("decodes");
         assert_eq!(decoded.a, "qa");
         assert_eq!(decoded.i, "qi");
     }
@@ -772,7 +806,7 @@ mod tests {
             ("g", "7"),
             ("a", "8"),
         ];
-        let (overlay, index) = group_flat_query(&query).expect("query groups");
+        let (overlay, index) = group_flat_query(&query, no_enum).expect("query groups");
         assert!(!overlay.spilled());
         assert!(index.is_none());
         assert!(overlay.iter().all(|(_, values)| !values.spilled()));
@@ -792,7 +826,7 @@ mod tests {
             ("h", "8"),
             ("i", "9"),
         ];
-        let (overlay, index) = group_flat_query(&query).expect("query groups");
+        let (overlay, index) = group_flat_query(&query, no_enum).expect("query groups");
         assert!(overlay.spilled());
         assert_eq!(index.expect("large query is indexed").len(), query.len());
     }
@@ -800,7 +834,7 @@ mod tests {
     #[test]
     fn repeated_flat_query_does_not_build_a_hash_index() {
         let query = [("tag", "a"); 16];
-        let (overlay, index) = group_flat_query(&query).expect("query groups");
+        let (overlay, index) = group_flat_query(&query, no_enum).expect("query groups");
         assert_eq!(overlay.len(), 1);
         assert!(index.is_none());
     }
@@ -811,6 +845,7 @@ mod tests {
             &RequestBodyKind::None,
             &[("shelf", "first"), ("theme", "history"), ("shelf", "last")],
             b"",
+            no_enum,
         );
         let _ = decoded.expect("flat query uses overlay").expect_err("duplicate scalar");
     }
@@ -822,7 +857,7 @@ mod tests {
             tag: Vec<String>,
         }
 
-        let decoded: Tags = decode_flat(None, &[("tag", "first"), ("tag", "second")]).expect("decodes");
+        let decoded: Tags = decode_flat(None, &[("tag", "first"), ("tag", "second")], no_enum).expect("decodes");
         assert_eq!(
             decoded,
             Tags {
@@ -833,7 +868,8 @@ mod tests {
 
     #[test]
     fn try_decode_overlay_takes_the_fast_path_for_flat_inputs() {
-        let decoded: Option<Result<Shelf, _>> = try_decode_overlay(&RequestBodyKind::None, &[("shelf", "7"), ("theme", "history")], b"");
+        let decoded: Option<Result<Shelf, _>> =
+            try_decode_overlay(&RequestBodyKind::None, &[("shelf", "7"), ("theme", "history")], b"", no_enum);
         let shelf = decoded.expect("flat inputs take the overlay fast path").expect("decodes");
         assert_eq!(
             shelf,
@@ -846,12 +882,12 @@ mod tests {
 
     #[test]
     fn try_decode_overlay_handles_dotted_keys_and_declines_an_unoverlaid_field_body() {
-        let nested: Option<Result<Shelf, _>> = try_decode_overlay(&RequestBodyKind::None, &[("shelf.id", "7")], b"");
+        let nested: Option<Result<Shelf, _>> = try_decode_overlay(&RequestBodyKind::None, &[("shelf.id", "7")], b"", no_enum);
         let _ = nested
             .expect("dotted query uses the tree overlay")
             .expect_err("unknown nested field");
 
-        let field_mapped: Option<Result<Shelf, _>> = try_decode_overlay(&RequestBodyKind::Field("shelf"), &[], b"{}");
+        let field_mapped: Option<Result<Shelf, _>> = try_decode_overlay(&RequestBodyKind::Field("shelf"), &[], b"{}", no_enum);
         assert!(field_mapped.is_none(), "body-mapped field must fall back to the value path");
     }
 
@@ -860,7 +896,7 @@ mod tests {
         // A key deeper than the bound used to recurse once per segment until the
         // stack overflowed and aborted the process.
         let key = vec!["a"; MAX_QUERY_FIELD_DEPTH + 1].join(".");
-        let error = decode_tree::<Shelf>(None, &[(key.as_str(), "1")]).expect_err("over-deep field path is rejected");
+        let error = decode_tree::<Shelf>(None, &[(key.as_str(), "1")], no_enum).expect_err("over-deep field path is rejected");
         assert_eq!(error.code(), Code::InvalidArgument);
         assert!(error.to_string().contains("nested too deeply"));
 
@@ -879,14 +915,14 @@ mod tests {
     fn a_field_path_at_the_depth_bound_is_still_accepted() {
         let key = vec!["a"; MAX_QUERY_FIELD_DEPTH].join(".");
         // Rejected for naming an unknown field, not for its depth.
-        let error = decode_tree::<Shelf>(None, &[(key.as_str(), "1")]).expect_err("unknown nested field");
+        let error = decode_tree::<Shelf>(None, &[(key.as_str(), "1")], no_enum).expect_err("unknown nested field");
         assert!(!error.to_string().contains("nested too deeply"));
     }
 
     #[test]
     fn a_repeated_body_key_is_rejected() {
         let body = br#"{"theme":"first","shelf":"7","theme":"second"}"#;
-        let error = try_decode_overlay::<Shelf>(&RequestBodyKind::Whole, &[], body)
+        let error = try_decode_overlay::<Shelf>(&RequestBodyKind::Whole, &[], body, no_enum)
             .expect("flat whole-body input takes the overlay path")
             .expect_err("duplicate body fields are rejected");
         assert!(error.to_string().contains("duplicate field"));
@@ -895,7 +931,7 @@ mod tests {
     #[test]
     fn query_does_not_rescue_a_repeated_body_key() {
         let body = br#"{"theme":"first","shelf":"body","theme":"second"}"#;
-        let error = decode_flat::<Shelf>(Some(body), &[("shelf", "query")]).expect_err("duplicate body fields are rejected");
+        let error = decode_flat::<Shelf>(Some(body), &[("shelf", "query")], no_enum).expect_err("duplicate body fields are rejected");
         assert!(error.to_string().contains("duplicate field"));
     }
 
@@ -908,11 +944,13 @@ mod tests {
         }
 
         let body = br#"{"includeArchived":false}"#;
-        let decoded: Options = decode_flat(Some(body), &[("include_archived", "true")]).expect("query overrides camelCase body field");
+        let decoded: Options =
+            decode_flat(Some(body), &[("include_archived", "true")], no_enum).expect("query overrides camelCase body field");
         assert_eq!(decoded, Options { include_archived: true });
 
         let body = br#"{"include_archived":false}"#;
-        let decoded: Options = decode_flat(Some(body), &[("includeArchived", "true")]).expect("query overrides snake_case body field");
+        let decoded: Options =
+            decode_flat(Some(body), &[("includeArchived", "true")], no_enum).expect("query overrides snake_case body field");
         assert_eq!(decoded, Options { include_archived: true });
     }
 
@@ -929,7 +967,7 @@ mod tests {
         // query override on `foo_bar` must not drop the unrelated `foobar` body
         // entry, and both body fields must coexist without a duplicate error.
         let body = br#"{"foobar":"body-foobar","fooBar":"body-foo-bar"}"#;
-        let decoded: Fields = decode_flat(Some(body), &[("foo_bar", "query-foo-bar")]).expect("distinct fields are kept apart");
+        let decoded: Fields = decode_flat(Some(body), &[("foo_bar", "query-foo-bar")], no_enum).expect("distinct fields are kept apart");
         assert_eq!(
             decoded,
             Fields {
@@ -948,10 +986,10 @@ mod tests {
         }
 
         let body = br#"{"include_archived":false,"includeArchived":true}"#;
-        let error = decode_flat::<Options>(Some(body), &[]).expect_err("mixed-case duplicate body fields are rejected");
+        let error = decode_flat::<Options>(Some(body), &[], no_enum).expect_err("mixed-case duplicate body fields are rejected");
         assert!(error.to_string().contains("duplicate field"));
 
-        let error = decode_flat::<Options>(Some(body), &[("includeArchived", "true")])
+        let error = decode_flat::<Options>(Some(body), &[("includeArchived", "true")], no_enum)
             .expect_err("a query override must not hide duplicate body fields");
         assert!(error.to_string().contains("duplicate field"));
     }
@@ -959,7 +997,7 @@ mod tests {
     #[test]
     fn flat_body_filter_rejects_trailing_json_after_overrides() {
         let body = br#"{"shelf":"body","theme":"history"} true"#;
-        let error = decode_flat::<Shelf>(Some(body), &[("shelf", "query")]).expect_err("trailing body JSON is invalid");
+        let error = decode_flat::<Shelf>(Some(body), &[("shelf", "query")], no_enum).expect_err("trailing body JSON is invalid");
         assert_eq!(error.code(), Code::InvalidArgument);
     }
 
@@ -1033,6 +1071,7 @@ mod tests {
                 ("decimal", "1.5"),
                 ("text", "hello"),
             ],
+            no_enum,
         )
         .expect("canonical scalars decode");
         assert_eq!(decoded.i, AnyScalar::I64(-2));
@@ -1103,6 +1142,7 @@ mod tests {
                 ("optional", "9"),
                 ("via_str", "text"),
             ],
+            no_enum,
         )
         .expect("typed scalars decode");
         assert_eq!(decoded.integer, 7);
@@ -1125,9 +1165,9 @@ mod tests {
             value: AnyScalar,
         }
 
-        let digit_prefixed = decode_flat::<One>(None, &[("value", "1e+")]).expect_err("malformed number");
+        let digit_prefixed = decode_flat::<One>(None, &[("value", "1e+")], no_enum).expect_err("malformed number");
         assert!(digit_prefixed.to_string().contains("canonical protobuf JSON"));
-        let named = decode_flat::<One>(None, &[("value", "inf")]).expect_err("noncanonical infinity");
+        let named = decode_flat::<One>(None, &[("value", "inf")], no_enum).expect_err("noncanonical infinity");
         assert!(named.to_string().contains("canonical protobuf JSON"));
     }
 
@@ -1142,15 +1182,15 @@ mod tests {
             value: i32,
         }
 
-        let decoded: Root = decode_tree(None, &[("nested.value", "7")]).expect("optional nested query");
+        let decoded: Root = decode_tree(None, &[("nested.value", "7")], no_enum).expect("optional nested query");
         assert_eq!(
             decoded,
             Root {
                 nested: Some(Nested { value: 7 })
             }
         );
-        let _ = decode_tree::<Root>(Some(b"{"), &[("nested.value", "7")]).expect_err("invalid body");
-        let _ = decode_tree::<Root>(None, &[("nested.value", "7"), ("nested", "8")]).expect_err("conflicting query paths");
+        let _ = decode_tree::<Root>(Some(b"{"), &[("nested.value", "7")], no_enum).expect_err("invalid body");
+        let _ = decode_tree::<Root>(None, &[("nested.value", "7"), ("nested", "8")], no_enum).expect_err("conflicting query paths");
     }
 
     #[test]
@@ -1206,7 +1246,8 @@ mod tests {
 
     #[test]
     fn field_overlay_rejects_an_invalid_body() {
-        let decoded: Option<Result<Shelf, _>> = try_decode_overlay(&RequestBodyKind::Field("shelf"), &[("theme", "history")], b"{");
+        let decoded: Option<Result<Shelf, _>> =
+            try_decode_overlay(&RequestBodyKind::Field("shelf"), &[("theme", "history")], b"{", no_enum);
         let _ = decoded.expect("field query uses overlay").expect_err("invalid field body");
     }
 

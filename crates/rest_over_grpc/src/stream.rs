@@ -176,7 +176,10 @@ impl StreamEncoding {
 
     fn accept_range(media: &str) -> Option<(Self, u16)> {
         let mut parts = media.split(';');
-        let media_type = parts.next()?.trim();
+        let media_type = parts
+            .next()
+            .expect("split always yields the initial segment, even for empty input")
+            .trim();
         let encoding = if media_type.eq_ignore_ascii_case("text/event-stream") {
             Self::Sse
         // #[gamma::skip(collection.reverse_array, reason = "The any predicate has no side effects and both candidates select the same encoding")]

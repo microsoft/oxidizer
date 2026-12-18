@@ -24,8 +24,9 @@
 //! reached with `super::` hops and the intervening package modules, matching the
 //! layout `prost`/`pbjson` produce.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 
+use foldhash::{HashMap, HashMapExt};
 use http_path_template::{Grammar, PathTemplate};
 use prost_reflect::{
     DescriptorPool, DynamicMessage, ExtensionDescriptor, FieldDescriptor, Kind, MessageDescriptor, MethodDescriptor, ServiceDescriptor,
@@ -41,7 +42,7 @@ use super::request_body::RequestBody;
 use super::response_body::ResponseBody;
 use super::service_definition::{ServiceDefinition, prost_snake_identifier, prost_type_identifier};
 use super::service_method::QueryEnums;
-use crate::transcode::normalized_key;
+use crate::transcode::{is_special_float_name, normalized_key};
 
 /// Decodes every annotated service in `descriptor_set` into a
 /// [`ServiceDefinition`], its `module` set to the service's proto package (or
@@ -144,19 +145,19 @@ pub(crate) fn definitions_from_descriptor(
 /// recursive and shared child types reuse the same mappings.
 fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryEnums, DescriptorError> {
     let mut table = QueryEnums::default();
-    let mut messages = vec![input.clone()];
-    let mut ids = HashMap::from([(input.full_name().to_owned(), 0)]);
-    let mut id = 0;
-    while let Some(message) = messages.get(id).cloned() {
+    let mut messages = VecDeque::from([input.clone()]);
+    let mut ids = HashMap::from_iter([(input.full_name().to_owned(), 0)]);
+    while let Some(message) = messages.pop_front() {
+        let id = ids[message.full_name()];
         let mut fields = HashMap::new();
         for field in message.fields() {
             let names = std::iter::once(field.name()).chain((field.name() != field.json_name()).then(|| field.json_name()));
             for name in names.clone() {
                 let previous = fields.entry(normalized_key(name).into_owned()).or_insert_with(|| field.clone());
                 if previous.number() != field.number() {
-                    return Err(DescriptorError::malformed(
+                    return Err(DescriptorError::request_field_conflict(
                         rpc,
-                        &format!(
+                        format!(
                             "fields `{}` and `{}` on request message `{}` both normalize to `{}`",
                             previous.name(),
                             field.name(),
@@ -167,16 +168,28 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryEn
                 }
             }
             match field.kind() {
-                Kind::Message(child) if !field.is_map() && !field.is_list() => {
+                Kind::Message(child) if !field.is_list() => {
+                    let child = if field.is_map() {
+                        let Kind::Message(value) = child.map_entry_value_field().kind() else {
+                            continue;
+                        };
+                        value
+                    } else {
+                        child
+                    };
+                    let next_id = ids.len();
                     let child_id = *ids.entry(child.full_name().to_owned()).or_insert_with(|| {
-                        messages.push(child);
-                        messages.len() - 1
+                        messages.push_back(child);
+                        next_id
                     });
-                    table.messages.extend(names.map(|name| (id, name.to_owned(), child_id)));
+                    // A map key is data, not a field name in the enum lookup.
+                    if !field.is_map() {
+                        table.messages.extend(names.map(|name| (id, name.to_owned(), child_id)));
+                    }
                 }
                 Kind::Enum(enumeration) => {
                     for value in enumeration.values() {
-                        if ["inf", "infinity", "nan"].iter().any(|s| value.name().eq_ignore_ascii_case(s)) {
+                        if is_special_float_name(value.name()) {
                             table.values.extend(
                                 names
                                     .clone()
@@ -188,9 +201,8 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryEn
                 _ => {}
             }
         }
-        id += 1;
     }
-    Ok(if table.values.is_empty() { QueryEnums::default() } else { table })
+    Ok(table)
 }
 
 /// Returns `true` if `service`'s fully-qualified proto name is covered by one of
@@ -653,13 +665,12 @@ fn rooted_descriptor_paths_allow_leading_whitespace() {
 #[cfg(not(miri))]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
 
     use super::*;
     #[cfg(any(test, feature = "build-openapi"))]
     use crate::build::OpenApiInfo;
     use crate::build::generator::CodegenOptions;
-    use crate::build::{Generator, compile_fds};
+    use crate::build::{Generator, compile_fds, compile_files};
 
     fn nested_descriptor_pool() -> DescriptorPool {
         use prost_types::field_descriptor_proto::{Label, Type};
@@ -868,63 +879,100 @@ mod tests {
         tempfile::Builder::new().prefix(name).tempdir().unwrap()
     }
 
-    #[test]
-    fn stale_outputs_do_not_satisfy_a_fresh_codegen_run() {
-        let stale = scratch_dir("compilefds-out");
-        let dispatcher = "transcoder.rest.rs";
-        fs::write(stale.path().join(dispatcher), "stale").unwrap();
-        let current = scratch_dir("compilefds-out");
-        let path = current.path().to_owned();
-        assert!(fs::read_dir(&path).unwrap().next().is_none());
-        assert!(!path.join(dispatcher).exists());
-        fs::write(path.join(dispatcher), "current").unwrap();
-        drop(current);
-        assert!(!path.exists());
-        assert_eq!(fs::read(stale.path().join(dispatcher)).unwrap(), b"stale");
-    }
-
-    fn annotations_include() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("proto")
-    }
-
     fn compile_descriptor(name: &str, source: &str, include_annotations: bool) -> Vec<u8> {
-        let root = scratch_dir(name);
-        let proto_name = format!("{name}.proto");
-        fs::write(root.path().join(&proto_name), source).unwrap();
-
-        let mut includes = vec![root.path().to_owned()];
-        if include_annotations {
-            includes.push(annotations_include());
-        }
-        let include_refs: Vec<_> = includes.iter().map(PathBuf::as_path).collect();
-
-        let mut compiler = protox::Compiler::new(include_refs).expect("protox compiler initializes");
-        compiler.include_imports(true);
-        compiler.include_source_info(true);
-        compiler.open_file(&proto_name).expect("test proto compiles");
-        compiler.encode_file_descriptor_set()
+        compile_files(&[(&format!("{name}.proto"), source)], include_annotations)
     }
 
     fn opts() -> DescriptorOptions {
         DescriptorOptions::new()
     }
 
-    /// Compiles several `(filename, source)` proto files (each importing the http
-    /// annotations) into one `FileDescriptorSet`, retaining source info.
-    fn compile_descriptor_files(name: &str, files: &[(&str, &str)]) -> Vec<u8> {
-        let root = scratch_dir(name);
-        for (file_name, source) in files {
-            fs::write(root.path().join(file_name), source).unwrap();
+    #[test]
+    fn map_values_are_checked_for_conflicting_request_names() {
+        let descriptor = compile_descriptor(
+            "map_conflict",
+            r#"
+            syntax = "proto3";
+            import "google/api/annotations.proto";
+            message Entry { string book_id = 1; string other = 2 [json_name = "book_Id"]; }
+            message Request { map<string, string> labels = 1; map<string, Entry> entries = 2; }
+            service Books { rpc Get(Request) returns (Request) { option (google.api.http) = { get: "/books" }; } }
+        "#,
+            true,
+        );
+        let error = ServiceDefinition::from_fds(descriptor, &opts()).unwrap_err();
+        assert!(error.is_request_field_conflict());
+        assert_eq!(
+            error.to_string(),
+            "RPC `Books.Get` has conflicting request fields: fields `book_id` and `other` on request message `Entry` both normalize to `bookId`"
+        );
+    }
+
+    #[test]
+    fn enum_lookup_follows_recursive_message_aliases_but_not_dynamic_keys_or_lists() {
+        for (nested, expected) in [("", false), ("Node child_node = 2;", true)] {
+            let source = format!(
+                r#"
+                syntax = "proto3";
+                import "google/api/annotations.proto";
+                enum Choice {{ DEFAULT = 0; INF = 1; NaN = 2; INFINITY = 3; }}
+                message Node {{ Choice nested = 1; Node next = 2; }}
+                message Request {{
+                    Choice genre = 1 [json_name = "genre name"];
+                    {nested}
+                    map<string, Node> entries = 3;
+                    repeated Node items = 4;
+                    map<string, string> labels = 5;
+                }}
+                service Books {{ rpc Get(Request) returns (Request) {{ option (google.api.http) = {{ get: "/books" }}; }} }}
+            "#
+            );
+            let descriptor = compile_descriptor("choices", &source, true);
+            let services = ServiceDefinition::from_fds(&descriptor, &opts()).unwrap();
+            let table = &services[0].methods[0].query_enums;
+            assert_eq!(
+                table.messages,
+                if expected {
+                    vec![(0, "child_node".into(), 1), (0, "childNode".into(), 1), (1, "next".into(), 1)]
+                } else {
+                    vec![(1, "next".into(), 1)]
+                }
+            );
+            let code = generated(&descriptor, &opts());
+            for (name, number) in [("INF", "1"), ("NaN", "2"), ("INFINITY", "3")] {
+                for field in ["genre", "genre name"] {
+                    assert!(
+                        code.contains(&format!(
+                            "(0usize , \"{field}\" , \"{name}\") => :: core :: option :: Option :: Some (\"{number}\")"
+                        )),
+                        "{code}"
+                    );
+                }
+            }
+            assert!(!code.contains("\"DEFAULT\""));
+            assert_eq!(code.contains("\"childNode\""), expected);
         }
-        let annotations = annotations_include();
-        let includes = [root.path(), annotations.as_path()];
-        let mut compiler = protox::Compiler::new(includes).expect("protox compiler initializes");
-        compiler.include_imports(true);
-        compiler.include_source_info(true);
-        for (file_name, _) in files {
-            compiler.open_file(file_name).expect("test proto compiles");
-        }
-        compiler.encode_file_descriptor_set()
+    }
+
+    #[test]
+    fn flat_enum_lookup_does_not_walk_message_paths() {
+        let descriptor = compile_descriptor(
+            "flat",
+            r#"
+            syntax = "proto3";
+            import "google/api/annotations.proto";
+            enum Choice { DEFAULT = 0; NAN = 1; }
+            message Request { Choice genre = 1; }
+            service Books { rpc Get(Request) returns (Request) { option (google.api.http) = { get: "/books" }; } }
+        "#,
+            true,
+        );
+        let code = generated(&descriptor, &opts());
+        assert!(code.contains("(0usize , path)"), "{code}");
+        assert!(code.contains("\"NAN\""));
+        assert!(!code.contains("path . split"));
+        let ordinary = generated(&valid_descriptor(), &opts());
+        assert!(!ordinary.contains("match (message , field , value)"));
     }
 
     /// Concatenates generated code with the default code-generation options.
@@ -1160,7 +1208,7 @@ mod tests {
                 "#,
             ),
         ];
-        let descriptor = compile_descriptor_files("cross_pkg", files);
+        let descriptor = compile_files(files, true);
         let defs = definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect("valid annotations");
         let mut generator = Generator::new();
         generator.add_all(defs);
@@ -1200,7 +1248,7 @@ mod tests {
                 }
             "#,
         );
-        let descriptor = compile_descriptor_files("multi_file_docs", &[one, two]);
+        let descriptor = compile_files(&[one, two], true);
         let definitions = definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect("valid annotations");
 
         let doc_of = |trait_name: &str| {

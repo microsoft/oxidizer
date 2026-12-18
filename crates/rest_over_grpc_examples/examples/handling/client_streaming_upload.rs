@@ -81,7 +81,7 @@ where
 
 /// The outer router: the upload route goes through the streaming handler; every
 /// other route is transcoded through the generated `transcode`.
-async fn route<B>(library: &Transcoder<InMemoryLibrary>, request: Request<B>) -> Response<Vec<u8>>
+pub(crate) async fn route<B>(library: &Transcoder<InMemoryLibrary>, request: Request<B>) -> Response<Vec<u8>>
 where
     B: Body<Data = Bytes> + Unpin,
 {
@@ -120,50 +120,6 @@ fn text(status: StatusCode, message: &str) -> Response<Vec<u8>> {
 
 fn report(label: &str, response: &Response<Vec<u8>>) {
     println!("{label} -> {} {}", response.status(), String::from_utf8_lossy(response.body()));
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io;
-
-    use futures_util::stream;
-    use http::header::{ETAG, LOCATION};
-    use http_body_util::Full;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn unary_routes_preserve_handler_headers() {
-        let library = Transcoder::new(InMemoryLibrary);
-        let read = Request::get("/v1/shelves/history").body(Empty::<Bytes>::new()).unwrap();
-        let response = route(&library, read).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[ETAG], "\"shelf-v1\"");
-
-        let create = Request::post("/v1/shelves")
-            .header(CONTENT_TYPE, "application/json")
-            .body(Full::new(Bytes::from_static(br#"{"theme":"mystery"}"#)))
-            .unwrap();
-        let response = route(&library, create).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[LOCATION], "/v1/shelves/created");
-    }
-
-    #[tokio::test]
-    async fn unary_body_read_failure_returns_bad_request() {
-        let library = Transcoder::new(InMemoryLibrary);
-        let body = StreamBody::new(stream::iter([Err::<Frame<Bytes>, _>(io::Error::other("body read failed"))]));
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri("/v1/shelves")
-            .body(body)
-            .expect("request builds");
-
-        let response = route(&library, request).await;
-
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(response.body(), b"error reading request body");
-    }
 }
 
 #[tokio::main(flavor = "current_thread")]

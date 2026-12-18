@@ -358,8 +358,8 @@ pub mod codegen_helpers {
     pub use crate::path::{QueryPairs, parse_query, split_query};
     pub use crate::stream::{Stream, StreamEncoding, encode_frames, map_stream_status};
     pub use crate::transcode::{
-        RequestBodyKind, ResponseBodyKind, RestParse, TranscodeError, decode_request, encode_response, parse_path_enum_value,
-        parse_path_field, parse_reserved_path_enum_value, parse_reserved_path_field,
+        RequestBodyKind, ResponseBodyKind, RestParse, TranscodeError, decode_request, decode_request_with_enums, encode_response,
+        parse_path_enum_value, parse_path_field, parse_reserved_path_enum_value, parse_reserved_path_field,
     };
 
     /// Wraps opaque `grpc-status-details-bin` bytes in a labeled JSON value.

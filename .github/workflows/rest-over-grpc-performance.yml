@@ -7,8 +7,14 @@ on:
     paths:
       - 'crates/rest_over_grpc/**'
       - 'crates/rest_over_grpc_tests/**'
+      - 'crates/http_path_template/**'
+      - 'crates/routerama*/**'
+      - 'crates/metabench*/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/rest-over-grpc-performance.yml'
       - 'scripts/compare-rest-over-grpc.ps1'
+      - 'scripts/install-callgrind-tools.ps1'
 
 permissions:
   contents: read
@@ -36,13 +42,15 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           sudo apt-get update --quiet
           sudo apt-get install --yes --quiet valgrind
-          pwsh -NoProfile -File scripts/install-callgrind-tools.ps1
+      - name: Check dispatch future layout on the pinned compiler
+        run: cargo test --locked -p rest_over_grpc_tests --test resource_bounds -- --ignored --exact dispatch_future_layout
       - name: Collect paired instruction counts
         run: |
           for revision in baseline candidate; do
             root="$GITHUB_WORKSPACE"
             if [[ "$revision" == baseline ]]; then root="$root/baseline"; fi
             cd "$root"
+            pwsh -NoProfile -File scripts/install-callgrind-tools.ps1
             for run in 1 2; do
               for bench in rog_router rog_transcode rog_workloads; do
                 cargo bench --locked -p rest_over_grpc_tests --bench "$bench" -- \
