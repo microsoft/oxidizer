@@ -141,7 +141,9 @@ impl Default for ThreadPool {
 
 impl thread::Pool for ThreadPool {
     fn start(&self, registry: &Registry) -> Result<(), thread::Error> {
-        let placements = self.async_workers.placements(&available_processors());
+        // A zero-worker pool must still claim its one-time start and create zero
+        // placement slots, but it has no reason to inspect the host topology.
+        let placements = self.async_workers.system_placements();
         let stack_size = self.async_stack_size(|name| std::env::var(name).ok());
         let name = registry.runtime_name();
         let slots = self.placement.create(placements.len())?;
@@ -335,13 +337,33 @@ pub(crate) enum AsyncWorkers {
     PerProcessor,
 }
 
+/// Process-wide singleton placements for the immutable system hardware view.
+static SYSTEM_SINGLETON_PLACEMENTS: OnceLock<Vec<ProcessorSet>> = OnceLock::new();
+
 impl AsyncWorkers {
+    /// Returns one process-wide placement for each worker.
+    fn system_placements(self) -> Vec<ProcessorSet> {
+        if self == Self::Count(0) {
+            return Vec::new();
+        }
+
+        // Processor IDs and availability do not change for the process-wide
+        // hardware view. Cache decomposition and sorting once, then clone
+        // only the placements this startup requests.
+        let processors = SYSTEM_SINGLETON_PLACEMENTS.get_or_init(|| sorted_singletons(&available_processors()));
+        self.placements_from(processors)
+    }
+
     /// Returns one processor for each worker, in the order of the workers.
+    #[cfg(test)]
     pub(crate) fn placements(self, available: &ProcessorSet) -> Vec<ProcessorSet> {
-        let processors = sorted_singletons(available);
+        self.placements_from(&sorted_singletons(available))
+    }
+
+    fn placements_from(self, processors: &[ProcessorSet]) -> Vec<ProcessorSet> {
         match self {
             Self::Count(count) => processors.iter().cycle().take(count).cloned().collect(),
-            Self::PerProcessor => processors,
+            Self::PerProcessor => processors.to_vec(),
         }
     }
 }
@@ -376,18 +398,7 @@ fn select_stack_size(configured: NonZeroUsize, environment: impl FnOnce(&str) ->
 }
 
 pub(crate) fn available_processors() -> ProcessorSet {
-    #[cfg(all(miri, any(test, feature = "test-util")))]
-    {
-        SystemHardware::fake(many_cpus::fake::HardwareBuilder::from_counts(
-            NonZeroUsize::new(6).expect("six is nonzero"),
-            NonZeroUsize::new(2).expect("two is nonzero"),
-        ))
-        .processors()
-    }
-    #[cfg(not(all(miri, any(test, feature = "test-util"))))]
-    {
-        SystemHardware::current().processors()
-    }
+    SystemHardware::current().processors()
 }
 
 fn sorted_singletons(processors: &ProcessorSet) -> Vec<ProcessorSet> {

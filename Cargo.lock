@@ -5438,6 +5438,7 @@ name = "seatbelt"
 version = "0.14.1"
 dependencies = [
  "alloc_tracker",
+ "arty",
  "benchmarking",
  "criterion",
  "data_privacy",

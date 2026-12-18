@@ -406,6 +406,25 @@ pub(crate) fn snapshot(options: SnapshotOptions) -> Result<Snapshot, Error> {
     snapshot_with_recording(options, recorder::try_snapshot)
 }
 
+/// Captures a snapshot model without serializing or compressing it.
+///
+/// # Errors
+///
+/// Returns an error if recorder capture or a snapshot source fails.
+#[cfg(any(test, feature = "test-util"))]
+#[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
+pub fn capture(options: SnapshotOptions) -> Result<DecodedSnapshot, Error> {
+    let _suppression = SuppressionGuard::enter();
+    let mut events = recorder::try_snapshot(options.event_buffers)?.unwrap_or_default();
+    events.clock = EventClock::CURRENT;
+    let sources = capture_sources(SnapshotContext { events: &events })?;
+    Ok(DecodedSnapshot {
+        events,
+        sources,
+        ..DecodedSnapshot::default()
+    })
+}
+
 fn snapshot_with_recording(
     options: SnapshotOptions,
     recording: impl FnOnce(EventBufferDisposition) -> Result<Option<Events>, Error>,
