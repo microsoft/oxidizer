@@ -31,8 +31,7 @@ struct RecvPoolInner {
     headers: Box<[SlotHeader]>,
 }
 
-/// Zero-allocation intrusive receive buffer pool backed by a
-/// [`PinnedSlabPool`].
+/// Intrusive receive buffer pool over a [`PinnedSlabPool`].
 ///
 /// Acquiring a buffer pops one slot index from the lock-free Treiber stack,
 /// resets the pre-allocated [`RawBlockHeader`], and constructs a [`BytesBuf`]
@@ -104,11 +103,10 @@ impl RecvPool {
         self.inner.pool.slot_count()
     }
 
-    /// Acquires one pre-allocated pinned slot as an empty [`BytesBuf`] ready
-    /// to receive up to [`slot_size`](Self::slot_size) bytes, with **zero heap
-    /// allocations**.
+    /// Acquires one pinned slot as an empty [`BytesBuf`].
     ///
-    /// Returns `None` if all slots are currently in use.
+    /// Performs **zero heap allocations** and exposes up to [`slot_size`](Self::slot_size)
+    /// writable bytes. Returns `None` if all slots are currently in use.
     #[must_use]
     #[inline]
     pub fn try_acquire_buf(&self) -> Option<BytesBuf> {
@@ -140,8 +138,10 @@ impl RecvPool {
         Some(buf)
     }
 
-    /// Acquires a pinned slot if available, otherwise falls back to a standard
-    /// [`BytesBuf::with_capacity`] allocation of [`slot_size`](Self::slot_size).
+    /// Acquires a pinned slot, falling back to `Global`.
+    ///
+    /// Falls back to [`BytesBuf::with_capacity`] of [`slot_size`](Self::slot_size)
+    /// when all pinned slots are currently in use.
     #[must_use]
     #[inline]
     pub fn acquire_buf_or_global(&self) -> BytesBuf {

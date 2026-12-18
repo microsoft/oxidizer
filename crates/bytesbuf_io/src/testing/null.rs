@@ -9,7 +9,7 @@ use bytesbuf::{BytesBuf, BytesView};
 
 use crate::{Read, Write};
 
-/// A [`Read`] and [`Write`] that discards writes and always reads 0 bytes.
+/// A [`Read`] and [`Write`] that discards writes and reads 0 bytes.
 #[derive(Debug, Default)]
 pub struct Null;
 

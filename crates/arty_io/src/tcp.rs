@@ -78,7 +78,9 @@ pub struct TcpListener {
     inner: ListenerInner,
 }
 
-/// Builder for configuring a [`TcpListener`] (explicit backend override, custom `RecvPool`).
+/// Builder for configuring a [`TcpListener`].
+///
+/// Allows explicit backend overrides and attaching a custom [`RecvPool`].
 #[derive(Debug)]
 pub struct TcpListenerBuilder<'a> {
     cx: &'a Context,
@@ -87,14 +89,16 @@ pub struct TcpListenerBuilder<'a> {
 }
 
 impl TcpListenerBuilder<'_> {
-    /// Selects a specific [`NetBackend`] for this listener and all streams it accepts.
+    /// Selects a specific [`NetBackend`] for this listener.
+    ///
+    /// Accepted streams inherit the chosen backend.
     #[must_use]
     pub const fn backend(mut self, backend: NetBackend) -> Self {
         self.backend = backend;
         self
     }
 
-    /// Attaches a custom zero-allocation [`RecvPool`] inherited by accepted streams.
+    /// Attaches a custom [`RecvPool`] for accepted streams.
     #[must_use]
     pub fn recv_pool(mut self, pool: RecvPool) -> Self {
         self.recv_pool = Some(pool);
@@ -126,12 +130,12 @@ impl TcpListenerBuilder<'_> {
 }
 
 impl TcpListener {
-    /// Binds a TCP listener on `addr` using the runtime's active default backend.
+    /// Binds a TCP listener on `addr` with the default backend.
     pub fn bind(cx: &Context, addr: SocketAddr) -> io::Result<Self> {
         Self::builder(cx).bind(addr)
     }
 
-    /// Creates a [`TcpListenerBuilder`] for explicit backend or pool configuration.
+    /// Starts building a [`TcpListener`] with custom options.
     #[must_use]
     pub const fn builder(cx: &Context) -> TcpListenerBuilder<'_> {
         TcpListenerBuilder {
@@ -200,7 +204,9 @@ impl TcpListener {
     }
 }
 
-/// Unified full-duplex async TCP stream implementing [`bytesbuf_io::Read`] and [`bytesbuf_io::Write`].
+/// Unified full-duplex async TCP stream.
+///
+/// Implements [`bytesbuf_io::Read`] and [`bytesbuf_io::Write`].
 #[derive(Debug)]
 pub struct TcpStream {
     inner: StreamInner,
@@ -231,14 +237,16 @@ impl TcpStreamBuilder<'_> {
         self
     }
 
-    /// Configures `SO_LINGER { onoff: 1, linger: 0 }` (useful in benchmarks to avoid `TIME_WAIT` exhaustion).
+    /// Configures `SO_LINGER { onoff: 1, linger: 0 }`.
+    ///
+    /// Useful in benchmarks to avoid `TIME_WAIT` socket exhaustion.
     #[must_use]
     pub const fn linger_zero(mut self, enabled: bool) -> Self {
         self.linger_zero = enabled;
         self
     }
 
-    /// Attaches a custom zero-allocation [`RecvPool`] used by [`Read::read_any`].
+    /// Attaches a custom [`RecvPool`] used by [`Read::read_any`].
     #[must_use]
     pub fn recv_pool(mut self, pool: RecvPool) -> Self {
         self.recv_pool = Some(pool);
@@ -277,12 +285,12 @@ impl TcpStreamBuilder<'_> {
 }
 
 impl TcpStream {
-    /// Connects asynchronously to `addr` using the runtime's active default backend.
+    /// Connects asynchronously to `addr` with the default backend.
     pub async fn connect(cx: &Context, addr: SocketAddr) -> io::Result<Self> {
         Self::builder(cx).connect(addr).await
     }
 
-    /// Creates a [`TcpStreamBuilder`] for explicit backend or socket options.
+    /// Starts building a [`TcpStream`] with custom options.
     #[must_use]
     pub const fn builder(cx: &Context) -> TcpStreamBuilder<'_> {
         TcpStreamBuilder {
@@ -421,8 +429,9 @@ impl TcpStream {
         }
     }
 
-    /// Splits into a pipelined [`TcpConcurrentReader`] (keeping `in_flight`
-    /// reads posted simultaneously in the kernel on completion backends) and a [`TcpWriteHalf`].
+    /// Splits into a [`TcpConcurrentReader`] and [`TcpWriteHalf`].
+    ///
+    /// Keeps `in_flight` reads posted simultaneously in the kernel on completion backends.
     #[must_use]
     pub fn into_concurrent_reader(self, in_flight: usize) -> (TcpConcurrentReader, TcpWriteHalf) {
         let (r, w) = self.into_split();
@@ -554,7 +563,9 @@ pub struct TcpWriteHalf {
 }
 
 impl TcpWriteHalf {
-    /// Gracefully shuts down the connection asynchronously (`DisconnectEx` on Windows IOCP/RIO).
+    /// Gracefully shuts down the connection asynchronously.
+    ///
+    /// Issues overlapped `DisconnectEx` on Windows IOCP/RIO and `Shutdown::Write` on readiness sockets.
     pub async fn shutdown(&mut self) -> io::Result<()> {
         match &mut self.inner {
             #[cfg(windows)]
@@ -591,9 +602,10 @@ impl Write for TcpWriteHalf {
     }
 }
 
-/// Pipelined concurrent TCP reader that keeps multiple receive operations posted
-/// in the kernel simultaneously on completion backends (IOCP / RIO) and yields
-/// chunks strictly in TCP stream order.
+/// Pipelined concurrent TCP reader yielding chunks in order.
+///
+/// Keeps multiple receive operations posted in the kernel simultaneously on completion
+/// backends (IOCP / RIO) and yields chunks strictly in TCP stream order.
 ///
 /// Implements [`bytesbuf_io::Read`] directly so it composes with `ReadExt`, `DynReader`, etc.
 #[derive(Debug)]
@@ -602,7 +614,9 @@ pub struct TcpConcurrentReader {
 }
 
 impl TcpConcurrentReader {
-    /// Reads the next prefetched chunk in stream order (returns an empty `BytesBuf` on EOF).
+    /// Reads the next prefetched chunk in stream order.
+    ///
+    /// Returns an empty [`BytesBuf`] on EOF.
     pub async fn read_next(&mut self) -> io::Result<BytesBuf> {
         match &mut self.inner {
             #[cfg(windows)]

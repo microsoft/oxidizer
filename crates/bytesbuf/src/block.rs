@@ -43,7 +43,7 @@ const OUT_OF_LINE_THRESHOLD: usize = 65_536;
 /// `snmalloc`-native 1/4-power-of-two total allocation steps for inline blocks.
 const SNMALLOC_STEPS: &[usize] = &[1024, 1280, 4096, 5120, 16_384, 20_480, 65_536];
 
-/// Intrusive reference-counted block header for external/pooled memory rings.
+/// Intrusive ref-counted header for pooled memory rings.
 ///
 /// External I/O rings (such as `RecvPool`, `RioRecvRing`, `IoRing`, or `io_uring`
 /// `PBUF_RING`) can embed `RawBlockHeader` in a preallocated slot table and construct
@@ -76,7 +76,7 @@ impl fmt::Debug for RawBlockHeader {
 }
 
 impl RawBlockHeader {
-    /// Creates a new intrusive header with reference count initialized to `1`.
+    /// Creates an intrusive header with reference count `1`.
     ///
     /// When the final handle referencing this header drops, `release` is called
     /// with a pointer to this header after establishing an `Acquire` happens-before
@@ -89,8 +89,9 @@ impl RawBlockHeader {
         }
     }
 
-    /// Resets the reference count to `1` for reuse of a pooled slot whose previous
-    /// references have all dropped.
+    /// Resets the reference count to `1` for slot reuse.
+    ///
+    /// Used when recycling a pooled slot whose previous references have all dropped.
     ///
     /// # Safety
     ///
@@ -101,7 +102,9 @@ impl RawBlockHeader {
         self.rc.store(1, Ordering::Relaxed);
     }
 
-    /// Returns the current reference count (relaxed load, for diagnostics and tests).
+    /// Returns the current reference count.
+    ///
+    /// Uses a relaxed atomic load, intended for diagnostics and tests.
     #[must_use]
     #[inline]
     pub fn ref_count(&self) -> usize {

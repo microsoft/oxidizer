@@ -33,7 +33,9 @@ pub struct UdpSocket {
     inner: UdpInner,
 }
 
-/// Builder for configuring a [`UdpSocket`] (explicit backend override or custom [`RecvPool`]).
+/// Builder for configuring a [`UdpSocket`].
+///
+/// Allows explicit backend overrides and attaching a custom [`RecvPool`].
 #[derive(Debug)]
 pub struct UdpSocketBuilder<'a> {
     cx: &'a Context,
@@ -49,7 +51,7 @@ impl UdpSocketBuilder<'_> {
         self
     }
 
-    /// Attaches a custom zero-allocation [`RecvPool`] used by [`UdpSocket::recv_from`].
+    /// Attaches a custom [`RecvPool`] for [`UdpSocket::recv_from`].
     #[must_use]
     pub fn recv_pool(mut self, pool: RecvPool) -> Self {
         self.recv_pool = Some(pool);
@@ -85,12 +87,12 @@ impl UdpSocketBuilder<'_> {
 }
 
 impl UdpSocket {
-    /// Binds a UDP socket on `addr` using the runtime's active default backend.
+    /// Binds a UDP socket on `addr` with the default backend.
     pub fn bind(cx: &Context, addr: SocketAddr) -> io::Result<Self> {
         Self::builder(cx).bind(addr)
     }
 
-    /// Creates a [`UdpSocketBuilder`] for explicit backend or pool configuration.
+    /// Starts building a [`UdpSocket`] with custom options.
     #[must_use]
     pub const fn builder(cx: &Context) -> UdpSocketBuilder<'_> {
         UdpSocketBuilder {
@@ -134,7 +136,9 @@ impl UdpSocket {
         }
     }
 
-    /// Receives one datagram into a zero-allocation pooled [`BytesView`] + peer address.
+    /// Receives one datagram into a pooled [`BytesView`].
+    ///
+    /// Returns `(payload, peer_addr)` backed by a zero-allocation receive pool slot.
     pub async fn recv_from(&mut self) -> io::Result<(BytesView, SocketAddr)> {
         match &mut self.inner {
             #[cfg(windows)]
@@ -145,7 +149,7 @@ impl UdpSocket {
         }
     }
 
-    /// Receives one datagram directly into a caller-supplied `BytesBuf<A>`.
+    /// Receives one datagram directly into `into`.
     pub async fn recv_from_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         into: BytesBuf<A>,

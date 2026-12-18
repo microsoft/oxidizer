@@ -6,7 +6,7 @@ use std::fmt::Debug;
 
 use bytesbuf::BytesBuf;
 
-/// Allows asynchronous reading of byte sequences into [`BytesBuf`]s.
+/// Asynchronously reads byte sequences into [`BytesBuf`]s.
 ///
 /// # Ownership
 ///
@@ -56,16 +56,17 @@ pub trait Read: Debug {
         into: BytesBuf<A>,
     ) -> Result<(usize, BytesBuf<A>), Self::Error>;
 
-    /// Reads an implementation-chosen number of bytes into the provided buffer.
+    /// Reads an arbitrary number of bytes into `into`.
     ///
-    /// Returns `(bytes_read, buf)` with `0` indicating end of stream.
+    /// Reads an implementation-chosen number of bytes into the provided buffer,
+    /// returning `(bytes_read, buf)` with `0` indicating end of stream.
     async fn read_more_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         into: BytesBuf<A>,
     ) -> Result<(usize, BytesBuf<A>), Self::Error>;
 
-    /// Reads an implementation-chosen number of bytes into a new [`BytesBuf`].
+    /// Reads an arbitrary number of bytes into a new [`BytesBuf`].
     ///
-    /// Returns an empty buffer on end of stream.
+    /// Reads an implementation-chosen number of bytes, returning an empty buffer on end of stream.
     async fn read_any(&mut self) -> Result<BytesBuf, Self::Error>;
 }

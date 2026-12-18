@@ -70,7 +70,7 @@ mod sync_fence;
 
 pub use allocator::Rallocator;
 
-/// Defines this crate's allocator as the executable's global allocator.
+/// Installs this crate as the executable's global allocator.
 ///
 /// # Deployment requirements
 ///

@@ -55,13 +55,16 @@ pub mod net {
     pub use crate::udp::{UdpSocket, UdpSocketBuilder};
 }
 
-/// Asynchronous positioned file I/O (including Windows 11 `IoRing` v3 and direct DMA).
+/// Asynchronous positioned file I/O.
+///
+/// Supports Windows 11 `IoRing` v3, overlapped IOCP (including direct 4 KiB DMA),
+/// and Arty's blocking worker pool.
 pub mod fs {
     pub use crate::config_impl::{DirectIo, FileBackend};
     pub use crate::file::{File, OpenOptions};
 }
 
-/// Optional runtime-wide I/O backend configuration and diagnostics.
+/// Optional runtime-wide I/O configuration and diagnostics.
 pub mod config {
     use std::io;
 
@@ -73,8 +76,7 @@ pub mod config {
     #[cfg(not(any(windows, target_os = "linux")))]
     use crate::net::NetBackend;
 
-    /// Optionally configures runtime-wide default I/O backends and slab sizing for
-    /// this Arty runtime.
+    /// Configures runtime-wide default I/O backends and slabs.
     ///
     /// Calling `configure` is **not required** — if omitted, the first `arty_io` call
     /// lazily initializes the runtime with [`IoConfig::default()`] (`Auto` probing).
@@ -102,7 +104,7 @@ pub mod config {
         }
     }
 
-    /// Reports the concrete default backends active on this Arty runtime.
+    /// Reports the active default backends for this runtime.
     pub fn active_backends(cx: &Context) -> io::Result<ActiveBackends> {
         #[cfg(windows)]
         {
@@ -125,9 +127,9 @@ pub mod config {
         }
     }
 
-    /// Returns the runtime's shared registered [`PinnedSlabPool`](crate::pool::PinnedSlabPool),
-    /// when available (Windows RIO / `IoRing` and Linux `io_uring`).
+    /// Returns the runtime's shared [`PinnedSlabPool`](crate::pool::PinnedSlabPool).
     ///
+    /// Available on registered-buffer platforms (Windows RIO / `IoRing` and Linux `io_uring`).
     /// Allocating buffers with `BytesBuf::with_capacity_in(n, pool)` places payload
     /// bytes directly inside kernel-registered memory for zero-copy sends without
     /// `bytesbuf` needing any I/O-registration knowledge.
@@ -149,8 +151,10 @@ pub mod config {
         }
     }
 
-    /// Returns zero-copy vs shadow-copy diagnostics for registered backends
-    /// (Winsock RIO on Windows; `io_uring` fixed buffers on Linux).
+    /// Returns zero-copy vs shadow-copy registered I/O stats.
+    ///
+    /// Reports diagnostics for registered backends (Winsock RIO on Windows; `io_uring`
+    /// fixed buffers on Linux).
     pub fn registered_io_stats(cx: &Context) -> io::Result<RegisteredIoStats> {
         #[cfg(windows)]
         {
@@ -165,7 +169,7 @@ pub mod config {
     }
 }
 
-/// OS-pinned contiguous slab pools and zero-allocation intrusive receive pools.
+/// OS-pinned slab pools and intrusive receive pools.
 pub mod pool {
     pub use crate::slab::{PinnedSlabPool, RecvPool};
 }

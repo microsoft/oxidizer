@@ -72,7 +72,7 @@ impl DynAllocator {
         }
     }
 
-    /// Wraps an already-`Arc`-ed allocator without an additional heap allocation.
+    /// Wraps an `Arc` allocator with no extra allocation.
     #[must_use]
     pub fn from_arc(alloc: Arc<dyn Allocator + Send + Sync + 'static>) -> Self {
         Self {
@@ -80,7 +80,7 @@ impl DynAllocator {
         }
     }
 
-    /// Returns `true` if this handle is the zero-allocation [`Global`] variant.
+    /// Returns `true` if backed by the [`Global`] variant.
     #[must_use]
     #[inline]
     pub const fn is_global(&self) -> bool {

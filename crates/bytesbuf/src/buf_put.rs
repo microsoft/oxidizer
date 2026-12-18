@@ -11,19 +11,19 @@ use crate::{BytesBuf, BytesView};
 
 macro_rules! put_num_accessors {
     ($t:ty, $le:ident, $be:ident, $ne:ident) => {
-        #[doc = concat!("Appends a `", stringify!($t), "` in little-endian byte order, growing capacity if needed.")]
+        #[doc = concat!("Appends a `", stringify!($t), "` in little-endian byte order.\n\nAutomatically reserves capacity if needed.")]
         #[inline]
         pub fn $le(&mut self, value: $t) {
             self.put_slice(value.to_le_bytes());
         }
 
-        #[doc = concat!("Appends a `", stringify!($t), "` in big-endian byte order, growing capacity if needed.")]
+        #[doc = concat!("Appends a `", stringify!($t), "` in big-endian byte order.\n\nAutomatically reserves capacity if needed.")]
         #[inline]
         pub fn $be(&mut self, value: $t) {
             self.put_slice(value.to_be_bytes());
         }
 
-        #[doc = concat!("Appends a `", stringify!($t), "` in native-endian byte order, growing capacity if needed.")]
+        #[doc = concat!("Appends a `", stringify!($t), "` in native-endian byte order.\n\nAutomatically reserves capacity if needed.")]
         #[inline]
         pub fn $ne(&mut self, value: $t) {
             self.put_slice(value.to_ne_bytes());
@@ -32,7 +32,9 @@ macro_rules! put_num_accessors {
 }
 
 impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
-    /// Appends a slice of bytes to the buffer, automatically reserving capacity if needed.
+    /// Appends a slice of bytes to the buffer.
+    ///
+    /// Automatically reserves capacity if needed.
     ///
     /// # Example
     ///
@@ -89,13 +91,17 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         self.append(view);
     }
 
-    /// Appends a single `u8`, automatically reserving capacity if needed.
+    /// Appends a single `u8` to the buffer.
+    ///
+    /// Automatically reserves capacity if needed.
     #[inline]
     pub fn put_byte(&mut self, value: u8) {
         self.put_slice([value]);
     }
 
-    /// Appends `count` repetitions of `value`, automatically reserving capacity if needed.
+    /// Appends `count` repetitions of `value`.
+    ///
+    /// Automatically reserves capacity if needed.
     pub fn put_byte_repeated(&mut self, value: u8, mut count: usize) {
         if count == 0 {
             return;

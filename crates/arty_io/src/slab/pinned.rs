@@ -246,11 +246,12 @@ impl PinnedSlabPoolInner {
     }
 }
 
-/// Lock-free fixed-slot pool backed by a single contiguous OS-pinned region.
+/// Lock-free fixed-slot pool over OS-pinned memory.
 ///
-/// Cloning a `PinnedSlabPool` is a single `Arc::clone` with no extra handle
-/// refcount atomics. The underlying OS-pinned memory remains alive and mapped
-/// until every `PinnedSlabPool` handle and allocation using this pool has been dropped.
+/// Backed by a single contiguous OS-pinned virtual region. Cloning a `PinnedSlabPool`
+/// is a single `Arc::clone` with no extra handle refcount atomics. The underlying
+/// OS-pinned memory remains alive and mapped until every `PinnedSlabPool` handle and
+/// allocation using this pool has been dropped.
 ///
 /// Implements [`std::alloc::Allocator`]: requests fitting within
 /// `slot_size` and `slot_align` are served lock-free from the pinned slab;
@@ -273,8 +274,9 @@ impl fmt::Debug for PinnedSlabPool {
 }
 
 impl PinnedSlabPool {
-    /// Creates a new pinned slab pool with `slot_count` slots of `slot_size` bytes.
+    /// Creates a pinned slab pool with fixed-size slots.
     ///
+    /// Allocates `slot_count` contiguous slots of `slot_size` bytes.
     /// `slot_size` must be a power of two at least 4096 bytes,
     /// and `slot_count` must be in `1..u32::MAX as usize`.
     ///
@@ -350,7 +352,7 @@ impl PinnedSlabPool {
         self.inner.region.base()
     }
 
-    /// Total byte length covered by all slots in the pool (`slot_size * slot_count`).
+    /// Total byte length covered by all slots in the pool.
     #[must_use]
     #[inline]
     pub fn len(&self) -> usize {

@@ -19,12 +19,13 @@ use crate::memory_guard::MemoryGuard;
 use crate::telemetry::BufferIdentity;
 use crate::{BytesBuf, MAX_INLINE_SPANS, Span};
 
-/// A non-generic, `'static`, zero-copy immutable view over a sequence of bytes.
+/// Immutable, zero-copy view over a sequence of bytes.
 ///
-/// The backing spans may originate from any allocator (`Global`, `Rallocator<Snmalloc>`,
-/// `PinnedSlabPool`, `DynAllocator`), a `'static` slice ([`from_static`](Self::from_static)),
-/// an arbitrary owned buffer ([`from_owner`](Self::from_owner), `Vec<u8>`, `Box<[u8]>`,
-/// `bytes::Bytes`), or an intrusive [`RawBlockHeader`] ring.
+/// Non-generic and `'static`. The backing spans may originate from any allocator
+/// (`Global`, `Rallocator<Snmalloc>`, `PinnedSlabPool`, `DynAllocator`), a `'static`
+/// slice ([`from_static`](Self::from_static)), an arbitrary owned buffer
+/// ([`from_owner`](Self::from_owner), `Vec<u8>`, `Box<[u8]>`, `bytes::Bytes`), or an
+/// intrusive [`RawBlockHeader`] ring.
 ///
 /// # Example
 ///
@@ -69,8 +70,10 @@ impl BytesView {
         }
     }
 
-    /// Creates a view referencing a `'static` byte slice with **zero heap allocations
-    /// and zero atomic operations** (including on clone and drop).
+    /// Creates a zero-copy view over a `'static` byte slice.
+    ///
+    /// Performs **zero heap allocations and zero atomic operations** (including on
+    /// clone and drop).
     #[must_use]
     pub fn from_static(bytes: &'static [u8]) -> Self {
         if bytes.is_empty() {
@@ -81,7 +84,7 @@ impl BytesView {
         unsafe { Self::from_handle_slices(BlockHandle::static_handle(), ptr, bytes.len()) }
     }
 
-    /// Creates a view by copying `bytes` into a fresh `Global`-backed allocation.
+    /// Creates a view by copying `bytes` into `Global` memory.
     #[must_use]
     #[inline]
     pub fn copied_from_slice(bytes: &[u8]) -> Self {
@@ -93,7 +96,7 @@ impl BytesView {
         buf.into_view()
     }
 
-    /// Creates a view by copying `bytes` into a fresh allocation from `alloc`.
+    /// Creates a view by copying `bytes` using `alloc`.
     #[must_use]
     #[inline]
     pub fn copied_from_slice_in<A: Allocator + Clone + Send + 'static>(bytes: &[u8], alloc: &A) -> Self {
@@ -121,9 +124,10 @@ impl BytesView {
         unsafe { Self::from_handle_slices(handle, ptr, len) }
     }
 
-    /// Creates a zero-copy view over `[ptr, ptr + len)` kept alive by `owner`.
+    /// Creates a zero-copy view over externally owned memory.
     ///
-    /// `owner` need only be `Send + 'static` (not `Sync`).
+    /// Covers `[ptr, ptr + len)` kept alive by `owner`, which need only be
+    /// `Send + 'static` (not `Sync`).
     ///
     /// # Safety
     ///
@@ -140,8 +144,10 @@ impl BytesView {
         unsafe { Self::from_handle_slices(handle, ptr, len) }
     }
 
-    /// Creates a zero-copy view over `[ptr, ptr + len)` governed by an intrusive
-    /// [`RawBlockHeader`] whose reference count is `1`.
+    /// Creates a zero-copy view backed by a [`RawBlockHeader`].
+    ///
+    /// Covers `[ptr, ptr + len)` governed by an intrusive [`RawBlockHeader`] whose
+    /// reference count is initialized to `1`.
     ///
     /// # Safety
     ///
@@ -269,7 +275,7 @@ impl BytesView {
         self.len == 0
     }
 
-    /// Returns a non-generic [`MemoryGuard`] pinning all backing memory of this view.
+    /// Returns a [`MemoryGuard`] pinning this view's memory.
     pub fn extend_lifetime(&self) -> MemoryGuard {
         MemoryGuard::new(self.spans_reversed.iter().map(Span::handle).cloned())
     }
@@ -287,7 +293,7 @@ impl BytesView {
         self.range_checked(range).expect("provided range out of view bounds")
     }
 
-    /// Returns a sub-range of this view zero-copy, or `None` if out of bounds.
+    /// Returns a sub-range zero-copy, or `None` if out of bounds.
     #[must_use]
     #[expect(clippy::missing_panics_doc, reason = "only unreachable internal invariant panics")]
     #[expect(clippy::too_many_lines, reason = "two-pass range slicing keeps hot path allocation-minimal")]
@@ -420,7 +426,7 @@ impl BytesView {
         })
     }
 
-    /// Calls `f` on each slice in logical order, consuming the entire view.
+    /// Calls `f` on each slice in order, consuming the view.
     pub fn consume_all_slices<F>(&mut self, mut f: F)
     where
         F: FnMut(&[u8]),
@@ -680,7 +686,7 @@ impl Hash for BytesView {
     }
 }
 
-/// Iterator over the contiguous byte slices of a [`BytesView`] in logical order.
+/// Iterator over the byte slices of a [`BytesView`].
 #[must_use]
 #[derive(Debug, Clone)]
 pub struct Slices<'s> {

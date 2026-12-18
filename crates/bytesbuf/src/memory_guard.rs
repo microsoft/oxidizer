@@ -6,8 +6,9 @@ use smallvec::SmallVec;
 use crate::MAX_INLINE_SPANS;
 use crate::block::BlockHandle;
 
-/// Prevents memory capacity from being released while the guard is alive.
+/// Pins backing memory capacity while alive.
 ///
+/// Prevents memory capacity from being released while the guard is alive.
 /// Call [`BytesView::extend_lifetime()`][1] or [`BytesBuf::extend_lifetime()`][2] to obtain
 /// an instance.
 ///

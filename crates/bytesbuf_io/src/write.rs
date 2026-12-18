@@ -5,7 +5,7 @@ use std::fmt::Debug;
 
 use bytesbuf::BytesView;
 
-/// Allows asynchronous writing of immutable [`BytesView`] byte sequences.
+/// Asynchronously writes immutable [`BytesView`] sequences.
 ///
 /// For dynamic dispatch (`dyn Write` / `dyn Read + Write`), see [`DynWrite`](crate::dynamic::DynWrite),
 /// [`DynWriter`](crate::dynamic::DynWriter), and [`DynStream`](crate::dynamic::DynStream).

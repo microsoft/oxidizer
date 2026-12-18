@@ -76,7 +76,7 @@ pub(crate) use constants::MAX_INLINE_SPANS;
 pub(crate) use span::Span;
 pub(crate) use span_builder::SpanBuilder;
 
-/// Allocator erasure helpers for non-generic library builder boundaries.
+/// Type-erased allocator helpers for builder boundaries.
 pub mod alloc {
     pub use crate::dyn_allocator::DynAllocator;
 }
@@ -86,7 +86,7 @@ pub mod buf {
     pub use crate::bytes_buf::{Remaining, VectoredWrite};
 }
 
-/// Low-level I/O driver, DMA, FFI, and external buffer-ring interop.
+/// Low-level I/O driver, DMA, FFI, and ring interop.
 pub mod raw {
     pub use crate::block::RawBlockHeader;
     pub use crate::memory_guard::MemoryGuard;

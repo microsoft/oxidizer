@@ -38,7 +38,7 @@ use bytesbuf::{BytesBuf, BytesView};
 
 use crate::{Error, Read, Write};
 
-/// Heap-allocated, `Send` type-erased future returned by [`DynRead`] and [`DynWrite`].
+/// Boxed `Send` future returned by [`DynRead`] and [`DynWrite`].
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[inline]
@@ -56,9 +56,9 @@ fn wrap_error<E: std::error::Error + Send + Sync + 'static>(err: E) -> Error {
 // Layer 1: Blanket-implemented boxed-future dyn traits
 // ============================================================================
 
-/// Dyn-compatible counterpart to [`Read`], returning boxed futures and erasing
-/// the concrete error type into [`crate::Error`].
+/// Dyn-compatible counterpart to [`Read`].
 ///
+/// Returns boxed futures and erases the concrete error type into [`crate::Error`].
 /// Automatically implemented for every `T: Read + Send`.
 pub trait DynRead: Debug + Send {
     /// Dynamically dispatched equivalent of [`Read::read_at_most_into`].
@@ -71,9 +71,9 @@ pub trait DynRead: Debug + Send {
     fn read_any_dyn(&mut self) -> BoxFuture<'_, Result<BytesBuf, Error>>;
 }
 
-/// Dyn-compatible counterpart to [`Write`], returning boxed futures and erasing
-/// the concrete error type into [`crate::Error`].
+/// Dyn-compatible counterpart to [`Write`].
 ///
+/// Returns boxed futures and erases the concrete error type into [`crate::Error`].
 /// Automatically implemented for every `T: Write + Send`.
 pub trait DynWrite: Debug + Send {
     /// Dynamically dispatched equivalent of [`Write::write`].
@@ -441,14 +441,16 @@ impl<T: Write + Send> SlotWriteErased for SlotAdapter<T> {
     }
 }
 
-/// Owned, type-erased [`Read`] handle with zero steady-state per-op heap allocations.
+/// Owned, type-erased [`Read`] handle with pooled future slot.
+///
+/// Reuses one internal future slot so steady-state reads perform zero heap allocations.
 #[derive(Debug)]
 pub struct DynReader {
     inner: Box<dyn SlotReadErased>,
 }
 
 impl DynReader {
-    /// Wraps any `Read + Send + 'static` into a zero-alloc-per-op dynamic reader.
+    /// Wraps any `Read + Send + 'static` in a [`DynReader`].
     #[must_use]
     pub fn new<R: Read + Send + 'static>(reader: R) -> Self {
         Self {
@@ -487,14 +489,16 @@ impl Read for DynReader {
     }
 }
 
-/// Owned, type-erased [`Write`] handle with zero steady-state per-op heap allocations.
+/// Owned, type-erased [`Write`] handle with pooled future slot.
+///
+/// Reuses one internal future slot so steady-state writes perform zero heap allocations.
 #[derive(Debug)]
 pub struct DynWriter {
     inner: Box<dyn SlotWriteErased>,
 }
 
 impl DynWriter {
-    /// Wraps any `Write + Send + 'static` into a zero-alloc-per-op dynamic writer.
+    /// Wraps any `Write + Send + 'static` in a [`DynWriter`].
     #[must_use]
     pub fn new<W: Write + Send + 'static>(writer: W) -> Self {
         Self {
@@ -515,9 +519,9 @@ impl Write for DynWriter {
     }
 }
 
-/// Owned, type-erased [`Read`] + [`Write`] bidirectional stream handle with zero
-/// steady-state per-op heap allocations.
+/// Owned, type-erased [`Read`] + [`Write`] stream handle.
 ///
+/// Reuses one internal future slot for zero steady-state per-op heap allocations.
 /// Ideal for runtime-selected transports (such as plain TCP vs TLS streams stored
 /// in a homogeneous collection or returned from a connector).
 #[derive(Debug)]
@@ -526,7 +530,7 @@ pub struct DynStream {
 }
 
 impl DynStream {
-    /// Wraps any `Read + Write + Send + 'static` into a zero-alloc-per-op dynamic stream.
+    /// Wraps any `Read + Write + Send + 'static` in a [`DynStream`].
     #[must_use]
     pub fn new<S: Read + Write + Send + 'static>(stream: S) -> Self {
         Self {

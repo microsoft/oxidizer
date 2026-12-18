@@ -97,25 +97,29 @@ impl BytesBuf<Global> {
         Self::new_in(Global)
     }
 
-    /// Creates an empty buffer backed by [`Global`] with at least `capacity` bytes reserved.
+    /// Creates a [`Global`] buffer with reserved capacity.
+    ///
+    /// Reserves at least `capacity` bytes up front.
     #[must_use]
     #[inline]
     pub fn with_capacity(capacity: usize) -> Self {
         Self::with_capacity_in(capacity, Global)
     }
 
-    /// Creates an empty buffer backed by [`Global`] with at least `capacity` bytes reserved
-    /// and starting at an address aligned to `align` (must be a power of two).
+    /// Creates an aligned [`Global`] buffer with reserved capacity.
+    ///
+    /// Reserves at least `capacity` bytes starting at an address aligned to `align`
+    /// (must be a power of two).
     #[must_use]
     #[inline]
     pub fn with_capacity_aligned(capacity: usize, align: usize) -> Self {
         Self::with_capacity_aligned_in(capacity, align, Global)
     }
 
-    /// Creates a writable buffer over externally owned memory `[ptr, ptr + len)`
-    /// kept alive by `owner` (which need only be `Send + 'static`, not `Sync`).
+    /// Creates a writable buffer over externally owned memory.
     ///
-    /// Subsequent capacity growth (if any) uses [`Global`].
+    /// Exposes `[ptr, ptr + len)` kept alive by `owner` (which need only be `Send + 'static`,
+    /// not `Sync`). Subsequent capacity growth (if any) uses [`Global`].
     ///
     /// # Safety
     ///
@@ -128,10 +132,10 @@ impl BytesBuf<Global> {
         unsafe { Self::from_raw_owner_mut_in(owner, ptr, len, Global) }
     }
 
-    /// Creates a writable buffer over `[ptr, ptr + len)` governed by an intrusive
-    /// [`RawBlockHeader`] with reference count initialized to `1`.
+    /// Creates a writable buffer backed by a [`RawBlockHeader`].
     ///
-    /// Subsequent capacity growth (if any) uses [`Global`].
+    /// Exposes `[ptr, ptr + len)` governed by an intrusive [`RawBlockHeader`] with
+    /// reference count initialized to `1`. Subsequent capacity growth (if any) uses [`Global`].
     ///
     /// # Safety
     ///
@@ -161,7 +165,9 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         }
     }
 
-    /// Creates an empty buffer using `alloc` with at least `capacity` bytes reserved.
+    /// Creates a buffer using `alloc` with reserved capacity.
+    ///
+    /// Reserves at least `capacity` bytes up front.
     #[must_use]
     #[inline]
     pub fn with_capacity_in(capacity: usize, alloc: A) -> Self {
@@ -172,8 +178,9 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         buf
     }
 
-    /// Creates an empty buffer using `alloc` with at least `capacity` bytes reserved
-    /// aligned to `align` (must be a power of two).
+    /// Creates an aligned buffer using `alloc` with capacity.
+    ///
+    /// Reserves at least `capacity` bytes aligned to `align` (must be a power of two).
     ///
     /// # Panics
     ///
@@ -190,8 +197,10 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         buf
     }
 
-    /// Creates a writable buffer over externally owned memory `[ptr, ptr + len)`
-    /// kept alive by `owner`, using `alloc` for any subsequent capacity growth.
+    /// Creates a writable buffer over externally owned memory.
+    ///
+    /// Exposes `[ptr, ptr + len)` kept alive by `owner`, using `alloc` for any
+    /// subsequent capacity growth.
     ///
     /// # Safety
     ///
@@ -208,8 +217,10 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         unsafe { Self::from_handle_region_in(handle, ptr, len, alloc) }
     }
 
-    /// Creates a writable buffer over `[ptr, ptr + len)` governed by an intrusive
-    /// [`RawBlockHeader`], using `alloc` for any subsequent capacity growth.
+    /// Creates a writable buffer backed by a [`RawBlockHeader`].
+    ///
+    /// Exposes `[ptr, ptr + len)` governed by an intrusive [`RawBlockHeader`], using
+    /// `alloc` for any subsequent capacity growth.
     ///
     /// # Safety
     ///
@@ -280,11 +291,11 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         &self.alloc
     }
 
-    /// Replaces this buffer's allocator with `new_alloc`, returning the updated buffer
-    /// and the previous allocator with zero copies, zero allocations, and zero atomics.
+    /// Replaces this buffer's allocator zero-copy.
     ///
-    /// Existing filled spans and unfilled capacity remain intact because individual spans
-    /// carry their own type-erased block handles.
+    /// Returns `(updated_buf, previous_alloc)` with zero copies, zero allocations, and
+    /// zero atomics. Existing filled spans and unfilled capacity remain intact because
+    /// individual spans carry their own type-erased block handles.
     #[must_use]
     #[inline]
     pub fn swap_allocator<B: Allocator + Clone + Send + 'static>(self, new_alloc: B) -> (BytesBuf<B>, A) {
@@ -311,7 +322,9 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         )
     }
 
-    /// Ensures [`remaining_capacity()`](Self::remaining_capacity) is at least `additional` bytes,
+    /// Reserves at least `additional` bytes of writable capacity.
+    ///
+    /// Ensures [`remaining_capacity()`](Self::remaining_capacity) is at least `additional`,
     /// allocating from this buffer's own allocator if needed.
     ///
     /// # Panics
@@ -326,9 +339,10 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         self.reserve_deficit_in(additional - self.available, DEFAULT_ALIGN, &alloc, false);
     }
 
+    /// Reserves at least `min_contiguous` contiguous bytes.
+    ///
     /// Ensures [`first_unfilled_slice()`](Self::first_unfilled_slice) has at least
-    /// `min_contiguous` contiguous bytes available, allocating from this buffer's own
-    /// allocator if needed.
+    /// `min_contiguous` bytes available, allocating from this buffer's own allocator if needed.
     ///
     /// # Panics
     ///
@@ -342,6 +356,8 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         self.reserve_contiguous_in(min_contiguous, &alloc);
     }
 
+    /// Reserves contiguous writable bytes aligned to `align`.
+    ///
     /// Ensures [`first_unfilled_slice()`](Self::first_unfilled_slice) has at least `min_bytes`
     /// contiguous bytes starting at an address aligned to `align` (must be a power of two),
     /// allocating from this buffer's own allocator if needed.
@@ -360,9 +376,10 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         self.reserve_aligned_in(min_bytes, align, &alloc);
     }
 
-    /// Ensures [`remaining_capacity()`](Self::remaining_capacity) is at least `additional` bytes,
-    /// allocating any missing capacity from `alloc` (without requiring `alloc` to match `A`).
+    /// Reserves at least `additional` writable bytes using `alloc`.
     ///
+    /// Ensures [`remaining_capacity()`](Self::remaining_capacity) is at least `additional`,
+    /// allocating any missing capacity from `alloc` (without requiring `alloc` to match `A`).
     /// This allows transports (e.g. RIO or `io_uring`) to grow a caller's `BytesBuf<Global>`
     /// directly from a pinned slab pool without changing the buffer's type.
     ///
@@ -377,8 +394,10 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         self.reserve_deficit_in(additional - self.available, DEFAULT_ALIGN, alloc, false);
     }
 
+    /// Reserves `min_contiguous` contiguous bytes using `alloc`.
+    ///
     /// Ensures [`first_unfilled_slice()`](Self::first_unfilled_slice) has at least
-    /// `min_contiguous` contiguous bytes available, allocating from `alloc` if needed.
+    /// `min_contiguous` bytes available, allocating from `alloc` if needed.
     ///
     /// # Panics
     ///
@@ -392,6 +411,8 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         self.push_front_builder(allocate_span_builder(cap_nz, DEFAULT_ALIGN, alloc));
     }
 
+    /// Reserves aligned contiguous bytes using `alloc`.
+    ///
     /// Ensures [`first_unfilled_slice()`](Self::first_unfilled_slice) has at least `min_bytes`
     /// contiguous bytes starting at an address aligned to `align`, allocating from `alloc` if needed.
     ///
@@ -544,10 +565,10 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         }
     }
 
-    /// Converts this buffer into a [`BytesView`] covering all filled bytes, moving the
-    /// final span builder by value with **zero atomic reference-count operations**.
+    /// Converts this buffer into a [`BytesView`] zero-copy.
     ///
-    /// Any remaining unfilled capacity is dropped.
+    /// Covers all filled bytes by moving the final span builder by value with
+    /// **zero atomic reference-count operations**. Any remaining unfilled capacity is dropped.
     #[must_use]
     pub fn into_view(mut self) -> BytesView {
         if self.len == 0 {
@@ -616,7 +637,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         self.len.wrapping_add(self.available)
     }
 
-    /// Remaining writable capacity before additional memory must be allocated.
+    /// Remaining writable bytes before allocating more memory.
     #[must_use]
     #[inline]
     pub fn remaining_capacity(&self) -> usize {
@@ -640,7 +661,9 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             .expect("attempted to consume more bytes than available in buffer")
     }
 
-    /// Consumes `len` bytes from the front of the buffer, or returns `None` if `len > self.len()`.
+    /// Consumes `len` bytes from the front, returning `None` if short.
+    ///
+    /// Returns `None` if `len > self.len()`.
     #[expect(clippy::missing_panics_doc, reason = "only unreachable internal invariant panics")]
     pub fn consume_checked(&mut self, len: usize) -> Option<BytesView> {
         if len > self.len() {
@@ -700,14 +723,15 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         }
     }
 
-    /// Consumes all filled bytes from the buffer, leaving any remaining writable capacity intact.
+    /// Consumes all filled bytes, keeping remaining capacity.
     pub fn consume_all(&mut self) -> BytesView {
         // SAFETY: `self.len()` is always in bounds.
         unsafe { self.consume_checked(self.len()).unwrap_unchecked() }
     }
 
-    /// Splits off `count` bytes of remaining writable capacity into a new buffer sharing
-    /// a clone of this buffer's allocator.
+    /// Splits off `count` bytes of remaining writable capacity.
+    ///
+    /// Returns a new buffer sharing a clone of this buffer's allocator.
     ///
     /// # Panics
     ///
@@ -718,8 +742,9 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             .expect("attempted to split off more remaining capacity than available in buffer")
     }
 
-    /// Splits off `count` bytes of remaining writable capacity, or returns `None` if
-    /// `count > self.remaining_capacity()`.
+    /// Splits off `count` remaining bytes, or returns `None`.
+    ///
+    /// Returns `None` if `count > self.remaining_capacity()`.
     #[must_use]
     #[expect(clippy::missing_panics_doc, reason = "only unreachable internal invariant panics")]
     pub fn split_off_remaining_checked(&mut self, count: usize) -> Option<Self> {
@@ -807,7 +832,9 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         }
     }
 
-    /// Returns the first slice of unfilled writable capacity (or `&mut []` if none).
+    /// Returns the first slice of unfilled writable capacity.
+    ///
+    /// Returns `&mut []` if no unfilled capacity is available.
     #[inline]
     pub fn first_unfilled_slice(&mut self) -> &mut [MaybeUninit<u8>] {
         if let Some(last) = self.span_builders_reversed.last_mut() {
@@ -817,6 +844,8 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         }
     }
 
+    /// Marks `count` leading unfilled bytes as initialized.
+    ///
     /// Signals that `count` bytes at the start of [`first_unfilled_slice()`](Self::first_unfilled_slice)
     /// have been initialized.
     ///
@@ -849,7 +878,9 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         }
     }
 
-    /// Begins a vectored write across multiple unfilled slices, optionally capped at `max_len`.
+    /// Begins a vectored write across unfilled slices.
+    ///
+    /// Optionally caps the write at `max_len` bytes.
     ///
     /// # Panics
     ///
@@ -859,7 +890,9 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             .expect("max_len exceeds remaining capacity")
     }
 
-    /// Begins a vectored write, returning `None` if `max_len > Some(self.remaining_capacity())`.
+    /// Begins a vectored write, or returns `None` if short.
+    ///
+    /// Returns `None` if `max_len > Some(self.remaining_capacity())`.
     pub fn begin_vectored_write_checked(&mut self, max_len: Option<usize>) -> Option<VectoredWrite<'_, A>> {
         if let Some(max_len) = max_len
             && max_len > self.remaining_capacity()
@@ -878,7 +911,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         }
     }
 
-    /// Returns a non-generic [`MemoryGuard`] pinning all backing blocks of this buffer.
+    /// Returns a [`MemoryGuard`] pinning this buffer's blocks.
     pub fn extend_lifetime(&self) -> MemoryGuard {
         MemoryGuard::new(
             self.span_builders_reversed
@@ -967,7 +1000,9 @@ impl ConsumeManifest {
     }
 }
 
-/// Coordinates concurrent vectored writes into a [`BytesBuf`]'s unfilled capacity.
+/// Coordinates vectored writes into a [`BytesBuf`].
+///
+/// Writes into the buffer's unfilled capacity across multiple slices.
 #[derive(Debug)]
 pub struct VectoredWrite<'a, A: Allocator + Clone + Send + 'static = Global> {
     buf: &'a mut BytesBuf<A>,
@@ -985,7 +1020,9 @@ impl<A: Allocator + Clone + Send + 'static> VectoredWrite<'_, A> {
         self.buf.extend_lifetime()
     }
 
-    /// Commits `bytes_written` sequentially initialized bytes across the exposed slices.
+    /// Commits `bytes_written` sequentially initialized bytes.
+    ///
+    /// Commits bytes written sequentially across the slices exposed by [`slices_mut()`](Self::slices_mut).
     ///
     /// # Safety
     ///
@@ -1013,7 +1050,7 @@ impl<A: Allocator + Clone + Send + 'static> VectoredWrite<'_, A> {
     }
 }
 
-/// Iterator over the unfilled `MaybeUninit<u8>` slices of a [`BytesBuf`].
+/// Iterator over unfilled slices of a [`BytesBuf`].
 #[derive(Debug)]
 pub struct Remaining<'a, A: Allocator + Clone + Send + 'static = Global> {
     buf: &'a mut BytesBuf<A>,

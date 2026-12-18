@@ -46,7 +46,9 @@ impl Default for OpenOptions {
 }
 
 impl OpenOptions {
-    /// Creates a blank set of file open options (all flags `false`, `Auto` backend, buffered).
+    /// Creates a blank set of file open options.
+    ///
+    /// All flags start `false`, using `FileBackend::Auto` and buffered I/O.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -73,7 +75,7 @@ impl OpenOptions {
         self
     }
 
-    /// Sets the option to create a new file, or open it if it already exists.
+    /// Sets whether to create the file if missing.
     #[must_use]
     pub const fn create(mut self, create: bool) -> Self {
         self.create = create;
@@ -87,7 +89,9 @@ impl OpenOptions {
         self
     }
 
-    /// Configures unbuffered direct-DMA I/O (`FILE_FLAG_NO_BUFFERING` on Windows).
+    /// Configures unbuffered direct-DMA file I/O.
+    ///
+    /// Uses `FILE_FLAG_NO_BUFFERING` on Windows.
     #[must_use]
     pub const fn direct_io(mut self, policy: DirectIo) -> Self {
         self.direct_io = policy;
@@ -197,7 +201,7 @@ impl File {
         }
     }
 
-    /// Reads up to `len` bytes at `offset` into a caller-supplied `BytesBuf<A>`.
+    /// Reads up to `len` bytes at `offset` into `into`.
     pub async fn read_at<A: Allocator + Clone + Send + 'static>(
         &self,
         offset: u64,
@@ -213,11 +217,11 @@ impl File {
         }
     }
 
-    /// Reads up to `len` bytes at `offset` into a driver-selected buffer and returns a [`BytesView`].
+    /// Reads up to `len` bytes at `offset` into a [`BytesView`].
     ///
-    /// On Windows 11 `IoRing` v3, allocates directly from the shared registered
-    /// [`PinnedSlabPool`](crate::pool::PinnedSlabPool) so the returned [`BytesView`]
-    /// can be written zero-copy straight to a RIO [`TcpStream`](crate::net::TcpStream)!
+    /// Uses a driver-selected buffer. On Windows 11 `IoRing` v3, allocates directly from the
+    /// shared registered [`PinnedSlabPool`](crate::pool::PinnedSlabPool) so the returned
+    /// [`BytesView`] can be written zero-copy straight to a RIO [`TcpStream`](crate::net::TcpStream)!
     pub async fn read_at_any(&self, offset: u64, len: usize) -> io::Result<BytesView> {
         match &self.inner {
             #[cfg(windows)]

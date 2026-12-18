@@ -44,7 +44,7 @@ impl FakeRead {
         }
     }
 
-    /// Creates a new `FakeRead` with the given contents and default configuration.
+    /// Creates a new `FakeRead` with default configuration.
     #[must_use]
     pub fn new(contents: BytesView) -> Self {
         Self::builder().contents(contents).build()
@@ -90,7 +90,7 @@ impl FakeRead {
             .inspect(|result| debug_assert_eq!(previous_len + result.0, result.1.len()))
     }
 
-    /// Reads an implementation-chosen number of bytes into a new [`BytesBuf`].
+    /// Reads an arbitrary number of bytes into a new [`BytesBuf`].
     ///
     /// # Errors
     ///

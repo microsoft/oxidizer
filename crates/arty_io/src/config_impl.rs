@@ -20,18 +20,24 @@ pub(crate) const DEFAULT_READ_CHUNK_SIZE: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum NetBackend {
-    /// Automatically choose the best general-purpose backend for the host OS.
+    /// Automatically selects the best backend for the host OS.
     #[default]
     Auto,
-    /// Readiness-based I/O via `arty_mio` (`epoll` on Linux, `kqueue` on macOS/BSD, AFD on Windows).
+    /// Readiness-based I/O via `arty_mio`.
+    ///
+    /// Uses `epoll` on Linux, `kqueue` on macOS/BSD, and `AFD` on Windows.
     Readiness,
     /// Native Win32 IOCP completion-based networking.
     #[cfg(windows)]
     Iocp,
-    /// Native Winsock Registered I/O (RIO) backed by a shared OS-pinned slab pool.
+    /// Native Winsock Registered I/O (RIO).
+    ///
+    /// Backed by the runtime's shared OS-pinned slab pool.
     #[cfg(windows)]
     Rio,
-    /// Native Linux `io_uring` (fails if blocked by seccomp/kernel when requested explicitly).
+    /// Native Linux `io_uring`.
+    ///
+    /// Fails if blocked by seccomp or an unsupported kernel when requested explicitly.
     #[cfg(target_os = "linux")]
     IoUring,
 }
@@ -40,19 +46,24 @@ pub enum NetBackend {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum FileBackend {
-    /// Automatically choose the best available file backend for the host OS:
+    /// Automatically selects the best file backend for the OS.
+    ///
     /// - **Windows**: Windows 11 `IoRing` v3 (sharing the pinned slab pool with RIO)
     ///   when available, falling back to overlapped Win32 IOCP.
     /// - **Linux**: `io_uring` when active, falling back to Arty's blocking pool.
     /// - **Other Unix**: Arty's blocking pool.
     #[default]
     Auto,
-    /// Positioned file I/O offloaded to Arty's blocking worker pool.
+    /// Positioned file I/O offloaded to Arty's blocking pool.
     BlockingPool,
-    /// Native Win32 overlapped IOCP file I/O (supports `DirectIo` 4 KiB DMA).
+    /// Native Win32 overlapped IOCP file I/O.
+    ///
+    /// Supports `DirectIo::Require` 4 KiB unbuffered DMA.
     #[cfg(windows)]
     Iocp,
-    /// Native Windows 11 `IoRing` v3 sharing the runtime's pinned slab pool with RIO.
+    /// Native Windows 11 `IoRing` v3 file I/O.
+    ///
+    /// Shares the runtime's pinned slab pool with Winsock RIO for disk-to-network zero-copy.
     #[cfg(windows)]
     IoRing,
     /// Native Linux `io_uring` file I/O.
@@ -60,18 +71,24 @@ pub enum FileBackend {
     IoUring,
 }
 
-/// Controls unbuffered / direct-DMA file I/O (`FILE_FLAG_NO_BUFFERING` / `O_DIRECT`).
+/// Controls unbuffered / direct-DMA file I/O.
+///
+/// Maps to `FILE_FLAG_NO_BUFFERING` on Windows and `O_DIRECT` on Unix.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DirectIo {
     /// Use ordinary OS page-cache buffered I/O (default).
     #[default]
     Off,
-    /// Require direct unbuffered 4 KiB sector-aligned DMA (auto-bouncing unaligned caller buffers).
+    /// Require direct unbuffered 4 KiB sector-aligned DMA.
+    ///
+    /// Unaligned caller buffers or offsets automatically bounce through aligned DMA memory.
     Require,
 }
 
-/// Controls the shared [`PinnedSlabPool`](crate::pool::PinnedSlabPool) backing
-/// registered zero-copy backends (RIO, `IoRing`, `io_uring`) and `RecvPool`.
+/// Geometry of the shared registered [`PinnedSlabPool`](crate::pool::PinnedSlabPool).
+///
+/// Configures the contiguous OS-pinned slab backing registered zero-copy backends
+/// (RIO, `IoRing`, `io_uring`) and `RecvPool`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SlabConfig {
     /// Size of each slot in bytes (power of two >= 4096).
@@ -89,17 +106,18 @@ impl Default for SlabConfig {
     }
 }
 
-/// Optional runtime-wide configuration passed to [`crate::config::configure`].
+/// Runtime-wide configuration passed to [`configure`](crate::config::configure).
 ///
-/// Calling [`crate::config::configure`] is completely optional — if omitted, `arty_io`
-/// uses [`IoConfig::default()`] (`NetBackend::Auto`, `FileBackend::Auto`, 256 × 64 KiB slab).
+/// Calling [`configure`](crate::config::configure) is completely optional — if omitted,
+/// `arty_io` uses [`IoConfig::default()`] (`NetBackend::Auto`, `FileBackend::Auto`,
+/// 256 × 64 KiB slab).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct IoConfig {
-    /// Default network backend for endpoints that do not specify `.backend(...)`.
+    /// Default network backend for `Auto` endpoints.
     pub net: NetBackend,
     /// Default file backend for [`File::open`](crate::fs::File::open).
     pub file: FileBackend,
-    /// Shared pinned slab pool geometry for registered backends and `RecvPool`.
+    /// Shared pinned slab geometry for registered backends.
     pub slab: SlabConfig,
 }
 
@@ -132,7 +150,9 @@ impl IoConfigBuilder {
         self
     }
 
-    /// Configures the shared registered slab pool geometry (`slot_size` must be a power of two >= 4096).
+    /// Configures the shared registered slab pool geometry.
+    ///
+    /// `slot_size` must be a power of two >= 4096.
     #[must_use]
     pub const fn slab_pool(mut self, slot_size: usize, slot_count: usize) -> Self {
         self.inner.slab = SlabConfig { slot_size, slot_count };
@@ -146,25 +166,33 @@ impl IoConfigBuilder {
     }
 }
 
-/// Reports the concrete backends active on the current Arty runtime after OS capability probing.
+/// Concrete default backends active on this Arty runtime.
+///
+/// Reports resolved choices after OS capability probing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ActiveBackends {
     /// Concrete default network backend resolved for [`NetBackend::Auto`].
     pub net: NetBackend,
     /// Concrete default file backend resolved for [`FileBackend::Auto`].
     pub file: FileBackend,
-    /// Whether a registered zero-copy slab pool is active (RIO / `IoRing` / `io_uring`).
+    /// Whether a registered zero-copy slab pool is active.
     pub registered_slab_available: bool,
 }
 
-/// Diagnostic zero-copy vs shadow-copy statistics for registered backends (Winsock RIO / `io_uring`).
+/// Zero-copy vs shadow-copy diagnostics for registered I/O.
+///
+/// Tracks statistics for registered backends (Winsock RIO on Windows; `io_uring` on Linux).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RegisteredIoStats {
-    /// Sends completed zero-copy directly from a registered slab slot.
+    /// Sends completed zero-copy from a registered slab slot.
     pub zero_copy_sends: u64,
-    /// Sends that fell back to shadow-copying into a registered slot (unregistered slice or locked shared slot).
+    /// Sends that fell back to shadow-copying into a slab slot.
+    ///
+    /// Occurs for unregistered caller slices or slots locked by another concurrent send.
     pub shadow_copy_sends: u64,
-    /// Shadow copies specifically caused by concurrent exclusive slot lock contention (e.g., cloned `BytesView`).
+    /// Shadow copies caused by concurrent slot lock contention.
+    ///
+    /// Occurs when cloned `BytesView` handles referencing the same slot are sent concurrently.
     pub lock_contention_shadow_copies: u64,
 }
 

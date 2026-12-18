@@ -50,7 +50,9 @@ pub mod ext {
     pub use crate::write_ext::WriteExt;
 }
 
-/// Dynamic dispatch (`dyn`) traits and zero-allocation type-erased handles for
+/// Dynamic dispatch (`dyn`) traits and type-erased handles.
+///
+/// Provides boxed-future traits and zero-allocation steady-state handles for
 /// [`Read`] and [`Write`].
 pub mod dynamic {
     pub use crate::dyn_io::{BoxFuture, DynRead, DynReadWrite, DynReader, DynStream, DynWrite, DynWriter};

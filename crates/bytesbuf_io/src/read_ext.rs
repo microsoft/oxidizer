@@ -142,7 +142,7 @@ pub enum ReadInspectDecision {
     /// Continues reading.
     ContinueRead,
 
-    /// Completes reading from the stream, consuming the indicated number of bytes.
+    /// Completes reading, consuming the indicated byte count.
     Complete(usize),
 
     /// Stops reading and signals the provided error as the result.

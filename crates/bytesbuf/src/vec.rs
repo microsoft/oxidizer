@@ -11,14 +11,14 @@ use std_alloc::vec::Vec;
 use crate::BytesView;
 
 impl From<Vec<u8>> for BytesView {
-    /// Converts a [`Vec<u8>`] into a [`BytesView`] without copying payload bytes.
+    /// Converts a [`Vec<u8>`] into a [`BytesView`] zero-copy.
     fn from(value: Vec<u8>) -> Self {
         Self::from_owner(value)
     }
 }
 
 impl From<Box<[u8]>> for BytesView {
-    /// Converts a boxed byte slice into a [`BytesView`] without copying payload bytes.
+    /// Converts a boxed slice into a [`BytesView`] zero-copy.
     fn from(value: Box<[u8]>) -> Self {
         Self::from_owner(value)
     }

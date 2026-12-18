@@ -18,8 +18,10 @@ impl Read for BytesView {
     }
 }
 
-/// Because [`BytesView`] is already buffered, it implements [`BufRead`] directly
-/// without needing an intermediate buffer. Prefer this over wrapping in [`std::io::BufReader`].
+/// Implements [`BufRead`] directly over buffered spans.
+///
+/// Because [`BytesView`] is already buffered, it needs no intermediate buffer;
+/// prefer this over wrapping in [`std::io::BufReader`].
 impl BufRead for BytesView {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         Ok(self.first_slice())
