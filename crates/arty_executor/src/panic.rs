@@ -15,6 +15,7 @@ pub type TaskPanicPayload = Box<dyn Any + Send + 'static>;
 /// panics. The limit prevents an endless replacement chain during executor cleanup.
 pub fn discard_task_panic_payload(panic: TaskPanicPayload) {
     discard_task_panic_payload_with(panic, |panic| {
+        // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "Immediately followed by std::process::abort(), which terminates the process without unwinding or running Drop on panic.")]
         std::mem::forget(panic);
         std::process::abort()
     });
@@ -36,8 +37,8 @@ fn discard_task_panic_payload_with(mut panic: TaskPanicPayload, abort: impl FnOn
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use super::*;
 
@@ -62,14 +63,16 @@ mod tests {
 
         let attempts = Arc::new(AtomicUsize::new(0));
         let keep_panicking = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let retained_payload = Arc::new(Mutex::new(None));
         let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let retained_payload = Arc::clone(&retained_payload);
             discard_task_panic_payload_with(
                 Box::new(Repeats {
                     attempts: Arc::clone(&attempts),
                     keep_panicking: Arc::clone(&keep_panicking),
                 }),
-                |panic| {
-                    std::mem::forget(panic);
+                move |panic| {
+                    *retained_payload.lock().unwrap() = Some(panic);
                     panic!("abort requested")
                 },
             );
@@ -80,5 +83,6 @@ mod tests {
         keep_panicking.store(false, Ordering::Relaxed);
         assert!(requested_abort);
         assert_eq!(attempts.load(Ordering::Relaxed), 32);
+        drop(retained_payload.lock().unwrap().take());
     }
 }

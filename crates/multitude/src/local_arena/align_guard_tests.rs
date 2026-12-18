@@ -65,7 +65,7 @@ fn production_arena_allocates_alignments_below_each_cap() {
 }
 
 #[test]
-fn parameterized_allocation_path_propagates_rejection_and_panics_for_infallible_wrappers() {
+fn parameterized_allocation_path_propagates_rejection() {
     let chunk_align_cap = align_of::<ChunkOverAligned>();
     let mut smart_called = false;
     let error = LocalArena::<Global>::try_smart_ptr_alloc_with_cap::<SmartPtrOverAligned, _>(chunk_align_cap, || {
@@ -84,20 +84,4 @@ fn parameterized_allocation_path_propagates_rejection_and_panics_for_infallible_
     .unwrap_err();
     assert!(error.is_alignment_too_large());
     assert!(!chunk_called, "rejected alignment must not run allocation");
-
-    let smart_panic = std::panic::catch_unwind(|| {
-        LocalArena::<Global>::smart_ptr_alloc_with_cap::<SmartPtrOverAligned, _>(
-            chunk_align_cap,
-            "parameterized smart allocation failed",
-            || Ok(()),
-        );
-    });
-    assert!(smart_panic.is_err());
-
-    let chunk_panic = std::panic::catch_unwind(|| {
-        LocalArena::<Global>::chunk_alloc_with_cap::<ChunkOverAligned, _>(chunk_align_cap, "parameterized chunk allocation failed", || {
-            Ok(())
-        });
-    });
-    assert!(chunk_panic.is_err());
 }
