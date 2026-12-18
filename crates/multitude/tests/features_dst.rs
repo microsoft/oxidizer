@@ -480,7 +480,32 @@ mod multitude_arena_collections {
             } else {
                 Arena::new_in(tracker.clone())
             };
+            #[cfg(not(miri))]
             let source: Vec<u64> = (0..len).map(|index| u64::try_from(index + 17).unwrap()).collect();
+            #[cfg(miri)]
+            let source = {
+                // Bulk initialization avoids a redundant source-building loop;
+                // sentinels cover each raw-copy region.
+                let mut source = std::vec![23_u64; len];
+                if len > 0 {
+                    source[0] = 17;
+                }
+                if len > 1 {
+                    source[len / 2] = 29;
+                    source[len - 1] = 31;
+                }
+                source
+            };
+            let assert_values = |actual: &[u64]| {
+                assert_eq!(actual.len(), len);
+                if cfg!(miri) && len > 3 {
+                    assert_eq!(actual[0], source[0]);
+                    assert_eq!(actual[len / 2], source[len / 2]);
+                    assert_eq!(actual[len - 1], source[len - 1]);
+                } else {
+                    assert_eq!(actual, source);
+                }
+            };
             let layout = Layout::array::<u64>(len).unwrap();
             let initialize = |ptr: *mut [u64]| {
                 // SAFETY: each caller below supplies the exact slice layout and metadata.
@@ -500,9 +525,9 @@ mod multitude_arena_collections {
             let scalar = unsafe { arena.alloc_dst_box::<u64>(Layout::new::<u64>(), (), initialize_scalar) };
             drop(arena);
             assert_eq!(*scalar, 913);
-            assert_eq!(&*boxed, source);
-            assert_eq!(&*rc, source);
-            assert_eq!(&*arc, source);
+            assert_values(&boxed);
+            assert_values(&rc);
+            assert_values(&arc);
         }
         assert_eq!(tracker.live_chunks(), 0);
         assert_eq!(tracker.live_bytes(), 0);

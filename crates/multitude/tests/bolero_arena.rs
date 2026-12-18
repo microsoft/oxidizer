@@ -749,6 +749,10 @@ mod bolero_budget {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns cover this target"
+    )]
     fn bounded_budget_exhaustion_and_recovery() {
         bolero::check!().with_type::<Vec<BudgetOp>>().for_each(|ops: &Vec<BudgetOp>| {
             let mut arena = Arena::builder().max_normal_alloc(4096).byte_budget(24 * 1024).build();
@@ -787,6 +791,10 @@ mod bolero_budget {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns cover this target"
+    )]
     fn bounded_local_budget_exhaustion_and_recovery() {
         bolero::check!().with_type::<Vec<BudgetOp>>().for_each(|ops: &Vec<BudgetOp>| {
             let mut arena = LocalArena::builder().max_normal_alloc(4096).byte_budget(24 * 1024).build();
@@ -955,6 +963,10 @@ mod bolero_allocator_resize {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns cover this target"
+    )]
     fn generated_interleaved_resizes_preserve_allocations() {
         bolero::check!().with_type::<Vec<ResizeOp>>().for_each(|ops: &Vec<ResizeOp>| {
             run_resize_ops(&Arena::new(), ops);
@@ -1091,6 +1103,10 @@ mod bolero_vector_edits {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns cover this target"
+    )]
     fn generated_drain_and_splice_match_std_vec() {
         bolero::check!().with_type::<Vec<EditOp>>().for_each(|ops: &Vec<EditOp>| {
             run_edits!(Arena::new(), ops);

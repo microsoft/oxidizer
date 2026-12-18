@@ -81,6 +81,8 @@ Native tests and `cargo careful` retain every original input.
 
 The `rest_over_grpc` descriptor-building integration tests check safe build-time
 code generation. They run natively and under `cargo careful`, not Miri.
+Its `resolver_rejects_unknown_imports` test is also excluded because it checks
+pure-Rust `GoogleFileResolver` validation and has no unsafe implementation path.
 
 A crate does not become dispensable merely because its own source forbids
 `unsafe`. Consumer tests remain under Miri when they provide a distinct route
@@ -119,6 +121,8 @@ The following package-level exclusions are intentional:
 
 - Code-generation and benchmark orchestration packages are covered through
   generated code in consuming crates or by native process-level tests.
+  `metabench_macros` is excluded because its consumer fixtures install benchmark
+  global allocators whose Windows teardown does not have a Miri-safe path.
 - `cachet` and `ohno` contain no runtime `unsafe` code. Their behavioral suites
   run natively and under `cargo careful`; their dependencies retain their own
   Miri coverage.

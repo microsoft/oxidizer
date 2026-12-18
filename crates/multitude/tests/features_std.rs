@@ -250,10 +250,18 @@ mod multitude_arena {
             // reserved slot ends up in a chunk that gets evicted before
             // the closure returns. The outer must then take the
             // `commit_alloc_after_eviction` branch.
-            // 2048 u64 allocs still force multiple refills with this 4 KiB
-            // normal-allocation cap, so the reserved chunk is evicted.
-            for _ in 0..2048_u32 {
-                let _ = arena_ref.alloc::<u64>(0);
+            #[cfg(miri)]
+            {
+                // Two plural normal allocations consume enough of the 4-KiB
+                // class to evict the reserved chunk without scalar repetition.
+                let _first = arena_ref.alloc_uninit_slice::<u8>(1024);
+                let _second = arena_ref.alloc_uninit_slice::<u8>(3 * 1024);
+            }
+            #[cfg(not(miri))]
+            {
+                for _ in 0..2048_u32 {
+                    let _ = arena_ref.alloc::<u64>(0);
+                }
             }
             D(counter)
         });
