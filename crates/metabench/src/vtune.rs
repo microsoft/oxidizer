@@ -34,9 +34,11 @@
 //! should prefer the Linux `perf` engine (see [`crate::perf`]).
 
 use std::env;
-use std::process::Command;
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use offspring::{Launcher, Stdin, Stdio};
 
 use crate::error::Error;
 
@@ -48,12 +50,12 @@ static MEASURED: AtomicBool = AtomicBool::new(false);
 
 pub struct Guard {
     result_dir: Option<std::path::PathBuf>,
-    pause: PauseCommand,
+    launcher: Launcher,
 }
 
 #[expect(
     clippy::missing_fields_in_debug,
-    reason = "the private command adapter must not change the existing public Guard Debug output"
+    reason = "the private launcher must not change the existing public Guard Debug output"
 )]
 impl std::fmt::Debug for Guard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -61,41 +63,10 @@ impl std::fmt::Debug for Guard {
     }
 }
 
-#[derive(Default)]
-enum PauseCommand {
-    #[default]
-    Native,
-    #[cfg(test)]
-    Injected {
-        calls: std::sync::Arc<Mutex<Vec<(std::path::PathBuf, String)>>>,
-        error: Option<Error>,
-    },
-}
-
-impl PauseCommand {
-    fn run(self, path: &std::path::Path, command: &str) -> Result<(), Error> {
-        match self {
-            Self::Native => run_command(path, command),
-            #[cfg(test)]
-            Self::Injected { calls, error } => {
-                calls.lock().unwrap().push((path.to_owned(), command.to_owned()));
-                error.map_or(Ok(()), Err)
-            }
-        }
-    }
-}
-
 impl Drop for Guard {
     fn drop(&mut self) {
-        let pause = std::mem::take(&mut self.pause);
-        self.pause_with(|path, command| pause.run(path, command));
-    }
-}
-
-impl Guard {
-    fn pause_with(&mut self, command: impl FnOnce(&std::path::Path, &str) -> Result<(), Error>) {
         if let Some(result_dir) = self.result_dir.take()
-            && let Err(error) = command(&result_dir, "pause")
+            && let Err(error) = run_command(&self.launcher, &result_dir, "pause")
         {
             // #[gamma::skip(call_result.default, reason = "record_error returns unit and default_after preserves the stored error")]
             record_error(error);
@@ -106,13 +77,10 @@ impl Guard {
 #[inline]
 #[doc(hidden)]
 pub fn begin() -> Option<Guard> {
-    begin_with(vtune_environment, run_command)
+    begin_with(vtune_environment, vtune_launcher())
 }
 
-fn begin_with(
-    environment: impl FnOnce(&str) -> Option<std::ffi::OsString>,
-    command: impl FnOnce(&std::path::Path, &str) -> Result<(), Error>,
-) -> Option<Guard> {
+fn begin_with(environment: impl FnOnce(&str) -> Option<std::ffi::OsString>, launcher: Launcher) -> Option<Guard> {
     if !ACTIVE.load(Ordering::Relaxed) {
         return None;
     }
@@ -128,10 +96,10 @@ fn begin_with(
         return None;
     }
     let result_dir = std::path::PathBuf::from(result_dir);
-    match command(&result_dir, "resume") {
+    match run_command(&launcher, &result_dir, "resume") {
         Ok(()) => Some(Guard {
             result_dir: Some(result_dir),
-            pause: PauseCommand::Native,
+            launcher,
         }),
         Err(error) => {
             // #[gamma::skip(call_result.default, reason = "record_error returns unit and default_after preserves the stored error")]
@@ -173,46 +141,44 @@ fn record_error(error: Error) {
     }
 }
 
-fn run_command(result_dir: &std::path::Path, command: &str) -> Result<(), Error> {
-    run_command_with(result_dir, command, vtune_status)
-}
-
 fn vtune_environment(name: &str) -> Option<std::ffi::OsString> {
     #[cfg(test)]
-    if let Some(sources) = TEST_VTUNE_SOURCES.get() {
-        return (sources.environment)(name);
+    if let Some(environment) = TEST_VTUNE_ENVIRONMENT.get() {
+        return environment(name);
     }
     env::var_os(name)
 }
 
-fn vtune_status(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+fn vtune_launcher() -> Launcher {
     #[cfg(test)]
-    if let Some(sources) = TEST_VTUNE_SOURCES.get() {
-        return (sources.status)(command);
+    if let Some(launcher) = TEST_VTUNE_LAUNCHER.with_borrow(Clone::clone) {
+        return launcher;
     }
-    command.status()
+    Launcher::new()
 }
 
 #[cfg(test)]
-#[derive(Clone, Copy)]
-struct TestVtuneSources {
-    environment: fn(&str) -> Option<std::ffi::OsString>,
-    status: fn(&mut Command) -> std::io::Result<std::process::ExitStatus>,
-}
+type TestEnvironment = fn(&str) -> Option<std::ffi::OsString>;
 
 #[cfg(test)]
 thread_local! {
-    static TEST_VTUNE_SOURCES: std::cell::Cell<Option<TestVtuneSources>> = const { std::cell::Cell::new(None) };
+    static TEST_VTUNE_ENVIRONMENT: std::cell::Cell<Option<TestEnvironment>> = const { std::cell::Cell::new(None) };
+    static TEST_VTUNE_LAUNCHER: std::cell::RefCell<Option<Launcher>> = const { std::cell::RefCell::new(None) };
 }
 
-fn run_command_with(
-    result_dir: &std::path::Path,
-    command: &str,
-    status: impl FnOnce(&mut Command) -> std::io::Result<std::process::ExitStatus>,
-) -> Result<(), Error> {
-    let mut process = Command::new("vtune");
-    process.args(["-command", command, "-r"]).arg(result_dir);
-    let status = status(&mut process).map_err(Error::VtuneControl)?;
+/// Runs `vtune -command <command> -r <result_dir>` with the console of this
+/// process, as `std::process::Command::status` does.
+fn run_command(launcher: &Launcher, result_dir: &Path, command: &str) -> Result<(), Error> {
+    let output = launcher
+        .cmd("vtune")
+        .args(["-command", command, "-r"])
+        .arg(result_dir)
+        .stdin(Stdin::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .run()
+        .map_err(|error| Error::VtuneControl(into_io_error(error)))?;
+    let status = into_std_status(output.status());
     if status.success() {
         Ok(())
     } else {
@@ -222,98 +188,138 @@ fn run_command_with(
     }
 }
 
+/// Converts an Offspring error to an I/O error with the kind that
+/// `std::process::Command` returns for the same failure.
+fn into_io_error(error: offspring::Error) -> std::io::Error {
+    let kind = match error.kind() {
+        offspring::ErrorKind::ProgramNotFound | offspring::ErrorKind::WorkingDirectoryNotFound => std::io::ErrorKind::NotFound,
+        _ => std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .map_or(std::io::ErrorKind::Other, std::io::Error::kind),
+    };
+    std::io::Error::new(kind, error)
+}
+
+/// Converts an Offspring status, so that messages keep the standard library format.
+#[cfg(unix)]
+fn into_std_status(status: offspring::ExitStatus) -> std::process::ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+
+    // A wait status holds an exit code in bits 8 to 15 and a signal in bits 0 to 6.
+    let raw = status
+        .code()
+        .map_or_else(|| status.signal().unwrap_or_default() & 0x7f, |code| (code & 0xff) << 8);
+    std::process::ExitStatus::from_raw(raw)
+}
+
+/// Converts an Offspring status, so that messages keep the standard library format.
+#[cfg(windows)]
+fn into_std_status(status: offspring::ExitStatus) -> std::process::ExitStatus {
+    use std::os::windows::process::ExitStatusExt;
+
+    // Windows has no signals, so a child that a signal stopped reports exit code 1.
+    std::process::ExitStatus::from_raw(status.code().map_or(1, i32::cast_unsigned))
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+
+    use offspring::{FakeLauncher, FakeResponse};
+
+    use super::*;
+
+    fn args(command: &str, result_dir: &str) -> Vec<OsString> {
+        ["-command", command, "-r", result_dir].map(OsString::from).to_vec()
+    }
+
+    fn invocation_args(fake: &FakeLauncher) -> Vec<Vec<OsString>> {
+        fake.invocations().iter().map(|invocation| invocation.args().to_vec()).collect()
+    }
+
+    /// Makes `prime` and `begin` on this thread read `environment` and run commands on a fake.
+    struct TestSources(Option<TestEnvironment>, Option<Launcher>);
+
+    impl TestSources {
+        fn install(environment: TestEnvironment, fake: &FakeLauncher) -> Self {
+            Self(
+                TEST_VTUNE_ENVIRONMENT.replace(Some(environment)),
+                TEST_VTUNE_LAUNCHER.replace(Some(Launcher::fake(fake))),
+            )
+        }
+    }
+
+    impl Drop for TestSources {
+        fn drop(&mut self) {
+            TEST_VTUNE_ENVIRONMENT.set(self.0);
+            TEST_VTUNE_LAUNCHER.set(self.1.take());
+        }
+    }
+
     #[test]
     fn actual_vtune_entrypoints_preserve_activation_resume_pause_and_native_command_errors_without_processes() {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt as _;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt as _;
-
-        thread_local! {
-            static COMMANDS: std::cell::RefCell<Vec<Vec<std::ffi::OsString>>> = const { std::cell::RefCell::new(Vec::new()) };
-        }
-        struct Restore(Option<TestVtuneSources>, Vec<Vec<std::ffi::OsString>>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                TEST_VTUNE_SOURCES.set(self.0);
-                COMMANDS.set(std::mem::take(&mut self.1));
-            }
-        }
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetVtuneState;
         ACTIVE.store(false, Ordering::Relaxed);
         MEASURED.store(false, Ordering::Relaxed);
-        let mut sources = TestVtuneSources {
-            environment: |name| {
+        let fake = FakeLauncher::new();
+        fake.respond("vtune", FakeResponse::new());
+        let sources = TestSources::install(
+            |name| {
                 assert_eq!(name, RESULT_DIR_ENV);
                 Some("declared result directory".into())
             },
-            status: |command| {
-                assert_eq!(command.get_program(), "vtune");
-                COMMANDS.with_borrow_mut(|commands| commands.push(command.get_args().map(std::ffi::OsStr::to_owned).collect()));
-                Ok(std::process::ExitStatus::from_raw(0))
-            },
-        };
-        let _restore = Restore(TEST_VTUNE_SOURCES.replace(Some(sources)), COMMANDS.take());
+            &fake,
+        );
         prime();
         assert!(ACTIVE.load(Ordering::Relaxed));
         let guard = begin().expect("authorized first workload must retain its live guard");
-        assert_eq!(guard.result_dir.as_deref(), Some(std::path::Path::new("declared result directory")));
+        assert_eq!(guard.result_dir.as_deref(), Some(Path::new("declared result directory")));
         drop(guard);
-        COMMANDS.with_borrow(|commands| {
-            let expected: Vec<Vec<std::ffi::OsString>> = ["resume", "pause"]
-                .into_iter()
-                .map(|command| {
-                    ["-command", command, "-r", "declared result directory"]
-                        .map(std::ffi::OsString::from)
-                        .to_vec()
-                })
-                .collect();
-            assert_eq!(*commands, expected);
-        });
+        assert_eq!(
+            invocation_args(&fake),
+            [
+                args("resume", "declared result directory"),
+                args("pause", "declared result directory")
+            ]
+        );
+        for invocation in fake.invocations() {
+            assert_eq!(invocation.program(), "vtune");
+            assert_eq!(invocation.stdin_mode(), Stdin::inherit());
+        }
         finish_worker().unwrap();
         MEASURED.store(false, Ordering::Relaxed);
-        sources.status = |_| Err(std::io::Error::from_raw_os_error(5));
-        TEST_VTUNE_SOURCES.set(Some(sources));
+        fake.respond("vtune", FakeResponse::new().fails_to_spawn(std::io::ErrorKind::PermissionDenied));
         assert!(begin().is_none());
-        assert!(matches!(finish_worker(), Err(Error::VtuneControl(error)) if error.raw_os_error() == Some(5)));
-        sources.environment = |_| None;
-        TEST_VTUNE_SOURCES.set(Some(sources));
+        assert!(matches!(finish_worker(), Err(Error::VtuneControl(error)) if error.kind() == std::io::ErrorKind::PermissionDenied));
+        drop(sources);
+        let _sources = TestSources::install(|_| None, &fake);
         prime();
         assert!(!ACTIVE.load(Ordering::Relaxed));
     }
-
-    use super::*;
 
     #[test]
     fn owned_vtune_guard_drop_pauses_once_and_records_the_exact_error() {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetVtuneState;
         for failed in [false, true] {
-            let calls = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let fake = FakeLauncher::new();
+            fake.respond("vtune", FakeResponse::new().exit_code(if failed { 3 } else { 0 }));
             let guard = Guard {
                 result_dir: Some("owned result directory".into()),
-                pause: PauseCommand::Injected {
-                    calls: std::sync::Arc::clone(&calls),
-                    error: failed.then(|| Error::Metadata("owned pause refused".into())),
-                },
+                launcher: Launcher::fake(&fake),
             };
-            assert!(calls.lock().unwrap().is_empty());
+            assert!(fake.invocations().is_empty());
             assert_eq!(format!("{guard:?}"), "Guard { result_dir: Some(\"owned result directory\") }");
             drop(guard);
-            assert_eq!(
-                *calls.lock().unwrap(),
-                [(std::path::PathBuf::from("owned result directory"), "pause".into())]
-            );
+            assert_eq!(invocation_args(&fake), [args("pause", "owned result directory")]);
             let error = ERROR.lock().unwrap().take();
             match error {
                 None => assert!(!failed),
-                Some(Error::Metadata(message)) => {
+                Some(Error::VtuneControl(error)) => {
                     assert!(failed);
-                    assert_eq!(message, "owned pause refused");
+                    assert!(error.to_string().starts_with("vtune -command pause exited with status "));
                 }
                 Some(error) => panic!("unexpected pause error: {error}"),
             }
@@ -332,32 +338,25 @@ mod tests {
             });
             assert_eq!(ACTIVE.load(Ordering::Relaxed), present);
         }
-        let mut guard = begin_with(
+        let fake = FakeLauncher::new();
+        fake.respond("vtune", FakeResponse::new());
+        let guard = begin_with(
             |name| {
                 assert_eq!(name, RESULT_DIR_ENV);
                 Some("result directory".into())
             },
-            |path, command| {
-                assert_eq!(path, std::path::Path::new("result directory"));
-                assert_eq!(command, "resume");
-                Ok(())
-            },
+            Launcher::fake(&fake),
         )
         .unwrap();
-        let result_dir = guard.result_dir.clone();
-        let mut pauses = 0;
-        guard.pause_with(|path, command| {
-            pauses += 1;
-            assert_eq!(path, std::path::Path::new("result directory"));
-            assert_eq!(command, "pause");
-            Ok(())
-        });
-        assert_eq!(result_dir.as_deref(), Some(std::path::Path::new("result directory")));
-        assert_eq!(pauses, 1);
-        assert!(guard.result_dir.is_none());
+        assert_eq!(invocation_args(&fake), [args("resume", "result directory")]);
+        assert_eq!(guard.result_dir.as_deref(), Some(Path::new("result directory")));
         assert!(MEASURED.load(Ordering::Relaxed));
-        assert!(begin_with(|_| Some("result directory".into()), |_, _| panic!("measurement is latched")).is_none());
-        guard.pause_with(|_, _| panic!("pause is latched"));
+        assert!(begin_with(|_| Some("result directory".into()), Launcher::fake(&fake)).is_none());
+        drop(guard);
+        assert_eq!(
+            invocation_args(&fake),
+            [args("resume", "result directory"), args("pause", "result directory")]
+        );
         finish_worker().unwrap();
     }
 
@@ -367,66 +366,68 @@ mod tests {
         let _reset = ResetVtuneState;
         ACTIVE.store(false, Ordering::Relaxed);
         MEASURED.store(false, Ordering::Relaxed);
-        assert!(begin_with(|_| panic!("inactive collector"), |_, _| panic!("inactive collector")).is_none());
+        let fake = FakeLauncher::new();
+        assert!(begin_with(|_| panic!("inactive collector"), Launcher::fake(&fake)).is_none());
         assert!(!MEASURED.load(Ordering::Relaxed));
         ACTIVE.store(true, Ordering::Relaxed);
-        assert!(begin_with(|_| None, |_, _| panic!("missing result directory")).is_none());
+        assert!(begin_with(|_| None, Launcher::fake(&fake)).is_none());
         assert!(!MEASURED.load(Ordering::Relaxed));
         assert!(matches!(finish_worker(), Err(Error::VtuneControl(error))
             if error.to_string() == "METABENCH_INTERNAL_VTUNE_RESULT_DIR was unset after vtune::begin's environment was primed"));
-        assert!(
-            begin_with(
-                |_| Some("result directory".into()),
-                |_, _| Err(Error::Metadata("resume refused".into()))
-            )
-            .is_none()
-        );
+        assert!(fake.invocations().is_empty());
+        fake.respond("vtune", FakeResponse::new().exit_code(2));
+        assert!(begin_with(|_| Some("result directory".into()), Launcher::fake(&fake)).is_none());
         assert!(MEASURED.load(Ordering::Relaxed));
-        assert!(matches!(finish_worker(), Err(Error::Metadata(message)) if message == "resume refused"));
-        let mut guard = Guard {
+        assert!(matches!(finish_worker(), Err(Error::VtuneControl(error))
+            if error.to_string().starts_with("vtune -command resume exited with status ")));
+        drop(Guard {
             result_dir: Some("result directory".into()),
-            pause: PauseCommand::Native,
-        };
-        guard.pause_with(|path, command| {
-            assert_eq!(path, std::path::Path::new("result directory"));
-            assert_eq!(command, "pause");
-            Err(Error::Metadata("pause refused".into()))
+            launcher: Launcher::fake(&fake),
         });
-        assert!(guard.result_dir.is_none());
-        assert!(matches!(finish_worker(), Err(Error::Metadata(message)) if message == "pause refused"));
+        assert!(matches!(finish_worker(), Err(Error::VtuneControl(error))
+            if error.to_string().starts_with("vtune -command pause exited with status ")));
+        assert_eq!(
+            invocation_args(&fake),
+            [args("resume", "result directory"), args("pause", "result directory")]
+        );
     }
 
     #[test]
     fn vtune_control_commands_keep_argv_and_propagate_status_errors() {
-        use std::ffi::OsStr;
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt as _;
         #[cfg(windows)]
         use std::os::windows::process::ExitStatusExt as _;
-        use std::path::Path;
         use std::process::ExitStatus;
 
+        let result_dir = Path::new("result directory");
         for action in ["resume", "pause"] {
-            run_command_with(Path::new("result directory"), action, |command| {
-                assert_eq!(command.get_program(), "vtune");
-                assert_eq!(
-                    command.get_args().collect::<Vec<_>>(),
-                    ["-command", action, "-r", "result directory"].map(OsStr::new)
-                );
-                Ok(ExitStatus::from_raw(0))
-            })
-            .unwrap();
+            let fake = FakeLauncher::new();
+            fake.respond("vtune", FakeResponse::new());
+            run_command(&Launcher::fake(&fake), result_dir, action).unwrap();
+            assert_eq!(invocation_args(&fake), [args(action, "result directory")]);
+            fake.respond("vtune", FakeResponse::new().exit_code(3));
             #[cfg(windows)]
             let failed = ExitStatus::from_raw(3);
             #[cfg(unix)]
             let failed = ExitStatus::from_raw(3 << 8);
-            assert!(matches!(run_command_with(Path::new("result directory"), action, |_| Ok(failed)),
+            assert!(matches!(run_command(&Launcher::fake(&fake), result_dir, action),
                 Err(Error::VtuneControl(error)) if error.to_string() == format!("vtune -command {action} exited with status {failed}")));
         }
-        assert!(
-            matches!(run_command_with(Path::new("result directory"), "resume", |_| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "collector refused"))),
-            Err(Error::VtuneControl(error)) if error.kind() == std::io::ErrorKind::PermissionDenied && error.to_string() == "collector refused")
-        );
+        let fake = FakeLauncher::new();
+        fake.respond("vtune", FakeResponse::new().exit_signal(9));
+        #[cfg(windows)]
+        let stopped = ExitStatus::from_raw(1);
+        #[cfg(unix)]
+        let stopped = ExitStatus::from_raw(9);
+        assert!(matches!(run_command(&Launcher::fake(&fake), result_dir, "pause"),
+            Err(Error::VtuneControl(error)) if error.to_string() == format!("vtune -command pause exited with status {stopped}")));
+        fake.respond("vtune", FakeResponse::new().fails_to_spawn(std::io::ErrorKind::PermissionDenied));
+        assert!(matches!(run_command(&Launcher::fake(&fake), result_dir, "resume"),
+            Err(Error::VtuneControl(error)) if error.kind() == std::io::ErrorKind::PermissionDenied));
+        fake.remove_program("vtune");
+        assert!(matches!(run_command(&Launcher::fake(&fake), result_dir, "resume"),
+            Err(Error::VtuneControl(error)) if error.kind() == std::io::ErrorKind::NotFound));
     }
 
     static STATE_LOCK: Mutex<()> = Mutex::new(());

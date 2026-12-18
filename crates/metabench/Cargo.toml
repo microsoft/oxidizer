@@ -55,6 +55,7 @@ gungraun = { workspace = true, features = ["default"] }
 gungraun-runner = { workspace = true, features = ["summary"] }
 jiff = { workspace = true, features = ["std"] }
 metabench_macros = { workspace = true }
+offspring = { workspace = true }
 ohno = { workspace = true }
 regex = { workspace = true, features = ["std", "perf", "unicode"] }
 serde = { workspace = true, features = ["derive", "std"] }
@@ -74,6 +75,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 
 [dev-dependencies]
 bolero = { workspace = true, features = ["std"] }
+offspring = { path = "../offspring", features = ["test-util"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

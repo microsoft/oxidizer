@@ -3403,6 +3403,7 @@ dependencies = [
  "libc",
  "metabench_macros",
  "nix 0.32.0",
+ "offspring",
  "ohno 0.5.4",
  "regex",
  "serde",
