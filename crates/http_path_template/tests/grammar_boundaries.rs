@@ -59,8 +59,6 @@ fn structural_errors_and_precedence() {
         ("/a:", "custom verb after ':' is empty"),
         ("/a:*", "custom verb after ':' is not a valid path-template literal"),
         ("/a:r:s", "template contains more than one ':' verb separator"),
-        ("/x-{a}{b}", "template contains unbalanced '{' or '}'"),
-        ("/x-{a={b}}", "template contains unbalanced '{' or '}'"),
     ] {
         let error = PathTemplate::parse(source, Grammar::default().with_segment_affixes()).unwrap_err();
         assert_eq!(error.to_string(), expected, "{source}");
@@ -90,6 +88,34 @@ fn structural_errors_and_precedence() {
         PathTemplate::parse("/**/x-{a}", Grammar::default().with_segment_affixes())
             .unwrap_err()
             .is_rest_not_last()
+    );
+}
+
+#[test]
+fn balanced_affix_bindings_are_not_unmatched_braces() {
+    let grammar = Grammar::default().with_segment_affixes();
+    for source in [
+        "/x-{a}{b}",
+        "/a{x}b{y}c",
+        "/x-{a={b}}",
+        "/{a}{b}",
+        "/{a}-{b}",
+        "/{name}.{ext}",
+        "/{a={b}}-{c}",
+    ] {
+        let error = PathTemplate::parse(source, grammar).unwrap_err();
+        assert!(error.is_multiple_affix_bindings(), "{source}");
+        assert!(!error.is_unbalanced_braces(), "{source}");
+        assert_eq!(
+            error.to_string(),
+            "an affixed segment must contain exactly one variable binding",
+            "{source}"
+        );
+    }
+    assert!(
+        PathTemplate::parse("/{a}-{b}", Grammar::default())
+            .unwrap_err()
+            .is_invalid_field_name()
     );
 }
 

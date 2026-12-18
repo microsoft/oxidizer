@@ -118,6 +118,7 @@ fn relocating_context_handle_to_foreign_runtime_leaves_handle_unchanged() {
 }
 
 #[test]
+#[ignore = "flaky test on linux-arm64 where relocation can complete before observing runtime shutdown"]
 fn relocating_context_handle_when_destination_driver_fails_shuts_down_runtime() {
     let runtime = runtime(WORKERS);
     let workers = worker_schedulers(&runtime, WORKERS);

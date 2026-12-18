@@ -44,6 +44,7 @@ Please see each crate's change log below:
 - [`observed_macros_impl`](./crates/observed_macros_impl/CHANGELOG.md)
 - [`observed_otel`](./crates/observed_otel/CHANGELOG.md)
 - [`observed_tracing`](./crates/observed_tracing/CHANGELOG.md)
+- [`offspring`](./crates/offspring/CHANGELOG.md)
 - [`ohno`](./crates/ohno/CHANGELOG.md)
 - [`ohno_macros`](./crates/ohno_macros/CHANGELOG.md)
 - [`ohno_macros_impl`](./crates/ohno_macros_impl/CHANGELOG.md)
