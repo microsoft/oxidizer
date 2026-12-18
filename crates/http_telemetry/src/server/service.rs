@@ -16,12 +16,13 @@ use super::events::{ActiveRequests, RequestAbandoned, RequestComplete, RequestEr
 use super::layer::Server;
 use super::request::{RequestEnd, ServerRequest, UriAuthority};
 use super::response_body::emit_when_body_ends;
+use super::url_scheme::url_scheme;
 use crate::Telemetry;
 use crate::body_buffer::BodyBuffer;
 use crate::drop_guard::TelemetryDropGuard;
 use crate::header_fields::RequestAndResponseHeaders;
 use crate::request_body::RequestBodyBuffer;
-use crate::shared::{OTHER, known_scheme};
+use crate::shared::known_scheme;
 
 impl<T: RequestHandler> Telemetry<T> {
     /// The [`execute`](layered::Service::execute) of a server middleware.
@@ -39,11 +40,11 @@ impl<T: RequestHandler> Telemetry<T> {
             return Either::Left(self.inner.execute(input));
         }
 
-        let (scheme, default_port) = match input.uri().scheme_str().map(known_scheme) {
-            Some(Some((scheme, default_port))) => (Some(scheme), Some(default_port)),
-            Some(None) => (Some(OTHER), None),
-            None => (None, None),
-        };
+        let default_port = input
+            .uri()
+            .scheme_str()
+            .and_then(known_scheme)
+            .map(|(_, default_port)| default_port);
 
         let mut guard = TelemetryDropGuard::new(
             ServerRequest {
@@ -51,7 +52,7 @@ impl<T: RequestHandler> Telemetry<T> {
                 server: Arc::clone(server),
                 method: input.method().clone(),
                 version: input.version(),
-                scheme,
+                scheme: url_scheme(&input),
                 uri_authority: match input.uri().authority() {
                     Some(authority) => Some(UriAuthority::Uri(authority.clone(), default_port)),
                     None => input.headers().get(HOST).cloned().map(UriAuthority::Host),

@@ -105,7 +105,7 @@
 //! | Attribute | Type | Description | Examples | Presence |
 //! |---|---|---|---|---|
 //! | `http.request.method` | string | HTTP request method. `_OTHER` for any method other than `CONNECT`, `DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST`, `PUT` and `TRACE`. | `GET`; `POST`; `_OTHER` | Always |
-//! | `url.scheme` | string | The scheme of the request URI. `_OTHER` for a scheme other than `http` and `https`. | `http`; `https`; `_OTHER` | If the request URI has a scheme. |
+//! | `url.scheme` | string | The scheme of the request, from the first [source](#url-scheme) that gives one. `_OTHER` for a scheme other than `http` and `https`. | `http`; `https`; `_OTHER` | If a [source](#url-scheme) gives a scheme. |
 //! | `network.protocol.name` | string | The protocol of the request. | `http` | Always |
 //! | `network.protocol.version` | string | Version of the HTTP protocol. `_OTHER` for a version other than 1.0, 1.1, 2 and 3. | `1.1`; `2` | Always |
 //! | `server.address` | string | Host of the server, from the request URI, else from the `Host` header. An IPv6 address keeps its brackets. | `example.com`; `[2001:db8::1]` | If the request URI or the `Host` header names a host. |
@@ -130,7 +130,7 @@
 //! | Attribute | Type | Description | Examples | Presence |
 //! |---|---|---|---|---|
 //! | `http.request.method` | string | HTTP request method, as for `http.server.request.duration`. | `GET`; `POST`; `_OTHER` | Always |
-//! | `url.scheme` | string | The scheme of the request URI, as for `http.server.request.duration`. | `http`; `https`; `_OTHER` | If the request URI has a scheme. |
+//! | `url.scheme` | string | The scheme of the request, as for `http.server.request.duration`. | `http`; `https`; `_OTHER` | If a [source](#url-scheme) gives a scheme. |
 //!
 //! The middleware adds `1` when it starts a request, before it calls the handler. It adds `-1` when
 //! the request ends, after the event of the request. Each change is also the event
@@ -140,6 +140,39 @@
 //! The counter stays one too high when the middleware cannot add the `-1`: if the request future or
 //! the response body is dropped while its thread panics, or if a processor panics while the
 //! middleware emits.
+//!
+//! ## URL scheme
+//!
+//! The middleware takes `url.scheme` from the first of these sources that gives a scheme:
+//!
+//! 1. The first `proto` of the `Forwarded` header, else the first value of the `X-Forwarded-Proto`
+//!    header. A gateway in front of the server passes on the scheme of the original client request
+//!    in these headers, and the OpenTelemetry HTTP conventions ask for that scheme first.
+//! 2. The scheme of the request URI. An HTTP/1.1 request has one if its target is an absolute URI,
+//!    and an HTTP/2 request has one in `:scheme`.
+//! 3. The [`ConnectionScheme`](http_extensions::ConnectionScheme) in the extensions of the request.
+//!    The server inserts the scheme fixed in its configuration, if it has one, else `https` for a
+//!    connection with TLS and `http` for a connection without TLS, as
+//!    [RFC 9112, section 3.3](https://www.rfc-editor.org/rfc/rfc9112#section-3.3) gives.
+//!
+//! A `Forwarded` header that cannot be read up to its first `proto`, such as one with an
+//! unterminated quote, gives no scheme, so the next source applies.
+//!
+//! If no source gives a scheme, the events have no `url.scheme`. The target of an HTTP/1.1 request
+//! is usually only a path, so a server inserts the scheme of the connection into each request:
+//!
+//! ```
+//! use http_extensions::{ConnectionScheme, HttpRequest};
+//!
+//! # fn accept(mut request: HttpRequest) {
+//! // The server accepted the request over a connection without TLS.
+//! request.extensions_mut().insert(ConnectionScheme::Http);
+//! # }
+//! ```
+//!
+//! The client can send the headers and choose the URI, so the middleware records any scheme other
+//! than `http` and `https` as `_OTHER`, and a client cannot create new metric series with new
+//! schemes. Letter case does not matter: `HTTPS` gives `https`.
 //!
 //! ## When a request ends
 //!
