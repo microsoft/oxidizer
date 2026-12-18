@@ -171,7 +171,7 @@ impl Filters {
     #[cfg(test)]
     fn wait(&mut self) -> Option<Result<FilterCompletion, String>> {
         let receiver = self.receiver.as_ref()?;
-        let result = if testing::is_mutation_testing() {
+        let result = if testing::watchdogs_disabled() {
             receiver.recv()
         } else {
             receiver.recv_timeout(testing::TEST_TIMEOUT)

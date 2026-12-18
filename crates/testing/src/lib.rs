@@ -40,13 +40,23 @@ crate::init_tracing!();
 /// We are conservative here and allow much time - this is only to break out of infinite loops, not for any
 /// situations that are actually expected.
 ///
-/// Mutation runs disable this watchdog so Gamma can report its own timeout verdict.
-/// Ordinary runs use it to stop a test that makes no progress.
+/// Miri and mutation runs disable this watchdog. Miri interpretation is slow enough
+/// to exceed fixed deadlines, while Gamma must report its own timeout verdict.
+/// Ordinary runs use the watchdog to stop a test that makes no progress.
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[must_use]
 pub fn is_mutation_testing() -> bool {
     is_mutation_testing_with(|name| env::var_os(name))
+}
+
+/// Reports whether a test watchdog must remain disabled.
+///
+/// Miri needs to avoid deadlines because interpretation can add about 100x overhead.
+/// Mutation testing needs to let Gamma report hangs as timeout verdicts.
+#[must_use]
+pub fn watchdogs_disabled() -> bool {
+    cfg!(miri) || is_mutation_testing()
 }
 
 fn is_mutation_testing_with(get_env: impl Fn(&str) -> Option<OsString>) -> bool {
@@ -60,6 +70,8 @@ fn mutation_testing_from(environment: impl FnOnce(&str) -> Option<String>) -> bo
 /// Executes a thread-safe function on a background thread and abandons it if
 /// it does not complete before the provided timeout.
 ///
+/// Disables the watchdog under Miri and mutation testing.
+///
 /// # Panics
 ///
 /// Panics if the test panics or the test timeout is exceeded.
@@ -69,7 +81,7 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    execute_or_abandon_with(f, is_mutation_testing, run_background)
+    execute_or_abandon_with(f, watchdogs_disabled, run_background)
 }
 
 fn run_background<F, R>(f: F) -> Option<R>
@@ -98,10 +110,8 @@ where
     F: FnOnce() -> R,
 {
     if mutation_mode() {
-        // Test timeouts are disabled under mutation testing - we want them to result in
-        // actual "timeout" mutation test results. The idea is that such mutations need to
-        // be skipped or tests improved to catch them - timeouts must not be
-        // considered "normal" in mutation tests, as that wastes precious time.
+        // Miri cannot rely on wall-clock deadlines during interpretation. Mutation
+        // testing needs hangs to reach Gamma so it can report timeout verdicts.
         return Some(f());
     }
 
@@ -114,6 +124,8 @@ where
 /// This is a variant of `execute_or_abandon()` that can be used with single-threaded
 /// logic that does not support being moved to a background thread.
 ///
+/// Disables the watchdog under Miri and mutation testing.
+///
 /// # Panics
 ///
 /// Panics if the test panics or the test timeout is exceeded.
@@ -121,7 +133,7 @@ pub fn execute_or_terminate_process<F, R>(f: F) -> R
 where
     F: FnOnce() -> R,
 {
-    execute_or_terminate_with(f, is_mutation_testing, || {
+    execute_or_terminate_with(f, watchdogs_disabled, || {
         let (sender, receiver) = mpsc::channel();
 
         let watchdog = start_watchdog(receiver);
@@ -161,16 +173,17 @@ fn join_watchdog(watchdog: thread::JoinHandle<()>) {
 
 /// Receives a value or waits for the test watchdog to expire.
 ///
-/// Mutation testing waits without a timeout so Gamma can report a hang as a
-/// timeout verdict. Ordinary test runs use [`TEST_TIMEOUT`] as a last-chance
-/// guard against tests that do not make progress.
+/// Miri and mutation testing wait without a timeout. Miri avoids spurious
+/// deadlines from interpretation overhead, while Gamma can report a hang as a
+/// timeout verdict. Ordinary test runs use [`TEST_TIMEOUT`] as a last-chance guard
+/// against tests that do not make progress.
 ///
 /// # Errors
 ///
 /// Returns [`mpsc::RecvTimeoutError::Disconnected`] if every sender disconnects.
 /// Returns [`mpsc::RecvTimeoutError::Timeout`] if the ordinary watchdog expires.
 pub fn recv_with_watchdog<T>(rx: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvTimeoutError> {
-    recv_with_watchdog_with(is_mutation_testing, || rx.recv(), |timeout| rx.recv_timeout(timeout))
+    recv_with_watchdog_with(watchdogs_disabled, || rx.recv(), |timeout| rx.recv_timeout(timeout))
 }
 
 fn recv_with_watchdog_with<T>(
@@ -179,8 +192,8 @@ fn recv_with_watchdog_with<T>(
     receive_timeout: impl FnOnce(Duration) -> Result<T, mpsc::RecvTimeoutError>,
 ) -> Result<T, mpsc::RecvTimeoutError> {
     if mutation_mode() {
-        // Mutation testing intentionally disables the last-chance guard so the
-        // mutation runner can distinguish a hang from an ordinary test failure.
+        // Miri cannot rely on wall-clock deadlines during interpretation, and
+        // Gamma must distinguish a hang from an ordinary test failure.
         return receive().map_err(|_disconnected| mpsc::RecvTimeoutError::Disconnected);
     }
 
@@ -194,10 +207,8 @@ where
     J: FnOnce(),
 {
     if mutation_mode() {
-        // Test timeouts are disabled under mutation testing - we want them to result in
-        // actual "timeout" mutation test results. The idea is that such mutations need to
-        // be skipped or tests improved to catch them - timeouts must not be
-        // considered "normal" in mutation tests, as that wastes precious time.
+        // Miri cannot rely on wall-clock deadlines during interpretation. Mutation
+        // testing needs hangs to reach Gamma so it can report timeout verdicts.
         return f();
     }
 

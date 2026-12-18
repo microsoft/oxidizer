@@ -79,9 +79,8 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// 32 KiB or greater.
     #[must_use]
     pub fn alloc<T: FromZeros>(&self) -> Alloc<'a, T> {
-        LocalArena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
-            self.arena.try_alloc_with::<T, _>(T::new_zeroed)
-        })
+        LocalArena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_with::<T, _>(T::new_zeroed))
+            .expect("zerocopy: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc`].
@@ -124,9 +123,8 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// Panics if the backing allocator fails or if `T` requires alignment of 64 KiB or greater.
     #[must_use]
     pub fn alloc_slice<T: FromZeros>(&self, len: usize) -> Alloc<'a, [T]> {
-        LocalArena::<A>::chunk_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
-            self.arena.try_alloc_slice_fill_with(len, |_| T::new_zeroed())
-        })
+        LocalArena::<A>::try_chunk_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_slice_fill_with(len, |_| T::new_zeroed()))
+            .expect("zerocopy: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_slice`].
@@ -169,9 +167,8 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater (smart-pointer paths cap alignment at half the chunk alignment).
     #[must_use]
     pub fn alloc_box<T: FromZeros>(&self) -> LocalBox<T, A> {
-        LocalArena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
-            self.arena.try_alloc_box_with::<T, _>(T::new_zeroed)
-        })
+        LocalArena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_box_with::<T, _>(T::new_zeroed))
+            .expect("zerocopy: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_box`].
@@ -214,9 +211,8 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater.
     #[must_use]
     pub fn alloc_rc<T: FromZeros>(&self) -> LocalRc<T, A> {
-        LocalArena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
-            self.arena.try_alloc_rc_with::<T, _>(T::new_zeroed)
-        })
+        LocalArena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_rc_with::<T, _>(T::new_zeroed))
+            .expect("zerocopy: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_rc`].
@@ -258,9 +254,10 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater.
     #[must_use]
     pub fn alloc_slice_rc<T: FromZeros>(&self, len: usize) -> LocalRc<[T], A> {
-        LocalArena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
+        LocalArena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || {
             self.arena.try_alloc_slice_fill_with_rc::<T, _>(len, |_| T::new_zeroed())
         })
+        .expect("zerocopy: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_slice_rc`].
@@ -306,9 +303,10 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// or greater.
     #[must_use]
     pub fn alloc_slice_box<T: FromZeros>(&self, len: usize) -> LocalBox<[T], A> {
-        LocalArena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
+        LocalArena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || {
             self.arena.try_alloc_slice_fill_with_box::<T, _>(len, |_| T::new_zeroed())
         })
+        .expect("zerocopy: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_slice_box`].
@@ -385,9 +383,10 @@ mod tests {
         assert!(!chunk_called);
 
         std::panic::catch_unwind(|| {
-            LocalArena::<Global>::smart_ptr_alloc_with_cap::<SmartPtrOverAligned, _>(chunk_align_cap, "zerocopy allocation failed", || {
+            LocalArena::<Global>::try_smart_ptr_alloc_with_cap::<SmartPtrOverAligned, _>(chunk_align_cap, || {
                 arena.zerocopy().try_alloc_rc::<SmartPtrOverAligned>()
             })
+            .expect("zerocopy allocation failed")
         })
         .unwrap_err();
     }

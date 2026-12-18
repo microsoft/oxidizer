@@ -87,9 +87,8 @@ impl<'a, A: Allocator + Clone> BytemuckView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc<T: Zeroable>(&self) -> crate::Alloc<'a, T> {
-        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "bytemuck: arena allocation failed", || {
-            self.arena.try_alloc_with::<T, _>(T::zeroed)
-        })
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_with::<T, _>(T::zeroed))
+            .expect("bytemuck: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc`].
@@ -134,9 +133,8 @@ impl<'a, A: Allocator + Clone> BytemuckView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc_slice<T: Zeroable>(&self, len: usize) -> crate::Alloc<'a, [T]> {
-        crate::Arena::<A>::chunk_alloc_with_cap::<T, _>(CHUNK_ALIGN, "bytemuck: arena allocation failed", || {
-            self.arena.try_alloc_slice_fill_with(len, |_| T::zeroed())
-        })
+        crate::Arena::<A>::try_chunk_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_slice_fill_with(len, |_| T::zeroed()))
+            .expect("bytemuck: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_slice`].
@@ -181,9 +179,8 @@ impl<'a, A: Allocator + Clone> BytemuckView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc_box<T: Zeroable>(&self) -> crate::Box<T, A> {
-        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "bytemuck: arena allocation failed", || {
-            self.arena.try_alloc_box_with::<T, _>(T::zeroed)
-        })
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_box_with::<T, _>(T::zeroed))
+            .expect("bytemuck: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_box`].
@@ -231,9 +228,8 @@ impl<'a, A: Allocator + Clone> BytemuckView<'a, A> {
     where
         A: Send + Sync,
     {
-        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "bytemuck: arena allocation failed", || {
-            self.arena.try_alloc_arc_with::<T, _>(T::zeroed)
-        })
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_arc_with::<T, _>(T::zeroed))
+            .expect("bytemuck: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_arc`].
@@ -284,9 +280,10 @@ impl<'a, A: Allocator + Clone> BytemuckView<'a, A> {
     where
         A: Send + Sync,
     {
-        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "bytemuck: arena allocation failed", || {
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || {
             self.arena.try_alloc_slice_fill_with_arc::<T, _>(len, |_| T::zeroed())
         })
+        .expect("bytemuck: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_slice_arc`].
@@ -336,9 +333,8 @@ impl<'a, A: Allocator + Clone> BytemuckView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc_rc<T: Zeroable>(&self) -> crate::Rc<T, A> {
-        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "bytemuck: arena allocation failed", || {
-            self.arena.try_alloc_rc_with::<T, _>(T::zeroed)
-        })
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_rc_with::<T, _>(T::zeroed))
+            .expect("bytemuck: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_rc`].
@@ -382,9 +378,10 @@ impl<'a, A: Allocator + Clone> BytemuckView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc_slice_rc<T: Zeroable>(&self, len: usize) -> crate::Rc<[T], A> {
-        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "bytemuck: arena allocation failed", || {
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || {
             self.arena.try_alloc_slice_fill_with_rc::<T, _>(len, |_| T::zeroed())
         })
+        .expect("bytemuck: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_slice_rc`].
@@ -432,9 +429,10 @@ impl<'a, A: Allocator + Clone> BytemuckView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc_slice_box<T: Zeroable>(&self, len: usize) -> crate::Box<[T], A> {
-        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "bytemuck: arena allocation failed", || {
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || {
             self.arena.try_alloc_slice_fill_with_box::<T, _>(len, |_| T::zeroed())
         })
+        .expect("bytemuck: arena allocation failed")
     }
 
     /// Fallible variant of [`Self::alloc_slice_box`].
@@ -512,9 +510,10 @@ mod tests {
         assert!(!chunk_called);
 
         std::panic::catch_unwind(|| {
-            Arena::<Global>::smart_ptr_alloc_with_cap::<SmartPtrOverAligned, _>(chunk_align_cap, "bytemuck allocation failed", || {
+            Arena::<Global>::try_smart_ptr_alloc_with_cap::<SmartPtrOverAligned, _>(chunk_align_cap, || {
                 arena.bytemuck().try_alloc_arc::<SmartPtrOverAligned>()
             })
+            .expect("bytemuck allocation failed")
         })
         .unwrap_err();
     }

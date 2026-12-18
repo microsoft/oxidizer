@@ -14,8 +14,9 @@ use std::time::Duration;
 
 use arty::runtime::hook::TaskPanic;
 use arty::runtime::{Runtime, ThreadPool};
-use arty::time::{Clock, ClockControl};
+use arty::time::Clock;
 use thread_aware::Unaware;
+use tick::ClockControl;
 
 use crate::support::JoinHandleExt as _;
 
