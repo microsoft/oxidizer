@@ -150,12 +150,19 @@ impl AbortableTask for RuntimeTask {
 /// dropped first. A process that left the container, for example with `setsid`
 /// on Unix, keeps running.
 ///
+/// Unlike [`std::process::Command`], the output of a command is bounded: if
+/// stdout or stderr is longer than 16 MiB, or a process that left the
+/// container keeps it open, `run` returns an error instead of the output.
+///
 /// On Windows, like [`std::process::Command`], a program name is looked up in
 /// the system directories before `PATH`, so `cmd` starts the system shell.
 /// Unlike [`std::process::Command`], the system directories come from
 /// `SystemRoot` and are not searched if it is not set, the directory of the
 /// application is not searched, and a program file next to a file with `.exe`
-/// added gives an [`std::io::ErrorKind::Unsupported`] error.
+/// added gives an [`std::io::ErrorKind::Unsupported`] error. A program whose
+/// file name has no extension, or whose only dot is its first character, is
+/// not started as given: a path gives an [`std::io::ErrorKind::NotFound`]
+/// error unless the file with `.exe` added exists.
 ///
 /// On Unix, unlike [`std::process::Command`], a program name is looked up
 /// only in the nonempty entries of `PATH`: not in the current directory for an

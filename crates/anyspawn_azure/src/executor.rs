@@ -10,9 +10,13 @@ use std::{env, io, process};
 use anyspawn::Spawner;
 use offspring::{CancelToken, CaptureLimit, Command, ErrorKind, Launcher, Stdio};
 
-/// Keeps every byte of a stream, as [`process::Command::output`] does: the
-/// head holds the whole stream, so no tail is kept apart.
-const CAPTURE_ALL: CaptureLimit = CaptureLimit::new(usize::MAX, 0);
+/// The most bytes kept of a stream. Unlike [`process::Command::output`], the
+/// capture is bounded: a process that left the container can keep a pipe open
+/// and write to it after [`run`] returns, and Offspring keeps reading it.
+const MAX_OUTPUT: usize = 16 << 20;
+
+/// Keeps the first [`MAX_OUTPUT`] bytes of a stream and counts the rest.
+const CAPTURE: CaptureLimit = CaptureLimit::new(MAX_OUTPUT, 0);
 
 /// The extension that Windows adds to a program name without one.
 #[cfg(any(windows, test))]
@@ -28,8 +32,8 @@ const EXE_SUFFIX: &str = ".exe";
 /// applies otherwise.
 ///
 /// If stdout or stderr was not read completely, for example because a process
-/// outside the container kept a pipe open, the partial output is discarded and
-/// an error is returned.
+/// outside the container kept a pipe open, or if it is longer than
+/// [`MAX_OUTPUT`], the partial output is discarded and an error is returned.
 ///
 /// `lookup` finds the file for `program` on the blocking pool too, because it
 /// reads the file system.
@@ -54,8 +58,8 @@ pub(crate) async fn run(
             let command = args
                 .iter()
                 .fold(Command::new(&program), Command::secret_arg)
-                .stdout(Stdio::capture_with(CAPTURE_ALL))
-                .stderr(Stdio::capture_with(CAPTURE_ALL))
+                .stdout(Stdio::capture_with(CAPTURE))
+                .stderr(Stdio::capture_with(CAPTURE))
                 .cancel_token(&cancel);
             launcher
                 .run(&command)
@@ -197,7 +201,10 @@ pub(crate) fn windows_program(
     // A drive prefix such as `C:tool` also makes a path, not a name to look up.
     let separator = bytes.iter().rposition(|byte| matches!(byte, b'/' | b'\\' | b':'));
     if let Some(separator) = separator {
-        if has_exe_suffix(bytes) {
+        let has_extension = has_extension(&bytes[separator + 1..]);
+        // Offspring ignores a leading dot, so a file named only `.exe` takes
+        // the general rule below rather than this shortcut.
+        if has_extension && has_exe_suffix(bytes) {
             return Some(PathBuf::from(program));
         }
         let mut exe = OsString::from(program);
@@ -205,7 +212,7 @@ pub(crate) fn windows_program(
         if exists(Path::new(&exe)) {
             return Some(PathBuf::from(exe));
         }
-        return has_extension(&bytes[separator + 1..]).then(|| PathBuf::from(program));
+        return has_extension.then(|| PathBuf::from(program));
     }
 
     let mut name = OsString::from(program);
@@ -291,13 +298,19 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Converts the output. A stream that was not read completely is an error,
-/// because a truncated token response must not be parsed as a valid one.
+/// Converts the output. A stream that was not read completely or that is too
+/// long is an error, because a truncated token response must not be parsed as
+/// a valid one.
 fn into_std_output(output: &offspring::Output) -> io::Result<process::Output> {
     // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The stream name only labels the error, and FakeLauncher cannot leave stderr incomplete without stdout.")]
     for (name, captured) in [("stdout", output.stdout()), ("stderr", output.stderr())] {
         if !captured.is_complete() {
             return Err(io::Error::other(format!("the {name} of the command was not read completely")));
+        }
+        if captured.is_truncated() {
+            return Err(io::Error::other(format!(
+                "the {name} of the command is longer than {MAX_OUTPUT} bytes"
+            )));
         }
     }
     Ok(process::Output {
@@ -426,6 +439,12 @@ mod tests {
         assert_eq!(find("", &["bin"], &[Path::new("bin").join(".exe")]), None);
         assert_eq!(find(r"dir\", &[], &[PathBuf::from(r"dir\.exe")]), None);
         assert_eq!(find("dir/", &[], &[PathBuf::from("dir/.exe")]), None);
+        assert_eq!(find(r"dir\.exe", &[], &[PathBuf::from(r"dir\.exe")]), None);
+        assert_eq!(
+            find(r"dir\.exe", &[], &[PathBuf::from(r"dir\.exe.exe")]),
+            Some(PathBuf::from(r"dir\.exe.exe"))
+        );
+        assert_eq!(find(r"dir\..exe", &[], &[]), Some(PathBuf::from(r"dir\..exe")));
         assert_eq!(
             find("dir", &["bin"], &[Path::new("bin").join("dir.exe")]),
             Some(Path::new("bin").join("dir.exe"))
@@ -699,6 +718,20 @@ mod run_tests {
         let error = run_fake(&fake, &[]).await.unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn rejects_output_longer_than_the_limit() {
+        let fake = FakeLauncher::new();
+        fake.respond(tool(), FakeResponse::new().stdout(vec![b'x'; MAX_OUTPUT]));
+        assert_eq!(run_fake(&fake, &[]).await.unwrap().stdout.len(), MAX_OUTPUT);
+
+        let fake = FakeLauncher::new();
+        fake.respond(tool(), FakeResponse::new().stdout(vec![b'x'; MAX_OUTPUT + 1]));
+        let error = run_fake(&fake, &[]).await.unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(error.to_string(), "the stdout of the command is longer than 16777216 bytes");
     }
 
     #[tokio::test]
