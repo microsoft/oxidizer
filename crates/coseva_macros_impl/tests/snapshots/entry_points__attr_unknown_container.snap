@@ -1,0 +1,10 @@
+---
+source: crates/coseva_macros_impl/tests/entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! An unrecognized container attribute is rejected.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\n#[csv(bogus)]\nstruct Row {\n    value: u32,\n}\n"
+---
+::core::compile_error! {
+    "unsupported csv container attribute"
+}
+
+unsupported csv container attribute
+source 191..196: "bogus"

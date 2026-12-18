@@ -1,0 +1,7 @@
+---
+source: crates/coseva_macros_impl/tests/entry_points.rs
+expression: render_expansion(&output)
+---
+::core::compile_error! {
+    "unexpected end of input, expected one of: `struct`, `enum`, `union`"
+}

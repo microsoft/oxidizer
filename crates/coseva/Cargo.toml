@@ -1,0 +1,491 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "coseva"
+description = "High-performance comma separated value reader/writer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+include.workspace = true
+repository = "https://github.com/microsoft/oxidizer/tree/main/crates/coseva"
+rust-version.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/coseva"
+keywords = ["csv", "parser", "zero-copy", "simd"]
+categories = ["encoding", "parser-implementations"]
+autobenches = false
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = [
+    "bytesbuf::mem::memory::Memory",
+    "bytesbuf::view::BytesView",
+    "coseva_macros::CsvDecode",
+    "coseva_macros::CsvEncode",
+    "serde_core::de::Deserialize",
+    "serde_core::de::DeserializeOwned",
+    "serde_core::de::Error",
+    "serde_core::ser::Error",
+    "serde_core::ser::Serialize",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[package.metadata.anvil.miri]
+exclude = true
+
+# Used by the memory-mapped input doctest; cargo-udeps does not inspect doctests.
+[package.metadata.cargo-udeps.ignore]
+development = ["memmap2"]
+
+[features]
+default = ["std"]
+std = ["bytesbuf/std", "coseva_unsafe/std"]
+benchmarking = ["std", "coseva_unsafe/benchmarking"]
+derive = ["dep:coseva_macros"]
+index = ["std", "dep:same-file", "dep:xxhash-rust"]
+serde = ["std", "dep:serde", "compact_str?/serde"]
+compact_str = ["dep:compact_str"]
+# Delimiters and record terminators of more than one byte. Off by default
+# because the bytes they need live in every `FormatOptions` value, which costs
+# parser construction whether or not a dialect uses one.
+multibyte = []
+# Parsing a whole in-memory document across threads. Off by default because it
+# pays only when storage is already faster than a single-threaded parse, and it
+# brings threads into a crate that otherwise has none.
+parallel = ["std"]
+# Test-only. Internal, unstable, and excluded from the public API. Exposes a
+# knob that forces every record onto the general parser so the test suite can
+# use it as an oracle for the vectorized kernel.
+test-util = []
+
+[dependencies]
+bytesbuf.workspace = true
+compact_str = { workspace = true, optional = true }
+coseva_macros = { workspace = true, optional = true }
+coseva_unsafe.workspace = true
+fast-float2.workspace = true
+itoa.workspace = true
+ryu.workspace = true
+same-file = { workspace = true, optional = true }
+serde = { workspace = true, optional = true, features = ["derive", "std"] }
+xxhash-rust = { workspace = true, optional = true, features = ["xxh3"] }
+
+[dev-dependencies]
+bolero = { workspace = true, features = ["std"] }
+bolero-generator.workspace = true
+bytesbuf = { workspace = true, features = ["test-util"] }
+compact_str = { workspace = true, features = ["serde"] }
+coseva_macros.workspace = true
+coseva_unsafe = { workspace = true, features = ["std", "benchmarking", "private-test-util"] }
+criterion = { workspace = true, features = ["default"] }
+csv.workspace = true
+csv-core.workspace = true
+gungraun = { workspace = true, features = ["default"] }
+loom.workspace = true
+macro_rules_attribute.workspace = true
+memmap2.workspace = true
+metabench.workspace = true
+same-file.workspace = true
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+tempfile.workspace = true
+xxhash-rust = { workspace = true, features = ["xxh3"] }
+
+# Every bench target is a `metabench::main!` binary, so the measuring engine is
+# chosen at run time: `cargo bench --bench NAME -- --gungraun` for Callgrind
+# instruction counts, `--criterion` for wall-clock time, `--allocations` for
+# allocation counts. `benches/support.rs` explains how one declaration feeds
+# all of them.
+
+# Instruction counts for reading one record through each front end, next to
+# `csv-core` doing the same work. Gated on instruction counts; its Criterion
+# mirror is for local wall-clock comparison only.
+[[bench]]
+name = "read_record"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "matrix"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+[[bench]]
+name = "matrix_byte_record"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+[[bench]]
+name = "matrix_byte_record_io"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+# The `metrics` and `quoted` documents with tab and semicolon delimiters, beside
+# their comma originals, so a dialect's cost reads as a ratio.
+[[bench]]
+name = "delimiters"
+harness = false
+required-features = ["std"]
+
+# The owned-record counterparts, next to the `csv` crate. `csv-core` has no
+# record type and does not read, so it is the wrong peer for these.
+[[bench]]
+name = "byte_record"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "text_record"
+harness = false
+required-features = ["std"]
+
+# Rewriting an owned record field by field. Prices the equal-length short
+# circuit against the length-changing path, which is quadratic in field count.
+[[bench]]
+name = "set_field"
+harness = false
+required-features = ["std"]
+
+# Deserializing two of six columns into a Serde struct, next to the `csv` crate,
+# borrowed and owned. Needs the `serde` layer, so it is gated on that feature.
+[[bench]]
+name = "deserialize"
+harness = false
+required-features = ["std", "serde"]
+
+# The same two columns and corpus as `deserialize`, but through coseva's own
+# `CsvDecode` derive rather than Serde. `csv` has no typed decoding, so its two
+# cases stay on Serde and are the same numbers `deserialize` reports for them.
+[[bench]]
+name = "decode"
+harness = false
+required-features = ["std", "derive", "serde", "compact_str"]
+
+# `decode` at a width where ignored columns dominate: a hundred columns, of
+# which a target names five. This is the shape projection was supposed to serve,
+# so it is the shape that has to justify its absence.
+[[bench]]
+name = "decode_wide"
+harness = false
+required-features = ["std", "derive"]
+
+[[bench]]
+name = "width_sweep"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+[[bench]]
+name = "materialization"
+harness = false
+required-features = ["std", "derive", "benchmarking"]
+
+[[bench]]
+name = "decode_into"
+harness = false
+required-features = ["std", "derive"]
+
+[[bench]]
+name = "fused_decode"
+harness = false
+required-features = ["std", "derive"]
+
+[[bench]]
+name = "startup"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "mapping"
+harness = false
+required-features = ["std", "serde"]
+
+[[bench]]
+name = "encode"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+[[bench]]
+name = "quoted"
+harness = false
+required-features = ["std"]
+
+# The quoting predicate's two scans against each other at a fixed field width,
+# which is what makes `SIMD_QUOTING_SCAN_BYTES` re-derivable rather than
+# asserted in a comment.
+[[bench]]
+name = "needs_quotes"
+harness = false
+required-features = ["std", "benchmarking"]
+
+# Which runtime-selected kernel arm the profiled process reached, recorded from
+# inside it because the profiler emulates the CPU that answers `CPUID`.
+[[bench]]
+name = "dispatch"
+harness = false
+required-features = ["std", "benchmarking"]
+
+[[bench]]
+name = "tuning"
+harness = false
+required-features = ["std", "benchmarking"]
+
+# Each serial phase of the parallel parser and the parallel index build, counted
+# alone, because Callgrind sums every thread of a parallel run into one total.
+[[bench]]
+name = "parallel_phases"
+harness = false
+required-features = ["std", "benchmarking", "parallel", "index"]
+
+[[bench]]
+name = "scaling"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+[[bench]]
+name = "window"
+harness = false
+required-features = ["std", "multibyte"]
+
+[[bench]]
+name = "filter"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "literal_search"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "index"
+harness = false
+required-features = ["std", "index", "derive"]
+
+[[bench]]
+name = "dialects"
+harness = false
+required-features = ["std", "multibyte"]
+
+[[bench]]
+name = "from_bytes"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "bulk_decode"
+harness = false
+required-features = ["std", "derive"]
+
+[[test]]
+name = "auto_dispatch"
+required-features = ["std"]
+
+[[test]]
+name = "compact_str"
+required-features = ["std", "derive", "compact_str"]
+
+[[test]]
+name = "consume"
+required-features = ["std", "derive", "serde"]
+
+[[test]]
+name = "python_escape"
+required-features = ["std"]
+
+[[test]]
+name = "parallel"
+required-features = ["std", "parallel"]
+
+[[test]]
+name = "multibyte"
+required-features = ["std", "multibyte"]
+
+[[test]]
+name = "prescan_promptness"
+required-features = ["std", "multibyte"]
+
+[[test]]
+name = "format_parity"
+required-features = ["std", "derive"]
+
+[[test]]
+name = "fused_decode"
+required-features = ["std", "derive"]
+
+[[test]]
+name = "static_format"
+required-features = ["std"]
+
+[[test]]
+name = "traits"
+required-features = ["std"]
+
+[[test]]
+name = "fuzz"
+required-features = ["std"]
+
+[[test]]
+name = "pairwise_matrix"
+required-features = ["std"]
+
+[[test]]
+name = "fuzz_index"
+required-features = ["index"]
+
+[[test]]
+name = "fuzz_differential"
+required-features = ["std"]
+
+[[test]]
+name = "derive"
+required-features = ["std", "derive"]
+
+[[test]]
+name = "serde"
+required-features = ["serde"]
+
+[[test]]
+name = "index"
+required-features = ["index"]
+
+[[test]]
+name = "index_generate"
+required-features = ["index", "derive"]
+
+[[test]]
+name = "push"
+required-features = ["std"]
+
+[[test]]
+name = "chunk"
+required-features = ["std"]
+
+[[test]]
+name = "projection"
+required-features = ["std"]
+
+[[test]]
+name = "differential"
+required-features = ["std"]
+
+[[test]]
+name = "differential_quoted"
+required-features = ["std", "test-util"]
+
+[[test]]
+name = "split_differential"
+required-features = ["std"]
+
+[[test]]
+name = "stream_invariants"
+required-features = ["std"]
+
+[[test]]
+name = "miri_unsafe"
+required-features = ["std"]
+
+[[test]]
+name = "filter"
+required-features = ["std"]
+
+[[test]]
+name = "parser"
+required-features = ["std"]
+
+[[test]]
+name = "io"
+required-features = ["std"]
+
+[[test]]
+name = "emitter"
+required-features = ["std"]
+
+[[test]]
+name = "emitter_parity"
+required-features = ["std"]
+
+[[test]]
+name = "no_std"
+
+[[test]]
+name = "line"
+required-features = ["std", "derive"]
+
+[[test]]
+name = "iter"
+required-features = ["std", "derive"]
+
+[[test]]
+name = "records"
+required-features = ["std"]
+
+[[test]]
+name = "benchmark_api"
+required-features = ["benchmarking"]
+
+[[test]]
+name = "benchmark_parity"
+required-features = ["std"]
+
+[[test]]
+name = "bom_matrix"
+required-features = ["std"]
+
+[[example]]
+name = "quickstart"
+required-features = ["std"]
+
+[[example]]
+name = "io"
+required-features = ["std"]
+
+[[example]]
+name = "dialects"
+required-features = ["std"]
+
+[[example]]
+name = "static_formats"
+required-features = ["std"]
+
+[[example]]
+name = "filtering"
+required-features = ["std"]
+
+[[example]]
+name = "projection"
+required-features = ["std"]
+
+[[example]]
+name = "errors"
+required-features = ["std"]
+
+[[example]]
+name = "push"
+required-features = ["std"]
+
+[[example]]
+name = "writing"
+required-features = ["std", "derive"]
+
+[[example]]
+name = "typed_decode"
+required-features = ["std", "derive"]
+
+[[example]]
+name = "split_and_append"
+required-features = ["std", "derive"]
+
+[[example]]
+name = "serde_roundtrip"
+required-features = ["std", "serde"]
+
+[[example]]
+name = "indexed"
+required-features = ["std", "index"]
+
+[lints]
+workspace = true
