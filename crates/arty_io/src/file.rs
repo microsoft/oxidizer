@@ -143,6 +143,16 @@ impl File {
     /// Opens a file with the given [`OpenOptions`].
     pub fn open(cx: &Context, path: impl AsRef<Path>, opts: OpenOptions) -> io::Result<Self> {
         let path = path.as_ref();
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt as _;
+            if path.as_os_str().encode_wide().any(|u| u == 0) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "file path contains an interior NUL character",
+                ));
+            }
+        }
         let resolved = crate::resolved_file_backend(cx)?;
         #[cfg(windows)]
         let backend = if opts.direct_io == DirectIo::Require && resolved == FileBackend::IoRing {

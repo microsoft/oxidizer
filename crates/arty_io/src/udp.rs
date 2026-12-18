@@ -73,7 +73,7 @@ impl UdpSocketBuilder<'_> {
             #[cfg(windows)]
             NetBackend::Rio => {
                 let win = crate::arch::windows::windows_context(self.cx)?;
-                UdpInner::Rio(RioUdpSocket::bind(win, addr)?)
+                UdpInner::Rio(RioUdpSocket::bind(win, addr, self.recv_pool)?)
             }
             NetBackend::Readiness => UdpInner::Readiness(MioUdpSocket::bind(self.cx, addr, self.recv_pool)?),
             #[cfg(target_os = "linux")]

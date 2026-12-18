@@ -545,8 +545,9 @@ impl PinnedSlabPool {
         {
             let ptr = self.inner.slot_ptr(index);
             if zeroed {
-                // SAFETY: The popped slot is exclusively owned and has `slot_size >= layout.size()` writable bytes.
-                unsafe { ptr.as_ptr().write_bytes(0, layout.size()) };
+                // SAFETY: The popped slot is exclusively owned and has `slot_size` writable bytes;
+                // zero the entire returned slice so recycled bytes are never exposed.
+                unsafe { ptr.as_ptr().write_bytes(0, self.inner.slot_size) };
             }
             return Ok(NonNull::slice_from_raw_parts(ptr, self.inner.slot_size));
         }
@@ -833,6 +834,33 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
+
+    #[test]
+    fn allocate_zeroed_clears_entire_returned_recycled_slot() {
+        let pool = PinnedSlabPool::new(4096, 1).unwrap();
+        let small = Layout::from_size_align(16, 16).unwrap();
+
+        // Dirty all 4096 bytes of the sole slot and return it to the pool.
+        let dirty = pool.allocate(small).unwrap();
+        assert_eq!(dirty.len(), 4096);
+        // SAFETY: Exclusive owner of the 4096-byte slot.
+        unsafe {
+            dirty.cast::<u8>().as_ptr().write_bytes(0xEE, 4096);
+        }
+        // SAFETY: Matches `pool.allocate(small)`.
+        unsafe {
+            pool.deallocate(dirty.cast::<u8>(), small);
+        }
+
+        // `allocate_zeroed(16)` returns the full 4096-byte slice and must zero EVERY returned byte.
+        let zeroed = pool.allocate_zeroed(small).unwrap();
+        assert_eq!(zeroed.len(), 4096);
+        // SAFETY: `zeroed` is uniquely owned and initialized across all 4096 bytes.
+        let bytes = unsafe { slice::from_raw_parts(zeroed.cast::<u8>().as_ptr(), zeroed.len()) };
+        assert!(bytes.iter().all(|&b| b == 0));
+        // SAFETY: Matches `allocate_zeroed(small)`.
+        unsafe { pool.deallocate(zeroed.cast::<u8>(), small) };
+    }
 
     #[test]
     fn pinned_region_runs_hooks_lifo_before_unmap() {

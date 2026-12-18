@@ -112,59 +112,66 @@ mod readiness_only {
     use std::io;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
+    use std::task::Waker;
 
-    use arty::io::{ContextHandle, Driver, DriverRole, IoContext};
+    use arty::io::ContextHandle;
     use arty::task::Context;
+    use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
+    use thread_aware::{Thread, ThreadAware};
 
     use crate::config_impl::{FileBackend, IoConfig, NetBackend};
 
+    #[derive(Clone, Debug)]
     pub(crate) struct ReadinessOnlyContext {
         net: NetBackend,
         file: FileBackend,
     }
 
+    impl ThreadAware for ReadinessOnlyContext {
+        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+    }
+
     pub(crate) struct NoopDriver;
 
     impl Driver for NoopDriver {
-        fn role(&self) -> DriverRole {
-            DriverRole::Secondary
+        fn waker(&self) -> Waker {
+            Waker::noop().clone()
         }
 
-        fn poll(&mut self, _timeout: Option<Duration>) {}
+        fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
+            Ok(())
+        }
 
-        fn wake(&self) {}
-
-        fn shutdown(&mut self) {}
+        fn shutdown(self) -> Result<(), DriverError> {
+            Ok(())
+        }
     }
 
     impl IoContext for ReadinessOnlyContext {
-        type Config = (NetBackend, FileBackend);
+        type ContextOptions = (NetBackend, FileBackend);
         type Driver = NoopDriver;
 
-        fn create(config: Self::Config) -> Result<(Self, Self::Driver), io::Error> {
-            Ok((
-                Self {
-                    net: config.0,
-                    file: config.1,
-                },
-                NoopDriver,
-            ))
+        fn new((net, file): Self::ContextOptions) -> Self {
+            Self { net, file }
+        }
+
+        fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
+            Ok(NoopDriver)
         }
     }
 
-    fn resolve(config: IoConfig) -> io::Result<(NetBackend, FileBackend)> {
-        let net = match config.net_backend {
+    fn resolve(config: IoConfig) -> (NetBackend, FileBackend) {
+        let net = match config.net {
             NetBackend::Auto | NetBackend::Readiness => NetBackend::Readiness,
         };
-        let file = match config.file_backend {
+        let file = match config.file {
             FileBackend::Auto | FileBackend::BlockingPool => FileBackend::BlockingPool,
         };
-        Ok((net, file))
+        (net, file)
     }
 
     pub(crate) fn configure(cx: &Context, config: IoConfig) -> io::Result<()> {
-        let (net, file) = resolve(config)?;
+        let (net, file) = resolve(config);
         // Register `arty_mio` first so it claims `DriverRole::Primary`.
         let _ = crate::arch::mio_readiness::mio_context(cx)?;
         let ran = Arc::new(AtomicBool::new(false));
@@ -188,7 +195,7 @@ mod readiness_only {
     pub(crate) fn context(cx: &Context) -> io::Result<ContextHandle<ReadinessOnlyContext>> {
         let _ = crate::arch::mio_readiness::mio_context(cx)?;
         cx.io()
-            .context::<ReadinessOnlyContext>(|| resolve(IoConfig::default()))
+            .context::<ReadinessOnlyContext>(|| Ok(resolve(IoConfig::default())))
             .map_err(io::Error::other)
     }
 

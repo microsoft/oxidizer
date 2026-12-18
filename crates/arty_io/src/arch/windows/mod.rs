@@ -154,6 +154,9 @@ struct CqState {
     _notify_overlapped: PinnedOverlapped,
 }
 
+static ACTIVE_IOCP_OPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ACTIVE_RIO_OPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 #[derive(Default)]
 pub(crate) struct RioStatsAtomic {
     pub(crate) zero_copy_sends: AtomicU64,
@@ -174,6 +177,7 @@ pub(crate) struct RioEngine {
     pub(crate) recv_pool: RecvPool,
     pub(crate) tx_staging_pool: RecvPool,
     pub(crate) registry: Arc<SlabRegistry<RIO_BUFFERID>>,
+    register_lock: Mutex<()>,
     pub(crate) stats: RioStatsAtomic,
 }
 
@@ -222,6 +226,7 @@ impl RioEngine {
             recv_pool,
             tx_staging_pool,
             registry: Arc::clone(&registry),
+            register_lock: Mutex::new(()),
             stats: RioStatsAtomic::default(),
         });
 
@@ -245,6 +250,22 @@ impl RioEngine {
     #[inline]
     pub(crate) fn max_send_slot_size(&self) -> usize {
         self.tx_pool.slot_size().min(self.rx_pool.slot_size())
+    }
+
+    pub(crate) fn ensure_pool_registered(&self, pool: &PinnedSlabPool) -> io::Result<()> {
+        if self.registry.lookup(pool.base().as_ptr(), 1).is_some() {
+            return Ok(());
+        }
+        let _guard = self.register_lock.lock();
+        if self.registry.lookup(pool.base().as_ptr(), 1).is_some() {
+            return Ok(());
+        }
+        let buf_id = self.register_region(pool.region())?;
+        let _ = self
+            .registry
+            .register_pool(pool, buf_id)
+            .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
+        Ok(())
     }
 
     #[inline]
@@ -394,6 +415,7 @@ impl RioEngine {
                 // SAFETY: Kernel ref keeps `op` valid through `complete`.
                 let op_ref = unsafe { &*op.as_ptr() };
                 op_ref.complete(res);
+                ACTIVE_RIO_OPS.fetch_sub(1, Ordering::Release);
                 // SAFETY: Releasing kernel ref immediately after completion.
                 unsafe {
                     RioOpState::release(op);
@@ -654,14 +676,14 @@ impl IoContext for WindowsIoContext {
     }
 
     fn driver(&mut self, options: DriverOptions) -> Result<Self::Driver, DriverError> {
-        // SAFETY: Creating one unified IOCP handle per Arty worker.
+        let rx_pool = PinnedSlabPool::new(self.config.rx_slot_size, self.config.rx_slot_count).map_err(DriverError::from_source)?;
+        let tx_pool = PinnedSlabPool::new(self.config.tx_slot_size, self.config.tx_slot_count).map_err(DriverError::from_source)?;
+        let recv_pool = RecvPool::new(rx_pool.clone());
+        // SAFETY: Creating one unified IOCP handle per Arty worker after all fallible pool setup succeeds.
         let raw = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, ptr::null_mut(), 0, 0) };
         if raw.is_null() {
             return Err(DriverError::from_source(io::Error::last_os_error()));
         }
-        let rx_pool = PinnedSlabPool::new(self.config.rx_slot_size, self.config.rx_slot_count).map_err(DriverError::from_source)?;
-        let tx_pool = PinnedSlabPool::new(self.config.tx_slot_size, self.config.tx_slot_count).map_err(DriverError::from_source)?;
-        let recv_pool = RecvPool::new(rx_pool.clone());
         let shared = Arc::new(WinShared {
             config: self.config,
             port: PortHandle(raw.expose_provenance()),
@@ -802,6 +824,43 @@ impl Driver for WindowsIoDriver {
         if let Some(handle) = self.secondary_thread.take() {
             let _ = handle.join();
         }
+        if let Some(Ok(ioring)) = self.shared.ioring.get() {
+            ioring.shutdown();
+        }
+        // Drain any already-queued or `CancelIoEx`-cancelled completions from IOCP, RIO, and
+        // IoRing before dropping the driver so kernel references and `MemoryGuard`s are reclaimed.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        loop {
+            let rio_progressed = self
+                .shared
+                .rio
+                .get()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|rio| rio.try_dequeue_ready().unwrap_or(false));
+            let ioring_progressed = self
+                .shared
+                .ioring
+                .get()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|ioring| ioring.drain_cq());
+            let iocp_progressed = drain_iocp(&self.shared, 0, None).unwrap_or(false);
+            let progressed = rio_progressed || ioring_progressed || iocp_progressed;
+            let pending_ops = ACTIVE_IOCP_OPS.load(Ordering::Acquire)
+                + ACTIVE_RIO_OPS.load(Ordering::Acquire)
+                + usize::from(
+                    self.shared
+                        .ioring
+                        .get()
+                        .and_then(|r| r.as_ref().ok())
+                        .is_some_and(|e| e.has_in_flight()),
+                );
+            if pending_ops == 0 || std::time::Instant::now() >= deadline {
+                break;
+            }
+            if !progressed {
+                let _ = drain_iocp(&self.shared, 2, None);
+            }
+        }
         Ok(())
     }
 }
@@ -889,6 +948,7 @@ fn drain_iocp(shared: &Arc<WinShared>, timeout_ms: u32, owner_waker: Option<&Wak
                 // SAFETY: Kernel ref keeps `op` valid through `complete`.
                 let op_ref = unsafe { &*op.as_ptr() };
                 op_ref.complete(res);
+                ACTIVE_IOCP_OPS.fetch_sub(1, Ordering::Release);
                 // SAFETY: Releasing kernel ref immediately after completion.
                 unsafe {
                     OpState::release(op);
@@ -1005,6 +1065,7 @@ impl OpState {
         ov.hEvent = ptr::null_mut();
         state.state.store(OP_SUBMITTING, Ordering::Relaxed);
         state.refs.store(2, Ordering::Release);
+        ACTIVE_IOCP_OPS.fetch_add(1, Ordering::Relaxed);
         ptr
     }
 
@@ -1050,6 +1111,15 @@ impl OpState {
     /// Caller must be the sole owner of `op` (no IOCP completion packet will arrive).
     #[inline]
     pub(crate) unsafe fn recycle_sole_owner(op: NonNull<Self>) {
+        ACTIVE_IOCP_OPS.fetch_sub(1, Ordering::Release);
+        // SAFETY: Sole owner of `op`.
+        unsafe {
+            Self::recycle_to_pool(op);
+        }
+    }
+
+    #[inline]
+    unsafe fn recycle_to_pool(op: NonNull<Self>) {
         // SAFETY: Sole owner of `op`; reset slots without locking.
         let state = unsafe { &mut *op.as_ptr() };
         *state.guard.get_mut() = None;
@@ -1084,7 +1154,7 @@ impl OpState {
         if unsafe { (*op.as_ptr()).refs.fetch_sub(1, Ordering::AcqRel) } == 1 {
             // SAFETY: Sole owner after final ref drop.
             unsafe {
-                Self::recycle_sole_owner(op);
+                Self::recycle_to_pool(op);
             }
         }
     }
@@ -1445,6 +1515,7 @@ impl RioOpState {
         *state.waker.get_mut() = None;
         state.state.store(RIO_EMPTY, Ordering::Relaxed);
         state.refs.store(2, Ordering::Release);
+        ACTIVE_RIO_OPS.fetch_add(1, Ordering::Relaxed);
         let _ = ptr.as_ptr().expose_provenance();
         ptr
     }
@@ -1456,6 +1527,15 @@ impl RioOpState {
     /// Caller must be the sole owner of `op`.
     #[inline]
     pub(crate) unsafe fn recycle_sole_owner(op: NonNull<Self>) {
+        ACTIVE_RIO_OPS.fetch_sub(1, Ordering::Release);
+        // SAFETY: Sole owner of `op`.
+        unsafe {
+            Self::recycle_to_pool(op);
+        }
+    }
+
+    #[inline]
+    unsafe fn recycle_to_pool(op: NonNull<Self>) {
         // SAFETY: Sole owner of `op`; gain `&mut Self` to drop locks BEFORE guard/extra cleanly.
         let state = unsafe { &mut *op.as_ptr() };
         *state.locks.get_mut() = BorrowedLocks::Empty;
@@ -1491,7 +1571,7 @@ impl RioOpState {
         if unsafe { (*op.as_ptr()).refs.fetch_sub(1, Ordering::AcqRel) } == 1 {
             // SAFETY: Sole owner after final ref drop.
             unsafe {
-                Self::recycle_sole_owner(op);
+                Self::recycle_to_pool(op);
             }
         }
     }

@@ -46,6 +46,7 @@ struct RioSocketInner {
     socket: SOCKET,
     rq: Mutex<RIO_RQ>,
     rio: Arc<RioEngine>,
+    recv_pool: crate::slab::RecvPool,
     _context: ContextHandle<WindowsIoContext>,
 }
 
@@ -110,6 +111,7 @@ pub(crate) struct RioTcpListener {
     accept_ex: LPFN_ACCEPTEX,
     context: ContextHandle<WindowsIoContext>,
     rio: Arc<RioEngine>,
+    recv_pool: crate::slab::RecvPool,
 }
 
 impl Drop for RioTcpListener {
@@ -122,9 +124,20 @@ impl Drop for RioTcpListener {
 }
 
 impl RioTcpListener {
-    pub(crate) fn bind(context: ContextHandle<WindowsIoContext>, addr: SocketAddr) -> io::Result<Self> {
+    pub(crate) fn bind(
+        context: ContextHandle<WindowsIoContext>,
+        addr: SocketAddr,
+        recv_pool: Option<crate::slab::RecvPool>,
+    ) -> io::Result<Self> {
         let shared = Arc::clone(context.shared()?);
         let rio = shared.rio()?;
+        let recv_pool = match recv_pool {
+            Some(pool) => {
+                rio.ensure_pool_registered(pool.pool())?;
+                pool
+            }
+            None => rio.recv_pool.clone(),
+        };
         let socket = create_rio_tcp_socket()?;
         let raw_addr = to_sockaddr_in(addr)?;
         // SAFETY: Binding fresh RIO listener socket to `raw_addr`.
@@ -166,6 +179,7 @@ impl RioTcpListener {
             accept_ex,
             context,
             rio,
+            recv_pool,
         })
     }
 
@@ -234,6 +248,7 @@ impl RioTcpListener {
                     socket: client_sock.into_raw(),
                     rq: Mutex::new(rq),
                     rio: Arc::clone(&self.rio),
+                    recv_pool: self.recv_pool.clone(),
                     _context: self.context.clone(),
                 }),
             },
@@ -258,9 +273,20 @@ pub(crate) struct RioTcpWriteHalf {
 }
 
 impl RioTcpStream {
-    pub(crate) async fn connect(context: ContextHandle<WindowsIoContext>, addr: SocketAddr) -> io::Result<Self> {
+    pub(crate) async fn connect(
+        context: ContextHandle<WindowsIoContext>,
+        addr: SocketAddr,
+        recv_pool: Option<crate::slab::RecvPool>,
+    ) -> io::Result<Self> {
         let shared = Arc::clone(context.shared()?);
         let rio = shared.rio()?;
+        let recv_pool = match recv_pool {
+            Some(pool) => {
+                rio.ensure_pool_registered(pool.pool())?;
+                pool
+            }
+            None => rio.recv_pool.clone(),
+        };
         let socket = SocketGuard::new(create_rio_tcp_socket()?);
         let local_any = to_sockaddr_in(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))?;
         // SAFETY: Binding socket to `0.0.0.0:0` before `ConnectEx`.
@@ -313,6 +339,7 @@ impl RioTcpStream {
                 socket: socket.into_raw(),
                 rq: Mutex::new(rq),
                 rio,
+                recv_pool,
                 _context: context,
             }),
         })
@@ -481,7 +508,7 @@ impl RioConcurrentReader {
         // Prepare batch of freshly popped exclusive buffers before acquiring `rq.lock()` once.
         let mut prepared: SmallVec<[(BytesBuf, RIO_BUF, NonNull<RioOpState>); 16]> = SmallVec::new();
         for _ in 0..needed {
-            let Some(mut buf) = self.inner.rio.recv_pool.try_acquire_buf() else {
+            let Some(mut buf) = self.inner.recv_pool.try_acquire_buf() else {
                 break;
             };
             let (ptr, cap) = {
@@ -627,7 +654,6 @@ async fn read_at_most_impl<A: Allocator + Clone + Send + 'static>(
     }
 
     let mut staging = inner
-        .rio
         .recv_pool
         .try_acquire_buf()
         .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
@@ -655,7 +681,6 @@ async fn read_more_impl<A: Allocator + Clone + Send + 'static>(
 
 async fn read_any_impl(inner: &RioSocketInner) -> io::Result<BytesBuf> {
     let mut buf = inner
-        .rio
         .recv_pool
         .try_acquire_buf()
         .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
@@ -765,6 +790,11 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
                     unsafe {
                         RioOpState::recycle_sole_owner(op);
                     }
+                    // Commit any earlier deferred sends in this batch so their buffers do not stall.
+                    if idx > 0 {
+                        // SAFETY: Zero-buffer commit flushes previously deferred `RIOSend` calls on `*rq`.
+                        let _ = unsafe { send_fn(*rq, ptr::null(), 0, 0, ptr::null_mut()) };
+                    }
                     return Err(err);
                 }
                 futures.push(RioBorrowOpFuture::new(op, &inner.rio));
@@ -794,6 +824,7 @@ pub(crate) struct RioUdpSocket {
     socket: SOCKET,
     rq: Mutex<RIO_RQ>,
     rio: Arc<RioEngine>,
+    recv_pool: crate::slab::RecvPool,
     _context: ContextHandle<WindowsIoContext>,
     addr_region: Arc<PinnedRegion>,
     addr_buf_id: RIO_BUFFERID,
@@ -824,9 +855,20 @@ impl Drop for RioUdpSocket {
 }
 
 impl RioUdpSocket {
-    pub(crate) fn bind(context: ContextHandle<WindowsIoContext>, addr: SocketAddr) -> io::Result<Self> {
+    pub(crate) fn bind(
+        context: ContextHandle<WindowsIoContext>,
+        addr: SocketAddr,
+        recv_pool: Option<crate::slab::RecvPool>,
+    ) -> io::Result<Self> {
         let shared = Arc::clone(context.shared()?);
         let rio = shared.rio()?;
+        let recv_pool = match recv_pool {
+            Some(pool) => {
+                rio.ensure_pool_registered(pool.pool())?;
+                pool
+            }
+            None => rio.recv_pool.clone(),
+        };
         // SAFETY: Creating IPv4 RIO UDP socket.
         let socket = unsafe {
             WSASocketW(
@@ -873,6 +915,7 @@ impl RioUdpSocket {
             socket: socket.into_raw(),
             rq: Mutex::new(rq),
             rio,
+            recv_pool,
             _context: context,
             addr_region,
             addr_buf_id,
@@ -901,7 +944,6 @@ impl RioUdpSocket {
 
     fn post_recv_slot(&mut self, addr_slot: usize) -> io::Result<()> {
         let mut buf = self
-            .rio
             .recv_pool
             .try_acquire_buf()
             .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;

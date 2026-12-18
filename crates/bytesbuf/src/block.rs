@@ -257,8 +257,40 @@ impl BlockHandle {
 
 #[inline]
 fn bump_refcount(rc: &AtomicUsize) {
+    // Mirror `alloc::sync::Arc::clone`: forbid counts above `isize::MAX` and abort
+    // without unwinding so concurrent clones can never wrap `rc` to 0/1 and cause UAF.
     let prev = rc.fetch_add(1, Ordering::Relaxed);
-    assert!(prev != usize::MAX, "bytesbuf block reference count overflow");
+    check_refcount_overflow(prev);
+}
+
+#[inline(always)]
+#[cfg_attr(coverage_nightly, coverage(off))] // Aborts process on unreachable `isize::MAX` refcount overflow.
+fn check_refcount_overflow(prev: usize) {
+    const MAX_REFCOUNT: usize = isize::MAX as usize;
+    if prev > MAX_REFCOUNT {
+        abort_on_refcount_overflow();
+    }
+}
+
+#[cold]
+#[cfg_attr(coverage_nightly, coverage(off))] // Aborts process on impossible `isize::MAX` refcount overflow.
+fn abort_on_refcount_overflow() -> ! {
+    #[cfg(feature = "std")]
+    {
+        std::process::abort();
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        // Trigger a double-panic abort without depending on `std`.
+        struct AbortOnDrop;
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                panic!("bytesbuf block reference count overflow");
+            }
+        }
+        let _guard = AbortOnDrop;
+        panic!("bytesbuf block reference count overflow");
+    }
 }
 
 /// Decrements `rc` and returns `true` if this handle was the final owner.

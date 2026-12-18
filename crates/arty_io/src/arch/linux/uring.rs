@@ -195,6 +195,7 @@ struct UringOpState {
     waker: UnsafeCell<Option<Waker>>,
     guard: UnsafeCell<Option<MemoryGuard>>,
     extra: UnsafeCell<Option<UringExtra>>,
+    fd: UnsafeCell<Option<Arc<OwnedSocketFd>>>,
 }
 
 // SAFETY: Synchronized via the 4-state `state` atomic protocol and 2-ref `refs` count.
@@ -204,7 +205,7 @@ unsafe impl Sync for UringOpState {}
 
 impl UringOpState {
     #[inline]
-    fn acquire(guard: Option<MemoryGuard>, extra: Option<UringExtra>) -> NonNull<Self> {
+    fn acquire(guard: Option<MemoryGuard>, extra: Option<UringExtra>, fd: Option<Arc<OwnedSocketFd>>) -> NonNull<Self> {
         let ptr = URING_OP_POOL
             .try_with(|pool| pool.borrow_mut().0.pop())
             .ok()
@@ -217,6 +218,7 @@ impl UringOpState {
                     waker: UnsafeCell::new(None),
                     guard: UnsafeCell::new(None),
                     extra: UnsafeCell::new(None),
+                    fd: UnsafeCell::new(None),
                 });
                 NonNull::from(Box::leak(boxed))
             });
@@ -225,6 +227,7 @@ impl UringOpState {
         let state = unsafe { &mut *ptr.as_ptr() };
         *state.guard.get_mut() = guard;
         *state.extra.get_mut() = extra;
+        *state.fd.get_mut() = fd;
         *state.result.get_mut() = None;
         *state.waker.get_mut() = None;
         state.state.store(OP_EMPTY, Ordering::Relaxed);
@@ -249,6 +252,7 @@ impl UringOpState {
         }
         *state.extra.get_mut() = None;
         *state.guard.get_mut() = None;
+        *state.fd.get_mut() = None;
         *state.result.get_mut() = None;
         *state.waker.get_mut() = None;
         let recycled = URING_OP_POOL
@@ -439,6 +443,7 @@ struct MmapRings {
 
     wake_armed: bool,
     timeout_ts: Box<KernelTimespec>,
+    in_flight: std::collections::HashSet<usize>,
 }
 
 // SAFETY: All accesses to `MmapRings` are serialized under `Mutex<MmapRings>`.
@@ -465,9 +470,26 @@ impl Drop for MmapRings {
             }
         }
         if self.ring_fd >= 0 {
-            // SAFETY: Closing owned `io_uring` fd once on drop.
+            // SAFETY: Closing owned `io_uring` fd once on drop; after `close(ring_fd)` returns,
+            // the kernel can no longer touch user-space buffers or `UringOpState` entries.
             unsafe {
                 libc::close(self.ring_fd);
+            }
+        }
+        // Retire any remaining kernel-referenced operations now that `ring_fd` is closed.
+        for addr in self.in_flight.drain() {
+            let op_ptr: *mut UringOpState = ptr::with_exposed_provenance_mut(addr);
+            // SAFETY: Every entry in `in_flight` holds one live kernel ref on `UringOpState`.
+            let op = unsafe { NonNull::new_unchecked(op_ptr) };
+            // SAFETY: Kernel ref keeps `op` valid through `complete`.
+            let op_ref = unsafe { &*op.as_ptr() };
+            op_ref.complete(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "io_uring driver shut down before operation completed",
+            )));
+            // SAFETY: Releasing retired kernel ref after `close(ring_fd)`.
+            unsafe {
+                UringOpState::release(op);
             }
         }
     }
@@ -577,6 +599,7 @@ impl MmapRings {
                 cqes,
                 wake_armed: false,
                 timeout_ts: Box::new(KernelTimespec::default()),
+                in_flight: std::collections::HashSet::new(),
             })
         }
     }
@@ -633,7 +656,13 @@ impl MmapRings {
             // SAFETY: `idx <= cq_mask < cq_entries` stays inside mapped CQE array.
             let cqe_ptr = unsafe { self.cqes.add(idx) };
             // SAFETY: `Acquire` on `cq_tail` synchronized kernel's writes to this CQE.
-            out[n] = unsafe { *cqe_ptr };
+            let cqe = unsafe { *cqe_ptr };
+            if !matches!(cqe.user_data, 0 | WAKE_USER_DATA | CANCEL_USER_DATA | TIMEOUT_USER_DATA)
+                && let Ok(addr) = usize::try_from(cqe.user_data)
+            {
+                self.in_flight.remove(&addr);
+            }
+            out[n] = cqe;
             head = head.wrapping_add(1);
             n += 1;
         }
@@ -816,19 +845,75 @@ impl UringEngine {
         self.woken.store(false, Ordering::Release);
     }
 
+    pub(crate) fn begin_shutdown(&self) {
+        // Synchronize `closed = true` with `submit_sqe` under `self.ring.lock()` so no new
+        // submissions can publish SQEs after shutdown starts.
+        {
+            let _ring = self.ring.lock();
+            self.closed.store(true, Ordering::Release);
+        }
+        self.wake();
+    }
+
+    pub(crate) fn drain_after_shutdown(&self) {
+        // Best-effort cancel and drain any still-in-flight operations while the ring is still live;
+        // any stragglers are deterministically retired in `MmapRings::drop` after `close(ring_fd)`.
+        let can_enter_here = !self.single_issuer || std::thread::current().id() == self.owner_thread;
+        let to_cancel: Vec<u64> = {
+            let ring = self.ring.lock();
+            ring.in_flight.iter().map(|&a| a as u64).collect()
+        };
+        if can_enter_here {
+            for target in to_cancel {
+                let sqe = IoUringSqe {
+                    opcode: IORING_OP_ASYNC_CANCEL,
+                    addr: target,
+                    user_data: CANCEL_USER_DATA,
+                    ..IoUringSqe::default()
+                };
+                let mut ring = self.ring.lock();
+                if ring.push_sqe(sqe).is_ok() && ring.pending_submits > 0 {
+                    // SAFETY: Live `io_uring` fd on owner thread; submitting cancel SQE.
+                    if let Ok(n) = unsafe { io_uring_enter(ring.ring_fd, ring.pending_submits, 0, 0) } {
+                        ring.pending_submits = ring.pending_submits.saturating_sub(n);
+                    }
+                }
+            }
+            for _ in 0..8 {
+                let empty = self.ring.lock().in_flight.is_empty();
+                if empty {
+                    break;
+                }
+                let _ = self.poll_cycle(Some(Duration::from_millis(5)));
+            }
+        } else {
+            let _ = self.try_drain_cq();
+        }
+    }
+
     fn submit_sqe(
         self: &Arc<Self>,
         mut sqe: IoUringSqe,
         guard: Option<MemoryGuard>,
         extra: Option<UringExtra>,
+        fd: Option<Arc<OwnedSocketFd>>,
     ) -> io::Result<UringOpFuture> {
-        let op = UringOpState::acquire(guard, extra);
-        sqe.user_data = op.as_ptr().expose_provenance() as u64;
+        let op = UringOpState::acquire(guard, extra, fd);
+        let op_addr = op.as_ptr().expose_provenance();
+        sqe.user_data = op_addr as u64;
 
         let can_enter_here = !self.single_issuer || std::thread::current().id() == self.owner_thread;
         let mut enter_err: Option<io::Error> = None;
         {
             let mut ring = self.ring.lock();
+            if self.closed.load(Ordering::Acquire) {
+                drop(ring);
+                // SAFETY: Submission rejected before entering the SQ ring; sole owner recycles `op`.
+                unsafe {
+                    UringOpState::recycle_sole_owner(op);
+                }
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "io_uring driver is shut down"));
+            }
             if let Err(e) = ring.push_sqe(sqe) {
                 drop(ring);
                 // SAFETY: `push_sqe` rejected the entry before publishing it; we are sole owner of `op`.
@@ -837,6 +922,7 @@ impl UringEngine {
                 }
                 return Err(e);
             }
+            ring.in_flight.insert(op_addr);
             // From this point on, `op` is published in the kernel SQ ring and MUST NOT be recycled
             // immediately if `io_uring_enter` fails — retain its kernel ref + guard until completed!
             if can_enter_here {
@@ -1156,7 +1242,7 @@ impl Drop for OwnedSocketFd {
 #[derive(Debug)]
 pub(crate) struct UringTcpListener {
     engine: Arc<UringEngine>,
-    fd: OwnedSocketFd,
+    fd: Arc<OwnedSocketFd>,
     recv_pool: Option<RecvPool>,
 }
 
@@ -1167,7 +1253,7 @@ impl UringTcpListener {
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
-        let fd = OwnedSocketFd(raw);
+        let fd = Arc::new(OwnedSocketFd(raw));
         let one: libc::c_int = 1;
         // SAFETY: Enabling `SO_REUSEADDR` on fresh listening socket.
         let _ = unsafe {
@@ -1214,7 +1300,9 @@ impl UringTcpListener {
             op_flags: u32::try_from(libc::SOCK_CLOEXEC).expect("SOCK_CLOEXEC fits u32"),
             ..IoUringSqe::default()
         };
-        let fut = self.engine.submit_sqe(sqe, None, Some(UringExtra::Accept { addr, addr_len }))?;
+        let fut = self
+            .engine
+            .submit_sqe(sqe, None, Some(UringExtra::Accept { addr, addr_len }), Some(Arc::clone(&self.fd)))?;
         let (accepted_u32, extra) = fut.await?;
         let peer = match extra {
             Some(UringExtra::Accept { addr, .. }) => from_sockaddr_in(&addr),
@@ -1252,7 +1340,7 @@ impl UringTcpStream {
             off: size_of::<libc::sockaddr_in>() as u64,
             ..IoUringSqe::default()
         };
-        let fut = engine.submit_sqe(sqe, None, Some(UringExtra::Connect { _addr: sa }))?;
+        let fut = engine.submit_sqe(sqe, None, Some(UringExtra::Connect { _addr: sa }), Some(Arc::clone(&fd)))?;
         let _ = fut.await?;
         Ok(Self {
             recv_pool: recv_pool.unwrap_or_else(|| engine.recv_pool.clone()),
@@ -1283,7 +1371,7 @@ impl UringTcpStream {
     }
 
     pub(crate) async fn shutdown(&self) -> io::Result<()> {
-        shutdown_fd(&self.engine, self.fd.0).await
+        shutdown_fd(&self.engine, &self.fd).await
     }
 
     pub(crate) fn shutdown_write(&self) -> io::Result<()> {
@@ -1313,7 +1401,7 @@ impl UringTcpStream {
         len: usize,
         into: BytesBuf<A>,
     ) -> io::Result<(usize, BytesBuf<A>)> {
-        uring_recv_into(&self.engine, self.fd.0, len, into).await
+        uring_recv_into(&self.engine, &self.fd, len, into).await
     }
 
     pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, mut into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
@@ -1321,15 +1409,15 @@ impl UringTcpStream {
             into.reserve(DEFAULT_READ_CHUNK_SIZE);
         }
         let max_len = into.remaining_capacity();
-        uring_recv_into(&self.engine, self.fd.0, max_len, into).await
+        uring_recv_into(&self.engine, &self.fd, max_len, into).await
     }
 
     pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
-        uring_recv_any(&self.engine, self.fd.0, &self.recv_pool).await
+        uring_recv_any(&self.engine, &self.fd, &self.recv_pool).await
     }
 
     pub(crate) async fn write(&self, data: BytesView) -> io::Result<()> {
-        uring_send_all(&self.engine, self.fd.0, data).await
+        uring_send_all(&self.engine, &self.fd, data).await
     }
 }
 
@@ -1357,7 +1445,7 @@ impl UringTcpReadHalf {
         len: usize,
         into: BytesBuf<A>,
     ) -> io::Result<(usize, BytesBuf<A>)> {
-        uring_recv_into(&self.engine, self.fd.0, len, into).await
+        uring_recv_into(&self.engine, &self.fd, len, into).await
     }
 
     pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, mut into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
@@ -1365,11 +1453,11 @@ impl UringTcpReadHalf {
             into.reserve(DEFAULT_READ_CHUNK_SIZE);
         }
         let max_len = into.remaining_capacity();
-        uring_recv_into(&self.engine, self.fd.0, max_len, into).await
+        uring_recv_into(&self.engine, &self.fd, max_len, into).await
     }
 
     pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
-        uring_recv_any(&self.engine, self.fd.0, &self.recv_pool).await
+        uring_recv_any(&self.engine, &self.fd, &self.recv_pool).await
     }
 }
 
@@ -1386,7 +1474,7 @@ impl UringTcpWriteHalf {
     }
 
     pub(crate) async fn shutdown(&self) -> io::Result<()> {
-        shutdown_fd(&self.engine, self.fd.0).await
+        shutdown_fd(&self.engine, &self.fd).await
     }
 
     pub(crate) fn shutdown_write(&self) -> io::Result<()> {
@@ -1398,7 +1486,7 @@ impl UringTcpWriteHalf {
     }
 
     pub(crate) async fn write(&self, data: BytesView) -> io::Result<()> {
-        uring_send_all(&self.engine, self.fd.0, data).await
+        uring_send_all(&self.engine, &self.fd, data).await
     }
 }
 
@@ -1443,7 +1531,9 @@ impl UringConcurrentReader {
             len: u32::try_from(cap).unwrap_or(u32::MAX),
             ..IoUringSqe::default()
         };
-        let fut = self.engine.submit_sqe(sqe, Some(buf.extend_lifetime()), None)?;
+        let fut = self
+            .engine
+            .submit_sqe(sqe, Some(buf.extend_lifetime()), None, Some(Arc::clone(&self.fd)))?;
         self.pending.push_back(PendingUringRecv { buf, fut });
         Ok(())
     }
@@ -1480,19 +1570,19 @@ impl UringConcurrentReader {
     }
 }
 
-async fn shutdown_fd(engine: &Arc<UringEngine>, fd: i32) -> io::Result<()> {
+async fn shutdown_fd(engine: &Arc<UringEngine>, fd: &Arc<OwnedSocketFd>) -> io::Result<()> {
     if engine.caps.has_shutdown {
         let sqe = IoUringSqe {
             opcode: IORING_OP_SHUTDOWN,
-            fd,
+            fd: fd.0,
             len: u32::try_from(libc::SHUT_WR).expect("SHUT_WR fits u32"),
             ..IoUringSqe::default()
         };
-        let fut = engine.submit_sqe(sqe, None, None)?;
+        let fut = engine.submit_sqe(sqe, None, None, Some(Arc::clone(fd)))?;
         let _ = fut.await?;
     } else {
         // SAFETY: Fallback synchronous shutdown on kernels < 5.11.
-        if unsafe { libc::shutdown(fd, libc::SHUT_WR) } < 0 {
+        if unsafe { libc::shutdown(fd.0, libc::SHUT_WR) } < 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -1501,7 +1591,7 @@ async fn shutdown_fd(engine: &Arc<UringEngine>, fd: i32) -> io::Result<()> {
 
 async fn uring_recv_into<A: Allocator + Clone + Send + 'static>(
     engine: &Arc<UringEngine>,
-    fd: i32,
+    fd: &Arc<OwnedSocketFd>,
     len: usize,
     mut into: BytesBuf<A>,
 ) -> io::Result<(usize, BytesBuf<A>)> {
@@ -1518,12 +1608,12 @@ async fn uring_recv_into<A: Allocator + Clone + Send + 'static>(
         };
         let sqe = IoUringSqe {
             opcode: IORING_OP_RECV,
-            fd,
+            fd: fd.0,
             addr: ptr.expose_provenance() as u64,
             len: u32::try_from(cap).unwrap_or(u32::MAX),
             ..IoUringSqe::default()
         };
-        engine.submit_sqe(sqe, Some(into.extend_lifetime()), None)?
+        engine.submit_sqe(sqe, Some(into.extend_lifetime()), None, Some(Arc::clone(fd)))?
     };
     let (n, _) = fut.await?;
     let n_usize = n as usize;
@@ -1534,7 +1624,7 @@ async fn uring_recv_into<A: Allocator + Clone + Send + 'static>(
     Ok((n_usize, into))
 }
 
-async fn uring_recv_any(engine: &Arc<UringEngine>, fd: i32, recv_pool: &RecvPool) -> io::Result<BytesBuf> {
+async fn uring_recv_any(engine: &Arc<UringEngine>, fd: &Arc<OwnedSocketFd>, recv_pool: &RecvPool) -> io::Result<BytesBuf> {
     let buf = recv_pool
         .try_acquire_buf()
         .unwrap_or_else(|| BytesBuf::with_capacity(DEFAULT_READ_CHUNK_SIZE));
@@ -1543,7 +1633,7 @@ async fn uring_recv_any(engine: &Arc<UringEngine>, fd: i32, recv_pool: &RecvPool
     Ok(buf)
 }
 
-async fn uring_send_all(engine: &Arc<UringEngine>, fd: i32, data: BytesView) -> io::Result<()> {
+async fn uring_send_all(engine: &Arc<UringEngine>, fd: &Arc<OwnedSocketFd>, data: BytesView) -> io::Result<()> {
     let segments: SmallVec<[(usize, usize); 4]> = data
         .slices()
         .filter(|s| !s.is_empty())
@@ -1555,13 +1645,13 @@ async fn uring_send_all(engine: &Arc<UringEngine>, fd: i32, data: BytesView) -> 
             let chunk_len = (len - sent).min(u32::MAX as usize);
             let sqe = IoUringSqe {
                 opcode: IORING_OP_SEND,
-                fd,
+                fd: fd.0,
                 addr: (addr + sent) as u64,
                 len: u32::try_from(chunk_len).expect("clamped to u32::MAX"),
                 op_flags: u32::try_from(libc::MSG_NOSIGNAL).expect("MSG_NOSIGNAL fits u32"),
                 ..IoUringSqe::default()
             };
-            let fut = engine.submit_sqe(sqe, Some(data.extend_lifetime()), None)?;
+            let fut = engine.submit_sqe(sqe, Some(data.extend_lifetime()), None, Some(Arc::clone(fd)))?;
             let (n, _) = fut.await?;
             if n == 0 {
                 return Err(io::Error::new(io::ErrorKind::WriteZero, "io_uring send returned 0"));
@@ -1575,7 +1665,7 @@ async fn uring_send_all(engine: &Arc<UringEngine>, fd: i32, data: BytesView) -> 
 #[derive(Debug)]
 pub(crate) struct UringUdpSocket {
     engine: Arc<UringEngine>,
-    fd: OwnedSocketFd,
+    fd: Arc<OwnedSocketFd>,
     recv_pool: RecvPool,
 }
 
@@ -1586,7 +1676,7 @@ impl UringUdpSocket {
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
-        let fd = OwnedSocketFd(raw);
+        let fd = Arc::new(OwnedSocketFd(raw));
         let sa = to_sockaddr_in(addr)?;
         // SAFETY: Binding UDP socket to valid `sockaddr_in`.
         if unsafe {
@@ -1663,6 +1753,7 @@ impl UringUdpSocket {
                 _iov: iov,
                 _hdr: hdr,
             }),
+            Some(Arc::clone(&self.fd)),
         )?;
         let (n, _) = fut.await?;
         Ok(n as usize)
@@ -1721,6 +1812,7 @@ impl UringUdpSocket {
                     _iov: iov,
                     _hdr: hdr,
                 }),
+                Some(Arc::clone(&self.fd)),
             )?
         };
         let (n, extra) = fut.await?;
@@ -1742,7 +1834,7 @@ const DIRECT_IO_ALIGN: usize = 4096;
 #[derive(Debug)]
 pub(crate) struct UringFile {
     engine: Arc<UringEngine>,
-    fd: OwnedSocketFd,
+    fd: Arc<OwnedSocketFd>,
     direct_io: bool,
 }
 
@@ -1766,7 +1858,7 @@ impl UringFile {
         let file = std_opts.open(path)?;
         Ok(Self {
             engine,
-            fd: OwnedSocketFd(file.into_raw_fd()),
+            fd: Arc::new(OwnedSocketFd(file.into_raw_fd())),
             direct_io,
         })
     }
@@ -1813,7 +1905,8 @@ impl UringFile {
                     ..IoUringSqe::default()
                 }
             };
-            self.engine.submit_sqe(sqe, Some(into.extend_lifetime()), None)?
+            self.engine
+                .submit_sqe(sqe, Some(into.extend_lifetime()), None, Some(Arc::clone(&self.fd)))?
         };
         let (n, _) = fut.await?;
         let n_usize = n as usize;
@@ -1927,7 +2020,9 @@ impl UringFile {
                         ..IoUringSqe::default()
                     }
                 };
-                let fut = self.engine.submit_sqe(sqe, Some(data.extend_lifetime()), None)?;
+                let fut = self
+                    .engine
+                    .submit_sqe(sqe, Some(data.extend_lifetime()), None, Some(Arc::clone(&self.fd)))?;
                 let (n, _) = fut.await?;
                 if n == 0 {
                     return Err(io::Error::new(io::ErrorKind::WriteZero, "io_uring write returned 0"));

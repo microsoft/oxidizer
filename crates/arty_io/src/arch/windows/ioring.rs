@@ -181,6 +181,8 @@ fn hr_to_io(hr: HResult) -> io::Result<()> {
 struct RingGuard {
     ring: HioRing,
     fns: IoRingFns,
+    closed: bool,
+    in_flight: std::collections::HashSet<usize>,
 }
 
 // SAFETY: Access to `HioRing` is serialized under `Mutex<RingGuard>`.
@@ -189,9 +191,26 @@ unsafe impl Send for RingGuard {}
 impl Drop for RingGuard {
     fn drop(&mut self) {
         if !self.ring.is_null() {
-            // SAFETY: Closing owned `HioRing` once on drop.
+            // SAFETY: Closing owned `HioRing` once on drop; once `CloseIoRing` returns,
+            // kernel references to pending user buffers and `IoRingOpState` are torn down.
             unsafe {
                 (self.fns.close_io_ring)(self.ring);
+            }
+        }
+        // Retire any remaining kernel-referenced operations after `CloseIoRing`.
+        for addr in self.in_flight.drain() {
+            let op_ptr: *mut IoRingOpState = ptr::with_exposed_provenance_mut(addr);
+            // SAFETY: Every entry in `in_flight` holds one live kernel ref on `IoRingOpState`.
+            let op = unsafe { NonNull::new_unchecked(op_ptr) };
+            // SAFETY: Kernel ref keeps `op` valid through `complete`.
+            let op_ref = unsafe { &*op.as_ptr() };
+            op_ref.complete(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "IoRing driver shut down before operation completed",
+            )));
+            // SAFETY: Releasing retired kernel ref after `CloseIoRing`.
+            unsafe {
+                IoRingOpState::release(op);
             }
         }
     }
@@ -515,7 +534,12 @@ impl IoRingEngine {
         let flags = IoRingCreateFlags { required: 0, advisory: 0 };
         // SAFETY: Creating Windows 11 `IoRing` v3 with 256 SQ / 512 CQ entries.
         hr_to_io(unsafe { (fns.create_io_ring)(IORING_VERSION_3, flags, 256, 512, &raw mut ring) })?;
-        let guard = RingGuard { ring, fns };
+        let guard = RingGuard {
+            ring,
+            fns,
+            closed: false,
+            in_flight: std::collections::HashSet::new(),
+        };
 
         let rx_count = rx_pool.slot_count();
         let rx_size = u32::try_from(rx_pool.slot_size()).expect("rx slot_size fits u32");
@@ -616,10 +640,10 @@ impl IoRingEngine {
     pub(crate) fn try_drain_cq(&self) -> bool {
         let mut batch: [MaybeUninit<IoRingCqe>; 64] = [const { MaybeUninit::uninit() }; 64];
         let count = {
-            let Some(guard) = self.ring.try_lock() else {
+            let Some(mut guard) = self.ring.try_lock() else {
                 return false;
             };
-            pop_batch(&guard, &mut batch)
+            pop_batch(&mut guard, &mut batch)
         };
         if count > 0 {
             // SAFETY: `pop_batch` initialized the first `count` entries.
@@ -631,14 +655,26 @@ impl IoRingEngine {
         }
     }
 
+    pub(crate) fn shutdown(&self) {
+        {
+            let mut guard = self.ring.lock();
+            guard.closed = true;
+        }
+        let _ = self.drain_cq();
+    }
+
+    pub(crate) fn has_in_flight(&self) -> bool {
+        !self.ring.lock().in_flight.is_empty()
+    }
+
     /// Drains all available CQEs after IOCP receives `IORING_CQ_KEY`.
     pub(crate) fn drain_cq(&self) -> bool {
         let mut batch: [MaybeUninit<IoRingCqe>; 64] = [const { MaybeUninit::uninit() }; 64];
         let mut woke_any = false;
         loop {
             let count = {
-                let guard = self.ring.lock();
-                pop_batch(&guard, &mut batch)
+                let mut guard = self.ring.lock();
+                pop_batch(&mut guard, &mut batch)
             };
             if count > 0 {
                 // SAFETY: `pop_batch` initialized the first `count` entries.
@@ -712,19 +748,24 @@ impl IoRingEngine {
             handle: IoRingHandleRefUnion { handle },
         };
         let submit_res = {
-            let ring_guard = self.ring.lock();
-            // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE.
-            let build_hr = unsafe { (ring_guard.fns.build_read_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, user_data, 0) };
-            if build_hr < 0 {
-                Err(io::Error::from_raw_os_error(build_hr))
+            let mut ring_guard = self.ring.lock();
+            if ring_guard.closed {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "IoRing driver is shut down"))
             } else {
-                let mut submitted: u32 = 0;
-                // SAFETY: Non-blocking `SubmitIoRing(0, 0)` submits SQE without blocking the worker thread.
-                let sub_hr = unsafe { (ring_guard.fns.submit_io_ring)(ring_guard.ring, 0, 0, &raw mut submitted) };
-                if sub_hr < 0 && submitted == 0 {
-                    Err(io::Error::from_raw_os_error(sub_hr))
+                // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE.
+                let build_hr = unsafe { (ring_guard.fns.build_read_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, user_data, 0) };
+                if build_hr < 0 {
+                    Err(io::Error::from_raw_os_error(build_hr))
                 } else {
-                    Ok(())
+                    let mut submitted: u32 = 0;
+                    // SAFETY: Non-blocking `SubmitIoRing(0, 0)` submits SQE without blocking the worker thread.
+                    let sub_hr = unsafe { (ring_guard.fns.submit_io_ring)(ring_guard.ring, 0, 0, &raw mut submitted) };
+                    if sub_hr < 0 && submitted == 0 {
+                        Err(io::Error::from_raw_os_error(sub_hr))
+                    } else {
+                        ring_guard.in_flight.insert(user_data);
+                        Ok(())
+                    }
                 }
             }
         };
@@ -757,19 +798,25 @@ impl IoRingEngine {
             handle: IoRingHandleRefUnion { handle },
         };
         let submit_res = {
-            let ring_guard = self.ring.lock();
-            // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE.
-            let build_hr = unsafe { (ring_guard.fns.build_write_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, 0, user_data, 0) };
-            if build_hr < 0 {
-                Err(io::Error::from_raw_os_error(build_hr))
+            let mut ring_guard = self.ring.lock();
+            if ring_guard.closed {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "IoRing driver is shut down"))
             } else {
-                let mut submitted: u32 = 0;
-                // SAFETY: Non-blocking `SubmitIoRing(0, 0)` submits SQE without blocking the worker thread.
-                let sub_hr = unsafe { (ring_guard.fns.submit_io_ring)(ring_guard.ring, 0, 0, &raw mut submitted) };
-                if sub_hr < 0 && submitted == 0 {
-                    Err(io::Error::from_raw_os_error(sub_hr))
+                // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE.
+                let build_hr =
+                    unsafe { (ring_guard.fns.build_write_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, 0, user_data, 0) };
+                if build_hr < 0 {
+                    Err(io::Error::from_raw_os_error(build_hr))
                 } else {
-                    Ok(())
+                    let mut submitted: u32 = 0;
+                    // SAFETY: Non-blocking `SubmitIoRing(0, 0)` submits SQE without blocking the worker thread.
+                    let sub_hr = unsafe { (ring_guard.fns.submit_io_ring)(ring_guard.ring, 0, 0, &raw mut submitted) };
+                    if sub_hr < 0 && submitted == 0 {
+                        Err(io::Error::from_raw_os_error(sub_hr))
+                    } else {
+                        ring_guard.in_flight.insert(user_data);
+                        Ok(())
+                    }
                 }
             }
         };
@@ -814,7 +861,7 @@ impl IoRingEngine {
     }
 }
 
-fn pop_batch(guard: &RingGuard, out: &mut [MaybeUninit<IoRingCqe>]) -> usize {
+fn pop_batch(guard: &mut RingGuard, out: &mut [MaybeUninit<IoRingCqe>]) -> usize {
     let mut n = 0;
     while n < out.len() {
         let mut cqe = IoRingCqe {
@@ -826,6 +873,9 @@ fn pop_batch(guard: &RingGuard, out: &mut [MaybeUninit<IoRingCqe>]) -> usize {
         let hr = unsafe { (guard.fns.pop_completion)(guard.ring, &raw mut cqe) };
         if hr != S_OK {
             break;
+        }
+        if cqe.user_data != 0 {
+            guard.in_flight.remove(&cqe.user_data);
         }
         out[n].write(cqe);
         n += 1;

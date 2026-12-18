@@ -42,8 +42,8 @@ fn zero_ceremony_auto_defaults_tcp_udp_file() {
             let addr = listener.local_addr().unwrap();
             let server = cx.scheduler().spawn(move |_| async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let buf = stream.read().await.unwrap();
-                stream.write(buf.into_view()).await.unwrap();
+                let req = stream.read_exactly(21).await.unwrap();
+                stream.write(req).await.unwrap();
             });
             let mut client = TcpStream::connect(&cx, addr).await.unwrap();
             client.set_nodelay(true).unwrap();
@@ -114,8 +114,8 @@ fn configure_override_to_rio_and_duplicate_guard() {
 
             let server = cx.scheduler().spawn(move |_| async move {
                 let (mut s, _) = listener.accept().await.unwrap();
-                let b = s.read().await.unwrap();
-                s.write(b.into_view()).await.unwrap();
+                let req = s.read_exactly(22).await.unwrap();
+                s.write(req).await.unwrap();
             });
 
             let mut client = TcpStream::connect(&cx, addr).await.unwrap();
@@ -158,8 +158,8 @@ fn file_and_tcp_share_dyn_read_write_trait_objects() {
             let addr = listener.local_addr().unwrap();
             let server = cx.scheduler().spawn(move |_| async move {
                 let (mut s, _) = listener.accept().await.unwrap();
-                let b = s.read().await.unwrap();
-                s.write(b.into_view()).await.unwrap();
+                let req = s.read_exactly(11).await.unwrap();
+                s.write(req).await.unwrap();
             });
 
             let tcp = TcpStream::connect(&cx, addr).await.unwrap();
@@ -373,8 +373,8 @@ fn multi_worker_arty_relocation_and_concurrent_connections() {
                 for _ in 0..8 {
                     let (mut s, _) = listener.accept().await.unwrap();
                     tasks.push(scx.scheduler().spawn(move |_| async move {
-                        let b = s.read().await.unwrap();
-                        s.write(b.into_view()).await.unwrap();
+                        let req = s.read_exactly(1024).await.unwrap();
+                        s.write(req).await.unwrap();
                         s.shutdown().await.unwrap();
                     }));
                 }
@@ -739,6 +739,71 @@ fn rio_udp_rejects_oversized_datagram_and_survives_recv_cancellation() {
             tx.send_to(BytesView::from_static(b"after-rio-cancel"), rx_addr).await.unwrap();
             let (pkt, _) = rx.recv_from().await.unwrap();
             assert_eq!(pkt.to_vec(), b"after-rio-cancel");
+        })
+        .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_file_open_rejects_interior_nul_without_truncating_prefix() {
+    let runtime = Runtime::builder().build().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let victim = dir.path().join("victim.txt");
+    std::fs::write(&victim, b"precious-data").unwrap();
+
+    let mut bad_os = victim.as_os_str().to_os_string();
+    bad_os.push("\0suffix");
+    let bad_path = std::path::PathBuf::from(bad_os);
+
+    runtime
+        .scheduler()
+        .block_on(move |cx| async move {
+            let err = File::open(&cx, &bad_path, OpenOptions::new().read(true).write(true).truncate(true)).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        })
+        .unwrap();
+
+    // Victim file must remain completely untouched.
+    assert_eq!(std::fs::read(&victim).unwrap(), b"precious-data");
+}
+
+#[cfg(windows)]
+#[test]
+fn rio_honors_custom_recv_pool_on_tcp_and_udp() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            configure(&cx, IoConfig::new().net(NetBackend::Rio)).unwrap();
+
+            let custom_slab = PinnedSlabPool::new(16 * 1024, 32).unwrap();
+            let custom_recv = arty_io::pool::RecvPool::new(custom_slab);
+
+            let mut listener = TcpListener::builder(&cx)
+                .recv_pool(custom_recv.clone())
+                .bind(localhost_any())
+                .unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = cx.scheduler().spawn(move |_| async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let req = s.read_exactly(15).await.unwrap();
+                s.write(req).await.unwrap();
+                s.shutdown().await.unwrap();
+            });
+
+            let mut client = TcpStream::builder(&cx).recv_pool(custom_recv.clone()).connect(addr).await.unwrap();
+            client.write(BytesView::from_static(b"custom-rio-pool")).await.unwrap();
+            let reply = client.read_exactly(15).await.unwrap();
+            assert_eq!(reply, b"custom-rio-pool");
+            server.await.unwrap();
+
+            let mut u_rx = UdpSocket::builder(&cx).recv_pool(custom_recv).bind(localhost_any()).unwrap();
+            let mut u_tx = UdpSocket::bind(&cx, localhost_any()).unwrap();
+            u_tx.send_to(BytesView::from_static(b"custom-rio-udp"), u_rx.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (pkt, _) = u_rx.recv_from().await.unwrap();
+            assert_eq!(pkt, b"custom-rio-udp");
         })
         .unwrap();
 }

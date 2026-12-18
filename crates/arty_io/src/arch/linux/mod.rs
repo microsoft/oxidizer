@@ -16,8 +16,8 @@ mod sys;
 pub(crate) mod uring;
 
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Wake, Waker};
 use std::thread::{self, JoinHandle};
 
@@ -26,9 +26,18 @@ use arty::task::Context;
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
 use thread_aware::{Thread, ThreadAware};
 
-use self::uring::{UringEngine, probe_io_uring_capabilities};
+use self::uring::{UringCapabilities, UringEngine, probe_io_uring_capabilities};
 use crate::config_impl::{FileBackend, IoConfig, NetBackend};
 use crate::slab::PinnedSlabPool;
+
+static URING_PROBE_CACHE: OnceLock<Result<UringCapabilities, String>> = OnceLock::new();
+
+fn cached_uring_probe() -> io::Result<UringCapabilities> {
+    match URING_PROBE_CACHE.get_or_init(|| probe_io_uring_capabilities().map_err(|e| e.to_string())) {
+        Ok(caps) => Ok(*caps),
+        Err(msg) => Err(io::Error::new(io::ErrorKind::Unsupported, msg.clone())),
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct LinuxIoContext {
@@ -95,11 +104,13 @@ impl Driver for LinuxDriver {
 
     fn shutdown(mut self) -> Result<(), DriverError> {
         if let Some(engine) = &self.engine {
-            engine.closed.store(true, Ordering::Release);
-            engine.wake();
+            engine.begin_shutdown();
         }
         if let Some(handle) = self.secondary_thread.take() {
             let _ = handle.join();
+        }
+        if let Some(engine) = &self.engine {
+            engine.drain_after_shutdown();
         }
         Ok(())
     }
@@ -188,7 +199,7 @@ fn resolve_linux_policy(config: IoConfig) -> io::Result<(NetBackend, FileBackend
         || config.file == FileBackend::Auto
         || config.file == FileBackend::IoUring;
     let uring_probe = if needs_probe {
-        probe_io_uring_capabilities()
+        cached_uring_probe()
     } else {
         Err(io::Error::new(io::ErrorKind::Unsupported, "not probed"))
     };

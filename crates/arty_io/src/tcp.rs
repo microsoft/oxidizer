@@ -113,7 +113,7 @@ impl TcpListenerBuilder<'_> {
             #[cfg(windows)]
             NetBackend::Rio => {
                 let win = crate::arch::windows::windows_context(self.cx)?;
-                ListenerInner::Rio(RioTcpListener::bind(win, addr)?)
+                ListenerInner::Rio(RioTcpListener::bind(win, addr, self.recv_pool)?)
             }
             NetBackend::Readiness => ListenerInner::Readiness(MioTcpListener::bind(self.cx, addr, self.recv_pool)?),
             #[cfg(target_os = "linux")]
@@ -266,7 +266,7 @@ impl TcpStreamBuilder<'_> {
             #[cfg(windows)]
             NetBackend::Rio => {
                 let win = crate::arch::windows::windows_context(self.cx)?;
-                StreamInner::Rio(RioTcpStream::connect(win, addr).await?)
+                StreamInner::Rio(RioTcpStream::connect(win, addr, self.recv_pool).await?)
             }
             NetBackend::Readiness => StreamInner::Readiness(MioTcpStream::connect(self.cx, addr, self.recv_pool).await?),
             #[cfg(target_os = "linux")]
