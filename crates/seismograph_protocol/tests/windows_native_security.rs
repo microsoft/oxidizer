@@ -28,6 +28,7 @@ fn scoped_native_registry_uses_production_acl_creation_and_exact_discovery() {
     let io = MonitorIo::new_native_in(temporary.path().to_owned());
     let owner = io.current_owner().unwrap();
     let directory = Directory::current(&io).unwrap();
+    assert!(directory.path().starts_with(temporary.path()));
     assert_eq!(directory.owner(), &owner);
     Directory::open(&io, directory.path(), &owner).unwrap();
     let discovered = seismograph_protocol::discovery::directories(&io)

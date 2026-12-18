@@ -20,12 +20,18 @@ impl From<Vec<u8>> for BytesView {
     ///
     /// This operation is always zero-copy, though does cost a small dynamic allocation.
     fn from(value: Vec<u8>) -> Self {
+        // #[gamma::skip(expr.decrement, reason = "distinguishing BlockSize::MAX from BlockSize::MAX - 1 requires a 4 GiB allocation; splitting and boundary behavior are verified via from_vec_with_max_block_size")]
         from_vec_with_max_block_size(value, BlockSize::MAX as usize)
     }
 }
 
 /// Converts a vector through the production path with a controlled block limit.
 fn from_vec_with_max_block_size(value: Vec<u8>, max_block_size: usize) -> BytesView {
+    debug_assert!(
+        max_block_size <= BlockSize::MAX as usize,
+        "max_block_size must not exceed BlockSize::MAX"
+    );
+
     // #[gamma::skip(cond.always_false, reason = "VecBlockIterator yields no blocks for an empty vector, so the general path constructs the identical empty view")]
     if value.is_empty() {
         return BytesView::new();
@@ -251,6 +257,30 @@ mod tests {
         // SAFETY: The original reference remains live.
         assert_eq!(unsafe { state.as_ref() }.ref_count.load(atomic::Ordering::Relaxed), 1);
         <VecBlock as BlockRefDynamic>::drop(state);
+    }
+
+    #[test]
+    fn vec_block_iterator_reports_exact_remaining_count() {
+        let mut empty = VecBlockIterator::new(Vec::new(), 2);
+        assert_eq!(empty.size_hint(), (0, Some(0)));
+        assert!(empty.next().is_none());
+        assert_eq!(empty.size_hint(), (0, Some(0)));
+
+        let mut single_block = VecBlockIterator::new(vec![1, 2], 2);
+        assert_eq!(single_block.size_hint(), (1, Some(1)));
+        assert_eq!(single_block.next(), Some(vec![1, 2]));
+        assert_eq!(single_block.size_hint(), (0, Some(0)));
+
+        let mut multiple_blocks = VecBlockIterator::new(vec![1, 2, 3, 4, 5], 2);
+        assert_eq!(multiple_blocks.size_hint(), (3, Some(3)));
+        assert_eq!(multiple_blocks.next(), Some(vec![1, 2]));
+        assert_eq!(multiple_blocks.size_hint(), (2, Some(2)));
+        assert_eq!(multiple_blocks.next(), Some(vec![3, 4]));
+        assert_eq!(multiple_blocks.size_hint(), (1, Some(1)));
+        assert_eq!(multiple_blocks.next(), Some(vec![5]));
+        assert_eq!(multiple_blocks.size_hint(), (0, Some(0)));
+        assert!(multiple_blocks.next().is_none());
+        assert_eq!(multiple_blocks.size_hint(), (0, Some(0)));
     }
 
     #[test]

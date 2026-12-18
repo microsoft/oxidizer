@@ -98,6 +98,15 @@ mod tests {
     }
 
     #[test]
+    fn wait_records_the_mocked_operation() {
+        let (io, control) = MonitorIo::new_mocked();
+
+        io.wait(Duration::ZERO);
+
+        assert_eq!(control.operations(), [IoOperation::Wait]);
+    }
+
+    #[test]
     fn deadline_overflow_after_clock_advancement_returns_an_error() {
         let (io, control) = MonitorIo::new_mocked();
         let (mut connection, _peer) = control.connected_pair();

@@ -20,12 +20,18 @@ impl From<Bytes> for BytesView {
     ///
     /// This operation is always zero-copy, though does cost a small dynamic allocation.
     fn from(value: Bytes) -> Self {
+        // #[gamma::skip(expr.decrement, reason = "internal block-size cap of BlockSize::MAX - 1 produces an observably identical result; exercising > BlockSize::MAX requires >4 GiB allocation")]
         from_bytes_with_max_block_size(value, BlockSize::MAX as usize)
     }
 }
 
 /// Converts `Bytes` through the production path with a controlled block limit.
 fn from_bytes_with_max_block_size(value: Bytes, max_block_size: usize) -> BytesView {
+    debug_assert!(
+        max_block_size <= BlockSize::MAX as usize,
+        "max_block_size must not exceed BlockSize::MAX"
+    );
+
     // A Bytes instance may contain any number of bytes, same as a BytesView. However, each
     // block of memory inside BytesView is limited to BlockSize::MAX, which is a smaller size.
     // Therefore, we may need to chop up the Bytes into smaller slices, so each slice fits in

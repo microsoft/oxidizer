@@ -260,6 +260,41 @@ mod tests {
     }
 
     #[test]
+    fn format_error_propagates_backtrace_write_failure() {
+        use std::backtrace::Backtrace as StdBacktrace;
+        use std::fmt::Write as _;
+
+        /// Formats an error through `OhnoCore::format_error` for a custom sink.
+        struct ErrorDisplay<'a>(&'a OhnoCore);
+
+        impl fmt::Display for ErrorDisplay<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.format_error(f, "", None)
+            }
+        }
+
+        /// Accepts the message but fails when the backtrace heading is written.
+        struct BacktraceFailingSink;
+
+        impl fmt::Write for BacktraceFailingSink {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                if s.contains("Backtrace") { Err(fmt::Error) } else { Ok(()) }
+            }
+        }
+
+        let mut error = OhnoCore::from("test error");
+        error.data.backtrace = Backtrace::from_backtrace(StdBacktrace::force_capture());
+
+        let result = write!(&mut BacktraceFailingSink, "{}", ErrorDisplay(&error));
+
+        if error.has_backtrace() {
+            assert_eq!(result, Err(fmt::Error));
+        } else {
+            assert_eq!(result, Ok(()));
+        }
+    }
+
+    #[test]
     fn test_new() {
         let error = OhnoCore::new();
         assert!(matches!(error.data.source, Source::None));

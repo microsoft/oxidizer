@@ -327,7 +327,9 @@ impl PrivateConnectedSocket {
 #[cfg(feature = "private-test-util")]
 #[doc(hidden)]
 pub async fn connect_tcp_for_private_test(options: SocketOptions, uri: &str) -> Result<PrivateConnectedSocket> {
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "private-test-util helper invoked only with valid loopback test fixtures")]
     let input = BaseUri::try_from(uri)?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "private-test-util helper invoked only with valid loopback test fixtures")]
     let stream = TokioConnector::new(options).execute(input).await?;
     Ok(PrivateConnectedSocket {
         stream: stream.into_inner(),
@@ -611,6 +613,7 @@ mod tests {
     struct ScriptedConnector {
         calls: Arc<Mutex<Vec<http::Uri>>>,
         failure: Option<std::io::ErrorKind>,
+        readiness_failure: Option<std::io::ErrorKind>,
     }
 
     impl tower_service::Service<http::Uri> for ScriptedConnector {
@@ -619,7 +622,10 @@ mod tests {
         type Future = Ready<Result<Self::Response, Self::Error>>;
 
         fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-            Poll::Ready(Ok(()))
+            Poll::Ready(match self.readiness_failure {
+                Some(kind) => Err(WrappingError(std::io::Error::from(kind))),
+                None => Ok(()),
+            })
         }
 
         fn call(&mut self, req: http::Uri) -> Self::Future {
@@ -652,6 +658,19 @@ mod tests {
                 "https://example.test:9443/path/",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn connector_propagates_poll_ready_error_without_calling_the_service() {
+        let mut connector = ScriptedConnector {
+            readiness_failure: Some(std::io::ErrorKind::ConnectionRefused),
+            ..ScriptedConnector::default()
+        };
+
+        let result = super::execute_with_connector(&mut connector, "http://example.test".parse().unwrap()).await;
+
+        assert!(result.is_err());
+        assert!(connector.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

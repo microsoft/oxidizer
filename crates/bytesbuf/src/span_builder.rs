@@ -208,6 +208,11 @@ impl SpanBuilder {
     ///
     /// The caller must guarantee that `len` is less than or equal to `remaining_capacity()`.
     pub(crate) unsafe fn advance(&mut self, len: usize) {
+        debug_assert!(
+            len <= self.remaining_capacity(),
+            "cannot advance SpanBuilder past remaining capacity"
+        );
+
         #[expect(clippy::cast_possible_truncation, reason = "guaranteed by safety requirements")]
         let count = len as BlockSize;
 
