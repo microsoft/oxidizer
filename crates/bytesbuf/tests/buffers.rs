@@ -235,6 +235,7 @@ fn from_raw_owner_mut_accepts_non_sync_owner_and_drops_once() {
 
     // SAFETY: `raw` owns 128 exclusive writable bytes until `owner` drops.
     let mut buf = unsafe { BytesBuf::from_raw_owner_mut(owner, raw, 128) };
+    assert_eq!(buf.remaining_capacity(), 128);
     buf.put_slice(b"arena-style");
     let guard = buf.extend_lifetime();
     let view = buf.into_view();
@@ -287,6 +288,7 @@ fn intrusive_raw_block_header_recycles_slot_zero_alloc() {
 
     // SAFETY: `slot` outlives the buffer/views and `backing` is exclusively owned here.
     let mut buf = unsafe { BytesBuf::from_raw_header_mut(hdr_ptr, ptr, 256) };
+    assert_eq!(buf.remaining_capacity(), 256);
     buf.put_slice(b"ring-payload");
     let view1 = buf.into_view();
     let view2 = view1.clone();
@@ -309,6 +311,7 @@ fn intrusive_raw_block_header_recycles_slot_zero_alloc() {
 #[test]
 fn vectored_write_and_split_off_remaining() {
     let mut buf = BytesBuf::with_capacity(64);
+    assert_eq!(buf.capacity(), buf.remaining_capacity());
     let total = buf.remaining_capacity();
     let mut split = buf.split_off_remaining(total / 2);
 
@@ -323,10 +326,152 @@ fn vectored_write_and_split_off_remaining() {
     // SAFETY: We initialized `written` sequential bytes.
     unsafe { vw.commit(written) };
     assert_eq!(buf.len(), 8);
+    assert_eq!(buf.capacity(), 8 + buf.remaining_capacity());
     assert_eq!(buf.consume_all(), &[0x42; 8]);
 
     split.put_slice(b"tail");
     assert_eq!(split.into_view(), b"tail");
+}
+
+#[test]
+fn zero_alloc_invariants_and_boundary_operations() {
+    // Multi-span append & peek must preserve exact span order.
+    let mut multi_buf = BytesBuf::new();
+    let seg = BytesView::from_views([
+        BytesView::from_static(b"one-"),
+        BytesView::from_static(b"two-"),
+        BytesView::from_static(b"three"),
+    ]);
+    multi_buf.put_bytes(seg);
+    assert_eq!(multi_buf.peek(), b"one-two-three");
+    assert_eq!(multi_buf.into_view(), b"one-two-three");
+
+    // `BufferAllocator::with_preferred_block_size` wraps an unhinted BufferAllocator with the new hint
+    // and avoids double-wrapping when the same hint is already present.
+    let unhinted = BufferAllocator::new(CountingAllocator::new());
+    let hint = std::num::NonZeroUsize::new(4096).unwrap();
+    let hinted = BufferAllocator::with_preferred_block_size(unhinted, hint);
+    assert_eq!(hinted.preferred_block_size(), Some(hint));
+    let same_hint = BufferAllocator::with_preferred_block_size(hinted, hint);
+    assert_eq!(same_hint.preferred_block_size(), Some(hint));
+
+    // `reserve_aligned` must allocate a new aligned block when the existing slice is unaligned or too short.
+    let mut abuf = BytesBuf::with_capacity_aligned(64, 64);
+    abuf.put_slice(b"x"); // advance by 1 byte from a 64-byte-aligned address -> addr % 64 == 1
+    abuf.reserve_aligned(16, 64);
+    let aligned_slice = abuf.first_unfilled_slice();
+    assert!(aligned_slice.len() >= 16);
+    assert_eq!(aligned_slice.as_ptr().addr() % 64, 0);
+    // Re-calling with a strictly larger `min_bytes` forces a new block even though already 64-byte aligned.
+    let big_need = aligned_slice.len() + 64;
+    abuf.reserve_aligned(big_need, 64);
+    assert!(abuf.first_unfilled_slice().len() >= big_need);
+    assert_eq!(abuf.first_unfilled_slice().as_ptr().addr() % 64, 0);
+
+    // `reserve_contiguous(1)` on an empty buffer allocates, and `exact_front + 1` grows front slice.
+    let mut contig = BytesBuf::new();
+    contig.reserve_contiguous(1);
+    let c1 = contig.first_unfilled_slice().len();
+    assert!(c1 >= 1);
+    contig.reserve_contiguous(c1 + 1);
+    assert!(contig.first_unfilled_slice().len() > c1);
+
+    // Custom allocator with `align > 16` must honor alignment (spilling to out-of-line allocation).
+    let mut custom_aligned = BytesBuf::with_capacity_aligned_in(64, 64, CountingAllocator::new());
+    assert_eq!(custom_aligned.first_unfilled_slice().as_ptr().addr() % 64, 0);
+
+    // Zero-allocation invariants for empty/no-op operations.
+    let zero_alloc = CountingAllocator::new();
+    let empty_from_slice = BytesBuf::from_slice_in(b"", zero_alloc.clone());
+    assert_eq!(empty_from_slice.capacity(), 0);
+    let empty_cap = BytesBuf::with_capacity_in(0, zero_alloc.clone());
+    assert_eq!(empty_cap.capacity(), 0);
+    let mut empty_aligned = BytesBuf::with_capacity_aligned_in(0, 64, zero_alloc.clone());
+    assert_eq!(empty_aligned.capacity(), 0);
+    empty_aligned.reserve_contiguous(0);
+    empty_aligned.reserve_aligned(0, 64);
+    empty_aligned.put_slice(b"");
+    empty_aligned.put_byte_repeated(0xAA, 0);
+    assert_eq!(zero_alloc.allocs.load(Ordering::Relaxed), 0);
+
+    // Single-byte aligned allocation allocates exactly once.
+    let one_alloc = CountingAllocator::new();
+    let one_aligned = BytesBuf::with_capacity_aligned_in(1, 64, one_alloc.clone());
+    assert!(one_aligned.remaining_capacity() >= 1);
+    assert_eq!(one_alloc.allocs.load(Ordering::Relaxed), 1);
+
+    // `reserve`, `reserve_contiguous`, `reserve_aligned`, and `reserve_in` perform zero
+    // allocations when existing capacity already satisfies the request.
+    let reuse_alloc = CountingAllocator::new();
+    let mut reuse = BytesBuf::with_capacity_aligned_in(64, 64, reuse_alloc.clone());
+    let allocs_before = reuse_alloc.allocs.load(Ordering::Relaxed);
+    let exact_rem = reuse.remaining_capacity();
+    let exact_front = reuse.first_unfilled_slice().len();
+    reuse.reserve(exact_rem);
+    reuse.reserve_contiguous(exact_front);
+    reuse.reserve_aligned(exact_front, 64);
+    let other_alloc = CountingAllocator::new();
+    reuse.reserve_in(exact_rem, &other_alloc);
+    assert_eq!(reuse_alloc.allocs.load(Ordering::Relaxed), allocs_before);
+    assert_eq!(other_alloc.allocs.load(Ordering::Relaxed), 0);
+    reuse.reserve_in(exact_rem + 1, &other_alloc);
+    assert_eq!(other_alloc.allocs.load(Ordering::Relaxed), 1);
+    assert!(reuse.remaining_capacity() > exact_rem);
+
+    // `begin_vectored_write_checked` accepts exact `remaining_capacity()` and stops yielding
+    // slices once `max_len` reaches zero on a multi-builder buffer.
+    let first_len = reuse.first_unfilled_slice().len();
+    assert!(reuse.begin_vectored_write_checked(Some(reuse.remaining_capacity())).is_some());
+    {
+        let mut capped = reuse.begin_vectored_write(Some(first_len));
+        assert_eq!(capped.slices_mut().count(), 1);
+    }
+}
+
+#[test]
+fn multi_span_consume_and_split_off_boundaries() {
+    // Filling the front builder completely triggers `freeze_full_first_builder` and updates
+    // `frozen`, then multi-span `consume_checked` exercises exact and partial frozen boundaries.
+    let mut fill_buf = BytesBuf::with_capacity(64);
+    let b1_cap = fill_buf.remaining_capacity();
+    fill_buf.put_byte_repeated(b'A', b1_cap);
+    fill_buf.put_slice(b"BBBB");
+    assert!(fill_buf.consume_checked(0).unwrap().is_empty());
+    assert_eq!(fill_buf.consume_checked(1).unwrap(), b"A");
+    assert_eq!(fill_buf.consume_checked(b1_cap - 1).unwrap().len(), b1_cap - 1);
+    assert_eq!(fill_buf.consume_checked(2).unwrap(), b"BB");
+    assert_eq!(fill_buf.consume_all(), b"BB");
+
+    // Consuming across multiple complete frozen spans plus a partial trailing span.
+    let mut multi_consume = BytesBuf::new();
+    multi_consume.put_bytes(BytesView::from_views([
+        BytesView::from_static(b"aaa"),
+        BytesView::from_static(b"bbb"),
+        BytesView::from_static(b"ccc"),
+    ]));
+    assert_eq!(multi_consume.consume(7), b"aaabbbc");
+    assert_eq!(multi_consume.into_view(), b"cc");
+
+    // Multi-builder `split_off_remaining_checked` covers count == 0, 1, exact spare, partial,
+    // and consuming from the split buffer (verifies `frozen == 0`).
+    let mut split_multi = BytesBuf::with_capacity(64);
+    let rem1 = split_multi.remaining_capacity();
+    split_multi.reserve(rem1 + 1024);
+    let rem2 = split_multi.remaining_capacity();
+    split_multi.reserve(rem2 + 4096);
+    split_multi.put_slice(b"used");
+    assert_eq!(split_multi.split_off_remaining_checked(0).unwrap().capacity(), 0);
+    let one = split_multi.split_off_remaining_checked(1).unwrap();
+    assert_eq!(one.remaining_capacity(), 1);
+    let rem_before = split_multi.remaining_capacity();
+    // Request strictly smaller than the 4 KiB spare at index 0 (so index 0 cannot be taken whole)
+    // but larger than the 1 KiB spare at index 1.
+    let mut mid = split_multi.split_off_remaining_checked(2048).unwrap();
+    assert_eq!(mid.remaining_capacity(), 2048);
+    assert_eq!(split_multi.remaining_capacity(), rem_before - 2048);
+    mid.put_slice(b"hi");
+    assert_eq!(mid.consume(1), b"h");
+    assert_eq!(mid.into_view(), b"i");
 }
 
 #[test]

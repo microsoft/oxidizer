@@ -50,9 +50,11 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     #[inline]
     pub fn put_slice(&mut self, src: impl AsRef<[u8]>) {
         let src = src.as_ref();
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "put_slice_slow performs zero allocations and zero writes for an empty slice.")]
         if src.is_empty() {
             return;
         }
+        // #[gamma::skip(cond.always_true, tag = "optimization", reason = "Fast path delegates to put_slice_slow which performs the identical write.")]
         if !self.put_small(src) {
             self.put_slice_slow(src);
         }
@@ -61,6 +63,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     #[cold]
     fn put_slice_slow(&mut self, mut src: &[u8]) {
         if self.remaining_capacity() < src.len() {
+            // #[gamma::skip(expr.increment, tag = "non-contractual", reason = "Growing by one extra byte satisfies the capacity requirement with identical output.")]
             self.grow_for_write(src.len());
         }
 
@@ -104,10 +107,12 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     ///
     /// Automatically reserves capacity if needed.
     pub fn put_byte_repeated(&mut self, value: u8, mut count: usize) {
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "When count == 0, remaining_capacity() < 0 is false and the while loop executes zero times.")]
         if count == 0 {
             return;
         }
         if self.remaining_capacity() < count {
+            // #[gamma::skip(expr.decrement, expr.increment, tag = "non-contractual", reason = "grow_for_write rounds up to >= 1 KiB blocks so +-1 on the growth hint produces identical output.")]
             self.grow_for_write(count);
         }
 

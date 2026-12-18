@@ -91,6 +91,24 @@ fn append_reidentifies_combined_data_but_transfers_into_empty_buffers() {
     assert_eq!(writable.recording_state().span_count(), 0);
     writable.put_slice(b"active");
     assert_eq!(writable.recording_state().span_count(), 1);
+    let writable_id = writable.recording_state().id();
+    // Single-builder `into_view()` preserves identity.
+    let single_view = writable.into_view();
+    assert_eq!(single_view.recording_state().id(), writable_id);
+
+    // Multi-span `into_view()` preserves identity as well.
+    let mut multi = BytesBuf::new();
+    multi.put_bytes(BytesView::from(b"aa".to_vec()));
+    multi.put_bytes(BytesView::from(b"bb".to_vec()));
+    let multi_id = multi.recording_state().id();
+    let multi_view = multi.into_view();
+    assert_eq!(multi_view.recording_state().id(), multi_id);
+
+    // Appending a view onto a non-empty buffer clears the previous identity.
+    let mut non_empty = BytesBuf::from_slice(b"first");
+    let first_id = non_empty.recording_state().id();
+    non_empty.put_bytes(BytesView::from(b"second".to_vec()));
+    assert_ne!(non_empty.recording_state().id(), first_id);
 }
 
 #[cfg(feature = "seismograph")]

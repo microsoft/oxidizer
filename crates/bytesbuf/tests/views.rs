@@ -240,6 +240,16 @@ fn get_bytes_detaches_whole_and_partial_spans_and_checks_bounds() {
     assert!(view.get_bytes(0).is_empty());
     assert_eq!(view.len(), 12);
 
+    // 1-byte detach works cleanly (distinguishes `len == 0` from `len == 1`).
+    let mut two = BytesView::from_static(b"xy");
+    assert_eq!(two.get_bytes(1), b"x");
+    assert_eq!(two, b"y");
+
+    // Multi-span `advance` advances past the first span and partially into the second.
+    let mut adv = BytesView::from_views([BytesView::from_static(b"aaa"), BytesView::from_static(b"bbbb")]);
+    adv.advance(5);
+    assert_eq!(adv, b"bb");
+
     // Detach spanning whole first span + partial second span.
     let head = view.get_bytes(5);
     assert_eq!(head, b"AAABB");
@@ -283,10 +293,24 @@ fn partial_eq_variants_and_mismatches() {
     assert!(!<[u8] as PartialEq<BytesView>>::eq(wrong, &view));
 
     let array: [u8; 5] = *b"hello";
+    let wrong_array: [u8; 5] = *b"hellx";
     assert_eq!(view, array);
+    assert_ne!(view, wrong_array);
     assert_eq!(array, view);
+    assert_ne!(wrong_array, view);
     assert_eq!(b"hello", view);
+    assert_ne!(b"hellx", view);
     assert_eq!(view, b"hello");
+    assert_ne!(view, b"hellx");
+    assert_ne!(wrong, view);
+
+    // ExactSizeIterator::size_hint reports exact span count as slices are consumed.
+    let mut slices = view.slices();
+    assert_eq!(slices.size_hint(), (2, Some(2)));
+    assert_eq!(slices.next(), Some(&b"he"[..]));
+    assert_eq!(slices.size_hint(), (1, Some(1)));
+    assert_eq!(slices.next_back(), Some(&b"llo"[..]));
+    assert_eq!(slices.size_hint(), (0, Some(0)));
 }
 
 #[test]
@@ -296,6 +320,19 @@ fn range_checked_handles_all_bound_kinds_and_multi_span_hash() {
 
     let view = BytesView::from_views([BytesView::from_static(b"abc"), BytesView::from_static(b"def")]);
     assert_eq!(view.range_checked((Included(1), Included(4))).unwrap(), b"bcde");
+    // Range starting and ending strictly inside a non-first span.
+    let mid_span_view = BytesView::from_views([BytesView::from_static(b"abc"), BytesView::from_static(b"defgh")]);
+    assert_eq!(mid_span_view.range_checked(4..6).unwrap(), b"ef");
+
+    // Multi-span `copy_to_uninit_slice` where `dst.len() > first_slice.len()` and bytes after the
+    // first slice differ from the second span (so over-reading the first slice is caught).
+    let mut copy_view = BytesView::from_views([BytesView::from_static(b"abZZZ").range(0..2), BytesView::from_static(b"cde")]);
+    let mut dst = [std::mem::MaybeUninit::uninit(); 5];
+    copy_view.copy_to_uninit_slice(&mut dst);
+    // SAFETY: `copy_to_uninit_slice` initialized all 5 bytes.
+    let copied: [u8; 5] = unsafe { std::mem::transmute(dst) };
+    assert_eq!(&copied, b"abcde");
+    assert!(copy_view.is_empty());
     assert_eq!(view.range_checked((Included(1), Excluded(4))).unwrap(), b"bcd");
     assert_eq!(view.range_checked((Included(4), Unbounded)).unwrap(), b"ef");
     assert_eq!(view.range_checked((Excluded(0), Included(4))).unwrap(), b"bcde");

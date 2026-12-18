@@ -192,6 +192,7 @@ impl BytesView {
     pub fn copy_to_uninit_slice(&mut self, mut dst: &mut [MaybeUninit<u8>]) {
         assert!(self.len() >= dst.len());
 
+        // #[gamma::skip(cond.negate, unary.remove_not, tag = "timeout", reason = "Inverting the loop condition runs infinitely when dst is empty.")]
         while !dst.is_empty() {
             let src = self.first_slice();
             let bytes_to_copy = dst.len().min(src.len());

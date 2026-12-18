@@ -86,6 +86,7 @@ impl BytesView {
     #[must_use]
     pub fn from_static(bytes: &'static [u8]) -> Self {
         if bytes.is_empty() {
+            // #[gamma::skip(return_value.default, tag = "equivalent", reason = "BytesView::default delegates to BytesView::new.")]
             return Self::new();
         }
         let ptr = NonNull::from(bytes).cast::<u8>();
@@ -103,6 +104,7 @@ impl BytesView {
         let (handle, ptr, len) = box_owner_slice(owner);
         if len == 0 {
             drop(handle);
+            // #[gamma::skip(return_value.default, tag = "equivalent", reason = "BytesView::default delegates to BytesView::new.")]
             return Self::new();
         }
         // SAFETY: `ptr..ptr+len` is owned and immutable for the lifetime of `handle`.
@@ -124,6 +126,7 @@ impl BytesView {
         let handle = unsafe { BlockHandle::from_raw_header(header) };
         if len == 0 {
             drop(handle);
+            // #[gamma::skip(return_value.default, tag = "equivalent", reason = "BytesView::default delegates to BytesView::new.")]
             return Self::new();
         }
         // SAFETY: Caller guarantees `[ptr, ptr + len)` is initialized and immutable until `handle` drops.
@@ -139,6 +142,7 @@ impl BytesView {
     #[inline]
     unsafe fn from_handle_slices_with_limit<const MAX_CHUNK: BlockSize>(handle: BlockHandle, ptr: NonNull<u8>, len: usize) -> Self {
         // Fast path: 99.9999% of views fit in a single u32::MAX span — move `handle` directly (0 atomics!).
+        // #[gamma::skip(relational.le_to_lt, tag = "optimization", reason = "When len == MAX_CHUNK the fallback chunk loop produces an identical single span.")]
         if len <= MAX_CHUNK as usize
             && let Ok(len_u32) = BlockSize::try_from(len)
         {
@@ -151,6 +155,7 @@ impl BytesView {
         let mut spans_reversed: SmallVec<[Span; MAX_INLINE_SPANS]> = SmallVec::new_const();
         let mut offset = 0usize;
         let mut remaining = len;
+        // #[gamma::skip(relational.gt_to_ge, tag = "oom", reason = "Replacing remaining > 0 with >= 0 loops infinitely and exhausts memory.")]
         while remaining > 0 {
             let chunk = remaining.min(MAX_CHUNK as usize);
             #[expect(clippy::cast_possible_truncation, reason = "clamped to MAX_CHUNK <= BlockSize::MAX above")]
@@ -160,6 +165,7 @@ impl BytesView {
             // SAFETY: Caller guarantees initialized immutable memory.
             spans_reversed.push(unsafe { Span::new(chunk_ptr, chunk_u32, handle.clone()) });
             offset += chunk;
+            // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, tag = "oom", reason = "Not decrementing remaining causes an unbounded allocation loop and OOM.")]
             remaining -= chunk;
         }
         drop(handle);
@@ -187,6 +193,7 @@ impl BytesView {
             assert_eq!(sum, len);
         }
 
+        // #[gamma::skip(stmt.delete_call, tag = "non-contractual", reason = "Internal nm telemetry histogram observation has no behavioral contract.")]
         #[cfg(any(test, feature = "std"))]
         VIEW_CREATED_SPANS.with(|x| x.observe(spans_reversed.len()));
 
@@ -198,6 +205,7 @@ impl BytesView {
     }
 
     pub(crate) fn from_spans_reversed(spans_reversed: SmallVec<[Span; MAX_INLINE_SPANS]>) -> Self {
+        // #[gamma::skip(stmt.delete_call, tag = "non-contractual", reason = "Debug-only invariant assertion never fails on valid spans.")]
         #[cfg(debug_assertions)]
         spans_reversed.iter().for_each(|span| assert!(!span.is_empty()));
 
@@ -270,7 +278,6 @@ impl BytesView {
     /// Returns a sub-range zero-copy, or `None` if out of bounds.
     #[must_use]
     #[expect(clippy::missing_panics_doc, reason = "only unreachable internal invariant panics")]
-    #[expect(clippy::too_many_lines, reason = "two-pass range slicing keeps hot path allocation-minimal")]
     pub fn range_checked<R>(&self, range: R) -> Option<Self>
     where
         R: RangeBounds<usize>,
@@ -294,15 +301,18 @@ impl BytesView {
         if required_len > self.len() {
             return None;
         }
+        // #[gamma::skip(cond.always_false, tag = "optimization", reason = "Falling through with bytes_in_range == 0 yields an equivalent empty BytesView.")]
         if bytes_in_range == 0 {
             return Some(Self::new());
         }
 
+        // #[gamma::skip(relational.le_to_lt, tag = "optimization", reason = "Single-span fast path falls through to the multi-span loop with identical result.")]
         if let Some(first) = self.spans_reversed.last()
             && required_len <= first.len() as usize
         {
             #[expect(clippy::cast_possible_truncation, reason = "required_len <= first.len() <= BlockSize::MAX")]
             let (start, end) = (bytes_until_range as BlockSize, required_len as BlockSize);
+            // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "optimization", reason = "SmallVec inline capacity exceeds 2, so capacity hint 0/1/2 allocates identically.")]
             let mut spans_reversed = SmallVec::with_capacity(1);
             spans_reversed.push(first.slice(start..end));
             return Some(Self {
@@ -315,6 +325,7 @@ impl BytesView {
         let mut spans_until_range: usize = 0;
         let mut spans_in_range: usize = 0;
         let mut bytes_to_skip_in_first_relevant_span: BlockSize = 0;
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "bytes_to_leave_in_last_relevant_span is overwritten on the first relevant span before being read.")]
         let mut bytes_to_leave_in_last_relevant_span: BlockSize = 0;
 
         {
@@ -325,6 +336,7 @@ impl BytesView {
                 let bytes_in_span = span.len();
                 let bytes_in_span_usize = bytes_in_span as usize;
 
+                // #[gamma::skip(logical.and_remove_left, relational.gt_to_ge, tag = "equivalent", reason = "Non-empty spans have bytes_in_span_usize > 0, so bytes_in_span_usize <= 0 is always false when pass1_bytes_until_range == 0.")]
                 if pass1_bytes_until_range > 0 && bytes_in_span_usize <= pass1_bytes_until_range {
                     spans_until_range = spans_until_range.checked_add(1).expect("span count fits usize");
                     pass1_bytes_until_range = pass1_bytes_until_range
@@ -338,8 +350,6 @@ impl BytesView {
 
                 if pass1_bytes_until_range != 0 {
                     bytes_to_skip_in_first_relevant_span = skip_bs;
-                    bytes_to_leave_in_last_relevant_span =
-                        bytes_to_leave_in_last_relevant_span.checked_sub(skip_bs).expect("skip within span");
                 }
 
                 #[expect(clippy::cast_possible_truncation, reason = "guarded by min() with BlockSize")]
@@ -367,30 +377,22 @@ impl BytesView {
         let mut slice_spans = SmallVec::with_capacity(spans_in_range);
 
         for span in relevant_spans.rev() {
-            let mut usable = span.len();
-            if bytes_to_leave_in_last_relevant_span > 0 {
-                usable = usable
-                    .checked_sub(bytes_to_leave_in_last_relevant_span)
-                    .expect("leave count within span");
-                bytes_to_leave_in_last_relevant_span = 0;
-            }
+            let usable = span
+                .len()
+                .checked_sub(bytes_to_leave_in_last_relevant_span)
+                .expect("leave count within span");
+            bytes_to_leave_in_last_relevant_span = 0;
 
             #[expect(clippy::cast_possible_truncation, reason = "guarded by min() with BlockSize")]
-            let mut max_take = (usable as usize).min(bytes_remaining_in_range) as BlockSize;
-            let is_first_span = bytes_remaining_in_range <= max_take as usize;
-
-            if is_first_span && bytes_to_skip_in_first_relevant_span > 0 {
-                let remainder_in_span = usable.checked_sub(bytes_to_skip_in_first_relevant_span).expect("skip within span");
-                max_take = max_take.min(remainder_in_span);
-                bytes_remaining_in_range = bytes_remaining_in_range.checked_sub(max_take as usize).expect("guarded by min()");
-                let start = bytes_to_skip_in_first_relevant_span;
-                let end = start.checked_add(max_take).expect("slice end within BlockSize");
-                bytes_to_skip_in_first_relevant_span = 0;
-                slice_spans.push(span.slice(start..end));
+            let max_take = (usable as usize).min(bytes_remaining_in_range) as BlockSize;
+            let start = if bytes_remaining_in_range <= max_take as usize {
+                bytes_to_skip_in_first_relevant_span
             } else {
-                bytes_remaining_in_range = bytes_remaining_in_range.checked_sub(max_take as usize).expect("guarded by min()");
-                slice_spans.push(span.slice(0..max_take));
-            }
+                0
+            };
+            bytes_remaining_in_range = bytes_remaining_in_range.checked_sub(max_take as usize).expect("guarded by min()");
+            let end = start.checked_add(max_take).expect("slice end within BlockSize");
+            slice_spans.push(span.slice(start..end));
         }
 
         Some(Self {
@@ -408,6 +410,7 @@ impl BytesView {
         while !self.is_empty() {
             let slice = self.first_slice();
             f(slice);
+            // #[gamma::skip(stmt.delete_call, expr.decrement, tag = "oom", reason = "Failing to advance by the full slice length loops endlessly and exhausts memory in collecting callers.")]
             self.advance(slice.len());
         }
     }
@@ -472,9 +475,11 @@ impl BytesView {
         if len > self.len {
             return None;
         }
+        // #[gamma::skip(cond.always_false, tag = "optimization", reason = "Falling through with len == 0 skips the loop and returns an equivalent empty BytesView.")]
         if len == 0 {
             return Some(Self::new());
         }
+        // #[gamma::skip(cond.always_false, tag = "optimization", reason = "Move-whole fast path falls through to the span-popping loop producing an identical view.")]
         if len == self.len {
             return Some(core::mem::take(self));
         }
@@ -482,6 +487,7 @@ impl BytesView {
         let mut out_spans_in_order: SmallVec<[Span; MAX_INLINE_SPANS]> = SmallVec::new_const();
         let mut remaining = len;
 
+        // #[gamma::skip(relational.gt_to_ge, tag = "oom", reason = "Replacing remaining > 0 with >= 0 loops infinitely and exhausts memory.")]
         while remaining > 0 {
             let front_len = self
                 .spans_reversed
@@ -489,6 +495,7 @@ impl BytesView {
                 .expect("remaining <= self.len guarantees a front span exists")
                 .len() as usize;
 
+            // #[gamma::skip(relational.le_to_lt, tag = "optimization", reason = "Zero-atomic whole-span pop fast path; partial branch splits a full slice when front_len == remaining.")]
             if front_len <= remaining {
                 // Move the entire span by value with zero atomic operations.
                 let span = self.spans_reversed.pop().expect("checked non-empty above");
@@ -503,6 +510,7 @@ impl BytesView {
                 unsafe {
                     front.advance(remaining);
                 }
+                // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "usize::default() is 0.")]
                 remaining = 0;
             }
         }
@@ -531,6 +539,7 @@ impl BytesView {
                 .last_mut()
                 .expect("ran out of spans before advancing over their contents");
             let span_len = front.len() as usize;
+            // #[gamma::skip(cond.always_true, relational.lt_to_le, tag = "oom", reason = "Leaving an exhausted span on the stack causes consume_all_slices to spin and exhaust memory.")]
             if count < span_len {
                 // SAFETY: `count < span_len` stays within span bounds.
                 unsafe { front.advance(count) };
@@ -626,12 +635,14 @@ impl PartialEq for BytesView {
             self_offset += comparison_len.get();
             if self_offset == self_span.len() {
                 self_span_idx -= 1;
+                // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "BlockSize::default() is 0.")]
                 self_offset = 0;
             }
 
             other_offset += comparison_len.get();
             if other_offset == other_span.len() {
                 other_span_idx -= 1;
+                // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "BlockSize::default() is 0.")]
                 other_offset = 0;
             }
 
@@ -711,24 +722,31 @@ impl Hash for BytesView {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.len.hash(state);
 
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Every read byte of block[..filled] is overwritten by copy_from_slice before hashing.")]
         let mut block = [0_u8; HASH_BLOCK_BYTES];
         let mut filled = 0_usize;
 
         for span in self.spans_reversed.iter().rev() {
             let mut remaining: &[u8] = span;
             while !remaining.is_empty() {
+                // #[gamma::skip(cond.always_false, logical.and_remove_left, relational.eq_to_ne, literal.int_increment, relational.ge_to_gt, tag = "optimization", reason = "Direct full-block fast path emits the same state.write sequence as copying through block.")]
                 if filled == 0 && remaining.len() >= HASH_BLOCK_BYTES {
                     let (full_block, rest) = remaining.split_at(HASH_BLOCK_BYTES);
                     state.write(full_block);
+                    // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Not advancing remaining turns the hash loop into an infinite loop.")]
                     remaining = rest;
+                    // #[gamma::skip(loop.delete_continue, tag = "optimization", reason = "Falling through with updated remaining processes the same subsequent bytes identically.")]
                     continue;
                 }
 
+                // #[gamma::skip(expr.decrement, tag = "timeout", reason = "Taking remaining.len() - 1 leaves a 1-byte slice that never advances to empty.")]
                 let take = (HASH_BLOCK_BYTES - filled).min(remaining.len());
                 block[filled..filled + take].copy_from_slice(&remaining[..take]);
                 filled += take;
+                // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Not advancing remaining turns the hash loop into an infinite loop.")]
                 remaining = &remaining[take..];
 
+                // #[gamma::skip(cond.always_false, tag = "timeout", reason = "Not flushing when filled reaches HASH_BLOCK_BYTES causes take == 0 and an infinite loop.")]
                 if filled == HASH_BLOCK_BYTES {
                     state.write(&block);
                     filled = 0;
@@ -764,6 +782,7 @@ impl<'s> Iterator for Slices<'s> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let (last, rest) = self.spans.split_last()?;
+        // #[gamma::skip(stmt.delete_assign, tag = "oom", reason = "Not advancing self.spans makes Slices an infinite iterator that exhausts memory on collect.")]
         self.spans = rest;
         Some(last)
     }
@@ -855,12 +874,12 @@ mod tests {
 
     #[test]
     fn chunked_slices_splits_static_buffer_into_ordered_spans() {
-        let data: &'static [u8] = b"0123456789";
+        let data: &'static [u8] = b"012345678";
         let ptr = NonNull::from(data).cast::<u8>();
         // SAFETY: `data` is `'static` and immutable.
         let view = unsafe { BytesView::from_handle_slices_with_limit::<4>(BlockHandle::static_handle(), ptr, data.len()) };
         assert_eq!(view, data);
-        assert_eq!(view.slices().collect::<Vec<_>>(), [b"0123".as_slice(), b"4567", b"89"]);
+        assert_eq!(view.slices().collect::<Vec<_>>(), [b"0123".as_slice(), b"4567", b"8"]);
 
         // Also exercise the single-span fast path (`len <= MAX_CHUNK`) on the same instantiation.
         // SAFETY: `data[..3]` is `'static` and immutable.

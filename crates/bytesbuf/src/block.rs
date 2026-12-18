@@ -258,14 +258,18 @@ fn bump_refcount(rc: &AtomicUsize) {
     // Mirror `alloc::sync::Arc::clone`: forbid counts above `isize::MAX` and abort
     // without unwinding so concurrent clones can never wrap `rc` to 0/1 and cause UAF.
     let prev = rc.fetch_add(1, Ordering::Relaxed);
+    // #[gamma::skip(call.replace_with_default, call_result.default, stmt.delete_call, tag = "boundary-unreachable", reason = "Exceeding isize::MAX live clones is unreachable in tests.")]
     check_refcount_overflow(prev);
 }
 
 #[inline(always)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Aborts process on unreachable `isize::MAX` refcount overflow.
+// #[gamma::skip(fn_value.unit, parameter.default_shadow, tag = "boundary-unreachable", reason = "Exceeding isize::MAX live clones is unreachable in tests.")]
 fn check_refcount_overflow(prev: usize) {
     const MAX_REFCOUNT: usize = isize::MAX as usize;
+    // #[gamma::skip(cond.always_false, relational.gt_to_ge, tag = "boundary-unreachable", reason = "Exceeding isize::MAX live clones is unreachable in tests.")]
     if prev > MAX_REFCOUNT {
+        // #[gamma::skip(stmt.delete_call, tag = "boundary-unreachable", reason = "Exceeding isize::MAX live clones is unreachable in tests.")]
         abort_on_refcount_overflow();
     }
 }
@@ -282,6 +286,7 @@ fn abort_on_refcount_overflow() -> ! {
         // Trigger a double-panic abort without depending on `std`.
         struct AbortOnDrop;
         impl Drop for AbortOnDrop {
+            // #[gamma::skip(fn_value.unit, tag = "boundary-unreachable", reason = "no_std refcount overflow double-panic abort is unreachable in tests.")]
             fn drop(&mut self) {
                 panic!("bytesbuf block reference count overflow");
             }
@@ -298,12 +303,15 @@ fn release_refcount(rc: &AtomicUsize) -> bool {
     if rc.load(Ordering::Acquire) == 1 {
         return true;
     }
+    // #[gamma::skip(literal.int_decrement, tag = "timing-sensitive", reason = "Observing prev == 1 after passing load(Acquire) == 1 requires a concurrent multi-thread drop race.")]
     (rc.fetch_sub(1, Ordering::Release) == 1).then(acquire_after_raced_drop).is_some()
 }
 
 #[cold]
 #[cfg_attr(coverage_nightly, coverage(off))] // Requires winning a concurrent drop race between load(Acquire) and fetch_sub(Release).
+// #[gamma::skip(fn_value.unit, tag = "timing-sensitive", reason = "Invoked only when a concurrent drop race occurs between load(Acquire) and fetch_sub(Release).")]
 fn acquire_after_raced_drop() {
+    // #[gamma::skip(stmt.delete_call, tag = "timing-sensitive", reason = "Hardware/compiler Acquire fence after a raced drop cannot be deterministically observed on x86-64.")]
     crate::sync_fence::fence(Ordering::Acquire);
 }
 
@@ -317,6 +325,7 @@ impl Clone for BlockHandle {
                 let ptr = unsafe { self.untagged_ptr() }.cast::<GlobalInlineHeader>();
                 // SAFETY: `GlobalInline` handle keeps `GlobalInlineHeader` alive while cloned.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
+                // #[gamma::skip(call_result.default, tag = "equivalent", reason = "bump_refcount returns unit and default_after still executes it.")]
                 bump_refcount(rc);
                 Self { tagged: self.tagged }
             }
@@ -325,6 +334,7 @@ impl Clone for BlockHandle {
                 let ptr = unsafe { self.untagged_ptr() }.cast::<GlobalOutOfLineHeader>();
                 // SAFETY: `GlobalOutOfLine` handle keeps `GlobalOutOfLineHeader` alive while cloned.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
+                // #[gamma::skip(call_result.default, tag = "equivalent", reason = "bump_refcount returns unit and default_after still executes it.")]
                 bump_refcount(rc);
                 Self { tagged: self.tagged }
             }
@@ -333,6 +343,7 @@ impl Clone for BlockHandle {
                 let ptr = unsafe { self.untagged_ptr() }.cast::<RawBlockHeader>();
                 // SAFETY: `RawHeader` handle keeps `RawBlockHeader` alive while cloned.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
+                // #[gamma::skip(call_result.default, tag = "equivalent", reason = "bump_refcount returns unit and default_after still executes it.")]
                 bump_refcount(rc);
                 Self { tagged: self.tagged }
             }
@@ -352,6 +363,7 @@ impl Drop for BlockHandle {
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
                 if release_refcount(rc) {
                     // SAFETY: Final owner synchronized via Acquire load or Acquire fence.
+                    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "drop_global_inline returns unit and default_after still executes it.")]
                     unsafe { drop_global_inline(ptr) };
                 }
             }
@@ -362,6 +374,7 @@ impl Drop for BlockHandle {
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
                 if release_refcount(rc) {
                     // SAFETY: Final owner synchronized via Acquire load or Acquire fence.
+                    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "drop_global_out_of_line returns unit and default_after still executes it.")]
                     unsafe { drop_global_out_of_line(ptr) };
                 }
             }
@@ -457,6 +470,7 @@ const fn round_to_snmalloc_step(needed: usize) -> Option<usize> {
 
 #[inline]
 fn try_allocate_global(type_id: TypeId, min_cap: usize, align: usize) -> Option<SpanBuilder> {
+    // #[gamma::skip(expr.increment, tag = "non-contractual", reason = "Allocating one extra byte satisfies the at-least-min_cap contract.")]
     (type_id == TypeId::of::<Global>()).then(|| allocate_global_span_builder(min_cap, align))
 }
 
@@ -488,12 +502,14 @@ pub(crate) fn allocate_span_builder<A: Allocator + Clone + Send + 'static>(
     let min_cap_usize = min_cap.get() as usize;
 
     // Compile-time monomorphized zero-cost fast path for `Global`.
+    // #[gamma::skip(expr.increment, tag = "non-contractual", reason = "Allocating one extra byte satisfies the at-least-min_cap contract.")]
     try_allocate_global(TypeId::of::<A>(), min_cap_usize, align)
         .unwrap_or_else(|| allocate_custom_span_builder(min_cap_usize, align, alloc))
 }
 
 #[inline]
 fn allocate_global_span_builder(min_cap: usize, align: usize) -> SpanBuilder {
+    // #[gamma::skip(logical.and_remove_left, relational.lt_to_le, tag = "optimization", reason = "Inline vs out-of-line Global header layout is an internal optimization with identical observable behavior.")]
     if min_cap < OUT_OF_LINE_THRESHOLD
         && align <= INLINE_ALIGN
         && let Some(total) = min_cap
@@ -520,10 +536,11 @@ fn allocate_global_span_builder(min_cap: usize, align: usize) -> SpanBuilder {
         return unsafe { SpanBuilder::new(payload, usable, handle) };
     }
 
-    let eff_align = align.max(1);
-    let layout = Layout::from_size_align(min_cap, eff_align).expect("block layout overflow");
+    // #[gamma::skip(expr.increment, tag = "non-contractual", reason = "Allocating one extra byte satisfies the at-least-min_cap contract.")]
+    let layout = Layout::from_size_align(min_cap, align).expect("block layout overflow");
     let block = alloc_or_oom(&Global, layout);
     let data = block.cast::<u8>();
+    // #[gamma::skip(iter.min_to_max, expr.decrement, expr.increment, tag = "boundary-unreachable", reason = "Clamping single allocations at BlockSize::MAX (4 GiB) is unreachable in tests.")]
     let usable_len = block.len().min(BlockSize::MAX as usize);
     let header = Box::new(GlobalOutOfLineHeader {
         rc: AtomicUsize::new(1),
@@ -540,6 +557,7 @@ fn allocate_global_span_builder(min_cap: usize, align: usize) -> SpanBuilder {
 }
 
 fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: usize, align: usize, alloc: &A) -> SpanBuilder {
+    // #[gamma::skip(iter.max_to_min, expr.decrement, expr.increment, tag = "optimization", reason = "Choosing inline vs out-of-line custom header alignment is an internal layout optimization.")]
     let hdr_align = align_of::<AllocInlineHeader<A>>().max(INLINE_ALIGN);
     let hdr_size = size_of::<AllocInlineHeader<A>>().next_multiple_of(hdr_align);
     let preferred_limit = preferred_block_size_of(alloc);
@@ -549,6 +567,7 @@ fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: 
     // and leak-free if `A::clone()` unwinds).
     let block_alloc = alloc.clone();
 
+    // #[gamma::skip(logical.and_remove_left, logical.and_remove_right, logical.and_to_or, relational.lt_to_gt, relational.lt_to_le, relational.le_to_ge, relational.le_to_lt, tag = "optimization", reason = "Inline vs out-of-line custom allocator layout selection is an internal optimization; both layouts behave identically.")]
     if min_cap < OUT_OF_LINE_THRESHOLD
         && align <= hdr_align
         && hdr_align <= INLINE_ALIGN
@@ -558,7 +577,7 @@ fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: 
         let layout = Layout::from_size_align(total, hdr_align).expect("inline custom allocator layout is valid");
         let block = alloc_or_oom(&block_alloc, layout);
         let base = block.cast::<u8>();
-        let actual_len = block.len().max(total);
+        let actual_len = block.len();
         // SAFETY: `base` owns at least `total >= hdr_size` writable bytes aligned to `hdr_align`.
         unsafe {
             base.cast::<AllocInlineHeader<A>>().write(AllocInlineHeader {
@@ -570,6 +589,7 @@ fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: 
         }
         // SAFETY: `hdr_size <= total <= actual_len` stays inside the allocation.
         let payload = unsafe { base.add(hdr_size) }.cast::<MaybeUninit<u8>>();
+        // #[gamma::skip(iter.min_to_max, arith.sub_to_add, expr.decrement, expr.increment, tag = "boundary-unreachable", reason = "Clamping single inline allocations at BlockSize::MAX (4 GiB) is unreachable in tests.")]
         let usable_len = (actual_len - hdr_size).min(BlockSize::MAX as usize);
         #[expect(clippy::cast_possible_truncation, reason = "clamped to BlockSize::MAX above")]
         let usable = NonZero::new(usable_len as BlockSize).expect("usable length is nonzero");
@@ -579,10 +599,10 @@ fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: 
         return unsafe { SpanBuilder::new(payload, usable, handle) };
     }
 
-    let eff_align = align.max(1);
-    let layout = Layout::from_size_align(min_cap, eff_align).expect("block layout overflow");
+    let layout = Layout::from_size_align(min_cap, align).expect("block layout overflow");
     let block = alloc_or_oom(&block_alloc, layout);
     let data = block.cast::<u8>();
+    // #[gamma::skip(expr.decrement, expr.increment, tag = "boundary-unreachable", reason = "Clamping single allocations at BlockSize::MAX (4 GiB) is unreachable in tests.")]
     let usable_len = block.len().min(BlockSize::MAX as usize);
     let header = Box::new(AllocOutOfLineHeader {
         raw: RawBlockHeader::new(release_alloc_out_of_line::<A>),
@@ -629,4 +649,21 @@ pub(crate) fn box_raw_owner<T: Send + 'static>(owner: T) -> BlockHandle {
     let raw_block = NonNull::from(Box::leak(boxed));
     // SAFETY: `raw` is at offset 0 of `#[repr(C)]` `OwnerBlock<T>`.
     unsafe { BlockHandle::from_raw_header(raw_block.cast::<RawBlockHeader>()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe fn noop_release(_: NonNull<RawBlockHeader>) {}
+
+    #[test]
+    fn raw_block_header_reset_restores_refcount_to_one() {
+        let header = RawBlockHeader::new(noop_release);
+        header.rc.store(0, Ordering::Relaxed);
+        assert_eq!(header.ref_count(), 0);
+        // SAFETY: Test holds exclusive ownership of `header`.
+        unsafe { header.reset() };
+        assert_eq!(header.ref_count(), 1);
+    }
 }

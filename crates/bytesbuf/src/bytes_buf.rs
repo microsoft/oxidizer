@@ -85,6 +85,7 @@ pub struct BytesBuf<A: Allocator + Clone + Send + 'static = Global> {
 }
 
 #[track_caller]
+// #[gamma::skip(fn_value.unit, parameter.default_shadow, tag = "boundary-unreachable", reason = "Exceeding usize::MAX total buffer capacity is unreachable on 64-bit test targets.")]
 fn assert_capacity_within_bounds(len: usize, available: usize) {
     assert!(
         len.checked_add(available).is_some(),
@@ -203,6 +204,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     #[must_use]
     #[inline]
     pub fn from_slice_in(bytes: &[u8], alloc: A) -> Self {
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "with_capacity_in(0, alloc) also returns Self::new_in(alloc) without allocating.")]
         if bytes.is_empty() {
             return Self::new_in(alloc);
         }
@@ -213,10 +215,13 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
 
     #[inline]
     fn with_capacity_with_max_span_in<const MAX_SPAN: BlockSize>(capacity: usize, alloc: A) -> Self {
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "NonZero::new(0) is None and falls through to buf.reserve(0), which returns immediately without allocating.")]
         if capacity == 0 {
             return Self::new_in(alloc);
         }
+        // #[gamma::skip(fallback.unwrap_or_to_default, expr.decrement, expr.increment, tag = "boundary-unreachable", reason = "Clamping single span capacity at BlockSize::MAX (4 GiB) is unreachable in tests, and fallback defaults to buf.reserve.")]
         let max_span = (MAX_SPAN as usize).min(preferred_block_size_of(&alloc).unwrap_or(BlockSize::MAX as usize));
+        // #[gamma::skip(relational.le_to_lt, expr.increment, tag = "optimization", reason = "Single-span fast path falls back to buf.reserve with identical observable semantics.")]
         if capacity <= max_span
             && let Ok(cap_u32) = BlockSize::try_from(capacity)
             && let Some(cap_nz) = NonZero::new(cap_u32)
@@ -251,7 +256,9 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     #[inline]
     pub fn with_capacity_aligned_in(capacity: usize, align: usize, alloc: A) -> Self {
         let mut buf = Self::new_in(alloc);
+        // #[gamma::skip(cond.always_true, relational.gt_to_ge, tag = "equivalent", reason = "reserve_aligned(0, align) validates align.is_power_of_two() and returns without allocating.")]
         if capacity > 0 {
+            // #[gamma::skip(expr.increment, tag = "non-contractual", reason = "Allocating at least capacity bytes satisfies the with_capacity_aligned_in contract.")]
             buf.reserve_aligned(capacity, align);
         } else {
             assert!(align.is_power_of_two(), "alignment must be a power of two (got {align})");
@@ -313,6 +320,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         len: usize,
         alloc: A,
     ) -> Self {
+        // #[gamma::skip(relational.le_to_lt, expr.increment, tag = "optimization", reason = "Single-chunk fast path falls through to the chunking loop producing an identical span builder.")]
         if len <= MAX_CHUNK as usize
             && let Ok(len_u32) = BlockSize::try_from(len)
         {
@@ -344,6 +352,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             // SAFETY: Disjoint sub-region `[offset, offset + chunk)` of caller's exclusive buffer.
             builders.push(unsafe { SpanBuilder::new(chunk_ptr, chunk_nz, handle.clone()) });
             offset += chunk;
+            // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, tag = "oom", reason = "Not decrementing remaining causes an unbounded allocation loop and OOM.")]
             remaining -= chunk;
         }
         drop(handle);
@@ -408,10 +417,13 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     /// Panics if total buffer capacity would exceed `usize::MAX`.
     #[inline]
     pub fn reserve(&mut self, additional: usize) {
+        // #[gamma::skip(relational.le_to_lt, tag = "equivalent", reason = "When additional == self.available, deficit is 0 so reserve_deficit_fields performs zero allocations.")]
         if additional <= self.available {
             return;
         }
+        // #[gamma::skip(arith.sub_to_add, tag = "non-contractual", reason = "Over-allocating spare capacity satisfies the at-least-additional contract.")]
         let deficit = additional - self.available;
+        // #[gamma::skip(literal.bool_flip, tag = "non-contractual", reason = "Exact vs geometric growth sizing is an internal allocation tuning choice.")]
         Self::reserve_deficit_fields(
             &mut self.span_builders_reversed,
             &mut self.available,
@@ -433,9 +445,11 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     /// Panics if `min_contiguous > u32::MAX` or total buffer capacity would exceed `usize::MAX`.
     #[inline]
     pub fn reserve_contiguous(&mut self, min_contiguous: usize) {
+        // #[gamma::skip(logical.or_remove_left, tag = "equivalent", reason = "first_unfilled_len() is always >= 0, so min_contiguous == 0 is subsumed by the >= check.")]
         if min_contiguous == 0 || self.first_unfilled_len() >= min_contiguous {
             return;
         }
+        // #[gamma::skip(expr.decrement, expr.increment, tag = "non-contractual", reason = "Block rounding provides at least min_contiguous bytes for +-1 on the block request.")]
         let cap_u32 = BlockSize::try_from(min_contiguous).expect("reserve_contiguous requires min_contiguous <= u32::MAX");
         let cap_nz = NonZero::new(cap_u32).expect("checked nonzero above");
         let builder = allocate_span_builder(cap_nz, DEFAULT_ALIGN, &self.alloc);
@@ -464,6 +478,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
                 return;
             }
         }
+        // #[gamma::skip(expr.increment, tag = "non-contractual", reason = "Allocating at least min_bytes bytes satisfies the reserve_aligned contract.")]
         let cap_u32 = BlockSize::try_from(min_bytes).expect("reserve_aligned requires min_bytes <= u32::MAX");
         let cap_nz = NonZero::new(cap_u32).expect("checked nonzero above");
         let builder = allocate_span_builder(cap_nz, align, &self.alloc);
@@ -482,10 +497,13 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     /// Panics if total buffer capacity would exceed `usize::MAX`.
     #[inline]
     pub fn reserve_in<B: Allocator + Clone + Send + 'static>(&mut self, additional: usize, alloc: &B) {
+        // #[gamma::skip(cond.always_false, relational.le_to_lt, tag = "equivalent", reason = "When additional <= self.available, deficit is 0 (or saturates) and reserve_deficit_fields allocates nothing when additional == available; additional < available is guarded by callers.")]
         if additional <= self.available {
             return;
         }
+        // #[gamma::skip(arith.sub_to_add, tag = "non-contractual", reason = "Over-allocating spare capacity satisfies the at-least-additional contract.")]
         let deficit = additional - self.available;
+        // #[gamma::skip(expr.decrement, expr.increment, literal.bool_flip, tag = "non-contractual", reason = "Block rounding and geometric flag are internal allocation sizing choices.")]
         Self::reserve_deficit_fields(
             &mut self.span_builders_reversed,
             &mut self.available,
@@ -507,6 +525,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     fn push_front_builder(&mut self, builder: SpanBuilder) {
         let added = builder.remaining_capacity();
         let new_available = self.available.checked_add(added).expect("buffer capacity cannot exceed usize::MAX");
+        // #[gamma::skip(call.replace_with_default, stmt.delete_call, tag = "boundary-unreachable", reason = "Exceeding usize::MAX total capacity is unreachable in tests.")]
         assert_capacity_within_bounds(self.len, new_available);
 
         if let Some(unfrozen) = self.span_builders_reversed.last().and_then(|b| NonZero::new(b.len())) {
@@ -517,6 +536,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     }
 
     #[cold]
+    // #[gamma::skip(parameter.default_shadow, tag = "non-contractual", reason = "len and geometric only influence internal growth sizing and unreachable usize::MAX bounds check.")]
     fn reserve_deficit_fields<B: Allocator + Clone + Send + 'static>(
         span_builders_reversed: &mut SmallVec<[SpanBuilder; MAX_INLINE_SPANS]>,
         available: &mut usize,
@@ -527,16 +547,19 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         geometric: bool,
     ) {
         let cap = len.wrapping_add(*available);
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, logical.and_remove_left, logical.and_remove_right, logical.and_to_or, relational.gt_to_ge, relational.gt_to_lt, literal.int_increment, iter.max_to_min, iter.min_to_max, expr.decrement, expr.increment, tag = "non-contractual", reason = "Geometric growth step sizing is an internal allocation tuning heuristic.")]
         let mut target = if geometric && cap > 0 {
             deficit.max(cap.min(MAX_GROWTH_STEP))
         } else {
             deficit
         };
 
+        // #[gamma::skip(expr.decrement, expr.increment, tag = "boundary-unreachable", reason = "Clamping single span capacity at BlockSize::MAX (4 GiB) is unreachable in tests.")]
         let max_span = preferred_block_size_of(alloc).map_or(BlockSize::MAX as usize, |limit| limit.min(BlockSize::MAX as usize));
         let mut new_builders: SmallVec<[SpanBuilder; 4]> = SmallVec::new_const();
         let mut added = 0usize;
 
+        // #[gamma::skip(literal.int_increment, tag = "non-contractual", reason = "Single-block allocations round up to >= 1 KiB so target never finishes at exactly 1 unless capped.")]
         while target > 0 {
             let chunk = target.min(max_span);
             #[expect(clippy::cast_possible_truncation, reason = "clamped to BlockSize::MAX above")]
@@ -545,10 +568,12 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             let got = builder.remaining_capacity();
             added = added.checked_add(got).expect("buffer capacity cannot exceed usize::MAX");
             new_builders.push(builder);
+            // #[gamma::skip(stmt.delete_assign, tag = "oom", reason = "Not decrementing target causes an unbounded allocation loop and OOM.")]
             target = target.saturating_sub(got);
         }
 
         let new_available = available.checked_add(added).expect("buffer capacity cannot exceed usize::MAX");
+        // #[gamma::skip(call.replace_with_default, stmt.delete_call, expr.increment, tag = "boundary-unreachable", reason = "Exceeding usize::MAX total capacity is unreachable in tests.")]
         assert_capacity_within_bounds(len, new_available);
         *available = new_available;
 
@@ -562,7 +587,9 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         debug_assert!(needed > self.available);
         // Start streaming auto-growth at >= 1 KiB so repeated small `put_*` calls do not
         // fragment into sub-kilobyte spans.
+        // #[gamma::skip(arith.sub_to_add, literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, tag = "non-contractual", reason = "The 1 KiB minimum streaming growth step is an internal allocation sizing heuristic.")]
         let deficit = (needed - self.available).max(1024);
+        // #[gamma::skip(literal.bool_flip, tag = "non-contractual", reason = "Geometric growth flag is an internal allocation sizing heuristic.")]
         Self::reserve_deficit_fields(
             &mut self.span_builders_reversed,
             &mut self.available,
@@ -582,12 +609,12 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
 
         let bytes_len = bytes.len();
         let new_len = self.len.checked_add(bytes_len).expect("buffer capacity cannot exceed usize::MAX");
+        // #[gamma::skip(call.replace_with_default, stmt.delete_call, tag = "boundary-unreachable", reason = "Exceeding usize::MAX total capacity is unreachable in tests.")]
         assert_capacity_within_bounds(new_len, self.available);
 
         let transferred_identity = if self.is_empty() {
             bytes.take_identity()
         } else {
-            self.identity.clear();
             BufferIdentity::empty_transfer()
         };
 
@@ -604,9 +631,11 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
 
     /// Fast path for small writes fitting completely inside the first unfilled slice.
     #[inline]
+    // #[gamma::skip(fn_value.bool_false, tag = "optimization", reason = "Returning false delegates to put_slice_slow which performs the identical write.")]
     pub(crate) fn put_small(&mut self, src: &[u8]) -> bool {
         if let Some(builder) = self.span_builders_reversed.last_mut() {
             let dst = builder.unfilled_slice_mut();
+            // #[gamma::skip(cond.always_false, relational.ge_to_gt, tag = "optimization", reason = "Declining the fast path delegates to put_slice_slow with identical behavior.")]
             if dst.len() >= src.len() {
                 // SAFETY: `dst` has at least `src.len()` writable bytes.
                 unsafe {
@@ -650,11 +679,14 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     #[must_use]
     #[inline]
     pub fn into_view(mut self) -> BytesView {
+        // #[gamma::skip(cond.always_false, tag = "optimization", reason = "Empty buffers produce an identical empty BytesView on the general path.")]
         if self.len == 0 {
+            // #[gamma::skip(return_value.default, tag = "equivalent", reason = "BytesView::default delegates to BytesView::new.")]
             return BytesView::new();
         }
 
         // Fast path: 99% of single-chunk buffers have no frozen spans and one active builder.
+        // #[gamma::skip(logical.and_remove_right, relational.eq_to_ne, literal.int_decrement, literal.int_increment, tag = "optimization", reason = "Single-builder fast path falls back to the general path producing an identical BytesView.")]
         if self.frozen_spans.is_empty()
             && self.span_builders_reversed.len() == 1
             && let Some(last) = self.span_builders_reversed.pop()
@@ -762,6 +794,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         if len > self.len() {
             return None;
         }
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Falling through with len == 0 detaches zero spans and returns an identical empty BytesView.")]
         if len == 0 {
             return Some(BytesView::new());
         }
@@ -800,14 +833,11 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
 
         for span in &self.frozen_spans {
             let span_len = span.len();
-            if span_len as usize <= len {
-                detach_complete_frozen_spans = detach_complete_frozen_spans.wrapping_add(1);
-                len = len.checked_sub(span_len as usize).expect("guarded by <= check");
-                if len != 0 {
-                    continue;
-                }
+            if span_len as usize > len {
+                break;
             }
-            break;
+            detach_complete_frozen_spans = detach_complete_frozen_spans.wrapping_add(1);
+            len = len.checked_sub(span_len as usize).expect("guarded by <= check");
         }
 
         ConsumeManifest {
@@ -845,6 +875,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         if count > self.remaining_capacity() {
             return None;
         }
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Falling through with count == 0 drains zero builders and returns an identical empty BytesBuf.")]
         if count == 0 {
             return Some(Self::new_in(self.alloc.clone()));
         }
@@ -855,6 +886,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
 
         for span_builder in &self.span_builders_reversed {
             if !span_builder.is_empty() {
+                // #[gamma::skip(loop.break_to_continue, tag = "equivalent", reason = "Only the final logical front builder (.last()) can be non-empty, so continue ends the loop identically to break.")]
                 break;
             }
             let cap = span_builder.remaining_capacity();
@@ -1131,12 +1163,14 @@ impl<A: Allocator + Clone + Send + 'static> VectoredWrite<'_, A> {
         }
 
         let mut remaining = bytes_written;
+        // #[gamma::skip(relational.gt_to_ge, literal.int_increment, tag = "timeout", reason = "Replacing remaining > 0 with >= 0 loops infinitely on commit.")]
         while remaining > 0 {
             let span_builder = self
                 .buf
                 .span_builders_reversed
                 .last_mut()
                 .expect("remaining_capacity guarantees a span builder exists");
+            // #[gamma::skip(expr.decrement, tag = "timeout", reason = "Committing remaining - 1 leaves 1 byte uncommitted in an infinite loop.")]
             let to_commit = span_builder.remaining_capacity().min(remaining);
             // SAFETY: Forwarding caller initialization contract.
             unsafe { self.buf.advance(to_commit) };
@@ -1158,6 +1192,7 @@ impl<'a, A: Allocator + Clone + Send + 'static> Iterator for Remaining<'a, A> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let idx = self.next_span_builder_index?;
+        // #[gamma::skip(stmt.delete_assign, expr.decrement, literal.int_decrement, tag = "timeout", reason = "Failing to advance next_span_builder_index makes Remaining an infinite iterator.")]
         self.next_span_builder_index = Some(idx.wrapping_add(1));
         if self.next_span_builder_index == Some(self.buf.span_builders_reversed.len()) {
             self.next_span_builder_index = None;
@@ -1178,7 +1213,9 @@ impl<'a, A: Allocator + Clone + Send + 'static> Iterator for Remaining<'a, A> {
         if let Some(max_len) = self.max_len {
             let constrained_len = uninit_slice_mut.len().min(max_len);
             let remaining = max_len.wrapping_sub(constrained_len);
+            // #[gamma::skip(cond.always_false, literal.int_increment, tag = "equivalent", reason = "The next call observes max_len == Some(0), computes constrained_len == 0, and returns None identically.")]
             if remaining == 0 {
+                // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "The next call observes max_len == Some(0), computes constrained_len == 0, and returns None identically.")]
                 self.next_span_builder_index = None;
             }
             self.max_len = Some(remaining);
@@ -1220,18 +1257,23 @@ mod tests {
             }
         }
 
-        let layout = Layout::from_size_align(10, 1).unwrap();
+        let layout = Layout::from_size_align(9, 1).unwrap();
         let ptr = Global.allocate(layout).unwrap().cast::<u8>();
         let handle = box_raw_owner(RawAlloc { ptr, layout });
-        // SAFETY: `ptr..ptr+10` is exclusively owned by `handle` for the lifetime of the buffer.
-        let mut buf = unsafe { BytesBuf::from_handle_region_with_limit::<4>(handle, ptr, 10, Global) };
-        assert_eq!(buf.remaining_capacity(), 10);
+        // SAFETY: `ptr..ptr+9` is exclusively owned by `handle` for the lifetime of the buffer.
+        let mut buf = unsafe { BytesBuf::from_handle_region_with_limit::<4>(handle, ptr, 9, Global) };
+        assert_eq!(buf.remaining_capacity(), 9);
         assert_eq!(buf.first_unfilled_slice().len(), 4);
-        buf.put_slice(b"0123456789");
+        assert_eq!(buf.first_unfilled_slice().as_ptr().cast::<u8>(), ptr.as_ptr());
+        // Consuming from an unfrozen front builder proves `frozen` was initialized to 0.
+        buf.put_slice(b"01");
+        assert_eq!(buf.consume(1), b"0");
+        buf.put_slice(b"2345678");
         assert_eq!(buf.remaining_capacity(), 0);
+        assert_eq!(buf.consume(4), b"1234");
         let view = buf.into_view();
-        assert_eq!(view, b"0123456789");
-        assert_eq!(view.slices().len(), 3);
+        assert_eq!(view, b"5678");
+        assert_eq!(view.slices().len(), 2);
 
         // Also exercise the single-span fast path (`len <= MAX_CHUNK`) on the same instantiation.
         let small_layout = Layout::from_size_align(3, 1).unwrap();
@@ -1242,8 +1284,11 @@ mod tests {
         });
         // SAFETY: `small_ptr..small_ptr+3` is exclusively owned by `small_handle`.
         let mut small_buf = unsafe { BytesBuf::from_handle_region_with_limit::<4>(small_handle, small_ptr, 3, Global) };
-        small_buf.put_slice(b"xyz");
-        assert_eq!(small_buf.into_view(), b"xyz");
+        // Consuming before filling proves `frozen` was initialized to 0 on the fast path too.
+        small_buf.put_slice(b"xy");
+        assert_eq!(small_buf.consume(1), b"x");
+        small_buf.put_slice(b"z");
+        assert_eq!(small_buf.into_view(), b"yz");
     }
 
     #[test]

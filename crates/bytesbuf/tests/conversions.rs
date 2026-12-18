@@ -41,6 +41,7 @@ fn vec_box_string_and_bytes_zero_copy_conversions() {
 #[test]
 fn bytes_buf_implements_buf_mut_and_view_implements_buf() {
     let mut buf = BytesBuf::with_capacity(64);
+    assert_eq!(BufMut::remaining_mut(&buf), buf.remaining_capacity());
     BufMut::put_u32(&mut buf, 0xCAFE_BABE);
     BufMut::put_slice(&mut buf, b"ok");
     let mut view = buf.into_view();
