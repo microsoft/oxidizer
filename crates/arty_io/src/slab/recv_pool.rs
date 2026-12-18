@@ -5,14 +5,14 @@
 //! and [`bytesbuf::raw::RawBlockHeader`].
 
 use std::fmt;
-use std::mem;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-use super::pinned::PinnedSlabPool;
+use bytesbuf::BytesBuf;
 use bytesbuf::raw::RawBlockHeader;
-use bytesbuf::{BytesBuf, BytesView};
+
+use super::pinned::PinnedSlabPool;
 
 /// Per-slot intrusive header linking a `bytesbuf::RawBlockHeader` directly to a
 /// [`PinnedSlabPool`] slot index.
@@ -124,7 +124,9 @@ impl RecvPool {
         unsafe {
             slot_header.header.reset();
         }
-        let header_ptr = NonNull::from(&slot_header.header);
+        // Derive provenance from the full `SlotHeader` so `release_slot` can legally
+        // cast back to `SlotHeader` and read `inner` / `slot_index` under Stacked Borrows.
+        let header_ptr = NonNull::from(slot_header).cast::<RawBlockHeader>();
 
         // SAFETY:
         // - `header_ptr` points to `self.inner.headers[slot_index].header`,
@@ -146,91 +148,6 @@ impl RecvPool {
     pub fn acquire_buf_or_global(&self) -> BytesBuf {
         self.try_acquire_buf()
             .unwrap_or_else(|| BytesBuf::with_capacity(self.inner.pool.slot_size()))
-    }
-
-    /// Acquires one pre-initialized pinned slot directly as a writable `&mut [u8]`
-    /// for readiness APIs (`mio::net::TcpStream::read`, `mio::net::UdpSocket::recv_from`)
-    /// without per-read `memset(0)`.
-    ///
-    /// Sound because [`PinnedRegion`](super::PinnedRegion) allocates OS-zeroed pages
-    /// (`VirtualAlloc(MEM_COMMIT)` / `mmap(MAP_ANONYMOUS)`) and slots are never
-    /// de-initialized.
-    #[inline]
-    pub(crate) fn try_acquire_init_slot(&self) -> Option<RecvPoolInitSlot> {
-        let slot_index = self.inner.pool.try_acquire_raw_index()?;
-        let data_ptr = self.inner.pool.slot_ptr(slot_index);
-
-        let inner_raw = Arc::into_raw(Arc::clone(&self.inner)).cast_mut();
-        debug_assert_eq!(inner_raw, self.inner.headers[slot_index as usize].inner.load(Ordering::Relaxed));
-
-        let slot_header = &self.inner.headers[slot_index as usize];
-        // SAFETY: `slot_index` was just popped exclusively from `PinnedSlabPool`.
-        unsafe {
-            slot_header.header.reset();
-        }
-        Some(RecvPoolInitSlot {
-            header: NonNull::from(&slot_header.header),
-            ptr: data_ptr,
-            len: self.inner.pool.slot_size(),
-        })
-    }
-}
-
-/// Exclusively owned, already-initialized [`RecvPool`] slot for zero-`memset`
-/// readiness reads (`mio`). Automatically returns the slot on drop if not converted.
-pub(crate) struct RecvPoolInitSlot {
-    header: NonNull<RawBlockHeader>,
-    ptr: NonNull<u8>,
-    len: usize,
-}
-
-// SAFETY: Slot is uniquely owned and backed by `Arc<RecvPoolInner>` kept alive via `header`.
-unsafe impl Send for RecvPoolInitSlot {}
-
-impl RecvPoolInitSlot {
-    #[inline]
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: `PinnedRegion` pages are OS-zeroed at allocation and never de-initialized;
-        // `&mut self` guarantees exclusive access to `[ptr, ptr + len)`.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
-    }
-
-    #[inline]
-    pub(crate) fn into_buf(self, filled: usize) -> BytesBuf {
-        debug_assert!(filled <= self.len);
-        let header = self.header;
-        let ptr = self.ptr;
-        let len = self.len;
-        mem::forget(self);
-        // SAFETY: `header` has rc == 1 and owns the slot until final `bytesbuf` drop calls `release_slot`.
-        let mut buf = unsafe { BytesBuf::from_raw_header_mut(header, ptr, len) };
-        // SAFETY: Caller filled `filled` bytes into `[ptr, ptr + filled)`.
-        unsafe {
-            buf.advance(filled);
-        }
-        buf
-    }
-
-    #[inline]
-    pub(crate) fn into_view(self, filled: usize) -> BytesView {
-        debug_assert!(filled <= self.len);
-        if filled == 0 {
-            return BytesView::new();
-        }
-        let header = self.header;
-        let ptr = self.ptr;
-        mem::forget(self);
-        // SAFETY: `header` has rc == 1 and `[ptr, ptr + filled)` contains initialized immutable bytes.
-        unsafe { BytesView::from_raw_header(header, ptr, filled) }
-    }
-}
-
-impl Drop for RecvPoolInitSlot {
-    fn drop(&mut self) {
-        // SAFETY: Slot was not transferred into `BytesBuf`/`BytesView`; release back to `RecvPool`.
-        unsafe {
-            release_slot(self.header);
-        }
     }
 }
 

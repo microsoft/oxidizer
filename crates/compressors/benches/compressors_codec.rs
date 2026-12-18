@@ -32,7 +32,6 @@ use criterion::{BenchmarkId, Criterion, Throughput};
 /// Sizes chosen to bracket real traffic: a small API response, a page, and a large document.
 const SIZES: [usize; 3] = [1024, 64 * 1024, 1024 * 1024];
 
-
 /// Builds a payload that compresses like real data rather than like a repeated string.
 ///
 /// A repeated token collapses to a handful of bytes at every level, which hides the differences

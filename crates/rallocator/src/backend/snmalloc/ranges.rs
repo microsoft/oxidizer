@@ -83,13 +83,7 @@ impl CommittedCache {
         Some((entry.address, entry.size))
     }
 
-    fn reap_expired(
-        &mut self,
-        now: Instant,
-        budget: usize,
-        out: &mut [(usize, usize); MAX_DECOMMITS_PER_EVENT],
-        out_len: &mut usize,
-    ) {
+    fn reap_expired(&mut self, now: Instant, budget: usize, out: &mut [(usize, usize); MAX_DECOMMITS_PER_EVENT], out_len: &mut usize) {
         while *out_len < budget && self.len > 0 {
             let oldest = self.entries[self.head];
             let expired = oldest
@@ -146,6 +140,26 @@ impl CommittedCache {
         evicted_len: &mut usize,
     ) -> bool {
         if size > COMMITTED_CACHE_MAX_BLOCK {
+            self.reap_expired(now, MAX_DECOMMITS_PER_EVENT.saturating_sub(1), evicted, evicted_len);
+            return false;
+        }
+        // Check upfront whether evicting up to `MAX_DECOMMITS_PER_EVENT` entries can actually
+        // make room for `size`. If not, reserve 1 syscall from the budget for the incoming range
+        // that `global_free` will decommit itself so total decommits never exceed `MAX_DECOMMITS_PER_EVENT`.
+        let mut projected_bytes = self.bytes;
+        let mut projected_len = self.len;
+        let mut can_fit = projected_len < COMMITTED_CACHE_SLOTS && projected_bytes.saturating_add(size) <= COMMITTED_CACHE_MAX_BYTES;
+        if !can_fit {
+            for offset in 0..self.len.min(MAX_DECOMMITS_PER_EVENT) {
+                projected_bytes = projected_bytes.saturating_sub(self.entries[self.slot(offset)].size);
+                projected_len -= 1;
+                if projected_len < COMMITTED_CACHE_SLOTS && projected_bytes.saturating_add(size) <= COMMITTED_CACHE_MAX_BYTES {
+                    can_fit = true;
+                    break;
+                }
+            }
+        }
+        if !can_fit {
             self.reap_expired(now, MAX_DECOMMITS_PER_EVENT.saturating_sub(1), evicted, evicted_len);
             return false;
         }
@@ -1184,6 +1198,18 @@ mod tests {
         assert_eq!(cache.take(1 << 20, t_expired, &mut evicted, &mut evicted_len), 0);
         assert_eq!(evicted_len, MAX_DECOMMITS_PER_EVENT);
         assert_eq!(cache.len, 2);
+
+        // When an incoming range cannot fit even after `MAX_DECOMMITS_PER_EVENT` evictions,
+        // `insert` must reserve 1 decommit from the per-event budget for the rejected range itself.
+        let mut tight = CommittedCache::new();
+        for i in 0..16usize {
+            evicted_len = 0;
+            assert!(tight.insert((i + 1) << 26, 4 << 20, t0, &mut evicted, &mut evicted_len));
+        }
+        assert_eq!(tight.bytes, COMMITTED_CACHE_MAX_BYTES);
+        evicted_len = 0;
+        assert!(!tight.insert(99 << 26, 16 << 20, t_expired, &mut evicted, &mut evicted_len));
+        assert!(evicted_len <= MAX_DECOMMITS_PER_EVENT.saturating_sub(1));
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))] // Test subprocess orchestration; allocator behavior remains measured inside the child.

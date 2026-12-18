@@ -455,10 +455,10 @@ pub(crate) fn declared_body_length(headers: &HeaderMap) -> Option<u64> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::alloc::{AllocError, Allocator, Global, Layout};
     use std::collections::VecDeque;
     use std::future::poll_fn;
     use std::panic::{RefUnwindSafe, UnwindSafe};
-    use std::alloc::{AllocError, Allocator, Global, Layout};
     use std::pin::Pin;
     use std::ptr::NonNull;
     use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};

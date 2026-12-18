@@ -142,22 +142,15 @@ impl File {
     /// Opens a file with the given [`OpenOptions`].
     pub fn open(cx: &Context, path: impl AsRef<Path>, opts: OpenOptions) -> io::Result<Self> {
         let path = path.as_ref();
-        let backend = if opts.direct_io == DirectIo::Require {
-            #[cfg(windows)]
-            {
-                FileBackend::Iocp
-            }
-            #[cfg(target_os = "linux")]
-            {
-                crate::resolved_file_backend(cx)?
-            }
-            #[cfg(not(any(windows, target_os = "linux")))]
-            {
-                FileBackend::BlockingPool
-            }
+        let resolved = crate::resolved_file_backend(cx)?;
+        #[cfg(windows)]
+        let backend = if opts.direct_io == DirectIo::Require && resolved == FileBackend::IoRing {
+            FileBackend::Iocp
         } else {
-            crate::resolved_file_backend(cx)?
+            resolved
         };
+        #[cfg(not(windows))]
+        let backend = resolved;
 
         let inner = match backend {
             #[cfg(windows)]
@@ -172,6 +165,12 @@ impl File {
                 FileInner::Iocp(IocpFile::open(win, path, opts)?)
             }
             FileBackend::BlockingPool => {
+                if opts.direct_io == DirectIo::Require {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "DirectIo::Require is not supported on FileBackend::BlockingPool",
+                    ));
+                }
                 let mut std_opts = StdOpenOptions::new();
                 std_opts
                     .read(opts.read)
@@ -187,6 +186,12 @@ impl File {
             }
             #[cfg(not(windows))]
             FileBackend::Auto => {
+                if opts.direct_io == DirectIo::Require {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "DirectIo::Require is not supported on FileBackend::BlockingPool",
+                    ));
+                }
                 let mut std_opts = StdOpenOptions::new();
                 std_opts
                     .read(opts.read)

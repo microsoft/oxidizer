@@ -18,11 +18,7 @@ async fn main() {
     let l2 = Cache::builder::<bytesbuf::BytesView, bytesbuf::BytesView>(clock.clone()).memory();
 
     // L1: typed cache with serialization boundary to L2
-    let cache = Cache::builder::<String, String>(clock)
-        .memory()
-        .serialize()
-        .fallback(l2)
-        .build();
+    let cache = Cache::builder::<String, String>(clock).memory().serialize().fallback(l2).build();
 
     let key = "greeting".to_string();
 

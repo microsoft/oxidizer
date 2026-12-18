@@ -449,8 +449,18 @@ impl Pump {
                     budget
                 };
                 if operation == Operation::Flush {
-                    // flate2 sync-flush needs at least `MIN_FLUSH_OUTPUT` contiguous bytes.
-                    self.output.reserve_contiguous(engine_budget);
+                    // Only require contiguity for `MIN_FLUSH_OUTPUT` so an existing spare tail
+                    // larger than `MIN_FLUSH_OUTPUT` is reused instead of pushing a fresh block
+                    // on every small flush.
+                    if self.output.first_unfilled_slice().len() < MIN_FLUSH_OUTPUT {
+                        // Discard unusable tiny spare tail before reserving a fresh block so
+                        // repeated small flushes never accumulate dead spare blocks.
+                        let stale_spare = self.output.remaining_capacity();
+                        if stale_spare > 0 {
+                            drop(self.output.split_off_remaining(stale_spare));
+                        }
+                        self.output.reserve_contiguous(engine_budget);
+                    }
                 } else {
                     self.output.reserve(engine_budget);
                 }
@@ -1614,5 +1624,58 @@ mod tests {
                 "maximum {maximum} and ceiling {buffered} must stop at the tighter bound"
             );
         }
+    }
+
+    #[test]
+    fn repeated_small_flushes_reuse_output_spare_capacity() {
+        use std::alloc::{AllocError, Allocator, Global, Layout};
+        use std::ptr::NonNull;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use bytesbuf::alloc::DynAllocator;
+
+        #[derive(Clone)]
+        struct CountingAlloc(Arc<AtomicUsize>);
+
+        // SAFETY: Delegates directly to `Global` while counting allocations.
+        unsafe impl Allocator for CountingAlloc {
+            fn allocate(&self, layout: Layout) -> std::result::Result<NonNull<[u8]>, AllocError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Global.allocate(layout)
+            }
+
+            unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                // SAFETY: Forwarding caller contract to `Global`.
+                unsafe { Global.deallocate(ptr, layout) };
+            }
+        }
+
+        let allocs = Arc::new(AtomicUsize::new(0));
+        let mut pump = Pump::new(DynAllocator::new(CountingAlloc(Arc::clone(&allocs))), chunk(256));
+        let mut codec = Passthrough::default();
+        let mut out = Vec::new();
+
+        for _ in 0..32 {
+            pump.push(BytesView::from_static(b"hi")).unwrap();
+            pump.flush().unwrap();
+            loop {
+                match pump.pull(&mut codec, Destination::Stream).unwrap() {
+                    Output::Data(data) => out.extend_from_slice(&data.to_vec()),
+                    Output::Progress => {}
+                    Output::NeedInput => break,
+                    Output::Done => unreachable!(),
+                }
+            }
+        }
+
+        assert_eq!(out, b"hi".repeat(32));
+        // 32 small flushes produce 64 bytes total and must reuse the initial block's spare tail
+        // rather than allocating a fresh block on every flush.
+        assert!(
+            allocs.load(Ordering::Relaxed) <= 2,
+            "expected spare tail reuse across small flushes, saw {} allocations",
+            allocs.load(Ordering::Relaxed)
+        );
     }
 }

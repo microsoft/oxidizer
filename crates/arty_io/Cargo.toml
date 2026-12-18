@@ -13,12 +13,15 @@ authors.workspace = true
 license.workspace = true
 homepage.workspace = true
 
+[package.metadata.cargo_check_external_types]
+allowed_external_types = ["*"]
+
 [dependencies]
-arty = { path = "../arty", features = ["rt"] }
-arty_io_core = { path = "../arty_io_core" }
-arty_mio = { path = "../arty_mio" }
-bytesbuf = { path = "../bytesbuf" }
-bytesbuf_io = { path = "../bytesbuf_io" }
+arty = { workspace = true, features = ["rt"] }
+arty_io_core = { workspace = true }
+arty_mio = { workspace = true }
+bytesbuf = { workspace = true, features = ["std"] }
+bytesbuf_io = { workspace = true }
 mio = { workspace = true, features = ["net", "os-poll"] }
 parking_lot = { workspace = true }
 smallvec = { workspace = true }

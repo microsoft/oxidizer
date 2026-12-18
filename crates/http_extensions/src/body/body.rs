@@ -910,7 +910,6 @@ mod tests {
 
     #[test]
     fn collect_with_limit_stream_error() {
-
         let error_stream = futures::stream::iter(vec![
             Ok(BytesView::copied_from_slice(b"valid data")),
             Err(HttpError::validation("stream error")),

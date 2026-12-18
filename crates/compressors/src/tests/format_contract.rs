@@ -700,10 +700,7 @@ macro_rules! format_contract {
 
                 let shared = Resources::new();
                 let input = view(&payload());
-                let baseline = run(
-                    &mut build(&Resources::new().with_pool_capacity(0)),
-                    &input,
-                );
+                let baseline = run(&mut build(&Resources::new().with_pool_capacity(0)), &input);
 
                 // Prime the pool so there is exactly one idle engine for two codecs to want.
                 drop(run(&mut build(&shared), &input));

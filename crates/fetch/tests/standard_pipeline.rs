@@ -76,20 +76,20 @@ fn create_per_host_client(calls: Calls) -> HttpClient {
 
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
     HttpClient::builder_fake(handler, FakeDeps::with_clock(&clock, Sink::noop()))
-    .standard_pipeline(|pipeline, _| {
-        pipeline
-            // Large timeouts keep auto-advance from firing before the test completes.
-            .total_timeout(|t| t.timeout(Duration::MAX))
-            .attempt_timeout(|t| t.timeout(Duration::MAX))
-            .retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::from_millis(1)))
-            .breaker(|breaker| {
-                breaker
-                    .min_throughput(5)
-                    .failure_threshold(0.5)
-                    .break_duration(Duration::from_mins(1))
-            })
-    })
-    .build()
+        .standard_pipeline(|pipeline, _| {
+            pipeline
+                // Large timeouts keep auto-advance from firing before the test completes.
+                .total_timeout(|t| t.timeout(Duration::MAX))
+                .attempt_timeout(|t| t.timeout(Duration::MAX))
+                .retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::from_millis(1)))
+                .breaker(|breaker| {
+                    breaker
+                        .min_throughput(5)
+                        .failure_threshold(0.5)
+                        .break_duration(Duration::from_mins(1))
+                })
+        })
+        .build()
 }
 
 /// Creates a client where every request returns the given status code.
@@ -101,19 +101,19 @@ fn create_uniform_client(status: StatusCode, calls: Calls) -> HttpClient {
 
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
     HttpClient::builder_fake(handler, FakeDeps::with_clock(&clock, Sink::noop()))
-    .standard_pipeline(|pipeline, _| {
-        pipeline
-            .total_timeout(|t| t.timeout(Duration::MAX))
-            .attempt_timeout(|t| t.timeout(Duration::MAX))
-            .retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::from_millis(1)))
-            .breaker(|breaker| {
-                breaker
-                    .min_throughput(5)
-                    .failure_threshold(0.5)
-                    .break_duration(Duration::from_mins(1))
-            })
-    })
-    .build()
+        .standard_pipeline(|pipeline, _| {
+            pipeline
+                .total_timeout(|t| t.timeout(Duration::MAX))
+                .attempt_timeout(|t| t.timeout(Duration::MAX))
+                .retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::from_millis(1)))
+                .breaker(|breaker| {
+                    breaker
+                        .min_throughput(5)
+                        .failure_threshold(0.5)
+                        .break_duration(Duration::from_mins(1))
+                })
+        })
+        .build()
 }
 
 // Breaker opens after server errors.
@@ -290,14 +290,14 @@ fn create_hedging_client(calls: Calls, responses: Vec<StatusCode>) -> HttpClient
     });
 
     HttpClient::builder_fake(handler, FakeDeps::with_clock(&clock, Sink::noop()))
-    .standard_pipeline(|pipeline, _| {
-        pipeline
-            .total_timeout(|t| t.timeout(Duration::MAX))
-            .attempt_timeout(|t| t.timeout(Duration::MAX))
-            .recovery_mode(RecoveryMode::Hedging)
-            .hedging(|hedging| hedging.max_hedged_attempts(1).hedging_delay(HEDGING_DELAY))
-    })
-    .build()
+        .standard_pipeline(|pipeline, _| {
+            pipeline
+                .total_timeout(|t| t.timeout(Duration::MAX))
+                .attempt_timeout(|t| t.timeout(Duration::MAX))
+                .recovery_mode(RecoveryMode::Hedging)
+                .hedging(|hedging| hedging.max_hedged_attempts(1).hedging_delay(HEDGING_DELAY))
+        })
+        .build()
 }
 
 #[cfg_attr(miri, ignore)]
@@ -364,17 +364,17 @@ async fn fallback_router_recovers_when_primary_is_unavailable() {
 
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
     let client = HttpClient::builder_fake(handler, FakeDeps::with_clock(&clock, Sink::noop()))
-    .router(Router::fallback(
-        BaseUri::from_static("https://primary.example.com/"),
-        BaseUri::from_static("https://secondary.example.com/"),
-    ))
-    .standard_pipeline(|pipeline, _| {
-        pipeline
-            .total_timeout(|t| t.timeout(Duration::MAX))
-            .attempt_timeout(|t| t.timeout(Duration::MAX))
-            .retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::from_millis(1)))
-    })
-    .build();
+        .router(Router::fallback(
+            BaseUri::from_static("https://primary.example.com/"),
+            BaseUri::from_static("https://secondary.example.com/"),
+        ))
+        .standard_pipeline(|pipeline, _| {
+            pipeline
+                .total_timeout(|t| t.timeout(Duration::MAX))
+                .attempt_timeout(|t| t.timeout(Duration::MAX))
+                .retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::from_millis(1)))
+        })
+        .build();
 
     let response = client.get("/foo").fetch().await.unwrap();
 

@@ -215,8 +215,7 @@ mod tests {
     #[test]
     fn transforming_preserves_the_source_idle_timeout() {
         let control = ClockControl::new();
-        let builder = HttpBodyBuilder::new(&control.to_clock())
-            .with_options(HttpBodyOptions::default().timeout(Duration::from_secs(1)));
+        let builder = HttpBodyBuilder::new(&control.to_clock()).with_options(HttpBodyOptions::default().timeout(Duration::from_secs(1)));
         let options = HttpBodyOptions::default().timeout(Duration::from_millis(100));
         let source = builder.with_options(options).stream(stream::pending());
         let mut body = pin!(source.map(Ok).unwrap());

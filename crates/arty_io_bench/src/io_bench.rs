@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use arty::runtime::{Runtime, ThreadPool};
 use arty_io::config::{FileBackend, IoConfig, NetBackend, configure};
-use arty_io::fs::{DirectIo, File, OpenOptions};
+#[cfg(windows)]
+use arty_io::fs::DirectIo;
+use arty_io::fs::{File, OpenOptions};
 use arty_io::net::{TcpListener, TcpStream, UdpSocket};
 use arty_io::pool::PinnedSlabPool;
 use bytesbuf::{BytesBuf, BytesView};
@@ -80,6 +82,18 @@ fn median_ms(samples: &mut [Duration]) -> f64 {
     samples[samples.len() / 2].as_secs_f64() * 1000.0
 }
 
+fn is_registered_net(backend: NetBackend) -> bool {
+    #[cfg(windows)]
+    {
+        backend == NetBackend::Rio
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = backend;
+        false
+    }
+}
+
 pub(crate) fn run(alloc_label: &str) {
     println!("\n--- [3] Unified arty_io vs Tokio & std::net Benchmarks ({alloc_label}) ---");
 
@@ -91,11 +105,16 @@ pub(crate) fn run(alloc_label: &str) {
     );
     println!("{}", "-".repeat(76));
 
-    for &(backend, label, rounds) in &[
-        (NetBackend::Iocp, "arty_io (IOCP)", 7_usize),
+    let send_recv_backends: &[(NetBackend, &str, usize)] = &[
+        #[cfg(windows)]
+        (NetBackend::Iocp, "arty_io (IOCP)", 7),
+        #[cfg(windows)]
         (NetBackend::Rio, "arty_io (RIO)", 7),
+        #[cfg(target_os = "linux")]
+        (NetBackend::Auto, "arty_io (Auto)", 7),
         (NetBackend::Readiness, "arty_io (Readiness)", 5),
-    ] {
+    ];
+    for &(backend, label, rounds) in send_recv_backends {
         let ms_256k = bench_ox_send_recv_arty(backend, 262_144, rounds);
         let ms_1k = bench_ox_send_recv_arty(backend, 1_024, rounds);
         println!(
@@ -131,20 +150,32 @@ pub(crate) fn run(alloc_label: &str) {
 
     // 3B) Exact ox-sdk `tcp_concurrent_read` (100 MiB RX, 16 x 64 KiB = 1 MiB prefetch)
     println!("\n=== 3B. Exact ox-sdk Workload: tcp_concurrent_read (100 MiB RX, 16 x 64 KiB prefetch) ===");
-    let iocp_cr = bench_ox_concurrent_read_arty(NetBackend::Iocp, 7);
-    let rio_cr = bench_ox_concurrent_read_arty(NetBackend::Rio, 7);
+    #[cfg(windows)]
+    {
+        let iocp_cr = bench_ox_concurrent_read_arty(NetBackend::Iocp, 7);
+        let rio_cr = bench_ox_concurrent_read_arty(NetBackend::Rio, 7);
+        println!(
+            "  arty_io (IOCP ConcurrentReader) : {:>7.3} ms  ({:.2} GB/s)",
+            iocp_cr,
+            (100.0 / 1024.0) / (iocp_cr / 1000.0)
+        );
+        println!(
+            "  arty_io (RIO  ConcurrentReader) : {:>7.3} ms  ({:.2} GB/s)",
+            rio_cr,
+            (100.0 / 1024.0) / (rio_cr / 1000.0)
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        let auto_cr = bench_ox_concurrent_read_arty(NetBackend::Auto, 7);
+        println!(
+            "  arty_io (Auto ConcurrentReader) : {:>7.3} ms  ({:.2} GB/s)",
+            auto_cr,
+            (100.0 / 1024.0) / (auto_cr / 1000.0)
+        );
+    }
     let tok_cr = bench_ox_concurrent_read_tokio(7);
     let std_cr = bench_ox_concurrent_read_std(7);
-    println!(
-        "  arty_io (IOCP ConcurrentReader) : {:>7.3} ms  ({:.2} GB/s)",
-        iocp_cr,
-        (100.0 / 1024.0) / (iocp_cr / 1000.0)
-    );
-    println!(
-        "  arty_io (RIO  ConcurrentReader) : {:>7.3} ms  ({:.2} GB/s)",
-        rio_cr,
-        (100.0 / 1024.0) / (rio_cr / 1000.0)
-    );
     println!(
         "  Tokio 1.53 (64 KiB read loop)   : {:>7.3} ms  ({:.2} GB/s)",
         tok_cr,
@@ -160,11 +191,16 @@ pub(crate) fn run(alloc_label: &str) {
     println!("\n=== 3C. TCP Ping-Pong RTT (512 B, 4 KiB, 64 KiB) ===");
     println!("{:<22} {:>14} {:>14} {:>14}", "Backend", "512 B RTT", "4 KiB RTT", "64 KiB RTT");
     println!("{}", "-".repeat(68));
-    for &(backend, label, iters_small, iters_large) in &[
-        (NetBackend::Iocp, "arty_io (IOCP)", 3_000_usize, 1_500_usize),
+    let rtt_backends: &[(NetBackend, &str, usize, usize)] = &[
+        #[cfg(windows)]
+        (NetBackend::Iocp, "arty_io (IOCP)", 3_000, 1_500),
+        #[cfg(windows)]
         (NetBackend::Rio, "arty_io (RIO)", 3_000, 1_500),
+        #[cfg(target_os = "linux")]
+        (NetBackend::Auto, "arty_io (Auto)", 3_000, 1_500),
         (NetBackend::Readiness, "arty_io (Readiness)", 2_000, 1_000),
-    ] {
+    ];
+    for &(backend, label, iters_small, iters_large) in rtt_backends {
         let r512 = bench_tcp_rtt_arty(backend, 512, iters_small);
         let r4k = bench_tcp_rtt_arty(backend, 4096, iters_small);
         let r64k = bench_tcp_rtt_arty(backend, 65_536, iters_large);
@@ -179,13 +215,21 @@ pub(crate) fn run(alloc_label: &str) {
 
     // 3D) UDP 1 KiB Ping-Pong RTT
     println!("\n=== 3D. UDP 1 KiB Ping-Pong RTT ===");
+    #[cfg(windows)]
+    {
+        println!(
+            "  arty_io (IOCP)      : {:>7.2} us/RTT",
+            bench_udp_rtt_arty(NetBackend::Iocp, 1024, 3_000)
+        );
+        println!(
+            "  arty_io (RIO)       : {:>7.2} us/RTT (pre-posted RIOReceiveEx + registered SOCKADDR_INET)",
+            bench_udp_rtt_arty(NetBackend::Rio, 1024, 3_000)
+        );
+    }
+    #[cfg(target_os = "linux")]
     println!(
-        "  arty_io (IOCP)      : {:>7.2} us/RTT",
-        bench_udp_rtt_arty(NetBackend::Iocp, 1024, 3_000)
-    );
-    println!(
-        "  arty_io (RIO)       : {:>7.2} us/RTT (pre-posted RIOReceiveEx + registered SOCKADDR_INET)",
-        bench_udp_rtt_arty(NetBackend::Rio, 1024, 3_000)
+        "  arty_io (Auto)      : {:>7.2} us/RTT",
+        bench_udp_rtt_arty(NetBackend::Auto, 1024, 3_000)
     );
     println!(
         "  arty_io (Readiness) : {:>7.2} us/RTT",
@@ -193,8 +237,8 @@ pub(crate) fn run(alloc_label: &str) {
     );
     println!("  Tokio 1.53          : {:>7.2} us/RTT", bench_udp_rtt_tokio(1024, 3_000));
 
-    // 3E) File I/O (16 KiB & 64 KiB) + Verified Disk (IoRing) -> Network (RIO) Zero-Copy
-    println!("\n=== 3E. File Read/Write (16 KiB & 64 KiB) + Disk(IoRing) -> Net(RIO) Zero-Copy ===");
+    // 3E) File I/O (16 KiB & 64 KiB) + Disk -> Network
+    println!("\n=== 3E. File Read/Write (16 KiB & 64 KiB) ===");
     bench_file_and_disk_to_net();
 }
 
@@ -216,7 +260,7 @@ fn bench_ox_send_recv_arty(backend: NetBackend, chunk_size: usize, rounds: usize
                 let stream = TcpStream::builder(&cx).nodelay(true).linger_zero(true).connect(addr).await.unwrap();
                 let (mut r, mut w) = stream.into_split();
 
-                let mut to_write = if backend == NetBackend::Rio {
+                let mut to_write = if is_registered_net(backend) {
                     let slab = PinnedSlabPool::for_runtime(&cx).unwrap().unwrap();
                     let num_chunks = OX_SEND_RECV_PAYLOAD / (64 * 1024);
                     let mut views = Vec::with_capacity(num_chunks);
@@ -421,7 +465,7 @@ fn bench_tcp_rtt_arty(backend: NetBackend, size: usize, iters: usize) -> f64 {
                 }
             });
             let mut c = TcpStream::builder(&cx).nodelay(true).connect(addr).await.unwrap();
-            let payload = if backend == NetBackend::Rio {
+            let payload = if is_registered_net(backend) {
                 let slab = PinnedSlabPool::for_runtime(&cx).unwrap().unwrap();
                 let mut pb = BytesBuf::with_capacity_in(size, slab);
                 pb.put_byte_repeated(0x5A, size);
@@ -504,7 +548,7 @@ fn bench_udp_rtt_arty(backend: NetBackend, size: usize, iters: usize) -> f64 {
             let mut a = UdpSocket::bind(&cx, localhost_any()).unwrap();
             let mut b = UdpSocket::bind(&cx, localhost_any()).unwrap();
             let addr_b = b.local_addr().unwrap();
-            let payload = if backend == NetBackend::Rio {
+            let payload = if is_registered_net(backend) {
                 let slab = PinnedSlabPool::for_runtime(&cx).unwrap().unwrap();
                 let mut pb = BytesBuf::with_capacity_in(size, slab);
                 pb.put_byte_repeated(0x33, size);
@@ -561,12 +605,7 @@ fn bench_file_and_disk_to_net() {
 
     for &(size, iters, label) in &[(16 * 1024, 1_000, "16 KiB"), (64 * 1024, 500, "64 KiB")] {
         let p_blk = dir.path().join(format!("blk_{size}.bin"));
-        let p_iocp_buf = dir.path().join(format!("iocp_buf_{size}.bin"));
-        let p_iocp_dma = dir.path().join(format!("iocp_dma_{size}.bin"));
-        let p_ioring = dir.path().join(format!("ioring_{size}.bin"));
         let base = OpenOptions::new().read(true).write(true).create(true).truncate(true);
-        let d2n_iters = 500_usize;
-        let total_d2n = size * d2n_iters;
 
         // 1) FileBackend::BlockingPool
         let blk_r = Runtime::builder()
@@ -586,109 +625,141 @@ fn bench_file_and_disk_to_net() {
             })
             .unwrap();
 
-        // 2) FileBackend::Iocp buffered + DirectIo 4K DMA + IOCP Disk -> Net
-        let (iocp_buf_r, iocp_dma_r, copy_us) = Runtime::builder()
-            .build()
-            .unwrap()
-            .scheduler()
-            .block_on(move |cx| async move {
-                configure(&cx, IoConfig::new().net(NetBackend::Iocp).file(FileBackend::Iocp)).unwrap();
-                let bf = File::open(&cx, &p_iocp_buf, base).unwrap();
-                bf.write_at(0, BytesView::copied_from_slice(&vec![0x22u8; size])).await.unwrap();
-                let t0 = Instant::now();
-                for _ in 0..iters {
-                    let (_, b) = bf.read_at_into(0, size, BytesBuf::with_capacity(size)).await.unwrap();
-                    std::hint::black_box(b);
-                }
-                let iocp_buf_r = t0.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
-
-                let df = File::open(&cx, &p_iocp_dma, base.direct_io(DirectIo::Require)).unwrap();
-                let mut ab = BytesBuf::with_capacity_aligned(size, 4096);
-                ab.put_byte_repeated(0x33, size);
-                df.write_at(0, ab.into_view()).await.unwrap();
-                let dma_iters = (iters / 5).max(50);
-                let t0 = Instant::now();
-                for _ in 0..dma_iters {
-                    let (_, b) = df.read_at_into(0, size, BytesBuf::with_capacity_aligned(size, 4096)).await.unwrap();
-                    std::hint::black_box(b);
-                }
-                let iocp_dma_r = t0.elapsed().as_nanos() as f64 / dma_iters as f64 / 1000.0;
-
-                let mut iocp_l = TcpListener::bind(&cx, localhost_any()).unwrap();
-                let iocp_addr = iocp_l.local_addr().unwrap();
-                let iocp_sink = cx.scheduler().spawn(move |_| async move {
-                    let (mut s, _) = iocp_l.accept().await.unwrap();
-                    let mut got = 0;
-                    while got < total_d2n {
-                        got += s.read().await.unwrap().len();
-                    }
-                });
-                let mut iocp_tx = TcpStream::builder(&cx).nodelay(true).connect(iocp_addr).await.unwrap();
-                let t0 = Instant::now();
-                for _ in 0..d2n_iters {
-                    let (_, disk_buf) = bf.read_at_into(0, size, BytesBuf::with_capacity(size)).await.unwrap();
-                    iocp_tx.write(disk_buf.into_view()).await.unwrap();
-                }
-                iocp_tx.shutdown().await.unwrap();
-                iocp_sink.await.unwrap();
-                let copy_us = t0.elapsed().as_nanos() as f64 / d2n_iters as f64 / 1000.0;
-
-                (iocp_buf_r, iocp_dma_r, copy_us)
-            })
-            .unwrap();
-
-        // 3) FileBackend::IoRing v3 + Disk (IoRing) -> Network (RIO) Zero-Copy
-        let (ioring_r, zc_us) = Runtime::builder()
-            .build()
-            .unwrap()
-            .scheduler()
-            .block_on(move |cx| async move {
-                configure(&cx, IoConfig::new().net(NetBackend::Rio).file(FileBackend::IoRing)).unwrap();
-                let rf = File::open(&cx, &p_ioring, base).unwrap();
-                rf.write_at(0, BytesView::copied_from_slice(&vec![0x44u8; size])).await.unwrap();
-                let t0 = Instant::now();
-                for _ in 0..iters {
-                    let v = rf.read_at(0, size).await.unwrap();
-                    std::hint::black_box(v);
-                }
-                let ioring_r = t0.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
-
-                let mut rio_l = TcpListener::bind(&cx, localhost_any()).unwrap();
-                let rio_addr = rio_l.local_addr().unwrap();
-                let rio_sink = cx.scheduler().spawn(move |_| async move {
-                    let (mut s, _) = rio_l.accept().await.unwrap();
-                    let mut got = 0;
-                    while got < total_d2n {
-                        got += s.read().await.unwrap().len();
-                    }
-                });
-                let mut rio_tx = TcpStream::builder(&cx).nodelay(true).connect(rio_addr).await.unwrap();
-                let t0 = Instant::now();
-                for _ in 0..d2n_iters {
-                    let disk_view = rf.read_at(0, size).await.unwrap();
-                    rio_tx.write(disk_view).await.unwrap();
-                }
-                rio_tx.shutdown().await.unwrap();
-                rio_sink.await.unwrap();
-                let zc_us = t0.elapsed().as_nanos() as f64 / d2n_iters as f64 / 1000.0;
-
-                (ioring_r, zc_us)
-            })
-            .unwrap();
-
         println!("  File Read ({label}):");
         println!("    arty_io BlockingPool          : {blk_r:>7.2} us");
-        println!("    arty_io IOCP (buffered)       : {iocp_buf_r:>7.2} us");
-        println!("    arty_io IOCP (DirectIo 4K)    : {iocp_dma_r:>7.2} us (direct disk bypasses OS page cache)");
-        println!("    arty_io IoRing v3 (Auto)      : {ioring_r:>7.2} us (IORING_REF_REGISTERED shared slab)");
-        println!("  Disk -> Network ({label}):");
-        println!(
-            "    IoRing v3 -> Winsock RIO (0-copy): {zc_us:>7.2} us/chunk ({:.2} GB/s)",
-            (size as f64 / 1e9) / (zc_us / 1e6)
-        );
-        println!(
-            "    IOCP buf  -> IOCP TCP            : {copy_us:>7.2} us/chunk ({:.2} GB/s)",
-            (size as f64 / 1e9) / (copy_us / 1e6)
-        );
+
+        #[cfg(target_os = "linux")]
+        {
+            let p_auto = dir.path().join(format!("auto_{size}.bin"));
+            let auto_r = Runtime::builder()
+                .build()
+                .unwrap()
+                .scheduler()
+                .block_on(move |cx| async move {
+                    configure(&cx, IoConfig::new().file(FileBackend::Auto)).unwrap();
+                    let f = File::open(&cx, &p_auto, base).unwrap();
+                    f.write_at(0, BytesView::copied_from_slice(&vec![0x22u8; size])).await.unwrap();
+                    let t0 = Instant::now();
+                    for _ in 0..iters {
+                        let v = f.read_at(0, size).await.unwrap();
+                        std::hint::black_box(v);
+                    }
+                    t0.elapsed().as_nanos() as f64 / iters as f64 / 1000.0
+                })
+                .unwrap();
+            println!("    arty_io Auto (io_uring)       : {auto_r:>7.2} us");
+        }
+
+        #[cfg(windows)]
+        {
+            let p_iocp_buf = dir.path().join(format!("iocp_buf_{size}.bin"));
+            let p_iocp_dma = dir.path().join(format!("iocp_dma_{size}.bin"));
+            let p_ioring = dir.path().join(format!("ioring_{size}.bin"));
+            let d2n_iters = 500_usize;
+            let total_d2n = size * d2n_iters;
+
+            // 2) FileBackend::Iocp buffered + DirectIo 4K DMA + IOCP Disk -> Net
+            let (iocp_buf_r, iocp_dma_r, copy_us) = Runtime::builder()
+                .build()
+                .unwrap()
+                .scheduler()
+                .block_on(move |cx| async move {
+                    configure(&cx, IoConfig::new().net(NetBackend::Iocp).file(FileBackend::Iocp)).unwrap();
+                    let bf = File::open(&cx, &p_iocp_buf, base).unwrap();
+                    bf.write_at(0, BytesView::copied_from_slice(&vec![0x22u8; size])).await.unwrap();
+                    let t0 = Instant::now();
+                    for _ in 0..iters {
+                        let (_, b) = bf.read_at_into(0, size, BytesBuf::with_capacity(size)).await.unwrap();
+                        std::hint::black_box(b);
+                    }
+                    let iocp_buf_r = t0.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+
+                    let df = File::open(&cx, &p_iocp_dma, base.direct_io(DirectIo::Require)).unwrap();
+                    let mut ab = BytesBuf::with_capacity_aligned(size, 4096);
+                    ab.put_byte_repeated(0x33, size);
+                    df.write_at(0, ab.into_view()).await.unwrap();
+                    let dma_iters = (iters / 5).max(50);
+                    let t0 = Instant::now();
+                    for _ in 0..dma_iters {
+                        let (_, b) = df.read_at_into(0, size, BytesBuf::with_capacity_aligned(size, 4096)).await.unwrap();
+                        std::hint::black_box(b);
+                    }
+                    let iocp_dma_r = t0.elapsed().as_nanos() as f64 / dma_iters as f64 / 1000.0;
+
+                    let mut iocp_l = TcpListener::bind(&cx, localhost_any()).unwrap();
+                    let iocp_addr = iocp_l.local_addr().unwrap();
+                    let iocp_sink = cx.scheduler().spawn(move |_| async move {
+                        let (mut s, _) = iocp_l.accept().await.unwrap();
+                        let mut got = 0;
+                        while got < total_d2n {
+                            got += s.read().await.unwrap().len();
+                        }
+                    });
+                    let mut iocp_tx = TcpStream::builder(&cx).nodelay(true).connect(iocp_addr).await.unwrap();
+                    let t0 = Instant::now();
+                    for _ in 0..d2n_iters {
+                        let (_, disk_buf) = bf.read_at_into(0, size, BytesBuf::with_capacity(size)).await.unwrap();
+                        iocp_tx.write(disk_buf.into_view()).await.unwrap();
+                    }
+                    iocp_tx.shutdown().await.unwrap();
+                    iocp_sink.await.unwrap();
+                    let copy_us = t0.elapsed().as_nanos() as f64 / d2n_iters as f64 / 1000.0;
+
+                    (iocp_buf_r, iocp_dma_r, copy_us)
+                })
+                .unwrap();
+
+            // 3) FileBackend::IoRing v3 + Disk (IoRing) -> Network (RIO) Zero-Copy
+            let (ioring_r, zc_us) = Runtime::builder()
+                .build()
+                .unwrap()
+                .scheduler()
+                .block_on(move |cx| async move {
+                    configure(&cx, IoConfig::new().net(NetBackend::Rio).file(FileBackend::IoRing)).unwrap();
+                    let rf = File::open(&cx, &p_ioring, base).unwrap();
+                    rf.write_at(0, BytesView::copied_from_slice(&vec![0x44u8; size])).await.unwrap();
+                    let t0 = Instant::now();
+                    for _ in 0..iters {
+                        let v = rf.read_at(0, size).await.unwrap();
+                        std::hint::black_box(v);
+                    }
+                    let ioring_r = t0.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+
+                    let mut rio_l = TcpListener::bind(&cx, localhost_any()).unwrap();
+                    let rio_addr = rio_l.local_addr().unwrap();
+                    let rio_sink = cx.scheduler().spawn(move |_| async move {
+                        let (mut s, _) = rio_l.accept().await.unwrap();
+                        let mut got = 0;
+                        while got < total_d2n {
+                            got += s.read().await.unwrap().len();
+                        }
+                    });
+                    let mut rio_tx = TcpStream::builder(&cx).nodelay(true).connect(rio_addr).await.unwrap();
+                    let t0 = Instant::now();
+                    for _ in 0..d2n_iters {
+                        let disk_view = rf.read_at(0, size).await.unwrap();
+                        rio_tx.write(disk_view).await.unwrap();
+                    }
+                    rio_tx.shutdown().await.unwrap();
+                    rio_sink.await.unwrap();
+                    let zc_us = t0.elapsed().as_nanos() as f64 / d2n_iters as f64 / 1000.0;
+
+                    (ioring_r, zc_us)
+                })
+                .unwrap();
+
+            println!("    arty_io IOCP (buffered)       : {iocp_buf_r:>7.2} us");
+            println!("    arty_io IOCP (DirectIo 4K)    : {iocp_dma_r:>7.2} us (direct disk bypasses OS page cache)");
+            println!("    arty_io IoRing v3 (Auto)      : {ioring_r:>7.2} us (IORING_REF_REGISTERED shared slab)");
+            println!("  Disk -> Network ({label}):");
+            println!(
+                "    IoRing v3 -> Winsock RIO (0-copy): {zc_us:>7.2} us/chunk ({:.2} GB/s)",
+                (size as f64 / 1e9) / (zc_us / 1e6)
+            );
+            println!(
+                "    IOCP buf  -> IOCP TCP            : {copy_us:>7.2} us/chunk ({:.2} GB/s)",
+                (size as f64 / 1e9) / (copy_us / 1e6)
+            );
+        }
     }
 }

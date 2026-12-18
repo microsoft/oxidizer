@@ -251,12 +251,15 @@ pub(crate) fn configure_linux(cx: &Context, config: IoConfig) -> io::Result<()> 
 }
 
 pub(crate) fn linux_context(cx: &Context) -> io::Result<ContextHandle<LinuxIoContext>> {
+    let config = IoConfig::default();
+    let (net, file) = resolve_linux_policy(config)?;
+    // Mirror `configure_linux`: if `io_uring` is unavailable on this host, register `arty_mio`
+    // FIRST so a wait-capable driver claims `DriverRole::Primary` and idle workers park cleanly.
+    if net == NetBackend::Readiness && file == FileBackend::BlockingPool {
+        let _ = crate::arch::mio_readiness::mio_context(cx)?;
+    }
     cx.io()
-        .context::<LinuxIoContext>(|| {
-            let config = IoConfig::default();
-            let (net, file) = resolve_linux_policy(config)?;
-            Ok((config, net, file))
-        })
+        .context::<LinuxIoContext>(move || Ok((config, net, file)))
         .map_err(io::Error::other)
 }
 

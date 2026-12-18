@@ -8,8 +8,7 @@
 //! use compressors::Resources;
 //! use compressors::format::Format;
 //! use http_compression::Compression;
-//! let layer = Compression::client(Resources::new())
-//!     .decompress_responses(&[Format::Gzip]);
+//! let layer = Compression::client(Resources::new()).decompress_responses(&[Format::Gzip]);
 //! # let _ = layer;
 //! # }
 //! ```

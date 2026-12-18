@@ -14,6 +14,6 @@ pub(crate) use pinned::PinnedRegion;
 pub use pinned::PinnedSlabPool;
 pub use recv_pool::RecvPool;
 #[cfg(windows)]
-pub(crate) use registry::BorrowedSlotLock;
+pub(crate) use registry::BorrowedLocks;
 #[cfg(any(test, windows, target_os = "linux"))]
 pub(crate) use registry::SlabRegistry;

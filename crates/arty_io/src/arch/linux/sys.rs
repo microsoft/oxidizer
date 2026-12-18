@@ -7,8 +7,7 @@
 #![cfg(target_os = "linux")]
 
 use std::ffi::c_void;
-use std::io;
-use std::ptr;
+use std::{io, ptr};
 
 // Setup flags (`io_uring_params.flags`).
 pub(crate) const IORING_SETUP_CQSIZE: u32 = 1 << 3;

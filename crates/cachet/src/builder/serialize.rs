@@ -50,10 +50,7 @@ where
 
     /// Applies a serialization boundary that allocates serialized buffers from `allocator`.
     #[must_use]
-    pub fn serialize_in<A: Allocator + Send + Sync + 'static>(
-        self,
-        allocator: A,
-    ) -> TransformBuilder<K, V, BytesView, BytesView, Self>
+    pub fn serialize_in<A: Allocator + Send + Sync + 'static>(self, allocator: A) -> TransformBuilder<K, V, BytesView, BytesView, Self>
     where
         K: Serialize,
         V: Serialize + DeserializeOwned,
@@ -82,10 +79,7 @@ where
 
     /// Applies a serialization boundary on a fallback builder allocating from `allocator`.
     #[must_use]
-    pub fn serialize_in<A: Allocator + Send + Sync + 'static>(
-        self,
-        allocator: A,
-    ) -> TransformBuilder<K, V, BytesView, BytesView, Self>
+    pub fn serialize_in<A: Allocator + Send + Sync + 'static>(self, allocator: A) -> TransformBuilder<K, V, BytesView, BytesView, Self>
     where
         K: Serialize,
         V: Serialize + DeserializeOwned,

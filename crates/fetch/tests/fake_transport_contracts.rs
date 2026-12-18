@@ -36,11 +36,7 @@ fn buffering_preserves_stream_error() {
 
 #[test]
 fn relative_request_fails_before_fake_transport() {
-    let client = HttpClient::builder_fake(
-        http::StatusCode::OK,
-        FakeDeps::with_clock(&Clock::new_frozen(), Sink::noop()),
-    )
-    .build();
+    let client = HttpClient::builder_fake(http::StatusCode::OK, FakeDeps::with_clock(&Clock::new_frozen(), Sink::noop())).build();
     let request = http::Request::get("/relative").body(HttpBodyBuilder::new_fake().empty()).unwrap();
     block_on(client.execute(request)).unwrap_err();
 }

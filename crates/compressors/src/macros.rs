@@ -182,7 +182,8 @@ macro_rules! define_decompressor_build {
             #[inline]
             pub fn build(self, resources: &$crate::Resources) -> Decompressor {
                 Decompressor {
-                    pump: Pump::new(resources.allocator().clone(), self.chunk_size).with_buffered_fallbacks(self.limits.buffered_fallbacks()),
+                    pump: Pump::new(resources.allocator().clone(), self.chunk_size)
+                        .with_buffered_fallbacks(self.limits.buffered_fallbacks()),
                     codec: $new_decompressor(
                         self.limits.resolve($default_limits),
                         self.multi_stream.unwrap_or($multi_stream_default),
@@ -290,7 +291,8 @@ macro_rules! define_decompressor_build {
             #[inline]
             pub fn build(self, resources: &$crate::Resources) -> ::core::result::Result<Decompressor, $crate::BuildError> {
                 Ok(Decompressor {
-                    pump: Pump::new(resources.allocator().clone(), self.chunk_size).with_buffered_fallbacks(self.limits.buffered_fallbacks()),
+                    pump: Pump::new(resources.allocator().clone(), self.chunk_size)
+                        .with_buffered_fallbacks(self.limits.buffered_fallbacks()),
                     codec: $new_decompressor(
                         self.limits.resolve($default_limits),
                         self.multi_stream.unwrap_or($multi_stream_default),

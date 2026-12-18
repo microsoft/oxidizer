@@ -1,6 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-/// If a `BytesView` or `BytesBuf` needs to track no more than this many spans, its metadata
-/// (and only its metadata) will be entirely allocated inline, without a separate heap allocation.
-pub(crate) const MAX_INLINE_SPANS: usize = 8;
+/// Maximum number of spans tracked inline by `BytesView`, `BytesBuf`, and `MemoryGuard`
+/// without spilling metadata to a separate heap allocation.
+///
+/// Chosen as `4` so common 1–4 span buffers and views avoid heap allocations while
+/// keeping `BytesView` at 112 bytes and `BytesBuf<Global>` at 232 bytes (without `seismograph`).
+pub(crate) const MAX_INLINE_SPANS: usize = 4;

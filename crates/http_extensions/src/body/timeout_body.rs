@@ -133,8 +133,7 @@ mod tests {
     #[test]
     fn body_timeout_chains_with_buffer_limit() {
         let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-        let builder =
-            HttpBodyBuilder::new(&clock).with_options(HttpBodyOptions::default().buffer_limit(1024));
+        let builder = HttpBodyBuilder::new(&clock).with_options(HttpBodyOptions::default().buffer_limit(1024));
         assert_eq!(builder.options, HttpBodyOptions::default().buffer_limit(1024));
 
         let options = HttpBodyOptions::default().timeout(Duration::from_secs(30));

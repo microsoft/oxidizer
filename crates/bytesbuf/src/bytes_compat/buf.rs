@@ -1,10 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std_alloc::alloc::Allocator;
-
 use bytes::BufMut;
 use bytes::buf::UninitSlice;
+use std_alloc::alloc::Allocator;
 
 use crate::BytesBuf;
 

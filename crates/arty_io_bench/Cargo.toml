@@ -13,6 +13,17 @@ authors.workspace = true
 license.workspace = true
 homepage.workspace = true
 
+# Benchmark runner invoking live OS sockets/IOCP/RIO/IoRing/io_uring; no Miri-interpretable tests.
+[package.metadata.anvil.miri]
+exclude = true
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = ["*"]
+
+# Benchmark-only binary exercised outside the unit/integration test suite.
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
 [features]
 default = ["alloc-snmalloc"]
 alloc-snmalloc = []
@@ -20,15 +31,15 @@ alloc-mimalloc = []
 alloc-system = []
 
 [dependencies]
-arty = { path = "../arty", features = ["rt"] }
-arty_io = { path = "../arty_io" }
+arty = { workspace = true, features = ["rt"] }
+arty_io = { path = "../arty_io", default-features = false }
 bytes = { workspace = true }
-bytesbuf = { path = "../bytesbuf" }
-bytesbuf_io = { path = "../bytesbuf_io", features = ["test-util"] }
+bytesbuf = { workspace = true, features = ["std"] }
+bytesbuf_io = { workspace = true, features = ["test-util"] }
 futures = { workspace = true, features = ["executor", "std"] }
-rallocator = { path = "../rallocator" }
+rallocator = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "macros"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 
 [lints]
 workspace = true

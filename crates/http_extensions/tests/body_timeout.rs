@@ -8,8 +8,8 @@
 use std::cell::Cell;
 use std::marker::PhantomPinned;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -23,7 +23,6 @@ use http_extensions::body::{Content, StreamingBody};
 use http_extensions::{HttpBody, HttpBodyBuilder, HttpBodyOptions, HttpError};
 use ohno::{ErrorExt, Labeled};
 use tick::ClockControl;
-
 
 #[test]
 fn body_size_fits_the_storage_and_policy_budget() {
@@ -208,8 +207,7 @@ fn body_transform_preserves_the_buffer_limit() {
 fn transform_does_not_apply_builder_defaults() {
     let control = ClockControl::new();
     let timeout = Duration::from_millis(100);
-    let builder =
-        HttpBodyBuilder::new(&control.to_clock()).with_options(HttpBodyOptions::new().timeout(timeout).buffer_limit(1));
+    let builder = HttpBodyBuilder::new(&control.to_clock()).with_options(HttpBodyOptions::new().timeout(timeout).buffer_limit(1));
     let body = builder.text("source").map(Ok).unwrap();
     assert_eq!(block_on(body.into_text()).unwrap(), "source");
 
@@ -248,8 +246,7 @@ fn buffer_limit_survives_buffering_cloning_and_buffered_transformations() {
 fn buffered_bodies_do_not_activate_timeout_after_conversion_to_streaming() {
     let control = ClockControl::new();
     let timeout = Duration::from_millis(100);
-    let builder =
-        HttpBodyBuilder::new(&control.to_clock()).with_options(HttpBodyOptions::new().timeout(timeout).buffer_limit(3));
+    let builder = HttpBodyBuilder::new(&control.to_clock()).with_options(HttpBodyOptions::new().timeout(timeout).buffer_limit(3));
     let source = builder.text("abc");
     let mut stalled = source
         .map(|content| {
@@ -546,9 +543,7 @@ fn source_frames_reset_the_timeout_inside_the_mapper() {
     assert!(body.as_mut().poll_frame(&mut cx).is_pending());
 
     control.advance(Duration::from_millis(75));
-    sender
-        .unbounded_send(Ok(BytesView::copied_from_slice(b"second")))
-        .unwrap();
+    sender.unbounded_send(Ok(BytesView::copied_from_slice(b"second"))).unwrap();
     assert!(body.as_mut().poll_frame(&mut cx).is_pending());
     control.advance(Duration::from_millis(100));
 
@@ -587,9 +582,7 @@ fn source_progress_allows_a_coalescing_mapper_to_finish() {
     sender.unbounded_send(Ok(BytesView::copied_from_slice(b"first"))).unwrap();
     assert!(body.as_mut().poll_frame(&mut cx).is_pending());
     control.advance(Duration::from_millis(75));
-    sender
-        .unbounded_send(Ok(BytesView::copied_from_slice(b"second")))
-        .unwrap();
+    sender.unbounded_send(Ok(BytesView::copied_from_slice(b"second"))).unwrap();
     drop(sender);
 
     let Poll::Ready(Some(Ok(frame))) = body.as_mut().poll_frame(&mut cx) else {
@@ -647,8 +640,8 @@ fn body_options_then_mapping_use_the_body_clock() {
 #[test]
 fn body_options_then_mapping_override_builder_defaults() {
     let source_control = ClockControl::new();
-    let source_builder = HttpBodyBuilder::new(&source_control.to_clock())
-        .with_options(HttpBodyOptions::new().timeout(Duration::from_secs(30)));
+    let source_builder =
+        HttpBodyBuilder::new(&source_control.to_clock()).with_options(HttpBodyOptions::new().timeout(Duration::from_secs(30)));
     let timeout = Duration::from_millis(100);
     let source = source_builder
         .with_options(HttpBodyOptions::new().timeout(timeout))

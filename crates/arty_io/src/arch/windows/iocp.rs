@@ -6,12 +6,11 @@
 
 use std::alloc::Allocator;
 use std::collections::VecDeque;
-use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::Path;
-use std::ptr;
 use std::sync::Arc;
+use std::{io, ptr};
 
 use arty::io::ContextHandle;
 use bytesbuf::raw::MemoryGuard;
@@ -25,7 +24,7 @@ use windows_sys::Win32::Networking::WinSock::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_ALWAYS, OPEN_EXISTING, ReadFile, WriteFile,
+    OPEN_ALWAYS, OPEN_EXISTING, ReadFile, TRUNCATE_EXISTING, WriteFile,
 };
 
 use super::{
@@ -647,15 +646,23 @@ impl IocpUdpSocket {
 
     fn submit_send_to(&self, data: &BytesView, target: SocketAddr) -> io::Result<IocpOpFuture> {
         let target_raw = to_sockaddr_in(target)?;
+        let owned_flat;
+        let view_ref: &BytesView = if data.slices().len() > 16 {
+            let mut flat = BytesBuf::with_capacity(data.len());
+            for slice in data.slices() {
+                flat.put_slice(slice);
+            }
+            owned_flat = flat.into_view();
+            &owned_flat
+        } else {
+            data
+        };
         let mut bufs = [WSABUF {
             len: 0,
             buf: ptr::null_mut(),
         }; 16];
         let mut count = 0;
-        for slice in data.slices() {
-            if count == bufs.len() {
-                break;
-            }
+        for slice in view_ref.slices() {
             if !slice.is_empty() {
                 bufs[count] = WSABUF {
                     len: u32::try_from(slice.len()).unwrap_or(u32::MAX),
@@ -667,7 +674,7 @@ impl IocpUdpSocket {
         let op = OpState::acquire(0);
         let ov = OpState::overlapped_ptr(op);
         let mut sent: u32 = 0;
-        // SAFETY: `bufs` points into `data` (kept alive by stack borrow and `guard_fn` if async).
+        // SAFETY: `bufs` points into `view_ref` (kept alive by stack borrow and `guard_fn` if async).
         let rc = unsafe {
             WSASendTo(
                 self.socket,
@@ -688,7 +695,7 @@ impl IocpUdpSocket {
             unsafe { WSAGetLastError() }
         };
         Ok(finish_submit(self.socket as HANDLE, op, rc == 0, sent, err, || {
-            Some(data.extend_lifetime())
+            Some(view_ref.extend_lifetime())
         }))
     }
 
@@ -701,12 +708,7 @@ impl IocpUdpSocket {
         Ok(n)
     }
 
-    fn submit_recv_from<A: Allocator + Clone + Send + 'static>(
-        &self,
-        into: &mut BytesBuf<A>,
-        max_len: usize,
-        from_box: &mut (SOCKADDR_IN, i32),
-    ) -> IocpOpFuture {
+    fn submit_recv_from<A: Allocator + Clone + Send + 'static>(&self, into: &mut BytesBuf<A>, max_len: usize) -> IocpOpFuture {
         let (ptr, cap) = {
             let unfilled = into.first_unfilled_slice();
             (unfilled.as_mut_ptr().cast::<u8>(), unfilled.len().min(max_len))
@@ -719,7 +721,9 @@ impl IocpUdpSocket {
         let mut recvd: u32 = 0;
         let op = OpState::acquire(0);
         let ov = OpState::overlapped_ptr(op);
-        // SAFETY: `wsa_buf` points into `into` (pinned by `guard_fn` if async); `from_box` lives across `.await`.
+        // SAFETY: `from_ptr` is owned inside `op` and outlives any cancelled/racing `WSARecvFrom`.
+        let (from_sock_ptr, from_len_ptr) = unsafe { OpState::install_peer_addr(op) };
+        // SAFETY: `wsa_buf` points into `into` (pinned by `guard_fn` if async); peer buffers live in `op`.
         let rc = unsafe {
             WSARecvFrom(
                 self.socket,
@@ -727,8 +731,8 @@ impl IocpUdpSocket {
                 1,
                 &raw mut recvd,
                 &raw mut flags,
-                (&raw mut from_box.0).cast::<SOCKADDR>(),
-                &raw mut from_box.1,
+                from_sock_ptr.cast::<SOCKADDR>(),
+                from_len_ptr,
                 ov,
                 None,
             )
@@ -747,21 +751,19 @@ impl IocpUdpSocket {
         mut into: BytesBuf<A>,
         max_len: usize,
     ) -> io::Result<(usize, SocketAddr, BytesBuf<A>)> {
-        if into.remaining_capacity() < max_len {
-            into.reserve(max_len);
+        // Ensure a contiguous writable span of at least `max_len` bytes so fragmented buffers
+        // never silently truncate an incoming datagram.
+        if max_len > 0 && into.first_unfilled_slice().len() < max_len {
+            into.reserve_contiguous(max_len);
         }
-        // SAFETY: `SOCKADDR_IN` is valid when zeroed.
-        let mut from_box: Box<(SOCKADDR_IN, i32)> = Box::new((
-            unsafe { std::mem::zeroed() },
-            i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
-        ));
-        let fut = self.submit_recv_from(&mut into, max_len, &mut from_box);
-        let n = fut.await? as usize;
+        let fut = self.submit_recv_from(&mut into, max_len);
+        let (n_u32, peer) = fut.await_with_peer().await?;
+        let n = n_u32 as usize;
         // SAFETY: Kernel initialized `n` bytes in `into`.
         unsafe {
             into.advance(n);
         }
-        Ok((n, from_sockaddr_in(&from_box.0), into))
+        Ok((n, peer, into))
     }
 
     pub(crate) async fn recv_from(&self) -> io::Result<(BytesView, SocketAddr)> {
@@ -806,12 +808,11 @@ impl IocpFile {
         if opts.write {
             access |= GENERIC_WRITE;
         }
-        let disposition = if opts.create && opts.truncate {
-            CREATE_ALWAYS
-        } else if opts.create {
-            OPEN_ALWAYS
-        } else {
-            OPEN_EXISTING
+        let disposition = match (opts.create, opts.truncate) {
+            (true, true) => CREATE_ALWAYS,
+            (true, false) => OPEN_ALWAYS,
+            (false, true) => TRUNCATE_EXISTING,
+            (false, false) => OPEN_EXISTING,
         };
         let no_buffering = opts.direct_io == crate::fs::DirectIo::Require;
         let mut flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED;

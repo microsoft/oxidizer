@@ -5,14 +5,14 @@ use core::any::type_name;
 use core::mem::{self, MaybeUninit};
 use core::num::NonZero;
 use core::ptr::{self, NonNull};
+
+use smallvec::SmallVec;
 use std_alloc::alloc::{Allocator, Global};
 use std_alloc::format;
 #[cfg(not(any(test, feature = "std")))]
 use std_alloc::string::ToString;
 #[cfg(not(any(test, feature = "std")))]
 use std_alloc::vec::Vec;
-
-use smallvec::SmallVec;
 
 use crate::block::{BlockHandle, BlockSize, RawBlockHeader, allocate_span_builder, box_raw_owner};
 use crate::memory_guard::MemoryGuard;
@@ -30,7 +30,7 @@ const MAX_GROWTH_STEP: usize = 65_536;
 ///
 /// Parameterized by an [`Allocator`] `A` (defaulting to [`Global`]). For ZST allocators
 /// such as [`Global`] or `rallocator::Rallocator<Snmalloc>`, `BytesBuf<A>` adds zero bytes
-/// of overhead (424 bytes without `seismograph`).
+/// of overhead (232 bytes without `seismograph`).
 ///
 /// Mutation is append-only and auto-growing: calling [`put_slice()`](Self::put_slice),
 /// [`put_byte()`](Self::put_byte), or [`std::io::Write::write`] automatically reserves
@@ -692,6 +692,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
                 .map(SpanBuilder::remaining_capacity)
                 .sum::<usize>()
         );
+        debug_assert!(self.span_builders_reversed.iter().all(|b| b.remaining_capacity() > 0));
         self.available
     }
 
@@ -817,7 +818,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
 
         result_builders.extend(self.span_builders_reversed.drain(..whole_to_take));
 
-        if remaining > 0 {
+        let drained_front_builder = if remaining > 0 {
             let span_builder = self
                 .span_builders_reversed
                 .first_mut()
@@ -825,9 +826,17 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             let remaining_bs: BlockSize = remaining.try_into().expect("remaining fits inside a single span builder");
             let split_count = NonZero::new(remaining_bs).expect("remaining > 0");
             result_builders.push(span_builder.split_off_available(split_count));
-        }
+            span_builder.remaining_capacity() == 0
+        } else {
+            false
+        };
 
         self.available = self.available.checked_sub(count).expect("guarded by bounds check");
+
+        if drained_front_builder {
+            debug_assert_eq!(self.span_builders_reversed.len(), 1);
+            self.freeze_full_first_builder();
+        }
 
         Some(Self {
             identity: BufferIdentity::new(),
@@ -1146,7 +1155,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bytes_buf_size_is_424_bytes_without_seismograph() {
-        assert_eq!(size_of::<BytesBuf<Global>>(), 424 + size_of::<BufferIdentity>());
+    fn bytes_buf_size_is_232_bytes_without_seismograph() {
+        assert_eq!(size_of::<BytesBuf<Global>>(), 232 + size_of::<BufferIdentity>());
     }
 }

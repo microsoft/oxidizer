@@ -97,7 +97,9 @@ pub enum DirectIo {
     Off,
     /// Require direct unbuffered 4 KiB sector-aligned DMA.
     ///
-    /// Unaligned caller buffers or offsets automatically bounce through aligned DMA memory.
+    /// Unaligned read offsets/lengths automatically bounce through 4 KiB aligned DMA memory;
+    /// writes must be 4 KiB sector-aligned in both offset and length (returning `InvalidInput`
+    /// otherwise). Returns `Unsupported` on backends that do not support direct I/O.
     Require,
 }
 

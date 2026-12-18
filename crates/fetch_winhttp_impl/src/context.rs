@@ -127,10 +127,6 @@ const _: () = {
 };
 
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "boxing is unacceptable on hot paths, so buffers require inline storage"
-)]
 /// Keeps asynchronous I/O storage alive until WinHTTP releases it.
 ///
 /// Read and write calls lend raw pointers into these buffers to WinHTTP. Moving
@@ -171,10 +167,6 @@ impl OperationBuffer {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "boxing is unacceptable on hot paths, so buffers require inline storage"
-)]
 /// Retains an I/O buffer when a completion cannot return it directly.
 ///
 /// Successful reads and writes return their buffer in the corresponding result

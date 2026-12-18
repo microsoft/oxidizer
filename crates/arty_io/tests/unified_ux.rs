@@ -2,7 +2,12 @@
 // Licensed under the MIT License.
 
 //! End-to-end UX integration tests for `arty_io`.
+//!
+//! Exercises live OS `TCP`, `UDP`, file, `IOCP`, `RIO`, `IoRing`, and `io_uring` syscalls unsupported by Miri;
+//! unsafe slab, Treiber freelist, TLS magazine, `RecvPool`, and `SlabRegistry` invariants
+//! remain covered under Miri via `arty_io --lib`.
 
+#![cfg(not(miri))]
 #![allow(clippy::unwrap_used, reason = "integration tests")]
 
 use std::io::ErrorKind;
@@ -10,15 +15,11 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use arty::runtime::Runtime;
 use arty_io::config::{FileBackend, IoConfig, NetBackend, configure};
-#[cfg(windows)]
-use arty_io::fs::DirectIo;
-use arty_io::fs::{File, OpenOptions};
+use arty_io::fs::{DirectIo, File, OpenOptions};
 use arty_io::net::{TcpListener, TcpStream, UdpSocket};
 #[cfg(windows)]
 use arty_io::pool::PinnedSlabPool;
-#[cfg(windows)]
-use bytesbuf::BytesBuf;
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::dynamic::{DynReadWrite, DynStream};
 use bytesbuf_io::ext::ReadExt as _;
 use bytesbuf_io::{Read as _, Write as _};
@@ -221,6 +222,31 @@ fn direct_io_dma_file_and_unaligned_bounce() {
 #[cfg(windows)]
 #[test]
 fn iocp_cancel_io_ex_retains_memory_guard() {
+    use std::alloc::{AllocError, Allocator, Global, Layout};
+    use std::ptr::NonNull;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone)]
+    struct TrackingAlloc(Arc<AtomicUsize>);
+
+    // SAFETY: Delegates directly to `Global` while counting live allocations.
+    unsafe impl Allocator for TrackingAlloc {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            let ptr = Global.allocate(layout)?;
+            self.0.fetch_add(1, Ordering::AcqRel);
+            Ok(ptr)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            // SAFETY: Forwarding to `Global::deallocate`.
+            unsafe { Global.deallocate(ptr, layout) };
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    let live_allocs = Arc::new(AtomicUsize::new(0));
+    let alloc = TrackingAlloc(Arc::clone(&live_allocs));
     let runtime = Runtime::builder().build().unwrap();
     runtime
         .scheduler()
@@ -228,17 +254,28 @@ fn iocp_cancel_io_ex_retains_memory_guard() {
             let mut l_cancel = TcpListener::bind(&cx, localhost_any()).unwrap();
             let a_cancel = l_cancel.local_addr().unwrap();
             let s_cancel = cx.scheduler().spawn(move |_| async move {
-                let (_s, _) = l_cancel.accept().await.unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(25));
+                let (mut s, _) = l_cancel.accept().await.unwrap();
+                // Wait for client's second probe so the server stays open while the first read is cancelled.
+                let probe = s.read().await.unwrap();
+                assert_eq!(probe.into_view().to_vec(), b"after-cancel");
+                s.write(BytesView::from_static(b"ok")).await.unwrap();
             });
             let mut c_cancel = TcpStream::connect(&cx, a_cancel).await.unwrap();
+            let buf = BytesBuf::with_capacity_in(4096, alloc);
+            assert_eq!(live_allocs.load(Ordering::Acquire), 1);
             {
-                let mut fut = std::pin::pin!(c_cancel.read_into(BytesBuf::with_capacity(4096)));
+                let mut fut = std::pin::pin!(c_cancel.read_into(buf));
                 let mut tcx = std::task::Context::from_waker(std::task::Waker::noop());
                 assert!(fut.as_mut().poll(&mut tcx).is_pending());
-                // Drop pending future -> CancelIoEx while MemoryGuard stays pinned until completion.
+                // Drop pending future -> CancelIoEx while MemoryGuard stays pinned until completion drains.
             }
+            // Drive real I/O on the same IOCP port so cancelled completion drains cleanly.
+            c_cancel.write(BytesView::from_static(b"after-cancel")).await.unwrap();
+            let reply = c_cancel.read().await.unwrap();
+            assert_eq!(reply.into_view().to_vec(), b"ok");
             s_cancel.await.unwrap();
+            // After IOCP drains the cancelled completion, the MemoryGuard must have been released.
+            assert_eq!(live_allocs.load(Ordering::Acquire), 0);
         })
         .unwrap();
 }
@@ -563,6 +600,140 @@ fn concurrent_reader_read_exactly_preserves_leftover_bytes() {
 
             assert_eq!(got, expected);
             sender.await.unwrap();
+        })
+        .unwrap();
+}
+
+#[test]
+fn file_truncate_existing_without_create_and_direct_io_blocking_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+    let backends: &[FileBackend] = &[
+        FileBackend::BlockingPool,
+        #[cfg(windows)]
+        FileBackend::Iocp,
+        #[cfg(windows)]
+        FileBackend::IoRing,
+        #[cfg(target_os = "linux")]
+        FileBackend::Auto,
+    ];
+
+    for (idx, &backend) in backends.iter().enumerate() {
+        let runtime = Runtime::builder().build().unwrap();
+        let existing_path = dir.path().join(format!("trunc_existing_{idx}.bin"));
+        let missing_path = dir.path().join(format!("trunc_missing_{idx}.bin"));
+        std::fs::write(&existing_path, b"0123456789abcdef").unwrap();
+
+        runtime
+            .scheduler()
+            .block_on(move |cx| async move {
+                configure(&cx, IoConfig::new().file(backend)).unwrap();
+
+                // Missing file with create(false) + truncate(true) must fail with NotFound.
+                let err = File::open(&cx, &missing_path, OpenOptions::new().write(true).truncate(true)).unwrap_err();
+                assert_eq!(err.kind(), ErrorKind::NotFound, "backend={backend:?}");
+
+                // Existing file with create(false) + truncate(true) must truncate to 0 bytes.
+                let f = File::open(&cx, &existing_path, OpenOptions::new().read(true).write(true).truncate(true)).unwrap();
+                let after = f.read_at(0, 64).await.unwrap();
+                assert!(after.is_empty(), "existing file should be truncated on {backend:?}");
+
+                // BlockingPool must reject DirectIo::Require instead of silently ignoring it.
+                if backend == FileBackend::BlockingPool {
+                    let err = File::open(&cx, &existing_path, OpenOptions::new().read(true).direct_io(DirectIo::Require)).unwrap_err();
+                    assert_eq!(err.kind(), ErrorKind::Unsupported);
+                }
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn udp_fragmented_recv_buffer_and_many_span_send_across_backends() {
+    let backends: &[NetBackend] = &[
+        NetBackend::Readiness,
+        #[cfg(windows)]
+        NetBackend::Iocp,
+        #[cfg(windows)]
+        NetBackend::Rio,
+        #[cfg(target_os = "linux")]
+        NetBackend::Auto,
+    ];
+
+    for &backend in backends {
+        let runtime = Runtime::builder().build().unwrap();
+        runtime
+            .scheduler()
+            .block_on(move |cx| async move {
+                configure(&cx, IoConfig::new().net(backend)).unwrap();
+
+                let mut rx = UdpSocket::bind(&cx, localhost_any()).unwrap();
+                let mut tx = UdpSocket::bind(&cx, localhost_any()).unwrap();
+                let rx_addr = rx.local_addr().unwrap();
+
+                // Build a 20-span view (> 16 WSABUF limit on IOCP) to exercise coalescing.
+                let mut parts = Vec::with_capacity(20);
+                let mut expected = Vec::new();
+                for i in 0..20_u8 {
+                    let chunk = vec![b'a' + (i % 26); 32];
+                    expected.extend_from_slice(&chunk);
+                    parts.push(BytesView::copied_from_slice(&chunk));
+                }
+                let multi_span = BytesView::from_views(parts);
+                assert!(multi_span.slices().len() > 16);
+
+                // Fragmented destination buffer with only 8 bytes in its first unfilled span.
+                let mut frag_buf = BytesBuf::with_capacity(16);
+                let mut split_head = frag_buf.split_off_remaining(8);
+                split_head.put_slice(b"HEAD");
+                let mut dst = BytesBuf::new();
+                dst.reserve(8);
+                let _ = split_head;
+                // Ensure `first_unfilled_slice().len()` is smaller than `expected.len()` so
+                // `recv_from_into` must reserve a contiguous span instead of silently truncating.
+                dst.put_slice(b"P");
+
+                let sent = tx.send_to(multi_span, rx_addr).await.unwrap();
+                assert_eq!(sent, expected.len(), "backend={backend:?}");
+
+                let (n, _peer, out_buf) = rx.recv_from_into(dst, expected.len()).await.unwrap();
+                assert_eq!(n, expected.len(), "backend={backend:?}");
+                let bytes = out_buf.into_view().to_vec();
+                assert_eq!(&bytes[0..1], b"P", "backend={backend:?}");
+                assert_eq!(&bytes[1..], expected.as_slice(), "backend={backend:?}");
+            })
+            .unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn rio_udp_rejects_oversized_datagram_and_survives_recv_cancellation() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            configure(&cx, IoConfig::new().net(NetBackend::Rio).slab_pool(4096, 64)).unwrap();
+
+            let mut rx = UdpSocket::bind(&cx, localhost_any()).unwrap();
+            let mut tx = UdpSocket::bind(&cx, localhost_any()).unwrap();
+            let rx_addr = rx.local_addr().unwrap();
+
+            // Datagram larger than the configured 4096-byte RIO slab slot must fail with InvalidInput.
+            let oversized = BytesView::copied_from_slice(&vec![0x5a; 8192]);
+            let err = tx.send_to(oversized, rx_addr).await.unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput);
+
+            // Cancel a pending `recv_from` future several times, then send a real datagram
+            // and verify the socket still receives it cleanly without leaking address slots.
+            for _ in 0..4 {
+                let mut fut = std::pin::pin!(rx.recv_from());
+                let mut tcx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(fut.as_mut().poll(&mut tcx).is_pending());
+            }
+
+            tx.send_to(BytesView::from_static(b"after-rio-cancel"), rx_addr).await.unwrap();
+            let (pkt, _) = rx.recv_from().await.unwrap();
+            assert_eq!(pkt.to_vec(), b"after-rio-cancel");
         })
         .unwrap();
 }

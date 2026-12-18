@@ -783,7 +783,9 @@ mod tests {
     #[test]
     fn unknown_length_request_finishes_with_one_zero_length_write() {
         let body_builder = HttpBodyBuilder::new_fake();
-        let body = body_builder.stream(futures::stream::iter([Ok::<_, fetch::HttpError>(BytesView::copied_from_slice(b"ab"))]));
+        let body = body_builder.stream(futures::stream::iter([Ok::<_, fetch::HttpError>(BytesView::copied_from_slice(
+            b"ab",
+        ))]));
         let request = http::Request::post("https://example.test/path").body(body).unwrap();
         let (result, record) = run_lifecycle(
             request,

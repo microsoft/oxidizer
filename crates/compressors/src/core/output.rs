@@ -17,10 +17,6 @@ use bytesbuf::BytesView;
 /// and a caller that fails to handle one has a bug. A wildcard arm can convert that bug
 /// from a compile error into silent misbehavior, which is the opposite of what a wildcard is for.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a BytesView is ~272 bytes because it stores its first spans inline. Boxing adds one allocation per chunk on the hot path"
-)]
 pub enum Output {
     /// Bytes are available now.
     ///

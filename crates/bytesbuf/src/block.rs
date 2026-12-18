@@ -22,6 +22,7 @@ use core::mem::MaybeUninit;
 use core::num::{NonZero, NonZeroUsize};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
+
 use std_alloc::alloc::{Allocator, Global, Layout, handle_alloc_error};
 #[cfg(not(any(test, feature = "std")))]
 use std_alloc::boxed::Box;
@@ -51,10 +52,15 @@ const SNMALLOC_STEPS: &[usize] = &[1024, 1280, 4096, 5120, 16_384, 20_480, 65_53
 /// [`BytesBuf::from_raw_header_mut`](crate::BytesBuf::from_raw_header_mut) and
 /// [`BytesView::from_raw_header`](crate::BytesView::from_raw_header).
 ///
-/// # Alignment
+/// # Alignment and provenance
 ///
 /// Aligned to at least 8 bytes so the low 2 pointer bits are always `0b00`, allowing
 /// strict-provenance pointer tagging inside [`BytesView`](crate::BytesView) spans.
+///
+/// When embedding `RawBlockHeader` as the first field of a larger `#[repr(C)]` container
+/// struct that `release` casts back to, derive the `NonNull<RawBlockHeader>` pointer from
+/// the outer container (for example, `NonNull::from(container).cast::<RawBlockHeader>()`)
+/// rather than from `&container.header` so pointer provenance covers the outer fields.
 #[repr(C, align(8))]
 pub struct RawBlockHeader {
     rc: AtomicUsize,
@@ -177,17 +183,20 @@ unsafe impl Sync for BlockHandle {}
 
 impl fmt::Debug for BlockHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = match self.tag() {
-            TAG_GLOBAL_INLINE => "GlobalInline",
-            TAG_GLOBAL_OUT_OF_LINE => "GlobalOutOfLine",
-            TAG_STATIC => "Static",
-            TAG_RAW_HEADER => "RawHeader",
-            _ => unreachable!(),
-        };
-        f.debug_struct("BlockHandle")
-            .field("kind", &kind)
-            .field("ptr", &self.untagged_ptr())
-            .finish()
+        match self.tag() {
+            TAG_STATIC => f.debug_struct("BlockHandle").field("kind", &"Static").finish(),
+            tag => {
+                let kind = match tag {
+                    TAG_GLOBAL_INLINE => "GlobalInline",
+                    TAG_GLOBAL_OUT_OF_LINE => "GlobalOutOfLine",
+                    TAG_RAW_HEADER => "RawHeader",
+                    _ => unreachable!(),
+                };
+                // SAFETY: `tag != TAG_STATIC`, so `self` holds a non-static aligned header pointer.
+                let ptr = unsafe { self.untagged_ptr() };
+                f.debug_struct("BlockHandle").field("kind", &kind).field("ptr", &ptr).finish()
+            }
+        }
     }
 }
 
@@ -221,10 +230,17 @@ impl BlockHandle {
         self.tagged.as_ptr().addr() & TAG_MASK
     }
 
+    /// Extracts the aligned backing header pointer with the low 2 tag bits cleared.
+    ///
+    /// # Safety
+    ///
+    /// `self.tag()` must not be `TAG_STATIC` (the static sentinel has address `TAG_STATIC`,
+    /// which becomes zero once `TAG_MASK` is cleared).
     #[inline]
-    fn untagged_ptr(&self) -> NonNull<u8> {
-        // SAFETY: Every non-static handle was constructed from an aligned non-null pointer whose
-        // upper bits are nonzero, so clearing the low 2 tag bits remains non-null.
+    unsafe fn untagged_ptr(&self) -> NonNull<u8> {
+        debug_assert_ne!(self.tag(), TAG_STATIC, "static sentinel has no backing header pointer");
+        // SAFETY: Caller guarantees `self.tag() != TAG_STATIC`, so `self.tagged` was constructed
+        // from an aligned non-null pointer whose upper bits are nonzero.
         self.tagged
             .map_addr(|addr| unsafe { NonZeroUsize::new_unchecked(addr.get() & !TAG_MASK) })
     }
@@ -242,21 +258,24 @@ impl Clone for BlockHandle {
         match self.tag() {
             TAG_STATIC => Self::static_handle(),
             TAG_GLOBAL_INLINE => {
-                let ptr = self.untagged_ptr().cast::<GlobalInlineHeader>();
+                // SAFETY: `self.tag() == TAG_GLOBAL_INLINE != TAG_STATIC`.
+                let ptr = unsafe { self.untagged_ptr() }.cast::<GlobalInlineHeader>();
                 // SAFETY: `GlobalInline` handle keeps `GlobalInlineHeader` alive while cloned.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
                 bump_refcount(rc);
                 Self { tagged: self.tagged }
             }
             TAG_GLOBAL_OUT_OF_LINE => {
-                let ptr = self.untagged_ptr().cast::<GlobalOutOfLineHeader>();
+                // SAFETY: `self.tag() == TAG_GLOBAL_OUT_OF_LINE != TAG_STATIC`.
+                let ptr = unsafe { self.untagged_ptr() }.cast::<GlobalOutOfLineHeader>();
                 // SAFETY: `GlobalOutOfLine` handle keeps `GlobalOutOfLineHeader` alive while cloned.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
                 bump_refcount(rc);
                 Self { tagged: self.tagged }
             }
             TAG_RAW_HEADER => {
-                let ptr = self.untagged_ptr().cast::<RawBlockHeader>();
+                // SAFETY: `self.tag() == TAG_RAW_HEADER != TAG_STATIC`.
+                let ptr = unsafe { self.untagged_ptr() }.cast::<RawBlockHeader>();
                 // SAFETY: `RawHeader` handle keeps `RawBlockHeader` alive while cloned.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
                 bump_refcount(rc);
@@ -273,7 +292,8 @@ impl Drop for BlockHandle {
         match self.tag() {
             TAG_STATIC => {}
             TAG_GLOBAL_INLINE => {
-                let ptr = self.untagged_ptr().cast::<GlobalInlineHeader>();
+                // SAFETY: `self.tag() == TAG_GLOBAL_INLINE != TAG_STATIC`.
+                let ptr = unsafe { self.untagged_ptr() }.cast::<GlobalInlineHeader>();
                 // SAFETY: Live handle guarantees header is valid until final decrement.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
                 // Unique-owner fast path: Acquire load observes prior Release drops without RMW.
@@ -287,7 +307,8 @@ impl Drop for BlockHandle {
                 }
             }
             TAG_GLOBAL_OUT_OF_LINE => {
-                let ptr = self.untagged_ptr().cast::<GlobalOutOfLineHeader>();
+                // SAFETY: `self.tag() == TAG_GLOBAL_OUT_OF_LINE != TAG_STATIC`.
+                let ptr = unsafe { self.untagged_ptr() }.cast::<GlobalOutOfLineHeader>();
                 // SAFETY: Live handle guarantees header is valid until final decrement.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
                 if rc.load(Ordering::Acquire) == 1 {
@@ -300,7 +321,8 @@ impl Drop for BlockHandle {
                 }
             }
             TAG_RAW_HEADER => {
-                let ptr = self.untagged_ptr().cast::<RawBlockHeader>();
+                // SAFETY: `self.tag() == TAG_RAW_HEADER != TAG_STATIC`.
+                let ptr = unsafe { self.untagged_ptr() }.cast::<RawBlockHeader>();
                 // SAFETY: Live handle guarantees header is valid until final decrement.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
                 if rc.load(Ordering::Acquire) == 1 {

@@ -5,6 +5,7 @@
 //! capacity from the buffer's allocator when remaining capacity is insufficient.
 
 use core::ptr;
+
 use std_alloc::alloc::Allocator;
 
 use crate::{BytesBuf, BytesView};

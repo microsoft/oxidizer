@@ -74,3 +74,21 @@ fn concat_and_partial_consume() {
     assert_eq!(combined, b"abcdef");
     assert_eq!(combined.slices().len(), 2);
 }
+
+#[test]
+fn debug_formats_static_and_backed_views() {
+    let static_view = BytesView::from_static(b"hello");
+    assert!(format!("{static_view:?}").contains("Static"));
+    assert!(format!("{:?}", static_view.extend_lifetime()).contains("Static"));
+
+    let inline_view = BytesView::copied_from_slice(b"hello");
+    assert!(format!("{inline_view:?}").contains("GlobalInline"));
+
+    let mut ool_buf = bytesbuf::BytesBuf::with_capacity_aligned(64, 64);
+    ool_buf.put_slice(b"hello");
+    let ool_view = ool_buf.into_view();
+    assert!(format!("{ool_view:?}").contains("GlobalOutOfLine"));
+
+    let owner_view = BytesView::from_owner(b"hello".to_vec());
+    assert!(format!("{owner_view:?}").contains("RawHeader"));
+}

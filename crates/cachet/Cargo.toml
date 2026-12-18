@@ -31,7 +31,7 @@ allowed_external_types = [
     # Workspace sibling crates
     "anyspawn::spawner::Spawner",
     "bytesbuf::dyn_allocator::DynAllocator",
-    "bytesbuf::view::BytesView",
+    "bytesbuf::bytes_view::BytesView",
     "cachet_memory::*",
     "cachet_service::*",
     "cachet_tier::*",

@@ -413,16 +413,12 @@ async fn a_corrupt_body_fails_when_it_is_read_without_retrying() {
     let tail = corrupt.len() - 8;
     corrupt[tail..].fill(0);
 
-    let (client, seen) = build(
-        Some("gzip"),
-        BytesView::copied_from_slice(&corrupt),
-        |builder| {
-            builder
-                .standard_pipeline(|pipeline, _| pipeline.retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::ZERO)))
-                .decompression(DecompressionFormat::ALL)
-                .build()
-        },
-    );
+    let (client, seen) = build(Some("gzip"), BytesView::copied_from_slice(&corrupt), |builder| {
+        builder
+            .standard_pipeline(|pipeline, _| pipeline.retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::ZERO)))
+            .decompression(DecompressionFormat::ALL)
+            .build()
+    });
 
     // Lazy decompression returns the response before the body reports the error.
     let response = client.get(URL).fetch().await.unwrap();

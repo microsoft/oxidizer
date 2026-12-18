@@ -237,6 +237,16 @@ impl UringOpState {
     unsafe fn recycle_sole_owner(op: NonNull<Self>) {
         // SAFETY: Sole owner of `op`.
         let state = unsafe { &mut *op.as_ptr() };
+        // If a cancelled `IORING_OP_ACCEPT` completed with a live fd before being dropped,
+        // close that fd so cancelled accepts never leak file descriptors.
+        if matches!(state.extra.get_mut(), Some(UringExtra::Accept { .. }))
+            && let Some(Ok(accepted_fd)) = state.result.get_mut().take()
+        {
+            // SAFETY: Unconsumed socket fd returned by completed `IORING_OP_ACCEPT`.
+            unsafe {
+                libc::close(accepted_fd.cast_signed());
+            }
+        }
         *state.extra.get_mut() = None;
         *state.guard.get_mut() = None;
         *state.result.get_mut() = None;
@@ -761,7 +771,10 @@ impl UringEngine {
     }
 
     pub(crate) fn wake(&self) {
-        if !self.closed.load(Ordering::Acquire) && !self.woken.swap(true, Ordering::AcqRel) {
+        // Allow wakeup even when `closed` is true so `LinuxDriver::shutdown` reliably
+        // wakes a secondary thread blocked in `poll_cycle(None)`; `wake_fd` remains live
+        // until `UringEngine::drop` runs after that thread joins.
+        if !self.woken.swap(true, Ordering::AcqRel) {
             let one: u64 = 1;
             // SAFETY: Writing 8-byte counter to live non-blocking `eventfd`.
             unsafe {
@@ -789,9 +802,19 @@ impl UringEngine {
         sqe.user_data = op.as_ptr().expose_provenance() as u64;
 
         let can_enter_here = !self.single_issuer || std::thread::current().id() == self.owner_thread;
-        let submit_res = {
+        let mut enter_err: Option<io::Error> = None;
+        {
             let mut ring = self.ring.lock();
-            ring.push_sqe(sqe)?;
+            if let Err(e) = ring.push_sqe(sqe) {
+                drop(ring);
+                // SAFETY: `push_sqe` rejected the entry before publishing it; we are sole owner of `op`.
+                unsafe {
+                    UringOpState::recycle_sole_owner(op);
+                }
+                return Err(e);
+            }
+            // From this point on, `op` is published in the kernel SQ ring and MUST NOT be recycled
+            // immediately if `io_uring_enter` fails — retain its kernel ref + guard until completed!
             if can_enter_here {
                 let pending = ring.pending_submits;
                 if pending > 0 {
@@ -799,22 +822,25 @@ impl UringEngine {
                     match unsafe { io_uring_enter(ring.ring_fd, pending, 0, 0) } {
                         Ok(n) => {
                             ring.pending_submits = ring.pending_submits.saturating_sub(n);
-                            Ok(())
                         }
-                        Err(e) => Err(e),
+                        Err(e) => {
+                            let raw = e.raw_os_error().unwrap_or(0);
+                            if raw != libc::EINTR && raw != libc::EAGAIN {
+                                enter_err = Some(e);
+                            }
+                        }
                     }
-                } else {
-                    Ok(())
                 }
-            } else {
-                Ok(())
             }
-        };
+        }
 
-        if let Err(e) = submit_res {
-            // SAFETY: Submission rejected before entering kernel; we are sole owner of `op`.
+        if let Some(e) = enter_err {
+            // Request cancellation and release ONLY the caller's reference so the kernel reference
+            // keeps `op` and its `MemoryGuard` alive if a later `io_uring_enter` flushes the ring.
+            self.cancel_best_effort(op.as_ptr().expose_provenance() as u64);
+            // SAFETY: Dropping caller ref only; kernel ref stays active until CQE or ring teardown.
             unsafe {
-                UringOpState::recycle_sole_owner(op);
+                UringOpState::release(op);
             }
             return Err(e);
         }
@@ -1385,7 +1411,10 @@ impl UringConcurrentReader {
             return Ok(BytesBuf::new());
         }
         while self.pending.len() < self.max_in_flight {
-            if self.post_one().is_err() && !self.pending.is_empty() {
+            if let Err(e) = self.post_one() {
+                if self.pending.is_empty() {
+                    return Err(e);
+                }
                 break;
             }
         }
@@ -1607,8 +1636,10 @@ impl UringUdpSocket {
         mut into: BytesBuf<A>,
         max_len: usize,
     ) -> io::Result<(usize, SocketAddr, BytesBuf<A>)> {
-        if into.remaining_capacity() == 0 {
-            into.reserve(max_len.min(DEFAULT_READ_CHUNK_SIZE));
+        // Ensure a contiguous writable span of at least `max_len` bytes so fragmented buffers
+        // never silently truncate an incoming datagram.
+        if max_len > 0 && into.first_unfilled_slice().len() < max_len {
+            into.reserve_contiguous(max_len);
         }
         let fut = {
             let (ptr, cap) = {
@@ -1659,10 +1690,13 @@ impl UringUdpSocket {
     }
 }
 
+const DIRECT_IO_ALIGN: usize = 4096;
+
 #[derive(Debug)]
 pub(crate) struct UringFile {
     engine: Arc<UringEngine>,
     fd: OwnedSocketFd,
+    direct_io: bool,
 }
 
 impl UringFile {
@@ -1673,13 +1707,15 @@ impl UringFile {
             .write(opts.write)
             .create(opts.create)
             .truncate(opts.truncate);
-        if opts.direct_io == DirectIo::Require {
+        let direct_io = opts.direct_io == DirectIo::Require;
+        if direct_io {
             std_opts.custom_flags(libc::O_DIRECT);
         }
         let file = std_opts.open(path)?;
         Ok(Self {
             engine,
             fd: OwnedSocketFd(file.into_raw_fd()),
+            direct_io,
         })
     }
 
@@ -1694,18 +1730,12 @@ impl UringFile {
         Ok(buf)
     }
 
-    pub(crate) async fn read_at<A: Allocator + Clone + Send + 'static>(
+    async fn read_raw_aligned<A: Allocator + Clone + Send + 'static>(
         &self,
         offset: u64,
         len: usize,
         mut into: BytesBuf<A>,
     ) -> io::Result<(usize, BytesBuf<A>)> {
-        if len == 0 {
-            return Ok((0, into));
-        }
-        if into.remaining_capacity() == 0 {
-            into.reserve_in(len.min(self.engine.recv_pool.slot_size()), self.engine.recv_pool.pool());
-        }
         let fut = {
             let (ptr, cap) = {
                 let unfilled = into.first_unfilled_slice();
@@ -1742,7 +1772,78 @@ impl UringFile {
         Ok((n_usize, into))
     }
 
-    pub(crate) async fn write_at(&self, mut offset: u64, data: BytesView) -> io::Result<usize> {
+    pub(crate) async fn read_at<A: Allocator + Clone + Send + 'static>(
+        &self,
+        offset: u64,
+        len: usize,
+        mut into: BytesBuf<A>,
+    ) -> io::Result<(usize, BytesBuf<A>)> {
+        if len == 0 {
+            return Ok((0, into));
+        }
+        if into.remaining_capacity() == 0 {
+            if self.direct_io {
+                into.reserve_aligned(len.next_multiple_of(DIRECT_IO_ALIGN), DIRECT_IO_ALIGN);
+            } else {
+                into.reserve_in(len.min(self.engine.recv_pool.slot_size()), self.engine.recv_pool.pool());
+            }
+        }
+        if self.direct_io {
+            let align = DIRECT_IO_ALIGN as u64;
+            let (ptr_aligned, cap_ok) = {
+                let unfilled = into.first_unfilled_slice();
+                (
+                    (unfilled.as_ptr().addr() & (DIRECT_IO_ALIGN - 1)) == 0,
+                    unfilled.len() >= len && (len & (DIRECT_IO_ALIGN - 1)) == 0,
+                )
+            };
+            if !offset.is_multiple_of(align) || !ptr_aligned || !cap_ok {
+                // Automatic 4 KiB sector-aligned bounce read for `O_DIRECT`.
+                let aligned_off = (offset / align) * align;
+                let head_skip = usize::try_from(offset - aligned_off).expect("head_skip < 4096");
+                let aligned_len = (head_skip + len).next_multiple_of(DIRECT_IO_ALIGN);
+                let bounce = BytesBuf::with_capacity_aligned(aligned_len, DIRECT_IO_ALIGN);
+                let (got, bounce) = self.read_raw_aligned(aligned_off, aligned_len, bounce).await?;
+                if got <= head_skip {
+                    return Ok((0, into));
+                }
+                let take = (got - head_skip).min(len);
+                let view = bounce.into_view().range(head_skip..head_skip + take);
+                for s in view.slices() {
+                    into.put_slice(s);
+                }
+                return Ok((take, into));
+            }
+        }
+        self.read_raw_aligned(offset, len, into).await
+    }
+
+    pub(crate) async fn write_at(&self, offset: u64, data: BytesView) -> io::Result<usize> {
+        if self.direct_io {
+            let align = DIRECT_IO_ALIGN as u64;
+            if !offset.is_multiple_of(align) || !data.len().is_multiple_of(DIRECT_IO_ALIGN) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "DirectIo::Require writes must be 4096-byte aligned in offset and length",
+                ));
+            }
+            // If any slice is unaligned in memory or not sector-sized, bounce through a single 4 KiB aligned buffer.
+            let needs_bounce = data
+                .slices()
+                .filter(|s| !s.is_empty())
+                .any(|s| (s.as_ptr().addr() & (DIRECT_IO_ALIGN - 1)) != 0 || !s.len().is_multiple_of(DIRECT_IO_ALIGN));
+            if needs_bounce {
+                let mut aligned = BytesBuf::with_capacity_aligned(data.len(), DIRECT_IO_ALIGN);
+                for s in data.slices() {
+                    aligned.put_slice(s);
+                }
+                return self.write_at_raw(offset, aligned.into_view()).await;
+            }
+        }
+        self.write_at_raw(offset, data).await
+    }
+
+    async fn write_at_raw(&self, mut offset: u64, data: BytesView) -> io::Result<usize> {
         let segments: SmallVec<[(usize, usize); 4]> = data
             .slices()
             .filter(|s| !s.is_empty())

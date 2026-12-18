@@ -31,7 +31,9 @@ pub trait Write {
     /// use bytesbuf_io::testing::Null;
     ///
     /// let mut sink = Null::new();
-    /// sink.write(BytesView::from_static(b"Hello, world!")).await.unwrap();
+    /// sink.write(BytesView::from_static(b"Hello, world!"))
+    ///     .await
+    ///     .unwrap();
     /// # }));
     /// # }
     /// # }

@@ -16,9 +16,10 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::pinned::{PinnedRegion, PinnedSlabPool};
 use parking_lot::Mutex;
 use smallvec::SmallVec;
+
+use super::pinned::{PinnedRegion, PinnedSlabPool};
 
 /// Maximum number of simultaneously registered slabs per [`SlabRegistry`].
 ///
@@ -224,7 +225,7 @@ impl<M: Copy + Send + Sync + 'static> SlabRegistry<M> {
     }
 
     /// Attempts to exclusively lock all slots covered by `m` for an in-flight
-    /// I/O operation (such as Winsock RIO), returning lightweight 8-byte guards.
+    /// I/O operation (such as Winsock RIO), using an inline single-slot fast path.
     ///
     /// If any slot in `m.first_slot..=m.last_slot` is already locked, every
     /// already-acquired slot in this call is immediately released and `None` is
@@ -233,13 +234,21 @@ impl<M: Copy + Send + Sync + 'static> SlabRegistry<M> {
     /// # Safety
     ///
     /// The caller must ensure `self` (the [`SlabRegistry`]) outlives all
-    /// returned [`BorrowedSlotLock`] guards. Drivers achieve this by retaining
+    /// returned [`BorrowedLocks`] guards. Drivers achieve this by retaining
     /// `Arc<SlabRegistry<M>>` until all in-flight I/O operations drain.
+    #[cfg(windows)]
     #[inline]
-    pub(crate) unsafe fn try_lock_borrowed(&self, m: SlabMatch<M>) -> Option<SmallVec<[BorrowedSlotLock; 4]>> {
+    pub(crate) unsafe fn try_lock_borrowed(&self, m: SlabMatch<M>) -> Option<BorrowedLocks> {
         debug_assert!(m.slab_index < self.count.load(Ordering::Acquire));
         // SAFETY: `m.slab_index` came from `lookup` on this registry.
         let entry = unsafe { self.entry_ref(m.slab_index) };
+        if m.first_slot == m.last_slot {
+            let lock = &entry.slot_locks[m.first_slot];
+            if lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                return Some(BorrowedLocks::One(BorrowedSlotLock { lock: &raw const *lock }));
+            }
+            return None;
+        }
         let mut guards = SmallVec::<[BorrowedSlotLock; 4]>::new();
         for slot in m.first_slot..=m.last_slot {
             let lock = &entry.slot_locks[slot];
@@ -250,7 +259,7 @@ impl<M: Copy + Send + Sync + 'static> SlabRegistry<M> {
                 return None;
             }
         }
-        Some(guards)
+        Some(BorrowedLocks::Many(guards))
     }
 
     /// Safe `'static` version of [`try_lock_borrowed`](Self::try_lock_borrowed)
@@ -290,7 +299,18 @@ impl<M: Copy + Send + Sync + 'static> Drop for SlabRegistry<M> {
     }
 }
 
+/// Single-slot fast-path container for borrowed slot locks.
+#[cfg(windows)]
+#[derive(Debug, Default)]
+pub(crate) enum BorrowedLocks {
+    #[default]
+    Empty,
+    One(BorrowedSlotLock),
+    Many(SmallVec<[BorrowedSlotLock; 4]>),
+}
+
 /// Lightweight 8-byte RAII exclusive lock guard on one slab slot.
+#[cfg(windows)]
 #[derive(Debug)]
 pub(crate) struct BorrowedSlotLock {
     lock: *const AtomicBool,
@@ -298,10 +318,13 @@ pub(crate) struct BorrowedSlotLock {
 
 // SAFETY: `lock` points to a `Sync` `AtomicBool` whose lifetime is guaranteed
 // by the caller's contract on `SlabRegistry::try_lock_borrowed`.
+#[cfg(windows)]
 unsafe impl Send for BorrowedSlotLock {}
 // SAFETY: See `Send` impl above.
+#[cfg(windows)]
 unsafe impl Sync for BorrowedSlotLock {}
 
+#[cfg(windows)]
 impl Drop for BorrowedSlotLock {
     #[inline]
     fn drop(&mut self) {
@@ -336,5 +359,57 @@ impl<M: Copy + Send + Sync + 'static> Drop for OwnedSlotLock<M> {
         // and `self.registry` keeps the entry alive.
         let entry = unsafe { self.registry.entry_ref(self.slab_index) };
         entry.slot_locks[self.slot_index].store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_lookup_and_exclusive_slot_locks() {
+        let pool = PinnedSlabPool::new(4096, 4).unwrap();
+        let reg = Arc::new(SlabRegistry::<u32>::new());
+        let idx = reg.register_pool(&pool, 42).unwrap();
+        assert_eq!(idx, 0);
+
+        let base = pool.base().as_ptr();
+        let m0 = reg.lookup(base, 128).unwrap();
+        assert_eq!(m0.meta, 42);
+        assert_eq!(m0.first_slot, 0);
+        assert_eq!(m0.last_slot, 0);
+
+        // Span covering slots 0..=1.
+        let m01 = reg.lookup(base, 4096 + 64).unwrap();
+        assert_eq!(m01.first_slot, 0);
+        assert_eq!(m01.last_slot, 1);
+
+        // Owned lock on slot 0 blocks overlapping multi-slot lock and rolls back cleanly.
+        let g0 = SlabRegistry::try_lock_owned(&reg, m0).unwrap();
+        assert!(SlabRegistry::try_lock_owned(&reg, m01).is_none());
+        // Slot 1 must still be unlocked after m01 rollback.
+        let m1 = reg.lookup(pool.slot_ptr(1).as_ptr(), 64).unwrap();
+        let g1 = SlabRegistry::try_lock_owned(&reg, m1).unwrap();
+        drop(g0);
+        drop(g1);
+
+        // Now full 0..=1 lock succeeds.
+        let g01 = SlabRegistry::try_lock_owned(&reg, m01).unwrap();
+        assert_eq!(g01.len(), 2);
+        drop(g01);
+
+        #[cfg(windows)]
+        {
+            // SAFETY: `reg` outlives `b0` and `b01`.
+            let b0 = unsafe { reg.try_lock_borrowed(m0) }.unwrap();
+            assert!(matches!(b0, BorrowedLocks::One(_)));
+            // SAFETY: `reg` outlives temporary borrow.
+            assert!(unsafe { reg.try_lock_borrowed(m01) }.is_none());
+            drop(b0);
+            // SAFETY: `reg` outlives `b01`.
+            let b01 = unsafe { reg.try_lock_borrowed(m01) }.unwrap();
+            assert!(matches!(b01, BorrowedLocks::Many(ref v) if v.len() == 2));
+            drop(b01);
+        }
     }
 }

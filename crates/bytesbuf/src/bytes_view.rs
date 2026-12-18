@@ -6,13 +6,13 @@ use core::iter::{self, FusedIterator};
 use core::num::NonZero;
 use core::ops::{Bound, RangeBounds};
 use core::ptr::NonNull;
-use std_alloc::alloc::Allocator;
-#[cfg(not(any(test, feature = "std")))]
-use std_alloc::vec::Vec;
 
 #[cfg(any(test, feature = "std"))]
 use nm::{Event, Magnitude};
 use smallvec::SmallVec;
+use std_alloc::alloc::Allocator;
+#[cfg(not(any(test, feature = "std")))]
+use std_alloc::vec::Vec;
 
 use crate::block::{BlockHandle, BlockSize, RawBlockHeader, box_owner_slice, box_raw_owner};
 use crate::memory_guard::MemoryGuard;
@@ -753,8 +753,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bytes_view_size_is_208_bytes_without_seismograph() {
-        assert_eq!(size_of::<BytesView>(), 208 + size_of::<BufferIdentity>());
+    fn bytes_view_size_is_112_bytes_without_seismograph() {
+        assert_eq!(size_of::<BytesView>(), 112 + size_of::<BufferIdentity>());
     }
 
     #[test]

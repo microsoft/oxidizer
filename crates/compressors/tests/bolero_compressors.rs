@@ -214,11 +214,7 @@ fn fragmented(bytes: &[u8], fragments: u8, _resources: &Resources) -> BytesView 
     let segments = usize::from(fragments) % 16 + 1;
     let size = bytes.len().div_ceil(segments).max(1);
 
-    BytesView::from_views(
-        bytes
-            .chunks(size)
-            .map(BytesView::copied_from_slice),
-    )
+    BytesView::from_views(bytes.chunks(size).map(BytesView::copied_from_slice))
 }
 
 /// Drives one decompression through the collecting convenience.

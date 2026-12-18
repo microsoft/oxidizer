@@ -51,8 +51,7 @@ impl Service<HttpRequest> for InMemoryTransport {
     #[expect(clippy::unwrap_used, reason = "test transport only accepts buffered request bodies")]
     async fn execute(&self, input: HttpRequest) -> Self::Out {
         assert_eq!(BytesView::try_from(input.into_body()).unwrap(), b"request payload");
-        let frames = [b"reply " as &[u8], b"payload"]
-            .map(|data| Ok(BytesView::copied_from_slice_in(data, self.body_builder.allocator())));
+        let frames = [b"reply " as &[u8], b"payload"].map(|data| Ok(BytesView::copied_from_slice_in(data, self.body_builder.allocator())));
         Ok(HttpResponse::new(self.body_builder.stream(futures::stream::iter(frames))))
     }
 }
@@ -93,7 +92,10 @@ fn custom_allocator_reaches_requests_responses_and_body_builder() {
         assert!(BytesBuf::with_capacity_in(19, builder.allocator().clone()).capacity() >= 19);
 
         let observed = allocations.lock().unwrap();
-        assert!(observed.len() >= 4, "expected request, two response frames, and explicit allocation; got {observed:?}");
+        assert!(
+            observed.len() >= 4,
+            "expected request, two response frames, and explicit allocation; got {observed:?}"
+        );
     }
 }
 

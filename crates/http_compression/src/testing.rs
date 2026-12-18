@@ -4,6 +4,7 @@
 //! Shared resources for the crate's unit tests.
 
 use std::sync::LazyLock;
+
 use compressors::Resources;
 
 /// Supplies the one general-purpose resource set used by the unit-test binary.

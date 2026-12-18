@@ -21,8 +21,7 @@
 //! for intrusive kernel-owned buffer rings.
 
 use std::alloc::{AllocError, Allocator, Global, Layout};
-use std::fmt;
-use std::io;
+use std::cell::RefCell;
 #[cfg(test)]
 use std::mem::MaybeUninit;
 use std::num::NonZeroUsize;
@@ -30,7 +29,8 @@ use std::ptr::NonNull;
 #[cfg(test)]
 use std::slice;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::{fmt, io};
 
 /// Callback invoked deterministically before a `PinnedRegion` unmaps its
 /// underlying OS memory.
@@ -434,7 +434,7 @@ impl PinnedSlabPool {
     #[must_use]
     #[inline]
     pub(crate) fn try_acquire_slot(&self) -> Option<PinnedSlot> {
-        let index = self.inner.pop_slot_index()?;
+        let index = self.acquire_slot_index_fast()?;
         Some(PinnedSlot { pool: self.clone(), index })
     }
 
@@ -442,7 +442,7 @@ impl PinnedSlabPool {
     #[must_use]
     #[inline]
     pub(crate) fn try_acquire_raw_index(&self) -> Option<u32> {
-        self.inner.pop_slot_index()
+        self.acquire_slot_index_fast()
     }
 
     /// Returns a previously acquired raw slot index back to the lock-free freelist.
@@ -454,7 +454,77 @@ impl PinnedSlabPool {
     /// released at most once per acquisition.
     #[inline]
     pub(crate) unsafe fn release_raw_index(&self, index: u32) {
-        self.inner.push_slot_index(index);
+        self.release_slot_index_fast(index);
+    }
+
+    #[inline]
+    fn tls_magazine_cap(&self) -> usize {
+        (self.inner.slot_count / 8).min(TLS_MAGAZINE_MAX)
+    }
+
+    #[inline]
+    fn acquire_slot_index_fast(&self) -> Option<u32> {
+        if self.tls_magazine_cap() > 0 {
+            let id = self.inner.id;
+            if let Ok(Some(idx)) = SLAB_TLS_MAGAZINES.try_with(|cell| {
+                let mut mags = cell.borrow_mut();
+                for mag in &mut mags.0 {
+                    if mag.pool_id == id {
+                        return mag.slots.pop();
+                    }
+                }
+                None
+            }) {
+                return Some(idx);
+            }
+        }
+        self.inner.pop_slot_index()
+    }
+
+    #[inline]
+    fn release_slot_index_fast(&self, index: u32) {
+        let cap = self.tls_magazine_cap();
+        if cap == 0 {
+            self.inner.push_slot_index(index);
+            return;
+        }
+        let id = self.inner.id;
+        let stored = SLAB_TLS_MAGAZINES
+            .try_with(|cell| {
+                let mut mags = cell.borrow_mut();
+                if let Some(mag) = mags.0.iter_mut().find(|m| m.pool_id == id) {
+                    if mag.slots.len() < cap {
+                        mag.slots.push(index);
+                        return true;
+                    }
+                    // Flush half back to global Treiber stack in one pass and keep `index` hot.
+                    let flush = (cap / 2).max(1);
+                    for _ in 0..flush {
+                        if let Some(old) = mag.slots.pop() {
+                            self.inner.push_slot_index(old);
+                        }
+                    }
+                    mag.slots.push(index);
+                    return true;
+                }
+                // Evict stale dead-pool magazines before creating a new entry.
+                mags.0.retain(|m| m.weak.strong_count() > 0);
+                if mags.0.len() < TLS_MAX_POOLS {
+                    let mut slots = Vec::with_capacity(cap);
+                    slots.push(index);
+                    mags.0.push(PoolMagazine {
+                        pool_id: id,
+                        weak: Arc::downgrade(&self.inner),
+                        slots,
+                    });
+                    return true;
+                }
+                false
+            })
+            .unwrap_or(false);
+        if !stored {
+            self.inner.push_slot_index(index);
+        }
     }
 
     #[inline]
@@ -465,7 +535,7 @@ impl PinnedSlabPool {
         }
         if layout.size() <= self.inner.slot_size
             && layout.align() <= self.inner.slot_align
-            && let Some(index) = self.inner.pop_slot_index()
+            && let Some(index) = self.acquire_slot_index_fast()
         {
             let ptr = self.inner.slot_ptr(index);
             if zeroed {
@@ -480,6 +550,33 @@ impl PinnedSlabPool {
             Global.allocate(layout)
         }
     }
+}
+
+const TLS_MAGAZINE_MAX: usize = 16;
+const TLS_MAX_POOLS: usize = 8;
+
+struct PoolMagazine {
+    pool_id: u64,
+    weak: Weak<PinnedSlabPoolInner>,
+    slots: Vec<u32>,
+}
+
+struct TlsMagazines(Vec<PoolMagazine>);
+
+impl Drop for TlsMagazines {
+    fn drop(&mut self) {
+        for mag in self.0.drain(..) {
+            if let Some(inner) = mag.weak.upgrade() {
+                for idx in mag.slots {
+                    inner.push_slot_index(idx);
+                }
+            }
+        }
+    }
+}
+
+thread_local! {
+    static SLAB_TLS_MAGAZINES: RefCell<TlsMagazines> = const { RefCell::new(TlsMagazines(Vec::new())) };
 }
 
 // SAFETY: Every popped slot is exclusively owned, aligned to at least `slot_align`,
@@ -504,7 +601,7 @@ unsafe impl Allocator for PinnedSlabPool {
             return;
         }
         if let Some(index) = self.inner.slot_index_of(ptr.as_ptr()) {
-            self.inner.push_slot_index(index);
+            self.release_slot_index_fast(index);
         } else {
             // SAFETY: `ptr` is outside our exclusive OS mapping, so it came from `Global`.
             unsafe { Global.deallocate(ptr, layout) };
@@ -648,12 +745,33 @@ impl Drop for PinnedSlot {
     }
 }
 
-#[cfg(windows)]
+#[cfg(miri)]
 fn os_page_size() -> usize {
     4096
 }
 
-#[cfg(windows)]
+#[cfg(miri)]
+fn os_alloc_committed(len: usize) -> io::Result<NonNull<u8>> {
+    let layout = Layout::from_size_align(len, 4096).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    Global
+        .allocate_zeroed(layout)
+        .map(NonNull::cast::<u8>)
+        .map_err(|_| io::Error::new(io::ErrorKind::OutOfMemory, "miri slab allocation failed"))
+}
+
+#[cfg(miri)]
+unsafe fn os_free_committed(base: NonNull<u8>, len: usize) {
+    let layout = Layout::from_size_align(len, 4096).expect("valid page-aligned layout");
+    // SAFETY: `base` came from `Global::allocate_zeroed(layout)` in `os_alloc_committed`.
+    unsafe { Global.deallocate(base, layout) };
+}
+
+#[cfg(all(windows, not(miri)))]
+fn os_page_size() -> usize {
+    4096
+}
+
+#[cfg(all(windows, not(miri)))]
 fn os_alloc_committed(len: usize) -> io::Result<NonNull<u8>> {
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
 
@@ -662,7 +780,7 @@ fn os_alloc_committed(len: usize) -> io::Result<NonNull<u8>> {
     NonNull::new(ptr.cast::<u8>()).ok_or_else(io::Error::last_os_error)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(miri)))]
 unsafe fn os_free_committed(base: NonNull<u8>, _len: usize) {
     use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
 
@@ -671,14 +789,14 @@ unsafe fn os_free_committed(base: NonNull<u8>, _len: usize) {
     debug_assert_ne!(ok, 0, "VirtualFree(MEM_RELEASE) failed");
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 fn os_page_size() -> usize {
     // SAFETY: `sysconf(_SC_PAGESIZE)` has no preconditions.
     let sz = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     usize::try_from(sz).unwrap_or(4096).max(4096)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 fn os_alloc_committed(len: usize) -> io::Result<NonNull<u8>> {
     // SAFETY: Anonymous private read-write mapping with kernel-selected address.
     let ptr = unsafe {
@@ -697,7 +815,7 @@ fn os_alloc_committed(len: usize) -> io::Result<NonNull<u8>> {
     NonNull::new(ptr.cast::<u8>()).ok_or_else(|| io::Error::other("mmap returned null"))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 unsafe fn os_free_committed(base: NonNull<u8>, len: usize) {
     // SAFETY: `[base, base + len)` came from `mmap` and is no longer referenced.
     let rc = unsafe { libc::munmap(base.as_ptr().cast(), len) };
@@ -781,12 +899,13 @@ mod tests {
     fn pinned_slab_pool_multithreaded_stress() {
         let pool = PinnedSlabPool::new(4096, 32).unwrap();
         let ops = Arc::new(AtomicUsize::new(0));
+        let iterations = if cfg!(miri) { 64 } else { 2000 };
         std::thread::scope(|s| {
             for t in 0..4u8 {
                 let p = pool.clone();
                 let ops = Arc::clone(&ops);
                 s.spawn(move || {
-                    for _ in 0..2000 {
+                    for _ in 0..iterations {
                         if let Some(mut slot) = p.try_acquire_slot() {
                             slot.as_slice_mut()[0].write(t);
                             ops.fetch_add(1, Ordering::Relaxed);

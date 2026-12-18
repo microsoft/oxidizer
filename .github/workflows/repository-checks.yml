@@ -175,9 +175,9 @@ jobs:
           group: build
       - name: Install 32-bit target
         run: |
-          rustup target add --toolchain 1.95 i686-pc-windows-msvc
+          rustup target add --toolchain 1.100 i686-pc-windows-msvc
       - name: Test cross-width handle restoration
-        run: cargo +1.95 test --package internity --all-features --target i686-pc-windows-msvc --lib --test cross_width_handles --locked
+        run: cargo +1.100 test --package internity --all-features --target i686-pc-windows-msvc --lib --test cross_width_handles --locked
 
   internity-no-std-serde:
     name: Internity no_std serde tests
@@ -190,7 +190,7 @@ jobs:
         with:
           group: build
       - name: Test no_std with serde
-        run: cargo +1.95 test --package internity --no-default-features --features serde --test no_std_api --locked
+        run: cargo +1.100 test --package internity --no-default-features --features serde --test no_std_api --locked
 
   feature-regressions:
     name: "Isolated feature regressions (${{ matrix.package }})"
@@ -229,10 +229,10 @@ jobs:
           group: build
       - name: Check native macOS allocator, snapshots, and viewer
         run: |
-          rustup component add --toolchain 1.95 clippy
-          cargo +1.95 clippy --package rallocator --package seismograph --package seismograph_rallocator --package seismograph_cli --all-targets --all-features --locked -- -D warnings
-          cargo +1.95 test --package rallocator --package seismograph --package seismograph_rallocator --package seismograph_cli --all-features --locked
-          cargo +1.95 test --package rallocator --release --all-features --locked
+          rustup component add --toolchain 1.100 clippy
+          cargo +1.100 clippy --package rallocator --package seismograph --package seismograph_rallocator --package seismograph_cli --all-targets --all-features --locked -- -D warnings
+          cargo +1.100 test --package rallocator --package seismograph --package seismograph_rallocator --package seismograph_cli --all-features --locked
+          cargo +1.100 test --package rallocator --release --all-features --locked
 
   metabench-native-contracts:
     name: Metabench native contracts (Linux)
@@ -243,7 +243,7 @@ jobs:
     env:
       CARGO_BUILD_JOBS: "2"
       METABENCH_REQUIRE_NATIVE_CONTRACTS: "1"
-      RUSTUP_TOOLCHAIN: "1.95"
+      RUSTUP_TOOLCHAIN: "1.100"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.anvil/github/actions/setup
@@ -256,14 +256,14 @@ jobs:
           export TMPDIR="$GITHUB_WORKSPACE/target/metabench-contract-scratch"
           sudo apt-get update --quiet
           sudo apt-get install --yes --quiet valgrind
-          RUSTUP_TOOLCHAIN=1.95 just setup-callgrind
+          RUSTUP_TOOLCHAIN=1.100 just setup-callgrind
           gungraun-runner --version
           valgrind --version
       - name: Run native callback contracts
         run: |
           mkdir -p "$GITHUB_WORKSPACE/target/metabench-contract-scratch"
           export TMPDIR="$GITHUB_WORKSPACE/target/metabench-contract-scratch"
-          cargo +1.95 test --package metabench --test gungraun_perf --locked
+          cargo +1.100 test --package metabench --test gungraun_perf --locked
 
   required-repository-checks:
     name: Required repository checks

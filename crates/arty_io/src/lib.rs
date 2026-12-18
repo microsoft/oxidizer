@@ -48,6 +48,102 @@ use arty::task::Context;
 
 use crate::config_impl::{FileBackend, NetBackend};
 
+#[cfg(not(any(windows, target_os = "linux")))]
+mod readiness_only {
+    use std::io;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use arty::io::{ContextHandle, Driver, DriverRole, IoContext};
+    use arty::task::Context;
+
+    use crate::config_impl::{FileBackend, IoConfig, NetBackend};
+
+    pub(crate) struct ReadinessOnlyContext {
+        net: NetBackend,
+        file: FileBackend,
+    }
+
+    pub(crate) struct NoopDriver;
+
+    impl Driver for NoopDriver {
+        fn role(&self) -> DriverRole {
+            DriverRole::Secondary
+        }
+
+        fn poll(&mut self, _timeout: Option<Duration>) {}
+
+        fn wake(&self) {}
+
+        fn shutdown(&mut self) {}
+    }
+
+    impl IoContext for ReadinessOnlyContext {
+        type Config = (NetBackend, FileBackend);
+        type Driver = NoopDriver;
+
+        fn create(config: Self::Config) -> Result<(Self, Self::Driver), io::Error> {
+            Ok((
+                Self {
+                    net: config.0,
+                    file: config.1,
+                },
+                NoopDriver,
+            ))
+        }
+    }
+
+    fn resolve(config: IoConfig) -> io::Result<(NetBackend, FileBackend)> {
+        let net = match config.net_backend {
+            NetBackend::Auto | NetBackend::Readiness => NetBackend::Readiness,
+        };
+        let file = match config.file_backend {
+            FileBackend::Auto | FileBackend::BlockingPool => FileBackend::BlockingPool,
+        };
+        Ok((net, file))
+    }
+
+    pub(crate) fn configure(cx: &Context, config: IoConfig) -> io::Result<()> {
+        let (net, file) = resolve(config)?;
+        // Register `arty_mio` first so it claims `DriverRole::Primary`.
+        let _ = crate::arch::mio_readiness::mio_context(cx)?;
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_bg = Arc::clone(&ran);
+        let _ = cx
+            .io()
+            .context::<ReadinessOnlyContext>(move || {
+                ran_bg.store(true, Ordering::Release);
+                Ok((net, file))
+            })
+            .map_err(io::Error::other)?;
+        if !ran.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "arty_io was already initialized on this runtime before configure() was called",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn context(cx: &Context) -> io::Result<ContextHandle<ReadinessOnlyContext>> {
+        let _ = crate::arch::mio_readiness::mio_context(cx)?;
+        cx.io()
+            .context::<ReadinessOnlyContext>(|| resolve(IoConfig::default()))
+            .map_err(io::Error::other)
+    }
+
+    impl ReadinessOnlyContext {
+        pub(crate) fn net(&self) -> NetBackend {
+            self.net
+        }
+
+        pub(crate) fn file(&self) -> FileBackend {
+            self.file
+        }
+    }
+}
+
 pub(crate) fn resolved_net_backend(cx: &Context) -> io::Result<NetBackend> {
     #[cfg(windows)]
     {
@@ -61,8 +157,7 @@ pub(crate) fn resolved_net_backend(cx: &Context) -> io::Result<NetBackend> {
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = cx;
-        Ok(NetBackend::Readiness)
+        Ok(readiness_only::context(cx)?.net())
     }
 }
 
@@ -79,8 +174,7 @@ pub(crate) fn resolved_file_backend(cx: &Context) -> io::Result<FileBackend> {
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = cx;
-        Ok(FileBackend::BlockingPool)
+        Ok(readiness_only::context(cx)?.file())
     }
 }
 
@@ -122,8 +216,7 @@ pub mod config {
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         {
-            let _ = (cx, config);
-            Ok(())
+            crate::readiness_only::configure(cx, config)
         }
     }
 }

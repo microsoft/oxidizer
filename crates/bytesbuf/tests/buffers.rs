@@ -232,7 +232,9 @@ fn intrusive_raw_block_header_recycles_slot_zero_alloc() {
     });
 
     let ptr = NonNull::new(backing.as_mut_ptr()).unwrap();
-    let hdr_ptr = NonNull::from(&slot.raw);
+    // Derive provenance from the full `SlotHeader` rather than `&slot.raw`, because `release_slot`
+    // casts the pointer back to `SlotHeader` and reads `slot.recycled` past `RawBlockHeader`.
+    let hdr_ptr = NonNull::from(&*slot).cast::<RawBlockHeader>();
 
     // SAFETY: `slot` outlives the buffer/views and `backing` is exclusively owned here.
     let mut buf = unsafe { BytesBuf::from_raw_header_mut(hdr_ptr, ptr, 256) };
@@ -276,6 +278,33 @@ fn vectored_write_and_split_off_remaining() {
 
     split.put_slice(b"tail");
     assert_eq!(split.into_view(), b"tail");
+}
+
+#[test]
+fn split_off_all_remaining_from_partially_filled_buffer_allows_growth() {
+    let mut buf = BytesBuf::with_capacity(8);
+    buf.put_slice(b"a");
+    let mut split = buf.split_off_remaining(buf.remaining_capacity());
+    assert_eq!(buf.remaining_capacity(), 0);
+    assert!(buf.first_unfilled_slice().is_empty());
+
+    buf.put_slice(b"b");
+    split.put_slice(b"split-write");
+    assert_eq!(buf.into_view(), b"ab");
+    assert_eq!(split.into_view(), b"split-write");
+
+    let mut multi = BytesBuf::with_capacity(8);
+    multi.put_slice(b"first");
+    let first_rem = multi.remaining_capacity();
+    multi.reserve(first_rem + 32);
+    let mut multi_split = multi.split_off_remaining(multi.remaining_capacity());
+    assert_eq!(multi.remaining_capacity(), 0);
+    assert!(multi.first_unfilled_slice().is_empty());
+
+    multi.put_slice(b"-second");
+    multi_split.put_slice(b"multi-tail");
+    assert_eq!(multi.into_view(), b"first-second");
+    assert_eq!(multi_split.into_view(), b"multi-tail");
 }
 
 #[test]

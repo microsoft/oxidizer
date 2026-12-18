@@ -26,6 +26,7 @@ use smallvec::SmallVec;
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING,
+    TRUNCATE_EXISTING,
 };
 use windows_sys::Win32::System::IO::PostQueuedCompletionStatus;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
@@ -860,12 +861,11 @@ impl IoRingFile {
         if opts.write {
             access |= GENERIC_WRITE;
         }
-        let disposition = if opts.create && opts.truncate {
-            CREATE_ALWAYS
-        } else if opts.create {
-            OPEN_ALWAYS
-        } else {
-            OPEN_EXISTING
+        let disposition = match (opts.create, opts.truncate) {
+            (true, true) => CREATE_ALWAYS,
+            (true, false) => OPEN_ALWAYS,
+            (false, true) => TRUNCATE_EXISTING,
+            (false, false) => OPEN_EXISTING,
         };
         // SAFETY: Valid UTF-16 path and Win32 flags.
         let handle = unsafe {
@@ -963,16 +963,29 @@ impl IoRingFile {
             .collect();
         let mut total = 0usize;
         for (addr, len) in segments {
-            let fut = {
-                let ptr: *const u8 = ptr::with_exposed_provenance(addr);
-                let buf_ref = self.engine.buffer_ref(ptr, len);
-                let guard = data.extend_lifetime();
-                self.engine
-                    .submit_write(self.handle, buf_ref, u32::try_from(len).expect("slice fits u32"), offset, guard)?
-            };
-            let written = fut.await?;
-            offset += written as u64;
-            total += written;
+            let mut written_in_seg = 0usize;
+            while written_in_seg < len {
+                let remaining = (len - written_in_seg).min(u32::MAX as usize);
+                let fut = {
+                    let ptr: *const u8 = ptr::with_exposed_provenance(addr + written_in_seg);
+                    let buf_ref = self.engine.buffer_ref(ptr, remaining);
+                    let guard = data.extend_lifetime();
+                    self.engine.submit_write(
+                        self.handle,
+                        buf_ref,
+                        u32::try_from(remaining).expect("clamped to u32::MAX"),
+                        offset,
+                        guard,
+                    )?
+                };
+                let written = fut.await?;
+                if written == 0 {
+                    return Err(io::Error::new(io::ErrorKind::WriteZero, "IoRing write returned 0 bytes"));
+                }
+                offset += written as u64;
+                written_in_seg += written;
+                total += written;
+            }
         }
         Ok(total)
     }

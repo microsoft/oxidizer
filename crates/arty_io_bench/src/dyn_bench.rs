@@ -228,7 +228,7 @@ pub(crate) fn run(alloc_label: &str) {
         ns_boxed_into - ns_static_into
     );
 
-    // 2D) Live Loopback TCP `dyn` overhead across IOCP, RIO, and Mio!
+    // 2D) Live Loopback TCP `dyn` overhead across platform backends!
     println!("\n--- Live Loopback TCP Ping-Pong RTT: Static vs DynStream vs Box<dyn DynReadWrite> ---");
     println!(
         "{:<24} {:>12} {:>16} {:>18}",
@@ -236,24 +236,37 @@ pub(crate) fn run(alloc_label: &str) {
     );
     println!("{}", "-".repeat(74));
 
-    // IOCP 512 B & 4 KiB
-    for &(size, iters, label) in &[(512, 3_000, "IOCP 512 B RTT"), (4096, 3_000, "IOCP 4 KiB RTT")] {
-        let (us_s, us_slot, us_box) = run_dyn_tcp(NetBackend::Iocp, size, iters);
-        println!(
-            "{label:<24} {us_s:>9.2} us {us_slot:>9.2} us ({:+.1}%) {us_box:>9.2} us ({:+.1}%)",
-            (us_slot - us_s) / us_s * 100.0,
-            (us_box - us_s) / us_s * 100.0
-        );
+    #[cfg(windows)]
+    {
+        for &(size, iters, label) in &[(512, 3_000, "IOCP 512 B RTT"), (4096, 3_000, "IOCP 4 KiB RTT")] {
+            let (us_s, us_slot, us_box) = run_dyn_tcp(NetBackend::Iocp, size, iters);
+            println!(
+                "{label:<24} {us_s:>9.2} us {us_slot:>9.2} us ({:+.1}%) {us_box:>9.2} us ({:+.1}%)",
+                (us_slot - us_s) / us_s * 100.0,
+                (us_box - us_s) / us_s * 100.0
+            );
+        }
+
+        for &(size, iters, label) in &[(512, 3_000, "RIO  512 B RTT"), (4096, 3_000, "RIO  4 KiB RTT")] {
+            let (us_s, us_slot, us_box) = run_dyn_tcp(NetBackend::Rio, size, iters);
+            println!(
+                "{label:<24} {us_s:>9.2} us {us_slot:>9.2} us ({:+.1}%) {us_box:>9.2} us ({:+.1}%)",
+                (us_slot - us_s) / us_s * 100.0,
+                (us_box - us_s) / us_s * 100.0
+            );
+        }
     }
 
-    // RIO 512 B & 4 KiB
-    for &(size, iters, label) in &[(512, 3_000, "RIO  512 B RTT"), (4096, 3_000, "RIO  4 KiB RTT")] {
-        let (us_s, us_slot, us_box) = run_dyn_tcp(NetBackend::Rio, size, iters);
-        println!(
-            "{label:<24} {us_s:>9.2} us {us_slot:>9.2} us ({:+.1}%) {us_box:>9.2} us ({:+.1}%)",
-            (us_slot - us_s) / us_s * 100.0,
-            (us_box - us_s) / us_s * 100.0
-        );
+    #[cfg(target_os = "linux")]
+    {
+        for &(size, iters, label) in &[(512, 3_000, "Auto 512 B RTT"), (4096, 3_000, "Auto 4 KiB RTT")] {
+            let (us_s, us_slot, us_box) = run_dyn_tcp(NetBackend::Auto, size, iters);
+            println!(
+                "{label:<24} {us_s:>9.2} us {us_slot:>9.2} us ({:+.1}%) {us_box:>9.2} us ({:+.1}%)",
+                (us_slot - us_s) / us_s * 100.0,
+                (us_box - us_s) / us_s * 100.0
+            );
+        }
     }
 
     // Readiness (Mio) 4 KiB
@@ -264,6 +277,18 @@ pub(crate) fn run(alloc_label: &str) {
         (us_slot - us_s) / us_s * 100.0,
         (us_box - us_s) / us_s * 100.0
     );
+}
+
+fn is_registered_net(backend: NetBackend) -> bool {
+    #[cfg(windows)]
+    {
+        backend == NetBackend::Rio
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = backend;
+        false
+    }
 }
 
 fn run_dyn_tcp(backend: NetBackend, size: usize, iters: usize) -> (f64, f64, f64) {
@@ -291,7 +316,7 @@ fn run_dyn_tcp(backend: NetBackend, size: usize, iters: usize) -> (f64, f64, f64
                 }
             });
 
-            let payload = if backend == NetBackend::Rio {
+            let payload = if is_registered_net(backend) {
                 let slab = PinnedSlabPool::for_runtime(&cx).unwrap().unwrap();
                 let mut pb = BytesBuf::with_capacity_in(size, slab);
                 pb.put_byte_repeated(0x7A, size);
