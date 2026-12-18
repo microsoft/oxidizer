@@ -67,6 +67,7 @@ pub(crate) struct Lookup {
 impl Lookup {
     /// Creates a lookup that searches `path_dirs` and no system directories.
     /// `exists` checks for a file.
+    #[cfg(test)]
     pub(crate) fn new(path_dirs: Vec<PathBuf>, exists: impl Fn(&Path) -> bool + Send + 'static) -> Self {
         Self {
             path_dirs,
@@ -83,14 +84,13 @@ impl Lookup {
         let path_dirs = env::var_os("PATH")
             .map(|path| env::split_paths(&path).collect())
             .unwrap_or_default();
-        #[cfg_attr(not(windows), expect(unused_mut, reason = "Only Windows sets the system root."))]
-        let mut lookup = Self::new(path_dirs, Path::exists);
-        #[cfg(windows)]
-        {
+        Self {
+            path_dirs,
+            #[cfg(windows)]
             // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "Tests cannot change the environment of the process without racing other tests.")]
-            lookup.system_root = env::var_os("SystemRoot");
+            system_root: env::var_os("SystemRoot"),
+            exists: Box::new(Path::exists),
         }
-        lookup
     }
 
     /// Returns the file that [`process::Command`] would start for `program`.
@@ -268,6 +268,12 @@ mod tests {
         drop(CancelOnDrop(token.clone()));
 
         assert!(token.is_cancelled());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lookup_from_env_reads_the_system_root() {
+        assert_eq!(Lookup::from_env().system_root, env::var_os("SystemRoot"));
     }
 
     fn root() -> &'static OsStr {
@@ -489,6 +495,7 @@ mod run_tests {
         assert!(output.status.success());
         assert_eq!(fake.invocations()[0].program(), found.as_os_str());
     }
+
     #[tokio::test]
     async fn keeps_the_kind_of_a_spawn_error() {
         let fake = FakeLauncher::new();
