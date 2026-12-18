@@ -15,8 +15,10 @@ const DEFAULT_METER_NAME: &str = "observed_meter";
 
 /// An [`EventProcessor`] that dispatches events as metric recordings through `OTel`.
 ///
-/// Instruments are created lazily on first use per thread and cached in an
-/// internal lock-free `thread_local` cache.
+/// Instruments are created lazily on first use and cached in a table that all
+/// threads share. A recording finds its instrument without a lock and without
+/// thread-local storage, so it also works in a thread-local destructor while
+/// its thread exits.
 ///
 /// It wants exactly the events that carry a metric and are not disabled.
 /// [`interest`](EventProcessor::interest) therefore answers
