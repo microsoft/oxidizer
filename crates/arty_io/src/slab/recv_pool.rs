@@ -256,12 +256,16 @@ mod tests {
         let pool = PinnedSlabPool::new(4096, 16).unwrap();
         let recv = RecvPool::new(pool);
 
-        // Drain all 16 slots and drop them on separate live threads that stay parked.
+        // Drain all 16 slots BEFORE spawning dropper threads so exhaustion is deterministic.
+        let mut drained: Vec<_> = (0..16).map(|_| recv.try_acquire_buf().unwrap()).collect();
+        assert!(recv.try_acquire_buf().is_none());
+
+        // Drop all 16 slots on 8 separate live threads that stay parked.
         let mut handles = Vec::new();
         let barrier = Arc::new(std::sync::Barrier::new(9));
         for _ in 0..8 {
-            let b1 = recv.try_acquire_buf().unwrap();
-            let b2 = recv.try_acquire_buf().unwrap();
+            let b1 = drained.pop().unwrap();
+            let b2 = drained.pop().unwrap();
             let bar = Arc::clone(&barrier);
             handles.push(std::thread::spawn(move || {
                 drop((b1, b2));
@@ -269,7 +273,6 @@ mod tests {
                 bar.wait();
             }));
         }
-        assert!(recv.try_acquire_buf().is_none());
 
         // Wait until all 16 slots are globally reclaimable while worker threads are still alive.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

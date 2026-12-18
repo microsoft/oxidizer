@@ -39,10 +39,9 @@ mod linux {
     }
 
     library_benchmark_group!(name = view_group; benchmarks = get_u32_le);
-    gungraun::main!(library_benchmark_groups = view_group);
 }
 
 #[cfg(target_os = "linux")]
-fn main() {
-    linux::main();
-}
+pub use linux::view_group;
+#[cfg(target_os = "linux")]
+gungraun::main!(library_benchmark_groups = view_group);
