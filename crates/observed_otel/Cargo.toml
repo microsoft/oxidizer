@@ -51,7 +51,6 @@ opentelemetry_sdk = { workspace = true, features = ["logs", "metrics", "trace"] 
 performables = { workspace = true }
 rustc-hash = { workspace = true }
 smallvec = { workspace = true, features = ["union"] }
-thread_local = { workspace = true }
 tick = { workspace = true }
 
 [dev-dependencies]

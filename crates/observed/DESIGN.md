@@ -257,7 +257,8 @@ An event can produce any combination of signals defined by its schema. The trace
    meaningful. This is a compile-time error.
 
 1. An instance of a metric instrument is created automatically when a metric is emitted for the first time.
-   Instruments are stored as thread-local instances (we need to check if OTel is already doing this).
+   Each metric processor caches its instruments in one table that all threads share. A recording finds its
+   instrument there without a lock and without thread-local storage.
 
 1. Every processor has its own instance of a metric instrument that publishes results to its own target.
 

@@ -3942,7 +3942,6 @@ dependencies = [
  "smallvec",
  "tempfile",
  "testing_aids",
- "thread_local",
  "tick",
 ]
 
