@@ -3,7 +3,10 @@
 
 //! Measures the immediate raw-TCP flush path.
 
-#![allow(missing_docs, reason = "benchmark code")]
+#![allow(
+    missing_docs,
+    reason = "benchmark measurement executables with harness = false are driven by metabench::main!, not exported library APIs"
+)]
 #![expect(
     clippy::panic,
     clippy::unwrap_used,
@@ -74,11 +77,7 @@ unsafe impl StreamIo for RawTcpIo {
     }
 }
 
-metabench::main!(
-    criterion = criterion_benchmarks,
-    benchmarks = [POLL_FLUSH],
-    allocator = std::alloc::System,
-);
+metabench::main!(criterion = criterion_benchmarks, benchmarks = [POLL_FLUSH],);
 
 #[expect(dead_code, unreachable_pub, reason = "the benchmark reuses the production stream core")]
 #[path = "../src/stream.rs"]

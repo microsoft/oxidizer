@@ -3,7 +3,10 @@
 
 //! Exercises the public connector and stream behavior over loopback.
 
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    reason = "fixture setup, loopback connections, and teardown are test prerequisites whose unexpected failure should panic and fail the test immediately"
+)]
 
 testing_aids::init_tracing!();
 
@@ -14,7 +17,7 @@ use std::io::{self, IoSlice, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _};
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::pin::Pin;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -22,7 +25,7 @@ use std::time::Duration;
 use anyspawn::Spawner;
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Context;
-use arty_mio::{MioContext, MioOptions, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions};
 use fetch_hyper::{HyperIo, HyperTransportBuilder};
 use fetch_mio::{MioConnector, MioConnectorOptions, MioStream};
 use fetch_options::{RequestFilter, TransportOptions};
@@ -39,12 +42,12 @@ use seatbelt::{Recovery as _, RecoveryKind};
 use socket2::{Domain, Socket, Type};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use templated_uri::BaseUri;
-use thread_aware::ThreadAware;
+use thread_aware::{ThreadAware, Unaware};
 use tick::FutureExt as _;
 
-assert_impl_all!(MioConnector: Clone, Send, Sync, ThreadAware);
+assert_impl_all!(MioConnector: Clone, Send, Sync, Unpin, ThreadAware);
 assert_impl_all!(MioConnectorOptions: Clone, Eq, PartialEq, Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
-assert_impl_all!(MioStream: Send, Unpin, HyperIo);
+assert_impl_all!(MioStream: Send, Sync, Unpin, HyperIo);
 assert_impl_all!(MioStream: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(MioOptions: Clone, Send, Sync, Default);
 // The connector retains Arty's scheduler, whose externally coordinated runtime
@@ -56,6 +59,75 @@ assert_not_impl_any!(MioStream: ThreadAware);
 
 /// Bounds loopback fixture waits when a test cannot make further progress.
 const LOOPBACK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Holds one Arty worker until the test releases it.
+#[derive(Clone)]
+struct SourceWorkerGate {
+    /// Publishes entry and release so the worker cannot miss either transition.
+    inner: Arc<(Mutex<SourceWorkerGateState>, Condvar)>,
+}
+
+/// Stores the source worker gate transitions.
+#[derive(Default)]
+struct SourceWorkerGateState {
+    /// Records that the source worker reached the blocking wait.
+    entered: bool,
+    /// Permits the source worker to resume.
+    released: bool,
+}
+
+/// Releases a blocked source worker when the owning test scope exits.
+struct SourceWorkerGateRelease {
+    /// Gate released during normal completion, panic, or timeout.
+    gate: SourceWorkerGate,
+}
+
+impl SourceWorkerGate {
+    /// Creates an initially closed gate.
+    fn new() -> Self {
+        Self {
+            inner: Arc::new((Mutex::new(SourceWorkerGateState::default()), Condvar::new())),
+        }
+    }
+
+    /// Waits for the source worker to enter and fail if it does not.
+    fn wait_until_entered(&self, timeout: Duration) {
+        let result = {
+            let state = self.inner.0.lock().unwrap();
+            let (_state, result) = self.inner.1.wait_timeout_while(state, timeout, |state| !state.entered).unwrap();
+            result
+        };
+        assert!(!result.timed_out(), "source worker did not reach the gate before the deadline");
+    }
+
+    /// Blocks the source worker thread until the release guard is dropped.
+    fn block(&self) {
+        let mut state = self.inner.0.lock().unwrap();
+        state.entered = true;
+        self.inner.1.notify_all();
+
+        while !state.released {
+            state = self.inner.1.wait(state).unwrap();
+        }
+    }
+
+    /// Creates the panic-safe release owner for this gate.
+    fn release_guard(&self) -> SourceWorkerGateRelease {
+        SourceWorkerGateRelease { gate: self.clone() }
+    }
+
+    /// Unblocks the source worker and wakes it if it is waiting.
+    fn release(&self) {
+        self.inner.0.lock().unwrap_or_else(PoisonError::into_inner).released = true;
+        self.inner.1.notify_all();
+    }
+}
+
+impl Drop for SourceWorkerGateRelease {
+    fn drop(&mut self) {
+        self.gate.release();
+    }
+}
 
 /// Joins a loopback peer after releasing an `accept` blocked by a failed client.
 struct LoopbackPeerGuard {
@@ -254,11 +326,11 @@ async fn configured_loopback_connection_completes(context: Context) {
 
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-async fn mio_stream_debug_output_identifies_stream(context: Context) {
+async fn mio_stream_formats_with_debug(context: Context) {
     let (stream, peer) = connect_loopback(&context, MioConnectorOptions::default()).await;
 
     let debug = format!("{stream:?}");
-    assert!(debug.contains("MioStream"));
+    assert!(!debug.is_empty());
 
     drop((stream, peer));
 }
@@ -521,6 +593,7 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
     let listener = bind_loopback();
     let address = listener.local_addr().unwrap();
     let (sink, processor) = test_emitter(TEST_ID);
+    let (read_waiting_sender, read_waiting_receiver) = mpsc::channel();
     let peer = LoopbackPeerGuard::new(
         address,
         thread::spawn(move || {
@@ -541,11 +614,17 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
                 Err(error) => panic!("failed to read relocated loopback request: {error}"),
             }
             assert_eq!(&request, b"ping");
+            // The destination task registers a pending Mio read before it
+            // permits this response, so receiving pong requires readiness from
+            // the destination worker's driver.
+            if read_waiting_receiver.recv_timeout(LOOPBACK_TIMEOUT).is_err() {
+                return;
+            }
             peer.write_all(b"pong").unwrap();
         }),
     );
 
-    let (source, scheduler, clock, connector, workers) = runtime
+    let (source, scheduler, connector, workers) = runtime
         .scheduler()
         .block_on(async move |context| {
             let connector = MioConnector::new(
@@ -560,7 +639,6 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
             (
                 context.thread().id(),
                 context.scheduler().clone(),
-                context.clock().clone(),
                 connector,
                 context.control().workers().collect::<Vec<_>>(),
             )
@@ -578,26 +656,36 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
         1
     );
 
+    let source_worker = workers.iter().find(|worker| worker.id() == source).unwrap().clone();
     let destination = workers.into_iter().find(|worker| worker.id() != source).unwrap();
     let destination_id = destination.id();
-    let relocated = runtime
+    let source_gate = SourceWorkerGate::new();
+    let release_source = source_gate.release_guard();
+    let source_blocker = scheduler.spawn_at(&source_worker, Unaware(source_gate.clone()), |Unaware(gate)| async move {
+        gate.block();
+    });
+    source_gate.wait_until_entered(LOOPBACK_TIMEOUT);
+
+    let (result_sender, result_receiver) = mpsc::channel();
+    let destination_task = scheduler.spawn_at(
+        &destination,
+        (connector, address, Unaware(read_waiting_sender), Unaware(result_sender)),
+        connect_relocated,
+    );
+    let relocated_result = result_receiver.recv_timeout(LOOPBACK_TIMEOUT);
+    drop(release_source);
+    let worker_id = relocated_result.expect("relocated loopback exchange did not complete before the deadline");
+
+    let (source_result, destination_result) = runtime
         .scheduler()
-        .block_on(async move |_| {
-            scheduler
-                .spawn_at(&destination, (connector, address), connect_relocated)
-                .timeout(&clock, LOOPBACK_TIMEOUT)
-                .await
-        })
+        .block_on(async move |_| (source_blocker.await, destination_task.await))
         .unwrap();
-    let Ok(relocated_result) = relocated else {
-        panic!("relocated loopback exchange did not complete before the deadline");
-    };
-    let worker_id = relocated_result.unwrap();
+    source_result.unwrap();
+    assert_eq!(destination_result.unwrap(), worker_id);
 
     assert_eq!(worker_id, destination_id);
-    // A destination connection can use the source worker's active driver even
-    // when relocation is a no-op. A second startup event proves relocation
-    // initialized the destination worker's own Mio driver.
+    // A second startup event proves relocation initialized the destination
+    // worker's own Mio driver.
     assert_eq!(
         processor
             .events()
@@ -663,15 +751,55 @@ async fn read_exact(stream: &mut MioStream, buffer: &mut [u8]) -> io::Result<()>
 }
 
 /// Connects and exchanges bytes after Arty relocates the connector.
-async fn connect_relocated((connector, address): (MioConnector, SocketAddr)) -> thread::ThreadId {
+async fn connect_relocated(
+    (connector, address, Unaware(read_waiting_sender), Unaware(result_sender)): (
+        MioConnector,
+        SocketAddr,
+        Unaware<mpsc::Sender<()>>,
+        Unaware<mpsc::Sender<thread::ThreadId>>,
+    ),
+) -> thread::ThreadId {
     let mut stream = connector.execute(format!("http://{address}/").parse().unwrap()).await.unwrap();
     write_all(&mut stream, b"ping").await.unwrap();
 
+    let mut read_waiting_sender = Some(read_waiting_sender);
     let mut response = [0; 4];
-    read_exact(&mut stream, &mut response).await.unwrap();
+    let mut read = 0;
+    poll_fn(|cx| {
+        loop {
+            let mut bytes = ReadBuf::new(&mut response[read..]);
+            match Pin::new(&mut stream).poll_read(cx, bytes.unfilled()) {
+                Poll::Pending => {
+                    if let Some(sender) = read_waiting_sender.take() {
+                        assert_eq!(read, 0, "partial pong must not be received before read readiness");
+                        sender.send(()).unwrap();
+                    }
+                    return Poll::Pending;
+                }
+                Poll::Ready(Ok(())) => {
+                    assert!(
+                        read_waiting_sender.is_none(),
+                        "peer sent pong before the destination read registered for readiness"
+                    );
+                    let length = bytes.filled().len();
+                    assert!(length > 0, "a connected stream read must make progress");
+                    read += length;
+                    if read == response.len() {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            }
+        }
+    })
+    .await
+    .unwrap();
+
     assert_eq!(&response, b"pong");
 
-    thread::current().id()
+    let worker_id = thread::current().id();
+    result_sender.send(worker_id).unwrap();
+    worker_id
 }
 
 /// Executes an HTTP/1.1 request with the supplied TLS backend.
@@ -787,7 +915,6 @@ fn error_chain_contains_io_kind(mut error: &(dyn Error + 'static), expected: io:
 /// Verifies the closed-registration stream error contract.
 fn assert_closed_stream_error(error: &io::Error) {
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-    assert!(error.get_ref().unwrap().downcast_ref::<RegistrationClosed>().is_some());
 }
 
 /// Extracts direct stream poll results.

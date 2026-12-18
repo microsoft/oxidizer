@@ -35,8 +35,10 @@ a race. Host names resolve through `Scheduler::spawn_blocking`.
 
 `SystemResolver` owns the non-empty-address invariant:
 
-- A blocking task join failure becomes a `runtime` error with unavailable
-  recovery.
+- A panic from a blocking lookup task resumes with
+  `std::panic::resume_unwind` instead of becoming an error result.
+- A non-panic blocking-task join failure, such as runtime shutdown or
+  cancellation, becomes a `runtime` error with unavailable recovery.
 - An empty result becomes an `AddrNotAvailable` I/O error labeled `dns`.
 - A successful result enters `ResolvedAddresses`, which the race can use
   without another empty check.
@@ -50,12 +52,13 @@ in which concurrent futures become ready.
 Both `http` and `https` URIs produce an unencrypted `MioStream`. Higher layers
 own TLS.
 
-The race allocates one failure slot for each attempt-order index. Each failed
-future writes only to its own slot. When all attempts fail, `finish_failures`
-removes empty slots but preserves attempt order. `connect_failures` selects the
-last populated slot as the representative source, label phase, and recovery
-classification. This alignment makes failure reporting independent of
-completion order without discarding the other attempt failures.
+The race delays failure-slot allocation until an attempt fails, then creates
+one slot for each attempt-order index. Each failed future writes only to its
+own slot. When all attempts fail, `finish_failures` removes empty slots but
+preserves attempt order. `connect_failures` selects the last populated slot as
+the representative source, label phase, and recovery classification. This
+alignment makes failure reporting independent of completion order without
+discarding the other attempt failures.
 
 Zero- and one-address preparation does not allocate ordering buffers. A
 single address uses `dial_single`, avoiding attempt and failure-slot
@@ -108,7 +111,9 @@ affect handshake-time negotiation.
 After readiness and socket inspection confirm connection completion,
 `finish_connection` unconditionally enables `TCP_NODELAY`. Callers do not
 configure this setting. A buffer or `TCP_NODELAY` failure becomes an attempt
-failure in the `SocketOption` phase.
+failure in the `SocketOption` phase. A closed registration discovered before
+the socket-option call becomes an attempt failure in the `Register` phase with
+an `io::ErrorKind::BrokenPipe` cause and non-recoverable recovery.
 
 Write readiness alone does not prove that a nonblocking handshake completed.
 The connection loop polls readiness, then inspects the socket:
@@ -143,10 +148,9 @@ read also completes without registration access. Because flush and zero-capacity
 reads skip registration state, they can still complete after the `arty_mio`
 event driver shuts down. Shutdown calls `TcpStream::shutdown(Shutdown::Write)`.
 
-Source borrows and readiness waits that encounter a closed registration map
-`RegistrationClosed` to `io::ErrorKind::BrokenPipe` and retain that error as
-the inner error (`io::Error::get_ref`). This mapping preserves the shutdown
-cause for callers.
+Source borrows and readiness waits that encounter a closed registration map to
+`io::ErrorKind::BrokenPipe`. The public error contract guarantees the kind, not
+the concrete wrapped source type.
 
 ### Reading directly into `ReadBufCursor`
 
@@ -177,8 +181,8 @@ The connector attaches labels while constructing each public `HttpError`:
   `RecoveryInfo::never()` for every registration failure.
 - `SocketOptionFailure` captures `RecoveryInfo` directly from the native
   `io::ErrorKind`, without walking an `Error::source()` chain.
-- Blocking-task join failures and impossible state-machine results use
-  unavailable recovery.
+- Non-panic blocking-task join failures and impossible state-machine results
+  use unavailable recovery. Blocking-task panics resume as panics.
 
 Upper layers can inspect the preserved source and recovery information without
 `fetch_mio` implementing HTTP retry policy.

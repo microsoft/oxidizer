@@ -3,13 +3,17 @@
 
 //! Compares boxed readiness waits with eager direct retries.
 
-#![allow(missing_docs, reason = "benchmark code")]
+#![allow(
+    missing_docs,
+    reason = "benchmark measurement executables with harness = false are driven by metabench::main!, not exported library APIs"
+)]
 #![expect(
     clippy::panic,
     reason = "unexpected fixture or I/O outcomes invalidate the benchmark, so stop rather than report a timing"
 )]
 
 use std::hint::black_box;
+use std::io::ErrorKind::WouldBlock;
 use std::io::{self, IoSlice};
 use std::mem::{MaybeUninit, replace};
 use std::pin::Pin;
@@ -279,7 +283,7 @@ impl BoxedCore<ScriptedIo> {
                     }
                     return Poll::Ready(Ok(()));
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) if error.kind() == WouldBlock => {}
                 Err(error) => {
                     self.read_wait = None;
                     return Poll::Ready(Err(error));
@@ -306,7 +310,7 @@ impl BoxedCore<ScriptedIo> {
                     self.write_wait = None;
                     return Poll::Ready(Ok(length));
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) if error.kind() == WouldBlock => {}
                 Err(error) => {
                     self.write_wait = None;
                     return Poll::Ready(Err(error));
@@ -327,10 +331,10 @@ impl BoxedCore<ScriptedIo> {
 
 /// Scripts a blocked operation before completion.
 struct ScriptedIo {
-    /// Selects read behavior.
-    read_calls: usize,
-    /// Selects write behavior.
-    write_calls: usize,
+    /// Selects the direction that may perform scripted I/O.
+    direction: Direction,
+    /// Counts calls in the active direction.
+    calls: usize,
     /// Controls the read-ready signal.
     readable: Signal,
     /// Controls the write-ready signal.
@@ -340,8 +344,8 @@ struct ScriptedIo {
 impl ScriptedIo {
     fn read() -> Self {
         Self {
-            read_calls: 0,
-            write_calls: 2,
+            direction: Direction::Read,
+            calls: 0,
             readable: Signal::default(),
             writable: Signal::default(),
         }
@@ -349,19 +353,28 @@ impl ScriptedIo {
 
     fn write() -> Self {
         Self {
-            read_calls: 2,
-            write_calls: 0,
+            direction: Direction::Write,
+            calls: 0,
             readable: Signal::default(),
             writable: Signal::default(),
         }
     }
 
     fn readiness(&self, direction: Direction) -> ReadinessFuture {
+        self.assert_direction(direction);
         let signal = match direction {
             Direction::Read => self.readable.clone(),
             Direction::Write => self.writable.clone(),
         };
         Box::pin(SignalFuture { signal })
+    }
+
+    /// Rejects operations outside the fixture's active I/O direction.
+    fn assert_direction(&self, direction: Direction) {
+        assert_eq!(
+            self.direction, direction,
+            "the scripted I/O operation must use the fixture's active direction"
+        );
     }
 }
 
@@ -370,18 +383,20 @@ impl ScriptedIo {
 // `MaybeUninit::write` and reports one.
 unsafe impl StreamIo for ScriptedIo {
     fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
-        self.read_calls += 1;
-        if self.read_calls == 1 {
-            return Err(io::ErrorKind::WouldBlock.into());
+        self.assert_direction(Direction::Read);
+        self.calls += 1;
+        if self.calls == 1 {
+            return Err(WouldBlock.into());
         }
         buffer[0].write(42);
         Ok(1)
     }
 
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.write_calls += 1;
-        if self.write_calls == 1 {
-            return Err(io::ErrorKind::WouldBlock.into());
+        self.assert_direction(Direction::Write);
+        self.calls += 1;
+        if self.calls == 1 {
+            return Err(WouldBlock.into());
         }
         Ok(buffer.len())
     }
@@ -395,10 +410,12 @@ unsafe impl StreamIo for ScriptedIo {
     }
 
     fn poll_read_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.assert_direction(Direction::Read);
         self.readable.poll_ready(context)
     }
 
     fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.assert_direction(Direction::Write);
         self.writable.poll_ready(context)
     }
 }
@@ -418,10 +435,9 @@ struct Signal {
 
 impl Signal {
     fn poll_ready(&self, context: &Context<'_>) -> Poll<io::Result<()>> {
-        let mut state = self
-            .state
-            .lock()
-            .expect("benchmark readiness state cannot be poisoned because polling code cannot panic while holding it");
+        let mut state = self.state.lock().expect(
+            "benchmark readiness state cannot be poisoned because the harness supplies no-op wakers whose clone and drop cannot panic",
+        );
         match &mut *state {
             SignalState::Ready => {
                 *state = SignalState::Idle;
@@ -484,7 +500,7 @@ impl Future for SignalFuture {
 }
 
 /// Selects the I/O direction.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Direction {
     /// Selects reads.
     Read,
@@ -495,7 +511,6 @@ enum Direction {
 metabench::main!(
     criterion = criterion_benchmarks,
     benchmarks = [READ_BOXED, READ_DIRECT, WRITE_BOXED, WRITE_DIRECT, WRITE_VECTORED_DIRECT],
-    allocator = std::alloc::System,
 );
 
 #[expect(dead_code, unreachable_pub, reason = "the benchmark reuses the production stream core")]

@@ -3,7 +3,10 @@
 
 //! Measures loopback reads and blocked read polls.
 
-#![allow(missing_docs, reason = "benchmark code")]
+#![allow(
+    missing_docs,
+    reason = "benchmark measurement executables with harness = false are driven by metabench::main!, not exported library APIs"
+)]
 #![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]
 
 use std::hint::black_box;
@@ -26,8 +29,14 @@ use templated_uri::BaseUri;
 /// Names the read-path benchmark group.
 const GROUP: &str = "fetch_mio_read_path/read";
 /// Supplies a stable low comparison point for a small destination buffer.
+///
+/// Both ready cases read one byte and both blocked cases return `Poll::Pending`,
+/// so this sweep changes only destination capacity.
 const LOW_CAPACITY: NonZeroUsize = NonZeroUsize::new(1_024).unwrap();
 /// Completes the stable low/high pair with a large destination buffer.
+///
+/// Both ready cases read one byte and both blocked cases return `Poll::Pending`,
+/// so this sweep changes only destination capacity.
 const HIGH_CAPACITY: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
 /// Defines the parameterized buffer cases.
 const CASES: [(&str, NonZeroUsize); 2] = [("low", LOW_CAPACITY), ("high", HIGH_CAPACITY)];
@@ -180,8 +189,4 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     group.finish();
 }
 
-metabench::main!(
-    criterion = criterion_benchmarks,
-    benchmarks = [SMALL_READ, WOULD_BLOCK],
-    allocator = std::alloc::System,
-);
+metabench::main!(criterion = criterion_benchmarks, benchmarks = [SMALL_READ, WOULD_BLOCK],);

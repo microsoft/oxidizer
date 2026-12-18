@@ -68,3 +68,20 @@ mod stream;
 pub use connector::benchmark;
 pub use connector::{MioConnector, MioConnectorOptions};
 pub use stream::MioStream;
+
+#[cfg(test)]
+pub(crate) fn manual_driver() -> (arty_mio::MioContext, <arty_mio::MioContext as arty_io_core::IoContext>::Driver) {
+    use std::task::Waker;
+    use std::thread::current;
+
+    use arty_io_core::{DriverOptions, DriverRole, IoContext};
+    use arty_mio::{MioContext, MioOptions};
+    use thread_aware::ThreadBuilder;
+
+    let mut context = MioContext::new(MioOptions::default());
+    let worker = ThreadBuilder::default().build(current().id());
+    let driver = context
+        .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
+        .unwrap();
+    (context, driver)
+}
