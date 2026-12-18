@@ -155,15 +155,27 @@ impl AbortableTask for RuntimeTask {
 impl azure_identity::Executor for Runtime {
     async fn run(&self, program: &std::ffi::OsStr, args: &[&std::ffi::OsStr]) -> std::io::Result<std::process::Output> {
         use std::env;
-        use std::path::Path;
+        use std::path::{Path, PathBuf};
+
+        let path_dirs: Vec<PathBuf> = env::var_os("PATH")
+            .map(|path| env::split_paths(&path).collect())
+            .unwrap_or_default();
 
         #[cfg(windows)]
-        let system_program = crate::executor::system_program(program, env::var_os("SystemRoot").as_deref(), Path::is_file);
-        #[cfg(windows)]
-        let program = system_program.as_deref().map_or(program, Path::as_os_str);
+        {
+            let system_root = env::var_os("SystemRoot");
+            let Some(program) = crate::executor::windows_program(program, system_root.as_deref(), path_dirs, Path::exists) else {
+                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "program not found"));
+            };
+            crate::executor::run(&self.spawner, offspring::Launcher::new(), program.as_os_str(), args, |program| {
+                Path::new(program).exists()
+            })
+            .await
+        }
 
+        #[cfg(not(windows))]
         crate::executor::run(&self.spawner, offspring::Launcher::new(), program, args, |program| {
-            crate::executor::program_exists(program, env::var_os("PATH").as_deref(), cfg!(windows), Path::exists)
+            crate::executor::program_exists(program, path_dirs, Path::exists)
         })
         .await
     }

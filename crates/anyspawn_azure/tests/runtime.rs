@@ -71,7 +71,8 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
     };
     drop(native);
 
-    let error = futures::executor::block_on(runtime.run(OsStr::new("not-started"), &[])).unwrap_err();
+    // A path that ends with `.exe` reaches the spawner without a Windows lookup.
+    let error = futures::executor::block_on(runtime.run(OsStr::new("./not-started.exe"), &[])).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::Other);
     assert!(
         error
@@ -81,6 +82,25 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
             .unwrap()
             .is_cancelled()
     );
+}
+
+#[cfg(all(feature = "azure-identity", windows))]
+#[test]
+fn executor_reports_a_missing_windows_program_as_not_found_without_running_it() {
+    use std::ffi::OsStr;
+
+    use azure_identity::Executor;
+
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let runtime = {
+        let _entered = native.enter();
+        Runtime::new(Spawner::new_tokio(native.handle().clone()), Clock::new_tokio())
+    };
+    // A dropped runtime would fail any spawn, so `NotFound` comes from the lookup.
+    drop(native);
+
+    let error = futures::executor::block_on(runtime.run(OsStr::new("anyspawn-azure-missing-program"), &[])).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
 }
 
 #[tokio::test]

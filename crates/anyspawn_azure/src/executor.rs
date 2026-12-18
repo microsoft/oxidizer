@@ -3,9 +3,9 @@
 
 //! Runs the commands of [`azure_identity::Executor`] with [`offspring`].
 
-use std::ffi::{OsStr, OsString};
-use std::path::Path;
-use std::{env, io, process};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::{io, process};
 
 use anyspawn::Spawner;
 use offspring::{CancelToken, CaptureLimit, Command, ErrorKind, Launcher, Stdio};
@@ -17,7 +17,8 @@ const CAPTURE_ALL: CaptureLimit = CaptureLimit::new(usize::MAX, 0);
 ///
 /// The child runs in its own process tree container, and the whole tree stops
 /// when the child exits. If the returned future is dropped before the child
-/// exits, for example because a credential timed out, the tree stops too.
+/// exits, for example because the caller of a credential stopped waiting for a
+/// token, the tree stops too. No timeout applies otherwise.
 ///
 /// If stdout or stderr was not read completely, for example because a process
 /// outside the container kept a pipe open, the partial output is discarded and
@@ -49,62 +50,79 @@ pub(crate) async fn run(
     into_std_output(&output)
 }
 
-/// Returns the file that [`process::Command`] starts on Windows for a program
-/// name in the system directories, which it searches before `PATH`.
+/// Returns the file that [`process::Command`] starts on Windows for `program`,
+/// or `None` if it finds none and reports [`io::ErrorKind::NotFound`].
 ///
-/// Offspring searches only `PATH`, so without this a `cmd.exe` in an earlier
-/// `PATH` entry would run instead of the system one, and a `PATH` without the
-/// system directory would not find `cmd` at all. Returns `None` for a path, a
-/// name not found there, or if `system_root` is not known.
+/// Offspring selects files by other rules: it searches only `PATH`, and it
+/// tries `.com` before `.exe`. So this finds the file first, and Offspring gets
+/// a path with an extension, which it starts as given.
+///
+/// Like the standard library, a name is looked up in `System32`, then in the
+/// Windows directory `system_root`, and then in each of `path_dirs`, and `.exe`
+/// is added to a name without a dot. The directory of the application is not
+/// searched. A path is used as given if it ends with `.exe` or if
+/// `<path>.exe` does not exist; a path without an extension then gives `None`,
+/// because Offspring would add one.
 #[cfg(any(windows, test))]
-pub(crate) fn system_program(program: &OsStr, system_root: Option<&OsStr>, is_file: impl Fn(&Path) -> bool) -> Option<std::path::PathBuf> {
-    let system_root = Path::new(system_root?);
-    if program.is_empty() || has_separator(program, true) {
-        return None;
+pub(crate) fn windows_program(
+    program: &OsStr,
+    system_root: Option<&OsStr>,
+    path_dirs: impl IntoIterator<Item = PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let bytes = program.as_encoded_bytes();
+    if bytes.is_empty() {
+        return Some(PathBuf::from(program));
     }
-    let mut name = std::path::PathBuf::from(program);
-    if name.extension().is_none() {
-        name.set_extension("exe");
+    let name_start = bytes
+        .iter()
+        .rposition(|byte| matches!(byte, b'/' | b'\\' | b':'))
+        .map(|index| index + 1);
+    if let Some(name_start) = name_start {
+        if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe") {
+            return Some(PathBuf::from(program));
+        }
+        let mut exe = std::ffi::OsString::from(program);
+        exe.push(".exe");
+        if exists(Path::new(&exe)) {
+            return Some(PathBuf::from(exe));
+        }
+        return bytes[name_start..].contains(&b'.').then(|| PathBuf::from(program));
     }
-    [system_root.join("System32"), system_root.to_path_buf()]
+
+    let mut name = std::ffi::OsString::from(program);
+    if !bytes.contains(&b'.') {
+        name.push(".exe");
+    }
+    let system_dirs = system_root.map(Path::new).map(|root| [root.join("System32"), root.to_path_buf()]);
+    system_dirs
         .into_iter()
+        .flatten()
+        .chain(path_dirs)
+        .filter(|dir| !dir.as_os_str().is_empty())
         .map(|dir| dir.join(&name))
-        .find(|candidate| is_file(candidate))
+        .find(|candidate| exists(candidate))
 }
 
-/// Returns `true` if a file that the program can name exists, although
+/// Returns `true` if a file for `program` exists by the Unix rules, although
 /// Offspring found no executable file for it.
 ///
 /// [`process::Command`] then fails with [`io::ErrorKind::PermissionDenied`],
-/// not [`io::ErrorKind::NotFound`]. A name without a separator is looked up in
-/// each `PATH` entry; on Windows, `.exe` is added to a name without an extension.
-pub(crate) fn program_exists(program: &OsStr, path: Option<&OsStr>, windows: bool, exists: impl Fn(&Path) -> bool) -> bool {
+/// not [`io::ErrorKind::NotFound`]. A name without a `/` is looked up in each
+/// of `path_dirs`.
+#[cfg(any(not(windows), test))]
+pub(crate) fn program_exists(program: &OsStr, path_dirs: impl IntoIterator<Item = PathBuf>, exists: impl Fn(&Path) -> bool) -> bool {
     if program.is_empty() {
         return false;
     }
-    let mut names = vec![OsString::from(program)];
-    if windows && Path::new(program).extension().is_none() {
-        let mut exe = OsString::from(program);
-        exe.push(".exe");
-        names.push(exe);
+    if program.as_encoded_bytes().contains(&b'/') {
+        return exists(Path::new(program));
     }
-    if has_separator(program, windows) {
-        return names.iter().any(|name| exists(Path::new(name)));
-    }
-    path.into_iter()
-        .flat_map(env::split_paths)
+    path_dirs
+        .into_iter()
         .filter(|dir| !dir.as_os_str().is_empty())
-        .any(|dir| names.iter().any(|name| exists(&dir.join(name))))
+        .any(|dir| exists(&dir.join(program)))
 }
-
-/// Returns `true` if `program` is a path rather than a name to look up.
-fn has_separator(program: &OsStr, windows: bool) -> bool {
-    program
-        .as_encoded_bytes()
-        .iter()
-        .any(|byte| *byte == b'/' || (windows && matches!(byte, b'\\' | b':')))
-}
-
 /// Cancels the token when the future that runs the command is dropped.
 ///
 /// After the run completes, the cancellation has no effect.
@@ -116,7 +134,8 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Converts the output, rejecting a stream that was not read completely.
+/// Converts the output. A stream that was not read completely is an error,
+/// because a truncated token response must not be parsed as a valid one.
 fn into_std_output(output: &offspring::Output) -> io::Result<process::Output> {
     // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The stream name only labels the error, and FakeLauncher cannot leave stderr incomplete without stdout.")]
     for (name, captured) in [("stdout", output.stdout()), ("stderr", output.stderr())] {
@@ -168,8 +187,6 @@ fn into_io_error(error: offspring::Error, program_exists: impl FnOnce() -> bool)
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
     #[test]
@@ -188,89 +205,84 @@ mod tests {
         parts.iter().fold(PathBuf::from(root()), |path, part| path.join(part))
     }
 
-    #[test]
-    fn system_program_prefers_the_system_directory() {
-        let found = system_program(OsStr::new("cmd"), Some(root()), |_| true);
+    fn dirs(dirs: &[&str]) -> Vec<PathBuf> {
+        dirs.iter().map(PathBuf::from).collect()
+    }
 
-        assert_eq!(found, Some(in_root(&["System32", "cmd.exe"])));
+    fn find(program: &str, path_dirs: &[&str], files: &[PathBuf]) -> Option<PathBuf> {
+        windows_program(OsStr::new(program), Some(root()), dirs(path_dirs), |path| {
+            files.iter().any(|file| file == path)
+        })
     }
 
     #[test]
-    fn system_program_falls_back_to_the_windows_directory() {
-        let expected = in_root(&["cmd.exe"]);
+    fn windows_program_searches_system_directories_before_path() {
+        let system32 = in_root(&["System32", "cmd.exe"]);
+        let windows = in_root(&["cmd.exe"]);
+        let on_path = Path::new("bin").join("cmd.exe");
 
-        let found = system_program(OsStr::new("cmd"), Some(root()), |path| path == expected);
-
-        assert_eq!(found, Some(expected));
+        assert_eq!(
+            find("cmd", &["bin"], &[on_path.clone(), windows.clone(), system32.clone()]),
+            Some(system32)
+        );
+        assert_eq!(find("cmd", &["bin"], &[on_path.clone(), windows.clone()]), Some(windows));
+        assert_eq!(find("cmd", &["", "bin"], std::slice::from_ref(&on_path)), Some(on_path.clone()));
+        let found = windows_program(OsStr::new("cmd"), None, dirs(&["bin"]), |path| path == on_path);
+        assert_eq!(found, Some(on_path));
     }
 
     #[test]
-    fn system_program_keeps_an_extension() {
-        let found = system_program(OsStr::new("tool.com"), Some(root()), |_| true);
+    fn windows_program_adds_exe_to_a_name_without_a_dot() {
+        let com = Path::new("bin").join("tool.com");
+        let exe = Path::new("bin").join("tool.exe");
 
-        assert_eq!(found, Some(in_root(&["System32", "tool.com"])));
+        assert_eq!(find("tool", &["bin"], &[com.clone(), exe.clone()]), Some(exe));
+        assert_eq!(find("tool", &["bin"], &[com.clone(), Path::new("bin").join("tool")]), None);
+        assert_eq!(find("tool.com", &["bin"], std::slice::from_ref(&com)), Some(com));
+        assert_eq!(find("tool", &[""], &[PathBuf::from("tool.exe")]), None);
     }
 
     #[test]
-    fn system_program_leaves_other_programs_to_path() {
-        for program in ["", r"tools\cmd", "tools/cmd", "C:cmd"] {
-            assert_eq!(system_program(OsStr::new(program), Some(root()), |_| true), None, "{program}");
-        }
-        assert_eq!(system_program(OsStr::new("cmd"), None, |_| true), None);
-        assert_eq!(system_program(OsStr::new("cmd"), Some(root()), |_| false), None);
-    }
+    fn windows_program_prefers_an_exe_file_for_a_path() {
+        let exe = PathBuf::from(r"dir\tool.exe");
 
-    fn path_of(dirs: &[&str]) -> OsString {
-        env::join_paths(dirs).unwrap()
+        assert_eq!(find(r"dir\tool", &[], std::slice::from_ref(&exe)), Some(exe));
+        assert_eq!(
+            find(r"dir\tool.com", &[], &[PathBuf::from(r"dir\tool.com.exe")]),
+            Some(PathBuf::from(r"dir\tool.com.exe"))
+        );
+        assert_eq!(find(r"dir\tool.com", &[], &[]), Some(PathBuf::from(r"dir\tool.com")));
+        assert_eq!(
+            find(r"dir\tool.EXE", &[], &[PathBuf::from(r"dir\tool.EXE.exe")]),
+            Some(PathBuf::from(r"dir\tool.EXE"))
+        );
+        assert_eq!(
+            find("C:tool", &[], &[PathBuf::from("C:tool.exe")]),
+            Some(PathBuf::from("C:tool.exe"))
+        );
+        assert_eq!(find("dir.d/tool", &[], &[PathBuf::from("dir.d/tool")]), None);
+        assert_eq!(find("", &[], &[]), Some(PathBuf::new()));
     }
 
     #[test]
     fn program_exists_checks_a_path_as_is() {
         let exists = |path: &Path| path == Path::new("/bin/sh");
 
-        assert!(program_exists(OsStr::new("/bin/sh"), None, false, exists));
-        assert!(!program_exists(OsStr::new("/bin/bash"), None, false, exists));
+        assert!(program_exists(OsStr::new("/bin/sh"), dirs(&["/usr/bin"]), exists));
+        assert!(!program_exists(OsStr::new("/bin/bash"), dirs(&["/bin"]), exists));
     }
 
     #[test]
-    fn program_exists_searches_each_path_entry() {
-        let path = path_of(&["first", "", "second"]);
+    fn program_exists_searches_each_nonempty_path_dir() {
         let expected = Path::new("second").join("tool");
-        let exists = |candidate: &Path| candidate == expected;
+        let exists = |candidate: &Path| candidate == expected || candidate == Path::new("tool");
 
-        assert!(program_exists(OsStr::new("tool"), Some(&path), false, exists));
-        assert!(!program_exists(OsStr::new("tool"), None, false, exists));
-        assert!(!program_exists(OsStr::new("other"), Some(&path), false, exists));
-    }
-
-    #[test]
-    fn program_exists_skips_empty_path_entries() {
-        let path = path_of(&["", "dir"]);
-
-        assert!(!program_exists(OsStr::new("tool"), Some(&path), false, |candidate| candidate == Path::new("tool")));
-    }
-
-    #[test]
-    fn program_exists_adds_exe_on_windows_only() {
-        let path = path_of(&["dir"]);
-        let expected = Path::new("dir").join("tool.exe");
-        let exists = |candidate: &Path| candidate == expected;
-
-        assert!(program_exists(OsStr::new("tool"), Some(&path), true, exists));
-        assert!(!program_exists(OsStr::new("tool"), Some(&path), false, exists));
-        assert!(!program_exists(OsStr::new("tool.com"), Some(&path), true, exists));
-    }
-
-    #[test]
-    fn program_exists_uses_windows_separators_on_windows_only() {
-        let exists = |candidate: &Path| candidate == Path::new(r"dir\tool.exe");
-
-        assert!(program_exists(OsStr::new(r"dir\tool"), None, true, exists));
-        assert!(!program_exists(OsStr::new(r"dir\tool"), None, false, exists));
-        assert!(!program_exists(OsStr::new(""), Some(&path_of(&["dir"])), true, |_| true));
+        assert!(program_exists(OsStr::new("tool"), dirs(&["first", "", "second"]), exists));
+        assert!(!program_exists(OsStr::new("tool"), dirs(&["", "first"]), exists));
+        assert!(!program_exists(OsStr::new("other"), dirs(&["second"]), |_| false));
+        assert!(!program_exists(OsStr::new(""), dirs(&["second"]), |_| true));
     }
 }
-
 // Miri cannot run tokio's blocking pool. `tests` keeps the drop guard, which
 // cancels the command, under Miri.
 #[cfg(test)]
