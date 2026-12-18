@@ -911,12 +911,12 @@ mod tests {
             let selected = backend();
             let baseline_available = crate::dispatch::sse2_available();
             let packed_available = crate::dispatch::sse42_available();
-            let expected = if packed_available {
-                Backend::Sse42
-            } else if baseline_available {
-                Backend::Sse2
-            } else {
+            let expected = if !baseline_available {
                 Backend::Scalar
+            } else if packed_available {
+                Backend::Sse42
+            } else {
+                Backend::Sse2
             };
             assert_eq!(selected, expected);
         }
