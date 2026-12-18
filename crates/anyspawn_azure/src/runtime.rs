@@ -153,8 +153,9 @@ impl AbortableTask for RuntimeTask {
 /// On Windows, like [`std::process::Command`], a program name is looked up in
 /// the system directories before `PATH`, so `cmd` starts the system shell.
 /// Unlike [`std::process::Command`], the system directories come from
-/// `SystemRoot` and are not searched if it is not set, and the directory of
-/// the application is not searched.
+/// `SystemRoot` and are not searched if it is not set, the directory of the
+/// application is not searched, and a program file next to a file with `.exe`
+/// added gives an [`std::io::ErrorKind::Unsupported`] error.
 ///
 /// On Unix, unlike [`std::process::Command`], a program name is looked up
 /// only in the nonempty entries of `PATH`: not in the current directory for an

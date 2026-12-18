@@ -107,14 +107,25 @@ impl Lookup {
 
     /// Returns the file that [`process::Command`] would start for `program`.
     /// Offspring tries `.com` before `.exe`, so it gets the resolved file.
+    ///
+    /// The file is made absolute, because Offspring does not resolve a path
+    /// relative to another drive, such as `D:tool.exe`. Offspring does not
+    /// start a file if a file with `.exe` added exists, so such a file gives
+    /// [`io::ErrorKind::Unsupported`].
     #[cfg(windows)]
     fn resolve(&self, program: &OsStr) -> io::Result<OsString> {
         if !is_windows_program(program) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "program path has no file name"));
         }
-        windows_program(program, self.system_root.as_deref(), self.path_dirs.iter().cloned(), &self.exists)
-            .map(PathBuf::into_os_string)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "program not found"))
+        let file = windows_program(program, self.system_root.as_deref(), self.path_dirs.iter().cloned(), &self.exists)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "program not found"))?;
+        if shadowed_by_exe(&file, &self.exists) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "program file has a file with `.exe` added next to it",
+            ));
+        }
+        std::path::absolute(file).map(PathBuf::into_os_string)
     }
 
     /// Returns `program` as is, because Offspring looks it up.
@@ -186,11 +197,7 @@ pub(crate) fn windows_program(
     // A drive prefix such as `C:tool` also makes a path, not a name to look up.
     let separator = bytes.iter().rposition(|byte| matches!(byte, b'/' | b'\\' | b':'));
     if let Some(separator) = separator {
-        let has_exe_suffix = bytes
-            .len()
-            .checked_sub(EXE_SUFFIX.len())
-            .is_some_and(|start| bytes[start..].eq_ignore_ascii_case(EXE_SUFFIX.as_bytes()));
-        if has_exe_suffix {
+        if has_exe_suffix(bytes) {
             return Some(PathBuf::from(program));
         }
         let mut exe = OsString::from(program);
@@ -223,6 +230,27 @@ pub(crate) fn windows_program(
 #[cfg(any(windows, test))]
 fn is_windows_program(program: &OsStr) -> bool {
     program.as_encoded_bytes().last().is_some_and(|byte| !matches!(byte, b'/' | b'\\'))
+}
+
+#[cfg(any(windows, test))]
+fn has_exe_suffix(bytes: &[u8]) -> bool {
+    bytes
+        .len()
+        .checked_sub(EXE_SUFFIX.len())
+        .is_some_and(|start| bytes[start..].eq_ignore_ascii_case(EXE_SUFFIX.as_bytes()))
+}
+
+/// Returns `true` if `file` has no `.exe` extension and the file with `.exe`
+/// added exists. Offspring does not start such a file, because the standard
+/// library starts the other file for the same path.
+#[cfg(any(windows, test))]
+fn shadowed_by_exe(file: &Path, exists: impl Fn(&Path) -> bool) -> bool {
+    if has_exe_suffix(file.as_os_str().as_encoded_bytes()) {
+        return false;
+    }
+    let mut exe = OsString::from(file);
+    exe.push(EXE_SUFFIX);
+    exists(Path::new(&exe))
 }
 
 /// Returns `true` if the file name `name` has an extension by the rules of
@@ -361,6 +389,38 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn lookup_returns_an_absolute_path() {
+        let file = Path::new("bin").join("tool.exe");
+        let lookup = Lookup::new(dirs(&["bin"]), move |path| path == file);
+
+        let resolved = PathBuf::from(lookup.resolve(OsStr::new("tool")).unwrap());
+
+        assert!(resolved.is_absolute(), "{resolved:?}");
+        assert!(resolved.ends_with(r"bin\tool.exe"), "{resolved:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lookup_rejects_a_file_shadowed_by_an_exe_file() {
+        let lookup = Lookup::new(dirs(&["bin"]), |_| true);
+
+        let error = lookup.resolve(OsStr::new("tool.com")).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(error.to_string(), "program file has a file with `.exe` added next to it");
+    }
+
+    #[test]
+    fn shadowed_by_exe_needs_an_exe_file_for_a_file_without_exe_extension() {
+        let exe = PathBuf::from(r"bin\tool.com.exe");
+
+        assert!(shadowed_by_exe(Path::new(r"bin\tool.com"), |path| path == exe));
+        assert!(!shadowed_by_exe(Path::new(r"bin\tool.com"), |_| false));
+        assert!(!shadowed_by_exe(Path::new(r"bin\tool.EXE"), |_| true));
+    }
+
     #[test]
     fn windows_program_rejects_a_program_without_a_file_name() {
         assert_eq!(find("", &["bin"], &[Path::new("bin").join(".exe")]), None);
@@ -493,25 +553,30 @@ mod run_tests {
     // A path with `.exe` is the program itself on every platform.
     const TOOL: &str = "dir/tool.exe";
 
+    // The program that runs for `TOOL`: Windows `resolve` makes paths absolute.
+    fn tool() -> PathBuf {
+        std::path::absolute(TOOL).unwrap()
+    }
+
     async fn run_with(
         fake: &FakeLauncher,
-        program: &str,
+        program: impl AsRef<OsStr>,
         args: &[&str],
         exists: impl Fn(&Path) -> bool + Send + 'static,
     ) -> io::Result<process::Output> {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
         let lookup = Lookup::new(vec![PathBuf::from("bin")], exists);
-        run(&Spawner::new_tokio(None), Launcher::fake(fake), lookup, OsStr::new(program), &args).await
+        run(&Spawner::new_tokio(None), Launcher::fake(fake), lookup, program.as_ref(), &args).await
     }
 
     async fn run_fake(fake: &FakeLauncher, args: &[&str]) -> io::Result<process::Output> {
-        run_with(fake, TOOL, args, |_| false).await
+        run_with(fake, tool(), args, |_| false).await
     }
 
     #[tokio::test]
     async fn returns_status_and_output_of_the_command() {
         let fake = FakeLauncher::new();
-        fake.respond(TOOL, FakeResponse::new().stdout("out").stderr("err").exit_code(3));
+        fake.respond(tool(), FakeResponse::new().stdout("out").stderr("err").exit_code(3));
 
         let output = run_fake(&fake, &["/C", "cd /bin && az account"]).await.unwrap();
 
@@ -528,7 +593,7 @@ mod run_tests {
     async fn keeps_output_beyond_the_default_capture_limit() {
         let len = CaptureLimit::DEFAULT_HEAD + CaptureLimit::DEFAULT_TAIL + 1;
         let fake = FakeLauncher::new();
-        fake.respond(TOOL, FakeResponse::new().stdout(vec![b'x'; len]));
+        fake.respond(tool(), FakeResponse::new().stdout(vec![b'x'; len]));
 
         let output = run_fake(&fake, &[]).await.unwrap();
 
@@ -539,7 +604,7 @@ mod run_tests {
     #[tokio::test]
     async fn reports_a_signal_as_a_failure() {
         let fake = FakeLauncher::new();
-        fake.respond(TOOL, FakeResponse::new().exit_signal(9));
+        fake.respond(tool(), FakeResponse::new().exit_signal(9));
 
         let status = run_fake(&fake, &[]).await.unwrap().status;
 
@@ -569,7 +634,7 @@ mod run_tests {
         let fake = FakeLauncher::new();
         fake.remove_program("tool.exe");
 
-        let error = run_with(&fake, TOOL, &[], |path| path == Path::new(TOOL)).await.unwrap_err();
+        let error = run_with(&fake, tool(), &[], |path| path == tool()).await.unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(
@@ -581,9 +646,9 @@ mod run_tests {
     #[tokio::test]
     async fn checks_for_the_program_only_if_it_was_not_found() {
         let fake = FakeLauncher::new();
-        fake.respond(TOOL, FakeResponse::new().fails_to_spawn(io::ErrorKind::NotFound));
+        fake.respond(tool(), FakeResponse::new().fails_to_spawn(io::ErrorKind::NotFound));
 
-        let error = run_with(&fake, TOOL, &[], |_| true).await.unwrap_err();
+        let error = run_with(&fake, tool(), &[], |_| true).await.unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
@@ -605,13 +670,13 @@ mod run_tests {
     async fn runs_the_file_found_for_a_name() {
         let found = Path::new("bin").join("tool.exe");
         let fake = FakeLauncher::new();
-        fake.respond(&found, FakeResponse::new());
+        let program = std::path::absolute(&found).unwrap();
+        fake.respond(&program, FakeResponse::new());
 
-        let expected = found.clone();
-        let output = run_with(&fake, "tool", &[], move |path| path == expected).await.unwrap();
+        let output = run_with(&fake, "tool", &[], move |path| path == found).await.unwrap();
 
         assert!(output.status.success());
-        assert_eq!(fake.invocations()[0].program(), found.as_os_str());
+        assert_eq!(fake.invocations()[0].program(), program.as_os_str());
     }
 
     #[tokio::test]
@@ -629,7 +694,7 @@ mod run_tests {
     #[tokio::test]
     async fn keeps_the_kind_of_a_spawn_error() {
         let fake = FakeLauncher::new();
-        fake.respond(TOOL, FakeResponse::new().fails_to_spawn(io::ErrorKind::PermissionDenied));
+        fake.respond(tool(), FakeResponse::new().fails_to_spawn(io::ErrorKind::PermissionDenied));
 
         let error = run_fake(&fake, &[]).await.unwrap_err();
 
@@ -639,7 +704,7 @@ mod run_tests {
     #[tokio::test]
     async fn rejects_output_that_was_not_read_completely() {
         let fake = FakeLauncher::new();
-        fake.respond(TOOL, FakeResponse::new().stdout("partial").keeps_output_open());
+        fake.respond(tool(), FakeResponse::new().stdout("partial").keeps_output_open());
 
         let error = run_fake(&fake, &[]).await.unwrap_err();
 
