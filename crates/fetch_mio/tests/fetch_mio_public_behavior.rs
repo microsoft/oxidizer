@@ -24,7 +24,7 @@ use arty::task::Context;
 use arty_mio::{MioContext, MioOptions, RegistrationClosed};
 use fetch_hyper::{HyperIo, HyperTransportBuilder};
 use fetch_mio::{MioConnector, MioConnectorOptions, MioStream};
-use fetch_options::{RequestFilter, SocketOptions, TransportOptions};
+use fetch_options::{RequestFilter, TransportOptions};
 use fetch_tls::TlsBackend;
 use http::StatusCode;
 use http_extensions::{HttpBodyBuilder, HttpRequestBuilder};
@@ -42,7 +42,7 @@ use thread_aware::ThreadAware;
 use tick::FutureExt as _;
 
 assert_impl_all!(MioConnector: Clone, Send, Sync, ThreadAware);
-assert_impl_all!(MioConnectorOptions: Clone, Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
+assert_impl_all!(MioConnectorOptions: Clone, Eq, PartialEq, Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
 assert_impl_all!(MioStream: Send, Unpin, HyperIo);
 assert_impl_all!(MioStream: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(MioOptions: Clone, Send, Sync, Default);
@@ -59,7 +59,7 @@ const LOOPBACK_TIMEOUT: Duration = Duration::from_secs(5);
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn connector_rejects_unsupported_scheme(context: Context) {
-    let error = connector(&context, SocketOptions::default())
+    let error = connector(&context, MioConnectorOptions::default())
         .execute(BaseUri::from_static("ftp://127.0.0.1:21"))
         .await
         .unwrap_err();
@@ -79,7 +79,7 @@ async fn connector_accepts_http_loopback(context: Context) {
         drop(stream);
     });
 
-    let stream = connector(&context, SocketOptions::default())
+    let stream = connector(&context, MioConnectorOptions::default())
         .execute(format!("http://127.0.0.1:{port}/").parse().unwrap())
         .await
         .unwrap();
@@ -94,7 +94,7 @@ async fn refused_loopback_connection_completes_with_failure(context: Context) {
     socket.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
     let address = socket.local_addr().unwrap().as_socket().unwrap();
 
-    let error = connector(&context, SocketOptions::default())
+    let error = connector(&context, MioConnectorOptions::default())
         .execute(format!("http://{address}/").parse().unwrap())
         .await
         .unwrap_err();
@@ -107,8 +107,8 @@ async fn refused_loopback_connection_completes_with_failure(context: Context) {
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn configured_loopback_connection_completes(context: Context) {
-    let socket = SocketOptions::default().no_delay(true);
-    let (stream, peer) = connect_loopback(&context, socket).await;
+    let options = MioConnectorOptions::default().receive_buffer_size(32_768).send_buffer_size(65_536);
+    let (stream, peer) = connect_loopback(&context, options).await;
 
     drop((stream, peer));
 }
@@ -124,7 +124,7 @@ async fn connector_resolves_localhost_hostname(context: Context) {
         drop(stream);
     });
 
-    let stream = connector(&context, SocketOptions::default())
+    let stream = connector(&context, MioConnectorOptions::default())
         .execute(format!("http://localhost:{port}/").parse().unwrap())
         .await
         .unwrap();
@@ -166,7 +166,7 @@ async fn hyper_transport_accepts_mio_stream_with_rustls_path(context: Context) {
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn read_rearms_readiness_after_draining_socket(context: Context) {
-    let (mut stream, mut peer) = connect_loopback(&context, SocketOptions::default()).await;
+    let (mut stream, mut peer) = connect_loopback(&context, MioConnectorOptions::default()).await;
     let (wake_sender, wake_receiver) = mpsc::channel();
 
     // The wait must observe a real notification before retrying the read. An
@@ -214,7 +214,7 @@ async fn read_rearms_readiness_after_draining_socket(context: Context) {
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn mio_stream_supports_writes_shutdown_and_vectored_io(context: Context) {
-    let (mut stream, mut peer) = connect_loopback(&context, SocketOptions::default()).await;
+    let (mut stream, mut peer) = connect_loopback(&context, MioConnectorOptions::default()).await;
 
     assert!(Pin::new(&stream).is_write_vectored());
 
@@ -317,7 +317,7 @@ fn closed_registration_propagates_through_all_stream_operations() {
     let (mut stream, peer) = runtime
         .scheduler()
         .block_on(async move |context| {
-            let stream = connector(&context, SocketOptions::default())
+            let stream = connector(&context, MioConnectorOptions::default())
                 .execute(format!("http://{address}/").parse().unwrap())
                 .await
                 .unwrap();
@@ -486,7 +486,7 @@ async fn request(context: &Context, uri: String, tls: TlsBackend) -> http_extens
     options.supported_http_versions = vec![http::Version::HTTP_11];
 
     let handler = HyperTransportBuilder::new(
-        connector(context, SocketOptions::default()),
+        connector(context, MioConnectorOptions::default()),
         Spawner::new_arty(context.scheduler().clone()),
         context.clock().clone(),
         HttpBodyBuilder::new_fake(),
@@ -499,12 +499,12 @@ async fn request(context: &Context, uri: String, tls: TlsBackend) -> http_extens
 }
 
 /// Creates a connector on the test task's Arty worker.
-fn connector(context: &Context, socket: SocketOptions) -> MioConnector {
+fn connector(context: &Context, options: MioConnectorOptions) -> MioConnector {
     MioConnector::new(
         context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap(),
         context.scheduler().clone(),
         context.clock().clone(),
-        MioConnectorOptions::default().socket(socket),
+        options,
     )
 }
 
@@ -551,10 +551,10 @@ fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, JoinHandle<
 }
 
 /// Connects a stream to an accepted loopback peer.
-async fn connect_loopback(context: &Context, socket: SocketOptions) -> (MioStream, TcpStream) {
+async fn connect_loopback(context: &Context, options: MioConnectorOptions) -> (MioStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let stream = connector(context, socket)
+    let stream = connector(context, options)
         .execute(format!("http://{address}/").parse().unwrap())
         .await
         .unwrap();

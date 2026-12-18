@@ -171,15 +171,15 @@ impl fmt::Display for SocketOptionKind {
 pub(crate) enum SocketOptionValue {
     /// Socket-buffer byte count.
     Bytes(usize),
-    /// Boolean option state.
-    Enabled(bool),
+    /// Enabled option state.
+    Enabled,
 }
 
 impl fmt::Display for SocketOptionValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Bytes(value) => value.fmt(f),
-            Self::Enabled(value) => value.fmt(f),
+            Self::Enabled => f.write_str("true"),
         }
     }
 }
@@ -206,8 +206,8 @@ impl SocketOptionFailure {
     }
 
     /// Builds a `TCP_NODELAY` error.
-    pub(crate) fn no_delay(value: bool, error: io::Error) -> Self {
-        Self::caused_by(SocketOptionKind::NoDelay, SocketOptionValue::Enabled(value), error)
+    pub(crate) fn no_delay(error: io::Error) -> Self {
+        Self::caused_by(SocketOptionKind::NoDelay, SocketOptionValue::Enabled, error)
     }
 
     #[cfg(test)]
@@ -331,13 +331,12 @@ mod tests {
     #[test]
     fn socket_option_values_format_for_diagnostics() {
         assert_eq!(SocketOptionValue::Bytes(4096).to_string(), "4096");
-        assert_eq!(SocketOptionValue::Enabled(true).to_string(), "true");
-        assert_eq!(SocketOptionValue::Enabled(false).to_string(), "false");
+        assert_eq!(SocketOptionValue::Enabled.to_string(), "true");
     }
 
     #[test]
     fn socket_option_and_attempt_failures_format_for_diagnostics() {
-        let option = SocketOptionFailure::no_delay(true, io::Error::from(io::ErrorKind::PermissionDenied));
+        let option = SocketOptionFailure::no_delay(io::Error::from(io::ErrorKind::PermissionDenied));
         ohno::assert_error_message!(option, "failed to set TCP_NODELAY to true\ncaused by: permission denied");
 
         let attempt = AttemptFailure::from_socket_option("192.0.2.1:443".parse().unwrap(), option);
@@ -349,14 +348,14 @@ mod tests {
 
     #[test]
     fn socket_option_failure_preserves_setting_value_and_source() {
-        let failure = SocketOptionFailure::no_delay(true, io::Error::from(io::ErrorKind::PermissionDenied));
+        let failure = SocketOptionFailure::no_delay(io::Error::from(io::ErrorKind::PermissionDenied));
         let attempt = AttemptFailure::from_socket_option("192.0.2.1:443".parse().unwrap(), failure);
 
         assert_eq!(attempt.phase(), &AttemptPhase::SocketOption);
         assert_eq!(attempt.recovery().kind(), RecoveryKind::Never);
         let cause = attempt.source().unwrap().downcast_ref::<SocketOptionFailure>().unwrap();
         assert_eq!(cause.kind(), SocketOptionKind::NoDelay);
-        assert_eq!(cause.value(), SocketOptionValue::Enabled(true));
+        assert_eq!(cause.value(), SocketOptionValue::Enabled);
         assert_eq!(
             cause.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
             io::ErrorKind::PermissionDenied

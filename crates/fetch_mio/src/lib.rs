@@ -5,7 +5,11 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-//! Connects HTTP endpoints over Arty Mio and bridges the sockets to Hyper.
+//! `fetch_mio` connects HTTP endpoints on the Arty runtime through `arty_mio` and bridges sockets to Hyper.
+//!
+//! `arty_mio` is Arty's Mio-based I/O subsystem implementation. It registers
+//! nonblocking sockets using the Mio I/O API and this crate bridges them to
+//! Hyper's asynchronous I/O traits.
 //!
 //! [`MioConnector`] accepts `http` and `https` URIs, resolves host names off
 //! Arty's asynchronous workers, and races suitable addresses with Happy
@@ -13,8 +17,9 @@
 //!
 //! Every successful connection is a raw, unencrypted [`MioStream`]. Add TLS in
 //! the transport layer for `https`; [`fetch_hyper`] can provide that layer.
-//! [`MioConnectorOptions`] controls receive and send buffer sizes and
-//! `TCP_NODELAY`. Unset socket options keep the operating-system defaults.
+//! Every outbound connection enables `TCP_NODELAY`.
+//! [`MioConnectorOptions`] controls optional receive and send buffer sizes.
+//! Unset buffer sizes keep the operating-system defaults.
 //!
 //! Construct and invoke the connector on the intended Arty worker. Clones keep
 //! the current worker attachment without moving existing registrations.

@@ -3,7 +3,7 @@
 
 [package]
 name = "fetch_mio"
-description = "Arty Mio connector for the fetch Hyper transport."
+description = "Mio-based TCP connector for the fetch Hyper transport on the Arty runtime."
 version = "0.1.0"
 readme = "README.md"
 keywords = ["oxidizer", "fetch", "arty", "mio", "hyper"]
@@ -28,7 +28,6 @@ allowed_external_types = [
     "arty::io::handle::ContextHandle",
     "arty::task::scheduler::Scheduler",
     "arty_mio::context::MioContext",
-    "fetch_options::socket::SocketOptions",
     "http_extensions::error::HttpError",
     "hyper::rt::io::Read",
     "hyper::rt::io::Write",
@@ -50,7 +49,6 @@ benchmark = ["tick/test-util"]
 # internal
 arty = { workspace = true, features = ["rt"] }
 arty_mio = { workspace = true }
-fetch_options = { workspace = true }
 http_extensions = { workspace = true }
 layered = { workspace = true }
 ohno = { workspace = true }
@@ -76,6 +74,7 @@ arty_io_core = { path = "../arty_io_core" }
 criterion = { workspace = true }
 ctor = { workspace = true, features = ["proc_macro"] }
 fetch_hyper = { path = "../fetch_hyper", features = ["native-tls", "rustls"] }
+fetch_options = { path = "../fetch_options" }
 fetch_tls = { path = "../fetch_tls", features = ["native-tls", "rustls"] }
 future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["async-await", "std"] }

@@ -11,9 +11,10 @@ runtime primitives owned by its caller instead of process-wide state.
 `ContextHandle<MioContext>` holds a single worker-bound `MioContext` and
 dereferences to it for registrations. `MioConnector`'s `ThreadAware::relocate`
 delegates to `ContextHandle<MioContext>`, `Scheduler`, and `Clock` so moving a
-connector to another worker in the same runtime initializes and binds that
-worker's driver. Cloning preserves the current attachment. The resulting
-`MioStream` keeps its `Registered<TcpStream>` until the stream is dropped.
+connector to another worker in the same Arty runtime initializes and binds that
+worker's `arty_mio` event driver. Cloning preserves the current attachment.
+The resulting `MioStream` keeps its `Registered<TcpStream>` until the stream is
+dropped.
 
 Private `Resolver` and `Dialer` traits separate external I/O from the shared
 connection path. Production uses `SystemResolver` and `MioDialer`; tests and
@@ -91,8 +92,9 @@ read and write interest. This order does not promise that buffer settings
 affect handshake-time negotiation.
 
 After readiness and socket inspection confirm connection completion,
-`finish_connection` applies `TCP_NODELAY`. A buffer or `TCP_NODELAY` failure
-becomes an attempt failure in the `SocketOption` phase.
+`finish_connection` unconditionally enables `TCP_NODELAY`. Callers do not
+configure this setting. A buffer or `TCP_NODELAY` failure becomes an attempt
+failure in the `SocketOption` phase.
 
 Write readiness alone does not prove that a nonblocking handshake completed.
 The connection loop polls readiness, then inspects the socket:
