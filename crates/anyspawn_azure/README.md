@@ -24,6 +24,8 @@ trait. This crate adapts those primitives to both:
   (spawning) and a [`tick::Clock`][__link5] (sleeping).
 * With the `azure-identity` feature, `Runtime` also implements
   `azure_identity::Executor`, running credential commands on the spawner.
+  Each command runs in its own process tree container, so the whole tree
+  stops when the command exits or the credential stops waiting for it.
 
 ## Example
 
@@ -48,7 +50,7 @@ fn install_runtime(spawner: Spawner, clock: Clock) {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/anyspawn_azure">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbG3R9HTN6WQcb7BPkFt-c1lwbFJyoKmJddDMbd44aiRZ9MR1hZISCaGFueXNwYXduZjAuMTMuMIJuYW55c3Bhd25fYXp1cmVlMC45LjCCamF6dXJlX2NvcmVlMS4xLjCCZHRpY2tmMC4xMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbpdIaGcFK-2MbPR3axVpm5BIbsf7v2_BPWwobT6f_UNGXdBVhZISCaGFueXNwYXduZjAuMTMuMIJuYW55c3Bhd25fYXp1cmVlMC45LjCCamF6dXJlX2NvcmVlMS4xLjCCZHRpY2tmMC4xMS4w
  [__link0]: https://crates.io/crates/anyspawn/0.13.0
  [__link1]: https://crates.io/crates/tick/0.11.0
  [__link2]: https://docs.rs/azure_core/1.1.0/azure_core/?search=async_runtime::AsyncRuntime
