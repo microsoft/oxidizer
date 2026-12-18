@@ -517,17 +517,7 @@ impl RioConcurrentReader {
                 let unfilled = buf.first_unfilled_slice();
                 (unfilled.as_ptr().cast::<u8>(), unfilled.len())
             };
-            let m = self
-                .inner
-                .rio
-                .registry
-                .lookup(ptr, cap)
-                .ok_or_else(|| io::Error::other("fresh RecvPool slot missing from RIO registry"))?;
-            let rio_buf = RIO_BUF {
-                BufferId: m.meta,
-                Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
-                Length: u32::try_from(cap).expect("recv len fits u32"),
-            };
+            let rio_buf = self.inner.rio.rio_buf_for_rx_slot(ptr, cap)?;
             // Freshly popped from `recv_pool` exclusively for this op; skip redundant atomic slot lock.
             let op = RioOpState::acquire(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty);
             prepared.push((buf, rio_buf, op));
@@ -596,11 +586,42 @@ impl RioConcurrentReader {
             return Ok(BytesBuf::new());
         }
         self.refill()?;
-        let Some((mut buf, op)) = self.pending.pop_front() else {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "RIO pinned slab pool exhausted; no receive slots available",
-            ));
+        let (mut buf, op) = if let Some(entry) = self.pending.pop_front() {
+            entry
+        } else {
+            // All RX slots were temporarily held by downstream consumers; await a slot release
+            // instead of failing the stream with transient `WouldBlock`.
+            let mut buf = self.inner.recv_pool.acquire_buf_async().await;
+            let (ptr, cap) = {
+                let unfilled = buf.first_unfilled_slice();
+                (unfilled.as_ptr().cast::<u8>(), unfilled.len())
+            };
+            let rio_buf = self.inner.rio.rio_buf_for_rx_slot(ptr, cap)?;
+            let recv_fn = self
+                .inner
+                .rio
+                .fns
+                .0
+                .RIOReceive
+                .ok_or_else(|| io::Error::other("RIOReceive missing"))?;
+            self.inner.rio.try_begin_op()?;
+            let op = RioOpState::acquire(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty);
+            let ctx_ptr = op.as_ptr().cast::<c_void>();
+            let ok = {
+                let rq = self.inner.rq.lock();
+                // SAFETY: `rio_buf` references an exclusively owned registered slot pinned by `op`.
+                unsafe { recv_fn(*rq, &raw const rio_buf, 1, 0, ctx_ptr) }
+            };
+            if ok == 0 {
+                let err = io::Error::last_os_error();
+                // SAFETY: Submission rejected; sole owner recycles `op`.
+                unsafe {
+                    RioOpState::recycle_sole_owner(op);
+                }
+                self.inner.rio.end_op();
+                return Err(err);
+            }
+            (buf, op)
         };
         let n = RioBorrowOpFuture::new(op, &self.inner.rio).await? as usize;
         if n == 0 {
@@ -679,10 +700,7 @@ async fn read_at_most_impl<A: Allocator + Clone + Send + 'static>(
         Err(_) => {}
     }
 
-    let mut staging = inner
-        .recv_pool
-        .try_acquire_buf()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
+    let mut staging = inner.recv_pool.acquire_buf_async().await;
     let want = len.min(staging.remaining_capacity());
     let fut = submit_rio_recv_buf(inner, &mut staging, want)?;
     let n = fut.await? as usize;
@@ -706,24 +724,12 @@ async fn read_more_impl<A: Allocator + Clone + Send + 'static>(
 }
 
 async fn read_any_impl(inner: &RioSocketInner) -> io::Result<BytesBuf> {
-    let mut buf = inner
-        .recv_pool
-        .try_acquire_buf()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
+    let mut buf = inner.recv_pool.acquire_buf_async().await;
     let (ptr, cap) = {
         let unfilled = buf.first_unfilled_slice();
         (unfilled.as_ptr().cast::<u8>(), unfilled.len())
     };
-    let m = inner
-        .rio
-        .registry
-        .lookup(ptr, cap)
-        .ok_or_else(|| io::Error::other("fresh RecvPool slot missing from RIO registry"))?;
-    let rio_buf = RIO_BUF {
-        BufferId: m.meta,
-        Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
-        Length: u32::try_from(cap).expect("recv len fits u32"),
-    };
+    let rio_buf = inner.rio.rio_buf_for_rx_slot(ptr, cap)?;
     let recv_fn = inner.rio.fns.0.RIOReceive.ok_or_else(|| io::Error::other("RIOReceive missing"))?;
     inner.rio.try_begin_op()?;
     // Freshly popped from `recv_pool` exclusively for this op; skip redundant atomic slot lock.
@@ -751,6 +757,96 @@ async fn read_any_impl(inner: &RioSocketInner) -> io::Result<BytesBuf> {
     Ok(buf)
 }
 
+fn flush_staging_slot(
+    rio: &RioEngine,
+    staging: Option<(BytesBuf, usize, usize)>,
+    prepared: &mut SmallVec<[(RIO_BUF, bytesbuf::raw::MemoryGuard, crate::slab::BorrowedLocks); 16]>,
+) {
+    if let Some((buf, base_addr, len)) = staging
+        && len > 0
+    {
+        rio.stats.shadow_copy_sends.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let rio_buf = rio.rio_buf_for_tx_staging(base_addr, len);
+        let guard = buf.extend_lifetime();
+        prepared.push((rio_buf, guard, crate::slab::BorrowedLocks::Empty));
+    }
+}
+
+async fn prepare_send_batch(
+    rio: &RioEngine,
+    data: &BytesView,
+    max_slot: usize,
+) -> SmallVec<[(RIO_BUF, bytesbuf::raw::MemoryGuard, crate::slab::BorrowedLocks); 16]> {
+    let mut prepared = SmallVec::<[(RIO_BUF, bytesbuf::raw::MemoryGuard, crate::slab::BorrowedLocks); 16]>::new();
+    let mut staging: Option<(BytesBuf, usize, usize)> = None;
+    for slice in data.slices() {
+        let mut rem = slice;
+        let mut stop_batch = false;
+        while !rem.is_empty() {
+            let n = rem.len().min(max_slot);
+            if let Some(zc) = rio.try_prepare_zero_copy_send(data, &rem[..n]) {
+                flush_staging_slot(rio, staging.take(), &mut prepared);
+                if prepared.len() >= 16 {
+                    stop_batch = true;
+                    break;
+                }
+                prepared.push(zc);
+                rem = &rem[n..];
+                continue;
+            }
+
+            // Coalesce consecutive unregistered or contended slices into one TX staging slot
+            // to minimize `RIOSend` calls, `RioOpState`s, and CQ completions.
+            loop {
+                let needs_slot = match &staging {
+                    Some((buf, _, len)) => *len >= buf.remaining_capacity(),
+                    None => true,
+                };
+                if needs_slot {
+                    flush_staging_slot(rio, staging.take(), &mut prepared);
+                    if prepared.len() >= 16 {
+                        stop_batch = true;
+                        break;
+                    }
+                    let mut fresh = if let Some(buf) = rio.try_acquire_tx_staging_buf() {
+                        buf
+                    } else if !prepared.is_empty() {
+                        // Flush the already-prepared prefix so completing it frees TX slots
+                        // without deadlocking when this task holds the only free slot(s).
+                        stop_batch = true;
+                        break;
+                    } else {
+                        rio.acquire_tx_staging_buf_async().await
+                    };
+                    let base_addr = fresh.first_unfilled_slice().as_ptr().addr();
+                    staging = Some((fresh, base_addr, 0));
+                }
+                let (buf, _, filled) = staging.as_mut().expect("staging ensured above");
+                let unfilled = buf.first_unfilled_slice();
+                let dst = &mut unfilled[*filled..];
+                let copy_len = rem.len().min(dst.len());
+                // SAFETY: `rem` and `dst` are disjoint live buffers of at least `copy_len` bytes.
+                unsafe {
+                    ptr::copy_nonoverlapping(rem.as_ptr(), dst.as_mut_ptr().cast::<u8>(), copy_len);
+                }
+                *filled += copy_len;
+                rem = &rem[copy_len..];
+                if rem.is_empty() {
+                    break;
+                }
+            }
+            if stop_batch {
+                break;
+            }
+        }
+        if stop_batch || prepared.len() >= 16 {
+            break;
+        }
+    }
+    flush_staging_slot(rio, staging.take(), &mut prepared);
+    prepared
+}
+
 async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<()> {
     let send_fn = inner.rio.fns.0.RIOSend.ok_or_else(|| io::Error::other("RIOSend missing"))?;
     let max_slot = inner.rio.max_send_slot_size();
@@ -758,7 +854,7 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
     // Fast path: single-slice send fitting inside one slot — skips both `SmallVec`s and `Arc::clone`.
     if data.slices().len() == 1 && !data.is_empty() && data.len() <= max_slot {
         let slice = data.first_slice();
-        let (rio_buf, guard, locks) = inner.rio.prepare_send_slice(&data, slice)?;
+        let (rio_buf, guard, locks) = inner.rio.prepare_send_slice_async(&data, slice).await;
         inner.rio.try_begin_op()?;
         let op = RioOpState::acquire(guard, locks);
         let ctx_ptr = op.as_ptr().cast::<c_void>();
@@ -787,29 +883,7 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
     }
 
     while !data.is_empty() {
-        let mut prepared = SmallVec::<[_; 16]>::new();
-        for slice in data.slices() {
-            let mut rem = slice;
-            let mut staging_exhausted = false;
-            while !rem.is_empty() && prepared.len() < 16 {
-                let n = rem.len().min(max_slot);
-                match inner.rio.prepare_send_slice(&data, &rem[..n]) {
-                    Ok(entry) => {
-                        prepared.push(entry);
-                        rem = &rem[n..];
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock && !prepared.is_empty() => {
-                        // Submit the already-prepared prefix so completing it frees TX staging slots.
-                        staging_exhausted = true;
-                        break;
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-            if staging_exhausted || prepared.len() >= 16 {
-                break;
-            }
-        }
+        let prepared = prepare_send_batch(&inner.rio, &data, max_slot).await;
         if prepared.is_empty() {
             break;
         }
@@ -1167,11 +1241,7 @@ impl RioUdpSocket {
         let single_view = if data.slices().len() <= 1 {
             data
         } else {
-            let mut tmp = self
-                .rio
-                .tx_staging_pool
-                .try_acquire_buf()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO TX staging slab pool exhausted"))?;
+            let mut tmp = self.rio.acquire_tx_staging_buf_async().await;
             for s in data.slices() {
                 tmp.put_slice(s);
             }
@@ -1184,7 +1254,7 @@ impl RioUdpSocket {
                 "UDP datagram could not fit contiguously in one registered slab slot",
             ));
         }
-        let (data_rio, guard, locks) = self.rio.prepare_send_slice(&single_view, slice)?;
+        let (data_rio, guard, locks) = self.rio.prepare_send_slice_async(&single_view, slice).await;
         if data_rio.Length as usize != total_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

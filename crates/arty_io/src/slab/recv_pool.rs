@@ -149,6 +149,26 @@ impl RecvPool {
         self.try_acquire_buf()
             .unwrap_or_else(|| BytesBuf::with_capacity(self.inner.pool.slot_size()))
     }
+
+    /// Acquires a pinned slot asynchronously, waiting for a slot to be returned
+    /// if the pool is temporarily exhausted.
+    #[cfg(windows)]
+    pub(crate) async fn acquire_buf_async(&self) -> BytesBuf {
+        if let Some(buf) = self.try_acquire_buf() {
+            return buf;
+        }
+        std::future::poll_fn(|cx| {
+            if let Some(buf) = self.try_acquire_buf() {
+                return std::task::Poll::Ready(buf);
+            }
+            self.inner.pool.register_waiter(cx.waker());
+            if let Some(buf) = self.try_acquire_buf() {
+                return std::task::Poll::Ready(buf);
+            }
+            std::task::Poll::Pending
+        })
+        .await
+    }
 }
 
 /// Invoked by `bytesbuf` when the last `BytesBuf` / `BytesView` referencing a

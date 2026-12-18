@@ -189,8 +189,21 @@ pub(crate) struct RioEngine {
     pub(crate) submit_state: Arc<AtomicUsize>,
     pub(crate) rx_pool: PinnedSlabPool,
     pub(crate) tx_pool: PinnedSlabPool,
+    rx_base: usize,
+    rx_end: usize,
+    rx_buf_id: RIO_BUFFERID,
+    tx_base: usize,
+    tx_end: usize,
+    tx_buf_id: RIO_BUFFERID,
+    staging_base: usize,
+    staging_end: usize,
+    staging_buf_id: RIO_BUFFERID,
     pub(crate) recv_pool: RecvPool,
     pub(crate) tx_staging_pool: RecvPool,
+    /// Private kernel-only staging pool never exposed to user `tx_allocator()`.
+    /// Slots are held strictly for in-flight `RIOSend`s, so awaiting a slot here
+    /// is guaranteed deadlock-free even if user code holds 100% of `tx_pool`.
+    private_staging_pool: RecvPool,
     pub(crate) registry: Arc<SlabRegistry<RIO_BUFFERID>>,
     register_lock: Mutex<()>,
     pub(crate) stats: RioStatsAtomic,
@@ -202,6 +215,31 @@ impl std::fmt::Debug for RioEngine {
     }
 }
 
+fn register_region_with_fns(fns: &RioFnTable, region: &PinnedRegion) -> io::Result<RIO_BUFFERID> {
+    let register_fn = fns
+        .0
+        .RIORegisterBuffer
+        .ok_or_else(|| io::Error::other("RIORegisterBuffer missing"))?;
+    let deregister_fn = fns
+        .0
+        .RIODeregisterBuffer
+        .ok_or_else(|| io::Error::other("RIODeregisterBuffer missing"))?;
+    let len = u32::try_from(region.len()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: `region` is OS-committed pinned memory valid for `len` bytes until deregister hook runs.
+    let id = unsafe { register_fn(region.base().as_ptr(), len) };
+    if id == RIO_INVALID_BUFFERID {
+        return Err(io::Error::last_os_error());
+    }
+    let raw_id = id.cast_unsigned();
+    region.add_deregister_hook(move |_, _| {
+        // SAFETY: Hook runs before `VirtualFree` while `raw_id` is still a valid `RIO_BUFFERID`.
+        unsafe {
+            deregister_fn(raw_id.cast_signed());
+        }
+    });
+    Ok(id)
+}
+
 impl RioEngine {
     fn new(
         port: PortHandle,
@@ -211,6 +249,12 @@ impl RioEngine {
         recv_pool: RecvPool,
     ) -> io::Result<Arc<Self>> {
         let fns = load_rio_table()?;
+        let rx_buf_id = register_region_with_fns(&fns, rx_pool.region())?;
+        let tx_buf_id = register_region_with_fns(&fns, tx_pool.region())?;
+        let staging_slots = tx_pool.slot_count().clamp(1, 16);
+        let staging_slab = PinnedSlabPool::new(tx_pool.slot_size(), staging_slots)?;
+        let staging_buf_id = register_region_with_fns(&fns, staging_slab.region())?;
+
         // SAFETY: `OVERLAPPED` is valid when zeroed; pinned for the lifetime of `RIO_CQ`.
         let notify_overlapped = Box::pin(unsafe { std::mem::zeroed::<OVERLAPPED>() });
         let notification = RIO_NOTIFICATION_COMPLETION {
@@ -234,8 +278,25 @@ impl RioEngine {
         }
 
         let registry = Arc::new(SlabRegistry::<RIO_BUFFERID>::new());
+        let _ = registry
+            .register_pool(rx_pool, rx_buf_id)
+            .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
+        let _ = registry
+            .register_pool(tx_pool, tx_buf_id)
+            .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
+        let _ = registry
+            .register_pool(&staging_slab, staging_buf_id)
+            .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
+
+        let rx_base = rx_pool.base().as_ptr().addr();
+        let rx_end = rx_base + rx_pool.region().len();
+        let tx_base = tx_pool.base().as_ptr().addr();
+        let tx_end = tx_base + tx_pool.region().len();
+        let staging_base = staging_slab.base().as_ptr().addr();
+        let staging_end = staging_base + staging_slab.region().len();
         let tx_staging_pool = RecvPool::new(tx_pool.clone());
-        let engine = Arc::new(Self {
+        let private_staging_pool = RecvPool::new(staging_slab);
+        Ok(Arc::new(Self {
             fns,
             cq_lock: Mutex::new(CqState {
                 cq,
@@ -245,22 +306,22 @@ impl RioEngine {
             submit_state,
             rx_pool: rx_pool.clone(),
             tx_pool: tx_pool.clone(),
+            rx_base,
+            rx_end,
+            rx_buf_id,
+            tx_base,
+            tx_end,
+            tx_buf_id,
+            staging_base,
+            staging_end,
+            staging_buf_id,
             recv_pool,
             tx_staging_pool,
-            registry: Arc::clone(&registry),
+            private_staging_pool,
+            registry,
             register_lock: Mutex::new(()),
             stats: RioStatsAtomic::default(),
-        });
-
-        let rx_buf_id = engine.register_region(rx_pool.region())?;
-        let _ = registry
-            .register_pool(rx_pool, rx_buf_id)
-            .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
-        let tx_buf_id = engine.register_region(tx_pool.region())?;
-        let _ = registry
-            .register_pool(tx_pool, tx_buf_id)
-            .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
-        Ok(engine)
+        }))
     }
 
     #[inline]
@@ -296,33 +357,70 @@ impl RioEngine {
     }
 
     pub(crate) fn register_region(&self, region: &PinnedRegion) -> io::Result<RIO_BUFFERID> {
-        let register_fn = self
-            .fns
-            .0
-            .RIORegisterBuffer
-            .ok_or_else(|| io::Error::other("RIORegisterBuffer missing"))?;
-        let deregister_fn = self
-            .fns
-            .0
-            .RIODeregisterBuffer
-            .ok_or_else(|| io::Error::other("RIODeregisterBuffer missing"))?;
-        let len = u32::try_from(region.len()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        // SAFETY: `region` is OS-committed pinned memory valid for `len` bytes until deregister hook runs.
-        let id = unsafe { register_fn(region.base().as_ptr(), len) };
-        if id == RIO_INVALID_BUFFERID {
-            return Err(io::Error::last_os_error());
-        }
-        let raw_id = id.cast_unsigned();
-        region.add_deregister_hook(move |_, _| {
-            // SAFETY: Hook runs before `VirtualFree` while `raw_id` is still a valid `RIO_BUFFERID`.
-            unsafe {
-                deregister_fn(raw_id.cast_signed());
-            }
-        });
-        Ok(id)
+        register_region_with_fns(&self.fns, region)
     }
 
-    pub(crate) fn prepare_send_slice(&self, view: &BytesView, slice: &[u8]) -> io::Result<(RIO_BUF, MemoryGuard, BorrowedLocks)> {
+    /// Direct O(1) `RIO_BUF` lookup for a freshly popped receive slot (falls back to
+    /// `SlabRegistry` only for custom user-supplied `RecvPool`s).
+    #[inline]
+    pub(crate) fn rio_buf_for_rx_slot(&self, ptr: *const u8, len: usize) -> io::Result<RIO_BUF> {
+        let addr = ptr.addr();
+        if addr >= self.rx_base && addr.checked_add(len).is_some_and(|end| end <= self.rx_end) {
+            return Ok(RIO_BUF {
+                BufferId: self.rx_buf_id,
+                Offset: u32::try_from(addr - self.rx_base).expect("slab offset fits u32"),
+                Length: u32::try_from(len).expect("recv len fits u32"),
+            });
+        }
+        let m = self
+            .registry
+            .lookup(ptr, len)
+            .ok_or_else(|| io::Error::other("fresh RecvPool slot missing from RIO registry"))?;
+        Ok(RIO_BUF {
+            BufferId: m.meta,
+            Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
+            Length: u32::try_from(len).expect("recv len fits u32"),
+        })
+    }
+
+    /// Direct O(1) `RIO_BUF` construction for a freshly popped slot from either
+    /// `tx_staging_pool` or `private_staging_pool`.
+    #[inline]
+    pub(crate) fn rio_buf_for_tx_staging(&self, addr: usize, len: usize) -> RIO_BUF {
+        if addr >= self.tx_base && addr + len <= self.tx_end {
+            RIO_BUF {
+                BufferId: self.tx_buf_id,
+                Offset: u32::try_from(addr - self.tx_base).expect("tx staging offset fits u32"),
+                Length: u32::try_from(len).expect("tx staging len fits u32"),
+            }
+        } else {
+            debug_assert!(addr >= self.staging_base && addr + len <= self.staging_end);
+            RIO_BUF {
+                BufferId: self.staging_buf_id,
+                Offset: u32::try_from(addr - self.staging_base).expect("private staging offset fits u32"),
+                Length: u32::try_from(len).expect("private staging len fits u32"),
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn try_acquire_tx_staging_buf(&self) -> Option<BytesBuf> {
+        self.tx_staging_pool
+            .try_acquire_buf()
+            .or_else(|| self.private_staging_pool.try_acquire_buf())
+    }
+
+    pub(crate) async fn acquire_tx_staging_buf_async(&self) -> BytesBuf {
+        if let Some(buf) = self.try_acquire_tx_staging_buf() {
+            return buf;
+        }
+        // Only await the private kernel-only staging pool so user-held `tx_pool` slots
+        // can never deadlock an outgoing shadow-copied send.
+        self.private_staging_pool.acquire_buf_async().await
+    }
+
+    #[inline]
+    pub(crate) fn try_prepare_zero_copy_send(&self, view: &BytesView, slice: &[u8]) -> Option<(RIO_BUF, MemoryGuard, BorrowedLocks)> {
         let len_u32 = u32::try_from(slice.len()).unwrap_or(u32::MAX);
         if let Some(m) = self.registry.lookup(slice.as_ptr(), slice.len()) {
             // SAFETY: `self.registry` lives in `Arc<RioEngine>` inside `WinShared`, outliving all RIO ops.
@@ -333,16 +431,16 @@ impl RioEngine {
                     Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
                     Length: len_u32,
                 };
-                return Ok((rio_buf, view.extend_lifetime(), locks));
+                return Some((rio_buf, view.extend_lifetime(), locks));
             }
             self.stats.lock_contention_shadow_copies.fetch_add(1, Ordering::Relaxed);
         }
+        None
+    }
 
+    #[inline]
+    pub(crate) fn stage_slice_in_tx_buf(&self, mut copy_buf: BytesBuf, slice: &[u8]) -> (RIO_BUF, MemoryGuard, BorrowedLocks) {
         self.stats.shadow_copy_sends.fetch_add(1, Ordering::Relaxed);
-        let mut copy_buf = self
-            .tx_staging_pool
-            .try_acquire_buf()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO TX staging slab pool exhausted"))?;
         let dst = copy_buf.first_unfilled_slice();
         let copy_len = slice.len().min(dst.len());
         let dst_ptr = dst.as_mut_ptr().cast::<u8>();
@@ -350,19 +448,19 @@ impl RioEngine {
         unsafe {
             ptr::copy_nonoverlapping(slice.as_ptr(), dst_ptr, copy_len);
         }
-        let m = self
-            .registry
-            .lookup(dst_ptr, copy_len)
-            .ok_or_else(|| io::Error::other("fresh staging slot missing from RIO registry"))?;
-        let rio_buf = RIO_BUF {
-            BufferId: m.meta,
-            Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
-            Length: u32::try_from(copy_len).expect("slot len fits u32"),
-        };
+        let rio_buf = self.rio_buf_for_tx_staging(dst_ptr.addr(), copy_len);
         // This slot was just popped exclusively from our staging pool and never exposed outside this op,
         // so `BorrowedLocks::Empty` is sound without taking an extra atomic slot lock.
         let guard = copy_buf.extend_lifetime();
-        Ok((rio_buf, guard, BorrowedLocks::Empty))
+        (rio_buf, guard, BorrowedLocks::Empty)
+    }
+
+    pub(crate) async fn prepare_send_slice_async(&self, view: &BytesView, slice: &[u8]) -> (RIO_BUF, MemoryGuard, BorrowedLocks) {
+        if let Some(zc) = self.try_prepare_zero_copy_send(view, slice) {
+            return zc;
+        }
+        let copy_buf = self.acquire_tx_staging_buf_async().await;
+        self.stage_slice_in_tx_buf(copy_buf, slice)
     }
 
     pub(crate) fn prepare_recv_buf<A: std::alloc::Allocator + Clone + Send + 'static>(
@@ -397,28 +495,35 @@ impl RioEngine {
 
     /// Non-blocking user-space `RIODequeueCompletion` drain without touching `RIONotify`.
     pub(crate) fn try_dequeue_ready(&self) -> io::Result<bool> {
-        let mut results: [MaybeUninit<RIORESULT>; 64] = [const { MaybeUninit::uninit() }; 64];
-        let dequeued = {
-            let Some(guard) = self.cq_lock.try_lock() else {
-                return Ok(false);
+        let mut results: [MaybeUninit<RIORESULT>; 256] = [const { MaybeUninit::uninit() }; 256];
+        let mut any = false;
+        loop {
+            let dequeued = {
+                let Some(guard) = self.cq_lock.try_lock() else {
+                    return Ok(any);
+                };
+                let dequeue_fn = self
+                    .fns
+                    .0
+                    .RIODequeueCompletion
+                    .ok_or_else(|| io::Error::other("RIODequeueCompletion missing"))?;
+                // SAFETY: Single-consumer CQ serialized by `cq_lock`; kernel initializes `dequeued` entries.
+                unsafe { dequeue_fn(guard.cq, results.as_mut_ptr().cast::<RIORESULT>(), 256) }
             };
-            let dequeue_fn = self
-                .fns
-                .0
-                .RIODequeueCompletion
-                .ok_or_else(|| io::Error::other("RIODequeueCompletion missing"))?;
-            // SAFETY: Single-consumer CQ serialized by `cq_lock`; kernel initializes `dequeued` entries.
-            unsafe { dequeue_fn(guard.cq, results.as_mut_ptr().cast::<RIORESULT>(), 64) }
-        };
-        if dequeued == u32::MAX {
-            return Err(io::Error::other("RIODequeueCompletion returned RIO_CORRUPT_CQ"));
+            if dequeued == u32::MAX {
+                return Err(io::Error::other("RIODequeueCompletion returned RIO_CORRUPT_CQ"));
+            }
+            if dequeued > 0 {
+                any = true;
+                // SAFETY: `RIODequeueCompletion` initialized the first `dequeued` elements.
+                let slice = unsafe { std::slice::from_raw_parts(results.as_ptr().cast::<RIORESULT>(), dequeued as usize) };
+                self.dispatch_rio_results(slice);
+            }
+            if dequeued < 256 {
+                break;
+            }
         }
-        if dequeued > 0 {
-            // SAFETY: `RIODequeueCompletion` initialized the first `dequeued` elements.
-            let slice = unsafe { std::slice::from_raw_parts(results.as_ptr().cast::<RIORESULT>(), dequeued as usize) };
-            self.dispatch_rio_results(slice);
-        }
-        Ok(dequeued > 0)
+        Ok(any)
     }
 
     #[inline]
@@ -460,40 +565,6 @@ impl RioEngine {
     /// Returns `Ok(true)` if completions were already available (caller should not block in IOCP).
     pub(crate) fn drain_or_arm_notify(&self) -> io::Result<bool> {
         let mut results: [MaybeUninit<RIORESULT>; 256] = [const { MaybeUninit::uninit() }; 256];
-        let dequeued = {
-            let guard = self.cq_lock.lock();
-            let dequeue_fn = self
-                .fns
-                .0
-                .RIODequeueCompletion
-                .ok_or_else(|| io::Error::other("RIODequeueCompletion missing"))?;
-            // SAFETY: Single-consumer CQ serialized by `cq_lock`; kernel initializes `n` entries.
-            let n = unsafe { dequeue_fn(guard.cq, results.as_mut_ptr().cast::<RIORESULT>(), 256) };
-            if n == 0 && !self.notify_armed.load(Ordering::Acquire) {
-                let notify_fn = self.fns.0.RIONotify.ok_or_else(|| io::Error::other("RIONotify missing"))?;
-                // SAFETY: `notify_armed` is false and CQ was observed empty under `cq_lock`.
-                let notify_rc = unsafe { notify_fn(guard.cq) };
-                if notify_rc != 0 {
-                    return Err(io::Error::from_raw_os_error(notify_rc));
-                }
-                self.notify_armed.store(true, Ordering::Release);
-            }
-            n
-        };
-        if dequeued == u32::MAX {
-            return Err(io::Error::other("RIODequeueCompletion returned RIO_CORRUPT_CQ"));
-        }
-        if dequeued > 0 {
-            // SAFETY: `RIODequeueCompletion` initialized the first `dequeued` elements.
-            let slice = unsafe { std::slice::from_raw_parts(results.as_ptr().cast::<RIORESULT>(), dequeued as usize) };
-            self.dispatch_rio_results(slice);
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    fn drain_rio_cq(&self) -> io::Result<bool> {
-        let mut results: [MaybeUninit<RIORESULT>; 256] = [const { MaybeUninit::uninit() }; 256];
         let mut any = false;
         loop {
             let dequeued = {
@@ -505,16 +576,11 @@ impl RioEngine {
                     .ok_or_else(|| io::Error::other("RIODequeueCompletion missing"))?;
                 // SAFETY: Single-consumer CQ serialized by `cq_lock`; kernel initializes `n` entries.
                 let n = unsafe { dequeue_fn(guard.cq, results.as_mut_ptr().cast::<RIORESULT>(), 256) };
-                if n != u32::MAX && n < 256 {
-                    // Re-arm `RIONotify` ONCE per drained batch while still holding `cq_lock` so
-                    // low-latency round-trips wake IOCP immediately without a second lock+notify
-                    // pass in `execute_cycle`, while high-throughput workloads still amortize
-                    // `RIONotify` across up to 256 completions.
+                if n == 0 && !any && !self.notify_armed.load(Ordering::Acquire) {
                     let notify_fn = self.fns.0.RIONotify.ok_or_else(|| io::Error::other("RIONotify missing"))?;
-                    // SAFETY: CQ was just observed drained under `cq_lock`.
+                    // SAFETY: `notify_armed` is false and CQ was observed empty under `cq_lock`.
                     let notify_rc = unsafe { notify_fn(guard.cq) };
                     if notify_rc != 0 {
-                        self.notify_armed.store(false, Ordering::Release);
                         return Err(io::Error::from_raw_os_error(notify_rc));
                     }
                     self.notify_armed.store(true, Ordering::Release);
@@ -522,7 +588,45 @@ impl RioEngine {
                 n
             };
             if dequeued == u32::MAX {
-                self.notify_armed.store(false, Ordering::Release);
+                return Err(io::Error::other("RIODequeueCompletion returned RIO_CORRUPT_CQ"));
+            }
+            if dequeued > 0 {
+                any = true;
+                // SAFETY: `RIODequeueCompletion` initialized the first `dequeued` elements.
+                let slice = unsafe { std::slice::from_raw_parts(results.as_ptr().cast::<RIORESULT>(), dequeued as usize) };
+                self.dispatch_rio_results(slice);
+            }
+            if dequeued < 256 {
+                break;
+            }
+        }
+        Ok(any)
+    }
+
+    /// Drains ready completions after an IOCP `RIO_CQ_KEY` wakeup without re-arming `RIONotify`.
+    ///
+    /// Deferring `RIONotify` until `drain_or_arm_notify` (when the worker actually goes to sleep)
+    /// eliminates kernel `RIONotify` + IOCP interrupt storms during sustained load.
+    fn drain_rio_cq(&self) -> io::Result<bool> {
+        let mut results: [MaybeUninit<RIORESULT>; 256] = [const { MaybeUninit::uninit() }; 256];
+        let mut any = false;
+        let mut cleared_notify = false;
+        loop {
+            let dequeued = {
+                let guard = self.cq_lock.lock();
+                if !cleared_notify {
+                    self.notify_armed.store(false, Ordering::Release);
+                    cleared_notify = true;
+                }
+                let dequeue_fn = self
+                    .fns
+                    .0
+                    .RIODequeueCompletion
+                    .ok_or_else(|| io::Error::other("RIODequeueCompletion missing"))?;
+                // SAFETY: Single-consumer CQ serialized by `cq_lock`; kernel initializes `n` entries.
+                unsafe { dequeue_fn(guard.cq, results.as_mut_ptr().cast::<RIORESULT>(), 256) }
+            };
+            if dequeued == u32::MAX {
                 return Err(io::Error::other("RIODequeueCompletion returned RIO_CORRUPT_CQ"));
             }
             if dequeued > 0 {
@@ -599,6 +703,12 @@ impl WinShared {
     #[inline]
     pub(crate) fn end_op(&self) {
         end_op_atomic(&self.submit_state);
+    }
+
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        let block_size = std::num::NonZeroUsize::new(self.tx_pool.slot_size()).expect("slot_size is nonzero");
+        bytesbuf::alloc::BufferAllocator::with_preferred_block_size(self.tx_pool.clone(), block_size)
     }
 
     pub(crate) fn associate(&self, handle: HANDLE) -> io::Result<()> {
@@ -863,6 +973,17 @@ impl Driver for WindowsIoDriver {
         } else {
             u32::try_from(cycle.max_wait().as_millis()).unwrap_or(u32::MAX - 1)
         };
+        if timeout_ms == 0
+            && self.shared.active_ops() == 0
+            && !self
+                .shared
+                .ioring
+                .get()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|e| e.has_in_flight())
+        {
+            return Ok(());
+        }
         if let Some(Ok(rio)) = self.shared.rio.get() {
             if timeout_ms == 0 {
                 let _ = rio.try_dequeue_ready().map_err(DriverError::from_source)?;
@@ -944,14 +1065,14 @@ fn secondary_waiter_loop(shared: &Arc<WinShared>, owner_waker: &Waker) {
 }
 
 fn drain_iocp(shared: &Arc<WinShared>, timeout_ms: u32, owner_waker: Option<&Waker>) -> io::Result<bool> {
-    let mut entries: [MaybeUninit<OVERLAPPED_ENTRY>; 64] = [const { MaybeUninit::uninit() }; 64];
+    let mut entries: [MaybeUninit<OVERLAPPED_ENTRY>; 128] = [const { MaybeUninit::uninit() }; 128];
     let mut count: u32 = 0;
-    // SAFETY: `entries` is valid for 64 outputs on live worker IOCP handle; kernel initializes `count` entries.
+    // SAFETY: `entries` is valid for 128 outputs on live worker IOCP handle; kernel initializes `count` entries.
     let ok = unsafe {
         GetQueuedCompletionStatusEx(
             shared.port.as_raw(),
             entries.as_mut_ptr().cast::<OVERLAPPED_ENTRY>(),
-            64,
+            128,
             &raw mut count,
             timeout_ms,
             0,

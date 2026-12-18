@@ -48,9 +48,7 @@ enum BlockTag {
 
 const INLINE_ALIGN: usize = 16;
 const OUT_OF_LINE_THRESHOLD: usize = 65_536;
-
-/// `snmalloc`-native 1/4-power-of-two total allocation steps for inline blocks.
-const SNMALLOC_STEPS: &[usize] = &[160, 256, 512, 1024, 1280, 4096, 5120, 16_384, 20_480, 65_536];
+const MIN_INLINE_ALLOC: usize = 160;
 
 /// Intrusive ref-counted header for pooled memory rings.
 ///
@@ -440,10 +438,21 @@ unsafe fn release_owner_block<T: Send + 'static>(raw: NonNull<RawBlockHeader>) {
     drop(unsafe { Box::from_raw(raw.cast::<OwnerBlock<T>>().as_ptr()) });
 }
 
-/// Rounds `needed` up to the smallest `snmalloc`-native inline step, or `None` if `> 65536`.
+/// Rounds `needed` up to the smallest `snmalloc`-native 1/4-power-of-two inline
+/// step (`<= 65_536`), or `None` if `> 65_536`.
 #[inline]
-fn round_to_snmalloc_step(needed: usize) -> Option<usize> {
-    SNMALLOC_STEPS.iter().find(|&&step| needed <= step).copied()
+const fn round_to_snmalloc_step(needed: usize) -> Option<usize> {
+    if needed > OUT_OF_LINE_THRESHOLD {
+        return None;
+    }
+    if needed <= MIN_INLINE_ALLOC {
+        return Some(MIN_INLINE_ALLOC);
+    }
+    // Exact 1/4-power-of-two ceiling matching snmalloc size classes:
+    // 160, 192, 224, 256, 320, ..., 8192, 10240, 12288, ..., 32768, 40960, ..., 65536.
+    let msb = (usize::BITS - 1) - (needed - 1).leading_zeros();
+    let step = 1usize << (msb - 2);
+    Some((needed + step - 1) & !(step - 1))
 }
 
 #[inline]

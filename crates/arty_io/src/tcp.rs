@@ -308,18 +308,18 @@ impl TcpStream {
     /// Returns the preferred allocator for outgoing buffers written to this stream.
     ///
     /// Returns a slab-backed [`BufferAllocator`] carrying the worker TX pool's slot size
-    /// as [`preferred_block_size`](BufferAllocator::preferred_block_size) on registered
-    /// backends (Winsock RIO, Linux `io_uring`), and [`BufferAllocator::global()`] on
-    /// IOCP and Readiness backends.
+    /// as [`preferred_block_size`](BufferAllocator::preferred_block_size) on pooled
+    /// backends (Windows IOCP and RIO, Linux `io_uring`), and [`BufferAllocator::global()`]
+    /// on the Readiness backend.
     #[must_use]
     pub fn tx_allocator(&self) -> BufferAllocator {
         match &self.inner {
             #[cfg(windows)]
+            StreamInner::Iocp(s) => s.tx_allocator(),
+            #[cfg(windows)]
             StreamInner::Rio(s) => s.tx_allocator(),
             #[cfg(target_os = "linux")]
             StreamInner::IoUring(s) => s.tx_allocator(),
-            #[cfg(windows)]
-            StreamInner::Iocp(_) => BufferAllocator::global(),
             StreamInner::Readiness(_) => BufferAllocator::global(),
         }
     }
@@ -641,11 +641,11 @@ impl TcpWriteHalf {
     pub fn tx_allocator(&self) -> BufferAllocator {
         match &self.inner {
             #[cfg(windows)]
+            WriteHalfInner::Iocp(w) => w.tx_allocator(),
+            #[cfg(windows)]
             WriteHalfInner::Rio(w) => w.tx_allocator(),
             #[cfg(target_os = "linux")]
             WriteHalfInner::IoUring(w) => w.tx_allocator(),
-            #[cfg(windows)]
-            WriteHalfInner::Iocp(_) => BufferAllocator::global(),
             WriteHalfInner::Readiness(_) => BufferAllocator::global(),
         }
     }

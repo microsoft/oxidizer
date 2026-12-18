@@ -332,6 +332,11 @@ impl IocpTcpStream {
         read_any_impl(&self.socket.shared, self.socket.raw, self.recv_pool.as_ref()).await
     }
 
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        self.socket.shared.tx_allocator()
+    }
+
     pub(crate) async fn write(&self, data: BytesView) -> io::Result<()> {
         write_impl(&self.socket.shared, self.socket.raw, data).await
     }
@@ -373,6 +378,11 @@ impl IocpTcpWriteHalf {
 
     pub(crate) async fn shutdown(&self) -> io::Result<()> {
         super::disconnect_ex_socket(&self.socket.shared.submit_state, self.socket.raw).await
+    }
+
+    #[inline]
+    pub(crate) fn tx_allocator(&self) -> bytesbuf::alloc::BufferAllocator {
+        self.socket.shared.tx_allocator()
     }
 
     pub(crate) async fn write(&self, data: BytesView) -> io::Result<()> {

@@ -28,8 +28,12 @@ use std::num::NonZeroUsize;
 use std::ptr::NonNull;
 #[cfg(test)]
 use std::slice;
+#[cfg(windows)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+#[cfg(windows)]
+use std::task::Waker;
 use std::{fmt, io};
 
 /// Callback invoked deterministically before a `PinnedRegion` unmaps its
@@ -178,6 +182,12 @@ struct PinnedSlabPoolInner {
     head: AtomicU64,
     /// Out-of-band next-slot links so free-list links never touch slot memory.
     next: Box<[AtomicU32]>,
+    /// Fast-path flag indicating whether any async tasks are waiting for a free slot.
+    #[cfg(windows)]
+    has_waiters: AtomicBool,
+    /// Async waiters woken when a slot is returned during transient exhaustion.
+    #[cfg(windows)]
+    waiters: parking_lot::Mutex<smallvec::SmallVec<[Waker; 8]>>,
     /// Declared last so `PinnedRegion` (and its deregister hooks + OS unmap)
     /// drops only after every slot metadata structure is dropped.
     region: PinnedRegion,
@@ -236,14 +246,40 @@ impl PinnedSlabPoolInner {
             let tag = (head >> 32) as u32;
             self.next[index as usize].store(old_idx, Ordering::Relaxed);
             let new_head = (u64::from(tag.wrapping_add(1)) << 32) | u64::from(index);
-            match self
-                .head
-                .compare_exchange_weak(head, new_head, Ordering::Release, Ordering::Relaxed)
-            {
-                Ok(_) => return,
+            match self.head.compare_exchange_weak(head, new_head, Ordering::SeqCst, Ordering::Relaxed) {
+                Ok(_) => {
+                    #[cfg(windows)]
+                    if self.has_waiters.load(Ordering::SeqCst) {
+                        self.wake_waiters();
+                    }
+                    return;
+                }
                 Err(actual) => head = actual,
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[cold]
+    fn wake_waiters(&self) {
+        let to_wake = {
+            let mut guard = self.waiters.lock();
+            self.has_waiters.store(false, Ordering::Release);
+            std::mem::take(&mut *guard)
+        };
+        for waker in to_wake {
+            waker.wake();
+        }
+    }
+
+    #[cfg(windows)]
+    #[cold]
+    fn register_waiter(&self, waker: &Waker) {
+        let mut guard = self.waiters.lock();
+        if !guard.iter().any(|existing| existing.will_wake(waker)) {
+            guard.push(waker.clone());
+        }
+        self.has_waiters.store(true, Ordering::SeqCst);
     }
 }
 
@@ -327,9 +363,20 @@ impl PinnedSlabPool {
                 end_addr,
                 head: AtomicU64::new(0),
                 next,
+                #[cfg(windows)]
+                has_waiters: AtomicBool::new(false),
+                #[cfg(windows)]
+                waiters: parking_lot::Mutex::new(smallvec::SmallVec::new()),
                 region,
             }),
         })
+    }
+
+    /// Registers a task waker to be notified when the next slot is returned to this pool.
+    #[cfg(windows)]
+    #[inline]
+    pub(crate) fn register_waiter(&self, waker: &Waker) {
+        self.inner.register_waiter(waker);
     }
 
     /// Returns the current Arty worker's registered TX [`PinnedSlabPool`].
@@ -339,10 +386,10 @@ impl PinnedSlabPool {
     /// while buffers allocated from either pool remain zero-copy on registered transports
     /// owned by this worker.
     ///
-    /// Returns `Ok(None)` when the active platform/worker does not manage a registered
+    /// Returns `Ok(None)` when the active platform/worker does not manage a worker
     /// slab pool. Prefer [`Write::tx_allocator`](bytesbuf_io::Write::tx_allocator) when
-    /// you already have an endpoint handle so non-registered backends (such as IOCP or
-    /// Readiness) automatically return `BufferAllocator::global()`.
+    /// you already have an endpoint handle so non-pooled backends (such as Readiness)
+    /// automatically return `BufferAllocator::global()`.
     pub fn for_worker(cx: &arty::task::Context) -> io::Result<Option<Self>> {
         #[cfg(windows)]
         {

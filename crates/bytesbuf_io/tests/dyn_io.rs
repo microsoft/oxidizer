@@ -1615,9 +1615,6 @@ fn exact_inline_boundary_size_and_align_do_not_spill_to_heap() {
         }
     }
 
-    const { assert!(size_of::<Exact128Align16Future>() == 128) };
-    const { assert!(align_of::<Exact128Align16Future>() == 16) };
-
     struct BoundaryReader;
 
     impl Read for BoundaryReader {
@@ -1642,6 +1639,9 @@ fn exact_inline_boundary_size_and_align_do_not_spill_to_heap() {
             std::future::ready(Ok((0, into)))
         }
     }
+
+    const { assert!(size_of::<Exact128Align16Future>() == 128) };
+    const { assert!(align_of::<Exact128Align16Future>() == 16) };
 
     let mut reader = DynReader::new(BoundaryReader);
     let (buf, allocs) = alloc_counter::count_allocs(|| block_on_noop(reader.read()).unwrap());
@@ -1835,7 +1835,98 @@ fn drop_frees_inactive_heap_slot_and_inner_adapter() {
     miri,
     ignore = "intentionally leaks memory via mem::forget, which trips Miri's default leak detector"
 )]
-fn mem_forget_leak_guards_preserve_pinned_memory_and_free_inactive_heap() {
+fn mem_forget_inline_future_frees_inactive_heap_and_leaks_adapter() {
+    struct SmallInlinePendingAndHeapStream {
+        inner_drops: Arc<AtomicUsize>,
+    }
+
+    impl Drop for SmallInlinePendingAndHeapStream {
+        fn drop(&mut self) {
+            self.inner_drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl Read for SmallInlinePendingAndHeapStream {
+        type Error = Infallible;
+
+        // Small inline pending future (1 byte, <= 128 B).
+        fn read(&mut self) -> impl Future<Output = Result<BytesBuf, Infallible>> {
+            struct PendingInline(u8);
+            impl Future for PendingInline {
+                type Output = Result<BytesBuf, Infallible>;
+                fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+                    let _ = self.0;
+                    Poll::Pending
+                }
+            }
+            const { assert!(size_of::<PendingInline>() > 0 && size_of::<PendingInline>() <= 128) };
+            PendingInline(1)
+        }
+
+        async fn read_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Infallible> {
+            Ok((0, into))
+        }
+
+        fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            _len: usize,
+            into: BytesBuf<A>,
+        ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Infallible>> {
+            std::future::ready(Ok((0, into)))
+        }
+    }
+
+    impl Write for SmallInlinePendingAndHeapStream {
+        type Error = Infallible;
+
+        // Oversized sync-ready future (> 128 B) to populate an inactive heap slot.
+        fn write(&mut self, _data: BytesView) -> impl Future<Output = Result<(), Infallible>> {
+            struct Ready256([u8; 256]);
+            impl Future for Ready256 {
+                type Output = Result<(), Infallible>;
+                fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+                    assert_eq!(self.0[0], 0x99);
+                    Poll::Ready(Ok(()))
+                }
+            }
+            Ready256([0x99; 256])
+        }
+    }
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    let inner_drops = Arc::new(AtomicUsize::new(0));
+    let mut stream = DynStream::new(SmallInlinePendingAndHeapStream {
+        inner_drops: Arc::clone(&inner_drops),
+    });
+    // Populate an inactive overflow heap buffer via oversized sync-ready write.
+    block_on_noop(stream.write(BytesView::new())).unwrap();
+    // Now forget a small inline future (`active == Inline`).
+    let mut forgotten = Box::pin(stream.read());
+    assert!(forgotten.as_mut().poll(&mut cx).is_pending());
+    mem::forget(forgotten);
+
+    let ((), allocs, deallocs) = alloc_counter::count_allocs_deallocs(|| drop(stream));
+    assert_eq!(inner_drops.load(Ordering::Relaxed), 0);
+    #[cfg(not(miri))]
+    {
+        assert_eq!(allocs, 0);
+        assert_eq!(deallocs, 1, "must free inactive heap slot while leaking Box<SlotAdapter>");
+    }
+    #[cfg(miri)]
+    let _ = (allocs, deallocs);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "intentionally leaks memory via mem::forget, which trips Miri's default leak detector"
+)]
+fn mem_forget_zst_and_heap_leak_guards_preserve_pinned_memory() {
     struct TrackedZstAndHeapStream {
         inner_drops: Arc<AtomicUsize>,
     }
@@ -1873,14 +1964,12 @@ fn mem_forget_leak_guards_preserve_pinned_memory_and_free_inactive_heap() {
             Ok((0, into))
         }
 
-        // Small inline pending future (<= 128 B).
-        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
             &mut self,
             _len: usize,
             into: BytesBuf<A>,
-        ) -> Result<(usize, BytesBuf<A>), Infallible> {
-            YieldOnce::default().await;
-            Ok((0, into))
+        ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Infallible>> {
+            std::future::ready(Ok((0, into)))
         }
     }
 
@@ -1909,93 +1998,7 @@ fn mem_forget_leak_guards_preserve_pinned_memory_and_free_inactive_heap() {
         assert_eq!(inner_drops.load(Ordering::Relaxed), 1);
     }
 
-    // 2. Forgetting an inline future when an inactive overflow heap buffer exists:
-    //    dropping the stream MUST free the inactive heap buffer (`deallocs == 1`) while
-    //    leaking `Box<SlotAdapter>` (`inner_drops == 0`) to preserve Pin drop guarantee.
-    {
-        struct SmallInlinePendingAndHeapStream {
-            inner_drops: Arc<AtomicUsize>,
-        }
-
-        impl Drop for SmallInlinePendingAndHeapStream {
-            fn drop(&mut self) {
-                self.inner_drops.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-
-        impl Read for SmallInlinePendingAndHeapStream {
-            type Error = Infallible;
-
-            // Small inline pending future (1 byte, <= 128 B).
-            fn read(&mut self) -> impl Future<Output = Result<BytesBuf, Infallible>> {
-                struct PendingInline(u8);
-                impl Future for PendingInline {
-                    type Output = Result<BytesBuf, Infallible>;
-                    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-                        let _ = self.0;
-                        Poll::Pending
-                    }
-                }
-                const { assert!(size_of::<PendingInline>() > 0 && size_of::<PendingInline>() <= 128) };
-                PendingInline(1)
-            }
-
-            async fn read_into<A: Allocator + Clone + Send + 'static>(
-                &mut self,
-                into: BytesBuf<A>,
-            ) -> Result<(usize, BytesBuf<A>), Infallible> {
-                Ok((0, into))
-            }
-
-            fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
-                &mut self,
-                _len: usize,
-                into: BytesBuf<A>,
-            ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Infallible>> {
-                std::future::ready(Ok((0, into)))
-            }
-        }
-
-        impl Write for SmallInlinePendingAndHeapStream {
-            type Error = Infallible;
-
-            // Oversized sync-ready future (> 128 B) to populate an inactive heap slot.
-            fn write(&mut self, _data: BytesView) -> impl Future<Output = Result<(), Infallible>> {
-                struct Ready256([u8; 256]);
-                impl Future for Ready256 {
-                    type Output = Result<(), Infallible>;
-                    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-                        assert_eq!(self.0[0], 0x99);
-                        Poll::Ready(Ok(()))
-                    }
-                }
-                Ready256([0x99; 256])
-            }
-        }
-
-        let inner_drops = Arc::new(AtomicUsize::new(0));
-        let mut stream = DynStream::new(SmallInlinePendingAndHeapStream {
-            inner_drops: Arc::clone(&inner_drops),
-        });
-        // Populate an inactive overflow heap buffer via oversized sync-ready write.
-        block_on_noop(stream.write(BytesView::new())).unwrap();
-        // Now forget a small inline future (`active == Inline`).
-        let mut forgotten = Box::pin(stream.read());
-        assert!(forgotten.as_mut().poll(&mut cx).is_pending());
-        mem::forget(forgotten);
-
-        let ((), allocs, deallocs) = alloc_counter::count_allocs_deallocs(|| drop(stream));
-        assert_eq!(inner_drops.load(Ordering::Relaxed), 0);
-        #[cfg(not(miri))]
-        {
-            assert_eq!(allocs, 0);
-            assert_eq!(deallocs, 1, "must free inactive heap slot while leaking Box<SlotAdapter>");
-        }
-        #[cfg(miri)]
-        let _ = (allocs, deallocs);
-    }
-
-    // 3. Forgetting a heap-resident future, then executing a sync-ready oversized call,
+    // 2. Forgetting a heap-resident future, then executing a sync-ready oversized call,
     //    must NOT deallocate the forgotten heap buffer (`deallocs == 0` during reuse),
     //    and dropping the stream afterwards must free the new inactive heap slot AND
     //    `Box<SlotAdapter>` (`deallocs == 2`, `inner_drops == 1`).
@@ -2010,7 +2013,7 @@ fn mem_forget_leak_guards_preserve_pinned_memory_and_free_inactive_heap() {
 
         // Reuse with a smaller-or-equal oversized sync-ready future: MUST allocate a fresh
         // heap slot and MUST NOT deallocate the forgotten heap slot (`deallocs == 0`).
-        let (_, reuse_allocs, reuse_deallocs) = alloc_counter::count_allocs_deallocs(|| {
+        let ((), reuse_allocs, reuse_deallocs) = alloc_counter::count_allocs_deallocs(|| {
             let _ = block_on_noop(stream.read()).unwrap();
         });
         #[cfg(not(miri))]
