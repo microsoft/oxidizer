@@ -11,14 +11,19 @@ using the Mio I/O API. These connections are exposed as Hyper asynchronous strea
 - **Address attempt**: One connection attempt to one resolved socket address.
 - **Address family**: IPv4 or IPv6.
 - **Happy Eyeballs**: Concurrent connection attempts to different IP addresses
-  and across address families, with the fastest connected endpoint winning.
+  and across address families, with the first successful connection the
+  connector observes winning.
 - **Arty**: The asynchronous runtime that executes Fetch stack work.
 - **`arty_mio`**: An I/O subsystem implementation for Arty that uses the Mio
   I/O API.
 - **Mio**: The readiness-based I/O API that `arty_mio` uses for socket
   registration and notifications.
 - **Registration**: The association between a socket and an Arty worker's
-  `arty_mio` event driver.
+  `arty_mio` event driver. Moving the connector within the runtime affects new
+  connections only. Existing socket registrations stay with their original
+  worker's Mio driver. See [worker-bound construction and
+  testability](implementation.md#worker-bound-construction-and-testability)
+  for the mechanics.
 
 ## Purpose
 
@@ -53,4 +58,8 @@ system's TCP default unchanged.
 
 `MioConnector` always enables `TCP_NODELAY` on outbound connections. There is no
 configuration option to disable `TCP_NODELAY` as that would almost certainly be
-a mistake - this option should always be enabled for TCP connections.
+a mistake - this option should always be enabled for TCP connections. HTTP
+clients frequently write small request headers and frames. Nagle's algorithm
+can then interact with the peer's delayed acknowledgements and add tens of
+milliseconds of latency. The connector therefore favors low-latency request
+dispatch over Nagle coalescing.

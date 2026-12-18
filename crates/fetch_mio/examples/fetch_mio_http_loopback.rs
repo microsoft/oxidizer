@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyspawn::Spawner;
 use arty::task::Context;
 use arty_mio::{MioContext, MioOptions};
+use bytesbuf::mem::GlobalPool;
 use fetch_hyper::HyperTransportBuilder;
 use fetch_mio::{MioConnector, MioConnectorOptions};
 use fetch_options::{RequestFilter, TransportOptions};
@@ -15,6 +16,7 @@ use fetch_tls::TlsBackend;
 use http::{StatusCode, Version};
 use http_extensions::{HttpBodyBuilder, HttpRequestBuilder};
 use layered::Service;
+use native_tls::TlsConnector;
 use observed::Sink;
 use ohno::{AppError, IntoAppError};
 use wiremock::matchers::method;
@@ -31,7 +33,7 @@ async fn main(cx: Context) -> Result<(), AppError> {
         .mount(&server)
         .await;
 
-    let tls: TlsBackend = native_tls::TlsConnector::new()
+    let tls: TlsBackend = TlsConnector::new()
         .into_app_err("failed to initialize the example TLS backend")?
         .into();
     let (status, body) = request(&cx, server.uri(), tls).await?;
@@ -52,7 +54,7 @@ async fn request(cx: &Context, uri: String, tls: TlsBackend) -> Result<(StatusCo
         cx.clock().clone(),
         MioConnectorOptions::default(),
     );
-    let body_builder = HttpBodyBuilder::new_fake();
+    let body_builder = HttpBodyBuilder::new(GlobalPool::new(), cx.clock());
     let mut options = TransportOptions::default();
     options.request_filter = RequestFilter::HttpAndHttps;
     options.connect_timeout = Duration::from_secs(5);

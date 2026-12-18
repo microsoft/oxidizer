@@ -66,18 +66,21 @@ dialing but does not cancel an already-submitted blocking lookup.
 ## Staggered Happy Eyeballs loop and immediate cancellation
 
 For multiple addresses, the race launches attempt zero immediately and creates
-a delay using the RFC 8305 recommended Connection Attempt Delay. While another
-address remains, it polls active attempts and that delay together. Attempts are
-polled first and in attempt order, so a ready result wins over a delay that is
-ready in the same poll. The connector returns the first success observed during
-polling. It does not guarantee that this is the address whose handshake
-completed first in wall-clock time.
+a delay using the RFC 8305 recommended Connection Attempt Delay. Pending
+attempts retain the 250 ms stagger. After a fast failure, the race enforces the
+10 ms minimum delay between connection attempts from RFC 8305 section 5 before
+starting the next address. While another address remains, it polls active
+attempts and that delay together. Attempts are polled first and in attempt
+order, so a ready result wins over a delay that is ready in the same poll. The
+connector returns the first success observed during polling. It does not
+guarantee that this is the address whose handshake completed first in
+wall-clock time.
 
 An observed attempt failure records its indexed error and starts the next
-address immediately. An expired delay starts the next address while earlier
-attempts remain active. The race creates another delay only when an address
-remains. Once all addresses have started, it drains active attempts until one
-succeeds or all fail.
+address as soon as the minimum delay permits. An expired delay starts the next
+address while earlier attempts remain active. The race creates another delay
+only when an address remains. Once all addresses have started, it drains active
+attempts until one succeeds or all fail.
 
 `Attempts` owns every active `MioConnectFuture`, and each connecting future
 owns its registration. A successful return therefore drops `Attempts` and
@@ -115,8 +118,10 @@ The connection loop polls readiness, then inspects the socket:
 
 An `Interrupted` check retries immediately. `WouldBlock`, `NotConnected`, and a
 platform in-progress code wait for another write-ready event. Other errors
-finish the attempt. A debug-only retry cap turns progress-breaking mutations
-into deterministic failures without adding a timeout to production behavior.
+finish the attempt. A retry watchdog runs only under `cfg(test)` with a
+generous, arbitrary bound. This turns progress-breaking mutations into
+deterministic failures during unit tests and mutation testing while leaving
+ordinary debug builds unaffected.
 
 ## Stream readiness loop, closure mapping, and buffer safety
 
@@ -150,10 +155,13 @@ passes that storage directly to `SockRef::recv` inside `TcpStream::try_io`.
 `try_io` re-arms operating-system readiness after `WouldBlock`, which Windows
 AFD polling requires.
 
-The unsafe `StreamIo` contract requires `recv` to initialize only a valid
-prefix and to preserve the rest of the buffer. `StreamCore` advances Hyper's
-cursor by exactly the returned prefix length. Zero length advances nothing and
-represents EOF. This avoids zero-filling unused capacity and preserves bytes
+The unsafe `StreamIo` contract allows an adapter to overwrite values in the
+writable slice. The adapter must not deinitialize any slot that was initialized
+before entry, including when it returns an error. On `Ok(n)`, it must report an
+in-bounds initialized prefix of `n` bytes. `SockRef::recv` is the production
+mechanism that reads into that storage without zero-filling spare capacity.
+`StreamCore` advances Hyper's cursor by exactly the returned prefix length.
+Zero length advances nothing and represents EOF. This preserves bytes
 initialized by earlier partial reads.
 
 ## Error labels and recovery propagation
@@ -165,8 +173,10 @@ The connector attaches labels while constructing each public `HttpError`:
 
 - An unsupported scheme uses non-recoverable classification.
 - Direct I/O errors classify from their `ErrorKind`.
-- Registration errors are searched through their source chain for an I/O
-  error. A registration error without one uses unavailable recovery.
+- `arty_mio::RegisterError` implements `Recovery` and reports
+  `RecoveryInfo::never()` for every registration failure.
+- `SocketOptionFailure` captures `RecoveryInfo` directly from the native
+  `io::ErrorKind`, without walking an `Error::source()` chain.
 - Blocking-task join failures and impossible state-machine results use
   unavailable recovery.
 

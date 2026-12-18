@@ -370,6 +370,7 @@ dependencies = [
  "observed_testing",
  "ohno 0.5.4",
  "performables",
+ "recoverable",
  "static_assertions",
  "thread_aware",
 ]
@@ -1940,6 +1941,7 @@ dependencies = [
  "arty",
  "arty_io_core",
  "arty_mio",
+ "bytesbuf",
  "criterion",
  "ctor",
  "fetch_hyper",

@@ -12,7 +12,7 @@ use std::net::{Shutdown, TcpListener, TcpStream as StdTcpStream};
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
-use std::thread::{self, spawn};
+use std::thread::{spawn, yield_now};
 use std::time::{Duration, Instant};
 
 use arty::runtime::{Runtime, ThreadPool};
@@ -25,9 +25,9 @@ use templated_uri::BaseUri;
 
 /// Names the read-path benchmark group.
 const GROUP: &str = "fetch_mio_read_path/read";
-/// Supplies the small buffer case.
+/// Supplies a stable low comparison point for a small destination buffer.
 const LOW_CAPACITY: NonZeroUsize = NonZeroUsize::new(1_024).unwrap();
-/// Supplies the large buffer case.
+/// Completes the stable low/high pair with a large destination buffer.
 const HIGH_CAPACITY: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
 /// Defines the parameterized buffer cases.
 const CASES: [(&str, NonZeroUsize); 2] = [("low", LOW_CAPACITY), ("high", HIGH_CAPACITY)];
@@ -95,7 +95,7 @@ impl ReadState {
             if result.is_ready() {
                 return result;
             }
-            thread::yield_now();
+            yield_now();
         }
     }
 }
@@ -137,7 +137,7 @@ fn time_small_reads(state: &mut ReadState, iterations: u64) -> Duration {
             let result = state.poll_read();
             let poll_elapsed = start.elapsed();
             if matches!(&result, Poll::Pending) {
-                thread::yield_now();
+                yield_now();
                 continue;
             }
 

@@ -32,8 +32,11 @@ Every outbound connection enables `TCP_NODELAY`.
 Unset buffer sizes keep the operating-system defaults.
 
 A connector supports `ThreadAware` relocation to another worker in the same
-runtime. A connected [`MioStream`][__link4] stays bound to the Arty worker on which
-it was created.
+runtime. Each socket remains registered with the Mio driver to which its
+[`MioConnector`][__link4] was bound when it registered the socket. Moving the
+connector without relocation does not rebind it, and moving an
+[`MioStream`][__link5] value does not migrate the socket registration. Relocating the
+connector through `ThreadAware::relocate` rebinds it for future connections.
 
 ## Examples
 
@@ -55,10 +58,10 @@ fn worker_connector(context: &Context) -> Result<MioConnector, arty::runtime::Er
 }
 ```
 
-Pass the connector and
-`Spawner::new_arty(context.scheduler().clone())` to [`HyperTransportBuilder`][__link5]
-to integrate it with a transport, then select the TLS backend on that
-transport.
+Configure [`HyperTransportBuilder`][__link6] with the connector and
+`Spawner::new_arty(context.scheduler().clone())`, then call
+`.build(tls_backend)` to select the TLS backend and create the transport.
+See the [`fetch_mio_http_loopback` example][__link7] for a complete setup.
 
 
 <hr/>
@@ -66,10 +69,12 @@ transport.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbBmlkPg282Qgbuw2j90WwkjMbV4hBxUjhkTUbPgYKEikQRPdhZIGCaWZldGNoX21pb2UwLjEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbhANtZ8Pn7Iobv2mYe9O4swUbYBnnJrmW9Lkb2xXKLv091ClhZIGCaWZldGNoX21pb2UwLjEuMA
  [__link0]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnector
  [__link1]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioStream
  [__link2]: https://docs.rs/fetch_hyper/latest/fetch_hyper/
  [__link3]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnectorOptions
- [__link4]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioStream
- [__link5]: https://docs.rs/fetch_hyper/latest/fetch_hyper/struct.HyperTransportBuilder.html
+ [__link4]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnector
+ [__link5]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioStream
+ [__link6]: https://docs.rs/fetch_hyper/latest/fetch_hyper/struct.HyperTransportBuilder.html
+ [__link7]: https://github.com/microsoft/oxidizer/blob/main/crates/fetch_mio/examples/fetch_mio_http_loopback.rs

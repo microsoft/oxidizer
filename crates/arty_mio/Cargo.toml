@@ -30,6 +30,8 @@ allowed_external_types = [
     "observed::sink::core::Sink",
     "ohno::enrichable::Enrichable",
     "ohno::error_ext::ErrorExt",
+    "recoverable::Recovery",
+    "recoverable::RecoveryInfo",
 ]
 
 [features]
@@ -42,6 +44,7 @@ mio = { workspace = true, features = ["os-poll"] }
 observed = { workspace = true }
 ohno = { workspace = true }
 performables = { workspace = true }
+recoverable = { workspace = true }
 
 [dev-dependencies]
 arty = { path = "../arty" }

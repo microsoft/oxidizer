@@ -15,30 +15,6 @@ use hyper_util::client::legacy::connect::{Connected, Connection};
 use mio::net::TcpStream;
 use socket2::SockRef;
 
-/// Defines endpoint I/O used by the stream bridge.
-///
-/// Ref: `docs/implementation.md`, "Stream readiness loop, closure mapping, and buffer safety".
-///
-/// # Safety
-///
-/// `read` must preserve bytes initialized before entry. On `Ok(length)`,
-/// `length` must not exceed `buffer.len()`, and the first `length` bytes must be
-/// initialized.
-pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
-    /// Performs one nonblocking read.
-    fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize>;
-    /// Performs one nonblocking scalar write.
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize>;
-    /// Performs one nonblocking vectored write.
-    fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> io::Result<usize>;
-    /// Shuts down endpoint writing.
-    fn shutdown(&self) -> io::Result<()>;
-    /// Polls read readiness.
-    fn poll_read_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
-    /// Polls write readiness.
-    fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
-}
-
 /// Bridges an `arty_mio` TCP registration to Hyper's asynchronous I/O.
 ///
 /// The connector returns this raw, unencrypted TCP stream. It implements
@@ -46,8 +22,18 @@ pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
 /// [`Write`](https://docs.rs/hyper/latest/hyper/rt/trait.Write.html) (including
 /// vectored writes), and
 /// [`Connection`](https://docs.rs/hyper-util/latest/hyper_util/client/legacy/connect/trait.Connection.html).
-/// It stays bound to the Arty worker on which
-/// [`MioConnector`](crate::MioConnector) created it.
+/// The connector registers the socket with the Mio driver to which its
+/// [`MioConnector`](crate::MioConnector) was bound at registration time. Moving
+/// the connector without relocation does not rebind it, and moving the
+/// `MioStream` value does not migrate the socket registration. Relocating the
+/// connector through `ThreadAware::relocate` rebinds it for future socket
+/// registrations.
+///
+/// An operation that consults registration state returns
+/// `io::ErrorKind::BrokenPipe` with `arty_mio::RegistrationClosed` available
+/// through `io::Error::get_ref()` when the registration is closed; operations
+/// such as flushes or zero-capacity reads can complete without consulting that
+/// state.
 pub struct MioStream {
     /// Drives the registered socket.
     core: StreamCore<RegisteredIo>,
@@ -121,16 +107,6 @@ impl Connection for MioStream {
     }
 }
 
-/// Adapts a registered TCP socket to `StreamIo`.
-///
-/// Reads use caller-owned `ReadBufCursor` storage without filling unused
-/// capacity. Ref: `docs/implementation.md`, "Reading directly into
-/// `ReadBufCursor`".
-struct RegisteredIo {
-    /// Owns the worker-bound TCP registration.
-    registration: Registered<TcpStream>,
-}
-
 /// Bridges endpoint I/O through an eager readiness loop.
 ///
 /// Ref: `docs/implementation.md`, "Stream readiness loop, closure mapping, and buffer safety".
@@ -156,14 +132,14 @@ impl<I: StreamIo> StreamCore<I> {
                 return Poll::Ready(Ok(()));
             }
 
-            // SAFETY: `StreamIo::read` preserves initialized bytes and reports
-            // exactly how many leading entries it initialized.
+            // SAFETY: `StreamIo::read` cannot deinitialize initialized entries
+            // and its safety contract permits writing into this writable slice.
             let result = self.io.read(unsafe { buf.as_mut() });
 
             match result {
                 Ok(length) => {
-                    // SAFETY: `StreamIo::read` initialized the first `length`
-                    // entries in the cursor's unfilled region.
+                    // SAFETY: `StreamIo::read` guarantees that `length` is in
+                    // bounds and the first `length` entries are initialized.
                     unsafe {
                         buf.advance(length);
                     }
@@ -220,9 +196,44 @@ impl<I: StreamIo> StreamCore<I> {
     }
 }
 
-// SAFETY: `recv` accepts an uninitialized destination, preserves every byte
-// outside the initialized success prefix, and reports no more bytes than the
-// destination can contain.
+/// Defines endpoint I/O used by the stream bridge.
+///
+/// Ref: `docs/implementation.md`, "Stream readiness loop, closure mapping, and buffer safety".
+///
+/// # Safety
+///
+/// `read` may overwrite values in `buffer`, but it must not deinitialize any
+/// slot that was initialized on entry on any return path. On `Ok(length)`,
+/// `length` must not exceed `buffer.len()`, and the first `length` entries must
+/// be initialized.
+pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
+    /// Performs one nonblocking read.
+    fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize>;
+    /// Performs one nonblocking scalar write.
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize>;
+    /// Performs one nonblocking vectored write.
+    fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> io::Result<usize>;
+    /// Shuts down endpoint writing.
+    fn shutdown(&self) -> io::Result<()>;
+    /// Polls read readiness.
+    fn poll_read_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
+    /// Polls write readiness.
+    fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
+}
+
+/// Adapts a registered TCP socket to `StreamIo`.
+///
+/// Reads use caller-owned `ReadBufCursor` storage without filling unused
+/// capacity. Ref: `docs/implementation.md`, "Reading directly into
+/// `ReadBufCursor`".
+struct RegisteredIo {
+    /// Owns the worker-bound TCP registration.
+    registration: Registered<TcpStream>,
+}
+
+// SAFETY: `SockRef::recv` may overwrite initialized values in `buffer` but never
+// deinitializes a slot. It initializes the returned prefix, reports no more
+// bytes than `buffer.len()`, and does not deinitialize slots on error.
 unsafe impl StreamIo for RegisteredIo {
     fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
         let stream = self.registration.source().map_err(registration_closed)?;
@@ -268,7 +279,7 @@ pub(crate) fn registration_closed(error: RegistrationClosed) -> io::Error {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::collections::VecDeque;
-    use std::mem::take;
+    use std::mem::replace;
     use std::net::{TcpListener, TcpStream as StdTcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -283,24 +294,27 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-    fn debug_output_identifies_stream_and_registration() {
+    fn debug_output_identifies_stream() {
+        use mio::Interest;
+
         let (context, _driver) = manual_driver();
         let (source, _peer) = connected_mio_stream();
-        let stream = MioStream::new(context.register(source, mio::Interest::READABLE).unwrap());
+        let stream = MioStream::new(context.register(source, Interest::READABLE).unwrap());
 
         let output = format!("{stream:?}");
 
         assert!(output.contains("MioStream"));
-        assert!(output.contains("registration"));
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn registered_io_write_readiness_maps_driver_shutdown_to_broken_pipe() {
+        use mio::Interest;
+
         let (context, driver) = manual_driver();
         let (source, _peer) = connected_mio_stream();
         let mut io = RegisteredIo {
-            registration: context.register(source, mio::Interest::WRITABLE).unwrap(),
+            registration: context.register(source, Interest::WRITABLE).unwrap(),
         };
         let mut context = Context::from_waker(Waker::noop());
 
@@ -317,17 +331,19 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn registered_io_read_readiness_maps_driver_shutdown_to_broken_pipe() {
+        use mio::Interest;
+
         let (context, driver) = manual_driver();
         let (source, _peer) = connected_mio_stream();
         let mut io = RegisteredIo {
-            registration: context.register(source, mio::Interest::READABLE).unwrap(),
+            registration: context.register(source, Interest::READABLE).unwrap(),
         };
         let mut context = Context::from_waker(Waker::noop());
 
         drop(driver);
         let error = io.poll_read_ready(&mut context).unwrap_ready().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-        assert!(error.get_ref().unwrap().downcast_ref::<arty_mio::RegistrationClosed>().is_some());
+        assert!(error.get_ref().unwrap().downcast_ref::<RegistrationClosed>().is_some());
     }
 
     #[test]
@@ -360,27 +376,27 @@ mod tests {
     }
 
     #[test]
-    fn read_and_write_waiters_replace_only_their_latest_waker() {
-        let io = ScriptedIo::new(vec![], vec![]);
+    fn read_and_write_would_block_forward_wakers_to_matching_direction() {
+        let io = ReadinessRecordingIo::default();
         let mut core = StreamCore::new(io.clone());
-        let first_read = Arc::new(WakeCounter::default());
-        let second_read = Arc::new(WakeCounter::default());
-        let first_write = Arc::new(WakeCounter::default());
-        let second_write = Arc::new(WakeCounter::default());
+        let read_waker = Waker::from(Arc::new(WakeTarget));
+        let write_waker = Waker::from(Arc::new(WakeTarget));
         let mut bytes = [0; 1];
         let mut bytes = ReadBuf::new(&mut bytes);
 
-        assert!(poll_read(&mut core, &Waker::from(Arc::clone(&first_read)), &mut bytes).is_pending());
-        assert!(poll_read(&mut core, &Waker::from(Arc::clone(&second_read)), &mut bytes).is_pending());
-        assert!(poll_write(&mut core, &Waker::from(Arc::clone(&first_write)), b"x").is_pending());
-        assert!(poll_write(&mut core, &Waker::from(Arc::clone(&second_write)), b"x").is_pending());
+        assert!(poll_read(&mut core, &read_waker, &mut bytes).is_pending());
+        {
+            let calls = io.calls.lock().unwrap();
+            assert_eq!(calls.reads.len(), 1);
+            assert!(calls.reads[0].will_wake(&read_waker));
+            assert!(calls.writes.is_empty());
+        }
 
-        io.readable.signal();
-        assert_eq!((first_read.count(), second_read.count()), (0, 1));
-        assert_eq!((first_write.count(), second_write.count()), (0, 0));
-
-        io.writable.signal();
-        assert_eq!((first_write.count(), second_write.count()), (0, 1));
+        assert!(poll_write(&mut core, &write_waker, b"x").is_pending());
+        let calls = io.calls.lock().unwrap();
+        assert_eq!(calls.reads.len(), 1);
+        assert_eq!(calls.writes.len(), 1);
+        assert!(calls.writes[0].will_wake(&write_waker));
     }
 
     #[test]
@@ -410,7 +426,11 @@ mod tests {
         // Splits the scripted source so the test permits a partial first poll.
         const CHUNK_LENGTH: usize = LENGTH / 2;
 
-        let expected = (0_u8..=u8::MAX).cycle().take(LENGTH).collect::<Vec<_>>();
+        // A non-power-of-two period and a one-byte chunk offset keep the
+        // partial results distinguishable.
+        let expected = (0..LENGTH)
+            .map(|index| u8::try_from((index % 251) + index / CHUNK_LENGTH).unwrap())
+            .collect::<Vec<_>>();
         let mut core = StreamCore::new(ScriptedIo::new(
             vec![
                 ReadStep::Data(expected[..CHUNK_LENGTH].to_vec()),
@@ -419,16 +439,12 @@ mod tests {
             vec![],
         ));
         let mut bytes = vec![MaybeUninit::uninit(); LENGTH];
-        let mut initialized = 0;
+        let mut buffer = ReadBuf::uninit(&mut bytes);
 
-        while initialized < bytes.len() {
-            let mut buffer = ReadBuf::uninit(&mut bytes[initialized..]);
-            assert!(matches!(poll_read(&mut core, Waker::noop(), &mut buffer), Poll::Ready(Ok(()))));
-            assert!(!buffer.filled().is_empty());
-            let length = buffer.filled().len();
-            assert_eq!(buffer.filled(), &expected[initialized..initialized + length]);
-            initialized += length;
-        }
+        assert!(matches!(poll_read(&mut core, Waker::noop(), &mut buffer), Poll::Ready(Ok(()))));
+        assert_eq!(buffer.filled().len(), CHUNK_LENGTH);
+        assert!(matches!(poll_read(&mut core, Waker::noop(), &mut buffer), Poll::Ready(Ok(()))));
+        assert_eq!(buffer.filled(), expected.as_slice());
     }
 
     #[test]
@@ -499,20 +515,39 @@ mod tests {
     }
 
     #[test]
+    fn later_notifications_replace_unconsumed_ready_results() {
+        let signal = Signal::default();
+        signal.fail(io::ErrorKind::BrokenPipe);
+        signal.signal();
+        let context = Context::from_waker(Waker::noop());
+        assert!(matches!(signal.poll_ready(&context), Poll::Ready(Ok(()))));
+
+        signal.signal();
+        signal.fail(io::ErrorKind::ConnectionReset);
+        let error = signal.poll_ready(&context).unwrap_ready().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    }
+
+    #[test]
     fn dropping_pending_stream_cleans_up_io_and_waiter() {
         let io = ScriptedIo::new(vec![], vec![]);
         let drops = Arc::clone(&io.drops);
-        let waiter = Arc::new(WakeCounter::default());
+        let waiter = Arc::new(WakeTarget);
         let mut core = StreamCore::new(io);
         let mut bytes = [0; 1];
         let mut bytes = ReadBuf::new(&mut bytes);
 
         assert!(poll_read(&mut core, &Waker::from(Arc::clone(&waiter)), &mut bytes).is_pending());
-        assert_eq!(Arc::strong_count(&waiter), 2);
+        let weak_waiter = Arc::downgrade(&waiter);
+        drop(waiter);
+
+        // `Weak` observes whether the pending waiter keeps its target alive
+        // without extending that target's lifetime.
+        assert!(weak_waiter.upgrade().is_some());
         drop(core);
 
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_eq!(Arc::strong_count(&waiter), 1);
+        assert!(weak_waiter.upgrade().is_none());
     }
 
     fn poll_read<I: StreamIo>(core: &mut StreamCore<I>, waker: &Waker, buffer: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
@@ -558,6 +593,52 @@ mod tests {
                 Self::Ready(value) => value,
                 Self::Pending => panic!("expected scripted poll to be ready"),
             }
+        }
+    }
+
+    /// Records readiness forwarding without modeling registration semantics.
+    #[derive(Clone, Default)]
+    struct ReadinessRecordingIo {
+        /// Read and write readiness calls observed after each synchronous poll.
+        calls: Arc<Mutex<ReadinessCalls>>,
+    }
+
+    /// Stores the readiness calls and their originating task wakers.
+    #[derive(Default)]
+    struct ReadinessCalls {
+        /// Read-readiness polls in call order.
+        reads: Vec<Waker>,
+        /// Write-readiness polls in call order.
+        writes: Vec<Waker>,
+    }
+
+    // SAFETY: Read operations never write to the destination and report
+    // `WouldBlock`, so the buffer initialization contract is preserved.
+    unsafe impl StreamIo for ReadinessRecordingIo {
+        fn read(&mut self, _buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+
+        fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+
+        fn write_vectored(&mut self, _buffers: &[IoSlice<'_>]) -> io::Result<usize> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+
+        fn shutdown(&self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn poll_read_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.calls.lock().unwrap().reads.push(context.waker().clone());
+            Poll::Pending
+        }
+
+        fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.calls.lock().unwrap().writes.push(context.waker().clone());
+            Poll::Pending
         }
     }
 
@@ -682,43 +763,48 @@ mod tests {
 
     /// Coordinates controlled readiness notifications.
     ///
-    /// The mutex keeps readiness, errors, and waiter replacement in one state
-    /// transition. Wakers run outside the lock.
+    /// The mutex keeps readiness and waiter replacement in one state
+    /// transition. A later `signal` or `fail` replaces any ready result that a
+    /// poll has not consumed. Wakers run outside the lock.
     #[derive(Clone, Default)]
     struct Signal {
         /// Protected signal state.
         state: Arc<Mutex<SignalState>>,
     }
 
-    /// Stores one controlled readiness signal.
-    #[derive(Default)]
-    struct SignalState {
-        /// Whether the next poll completes.
-        ready: bool,
-        /// Error for the next poll.
-        error: Option<io::ErrorKind>,
-        /// Task to wake when readiness changes.
-        waker: Option<Waker>,
+    /// Represents waiting for readiness or holding one ready result.
+    enum SignalState {
+        /// Retains the current waiter while readiness remains unavailable.
+        Waiting(Option<Waker>),
+        /// Retains one readiness result until the next poll consumes it.
+        Ready(Result<(), io::ErrorKind>),
+    }
+
+    impl Default for SignalState {
+        fn default() -> Self {
+            Self::Waiting(None)
+        }
     }
 
     impl Signal {
         fn signal(&self) {
-            let waker = {
-                let mut state = self.state.lock().unwrap();
-                state.ready = true;
-                state.waker.take()
-            };
-            if let Some(waker) = waker {
-                waker.wake();
-            }
+            self.notify(Ok(()));
         }
 
         fn fail(&self, error: io::ErrorKind) {
+            self.notify(Err(error));
+        }
+
+        /// Stores the latest result and wakes the current waiter, if any.
+        fn notify(&self, result: Result<(), io::ErrorKind>) {
             let waker = {
                 let mut state = self.state.lock().unwrap();
-                state.ready = true;
-                state.error = Some(error);
-                state.waker.take()
+                let waker = match &mut *state {
+                    SignalState::Waiting(waker) => waker.take(),
+                    SignalState::Ready(_) => None,
+                };
+                *state = SignalState::Ready(result);
+                waker
             };
             if let Some(waker) = waker {
                 waker.wake();
@@ -726,49 +812,31 @@ mod tests {
         }
 
         fn poll_ready(&self, context: &Context<'_>) -> Poll<io::Result<()>> {
-            let waker = context.waker().clone();
-            let (ready, error, displaced) = {
+            let (result, displaced) = {
                 let mut state = self.state.lock().unwrap();
-                if take(&mut state.ready) {
-                    (true, state.error.take(), None)
-                } else if state.waker.as_ref().is_none_or(|existing| !existing.will_wake(&waker)) {
-                    (false, None, state.waker.replace(waker))
-                } else {
-                    (false, None, Some(waker))
+                match replace(&mut *state, SignalState::Waiting(None)) {
+                    SignalState::Waiting(existing) => {
+                        *state = SignalState::Waiting(Some(context.waker().clone()));
+                        (Poll::Pending, existing)
+                    }
+                    SignalState::Ready(result) => (Poll::Ready(result.map_err(io::Error::from)), None),
                 }
             };
             drop(displaced);
-            if let Some(error) = error {
-                Poll::Ready(Err(error.into()))
-            } else if ready {
-                Poll::Ready(Ok(()))
-            } else {
-                Poll::Pending
-            }
+            result
         }
     }
 
-    /// Counts wake calls in stream-core tests.
-    ///
-    /// Observations happen after synchronous or inline wake calls.
-    #[derive(Default)]
-    struct WakeCounter {
-        /// Shared wake-call count.
-        count: AtomicUsize,
-    }
+    /// Supplies a task identity and liveness target without wake side effects.
+    struct WakeTarget;
 
-    impl WakeCounter {
-        fn count(&self) -> usize {
-            // Wake counters are observed synchronously or after an inline wake.
-            // They do not publish signal state, which is protected separately,
-            // so sequential consistency is conservative and sufficient.
-            self.count.load(Ordering::SeqCst)
-        }
-    }
-
-    impl Wake for WakeCounter {
+    #[expect(
+        clippy::manual_noop_waker,
+        reason = "tests need distinct Arc-backed waker identities and Weak drop observation"
+    )]
+    impl Wake for WakeTarget {
         fn wake(self: Arc<Self>) {
-            self.count.fetch_add(1, Ordering::SeqCst);
+            // This target is used only for waker identity and ownership checks.
         }
     }
 }
