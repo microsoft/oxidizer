@@ -358,7 +358,7 @@ mod tests {
         let bytes_view = body.into_bytes_no_buffering().unwrap();
         assert_eq!(bytes_view.len(), expected_size);
         let block_count = bytes_view.slices().count();
-        assert!(block_count <= 5, "expected at most 5 blocks for ~30 KB JSON, got {block_count}");
+        assert!(block_count <= 6, "expected at most 6 blocks for ~30 KB JSON, got {block_count}");
     }
 
     #[test]

@@ -250,4 +250,71 @@ mod tests {
         drop(bufs);
         assert!(recv.try_acquire_buf().is_some());
     }
+
+    #[test]
+    fn recv_pool_cross_thread_drop_returns_all_slots_globally() {
+        let pool = PinnedSlabPool::new(4096, 16).unwrap();
+        let recv = RecvPool::new(pool);
+
+        // Drain all 16 slots and drop them on separate live threads that stay parked.
+        let mut handles = Vec::new();
+        let barrier = Arc::new(std::sync::Barrier::new(9));
+        for _ in 0..8 {
+            let b1 = recv.try_acquire_buf().unwrap();
+            let b2 = recv.try_acquire_buf().unwrap();
+            let bar = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                drop((b1, b2));
+                // Keep thread alive while main thread reclaims every slot.
+                bar.wait();
+            }));
+        }
+        assert!(recv.try_acquire_buf().is_none());
+
+        // Wait until all 16 slots are globally reclaimable while worker threads are still alive.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut reclaimed = Vec::new();
+        while reclaimed.len() < 16 {
+            if let Some(buf) = recv.try_acquire_buf() {
+                reclaimed.push(buf);
+            } else {
+                assert!(std::time::Instant::now() < deadline, "cross-thread freed slots were stranded");
+                std::thread::yield_now();
+            }
+        }
+        assert_eq!(reclaimed.len(), 16);
+        drop(reclaimed);
+        barrier.wait();
+        for h in handles {
+            h.join().unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recv_pool_acquire_buf_async_wakes_on_cross_thread_drop() {
+        let pool = PinnedSlabPool::new(4096, 8).unwrap();
+        let recv = RecvPool::new(pool);
+        let mut held: Vec<_> = (0..8).map(|_| recv.try_acquire_buf().unwrap()).collect();
+        assert!(recv.try_acquire_buf().is_none());
+
+        let one = held.pop().unwrap();
+        let waiter = std::thread::spawn(move || futures::executor::block_on(recv.acquire_buf_async()));
+
+        // Let waiter park on `acquire_buf_async`, then drop `one` on a separate live thread.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let keep_alive = Arc::new(std::sync::Barrier::new(2));
+        let bar = Arc::clone(&keep_alive);
+        let dropper = std::thread::spawn(move || {
+            drop(one);
+            bar.wait();
+        });
+
+        let acquired = waiter.join().unwrap();
+        assert_eq!(acquired.remaining_capacity(), 4096);
+        drop(acquired);
+        drop(held);
+        keep_alive.wait();
+        dropper.join().unwrap();
+    }
 }

@@ -1,9 +1,9 @@
-#![allow(clippy::redundant_clone, reason = "test clones retained for clarity")]
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 //! Idle timeout behavior for streaming and transformed HTTP bodies.
 
+#![allow(clippy::redundant_clone, reason = "test clones retained for clarity")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 use std::cell::Cell;
 use std::marker::PhantomPinned;

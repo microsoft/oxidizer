@@ -1429,13 +1429,16 @@ pub(crate) struct UringTcpReadHalf {
 }
 
 impl UringTcpReadHalf {
-    pub(crate) fn into_concurrent(self, in_flight: usize) -> UringConcurrentReader {
+    pub(crate) fn into_concurrent(self, _in_flight: usize) -> UringConcurrentReader {
+        // Independent unlinked `IORING_OP_RECV` SQEs on a TCP stream socket can consume bytes
+        // out of order; serialize to 1 in-flight receive to uphold `ConcurrentReader`'s strict
+        // stream ordering contract across all Linux kernels.
         UringConcurrentReader {
             engine: self.engine,
             fd: self.fd,
             recv_pool: self.recv_pool,
-            max_in_flight: in_flight.max(1),
-            pending: VecDeque::with_capacity(in_flight.max(1)),
+            max_in_flight: 1,
+            pending: VecDeque::with_capacity(1),
             eof: false,
         }
     }
@@ -1557,6 +1560,7 @@ impl UringConcurrentReader {
         let n_usize = n as usize;
         if n_usize == 0 {
             self.eof = true;
+            self.pending.clear();
             return Ok(BytesBuf::new());
         }
         // SAFETY: Kernel `IORING_OP_RECV` initialized `n_usize` bytes in `item.buf`.

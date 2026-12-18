@@ -869,3 +869,42 @@ fn rio_udp_multispan_send_succeeds_with_full_rx_prepost() {
         })
         .unwrap();
 }
+
+#[test]
+fn ipv6_auto_tcp_and_udp_roundtrip() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            let v6_any = SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), 0);
+
+            let mut listener = TcpListener::bind(&cx, v6_any).unwrap();
+            let addr = listener.local_addr().unwrap();
+            assert!(addr.is_ipv6());
+
+            let server = cx.scheduler().spawn(move |_| async move {
+                let (mut s, peer) = listener.accept().await.unwrap();
+                assert!(peer.is_ipv6());
+                let req = s.read_exactly(10).await.unwrap();
+                s.write(req).await.unwrap();
+                s.shutdown().await.unwrap();
+            });
+
+            let mut client = TcpStream::connect(&cx, addr).await.unwrap();
+            client.write(BytesView::from_static(b"hello-ipv6")).await.unwrap();
+            let reply = client.read_exactly(10).await.unwrap();
+            assert_eq!(reply, b"hello-ipv6");
+            server.await.unwrap();
+
+            let mut udp_rx = UdpSocket::bind(&cx, v6_any).unwrap();
+            let mut udp_tx = UdpSocket::bind(&cx, v6_any).unwrap();
+            let rx_addr = udp_rx.local_addr().unwrap();
+            assert!(rx_addr.is_ipv6());
+            let sent = udp_tx.send_to(BytesView::from_static(b"udp-v6"), rx_addr).await.unwrap();
+            assert_eq!(sent, 6);
+            let (pkt, peer) = udp_rx.recv_from().await.unwrap();
+            assert_eq!(pkt, b"udp-v6");
+            assert!(peer.is_ipv6());
+        })
+        .unwrap();
+}

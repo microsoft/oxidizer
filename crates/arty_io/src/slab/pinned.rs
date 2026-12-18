@@ -21,7 +21,6 @@
 //! for intrusive kernel-owned buffer rings.
 
 use std::alloc::{AllocError, Allocator, Global, Layout};
-use std::cell::RefCell;
 #[cfg(test)]
 use std::mem::MaybeUninit;
 use std::num::NonZeroUsize;
@@ -31,7 +30,7 @@ use std::slice;
 #[cfg(windows)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 #[cfg(windows)]
 use std::task::Waker;
 use std::{fmt, io};
@@ -487,7 +486,7 @@ impl PinnedSlabPool {
     #[must_use]
     #[inline]
     pub(crate) fn try_acquire_slot(&self) -> Option<PinnedSlot> {
-        let index = self.acquire_slot_index_fast()?;
+        let index = self.inner.pop_slot_index()?;
         Some(PinnedSlot { pool: self.clone(), index })
     }
 
@@ -495,7 +494,7 @@ impl PinnedSlabPool {
     #[must_use]
     #[inline]
     pub(crate) fn try_acquire_raw_index(&self) -> Option<u32> {
-        self.acquire_slot_index_fast()
+        self.inner.pop_slot_index()
     }
 
     /// Returns a previously acquired raw slot index back to the lock-free freelist.
@@ -507,77 +506,7 @@ impl PinnedSlabPool {
     /// released at most once per acquisition.
     #[inline]
     pub(crate) unsafe fn release_raw_index(&self, index: u32) {
-        self.release_slot_index_fast(index);
-    }
-
-    #[inline]
-    fn tls_magazine_cap(&self) -> usize {
-        (self.inner.slot_count / 8).min(TLS_MAGAZINE_MAX)
-    }
-
-    #[inline]
-    fn acquire_slot_index_fast(&self) -> Option<u32> {
-        if self.tls_magazine_cap() > 0 {
-            let id = self.inner.id;
-            if let Ok(Some(idx)) = SLAB_TLS_MAGAZINES.try_with(|cell| {
-                let mut mags = cell.borrow_mut();
-                for mag in &mut mags.0 {
-                    if mag.pool_id == id {
-                        return mag.slots.pop();
-                    }
-                }
-                None
-            }) {
-                return Some(idx);
-            }
-        }
-        self.inner.pop_slot_index()
-    }
-
-    #[inline]
-    fn release_slot_index_fast(&self, index: u32) {
-        let cap = self.tls_magazine_cap();
-        if cap == 0 {
-            self.inner.push_slot_index(index);
-            return;
-        }
-        let id = self.inner.id;
-        let stored = SLAB_TLS_MAGAZINES
-            .try_with(|cell| {
-                let mut mags = cell.borrow_mut();
-                if let Some(mag) = mags.0.iter_mut().find(|m| m.pool_id == id) {
-                    if mag.slots.len() < cap {
-                        mag.slots.push(index);
-                        return true;
-                    }
-                    // Flush half back to global Treiber stack in one pass and keep `index` hot.
-                    let flush = (cap / 2).max(1);
-                    for _ in 0..flush {
-                        if let Some(old) = mag.slots.pop() {
-                            self.inner.push_slot_index(old);
-                        }
-                    }
-                    mag.slots.push(index);
-                    return true;
-                }
-                // Evict stale dead-pool magazines before creating a new entry.
-                mags.0.retain(|m| m.weak.strong_count() > 0);
-                if mags.0.len() < TLS_MAX_POOLS {
-                    let mut slots = Vec::with_capacity(cap);
-                    slots.push(index);
-                    mags.0.push(PoolMagazine {
-                        pool_id: id,
-                        weak: Arc::downgrade(&self.inner),
-                        slots,
-                    });
-                    return true;
-                }
-                false
-            })
-            .unwrap_or(false);
-        if !stored {
-            self.inner.push_slot_index(index);
-        }
+        self.inner.push_slot_index(index);
     }
 
     #[inline]
@@ -588,7 +517,7 @@ impl PinnedSlabPool {
         }
         if layout.size() <= self.inner.slot_size
             && layout.align() <= self.inner.slot_align
-            && let Some(index) = self.acquire_slot_index_fast()
+            && let Some(index) = self.inner.pop_slot_index()
         {
             let ptr = self.inner.slot_ptr(index);
             if zeroed {
@@ -604,33 +533,6 @@ impl PinnedSlabPool {
             Global.allocate(layout)
         }
     }
-}
-
-const TLS_MAGAZINE_MAX: usize = 16;
-const TLS_MAX_POOLS: usize = 8;
-
-struct PoolMagazine {
-    pool_id: u64,
-    weak: Weak<PinnedSlabPoolInner>,
-    slots: Vec<u32>,
-}
-
-struct TlsMagazines(Vec<PoolMagazine>);
-
-impl Drop for TlsMagazines {
-    fn drop(&mut self) {
-        for mag in self.0.drain(..) {
-            if let Some(inner) = mag.weak.upgrade() {
-                for idx in mag.slots {
-                    inner.push_slot_index(idx);
-                }
-            }
-        }
-    }
-}
-
-thread_local! {
-    static SLAB_TLS_MAGAZINES: RefCell<TlsMagazines> = const { RefCell::new(TlsMagazines(Vec::new())) };
 }
 
 // SAFETY: Every popped slot is exclusively owned, aligned to at least `slot_align`,
@@ -655,7 +557,7 @@ unsafe impl Allocator for PinnedSlabPool {
             return;
         }
         if let Some(index) = self.inner.slot_index_of(ptr.as_ptr()) {
-            self.release_slot_index_fast(index);
+            self.inner.push_slot_index(index);
         } else {
             // SAFETY: `ptr` is outside our exclusive OS mapping, so it came from `Global`.
             unsafe { Global.deallocate(ptr, layout) };

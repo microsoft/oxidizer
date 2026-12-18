@@ -210,19 +210,20 @@ mod readiness_only {
     }
 }
 
-pub(crate) fn resolved_net_backend(cx: &Context) -> io::Result<NetBackend> {
+pub(crate) fn resolved_net_backend_for_addr(cx: &Context, addr: std::net::SocketAddr) -> io::Result<NetBackend> {
     #[cfg(windows)]
     {
         let win = arch::windows::windows_context(cx)?;
-        Ok(win.shared()?.resolved_net_backend())
+        Ok(win.shared()?.resolved_net_backend_for_addr(addr))
     }
     #[cfg(target_os = "linux")]
     {
         let lin = arch::linux::linux_context(cx)?;
-        Ok(lin.resolved_net_backend())
+        Ok(lin.resolved_net_backend_for_addr(addr))
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
+        let _ = addr;
         Ok(readiness_only::context(cx)?.net())
     }
 }

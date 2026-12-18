@@ -103,7 +103,7 @@ impl TcpListenerBuilder<'_> {
 
     /// Binds and starts listening on `addr`.
     pub fn bind(self, addr: SocketAddr) -> io::Result<TcpListener> {
-        let backend = crate::resolved_net_backend(self.cx)?;
+        let backend = crate::resolved_net_backend_for_addr(self.cx, addr)?;
         let inner = match backend {
             #[cfg(windows)]
             NetBackend::Iocp | NetBackend::Auto => {
@@ -256,7 +256,7 @@ impl TcpStreamBuilder<'_> {
 
     /// Connects asynchronously to `addr`.
     pub async fn connect(self, addr: SocketAddr) -> io::Result<TcpStream> {
-        let backend = crate::resolved_net_backend(self.cx)?;
+        let backend = crate::resolved_net_backend_for_addr(self.cx, addr)?;
         let inner = match backend {
             #[cfg(windows)]
             NetBackend::Iocp | NetBackend::Auto => {

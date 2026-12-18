@@ -63,7 +63,7 @@ impl UdpSocketBuilder<'_> {
 
     /// Binds the UDP socket on `addr`.
     pub fn bind(self, addr: SocketAddr) -> io::Result<UdpSocket> {
-        let backend = crate::resolved_net_backend(self.cx)?;
+        let backend = crate::resolved_net_backend_for_addr(self.cx, addr)?;
         let inner = match backend {
             #[cfg(windows)]
             NetBackend::Iocp | NetBackend::Auto => {

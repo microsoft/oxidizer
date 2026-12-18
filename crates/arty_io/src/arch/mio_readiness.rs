@@ -190,11 +190,13 @@ fn try_recvfrom_raw_uninit(handle: RawHandle, dst: &mut [MaybeUninit<u8>]) -> io
                 let sa = unsafe { std::ptr::read_unaligned((&raw const storage).cast::<SOCKADDR_IN6>()) };
                 // SAFETY: Reading IPv6 16-byte address union field.
                 let octets = unsafe { sa.sin6_addr.u.Byte };
+                // SAFETY: Reading IPv6 scope ID union field from valid `SOCKADDR_IN6`.
+                let scope_id = unsafe { sa.Anonymous.sin6_scope_id };
                 SocketAddr::V6(SocketAddrV6::new(
                     Ipv6Addr::from(octets),
                     u16::from_be(sa.sin6_port),
                     sa.sin6_flowinfo,
-                    0,
+                    scope_id,
                 ))
             }
             _ => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),

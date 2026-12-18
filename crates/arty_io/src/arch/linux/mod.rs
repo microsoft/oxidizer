@@ -280,6 +280,13 @@ impl LinuxIoContext {
         self.net
     }
 
+    pub(crate) fn resolved_net_backend_for_addr(&self, addr: std::net::SocketAddr) -> NetBackend {
+        if self.config.net == NetBackend::Auto && addr.is_ipv6() {
+            return NetBackend::Readiness;
+        }
+        self.resolved_net_backend()
+    }
+
     pub(crate) fn resolved_file_backend(&self) -> FileBackend {
         self.file
     }
