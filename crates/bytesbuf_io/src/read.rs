@@ -20,8 +20,8 @@ use bytesbuf::BytesBuf;
 /// memory pools (such as registered RIO or `io_uring` slabs) can still extend an empty
 /// `BytesBuf<Global>` from their own slab pool via [`BytesBuf::reserve_in`].
 ///
-/// For dynamic dispatch (`dyn Read` / `dyn Read + Write`), see [`DynRead`](crate::DynRead),
-/// [`DynReader`](crate::DynReader), and [`DynStream`](crate::DynStream).
+/// For dynamic dispatch (`dyn Read` / `dyn Read + Write`), see [`DynRead`](crate::dynamic::DynRead),
+/// [`DynReader`](crate::dynamic::DynReader), and [`DynStream`](crate::dynamic::DynStream).
 #[trait_variant::make(Send)]
 pub trait Read: Debug {
     /// Type used to signal errors by the implementation of this trait.

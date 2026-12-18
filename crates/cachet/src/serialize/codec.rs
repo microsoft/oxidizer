@@ -9,7 +9,8 @@
 
 use std::borrow::Cow;
 
-use bytesbuf::{BytesBuf, BytesView, DynAllocator};
+use bytesbuf::alloc::DynAllocator;
+use bytesbuf::{BytesBuf, BytesView};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 

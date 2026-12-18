@@ -9,19 +9,22 @@
 
 //! Asynchronous I/O abstractions expressed via [`bytesbuf`] types.
 //!
-//! These types model byte sources that can be read from ([`Read`] trait) and byte sinks that can be
-//! written to ([`Write`] trait). All operations use byte sequences represented by types from
-//! [`bytesbuf`] instead of raw byte slices, enabling the level of flexibility required for
-//! implementing and using high-performance I/O endpoints that consume or produce byte streams.
+//! The crate root exposes only the core traits and error type:
 //!
-//! All operations are asynchronous and take ownership of the data/buffers passed to them,
-//! enabling efficient implementation of high-performance I/O endpoints with zero-copy semantics.
+//! * [`Read`] — asynchronous byte sources reading into [`BytesBuf`](bytesbuf::BytesBuf).
+//! * [`Write`] — asynchronous byte sinks writing [`BytesView`](bytesbuf::BytesView).
+//! * [`Error`] — error type used by extension helpers and dynamic-dispatch wrappers.
 //!
-//! The `futures-stream` feature enables integration with the `futures` crate, providing
-//! an adapter that exposes a [`Read`] implementation as a `futures::Stream` of byte sequences.
+//! Specialized functionality lives in thematic submodules:
 //!
-//! The `test-util` feature enables additional utilities for testing implementations of
-//! types that produce or consume streams of bytes. These are in the `testing` module.
+//! * [`ext`] — universal convenience extension traits ([`ReadExt`](ext::ReadExt),
+//!   [`WriteExt`](ext::WriteExt), [`ReadInspectDecision`](ext::ReadInspectDecision)).
+//! * [`dynamic`] — dyn-compatible traits ([`DynRead`](dynamic::DynRead),
+//!   [`DynWrite`](dynamic::DynWrite), [`DynReadWrite`](dynamic::DynReadWrite)) and
+//!   zero-allocation steady-state handles ([`DynReader`](dynamic::DynReader),
+//!   [`DynWriter`](dynamic::DynWriter), [`DynStream`](dynamic::DynStream)).
+//! * `futures` *(feature `futures-stream`)* — `futures::Stream` adapter.
+//! * `testing` *(feature `test-util`)* — deterministic in-memory test fakes.
 //!
 //! [`bytesbuf`]: https://docs.rs/bytesbuf
 
@@ -37,14 +40,28 @@ mod read_futures;
 mod write;
 mod write_ext;
 
-pub use dyn_io::{BoxFuture, DynRead, DynReadWrite, DynReader, DynStream, DynWrite, DynWriter, SlotFuture};
-pub use error::{Error, Result};
+pub use error::Error;
 pub use read::Read;
-pub use read_ext::{ReadExt, ReadInspectDecision};
-#[cfg(any(test, feature = "futures-stream"))]
-pub use read_futures::ReadAsFuturesStream;
 pub use write::Write;
-pub use write_ext::WriteExt;
+
+/// Universal convenience extension traits for [`Read`] and [`Write`].
+pub mod ext {
+    pub use crate::read_ext::{ReadExt, ReadInspectDecision};
+    pub use crate::write_ext::WriteExt;
+}
+
+/// Dynamic dispatch (`dyn`) traits and zero-allocation type-erased handles for
+/// [`Read`] and [`Write`].
+pub mod dynamic {
+    pub use crate::dyn_io::{BoxFuture, DynRead, DynReadWrite, DynReader, DynStream, DynWrite, DynWriter};
+}
+
+/// Adapters integrating [`Read`] with the `futures` ecosystem.
+#[cfg(any(test, feature = "futures-stream"))]
+#[cfg_attr(docsrs, doc(cfg(feature = "futures-stream")))]
+pub mod futures {
+    pub use crate::read_futures::ReadAsFuturesStream;
+}
 
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;

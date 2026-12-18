@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 use fetch::options::{RequestFilter, TransportOptions};
 use fetch::{HttpBody, HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, HttpResponseBuilder};
 use http::uri::Authority;
@@ -633,7 +633,7 @@ mod tests {
     use std::{slice, thread};
 
     use bytesbuf::BytesView;
-    use bytesbuf::DynAllocator;
+    use bytesbuf::alloc::DynAllocator;
     use fetch::options::{ConnectionLifetime, ConnectionPoolOptions, Http2Options, RequestFilter, TransportOptions};
     use fetch::{HttpBodyBuilder, HttpError, HttpRequest};
     use http::header::HeaderValue;

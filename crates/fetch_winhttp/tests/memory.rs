@@ -5,7 +5,7 @@
 
 #![cfg(windows)]
 
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 use fetch::HttpClient;
 use fetch_winhttp::{HttpClientWinHttpExt as _, WinHttpDeps};
 use observed::Sink;

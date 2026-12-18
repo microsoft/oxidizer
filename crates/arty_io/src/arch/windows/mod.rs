@@ -29,7 +29,8 @@ use std::thread::{self, JoinHandle};
 
 use arty::io::ContextHandle;
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
-use bytesbuf::{BytesBuf, BytesView, MemoryGuard};
+use bytesbuf::raw::MemoryGuard;
+use bytesbuf::{BytesBuf, BytesView};
 use parking_lot::Mutex;
 use smallvec::SmallVec;
 use thread_aware::{Thread, ThreadAware};
@@ -49,7 +50,7 @@ use windows_sys::Win32::System::IO::{
 };
 use windows_sys::Win32::System::Threading::INFINITE;
 
-use crate::config::{ActiveBackends, FileBackend, IoConfig, NetBackend, RegisteredIoStats};
+use crate::config_impl::{ActiveBackends, FileBackend, IoConfig, NetBackend, RegisteredIoStats};
 use crate::slab::{BorrowedSlotLock, PinnedRegion, PinnedSlabPool, RecvPool, SlabRegistry};
 
 const WAKE_KEY: usize = 1;

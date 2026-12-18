@@ -298,7 +298,7 @@ impl Drop for IoRingFile {
 }
 
 impl IoRingFile {
-    pub(crate) fn open(engine: Arc<IoRingEngine>, path: &Path, opts: crate::OpenOptions) -> io::Result<Self> {
+    pub(crate) fn open(engine: Arc<IoRingEngine>, path: &Path, opts: crate::fs::OpenOptions) -> io::Result<Self> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
         let mut access = 0u32;
         if opts.read {

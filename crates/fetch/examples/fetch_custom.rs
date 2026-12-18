@@ -4,7 +4,7 @@
 //! Adds `EchoHandler` as a custom transport through [`fetch::custom::create_builder`]. The response
 //! contains the request body without changes.
 
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 use fetch::custom::{CustomDeps, Isolation, create_builder};
 use fetch::{HttpRequest, HttpResponse, HttpResponseBuilder};
 use http::StatusCode;

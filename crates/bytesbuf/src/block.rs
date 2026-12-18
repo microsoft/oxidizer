@@ -16,15 +16,15 @@
 //!   [`BytesBuf::from_raw_owner_mut`](crate::BytesBuf::from_raw_owner_mut),
 //!   and custom `Allocator` implementations.
 
-use alloc::alloc::{Allocator, Global, Layout, handle_alloc_error};
-#[cfg(not(any(test, feature = "std")))]
-use alloc::boxed::Box;
 use core::any::TypeId;
 use core::fmt;
 use core::mem::MaybeUninit;
 use core::num::{NonZero, NonZeroUsize};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
+use std_alloc::alloc::{Allocator, Global, Layout, handle_alloc_error};
+#[cfg(not(any(test, feature = "std")))]
+use std_alloc::boxed::Box;
 
 use crate::SpanBuilder;
 
@@ -95,7 +95,7 @@ impl RawBlockHeader {
     /// # Safety
     ///
     /// No live [`BytesBuf`](crate::BytesBuf), [`BytesView`](crate::BytesView), or
-    /// [`MemoryGuard`](crate::MemoryGuard) may currently reference this header.
+    /// [`MemoryGuard`](crate::raw::MemoryGuard) may currently reference this header.
     #[inline]
     pub unsafe fn reset(&self) {
         self.rc.store(1, Ordering::Relaxed);
@@ -361,11 +361,7 @@ unsafe fn release_alloc_out_of_line<A: Allocator + Send + 'static>(raw: NonNull<
     // SAFETY: `raw` points to the first `#[repr(C)]` field of `AllocOutOfLineHeader<A>` allocated via `Box`.
     let boxed = unsafe { Box::from_raw(raw.cast::<AllocOutOfLineHeader<A>>().as_ptr()) };
     let AllocOutOfLineHeader {
-        data,
-        size,
-        align,
-        alloc,
-        ..
+        data, size, align, alloc, ..
     } = *boxed;
     // SAFETY: `size` and `align` were validated at allocation time.
     let layout = unsafe { Layout::from_size_align_unchecked(size, align) };
@@ -406,7 +402,9 @@ pub(crate) fn allocate_span_builder<A: Allocator + Clone + Send + 'static>(
 fn allocate_global_span_builder(min_cap: usize, align: usize) -> SpanBuilder {
     if min_cap < OUT_OF_LINE_THRESHOLD
         && align <= INLINE_ALIGN
-        && let Some(total) = min_cap.checked_add(size_of::<GlobalInlineHeader>()).and_then(round_to_snmalloc_step)
+        && let Some(total) = min_cap
+            .checked_add(size_of::<GlobalInlineHeader>())
+            .and_then(round_to_snmalloc_step)
     {
         let layout = Layout::from_size_align(total, INLINE_ALIGN).expect("snmalloc step layout is valid");
         let block = Global.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout));

@@ -11,7 +11,7 @@ mod write_ext {
     use std::convert::Infallible;
 
     use bytesbuf::BytesView;
-    use bytesbuf_io::WriteExt;
+    use bytesbuf_io::ext::WriteExt;
     use testing_aids::async_test;
 
     use crate::write_fixture::FakeWrite;

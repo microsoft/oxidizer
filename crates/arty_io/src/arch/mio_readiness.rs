@@ -22,7 +22,7 @@ use mio::net::{TcpListener as MioRawListener, TcpStream as MioRawStream, UdpSock
 use parking_lot::Mutex;
 
 use crate::arch::zero_uninit_slice;
-use crate::config::DEFAULT_READ_CHUNK_SIZE;
+use crate::config_impl::DEFAULT_READ_CHUNK_SIZE;
 use crate::slab::{PinnedSlabPool, RecvPool};
 
 /// Shared default pre-initialized [`RecvPool`] for readiness TCP/UDP sockets when

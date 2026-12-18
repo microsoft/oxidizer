@@ -5,7 +5,7 @@
 //!
 //! This Windows-only crate adds a WinHTTP constructor to [`HttpClient`].
 //! [`WinHttpDeps`] supplies the clock, optional allocator, and telemetry sink.
-//! The allocator uses `bytesbuf::DynAllocator` (defaulting to the global allocator).
+//! The allocator uses `bytesbuf::alloc::DynAllocator` (defaulting to the global allocator).
 //!
 //! [`WinHttpTlsConfig`] provides WinHTTP-specific TLS configuration.
 //! Independently built clients do not share connections.

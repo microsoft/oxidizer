@@ -3,11 +3,11 @@
 
 //! Type-erased [`Allocator`] handle for non-generic library builder boundaries.
 
-use alloc::alloc::{AllocError, Allocator, Global, Layout};
-use alloc::sync::Arc;
 use core::any::{Any, TypeId};
 use core::fmt;
 use core::ptr::NonNull;
+use std_alloc::alloc::{AllocError, Allocator, Global, Layout};
+use std_alloc::sync::Arc;
 
 /// A cheap-to-clone, type-erased [`Allocator`] handle (16 bytes).
 ///

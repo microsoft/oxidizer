@@ -10,7 +10,7 @@ mod testing_fake_write {
     use std::convert::Infallible;
 
     use bytesbuf::BytesView;
-    use bytesbuf_io::WriteExt;
+    use bytesbuf_io::ext::WriteExt;
     use bytesbuf_io::testing::FakeWrite;
     use testing_aids::async_test;
 

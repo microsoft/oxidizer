@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
 use fetch::{HttpClient, HttpClientBuilder};
 use observed::Sink;
@@ -170,7 +170,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use bytesbuf::{BytesBuf, DynAllocator};
+    use bytesbuf::BytesBuf;
+    use bytesbuf::alloc::DynAllocator;
     use fetch::options::{ConnectionLifetime, ConnectionPoolOptions, Http2Options, PoolSelection};
     use fetch::tls::TlsOptions;
     use fetch::{Recovery, RecoveryInfo};

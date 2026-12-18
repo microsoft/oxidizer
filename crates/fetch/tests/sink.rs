@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
 use fetch::fake::{FakeDeps, FakeHandler};
 use fetch::resilience::retry::{HttpRetry, HttpRetryLayerExt};

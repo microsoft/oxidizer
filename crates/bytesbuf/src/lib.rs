@@ -7,19 +7,22 @@
 
 //! Types for creating and manipulating byte sequences.
 //!
-//! Built directly on Rust's native [`alloc::alloc::Allocator`] API:
+//! Built directly on Rust's native [`Allocator`](core::alloc::Allocator) API:
 //!
 //! * [`BytesBuf<A = Global>`] is an append-only, auto-growing byte sequence builder
-//!   parameterized by its backing [`Allocator`](alloc::alloc::Allocator) (defaulting
-//!   to [`Global`](alloc::alloc::Global), with zero size overhead for ZST allocators).
+//!   parameterized by its backing [`Allocator`](core::alloc::Allocator) (defaulting
+//!   to `Global`, with zero size overhead for ZST allocators).
 //! * [`BytesView`] is a non-generic, `'static`, zero-copy immutable view over one or
 //!   more byte spans from any allocator or owner.
-//! * [`MemoryGuard`] is a non-generic lifetime guard that pins backing memory across
-//!   asynchronous I/O and cancellation.
-//! * [`RawBlockHeader`] is an intrusive reference-counted header for zero-allocation
-//!   external/pooled buffer rings.
-//! * [`DynAllocator`] is a compact (16-byte) opt-in type-erased [`Allocator`](alloc::alloc::Allocator)
-//!   for non-generic library builder boundaries.
+//!
+//! Thematic submodules keep specialized items out of the crate root:
+//!
+//! * [`alloc`] — opt-in type-erased [`DynAllocator`](alloc::DynAllocator) for
+//!   non-generic library builder boundaries.
+//! * [`buf`] — method return-type helpers for [`BytesBuf`] (`Remaining`, `VectoredWrite`).
+//! * [`view`] — slice iterator returned by [`BytesView::slices()`].
+//! * [`raw`] — low-level I/O driver, DMA, FFI, and external-ring interop
+//!   ([`MemoryGuard`](raw::MemoryGuard), [`RawBlockHeader`](raw::RawBlockHeader)).
 //!
 //! # Crate features
 //!
@@ -47,13 +50,14 @@
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/bytesbuf/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/bytesbuf/favicon.ico")]
 
-extern crate alloc;
+extern crate alloc as std_alloc;
 
 mod block;
-mod buf;
 mod buf_put;
+mod bytes_buf;
 #[cfg(any(test, feature = "bytes-compat"))]
 mod bytes_compat;
+mod bytes_view;
 mod constants;
 mod dyn_allocator;
 mod memory_guard;
@@ -62,17 +66,33 @@ mod span_builder;
 mod sync_fence;
 mod telemetry;
 mod vec;
-mod view;
 mod view_get;
 #[cfg(any(test, feature = "std"))]
 mod view_read;
 
-pub use block::RawBlockHeader;
-pub use buf::{BytesBuf, BytesBufRemaining, BytesBufVectoredWrite};
-#[doc(hidden)]
-pub use constants::MAX_INLINE_SPANS;
-pub use dyn_allocator::DynAllocator;
-pub use memory_guard::MemoryGuard;
+pub use bytes_buf::BytesBuf;
+pub use bytes_view::BytesView;
+pub(crate) use constants::MAX_INLINE_SPANS;
 pub(crate) use span::Span;
 pub(crate) use span_builder::SpanBuilder;
-pub use view::{BytesView, BytesViewSlices};
+
+/// Allocator erasure helpers for non-generic library builder boundaries.
+pub mod alloc {
+    pub use crate::dyn_allocator::DynAllocator;
+}
+
+/// Method return-type helpers for [`BytesBuf`].
+pub mod buf {
+    pub use crate::bytes_buf::{Remaining, VectoredWrite};
+}
+
+/// Low-level I/O driver, DMA, FFI, and external buffer-ring interop.
+pub mod raw {
+    pub use crate::block::RawBlockHeader;
+    pub use crate::memory_guard::MemoryGuard;
+}
+
+/// Method return-type helpers for [`BytesView`].
+pub mod view {
+    pub use crate::bytes_view::Slices;
+}

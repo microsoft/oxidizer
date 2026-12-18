@@ -9,12 +9,12 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use arty::runtime::Runtime;
-use arty_io::{
-    DirectIo, File, FileBackend, IoConfig, NetBackend, OpenOptions, TcpListener, TcpStream, UdpSocket, active_backends, configure,
-    registered_io_stats, slab_pool,
-};
+use arty_io::config::{IoConfig, active_backends, configure, registered_io_stats, slab_pool};
+use arty_io::fs::{DirectIo, File, FileBackend, OpenOptions};
+use arty_io::net::{NetBackend, TcpListener, TcpStream, UdpSocket};
 use bytesbuf::{BytesBuf, BytesView};
-use bytesbuf_io::{DynReadWrite, DynStream, Read as _, Write as _};
+use bytesbuf_io::dynamic::{DynReadWrite, DynStream};
+use bytesbuf_io::{Read as _, Write as _};
 
 fn localhost_any() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)

@@ -16,8 +16,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use bytesbuf::{BytesBuf, BytesView};
+use bytesbuf_io::dynamic::{DynRead, DynReadWrite, DynReader, DynStream, DynWrite, DynWriter};
+use bytesbuf_io::ext::ReadExt;
 use bytesbuf_io::testing::{FakeRead, FakeWrite, Null, Pending};
-use bytesbuf_io::{DynRead, DynReadWrite, DynReader, DynStream, DynWrite, DynWriter, Read, ReadExt, Write};
+use bytesbuf_io::{Read, Write};
 
 /// Simple in-memory bidirectional loopback pipe implementing `Read + Write`.
 #[derive(Debug, Default)]

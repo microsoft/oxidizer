@@ -6,7 +6,8 @@
 use std::alloc::Allocator;
 use std::hash::Hash;
 
-use bytesbuf::{BytesView, DynAllocator};
+use bytesbuf::BytesView;
+use bytesbuf::alloc::DynAllocator;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 

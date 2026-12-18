@@ -13,7 +13,7 @@ mod read_ext {
     use std::mem;
 
     use bytesbuf::{BytesBuf, BytesView};
-    use bytesbuf_io::{ReadExt, ReadInspectDecision};
+    use bytesbuf_io::ext::{ReadExt, ReadInspectDecision};
     use new_zealand::nz;
     use testing_aids::async_test;
 

@@ -12,7 +12,8 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use bytesbuf::{BytesView, DynAllocator};
+use bytesbuf::BytesView;
+use bytesbuf::alloc::DynAllocator;
 
 use crate::core::{Compress, Compression, CompressionInternal, Destination, Output};
 use crate::{Error, Resources, Result};

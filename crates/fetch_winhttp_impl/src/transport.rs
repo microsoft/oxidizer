@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 use fetch::options::TransportOptions;
 use fetch::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, RecoveryInfo};
 use layered::Service;
@@ -172,7 +172,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use bytesbuf::{BytesView, DynAllocator};
+    use bytesbuf::BytesView;
+    use bytesbuf::alloc::DynAllocator;
     use fetch::options::TransportOptions;
     use fetch::{HttpBodyBuilder, HttpError, HttpRequest, HttpRequestBuilder, Recovery, RecoveryInfo};
     use layered::Service;

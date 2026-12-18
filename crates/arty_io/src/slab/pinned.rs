@@ -23,16 +23,18 @@
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::fmt;
 use std::io;
+#[cfg(test)]
 use std::mem::MaybeUninit;
 use std::num::NonZeroUsize;
 use std::ptr::NonNull;
+#[cfg(test)]
 use std::slice;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Callback invoked deterministically before a [`PinnedRegion`] unmaps its
+/// Callback invoked deterministically before a `PinnedRegion` unmaps its
 /// underlying OS memory.
-pub type DeregisterHook = Box<dyn FnOnce(NonNull<u8>, usize) + Send + Sync>;
+pub(crate) type DeregisterHook = Box<dyn FnOnce(NonNull<u8>, usize) + Send + Sync>;
 
 /// Monotonic identifier generator for [`PinnedSlabPool`] instances.
 static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
@@ -41,15 +43,10 @@ static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
 const EMPTY_SLOT: u32 = u32::MAX;
 
 /// Minimum slot size supported by [`PinnedSlabPool`] (one 4 KiB page).
-pub const MIN_SLOT_SIZE: usize = 4096;
+pub(crate) const MIN_SLOT_SIZE: usize = 4096;
 
 /// OS-committed contiguous virtual memory region with deterministic pre-unmap hooks.
-///
-/// The backing pages remain committed for the entire lifetime of the region so
-/// kernel registrations (RIO, `IoRing`, `io_uring`) never observe decommitted
-/// pages. All registered [`DeregisterHook`] callbacks execute in reverse
-/// registration order (LIFO) before `VirtualFree`/`munmap`.
-pub struct PinnedRegion {
+pub(crate) struct PinnedRegion {
     base: NonNull<u8>,
     len: usize,
     hooks: Mutex<Vec<DeregisterHook>>,
@@ -79,7 +76,7 @@ impl PinnedRegion {
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if `len == 0` or overflows page
     /// rounding, or the OS error if `VirtualAlloc` / `mmap` fails.
-    pub fn allocate(len: usize) -> io::Result<Self> {
+    pub(crate) fn allocate(len: usize) -> io::Result<Self> {
         if len == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "PinnedRegion length must be nonzero"));
         }
@@ -100,37 +97,32 @@ impl PinnedRegion {
     /// Returns the non-null base address of the committed region.
     #[must_use]
     #[inline]
-    pub const fn base(&self) -> NonNull<u8> {
+    pub(crate) const fn base(&self) -> NonNull<u8> {
         self.base
     }
 
     /// Returns the committed byte length of the region.
     #[must_use]
     #[inline]
-    pub const fn len(&self) -> usize {
+    pub(crate) const fn len(&self) -> usize {
         self.len
     }
 
-    /// Always returns `false` because a [`PinnedRegion`] is always nonzero in size.
-    #[must_use]
-    #[inline]
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
     /// Returns `(start_addr, end_addr)` as `[start, end)` half-open byte addresses.
+    #[cfg(test)]
     #[must_use]
     #[inline]
-    pub fn as_addr_range(&self) -> (usize, usize) {
+    pub(crate) fn as_addr_range(&self) -> (usize, usize) {
         let start = self.base.as_ptr().addr();
         (start, start + self.len)
     }
 
     /// Returns `true` if the byte range `[ptr, ptr + len)` lies completely within
     /// this region.
+    #[cfg(test)]
     #[must_use]
     #[inline]
-    pub fn contains(&self, ptr: *const u8, len: usize) -> bool {
+    pub(crate) fn contains(&self, ptr: *const u8, len: usize) -> bool {
         let (start, end) = self.as_addr_range();
         let addr = ptr.addr();
         addr >= start && addr.checked_add(len).is_some_and(|ptr_end| ptr_end <= end)
@@ -138,9 +130,10 @@ impl PinnedRegion {
 
     /// Returns the byte offset of `ptr` relative to [`Self::base()`], or `None`
     /// if `ptr` lies outside `[base, base + len)`.
+    #[cfg(test)]
     #[must_use]
     #[inline]
-    pub fn offset_of(&self, ptr: *const u8) -> Option<usize> {
+    pub(crate) fn offset_of(&self, ptr: *const u8) -> Option<usize> {
         let (start, end) = self.as_addr_range();
         let addr = ptr.addr();
         (addr >= start && addr < end).then(|| addr - start)
@@ -150,7 +143,7 @@ impl PinnedRegion {
     /// virtual memory is released back to the OS.
     ///
     /// Hooks run in LIFO order on drop.
-    pub fn add_deregister_hook(&self, hook: impl FnOnce(NonNull<u8>, usize) + Send + Sync + 'static) {
+    pub(crate) fn add_deregister_hook(&self, hook: impl FnOnce(NonNull<u8>, usize) + Send + Sync + 'static) {
         let mut guard = self.hooks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.push(Box::new(hook));
     }
@@ -253,12 +246,11 @@ impl PinnedSlabPoolInner {
     }
 }
 
-/// Lock-free fixed-slot pool backed by a single contiguous [`PinnedRegion`].
+/// Lock-free fixed-slot pool backed by a single contiguous OS-pinned region.
 ///
 /// Cloning a `PinnedSlabPool` is a single `Arc::clone` with no extra handle
-/// refcount atomics. The underlying [`PinnedRegion`] remains alive and mapped
-/// until every `PinnedSlabPool` handle, [`PinnedSlot`], and allocation using
-/// this pool has been dropped.
+/// refcount atomics. The underlying OS-pinned memory remains alive and mapped
+/// until every `PinnedSlabPool` handle and allocation using this pool has been dropped.
 ///
 /// Implements [`std::alloc::Allocator`]: requests fitting within
 /// `slot_size` and `slot_align` are served lock-free from the pinned slab;
@@ -283,13 +275,13 @@ impl fmt::Debug for PinnedSlabPool {
 impl PinnedSlabPool {
     /// Creates a new pinned slab pool with `slot_count` slots of `slot_size` bytes.
     ///
-    /// `slot_size` must be a power of two at least [`MIN_SLOT_SIZE`] (4 KiB),
+    /// `slot_size` must be a power of two at least 4096 bytes,
     /// and `slot_count` must be in `1..u32::MAX as usize`.
     ///
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] for invalid geometry, or an OS
-    /// allocation error if [`PinnedRegion::allocate`] fails.
+    /// allocation error if virtual memory allocation fails.
     pub fn new(slot_size: usize, slot_count: usize) -> io::Result<Self> {
         if !slot_size.is_power_of_two() || slot_size < MIN_SLOT_SIZE {
             return Err(io::Error::new(
@@ -347,14 +339,14 @@ impl PinnedSlabPool {
     /// Underlying contiguous OS-committed region.
     #[must_use]
     #[inline]
-    pub fn region(&self) -> &PinnedRegion {
+    pub(crate) fn region(&self) -> &PinnedRegion {
         &self.inner.region
     }
 
     /// Base pointer of the underlying pinned region.
     #[must_use]
     #[inline]
-    pub fn base(&self) -> NonNull<u8> {
+    pub(crate) fn base(&self) -> NonNull<u8> {
         self.inner.region.base()
     }
 
@@ -394,46 +386,35 @@ impl PinnedSlabPool {
     }
 
     /// Returns the base pointer of slot `index`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `index as usize >= self.slot_count()`.
     #[must_use]
     #[inline]
-    pub fn slot_ptr(&self, index: u32) -> NonNull<u8> {
+    pub(crate) fn slot_ptr(&self, index: u32) -> NonNull<u8> {
         assert!((index as usize) < self.inner.slot_count, "slot index out of bounds");
         self.inner.slot_ptr(index)
     }
 
     /// Returns the slot index containing `ptr`, or `None` if `ptr` is outside this pool.
+    #[cfg(test)]
     #[must_use]
     #[inline]
-    pub fn slot_index_of(&self, ptr: *const u8) -> Option<u32> {
+    pub(crate) fn slot_index_of(&self, ptr: *const u8) -> Option<u32> {
         self.inner.slot_index_of(ptr)
-    }
-
-    /// Registers a deregistration hook to run before the underlying region is unmapped.
-    pub fn add_deregister_hook(&self, hook: impl FnOnce(NonNull<u8>, usize) + Send + Sync + 'static) {
-        self.inner.region.add_deregister_hook(hook);
     }
 
     /// Acquires one exclusive [`PinnedSlot`] lock-free, or returns `None` if the
     /// pool is currently exhausted.
+    #[cfg(test)]
     #[must_use]
     #[inline]
-    pub fn try_acquire_slot(&self) -> Option<PinnedSlot> {
+    pub(crate) fn try_acquire_slot(&self) -> Option<PinnedSlot> {
         let index = self.inner.pop_slot_index()?;
         Some(PinnedSlot { pool: self.clone(), index })
     }
 
     /// Acquires one raw slot index lock-free without allocating or cloning an `Arc`.
-    ///
-    /// Intended for intrusive buffer rings (`RawBlockHeader`) that already keep
-    /// the [`PinnedSlabPool`] alive through a parent owner. Every acquired index
-    /// must be returned exactly once via [`Self::release_raw_index`].
     #[must_use]
     #[inline]
-    pub fn try_acquire_raw_index(&self) -> Option<u32> {
+    pub(crate) fn try_acquire_raw_index(&self) -> Option<u32> {
         self.inner.pop_slot_index()
     }
 
@@ -441,12 +422,11 @@ impl PinnedSlabPool {
     ///
     /// # Safety
     ///
-    /// `index` must have been acquired from this exact pool (via
-    /// [`Self::try_acquire_raw_index`] or [`PinnedSlot::into_raw`]), must not be
+    /// `index` must have been acquired from this exact pool, must not be
     /// aliased by any live reference or in-flight DMA operation, and must be
     /// released at most once per acquisition.
     #[inline]
-    pub unsafe fn release_raw_index(&self, index: u32) {
+    pub(crate) unsafe fn release_raw_index(&self, index: u32) {
         self.inner.push_slot_index(index);
     }
 
@@ -577,16 +557,20 @@ unsafe impl Allocator for PinnedSlabPool {
 /// Exclusively owned slot checked out from a [`PinnedSlabPool`].
 ///
 /// Automatically returns the slot to the pool's lock-free freelist on drop.
-pub struct PinnedSlot {
+#[cfg(test)]
+pub(crate) struct PinnedSlot {
     pool: PinnedSlabPool,
     index: u32,
 }
 
+#[cfg(test)]
 // SAFETY: `PinnedSlot` uniquely owns its slot memory and holds an `Arc`-backed `PinnedSlabPool`.
 unsafe impl Send for PinnedSlot {}
+#[cfg(test)]
 // SAFETY: Shared references do not allow mutating the slot contents.
 unsafe impl Sync for PinnedSlot {}
 
+#[cfg(test)]
 impl fmt::Debug for PinnedSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PinnedSlot")
@@ -598,84 +582,39 @@ impl fmt::Debug for PinnedSlot {
     }
 }
 
+#[cfg(test)]
 impl PinnedSlot {
-    /// Zero-based slot index within the owning [`PinnedSlabPool`].
-    #[must_use]
-    #[inline]
-    pub const fn index(&self) -> u32 {
-        self.index
-    }
-
     /// Byte length of this slot.
     #[must_use]
     #[inline]
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.pool.slot_size()
-    }
-
-    /// Always `false` because slot size is at least [`MIN_SLOT_SIZE`].
-    #[must_use]
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     /// Non-null base pointer to the slot's memory.
     #[must_use]
     #[inline]
-    pub fn as_non_null(&self) -> NonNull<u8> {
+    fn as_non_null(&self) -> NonNull<u8> {
         self.pool.inner.slot_ptr(self.index)
-    }
-
-    /// Const raw pointer to the slot's memory.
-    #[must_use]
-    #[inline]
-    pub fn as_ptr(&self) -> *const u8 {
-        self.as_non_null().as_ptr()
     }
 
     /// Mutable raw pointer to the slot's memory.
     #[must_use]
     #[inline]
-    pub fn as_mut_ptr(&self) -> *mut u8 {
+    fn as_mut_ptr(&self) -> *mut u8 {
         self.as_non_null().as_ptr()
-    }
-
-    /// Byte offset of this slot from the start of the [`PinnedRegion`].
-    #[must_use]
-    #[inline]
-    pub fn offset_in_region(&self) -> usize {
-        (self.index as usize) << self.pool.inner.slot_shift
-    }
-
-    /// Reference to the owning [`PinnedSlabPool`].
-    #[must_use]
-    #[inline]
-    pub const fn pool(&self) -> &PinnedSlabPool {
-        &self.pool
     }
 
     /// Mutable uninitialized byte slice view over the slot.
     #[must_use]
     #[inline]
-    pub fn as_slice_mut(&mut self) -> &mut [MaybeUninit<u8>] {
+    fn as_slice_mut(&mut self) -> &mut [MaybeUninit<u8>] {
         // SAFETY: `&mut self` grants exclusive access to the entire `slot_size` region.
         unsafe { slice::from_raw_parts_mut(self.as_mut_ptr().cast::<MaybeUninit<u8>>(), self.len()) }
     }
-
-    /// Consumes this RAII handle without releasing the slot, returning `(pool, index)`.
-    ///
-    /// The caller becomes responsible for calling [`PinnedSlabPool::release_raw_index`]
-    /// once the slot is no longer in use.
-    #[must_use]
-    pub fn into_raw(self) -> (PinnedSlabPool, u32) {
-        let manual = std::mem::ManuallyDrop::new(self);
-        // SAFETY: `manual` will not be dropped, so reading `pool` out transfers ownership once.
-        let pool = unsafe { std::ptr::read(&raw const manual.pool) };
-        (pool, manual.index)
-    }
 }
 
+#[cfg(test)]
 impl Drop for PinnedSlot {
     fn drop(&mut self) {
         self.pool.inner.push_slot_index(self.index);

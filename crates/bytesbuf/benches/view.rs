@@ -49,11 +49,7 @@ fn entrypoint(c: &mut Criterion) {
     });
 
     group.bench_function("get_u32_le_drain", |b| {
-        b.iter_batched_ref(
-            || many_view.clone(),
-            |v| black_box(v.get_u32_le()),
-            BatchSize::SmallInput,
-        );
+        b.iter_batched_ref(|| many_view.clone(), |v| black_box(v.get_u32_le()), BatchSize::SmallInput);
     });
 
     group.finish();

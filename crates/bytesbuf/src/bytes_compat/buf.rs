@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use alloc::alloc::Allocator;
+use std_alloc::alloc::Allocator;
 
 use bytes::BufMut;
 use bytes::buf::UninitSlice;

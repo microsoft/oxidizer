@@ -18,7 +18,9 @@ mod read_futures {
     use std::{fmt, task};
 
     use bytesbuf::{BytesBuf, BytesView};
-    use bytesbuf_io::{Read, ReadAsFuturesStream, ReadExt};
+    use bytesbuf_io::Read;
+    use bytesbuf_io::ext::ReadExt;
+    use bytesbuf_io::futures::ReadAsFuturesStream;
     use futures::{Stream, StreamExt};
     use new_zealand::nz;
     use testing_aids::{YieldFuture, async_test};

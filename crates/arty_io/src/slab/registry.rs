@@ -5,6 +5,11 @@
 //! I/O locking for registered-buffer transports (Winsock RIO, Windows `IoRing`,
 //! Linux `io_uring`).
 
+#![allow(
+    dead_code,
+    reason = "cross-platform internal slab registry; some helpers are used only by Linux/tests"
+)]
+
 use std::cell::UnsafeCell;
 use std::fmt;
 use std::mem::MaybeUninit;
@@ -19,11 +24,11 @@ use smallvec::SmallVec;
 ///
 /// A fixed inline array lets the hot-path lookup avoid locks, atomics beyond
 /// one `Acquire` load, and heap indirections.
-pub const MAX_REGISTERED_SLABS: usize = 16;
+pub(crate) const MAX_REGISTERED_SLABS: usize = 16;
 
 /// Result of matching a byte slice `(ptr, len)` against a registered slab.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SlabMatch<M: Copy> {
+pub(crate) struct SlabMatch<M: Copy> {
     /// Backend registration metadata (e.g., `RIO_BUFFERID`, `IoRing` index, `io_uring` index).
     pub meta: M,
     /// Index of the slab entry within the [`SlabRegistry`].
@@ -71,7 +76,7 @@ impl<M: Copy + Send + Sync + 'static> SlabEntry<M> {
 /// zero knowledge inside `bytesbuf`: any `BytesView` or `BytesBuf` slice whose
 /// address falls inside a registered region is recognized in ~1–2 ns via two
 /// integer comparisons (`addr.wrapping_sub(base) < len`).
-pub struct SlabRegistry<M: Copy + Send + Sync + 'static> {
+pub(crate) struct SlabRegistry<M: Copy + Send + Sync + 'static> {
     count: AtomicUsize,
     write_lock: Mutex<()>,
     entries: [UnsafeCell<MaybeUninit<SlabEntry<M>>>; MAX_REGISTERED_SLABS],
@@ -102,7 +107,7 @@ impl<M: Copy + Send + Sync + 'static> Default for SlabRegistry<M> {
 impl<M: Copy + Send + Sync + 'static> SlabRegistry<M> {
     /// Creates an empty slab registry.
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             count: AtomicUsize::new(0),
             write_lock: Mutex::new(()),
@@ -115,7 +120,7 @@ impl<M: Copy + Send + Sync + 'static> SlabRegistry<M> {
     /// Returns the assigned slab index, or `None` if [`MAX_REGISTERED_SLABS`] is
     /// already reached.
     #[must_use]
-    pub fn register_pool(&self, pool: &PinnedSlabPool, meta: M) -> Option<usize> {
+    pub(crate) fn register_pool(&self, pool: &PinnedSlabPool, meta: M) -> Option<usize> {
         let base = pool.base().as_ptr().addr();
         let len = pool.len();
         let slot_size = pool.slot_size();
@@ -129,7 +134,7 @@ impl<M: Copy + Send + Sync + 'static> SlabRegistry<M> {
     ///
     /// Panics if `slot_size == 0`.
     #[must_use]
-    pub fn register_region(&self, region: &Arc<PinnedRegion>, slot_size: usize, meta: M) -> Option<usize> {
+    pub(crate) fn register_region(&self, region: &Arc<PinnedRegion>, slot_size: usize, meta: M) -> Option<usize> {
         assert!(slot_size > 0, "slot_size must be positive");
         let base = region.base().as_ptr().addr();
         let len = region.len();
@@ -169,14 +174,14 @@ impl<M: Copy + Send + Sync + 'static> SlabRegistry<M> {
     /// Returns the number of registered slabs.
     #[must_use]
     #[inline]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.count.load(Ordering::Acquire)
     }
 
     /// Returns `true` if no slabs are registered.
     #[must_use]
     #[inline]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
@@ -201,7 +206,7 @@ impl<M: Copy + Send + Sync + 'static> SlabRegistry<M> {
     /// over inline entries (typically 1–4 entries in L1 cache).
     #[must_use]
     #[inline]
-    pub fn lookup(&self, ptr: *const u8, len: usize) -> Option<SlabMatch<M>> {
+    pub(crate) fn lookup(&self, ptr: *const u8, len: usize) -> Option<SlabMatch<M>> {
         let count = self.count.load(Ordering::Acquire);
         let addr = ptr.addr();
         for slab_index in 0..count {
@@ -237,7 +242,7 @@ impl<M: Copy + Send + Sync + 'static> SlabRegistry<M> {
     /// returned [`BorrowedSlotLock`] guards. Drivers achieve this by retaining
     /// `Arc<SlabRegistry<M>>` until all in-flight I/O operations drain.
     #[inline]
-    pub unsafe fn try_lock_borrowed(&self, m: SlabMatch<M>) -> Option<SmallVec<[BorrowedSlotLock; 4]>> {
+    pub(crate) unsafe fn try_lock_borrowed(&self, m: SlabMatch<M>) -> Option<SmallVec<[BorrowedSlotLock; 4]>> {
         debug_assert!(m.slab_index < self.count.load(Ordering::Acquire));
         // SAFETY: `m.slab_index` came from `lookup` on this registry.
         let entry = unsafe { self.entry_ref(m.slab_index) };
@@ -257,7 +262,7 @@ impl<M: Copy + Send + Sync + 'static> SlabRegistry<M> {
     /// Safe `'static` version of [`try_lock_borrowed`](Self::try_lock_borrowed)
     /// that clones `registry` into each [`OwnedSlotLock`].
     #[inline]
-    pub fn try_lock_owned(registry: &Arc<Self>, m: SlabMatch<M>) -> Option<SmallVec<[OwnedSlotLock<M>; 4]>> {
+    pub(crate) fn try_lock_owned(registry: &Arc<Self>, m: SlabMatch<M>) -> Option<SmallVec<[OwnedSlotLock<M>; 4]>> {
         debug_assert!(m.slab_index < registry.count.load(Ordering::Acquire));
         // SAFETY: `m.slab_index` came from `lookup` on this registry.
         let entry = unsafe { registry.entry_ref(m.slab_index) };
@@ -297,7 +302,7 @@ impl<M: Copy + Send + Sync + 'static> Drop for SlabRegistry<M> {
 /// on drop, zero refcount traffic), while keeping all lock state out of
 /// `bytesbuf`.
 #[derive(Debug)]
-pub struct BorrowedSlotLock {
+pub(crate) struct BorrowedSlotLock {
     lock: *const AtomicBool,
 }
 
@@ -319,7 +324,7 @@ impl Drop for BorrowedSlotLock {
 
 /// Safe `'static` RAII exclusive lock guard holding a strong reference to its
 /// owning [`SlabRegistry`].
-pub struct OwnedSlotLock<M: Copy + Send + Sync + 'static> {
+pub(crate) struct OwnedSlotLock<M: Copy + Send + Sync + 'static> {
     registry: Arc<SlabRegistry<M>>,
     slab_index: usize,
     slot_index: usize,

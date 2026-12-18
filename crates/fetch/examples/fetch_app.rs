@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 use fetch::HttpClient;
 use fetch::tls::TlsOptions;
 use observed::Sink;

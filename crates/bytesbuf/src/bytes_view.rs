@@ -1,22 +1,23 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use alloc::alloc::Allocator;
-#[cfg(not(any(test, feature = "std")))]
-use alloc::vec::Vec;
 use core::hash::{Hash, Hasher};
 use core::iter::{self, FusedIterator};
 use core::num::NonZero;
 use core::ops::{Bound, RangeBounds};
 use core::ptr::NonNull;
+use std_alloc::alloc::Allocator;
+#[cfg(not(any(test, feature = "std")))]
+use std_alloc::vec::Vec;
 
 #[cfg(any(test, feature = "std"))]
 use nm::{Event, Magnitude};
 use smallvec::SmallVec;
 
 use crate::block::{BlockHandle, BlockSize, RawBlockHeader, box_owner_slice, box_raw_owner};
+use crate::memory_guard::MemoryGuard;
 use crate::telemetry::BufferIdentity;
-use crate::{BytesBuf, MAX_INLINE_SPANS, MemoryGuard, Span};
+use crate::{BytesBuf, MAX_INLINE_SPANS, Span};
 
 /// A non-generic, `'static`, zero-copy immutable view over a sequence of bytes.
 ///
@@ -80,7 +81,7 @@ impl BytesView {
         unsafe { Self::from_handle_slices(BlockHandle::static_handle(), ptr, bytes.len()) }
     }
 
-    /// Creates a view by copying `bytes` into a fresh [`alloc::alloc::Global`]-backed allocation.
+    /// Creates a view by copying `bytes` into a fresh `Global`-backed allocation.
     #[must_use]
     #[inline]
     pub fn copied_from_slice(bytes: &[u8]) -> Self {
@@ -245,11 +246,7 @@ impl BytesView {
         I: IntoIterator<Item = Self>,
         <I as IntoIterator>::IntoIter: iter::DoubleEndedIterator,
     {
-        let spans_reversed: SmallVec<_> = views
-            .into_iter()
-            .rev()
-            .flat_map(|view| view.spans_reversed)
-            .collect();
+        let spans_reversed: SmallVec<_> = views.into_iter().rev().flat_map(|view| view.spans_reversed).collect();
         Self::from_spans_reversed(spans_reversed)
     }
 
@@ -324,10 +321,7 @@ impl BytesView {
         if let Some(first) = self.spans_reversed.last()
             && required_len <= first.len() as usize
         {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "required_len <= first.len() <= BlockSize::MAX"
-            )]
+            #[expect(clippy::cast_possible_truncation, reason = "required_len <= first.len() <= BlockSize::MAX")]
             let (start, end) = (bytes_until_range as BlockSize, required_len as BlockSize);
             let mut spans_reversed = SmallVec::with_capacity(1);
             spans_reversed.push(first.slice(start..end));
@@ -360,21 +354,17 @@ impl BytesView {
                 }
 
                 bytes_to_leave_in_last_relevant_span = bytes_in_span;
-                let skip_bs: BlockSize = pass1_bytes_until_range
-                    .try_into()
-                    .expect("offset inside span fits BlockSize");
+                let skip_bs: BlockSize = pass1_bytes_until_range.try_into().expect("offset inside span fits BlockSize");
 
                 if pass1_bytes_until_range != 0 {
                     bytes_to_skip_in_first_relevant_span = skip_bs;
-                    bytes_to_leave_in_last_relevant_span = bytes_to_leave_in_last_relevant_span
-                        .checked_sub(skip_bs)
-                        .expect("skip within span");
+                    bytes_to_leave_in_last_relevant_span =
+                        bytes_to_leave_in_last_relevant_span.checked_sub(skip_bs).expect("skip within span");
                 }
 
                 #[expect(clippy::cast_possible_truncation, reason = "guarded by min() with BlockSize")]
                 let relevant_bytes_in_span =
-                    ((bytes_in_span.checked_sub(skip_bs).expect("skip within span") as usize).min(pass1_bytes_in_range))
-                        as BlockSize;
+                    ((bytes_in_span.checked_sub(skip_bs).expect("skip within span") as usize).min(pass1_bytes_in_range)) as BlockSize;
 
                 bytes_to_leave_in_last_relevant_span = bytes_to_leave_in_last_relevant_span
                     .checked_sub(relevant_bytes_in_span)
@@ -410,21 +400,15 @@ impl BytesView {
             let is_first_span = bytes_remaining_in_range <= max_take as usize;
 
             if is_first_span && bytes_to_skip_in_first_relevant_span > 0 {
-                let remainder_in_span = usable
-                    .checked_sub(bytes_to_skip_in_first_relevant_span)
-                    .expect("skip within span");
+                let remainder_in_span = usable.checked_sub(bytes_to_skip_in_first_relevant_span).expect("skip within span");
                 max_take = max_take.min(remainder_in_span);
-                bytes_remaining_in_range = bytes_remaining_in_range
-                    .checked_sub(max_take as usize)
-                    .expect("guarded by min()");
+                bytes_remaining_in_range = bytes_remaining_in_range.checked_sub(max_take as usize).expect("guarded by min()");
                 let start = bytes_to_skip_in_first_relevant_span;
                 let end = start.checked_add(max_take).expect("slice end within BlockSize");
                 bytes_to_skip_in_first_relevant_span = 0;
                 slice_spans.push(span.slice(start..end));
             } else {
-                bytes_remaining_in_range = bytes_remaining_in_range
-                    .checked_sub(max_take as usize)
-                    .expect("guarded by min()");
+                bytes_remaining_in_range = bytes_remaining_in_range.checked_sub(max_take as usize).expect("guarded by min()");
                 slice_spans.push(span.slice(0..max_take));
             }
         }
@@ -457,8 +441,8 @@ impl BytesView {
 
     /// Iterates over all contiguous byte slices in logical order.
     #[inline]
-    pub fn slices(&self) -> BytesViewSlices<'_> {
-        BytesViewSlices::new(self)
+    pub fn slices(&self) -> Slices<'_> {
+        Slices::new(self)
     }
 
     /// Copies all bytes into a new [`Vec<u8>`].
@@ -477,10 +461,7 @@ impl BytesView {
     ///
     /// Panics if `count > self.len()`.
     pub fn advance(&mut self, mut count: usize) {
-        self.len = self
-            .len
-            .checked_sub(count)
-            .expect("attempted to advance past end of the view");
+        self.len = self.len.checked_sub(count).expect("attempted to advance past end of the view");
 
         while count > 0 {
             let front = self
@@ -568,15 +549,11 @@ impl PartialEq for BytesView {
             let self_span: &[u8] = &self.spans_reversed[self_span_idx - 1];
             let other_span: &[u8] = &other.spans_reversed[other_span_idx - 1];
 
-            let self_slice = self_span
-                .get(self_offset..)
-                .expect("offset always stays within span length");
-            let other_slice = other_span
-                .get(other_offset..)
-                .expect("offset always stays within span length");
+            let self_slice = self_span.get(self_offset..).expect("offset always stays within span length");
+            let other_slice = other_span.get(other_offset..).expect("offset always stays within span length");
 
-            let comparison_len = NonZero::new(self_slice.len().min(other_slice.len()))
-                .expect("nonempty views always yield nonempty slices");
+            let comparison_len =
+                NonZero::new(self_slice.len().min(other_slice.len())).expect("nonempty views always yield nonempty slices");
 
             if self_slice.get(..comparison_len.get()).expect("guarded by min()")
                 != other_slice.get(..comparison_len.get()).expect("guarded by min()")
@@ -706,11 +683,11 @@ impl Hash for BytesView {
 /// Iterator over the contiguous byte slices of a [`BytesView`] in logical order.
 #[must_use]
 #[derive(Debug, Clone)]
-pub struct BytesViewSlices<'s> {
+pub struct Slices<'s> {
     spans: &'s [Span],
 }
 
-impl<'s> BytesViewSlices<'s> {
+impl<'s> Slices<'s> {
     #[inline]
     pub(crate) fn new(view: &'s BytesView) -> Self {
         Self {
@@ -719,7 +696,7 @@ impl<'s> BytesViewSlices<'s> {
     }
 }
 
-impl<'s> Iterator for BytesViewSlices<'s> {
+impl<'s> Iterator for Slices<'s> {
     type Item = &'s [u8];
 
     #[inline]
@@ -736,7 +713,7 @@ impl<'s> Iterator for BytesViewSlices<'s> {
     }
 }
 
-impl DoubleEndedIterator for BytesViewSlices<'_> {
+impl DoubleEndedIterator for Slices<'_> {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         let (first, rest) = self.spans.split_first()?;
@@ -745,14 +722,14 @@ impl DoubleEndedIterator for BytesViewSlices<'_> {
     }
 }
 
-impl ExactSizeIterator for BytesViewSlices<'_> {
+impl ExactSizeIterator for Slices<'_> {
     #[inline]
     fn len(&self) -> usize {
         self.spans.len()
     }
 }
 
-impl FusedIterator for BytesViewSlices<'_> {}
+impl FusedIterator for Slices<'_> {}
 
 #[cfg(any(test, feature = "std"))]
 const SPAN_COUNT_BUCKETS: &[Magnitude] = &[0, 1, 2, 4, 8, 16, 32];

@@ -17,7 +17,7 @@ use crate::arch::mio_readiness::{MioTcpListener, MioTcpReadHalf, MioTcpStream, M
 use crate::arch::windows::iocp::{IocpConcurrentReader, IocpTcpListener, IocpTcpReadHalf, IocpTcpStream, IocpTcpWriteHalf};
 #[cfg(windows)]
 use crate::arch::windows::rio::{RioConcurrentReader, RioTcpListener, RioTcpReadHalf, RioTcpStream, RioTcpWriteHalf};
-use crate::config::{DEFAULT_READ_CHUNK_SIZE, NetBackend};
+use crate::config_impl::{DEFAULT_READ_CHUNK_SIZE, NetBackend};
 use crate::slab::RecvPool;
 
 #[derive(Debug)]
@@ -69,7 +69,7 @@ fn resolve_net_backend(cx: &Context, requested: NetBackend) -> io::Result<NetBac
     if requested != NetBackend::Auto {
         return Ok(requested);
     }
-    Ok(crate::active_backends(cx)?.net)
+    Ok(crate::config::active_backends(cx)?.net)
 }
 
 /// Unified async TCP listener.

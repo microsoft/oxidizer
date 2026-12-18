@@ -9,7 +9,7 @@ use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use arty_io::slab::{PinnedSlabPool, RecvPool, SlabRegistry};
+use arty_io::pool::{PinnedSlabPool, RecvPool};
 use bytes::BytesMut;
 use bytesbuf::BytesBuf;
 
@@ -45,8 +45,6 @@ pub(crate) fn run(alloc_label: &str) {
 
     let slab_64k = PinnedSlabPool::new(64 * 1024, 256).unwrap();
     let recv_64k = RecvPool::new(slab_64k.clone());
-    let registry = Arc::new(SlabRegistry::<u32>::new());
-    let _ = registry.register_pool(&slab_64k, 7).unwrap();
 
     println!(
         "\n{:<10} {:>12} {:>14} {:>14} {:>14} {:>12}",
@@ -145,23 +143,6 @@ pub(crate) fn run(alloc_label: &str) {
         };
         println!("  reserve+drop {label:<6}: BytesBuf<Global> = {g:>7.1} ns | registered: {r}");
     }
-
-    // SlabRegistry lookup + exclusive lock roundtrip
-    let mut sample_buf = recv_64k.try_acquire_buf().unwrap();
-    let sample_ptr = sample_buf.first_unfilled_slice().as_ptr().cast::<u8>();
-    let lookup_ns = measure_ns(2_000_000, || {
-        let m = registry.lookup(black_box(sample_ptr), black_box(4096));
-        black_box(m);
-    });
-    let lookup_lock_ns = measure_ns(1_000_000, || {
-        let m = registry.lookup(black_box(sample_ptr), black_box(4096)).unwrap();
-        // SAFETY: `registry` outlives the guard in this closure.
-        let lock = unsafe { registry.try_lock_borrowed(m) }.unwrap();
-        black_box(lock);
-    });
-    drop(sample_buf);
-    println!("  SlabRegistry::lookup           = {lookup_ns:.2} ns/op");
-    println!("  SlabRegistry::lookup+try_lock  = {lookup_lock_ns:.2} ns/op (per-slot AtomicBool CAS + unlock)");
 
     // Batch-32 (exercises Snmalloc CommittedCache delayed decommit for large blocks!)
     println!("\n--- Batch-32 (32 live buffers -> freeze -> drop all 32) ---");

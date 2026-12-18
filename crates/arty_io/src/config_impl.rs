@@ -6,14 +6,14 @@
 use std::fmt;
 
 /// Default read chunk size when receiving into non-pooled buffers.
-pub const DEFAULT_READ_CHUNK_SIZE: usize = 64 * 1024;
+pub(crate) const DEFAULT_READ_CHUNK_SIZE: usize = 64 * 1024;
 
 /// Selects which network I/O backend to use.
 ///
 /// The default is [`NetBackend::Auto`], which selects the best general-purpose
 /// backend for the host OS at runtime without non-additive Cargo features:
 /// - **Windows**: Native Win32 IOCP by default, with Winsock RIO multiplexed on
-///   the exact same primary IOCP port when requested per socket or via [`configure`](crate::configure).
+///   the exact same primary IOCP port when requested per socket or via [`configure`](crate::config::configure).
 /// - **Linux**: Native `io_uring` when `io_uring_setup` succeeds at runtime,
 ///   automatically falling back to `epoll` (`arty_mio`) in restricted containers or older kernels.
 /// - **macOS / BSD**: `kqueue` (`arty_mio`).
@@ -70,7 +70,7 @@ pub enum DirectIo {
     Require,
 }
 
-/// Controls the shared [`PinnedSlabPool`](crate::slab::PinnedSlabPool) backing
+/// Controls the shared [`PinnedSlabPool`](crate::pool::PinnedSlabPool) backing
 /// registered zero-copy backends (RIO, `IoRing`, `io_uring`) and `RecvPool`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SlabConfig {
@@ -89,15 +89,15 @@ impl Default for SlabConfig {
     }
 }
 
-/// Optional runtime-wide configuration passed to [`crate::configure`].
+/// Optional runtime-wide configuration passed to [`crate::config::configure`].
 ///
-/// Calling [`crate::configure`] is completely optional — if omitted, `arty_io`
+/// Calling [`crate::config::configure`] is completely optional — if omitted, `arty_io`
 /// uses [`IoConfig::default()`] (`NetBackend::Auto`, `FileBackend::Auto`, 256 × 64 KiB slab).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct IoConfig {
     /// Default network backend for endpoints that do not specify `.backend(...)`.
     pub net: NetBackend,
-    /// Default file backend for [`File::open`](crate::File::open).
+    /// Default file backend for [`File::open`](crate::fs::File::open).
     pub file: FileBackend,
     /// Shared pinned slab pool geometry for registered backends and `RecvPool`.
     pub slab: SlabConfig,

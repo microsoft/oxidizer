@@ -26,7 +26,7 @@ pub trait WriteExt: Write {
     /// # use bytesbuf_io::testing::Null;
     /// use std::convert::Infallible;
     ///
-    /// use bytesbuf_io::WriteExt;
+    /// use bytesbuf_io::ext::WriteExt;
     ///
     /// # fn get_sink() -> Null { Null::new() }
     /// let mut sink = get_sink();

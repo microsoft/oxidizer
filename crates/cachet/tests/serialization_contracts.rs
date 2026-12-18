@@ -14,7 +14,8 @@ mod serialization {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use bytesbuf::{BytesView, DynAllocator};
+    use bytesbuf::BytesView;
+    use bytesbuf::alloc::DynAllocator;
     use cachet::{Cache, CacheEntry, CacheOp, CacheTier, Error};
     use cachet_tier::MockCache;
     use serde::{Deserialize, Serialize};

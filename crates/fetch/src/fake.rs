@@ -8,7 +8,7 @@
 //!
 //! This module re-exports [`FakeHandler`] for canned responses.
 
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 #[doc(no_inline)]
 pub use http_extensions::FakeHandler;
 use observed::Sink;

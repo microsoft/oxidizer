@@ -7,8 +7,8 @@ use bytesbuf::BytesView;
 
 /// Allows asynchronous writing of immutable [`BytesView`] byte sequences.
 ///
-/// For dynamic dispatch (`dyn Write` / `dyn Read + Write`), see [`DynWrite`](crate::DynWrite),
-/// [`DynWriter`](crate::DynWriter), and [`DynStream`](crate::DynStream).
+/// For dynamic dispatch (`dyn Write` / `dyn Read + Write`), see [`DynWrite`](crate::dynamic::DynWrite),
+/// [`DynWriter`](crate::dynamic::DynWriter), and [`DynStream`](crate::dynamic::DynStream).
 #[trait_variant::make(Send)]
 pub trait Write: Debug {
     /// Type used to signal errors by the implementation of this trait.

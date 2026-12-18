@@ -15,7 +15,7 @@ use crate::arch::mio_readiness::MioUdpSocket;
 use crate::arch::windows::iocp::IocpUdpSocket;
 #[cfg(windows)]
 use crate::arch::windows::rio::RioUdpSocket;
-use crate::config::NetBackend;
+use crate::config_impl::NetBackend;
 use crate::slab::RecvPool;
 
 #[derive(Debug)]
@@ -59,7 +59,7 @@ impl UdpSocketBuilder<'_> {
     /// Binds the UDP socket on `addr`.
     pub fn bind(self, addr: SocketAddr) -> io::Result<UdpSocket> {
         let backend = if self.backend == NetBackend::Auto {
-            crate::active_backends(self.cx)?.net
+            crate::config::active_backends(self.cx)?.net
         } else {
             self.backend
         };

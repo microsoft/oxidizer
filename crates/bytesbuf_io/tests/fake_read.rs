@@ -8,8 +8,9 @@
 #[cfg(feature = "test-util")]
 mod testing_fake_read {
     use bytesbuf::{BytesBuf, BytesView};
+    use bytesbuf_io::Read;
+    use bytesbuf_io::ext::ReadExt;
     use bytesbuf_io::testing::FakeRead;
-    use bytesbuf_io::{Read, ReadExt};
     use new_zealand::nz;
     use testing_aids::async_test;
 

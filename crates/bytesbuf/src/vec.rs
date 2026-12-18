@@ -2,11 +2,11 @@
 // Licensed under the MIT License.
 
 #[cfg(not(any(test, feature = "std")))]
-use alloc::boxed::Box;
+use std_alloc::boxed::Box;
 #[cfg(not(any(test, feature = "std")))]
-use alloc::string::String;
+use std_alloc::string::String;
 #[cfg(not(any(test, feature = "std")))]
-use alloc::vec::Vec;
+use std_alloc::vec::Vec;
 
 use crate::BytesView;
 

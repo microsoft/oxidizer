@@ -9,7 +9,7 @@ use bytesbuf::{BytesBuf, BytesView};
 
 use crate::Read;
 #[cfg(any(test, feature = "futures-stream"))]
-use crate::ReadAsFuturesStream;
+use crate::futures::ReadAsFuturesStream;
 
 /// Universal convenience methods built on top of [`Read`].
 ///
@@ -17,13 +17,13 @@ use crate::ReadAsFuturesStream;
 #[trait_variant::make(Send)]
 pub trait ReadExt: Read {
     /// Reads at most `len` bytes into a new buffer.
-    async fn read_at_most(&mut self, len: usize) -> crate::Result<BytesView>;
+    async fn read_at_most(&mut self, len: usize) -> Result<BytesView, crate::Error>;
 
     /// Reads exactly `len` bytes into a new buffer.
-    async fn read_exactly(&mut self, len: usize) -> crate::Result<BytesView>;
+    async fn read_exactly(&mut self, len: usize) -> Result<BytesView, crate::Error>;
 
     /// Conditionally reads at most `len` bytes into a new buffer.
-    async fn read_at_most_while<F>(&mut self, len: usize, inspect_fn: F) -> crate::Result<(BytesView, BytesBuf)>
+    async fn read_at_most_while<F>(&mut self, len: usize, inspect_fn: F) -> Result<(BytesView, BytesBuf), crate::Error>
     where
         F: FnMut(BytesView) -> ReadInspectDecision + Send;
 
@@ -37,7 +37,7 @@ pub trait ReadExt: Read {
         len: usize,
         into: BytesBuf<A>,
         inspect_fn: F,
-    ) -> crate::Result<(BytesView, BytesBuf<A>)>
+    ) -> Result<(BytesView, BytesBuf<A>), crate::Error>
     where
         A: Allocator + Clone + Send + 'static,
         F: FnMut(BytesView) -> ReadInspectDecision + Send;
@@ -53,14 +53,14 @@ impl<T> ReadExt for T
 where
     T: Read + ?Sized,
 {
-    async fn read_at_most(&mut self, len: usize) -> crate::Result<BytesView> {
+    async fn read_at_most(&mut self, len: usize) -> Result<BytesView, crate::Error> {
         self.read_at_most_into(len, BytesBuf::new())
             .await
             .map(|(_bytes_read, buffer)| buffer.into_view())
             .map_err(crate::Error::caused_by)
     }
 
-    async fn read_exactly(&mut self, len: usize) -> crate::Result<BytesView> {
+    async fn read_exactly(&mut self, len: usize) -> Result<BytesView, crate::Error> {
         let mut buffer = BytesBuf::new();
 
         while buffer.len() < len {
@@ -80,7 +80,7 @@ where
         Ok(buffer.into_view())
     }
 
-    async fn read_at_most_while<F>(&mut self, len: usize, inspect_fn: F) -> crate::Result<(BytesView, BytesBuf)>
+    async fn read_at_most_while<F>(&mut self, len: usize, inspect_fn: F) -> Result<(BytesView, BytesBuf), crate::Error>
     where
         F: FnMut(BytesView) -> ReadInspectDecision + Send,
     {
@@ -92,7 +92,7 @@ where
         len: usize,
         mut into: BytesBuf<A>,
         mut inspect_fn: F,
-    ) -> crate::Result<(BytesView, BytesBuf<A>)>
+    ) -> Result<(BytesView, BytesBuf<A>), crate::Error>
     where
         A: Allocator + Clone + Send + 'static,
         F: FnMut(BytesView) -> ReadInspectDecision + Send,

@@ -4,7 +4,8 @@
 use std::mem::MaybeUninit;
 use std::num::{NonZeroU64, NonZeroUsize};
 
-use bytesbuf::{BytesBuf, BytesView, DynAllocator};
+use bytesbuf::alloc::DynAllocator;
+use bytesbuf::{BytesBuf, BytesView};
 
 use crate::core::{Destination, Output};
 use crate::error::{Error, Result};

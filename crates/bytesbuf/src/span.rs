@@ -1,10 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use alloc::format;
 use core::ops::{Bound, Deref, RangeBounds};
 use core::ptr::NonNull;
 use core::{fmt, slice};
+use std_alloc::format;
 
 use crate::block::{BlockHandle, BlockSize};
 

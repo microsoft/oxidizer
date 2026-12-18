@@ -1,22 +1,23 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use alloc::alloc::{Allocator, Global};
-use alloc::format;
-#[cfg(not(any(test, feature = "std")))]
-use alloc::string::ToString;
-#[cfg(not(any(test, feature = "std")))]
-use alloc::vec::Vec;
 use core::any::type_name;
 use core::mem::{self, MaybeUninit};
 use core::num::NonZero;
 use core::ptr::{self, NonNull};
+use std_alloc::alloc::{Allocator, Global};
+use std_alloc::format;
+#[cfg(not(any(test, feature = "std")))]
+use std_alloc::string::ToString;
+#[cfg(not(any(test, feature = "std")))]
+use std_alloc::vec::Vec;
 
 use smallvec::SmallVec;
 
 use crate::block::{BlockHandle, BlockSize, RawBlockHeader, allocate_span_builder, box_raw_owner};
+use crate::memory_guard::MemoryGuard;
 use crate::telemetry::BufferIdentity;
-use crate::{BytesView, MAX_INLINE_SPANS, MemoryGuard, Span, SpanBuilder};
+use crate::{BytesView, MAX_INLINE_SPANS, Span, SpanBuilder};
 
 /// Minimum default alignment for standard allocations.
 const DEFAULT_ALIGN: usize = 16;
@@ -386,8 +387,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         if min_contiguous == 0 || self.first_unfilled_len() >= min_contiguous {
             return;
         }
-        let cap_u32 = BlockSize::try_from(min_contiguous)
-            .expect("reserve_contiguous requires min_contiguous <= u32::MAX");
+        let cap_u32 = BlockSize::try_from(min_contiguous).expect("reserve_contiguous requires min_contiguous <= u32::MAX");
         let cap_nz = NonZero::new(cap_u32).expect("checked nonzero above");
         self.push_front_builder(allocate_span_builder(cap_nz, DEFAULT_ALIGN, alloc));
     }
@@ -410,8 +410,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
                 return;
             }
         }
-        let cap_u32 = BlockSize::try_from(min_bytes)
-            .expect("reserve_aligned requires min_bytes <= u32::MAX");
+        let cap_u32 = BlockSize::try_from(min_bytes).expect("reserve_aligned requires min_bytes <= u32::MAX");
         let cap_nz = NonZero::new(cap_u32).expect("checked nonzero above");
         self.push_front_builder(allocate_span_builder(cap_nz, align, alloc));
     }
@@ -425,10 +424,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     /// as the new logical front (`.last()` of `span_builders_reversed`).
     fn push_front_builder(&mut self, builder: SpanBuilder) {
         let added = builder.remaining_capacity();
-        let new_available = self
-            .available
-            .checked_add(added)
-            .expect("buffer capacity cannot exceed usize::MAX");
+        let new_available = self.available.checked_add(added).expect("buffer capacity cannot exceed usize::MAX");
         assert_capacity_within_bounds(self.len, new_available);
 
         if let Some(unfrozen) = self.span_builders_reversed.last().and_then(|b| NonZero::new(b.len())) {
@@ -439,13 +435,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     }
 
     #[cold]
-    fn reserve_deficit_in<B: Allocator + Clone + Send + 'static>(
-        &mut self,
-        deficit: usize,
-        align: usize,
-        alloc: &B,
-        geometric: bool,
-    ) {
+    fn reserve_deficit_in<B: Allocator + Clone + Send + 'static>(&mut self, deficit: usize, align: usize, alloc: &B, geometric: bool) {
         let mut target = if geometric && self.capacity() > 0 {
             deficit.max(self.capacity().min(MAX_GROWTH_STEP))
         } else {
@@ -461,17 +451,12 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             let chunk_nz = NonZero::new(chunk as BlockSize).expect("target > 0");
             let builder = allocate_span_builder(chunk_nz, align, alloc);
             let got = builder.remaining_capacity();
-            added = added
-                .checked_add(got)
-                .expect("buffer capacity cannot exceed usize::MAX");
+            added = added.checked_add(got).expect("buffer capacity cannot exceed usize::MAX");
             new_builders.push(builder);
             target = target.saturating_sub(got);
         }
 
-        let new_available = self
-            .available
-            .checked_add(added)
-            .expect("buffer capacity cannot exceed usize::MAX");
+        let new_available = self.available.checked_add(added).expect("buffer capacity cannot exceed usize::MAX");
         assert_capacity_within_bounds(self.len, new_available);
         self.available = new_available;
 
@@ -496,10 +481,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         }
 
         let bytes_len = bytes.len();
-        let new_len = self
-            .len
-            .checked_add(bytes_len)
-            .expect("buffer capacity cannot exceed usize::MAX");
+        let new_len = self.len.checked_add(bytes_len).expect("buffer capacity cannot exceed usize::MAX");
         assert_capacity_within_bounds(new_len, self.available);
 
         let transferred_identity = if self.is_empty() {
@@ -535,14 +517,8 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
                     builder.advance(src.len());
                 }
                 let is_full = builder.remaining_capacity() == 0;
-                self.len = self
-                    .len
-                    .checked_add(src.len())
-                    .expect("buffer capacity bounded by virtual memory");
-                self.available = self
-                    .available
-                    .checked_sub(src.len())
-                    .expect("guarded by dst.len() >= src.len()");
+                self.len = self.len.checked_add(src.len()).expect("buffer capacity bounded by virtual memory");
+                self.available = self.available.checked_sub(src.len()).expect("guarded by dst.len() >= src.len()");
 
                 if is_full {
                     self.freeze_full_first_builder();
@@ -564,10 +540,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         let len = builder.len() as usize;
         if len > 0 {
             self.frozen_spans.push(builder.into_span());
-            self.frozen = self
-                .frozen
-                .checked_add(len)
-                .expect("buffer capacity bounded by virtual memory");
+            self.frozen = self.frozen.checked_add(len).expect("buffer capacity bounded by virtual memory");
         }
     }
 
@@ -680,8 +653,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         self.ensure_frozen(len);
         let manifest = self.prepare_consume(len);
 
-        let mut result_spans_reversed: SmallVec<[Span; MAX_INLINE_SPANS]> =
-            SmallVec::with_capacity(manifest.required_spans_capacity());
+        let mut result_spans_reversed: SmallVec<[Span; MAX_INLINE_SPANS]> = SmallVec::with_capacity(manifest.required_spans_capacity());
 
         if manifest.consume_partial_span_bytes != 0 {
             let partial = self
@@ -724,9 +696,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
 
         ConsumeManifest {
             detach_complete_frozen_spans,
-            consume_partial_span_bytes: len
-                .try_into()
-                .expect("remaining partial bytes always fit in BlockSize"),
+            consume_partial_span_bytes: len.try_into().expect("remaining partial bytes always fit in BlockSize"),
         }
     }
 
@@ -783,9 +753,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
                 .span_builders_reversed
                 .first_mut()
                 .expect("remaining_capacity check guarantees a builder is available");
-            let remaining_bs: BlockSize = remaining
-                .try_into()
-                .expect("remaining fits inside a single span builder");
+            let remaining_bs: BlockSize = remaining.try_into().expect("remaining fits inside a single span builder");
             let split_count = NonZero::new(remaining_bs).expect("remaining > 0");
             result_builders.push(span_builder.split_off_available(split_count));
         }
@@ -873,14 +841,8 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         unsafe { span_builder.advance(count) };
         let is_full = span_builder.remaining_capacity() == 0;
 
-        self.len = self
-            .len
-            .checked_add(count)
-            .expect("buffer capacity bounded by virtual memory");
-        self.available = self
-            .available
-            .checked_sub(count)
-            .expect("guarded by caller contract");
+        self.len = self.len.checked_add(count).expect("buffer capacity bounded by virtual memory");
+        self.available = self.available.checked_sub(count).expect("guarded by caller contract");
 
         if is_full {
             self.freeze_full_first_builder();
@@ -892,24 +854,24 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     /// # Panics
     ///
     /// Panics if `max_len > Some(self.remaining_capacity())`.
-    pub fn begin_vectored_write(&mut self, max_len: Option<usize>) -> BytesBufVectoredWrite<'_, A> {
+    pub fn begin_vectored_write(&mut self, max_len: Option<usize>) -> VectoredWrite<'_, A> {
         self.begin_vectored_write_checked(max_len)
             .expect("max_len exceeds remaining capacity")
     }
 
     /// Begins a vectored write, returning `None` if `max_len > Some(self.remaining_capacity())`.
-    pub fn begin_vectored_write_checked(&mut self, max_len: Option<usize>) -> Option<BytesBufVectoredWrite<'_, A>> {
+    pub fn begin_vectored_write_checked(&mut self, max_len: Option<usize>) -> Option<VectoredWrite<'_, A>> {
         if let Some(max_len) = max_len
             && max_len > self.remaining_capacity()
         {
             return None;
         }
-        Some(BytesBufVectoredWrite { buf: self, max_len })
+        Some(VectoredWrite { buf: self, max_len })
     }
 
-    fn iter_available_capacity(&mut self, max_len: Option<usize>) -> BytesBufRemaining<'_, A> {
+    fn iter_available_capacity(&mut self, max_len: Option<usize>) -> Remaining<'_, A> {
         let next_span_builder_index = (!self.span_builders_reversed.is_empty()).then_some(0);
-        BytesBufRemaining {
+        Remaining {
             buf: self,
             next_span_builder_index,
             max_len,
@@ -952,8 +914,7 @@ impl<A: Allocator + Clone + Send + 'static> std::io::Write for BytesBuf<A> {
 #[cfg(any(test, feature = "seismograph"))]
 impl<A: Allocator + Clone + Send + 'static> seismograph_io::Buffer for BytesBuf<A> {
     fn recording_state(&self) -> seismograph_io::BufferState {
-        let span_count = self.frozen_spans.len()
-            + usize::from(self.span_builders_reversed.last().is_some_and(|b| !b.is_empty()));
+        let span_count = self.frozen_spans.len() + usize::from(self.span_builders_reversed.last().is_some_and(|b| !b.is_empty()));
         seismograph_io::BufferState::new(Some(self.identity.get_or_allocate()), self.len(), span_count)
     }
 }
@@ -1008,14 +969,14 @@ impl ConsumeManifest {
 
 /// Coordinates concurrent vectored writes into a [`BytesBuf`]'s unfilled capacity.
 #[derive(Debug)]
-pub struct BytesBufVectoredWrite<'a, A: Allocator + Clone + Send + 'static = Global> {
+pub struct VectoredWrite<'a, A: Allocator + Clone + Send + 'static = Global> {
     buf: &'a mut BytesBuf<A>,
     max_len: Option<usize>,
 }
 
-impl<A: Allocator + Clone + Send + 'static> BytesBufVectoredWrite<'_, A> {
+impl<A: Allocator + Clone + Send + 'static> VectoredWrite<'_, A> {
     /// Iterates over the unfilled mutable slices of this buffer.
-    pub fn slices_mut(&mut self) -> BytesBufRemaining<'_, A> {
+    pub fn slices_mut(&mut self) -> Remaining<'_, A> {
         self.buf.iter_available_capacity(self.max_len)
     }
 
@@ -1054,13 +1015,13 @@ impl<A: Allocator + Clone + Send + 'static> BytesBufVectoredWrite<'_, A> {
 
 /// Iterator over the unfilled `MaybeUninit<u8>` slices of a [`BytesBuf`].
 #[derive(Debug)]
-pub struct BytesBufRemaining<'a, A: Allocator + Clone + Send + 'static = Global> {
+pub struct Remaining<'a, A: Allocator + Clone + Send + 'static = Global> {
     buf: &'a mut BytesBuf<A>,
     next_span_builder_index: Option<usize>,
     max_len: Option<usize>,
 }
 
-impl<'a, A: Allocator + Clone + Send + 'static> Iterator for BytesBufRemaining<'a, A> {
+impl<'a, A: Allocator + Clone + Send + 'static> Iterator for Remaining<'a, A> {
     type Item = &'a mut [MaybeUninit<u8>];
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -1080,8 +1041,7 @@ impl<'a, A: Allocator + Clone + Send + 'static> Iterator for BytesBufRemaining<'
         let uninit_slice_mut = span_builder.unfilled_slice_mut();
         // SAFETY: Each iteration visits a distinct span builder, so returned mutable slices are
         // pairwise disjoint and valid for the borrow `'a` of `self.buf`.
-        let uninit_slice_mut =
-            unsafe { mem::transmute::<&mut [MaybeUninit<u8>], &'a mut [MaybeUninit<u8>]>(uninit_slice_mut) };
+        let uninit_slice_mut = unsafe { mem::transmute::<&mut [MaybeUninit<u8>], &'a mut [MaybeUninit<u8>]>(uninit_slice_mut) };
 
         if let Some(max_len) = self.max_len {
             let constrained_len = uninit_slice_mut.len().min(max_len);

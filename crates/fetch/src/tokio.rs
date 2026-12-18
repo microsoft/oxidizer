@@ -10,7 +10,7 @@
 //! These APIs require the `tokio` feature and at least one TLS backend: `rustls` or `native-tls`.
 
 use anyspawn::Spawner;
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 use fetch_hyper::HyperTransportBuilder;
 use fetch_options::{SocketOptions, TransportOptions};
 use fetch_tls::{TlsBackend, TlsBackendBuilder};
@@ -382,7 +382,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
 
-    use bytesbuf::{BytesBuf, DynAllocator};
+    use bytesbuf::BytesBuf;
+    use bytesbuf::alloc::DynAllocator;
     use http::StatusCode;
     use http_extensions::FakeHandler;
     use observed::{Sink, SinkId};

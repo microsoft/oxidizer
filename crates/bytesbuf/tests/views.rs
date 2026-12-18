@@ -38,10 +38,7 @@ fn from_owner_with_inline_array_is_tree_borrows_sound() {
 
 #[test]
 fn io_read_and_buf_read_across_multiple_spans() {
-    let mut view = BytesView::from_views([
-        BytesView::from_static(b"line1\nli"),
-        BytesView::copied_from_slice(b"ne2\nline3"),
-    ]);
+    let mut view = BytesView::from_views([BytesView::from_static(b"line1\nli"), BytesView::copied_from_slice(b"ne2\nline3")]);
 
     let mut line = String::new();
     view.read_line(&mut line).unwrap();

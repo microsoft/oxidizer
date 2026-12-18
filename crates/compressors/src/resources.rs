@@ -8,7 +8,7 @@
 
 use std::alloc::Allocator;
 
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 use thread_aware::{Thread, ThreadAware};
 
 use crate::pool::Pool;

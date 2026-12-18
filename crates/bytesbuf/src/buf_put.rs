@@ -4,8 +4,8 @@
 //! Append/write methods for [`BytesBuf`]. All `put_*` methods automatically reserve
 //! capacity from the buffer's allocator when remaining capacity is insufficient.
 
-use alloc::alloc::Allocator;
 use core::ptr;
+use std_alloc::alloc::Allocator;
 
 use crate::{BytesBuf, BytesView};
 

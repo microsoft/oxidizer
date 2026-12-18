@@ -14,7 +14,9 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bytesbuf::{BytesBuf, BytesView, DynAllocator, RawBlockHeader};
+use bytesbuf::alloc::DynAllocator;
+use bytesbuf::raw::RawBlockHeader;
+use bytesbuf::{BytesBuf, BytesView};
 use static_assertions::assert_impl_all;
 
 assert_impl_all!(BytesBuf: Send, Sync);

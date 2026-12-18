@@ -7,7 +7,8 @@ use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 
-use bytesbuf::{BytesBuf, BytesView, DynAllocator};
+use bytesbuf::alloc::DynAllocator;
+use bytesbuf::{BytesBuf, BytesView};
 use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
 #[cfg(feature = "test-util")]
 use fetch::fake::FakeDeps;

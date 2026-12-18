@@ -16,8 +16,9 @@ use std::task::Poll;
 use std::task::{Context, Waker};
 
 use bytesbuf::{BytesBuf, BytesView};
+use bytesbuf_io::ext::{ReadExt, ReadInspectDecision};
 use bytesbuf_io::testing::{FakeRead, Null, Pending};
-use bytesbuf_io::{Read, ReadExt, ReadInspectDecision, Write};
+use bytesbuf_io::{Read, Write};
 use futures::executor::block_on;
 
 #[derive(Debug)]
@@ -203,10 +204,7 @@ impl Read for BorrowedRead {
         pending().await
     }
 
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        _: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Self::Error> {
+    async fn read_more_into<A: Allocator + Clone + Send + 'static>(&mut self, _: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
         pending().await
     }
 

@@ -16,7 +16,7 @@ use crate::arch::mio_readiness::BlockingFile;
 use crate::arch::windows::iocp::IocpFile;
 #[cfg(windows)]
 use crate::arch::windows::ioring::IoRingFile;
-use crate::config::{DirectIo, FileBackend};
+use crate::config_impl::{DirectIo, FileBackend};
 
 #[derive(Debug)]
 enum FileInner {
@@ -111,8 +111,8 @@ impl OpenOptions {
 ///
 /// On Windows 11 with [`FileBackend::Auto`] (or [`FileBackend::IoRing`]),
 /// [`File::read_at_any`] reads straight into a pre-registered slot of the
-/// worker's shared [`PinnedSlabPool`](crate::slab::PinnedSlabPool) so passing
-/// the returned [`BytesView`] to a RIO [`TcpStream`](crate::TcpStream) performs
+/// worker's shared [`PinnedSlabPool`](crate::pool::PinnedSlabPool) so passing
+/// the returned [`BytesView`] to a RIO [`TcpStream`](crate::net::TcpStream) performs
 /// verified Disk -> Network zero-copy automatically!
 #[derive(Debug)]
 pub struct File {
@@ -134,7 +134,7 @@ impl File {
                 FileBackend::BlockingPool
             }
         } else if opts.backend == FileBackend::Auto {
-            crate::active_backends(cx)?.file
+            crate::config::active_backends(cx)?.file
         } else {
             opts.backend
         };
@@ -216,8 +216,8 @@ impl File {
     /// Reads up to `len` bytes at `offset` into a driver-selected buffer and returns a [`BytesView`].
     ///
     /// On Windows 11 `IoRing` v3, allocates directly from the shared registered
-    /// [`PinnedSlabPool`](crate::slab::PinnedSlabPool) so the returned [`BytesView`]
-    /// can be written zero-copy straight to a RIO [`TcpStream`](crate::TcpStream)!
+    /// [`PinnedSlabPool`](crate::pool::PinnedSlabPool) so the returned [`BytesView`]
+    /// can be written zero-copy straight to a RIO [`TcpStream`](crate::net::TcpStream)!
     pub async fn read_at_any(&self, offset: u64, len: usize) -> io::Result<BytesView> {
         match &self.inner {
             #[cfg(windows)]

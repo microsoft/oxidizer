@@ -9,6 +9,10 @@ mod pinned;
 mod recv_pool;
 mod registry;
 
-pub use pinned::{DeregisterHook, MIN_SLOT_SIZE, PinnedRegion, PinnedSlabPool, PinnedSlot};
+pub(crate) use pinned::PinnedRegion;
+pub use pinned::PinnedSlabPool;
 pub use recv_pool::RecvPool;
-pub use registry::{BorrowedSlotLock, MAX_REGISTERED_SLABS, OwnedSlotLock, SlabMatch, SlabRegistry};
+#[cfg(windows)]
+pub(crate) use registry::BorrowedSlotLock;
+#[cfg(any(test, windows))]
+pub(crate) use registry::SlabRegistry;

@@ -15,10 +15,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use arty::runtime::{Runtime, ThreadPool};
-use arty_io::{
-    DirectIo, File, FileBackend, IoConfig, NetBackend, OpenOptions, TcpListener, TcpStream, UdpSocket, configure, registered_io_stats,
-    slab_pool,
-};
+use arty_io::config::{IoConfig, configure, registered_io_stats, slab_pool};
+use arty_io::fs::{DirectIo, File, FileBackend, OpenOptions};
+use arty_io::net::{NetBackend, TcpListener, TcpStream, UdpSocket};
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::{Read as _, Write as _};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

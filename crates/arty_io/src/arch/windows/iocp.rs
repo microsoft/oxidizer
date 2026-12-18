@@ -14,7 +14,8 @@ use std::ptr;
 use std::sync::Arc;
 
 use arty::io::ContextHandle;
-use bytesbuf::{BytesBuf, BytesView, MemoryGuard};
+use bytesbuf::raw::MemoryGuard;
+use bytesbuf::{BytesBuf, BytesView};
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, IPPROTO_TCP, IPPROTO_UDP, LINGER, LPFN_ACCEPTEX, LPFN_CONNECTEX, SD_SEND, SO_LINGER, SO_UPDATE_ACCEPT_CONTEXT,
@@ -30,7 +31,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use super::{
     IocpOpFuture, OpState, WinShared, WindowsIoContext, finish_submit, from_sockaddr_in, load_accept_ex, load_connect_ex, to_sockaddr_in,
 };
-use crate::config::DEFAULT_READ_CHUNK_SIZE;
+use crate::config_impl::DEFAULT_READ_CHUNK_SIZE;
 use crate::slab::RecvPool;
 
 #[expect(clippy::cast_possible_truncation, reason = "SOCKADDR_IN + 16 is 32 bytes")]
@@ -801,7 +802,7 @@ impl Drop for IocpFile {
 }
 
 impl IocpFile {
-    pub(crate) fn open(context: ContextHandle<WindowsIoContext>, path: &Path, opts: crate::OpenOptions) -> io::Result<Self> {
+    pub(crate) fn open(context: ContextHandle<WindowsIoContext>, path: &Path, opts: crate::fs::OpenOptions) -> io::Result<Self> {
         let shared = context.shared()?;
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
         let mut access = 0u32;
@@ -818,7 +819,7 @@ impl IocpFile {
         } else {
             OPEN_EXISTING
         };
-        let no_buffering = opts.direct_io == crate::DirectIo::Require;
+        let no_buffering = opts.direct_io == crate::fs::DirectIo::Require;
         let mut flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED;
         if no_buffering {
             flags |= FILE_FLAG_NO_BUFFERING;

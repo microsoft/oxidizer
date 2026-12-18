@@ -36,7 +36,7 @@ use std::task::{Context, Poll};
 
 use bytesbuf::{BytesBuf, BytesView};
 
-use crate::{Error, Read, Result, Write};
+use crate::{Error, Read, Write};
 
 /// Heap-allocated, `Send` type-erased future returned by [`DynRead`] and [`DynWrite`].
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -62,13 +62,13 @@ fn wrap_error<E: std::error::Error + Send + Sync + 'static>(err: E) -> Error {
 /// Automatically implemented for every `T: Read + Send`.
 pub trait DynRead: Debug + Send {
     /// Dynamically dispatched equivalent of [`Read::read_at_most_into`].
-    fn read_at_most_into_dyn(&mut self, len: usize, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf)>>;
+    fn read_at_most_into_dyn(&mut self, len: usize, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf), Error>>;
 
     /// Dynamically dispatched equivalent of [`Read::read_more_into`].
-    fn read_more_into_dyn(&mut self, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf)>>;
+    fn read_more_into_dyn(&mut self, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf), Error>>;
 
     /// Dynamically dispatched equivalent of [`Read::read_any`].
-    fn read_any_dyn(&mut self) -> BoxFuture<'_, Result<BytesBuf>>;
+    fn read_any_dyn(&mut self) -> BoxFuture<'_, Result<BytesBuf, Error>>;
 }
 
 /// Dyn-compatible counterpart to [`Write`], returning boxed futures and erasing
@@ -77,7 +77,7 @@ pub trait DynRead: Debug + Send {
 /// Automatically implemented for every `T: Write + Send`.
 pub trait DynWrite: Debug + Send {
     /// Dynamically dispatched equivalent of [`Write::write`].
-    fn write_dyn(&mut self, data: BytesView) -> BoxFuture<'_, Result<()>>;
+    fn write_dyn(&mut self, data: BytesView) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 /// Combined dyn-compatible [`DynRead`] + [`DynWrite`] trait object.
@@ -91,24 +91,24 @@ impl<T: DynRead + DynWrite + ?Sized> DynReadWrite for T {}
 
 impl<T: Read + Send> DynRead for T {
     #[inline]
-    fn read_at_most_into_dyn(&mut self, len: usize, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf)>> {
+    fn read_at_most_into_dyn(&mut self, len: usize, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf), Error>> {
         Box::pin(async move { self.read_at_most_into(len, into).await.map_err(wrap_error) })
     }
 
     #[inline]
-    fn read_more_into_dyn(&mut self, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf)>> {
+    fn read_more_into_dyn(&mut self, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf), Error>> {
         Box::pin(async move { self.read_more_into(into).await.map_err(wrap_error) })
     }
 
     #[inline]
-    fn read_any_dyn(&mut self) -> BoxFuture<'_, Result<BytesBuf>> {
+    fn read_any_dyn(&mut self) -> BoxFuture<'_, Result<BytesBuf, Error>> {
         Box::pin(async move { self.read_any().await.map_err(wrap_error) })
     }
 }
 
 impl<T: Write + Send> DynWrite for T {
     #[inline]
-    fn write_dyn(&mut self, data: BytesView) -> BoxFuture<'_, Result<()>> {
+    fn write_dyn(&mut self, data: BytesView) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move { self.write(data).await.map_err(wrap_error) })
     }
 }
@@ -120,22 +120,19 @@ impl Read for dyn DynRead + '_ {
         &mut self,
         len: usize,
         into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    ) -> Result<(usize, BytesBuf<A>), Error> {
         let (erased, alloc) = into.swap_allocator(Global);
         let (n, out) = self.read_at_most_into_dyn(len, erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
 
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    async fn read_more_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Error> {
         let (erased, alloc) = into.swap_allocator(Global);
         let (n, out) = self.read_more_into_dyn(erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
 
-    async fn read_any(&mut self) -> Result<BytesBuf> {
+    async fn read_any(&mut self) -> Result<BytesBuf, Error> {
         self.read_any_dyn().await
     }
 }
@@ -143,7 +140,7 @@ impl Read for dyn DynRead + '_ {
 impl Write for dyn DynWrite + '_ {
     type Error = Error;
 
-    async fn write(&mut self, data: BytesView) -> Result<()> {
+    async fn write(&mut self, data: BytesView) -> Result<(), Error> {
         self.write_dyn(data).await
     }
 }
@@ -155,22 +152,19 @@ impl Read for dyn DynReadWrite + '_ {
         &mut self,
         len: usize,
         into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    ) -> Result<(usize, BytesBuf<A>), Error> {
         let (erased, alloc) = into.swap_allocator(Global);
         let (n, out) = self.read_at_most_into_dyn(len, erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
 
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    async fn read_more_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Error> {
         let (erased, alloc) = into.swap_allocator(Global);
         let (n, out) = self.read_more_into_dyn(erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
 
-    async fn read_any(&mut self) -> Result<BytesBuf> {
+    async fn read_any(&mut self) -> Result<BytesBuf, Error> {
         self.read_any_dyn().await
     }
 }
@@ -178,7 +172,7 @@ impl Read for dyn DynReadWrite + '_ {
 impl Write for dyn DynReadWrite + '_ {
     type Error = Error;
 
-    async fn write(&mut self, data: BytesView) -> Result<()> {
+    async fn write(&mut self, data: BytesView) -> Result<(), Error> {
         self.write_dyn(data).await
     }
 }
@@ -190,18 +184,15 @@ impl Read for Box<dyn DynRead + '_> {
         &mut self,
         len: usize,
         into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    ) -> Result<(usize, BytesBuf<A>), Error> {
         (**self).read_at_most_into(len, into).await
     }
 
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    async fn read_more_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Error> {
         (**self).read_more_into(into).await
     }
 
-    async fn read_any(&mut self) -> Result<BytesBuf> {
+    async fn read_any(&mut self) -> Result<BytesBuf, Error> {
         (**self).read_any().await
     }
 }
@@ -209,7 +200,7 @@ impl Read for Box<dyn DynRead + '_> {
 impl Write for Box<dyn DynWrite + '_> {
     type Error = Error;
 
-    async fn write(&mut self, data: BytesView) -> Result<()> {
+    async fn write(&mut self, data: BytesView) -> Result<(), Error> {
         (**self).write(data).await
     }
 }
@@ -221,18 +212,15 @@ impl Read for Box<dyn DynReadWrite + '_> {
         &mut self,
         len: usize,
         into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    ) -> Result<(usize, BytesBuf<A>), Error> {
         (**self).read_at_most_into(len, into).await
     }
 
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    async fn read_more_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Error> {
         (**self).read_more_into(into).await
     }
 
-    async fn read_any(&mut self) -> Result<BytesBuf> {
+    async fn read_any(&mut self) -> Result<BytesBuf, Error> {
         (**self).read_any().await
     }
 }
@@ -240,7 +228,7 @@ impl Read for Box<dyn DynReadWrite + '_> {
 impl Write for Box<dyn DynReadWrite + '_> {
     type Error = Error;
 
-    async fn write(&mut self, data: BytesView) -> Result<()> {
+    async fn write(&mut self, data: BytesView) -> Result<(), Error> {
         (**self).write(data).await
     }
 }
@@ -310,9 +298,7 @@ impl ReusableFutureSlot {
             unsafe { p.cast::<F>().write(fut) };
             p
         } else {
-            let fits = self.ptr.is_some()
-                && self.layout.size() >= needed.size()
-                && self.layout.align() >= needed.align();
+            let fits = self.ptr.is_some() && self.layout.size() >= needed.size() && self.layout.align() >= needed.align();
             if !fits {
                 self.grow(needed);
             }
@@ -365,7 +351,7 @@ impl Drop for ReusableFutureSlot {
 ///
 /// Implements [`Future`] + [`Send`] + [`Unpin`], and drops the contained future
 /// in place without freeing the underlying slot buffer.
-pub struct SlotFuture<'a, Out> {
+struct SlotFuture<'a, Out> {
     storage: NonNull<u8>,
     poll_fn: unsafe fn(NonNull<u8>, &mut Context<'_>) -> Poll<Out>,
     drop_fn: unsafe fn(NonNull<u8>),
@@ -403,13 +389,13 @@ impl<Out> Drop for SlotFuture<'_, Out> {
 }
 
 trait SlotReadErased: Debug + Send {
-    fn read_at_most_into_slot(&mut self, len: usize, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf)>>;
-    fn read_more_into_slot(&mut self, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf)>>;
-    fn read_any_slot(&mut self) -> SlotFuture<'_, Result<BytesBuf>>;
+    fn read_at_most_into_slot(&mut self, len: usize, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf), Error>>;
+    fn read_more_into_slot(&mut self, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf), Error>>;
+    fn read_any_slot(&mut self) -> SlotFuture<'_, Result<BytesBuf, Error>>;
 }
 
 trait SlotWriteErased: Debug + Send {
-    fn write_slot(&mut self, data: BytesView) -> SlotFuture<'_, Result<()>>;
+    fn write_slot(&mut self, data: BytesView) -> SlotFuture<'_, Result<(), Error>>;
 }
 
 trait SlotStreamErased: SlotReadErased + SlotWriteErased {}
@@ -428,21 +414,20 @@ impl<T: Debug> Debug for SlotAdapter<T> {
 
 impl<T: Read + Send> SlotReadErased for SlotAdapter<T> {
     #[inline]
-    fn read_at_most_into_slot(&mut self, len: usize, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf)>> {
+    fn read_at_most_into_slot(&mut self, len: usize, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf), Error>> {
         let inner = &mut self.inner;
         self.slot
             .place(async move { inner.read_at_most_into(len, into).await.map_err(wrap_error) })
     }
 
     #[inline]
-    fn read_more_into_slot(&mut self, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf)>> {
+    fn read_more_into_slot(&mut self, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf), Error>> {
         let inner = &mut self.inner;
-        self.slot
-            .place(async move { inner.read_more_into(into).await.map_err(wrap_error) })
+        self.slot.place(async move { inner.read_more_into(into).await.map_err(wrap_error) })
     }
 
     #[inline]
-    fn read_any_slot(&mut self) -> SlotFuture<'_, Result<BytesBuf>> {
+    fn read_any_slot(&mut self) -> SlotFuture<'_, Result<BytesBuf, Error>> {
         let inner = &mut self.inner;
         self.slot.place(async move { inner.read_any().await.map_err(wrap_error) })
     }
@@ -450,7 +435,7 @@ impl<T: Read + Send> SlotReadErased for SlotAdapter<T> {
 
 impl<T: Write + Send> SlotWriteErased for SlotAdapter<T> {
     #[inline]
-    fn write_slot(&mut self, data: BytesView) -> SlotFuture<'_, Result<()>> {
+    fn write_slot(&mut self, data: BytesView) -> SlotFuture<'_, Result<(), Error>> {
         let inner = &mut self.inner;
         self.slot.place(async move { inner.write(data).await.map_err(wrap_error) })
     }
@@ -483,24 +468,21 @@ impl Read for DynReader {
         &mut self,
         len: usize,
         into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    ) -> Result<(usize, BytesBuf<A>), Error> {
         let (erased, alloc) = into.swap_allocator(Global);
         let (n, out) = self.inner.read_at_most_into_slot(len, erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
 
     #[inline]
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    async fn read_more_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Error> {
         let (erased, alloc) = into.swap_allocator(Global);
         let (n, out) = self.inner.read_more_into_slot(erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
 
     #[inline]
-    async fn read_any(&mut self) -> Result<BytesBuf> {
+    async fn read_any(&mut self) -> Result<BytesBuf, Error> {
         self.inner.read_any_slot().await
     }
 }
@@ -528,7 +510,7 @@ impl Write for DynWriter {
     type Error = Error;
 
     #[inline]
-    async fn write(&mut self, data: BytesView) -> Result<()> {
+    async fn write(&mut self, data: BytesView) -> Result<(), Error> {
         self.inner.write_slot(data).await
     }
 }
@@ -564,24 +546,21 @@ impl Read for DynStream {
         &mut self,
         len: usize,
         into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    ) -> Result<(usize, BytesBuf<A>), Error> {
         let (erased, alloc) = into.swap_allocator(Global);
         let (n, out) = self.inner.read_at_most_into_slot(len, erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
 
     #[inline]
-    async fn read_more_into<A: Allocator + Clone + Send + 'static>(
-        &mut self,
-        into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>)> {
+    async fn read_more_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Error> {
         let (erased, alloc) = into.swap_allocator(Global);
         let (n, out) = self.inner.read_more_into_slot(erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
 
     #[inline]
-    async fn read_any(&mut self) -> Result<BytesBuf> {
+    async fn read_any(&mut self) -> Result<BytesBuf, Error> {
         self.inner.read_any_slot().await
     }
 }
@@ -590,7 +569,7 @@ impl Write for DynStream {
     type Error = Error;
 
     #[inline]
-    async fn write(&mut self, data: BytesView) -> Result<()> {
+    async fn write(&mut self, data: BytesView) -> Result<(), Error> {
         self.inner.write_slot(data).await
     }
 }

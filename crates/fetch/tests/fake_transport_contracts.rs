@@ -5,7 +5,7 @@
 
 #![cfg(feature = "test-util")]
 
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 use fetch::fake::{FakeDeps, FakeHandler};
 use fetch::handlers::Buffering;
 use fetch::{HttpBodyBuilder, HttpClient, HttpError, HttpResponseBuilder};

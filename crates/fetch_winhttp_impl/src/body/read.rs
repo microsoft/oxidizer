@@ -6,7 +6,8 @@ use std::ptr::NonNull;
 use std::task::{Context, Poll};
 use std::{fmt, mem};
 
-use bytesbuf::{BytesBuf, DynAllocator};
+use bytesbuf::BytesBuf;
+use bytesbuf::alloc::DynAllocator;
 use fetch::HttpError;
 use http::HeaderMap;
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, TRANSFER_ENCODING};
@@ -464,7 +465,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Waker};
 
-    use bytesbuf::{BytesBuf, DynAllocator};
+    use bytesbuf::BytesBuf;
+    use bytesbuf::alloc::DynAllocator;
     use http::{HeaderMap, HeaderValue};
     use http_body::Body as _;
     use ohno::Labeled as _;

@@ -21,7 +21,7 @@ use arty::task::Context;
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
 use thread_aware::{Thread, ThreadAware};
 
-use crate::config::{ActiveBackends, FileBackend, IoConfig, NetBackend};
+use crate::config_impl::{ActiveBackends, FileBackend, IoConfig, NetBackend};
 use crate::slab::{PinnedSlabPool, RecvPool};
 
 #[repr(C)]

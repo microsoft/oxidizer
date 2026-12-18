@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 use std::fmt::Debug;
 
-use bytesbuf::DynAllocator;
+use bytesbuf::alloc::DynAllocator;
 use http_extensions::{HttpBodyBuilder, RequestHandler};
 use observed::Sink;
 use performables::arc::{Arc, PerThread};
@@ -312,7 +312,7 @@ mod tests {
     fn custom_deps() -> CustomDeps {
         CustomDeps {
             clock: ClockControl::new().to_clock(),
-            allocator: bytesbuf::DynAllocator::global(),
+            allocator: bytesbuf::alloc::DynAllocator::global(),
             sink: Sink::noop(),
             extras: (),
         }
@@ -356,7 +356,7 @@ mod tests {
         let counter = Arc::new(AtomicUsize::new(0));
         let deps = CustomDeps {
             clock: ClockControl::new().to_clock(),
-            allocator: bytesbuf::DynAllocator::global(),
+            allocator: bytesbuf::alloc::DynAllocator::global(),
             sink: Sink::noop(),
             extras: unaware(Arc::clone(&counter)),
         };

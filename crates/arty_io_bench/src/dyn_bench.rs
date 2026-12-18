@@ -15,10 +15,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Instant;
 
 use arty::runtime::Runtime;
-use arty_io::slab::{PinnedSlabPool, RecvPool};
-use arty_io::{IoConfig, NetBackend, TcpListener, TcpStream, configure, slab_pool};
+use arty_io::config::{IoConfig, configure, slab_pool};
+use arty_io::net::{NetBackend, TcpListener, TcpStream};
+use arty_io::pool::{PinnedSlabPool, RecvPool};
 use bytesbuf::{BytesBuf, BytesView};
-use bytesbuf_io::{DynReadWrite, DynStream, Read, Write};
+use bytesbuf_io::dynamic::{DynReadWrite, DynStream, DynWrite, DynWriter};
+use bytesbuf_io::{Read, Write};
 use futures::executor::block_on;
 
 /// Minimal zero-syscall in-memory echo stream implementing `bytesbuf_io::{Read, Write}`
@@ -187,11 +189,11 @@ pub(crate) fn run(alloc_label: &str) {
     let ns_w_static = measure_median_ns(iters * 2, || {
         block_on(null_static.write(black_box(view64.clone()))).unwrap();
     });
-    let mut null_slot = bytesbuf_io::DynWriter::new(bytesbuf_io::testing::Null::new());
+    let mut null_slot = DynWriter::new(bytesbuf_io::testing::Null::new());
     let ns_w_slot = measure_median_ns(iters * 2, || {
         block_on(null_slot.write(black_box(view64.clone()))).unwrap();
     });
-    let mut null_boxed: Box<dyn bytesbuf_io::DynWrite> = Box::new(bytesbuf_io::testing::Null::new());
+    let mut null_boxed: Box<dyn DynWrite> = Box::new(bytesbuf_io::testing::Null::new());
     let ns_w_boxed = measure_median_ns(iters * 2, || {
         block_on(null_boxed.write(black_box(view64.clone()))).unwrap();
     });
