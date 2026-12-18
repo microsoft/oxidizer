@@ -17,8 +17,9 @@
 //!   (spawning) and a [`tick::Clock`] (sleeping).
 //! - With the `azure-identity` feature, `Runtime` also implements
 //!   `azure_identity::Executor`, running credential commands on the spawner.
-//!   Each command runs in its own process tree container, so the whole tree
-//!   stops when the command exits or the caller stops waiting for it.
+//!   Each command runs in its own process tree container. The processes still
+//!   in the container stop when the command exits or the caller stops waiting
+//!   for it.
 //!
 //! # Example
 //!

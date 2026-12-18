@@ -10,15 +10,22 @@ use std::{env, io, process};
 use anyspawn::Spawner;
 use offspring::{CancelToken, CaptureLimit, Command, ErrorKind, Launcher, Stdio};
 
-/// Keeps every byte of a stream, as [`process::Command::output`] does.
+/// Keeps every byte of a stream, as [`process::Command::output`] does: the
+/// head holds the whole stream, so no tail is kept apart.
 const CAPTURE_ALL: CaptureLimit = CaptureLimit::new(usize::MAX, 0);
+
+/// The extension that Windows adds to a program name without one.
+#[cfg(any(windows, test))]
+const EXE_SUFFIX: &str = ".exe";
 
 /// Runs `program` with `args` on the blocking pool of `spawner`.
 ///
-/// The child runs in its own process tree container, and the whole tree stops
-/// when the child exits. If the returned future is dropped before the child
-/// exits, for example because the caller of a credential stopped waiting for a
-/// token, the tree stops too. No timeout applies otherwise.
+/// The child runs in its own process tree container. When the child exits, the
+/// processes still in the container stop; a process that left it, for example
+/// with `setsid` on Unix, keeps running. If the returned future is dropped
+/// before the child exits, for example because the caller of a credential
+/// stopped waiting for a token, the container is cancelled too. No timeout
+/// applies otherwise.
 ///
 /// If stdout or stderr was not read completely, for example because a process
 /// outside the container kept a pipe open, the partial output is discarded and
@@ -42,8 +49,11 @@ pub(crate) async fn run(
     let output = spawner
         .spawn_blocking(move || {
             let program = lookup.resolve(&program)?;
-            let command = Command::new(&program)
-                .args(args)
+            // Error messages show the command line. The arguments can hold
+            // credential details such as a tenant, so they show as `***`.
+            let command = args
+                .iter()
+                .fold(Command::new(&program), Command::secret_arg)
                 .stdout(Stdio::capture_with(CAPTURE_ALL))
                 .stderr(Stdio::capture_with(CAPTURE_ALL))
                 .cancel_token(&cancel);
@@ -80,16 +90,14 @@ impl Lookup {
     /// Creates a lookup from `PATH` and, on Windows, `SystemRoot` of this
     /// process.
     pub(crate) fn from_env() -> Self {
-        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "Tests cannot change the environment of the process without racing other tests.")]
         let path_dirs = env::var_os("PATH")
             .map(|path| env::split_paths(&path).collect())
             .unwrap_or_default();
         Self {
             path_dirs,
             #[cfg(windows)]
-            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "Tests cannot change the environment of the process without racing other tests.")]
             system_root: env::var_os("SystemRoot"),
-            exists: Box::new(Path::exists),
+            exists: Box::new(probe_file),
         }
     }
 
@@ -102,8 +110,11 @@ impl Lookup {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "program not found"))
     }
 
-    /// Returns `program` as is, because Offspring resolves it like
-    /// [`process::Command`] outside Windows.
+    /// Returns `program` as is, because Offspring looks it up.
+    ///
+    /// Offspring searches only the nonempty entries of `PATH`. So, unlike
+    /// [`process::Command`], it does not search the current directory for an
+    /// empty entry, and it finds no program for a name if `PATH` is not set.
     #[cfg(not(windows))]
     #[expect(clippy::unused_self, clippy::unnecessary_wraps, reason = "Same signature as the Windows lookup.")]
     fn resolve(&self, program: &OsStr) -> io::Result<OsString> {
@@ -120,6 +131,22 @@ impl Lookup {
     }
 }
 
+/// Returns `true` if `path` has file attributes. Like the lookup of the
+/// standard library, this does not follow a symbolic link.
+#[cfg(windows)]
+fn probe_file(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// Returns `true` if `path` exists or the access to it is denied. A file that
+/// cannot be reached, for example in a directory without search permission,
+/// makes [`process::Command`] fail with [`io::ErrorKind::PermissionDenied`].
+#[cfg(not(windows))]
+fn probe_file(path: &Path) -> bool {
+    path.metadata()
+        .map_or_else(|error| error.kind() == io::ErrorKind::PermissionDenied, |_| true)
+}
+
 /// Returns the file that [`process::Command`] starts on Windows for `program`,
 /// or `None` if it finds none and reports [`io::ErrorKind::NotFound`].
 ///
@@ -132,7 +159,8 @@ impl Lookup {
 /// is added to a name without a dot. The directory of the application is not
 /// searched. A path is used as given if it ends with `.exe` or if
 /// `<path>.exe` does not exist; a path without an extension then gives `None`,
-/// because Offspring would add one.
+/// because Offspring would add one. A name whose only dot is its first
+/// character also gives `None`, for the same reason.
 #[cfg(any(windows, test))]
 pub(crate) fn windows_program(
     program: &OsStr,
@@ -149,22 +177,24 @@ pub(crate) fn windows_program(
     if let Some(separator) = separator {
         let has_exe_suffix = bytes
             .len()
-            .checked_sub(4)
-            .is_some_and(|start| bytes[start..].eq_ignore_ascii_case(b".exe"));
+            .checked_sub(EXE_SUFFIX.len())
+            .is_some_and(|start| bytes[start..].eq_ignore_ascii_case(EXE_SUFFIX.as_bytes()));
         if has_exe_suffix {
             return Some(PathBuf::from(program));
         }
         let mut exe = OsString::from(program);
-        exe.push(".exe");
+        exe.push(EXE_SUFFIX);
         if exists(Path::new(&exe)) {
             return Some(PathBuf::from(exe));
         }
-        return bytes[separator..].contains(&b'.').then(|| PathBuf::from(program));
+        return has_extension(&bytes[separator + 1..]).then(|| PathBuf::from(program));
     }
 
     let mut name = OsString::from(program);
     if !bytes.contains(&b'.') {
-        name.push(".exe");
+        name.push(EXE_SUFFIX);
+    } else if !has_extension(bytes) {
+        return None;
     }
     let system_dirs = system_root.map(Path::new).map(|root| [root.join("System32"), root.to_path_buf()]);
     system_dirs
@@ -174,6 +204,13 @@ pub(crate) fn windows_program(
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(|dir| dir.join(&name))
         .find(|candidate| exists(candidate))
+}
+
+/// Returns `true` if the file name `name` has an extension by the rules of
+/// Offspring, which ignore a dot at the start of the name.
+#[cfg(any(windows, test))]
+fn has_extension(name: &[u8]) -> bool {
+    name.iter().skip(1).any(|byte| *byte == b'.')
 }
 
 /// Returns `true` if a file for `program` exists by the Unix rules, although
@@ -274,6 +311,40 @@ mod tests {
     #[test]
     fn lookup_from_env_reads_the_system_root() {
         assert_eq!(Lookup::from_env().system_root, env::var_os("SystemRoot"));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri does not forward PATH.")]
+    fn lookup_from_env_reads_path() {
+        let expected: Vec<PathBuf> = env::var_os("PATH")
+            .map(|path| env::split_paths(&path).collect())
+            .unwrap_or_default();
+
+        assert!(!expected.is_empty());
+        assert_eq!(Lookup::from_env().path_dirs, expected);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri isolates the file system.")]
+    fn probe_file_finds_an_existing_file_only() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+        assert!(probe_file(&manifest.join("Cargo.toml")));
+        assert!(!probe_file(&manifest.join("no-such-file")));
+    }
+
+    #[test]
+    fn windows_program_rejects_a_name_with_only_a_leading_dot() {
+        let hidden = Path::new("bin").join(".tool");
+        let hidden_cmd = Path::new("bin").join(".tool.cmd");
+
+        assert_eq!(find(".tool", &["bin"], std::slice::from_ref(&hidden)), None);
+        assert_eq!(find(".tool.cmd", &["bin"], std::slice::from_ref(&hidden_cmd)), Some(hidden_cmd));
+        assert_eq!(find(r"dir\.tool", &[], &[PathBuf::from(r"dir\.tool")]), None);
+        assert_eq!(find(r"dir\.tool.cmd", &[], &[]), Some(PathBuf::from(r"dir\.tool.cmd")));
+        assert_eq!(find(r"dir\t.x", &[], &[]), Some(PathBuf::from(r"dir\t.x")));
+        let short = Path::new("bin").join("t.x");
+        assert_eq!(find("t.x", &["bin"], std::slice::from_ref(&short)), Some(short));
     }
 
     fn root() -> &'static OsStr {
@@ -494,6 +565,18 @@ mod run_tests {
 
         assert!(output.status.success());
         assert_eq!(fake.invocations()[0].program(), found.as_os_str());
+    }
+
+    #[tokio::test]
+    async fn hides_the_arguments_in_errors() {
+        let fake = FakeLauncher::new();
+        fake.remove_program("tool.exe");
+
+        let error = run_fake(&fake, &["--tenant", "contoso"]).await.unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains("***"), "{message}");
+        assert!(!message.contains("contoso"), "{message}");
     }
 
     #[tokio::test]

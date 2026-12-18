@@ -145,11 +145,17 @@ impl AbortableTask for RuntimeTask {
 /// pool of the [`Spawner`], so credentials like `DeveloperToolsCredential`
 /// work on the same runtime as the rest of the SDK.
 ///
-/// Each command runs in its own process tree container. The whole tree stops
-/// when the command exits, or when the future of `run` is dropped first.
+/// Each command runs in its own process tree container. The processes still in
+/// the container stop when the command exits, or when the future of `run` is
+/// dropped first. A process that left the container, for example with `setsid`
+/// on Unix, keeps running.
 ///
 /// Like [`std::process::Command`], a program name is looked up on Windows in
-/// the system directories before `PATH`, so `cmd` starts the system shell.
+/// the system directories (from `SystemRoot`) before `PATH`, so `cmd` starts
+/// the system shell. Unlike [`std::process::Command`], a program name is
+/// looked up only in the nonempty entries of `PATH`: not in the current
+/// directory for an empty entry, and not in default directories if `PATH` is
+/// not set. Error messages show the arguments as `***`.
 #[cfg(any(test, feature = "azure-identity"))]
 #[async_trait::async_trait]
 impl azure_identity::Executor for Runtime {
