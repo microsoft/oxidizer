@@ -3,14 +3,10 @@
 
 //! Allocator contract tests shared by allocator backends.
 
-#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
-#![cfg_attr(coverage_nightly, coverage(off))]
-#![expect(missing_docs, reason = "private test utilities")]
 #![expect(
     clippy::items_after_statements,
     reason = "test-local helper types keep allocator scenarios self-contained"
 )]
-#![expect(clippy::missing_panics_doc, reason = "contract test failures intentionally panic")]
 #![expect(clippy::panic, reason = "the suite deliberately exercises panic recovery")]
 #![expect(clippy::unwrap_used, reason = "test failures retain their backtraces")]
 
@@ -18,7 +14,7 @@ use std::alloc::{GlobalAlloc, Layout};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Barrier, mpsc};
 
-pub fn caught_worker_panics_allow_allocation_during_cleanup_and_afterward<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn caught_worker_panics_allow_allocation_during_cleanup_and_afterward<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     let _ = allocator;
     struct AllocateOnDrop<'a>(&'a AtomicBool);
 
@@ -48,7 +44,7 @@ pub fn caught_worker_panics_allow_allocation_during_cleanup_and_afterward<A: Glo
     assert_eq!(outcome, (17, true, vec![0xa6; 128]));
 }
 
-pub fn sizes_alignments_and_payloads<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn sizes_alignments_and_payloads<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     for shift in 0..=20 {
         for size in [1, 15, 16, 17, 31, 48, 63, 64, 65, 513, 4095, 16385, 65535, 65536, 65537] {
             let layout = Layout::from_size_align(size, 1 << shift).unwrap();
@@ -77,7 +73,7 @@ pub fn sizes_alignments_and_payloads<A: GlobalAlloc + Sync + 'static>(allocator:
     }
 }
 
-pub fn all_small_sizes_and_class_reuse<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn all_small_sizes_and_class_reuse<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     for size in 1..=65537 {
         let layout = Layout::from_size_align(size, 16).unwrap();
         // SAFETY: Every layout has a positive size and valid alignment.
@@ -94,7 +90,7 @@ pub fn all_small_sizes_and_class_reuse<A: GlobalAlloc + Sync + 'static>(allocato
     }
 }
 
-pub fn zero_realloc_and_oom_preserve_input<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn zero_realloc_and_oom_preserve_input<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     for align in [1, 16, 64, 4096, 131_072] {
         let mut layout = Layout::from_size_align(1031, align).unwrap();
         {
@@ -135,7 +131,7 @@ pub fn zero_realloc_and_oom_preserve_input<A: GlobalAlloc + Sync + 'static>(allo
     }
 }
 
-pub fn zeroed_large_allocations_clear_dirty_backend_ranges<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn zeroed_large_allocations_clear_dirty_backend_ranges<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     let layout = Layout::from_size_align(4 << 20, 16384).unwrap();
     for _ in 0..8 {
         // SAFETY: The valid layout requests an exclusively owned large range.
@@ -162,7 +158,7 @@ pub fn zeroed_large_allocations_clear_dirty_backend_ranges<A: GlobalAlloc + Sync
     }
 }
 
-pub fn zeroed_allocations_clear_dirty_reused_size_classes<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn zeroed_allocations_clear_dirty_reused_size_classes<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     for size in [1, 17, 64, 80, 224, 896, 1024, 14336] {
         let layout = Layout::from_size_align(size, 16).unwrap();
         for _ in 0..32 {
@@ -186,7 +182,7 @@ pub fn zeroed_allocations_clear_dirty_reused_size_classes<A: GlobalAlloc + Sync 
     }
 }
 
-pub fn many_live_objects_survive_shuffled_returns<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn many_live_objects_survive_shuffled_returns<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     let mut pointers = Vec::new();
     for n in 0..24000usize {
         let size = [16, 48, 80, 224, 896, 3072, 14336, 57344][n % 8];
@@ -321,7 +317,7 @@ fn random(seed: &mut u64) -> u64 {
     *seed
 }
 
-pub fn randomized_allocate_resize_and_free_trace_preserves_payloads<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn randomized_allocate_resize_and_free_trace_preserves_payloads<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     const SIZES: [usize; 24] = [
         1, 15, 16, 17, 31, 32, 48, 63, 64, 65, 95, 96, 129, 257, 513, 1025, 4097, 8193, 16_385, 32_769, 49_153, 65_536, 65_537, 131_073,
     ];
@@ -355,7 +351,9 @@ pub fn randomized_allocate_resize_and_free_trace_preserves_payloads<A: GlobalAll
     drop(live);
 }
 
-pub fn relaxed_pointer_handoffs_support_concurrent_free_only_ownership_transfer<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn relaxed_pointer_handoffs_support_concurrent_free_only_ownership_transfer<A: GlobalAlloc + Sync + 'static>(
+    allocator: &'static A,
+) {
     const PAIRS: usize = 8;
     const PER_PAIR: usize = 4096;
     std::thread::scope(|scope| {
@@ -393,7 +391,7 @@ pub fn relaxed_pointer_handoffs_support_concurrent_free_only_ownership_transfer<
     });
 }
 
-pub fn many_exited_owners_feed_concurrent_remote_consumers<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn many_exited_owners_feed_concurrent_remote_consumers<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     let _ = allocator;
     const PRODUCERS: usize = 16;
     const CONSUMERS: usize = 8;
@@ -448,7 +446,7 @@ pub fn many_exited_owners_feed_concurrent_remote_consumers<A: GlobalAlloc + Sync
     }
 }
 
-pub fn owner_exit_remote_free_and_address_reuse_soak<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn owner_exit_remote_free_and_address_reuse_soak<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     const WAVES: usize = 24;
     const PRODUCERS: usize = 8;
     const CONSUMERS: usize = 4;
@@ -526,7 +524,7 @@ pub fn owner_exit_remote_free_and_address_reuse_soak<A: GlobalAlloc + Sync + 'st
     assert!(reused > 0, "owner recycling never reused an allocation address");
 }
 
-pub fn repeated_oversized_failures_leave_allocator_operational<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn repeated_oversized_failures_leave_allocator_operational<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     for alignment in [1, 16, 4096, 1 << 20] {
         // A 128-TiB request can succeed on ARM hosts with wider address spaces.
         let oversized = Layout::from_size_align(1_usize << 62, alignment).unwrap();
@@ -547,7 +545,7 @@ pub fn repeated_oversized_failures_leave_allocator_operational<A: GlobalAlloc + 
     }
 }
 
-pub fn owner_exits_before_remote_free<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn owner_exits_before_remote_free<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     let _ = allocator;
     for _ in 0..40 {
         let allocations = std::thread::spawn(|| {
@@ -566,7 +564,7 @@ pub fn owner_exits_before_remote_free<A: GlobalAlloc + Sync + 'static>(allocator
     }
 }
 
-pub fn concurrent_publishers_while_owner_drains<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn concurrent_publishers_while_owner_drains<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     let _ = allocator;
     let barrier = Arc::new(Barrier::new(9));
     let (tx, rx) = mpsc::channel();
@@ -628,7 +626,7 @@ impl Drop for LateDrop {
     }
 }
 
-pub fn allocations_during_late_tls_teardown<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
+pub(crate) fn allocations_during_late_tls_teardown<A: GlobalAlloc + Sync + 'static>(allocator: &'static A) {
     let _ = allocator;
     for _ in 0..100 {
         std::thread::spawn(|| {
