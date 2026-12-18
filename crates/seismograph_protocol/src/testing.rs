@@ -202,6 +202,266 @@ pub fn close_calls(connection: &Connection) -> usize {
     connection.close_calls()
 }
 
+/// Gives integration tests narrow access to private native adapters.
+///
+/// The functions in this module exist only to preserve native coverage without
+/// moving filesystem, socket, or process behavior into in-process unit tests.
+#[cfg(any(test, feature = "private-test-util"))]
+#[doc(hidden)]
+pub mod internal {
+    use std::path::Path;
+    use std::{fs, io};
+
+    use crate::io::TemporaryDirectory;
+
+    /// Runs the native explicit-close path for an isolated temporary directory.
+    ///
+    /// When `replace_with_file` is true, cleanup fails because a regular file
+    /// occupies the directory path. This exercises the native diagnostic path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if fixture setup or replacement fails.
+    pub fn close_native_temporary_directory(root: &Path, replace_with_file: bool) -> io::Result<()> {
+        let temporary = tempfile::Builder::new().prefix("seismograph-cleanup-").tempdir_in(root)?;
+        let path = temporary.path().to_owned();
+        if replace_with_file {
+            fs::remove_dir(&path)?;
+            fs::write(&path, b"replacement")?;
+        }
+        drop(TemporaryDirectory::from_owned(temporary));
+        if replace_with_file {
+            assert_eq!(fs::read(&path)?, b"replacement");
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    /// Exposes only fixture-oriented Unix operations to integration tests.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub mod unix {
+        use std::collections::BTreeMap;
+        use std::fs::File;
+        use std::io;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        use std::path::{Path, PathBuf};
+        use std::time::{Duration, Instant};
+
+        use crate::monitor::{MonitorDescriptor, MonitorOwner};
+        use crate::platform::RegistryDirectory;
+        use crate::platform::unix::discovery::private_test_util as discovery;
+        use crate::platform::unix::private_test_util as platform;
+
+        /// Retains a native registry directory and its cleanup owner.
+        #[derive(Debug)]
+        pub struct NativeRegistryDirectory {
+            directory: RegistryDirectory,
+        }
+
+        impl NativeRegistryDirectory {
+            /// Returns the isolated registry path.
+            #[must_use]
+            pub fn path(&self) -> &Path {
+                &self.directory.path
+            }
+
+            /// Reports whether dropping the handle removes the registry.
+            #[must_use]
+            pub fn is_temporary(&self) -> bool {
+                self.directory.temporary.is_some()
+            }
+        }
+
+        /// Stores the observable results of native Unix discovery.
+        #[derive(Debug, Default)]
+        pub struct NativeDiscovery {
+            scan: discovery::Scan,
+        }
+
+        impl NativeDiscovery {
+            /// Adds one path through native metadata validation.
+            pub fn add_directory(&mut self, path: PathBuf, caller: u32) {
+                self.scan.add_directory(path, caller);
+            }
+
+            /// Returns discovered directories and native scan errors.
+            #[must_use]
+            pub fn into_parts(self) -> (BTreeMap<PathBuf, MonitorOwner>, Vec<io::Error>) {
+                self.scan.into_parts()
+            }
+
+            /// Scans fixture runtime-user directories.
+            pub fn runtime_users(&mut self, root: &Path, caller: u32) {
+                self.scan.runtime_users(root, caller);
+            }
+
+            /// Scans fixture temporary registries.
+            pub fn temporary(&mut self, root: &Path, caller: u32) {
+                self.scan.temporary(root, caller);
+            }
+
+            #[cfg(target_os = "linux")]
+            /// Scans a fixture representing the Linux Unix socket table.
+            pub fn socket_table(&mut self, table: &Path, caller: u32) {
+                self.scan.socket_table(table, caller);
+            }
+        }
+
+        /// Creates or opens a runtime registry beneath a fixture root.
+        ///
+        /// # Errors
+        ///
+        /// Returns native validation or creation failures.
+        pub fn runtime_directory(runtime: &Path, owner: &MonitorOwner) -> io::Result<NativeRegistryDirectory> {
+            discovery::runtime_directory(runtime, owner).map(|directory| NativeRegistryDirectory { directory })
+        }
+
+        /// Selects a fixture runtime registry or temporary fallback.
+        ///
+        /// # Errors
+        ///
+        /// Returns native validation or creation failures.
+        pub fn current_directory(
+            runtime: Option<&Path>,
+            temporary_root: &Path,
+            owner: &MonitorOwner,
+        ) -> io::Result<NativeRegistryDirectory> {
+            discovery::current_directory_in(runtime, temporary_root, owner).map(|directory| NativeRegistryDirectory { directory })
+        }
+
+        /// Creates a temporary registry beneath an explicit shared root.
+        ///
+        /// # Errors
+        ///
+        /// Returns native root validation or creation failures.
+        pub fn temporary_directory(root: &Path, owner: &MonitorOwner) -> io::Result<NativeRegistryDirectory> {
+            discovery::temporary_directory(root, owner).map(|directory| NativeRegistryDirectory { directory })
+        }
+
+        /// Exercises temporary-registry setup with controlled native effects.
+        ///
+        /// # Errors
+        ///
+        /// Returns the injected or native setup failure.
+        pub fn temporary_directory_with(
+            root: &Path,
+            owner: &MonitorOwner,
+            root_metadata: impl FnOnce(&Path) -> io::Result<(u32, u32)>,
+            create: impl FnOnce(&Path, u32) -> io::Result<tempfile::TempDir>,
+        ) -> io::Result<NativeRegistryDirectory> {
+            discovery::temporary_directory_with(root, owner, root_metadata, create).map(|directory| NativeRegistryDirectory { directory })
+        }
+
+        /// Enumerates registries through explicit fixture roots.
+        #[must_use]
+        pub fn registries(
+            caller: u32,
+            runtime: Option<&Path>,
+            runtime_users: &Path,
+            temporary: &Path,
+            #[cfg(target_os = "linux")] socket_table: &Path,
+        ) -> Vec<io::Result<(PathBuf, MonitorOwner)>> {
+            discovery::registries(
+                caller,
+                runtime,
+                runtime_users,
+                temporary,
+                #[cfg(target_os = "linux")]
+                socket_table,
+            )
+        }
+
+        /// Secures a native directory for one Unix owner.
+        ///
+        /// # Errors
+        ///
+        /// Returns a native open, ownership, or permission failure.
+        pub fn secure_directory(path: &Path, uid: u32) -> io::Result<()> {
+            platform::secure_directory(path, uid)
+        }
+
+        /// Secures an already opened native directory descriptor.
+        ///
+        /// # Errors
+        ///
+        /// Returns a native ownership or permission failure.
+        pub fn secure_open_directory(directory: &File, uid: u32) -> io::Result<()> {
+            platform::secure_open_directory(directory, uid)
+        }
+
+        /// Creates one native descriptor beneath a verified fixture directory.
+        ///
+        /// # Errors
+        ///
+        /// Returns a native path, ownership, or creation failure.
+        pub fn create_descriptor(path: &Path, owner: &MonitorOwner) -> io::Result<File> {
+            platform::create_descriptor(path, owner)
+        }
+
+        /// Creates a configured native connecting socket.
+        ///
+        /// # Errors
+        ///
+        /// Returns a native socket or configuration failure.
+        pub fn connecting_socket() -> io::Result<OwnedFd> {
+            platform::connecting_socket()
+        }
+
+        /// Connects with a test-controlled wait operation.
+        ///
+        /// # Errors
+        ///
+        /// Returns native connection, timeout, or validation failures.
+        pub fn connect_timeout_with(path: &Path, timeout: Duration, wait: impl FnMut(Duration)) -> io::Result<UnixStream> {
+            platform::connect_timeout_with(path, timeout, wait)
+        }
+
+        /// Waits for one connected native socket.
+        ///
+        /// # Errors
+        ///
+        /// Returns a native readiness, expiry, or polling failure.
+        pub fn wait_connected(stream: &UnixStream, deadline: Instant) -> io::Result<()> {
+            platform::wait_connected(stream, deadline)
+        }
+
+        /// Polls a connected native socket.
+        ///
+        /// # Errors
+        ///
+        /// Returns a native polling failure.
+        pub fn poll_ready(stream: &UnixStream, events: libc::c_short, timeout: libc::c_int) -> io::Result<bool> {
+            platform::poll_ready(stream, events, timeout)
+        }
+
+        /// Exercises native listener cleanup after identity lookup failure.
+        #[must_use]
+        pub fn bind_identity_failure(descriptor: &MonitorDescriptor) -> io::Error {
+            platform::bind_identity_failure(descriptor)
+        }
+
+        /// Returns a native bind error for a controlled descriptor.
+        #[must_use]
+        pub fn bind_error(descriptor: &MonitorDescriptor) -> io::Error {
+            platform::bind_error(descriptor)
+        }
+
+        /// Returns a native connection error for a controlled descriptor.
+        #[must_use]
+        pub fn connect_error(descriptor: &MonitorDescriptor, timeout: Duration) -> io::Error {
+            platform::connect_error(descriptor, timeout)
+        }
+
+        /// Exercises native listener cleanup after permission setup failure.
+        #[must_use]
+        pub fn bind_permission_failure(descriptor: &MonitorDescriptor) -> io::Error {
+            platform::bind_permission_failure(descriptor)
+        }
+    }
+}
+
 #[cfg(test)]
 mod fixture_lifecycle_tests {
     use super::*;
