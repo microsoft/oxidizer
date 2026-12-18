@@ -70,9 +70,8 @@ pub(crate) async fn run(
     into_std_output(&output)
 }
 
-/// Finds the file for a program, so that a failed start gives the error kind
-/// of [`process::Command`]. On Windows, it picks the file that Offspring then
-/// starts. On Unix, Offspring finds the file, and the lookup only tells a
+/// Finds the file for a program. On Windows, it picks the file that Offspring
+/// then starts. On Unix, Offspring finds the file, and the lookup only tells a
 /// missing program apart from one that cannot be executed.
 pub(crate) struct Lookup {
     path_dirs: Vec<PathBuf>,
