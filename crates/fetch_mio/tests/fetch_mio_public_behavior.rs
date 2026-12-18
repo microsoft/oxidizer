@@ -7,6 +7,7 @@
 
 testing_aids::init_tracing!();
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::future::poll_fn;
 use std::io::{self, IoSlice, Read as _, Write as _};
@@ -58,40 +59,75 @@ const LOOPBACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Joins a loopback peer after releasing an `accept` blocked by a failed client.
 struct LoopbackPeerGuard {
-    /// Port used to release a peer blocked in `accept`.
-    port: u16,
+    /// Address used to release a peer blocked in `accept`.
+    address: SocketAddr,
     /// Thread that owns the peer listener and exchange.
-    thread: Option<JoinHandle<()>>,
+    server: Option<JoinHandle<()>>,
 }
 
 impl LoopbackPeerGuard {
     /// Retains a peer thread until cleanup or the end of the test.
-    fn new(port: u16, thread: JoinHandle<()>) -> Self {
+    fn new(address: SocketAddr, server: JoinHandle<()>) -> Self {
         Self {
-            port,
-            thread: Some(thread),
+            address,
+            server: Some(server),
         }
+    }
+
+    /// Joins a peer after the test completes its expected exchange.
+    fn finish(mut self) {
+        self.server.take().unwrap().join().unwrap();
     }
 }
 
 impl Drop for LoopbackPeerGuard {
     fn drop(&mut self) {
-        let Some(thread) = self.thread.take() else {
+        let Some(server) = self.server.take() else {
             return;
         };
 
         // The failed-client path may leave the peer blocked before it accepts.
         // A loopback connection releases `accept`; the peer treats the immediate
         // close as a completed test cleanup path.
-        if let Ok(unblocker) = TcpStream::connect(("127.0.0.1", self.port)) {
-            drop(unblocker);
-        }
-        if let Err(payload) = thread.join()
+        let _ = TcpStream::connect(self.address);
+        if let Err(payload) = server.join()
             && !std::thread::panicking()
         {
             std::panic::resume_unwind(payload);
         }
     }
+}
+
+/// Binds a listener on any available loopback address family.
+fn bind_loopback() -> TcpListener {
+    TcpListener::bind("127.0.0.1:0").or_else(|_| TcpListener::bind("[::1]:0")).unwrap()
+}
+
+/// Indicates whether the operating system cannot provide IPv6 networking.
+fn is_ipv6_unavailable(error: &io::Error) -> bool {
+    if matches!(error.kind(), io::ErrorKind::AddrNotAvailable | io::ErrorKind::Unsupported) {
+        return true;
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    let raw = error.raw_os_error();
+    #[cfg(windows)]
+    if raw == Some(10047) {
+        // Winsock2 `WSAEAFNOSUPPORT`.
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    if raw == Some(97) {
+        // Linux `EAFNOSUPPORT` from errno.
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    if raw == Some(47) {
+        // macOS/BSD `EAFNOSUPPORT` from errno.
+        return true;
+    }
+
+    false
 }
 
 #[arty::test]
@@ -110,15 +146,15 @@ async fn connector_rejects_unsupported_scheme(context: Context) {
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn connector_accepts_http_loopback(context: Context) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let listener = bind_loopback();
+    let address = listener.local_addr().unwrap();
     let server = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         drop(stream);
     });
 
     let stream = connector(&context, MioConnectorOptions::default())
-        .execute(format!("http://127.0.0.1:{port}/").parse().unwrap())
+        .execute(format!("http://{address}/").parse().unwrap())
         .await
         .unwrap();
     drop(stream);
@@ -127,11 +163,72 @@ async fn connector_accepts_http_loopback(context: Context) {
 
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+async fn connector_accepts_http_ipv6_loopback(context: Context) {
+    let listener = match TcpListener::bind("[::1]:0") {
+        Ok(listener) => listener,
+        Err(error) if is_ipv6_unavailable(&error) => return,
+        Err(error) => panic!("failed to bind the IPv6 loopback address: {error}"),
+    };
+    let address = listener.local_addr().unwrap();
+    let port = address.port();
+    let peer = LoopbackPeerGuard::new(
+        address,
+        thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
+            peer.set_write_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
+
+            let mut request = [0; 4];
+            match peer.read_exact(&mut request) {
+                Ok(()) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    return;
+                }
+                Err(error) => panic!("failed to read IPv6 loopback request: {error}"),
+            }
+            assert_eq!(&request, b"ping");
+            peer.write_all(b"pong").unwrap();
+        }),
+    );
+
+    let mut stream = connector(&context, MioConnectorOptions::default())
+        .execute(format!("http://[::1]:{port}/").parse().unwrap())
+        .timeout(context.clock(), LOOPBACK_TIMEOUT)
+        .await
+        .expect("IPv6 loopback connection did not complete before the deadline")
+        .unwrap();
+    write_all(&mut stream, b"ping")
+        .timeout(context.clock(), LOOPBACK_TIMEOUT)
+        .await
+        .expect("IPv6 loopback write did not complete before the deadline")
+        .unwrap();
+    let mut response = [0; 4];
+    read_exact(&mut stream, &mut response)
+        .timeout(context.clock(), LOOPBACK_TIMEOUT)
+        .await
+        .expect("IPv6 loopback read did not complete before the deadline")
+        .unwrap();
+    assert_eq!(&response, b"pong");
+
+    drop(stream);
+    peer.finish();
+}
+
+#[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn refused_loopback_connection_completes_with_failure(context: Context) {
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    let listener = bind_loopback();
+    let loopback_address = listener.local_addr().unwrap();
+    let domain = if loopback_address.is_ipv4() { Domain::IPV4 } else { Domain::IPV6 };
+    let socket = Socket::new(domain, Type::STREAM, None).unwrap();
     // Keep the socket bound to reserve the ephemeral port, but unlistened so
     // the connection is refused.
-    socket.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+    socket.bind(&SocketAddr::new(loopback_address.ip(), 0).into()).unwrap();
     let address = socket.local_addr().unwrap().as_socket().unwrap();
 
     let error = connector(&context, MioConnectorOptions::default())
@@ -157,30 +254,85 @@ async fn configured_loopback_connection_completes(context: Context) {
 
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-async fn connector_resolves_localhost_hostname(context: Context) {
-    assert!(("localhost", 0).to_socket_addrs().unwrap().next().is_some());
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        drop(stream);
-    });
+async fn mio_stream_debug_output_identifies_stream(context: Context) {
+    let (stream, peer) = connect_loopback(&context, MioConnectorOptions::default()).await;
 
-    let stream = connector(&context, MioConnectorOptions::default())
+    let debug = format!("{stream:?}");
+    assert!(debug.contains("MioStream"));
+
+    drop((stream, peer));
+}
+
+#[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+async fn connector_resolves_localhost_hostname(context: Context) {
+    let mut addresses = ("localhost", 0).to_socket_addrs().unwrap().collect::<Vec<SocketAddr>>();
+    assert!(!addresses.is_empty());
+    addresses.sort_by_key(SocketAddr::is_ipv4);
+    let mut seen = HashSet::new();
+    addresses.retain(|address| seen.insert(address.ip()));
+
+    let listener = addresses
+        .iter()
+        .find_map(|address| TcpListener::bind(SocketAddr::new(address.ip(), 0)).ok())
+        .unwrap_or_else(|| panic!("localhost could not bind on any resolved address: {addresses:?}"));
+    let address = listener.local_addr().unwrap();
+    let port = address.port();
+    let peer = LoopbackPeerGuard::new(
+        address,
+        thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
+            peer.set_write_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
+
+            let mut request = [0; 4];
+            match peer.read_exact(&mut request) {
+                Ok(()) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    return;
+                }
+                Err(error) => panic!("failed to read localhost loopback request: {error}"),
+            }
+            assert_eq!(&request, b"ping");
+            peer.write_all(b"pong").unwrap();
+        }),
+    );
+
+    let mut stream = connector(&context, MioConnectorOptions::default())
         .execute(format!("http://localhost:{port}/").parse().unwrap())
+        .timeout(context.clock(), LOOPBACK_TIMEOUT)
         .await
+        .expect("localhost loopback connection did not complete before the deadline")
         .unwrap();
+    write_all(&mut stream, b"ping")
+        .timeout(context.clock(), LOOPBACK_TIMEOUT)
+        .await
+        .expect("localhost loopback write did not complete before the deadline")
+        .unwrap();
+    let mut response = [0; 4];
+    read_exact(&mut stream, &mut response)
+        .timeout(context.clock(), LOOPBACK_TIMEOUT)
+        .await
+        .expect("localhost loopback read did not complete before the deadline")
+        .unwrap();
+    assert_eq!(&response, b"pong");
+
     drop(stream);
-    server.join().unwrap();
+    peer.finish();
 }
 
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn hyper_transport_accepts_mio_stream_with_native_tls_path(context: Context) {
-    let (port, certificate, server) = tls_server();
+    let (address, certificate, server) = tls_server();
     let mut builder = native_tls::TlsConnector::builder();
     builder.add_root_certificate(native_tls::Certificate::from_der(certificate.as_ref()).unwrap());
-    let response = request(&context, format!("https://127.0.0.1:{port}/"), builder.build().unwrap().into()).await;
+    let response = request(&context, format!("https://{address}/"), builder.build().unwrap().into()).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     server.join().unwrap();
@@ -189,7 +341,7 @@ async fn hyper_transport_accepts_mio_stream_with_native_tls_path(context: Contex
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn hyper_transport_accepts_mio_stream_with_rustls_path(context: Context) {
-    let (port, certificate, server) = tls_server();
+    let (address, certificate, server) = tls_server();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate).unwrap();
@@ -199,7 +351,7 @@ async fn hyper_transport_accepts_mio_stream_with_rustls_path(context: Context) {
         .with_root_certificates(roots)
         .with_no_client_auth()
         .into();
-    let response = request(&context, format!("https://127.0.0.1:{port}/"), tls).await;
+    let response = request(&context, format!("https://{address}/"), tls).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     server.join().unwrap();
@@ -244,12 +396,12 @@ async fn read_rearms_readiness_after_draining_socket(context: Context) {
         .unwrap();
 
         let mut bytes = [0];
-        let mut bytes = ReadBuf::new(&mut bytes);
-        Pin::new(&mut stream)
-            .poll_read(&mut TaskContext::from_waker(Waker::noop()), bytes.unfilled())
-            .unwrap_ready()
+        read_exact(&mut stream, &mut bytes)
+            .timeout(context.clock(), LOOPBACK_TIMEOUT)
+            .await
+            .expect("rearmed loopback read did not complete before the deadline")
             .unwrap();
-        assert_eq!(bytes.filled(), &[expected]);
+        assert_eq!(bytes, [expected]);
     }
 }
 
@@ -318,7 +470,7 @@ async fn mio_stream_supports_writes_shutdown_and_vectored_io(context: Context) {
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn closed_registration_propagates_through_operations_that_use_registration() {
     let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_loopback();
     let address = listener.local_addr().unwrap();
     let (mut stream, peer) = runtime
         .scheduler()
@@ -366,11 +518,11 @@ fn closed_registration_propagates_through_operations_that_use_registration() {
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn relocating_connector_to_another_worker_connects_over_loopback() {
     let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let listener = bind_loopback();
+    let address = listener.local_addr().unwrap();
     let (sink, processor) = test_emitter(TEST_ID);
-    let server = LoopbackPeerGuard::new(
-        port,
+    let peer = LoopbackPeerGuard::new(
+        address,
         thread::spawn(move || {
             let (mut peer, _) = listener.accept().unwrap();
             peer.set_read_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
@@ -432,7 +584,7 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
         .scheduler()
         .block_on(async move |_| {
             scheduler
-                .spawn_at(&destination, (connector, port), connect_relocated)
+                .spawn_at(&destination, (connector, address), connect_relocated)
                 .timeout(&clock, LOOPBACK_TIMEOUT)
                 .await
         })
@@ -454,7 +606,7 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
             .count(),
         2
     );
-    drop(server);
+    peer.finish();
     runtime.stop().unwrap();
 }
 
@@ -511,11 +663,8 @@ async fn read_exact(stream: &mut MioStream, buffer: &mut [u8]) -> io::Result<()>
 }
 
 /// Connects and exchanges bytes after Arty relocates the connector.
-async fn connect_relocated((connector, port): (MioConnector, u16)) -> thread::ThreadId {
-    let mut stream = connector
-        .execute(format!("http://127.0.0.1:{port}/").parse().unwrap())
-        .await
-        .unwrap();
+async fn connect_relocated((connector, address): (MioConnector, SocketAddr)) -> thread::ThreadId {
+    let mut stream = connector.execute(format!("http://{address}/").parse().unwrap()).await.unwrap();
     write_all(&mut stream, b"ping").await.unwrap();
 
     let mut response = [0; 4];
@@ -559,9 +708,11 @@ fn connector(context: &Context, options: MioConnectorOptions) -> MioConnector {
 ///
 /// The self-signed certificate identifies the loopback address, and the server
 /// negotiates HTTP/1.1 through ALPN.
-fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, JoinHandle<()>) {
+fn tls_server() -> (SocketAddr, rustls::pki_types::CertificateDer<'static>, JoinHandle<()>) {
+    let listener = bind_loopback();
+    let address = listener.local_addr().unwrap();
     let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
-    let certificate = CertificateParams::new(vec!["127.0.0.1".to_owned()])
+    let certificate = CertificateParams::new(vec![address.ip().to_string()])
         .unwrap()
         .self_signed(&key)
         .unwrap();
@@ -576,8 +727,6 @@ fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, JoinHandle<
         .unwrap();
     configuration.alpn_protocols = vec![b"http/1.1".to_vec()];
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let connection = rustls::ServerConnection::new(Arc::new(configuration)).unwrap();
@@ -607,12 +756,12 @@ fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, JoinHandle<
             .unwrap();
         stream.flush().unwrap();
     });
-    (port, certificate_der, server)
+    (address, certificate_der, server)
 }
 
 /// Connects a stream to an accepted loopback peer.
 async fn connect_loopback(context: &Context, options: MioConnectorOptions) -> (MioStream, TcpStream) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_loopback();
     let address = listener.local_addr().unwrap();
     let stream = connector(context, options)
         .execute(format!("http://{address}/").parse().unwrap())

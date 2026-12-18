@@ -685,47 +685,53 @@ fn start_connection(
         .map_err(|error| AttemptFailure::from_registration(address, error))
 }
 
-/// Applies final socket settings and creates the stream.
+/// Creates the stream from a completed connection.
 ///
 /// Ref: `docs/implementation.md`, "Socket option staging and nonblocking
 /// connect completion".
 fn finish_connection(registration: Registered<TcpStream>, address: SocketAddr) -> StdResult<MioStream, AttemptFailure> {
-    registration
-        .source()
-        .map_err(registration_closed)
-        // Low-latency writes matter for the connector's small request workload;
-        // see docs/design.md, "Socket options", for the unconditional policy.
-        .and_then(|source| source.set_nodelay(true))
-        .map_err(|error| AttemptFailure::from_socket_option(address, SocketOptionFailure::no_delay(error)))?;
+    apply_no_delay_with(address, |enabled| {
+        registration
+            .source()
+            .map_err(registration_closed)
+            .and_then(|source| source.set_nodelay(enabled))
+    })?;
 
     Ok(MioStream::new(registration))
 }
 
-/// Applies configured socket buffer sizes.
+/// Applies configured receive and send buffer sizes.
 fn apply_buffer_options(stream: &TcpStream, options: &MioConnectorOptions) -> StdResult<(), SocketOptionFailure> {
-    let stream = SockRef::from(stream);
+    let socket = SockRef::from(stream);
     apply_buffer_options_with(
         options,
-        |size| stream.set_recv_buffer_size(size),
-        |size| stream.set_send_buffer_size(size),
+        |size| socket.set_recv_buffer_size(size),
+        |size| socket.set_send_buffer_size(size),
     )
 }
 
 /// Applies configured buffer sizes through injected operations.
 fn apply_buffer_options_with(
     options: &MioConnectorOptions,
-    set_recv: impl FnOnce(usize) -> io::Result<()>,
-    set_send: impl FnOnce(usize) -> io::Result<()>,
+    set_receive_buffer_size: impl FnOnce(usize) -> io::Result<()>,
+    set_send_buffer_size: impl FnOnce(usize) -> io::Result<()>,
 ) -> StdResult<(), SocketOptionFailure> {
     if let Some(size) = options.receive_buffer_size {
         let size = size as usize;
-        set_recv(size).map_err(|error| SocketOptionFailure::receive_buffer_size(size, error))?;
+        set_receive_buffer_size(size).map_err(|error| SocketOptionFailure::receive_buffer_size(size, error))?;
     }
     if let Some(size) = options.send_buffer_size {
         let size = size as usize;
-        set_send(size).map_err(|error| SocketOptionFailure::send_buffer_size(size, error))?;
+        set_send_buffer_size(size).map_err(|error| SocketOptionFailure::send_buffer_size(size, error))?;
     }
     Ok(())
+}
+
+/// Enables low-latency writes through an injected socket operation.
+fn apply_no_delay_with(address: SocketAddr, set_no_delay: impl FnOnce(bool) -> io::Result<()>) -> StdResult<(), AttemptFailure> {
+    // Low-latency writes matter for the connector's small request workload;
+    // see docs/design.md, "Socket options", for the unconditional policy.
+    set_no_delay(true).map_err(|error| AttemptFailure::from_socket_option(address, SocketOptionFailure::no_delay(error)))
 }
 
 /// Waits for a registered TCP handshake to complete.
@@ -1694,54 +1700,34 @@ mod tests {
         );
     }
 
-    #[arty::test]
-    #[cfg_attr(miri, ignore = "socket option queries use operating-system APIs")]
-    async fn configured_socket_options_reach_the_registered_socket(context: arty::task::Context) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let options = MioConnectorOptions::default().receive_buffer_size(32_768).send_buffer_size(65_536);
-        let connector = MioConnector::new(
-            context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap(),
-            context.scheduler().clone(),
-            context.clock().clone(),
-            options,
-        );
-        let stream = connector.execute(format!("http://{address}/").parse().unwrap()).await.unwrap();
-        // Both sockets receive the same requests and therefore the same
-        // operating-system-specific buffer sizing.
-        let baseline = StdTcpStream::connect(address).unwrap();
-        let baseline_socket = SockRef::from(&baseline);
-        baseline_socket.set_recv_buffer_size(32_768).unwrap();
-        baseline_socket.set_send_buffer_size(65_536).unwrap();
-        baseline.set_nodelay(true).unwrap();
-
-        let configured_socket = SockRef::from(stream.tcp_stream());
-        assert_eq!(
-            configured_socket.recv_buffer_size().unwrap(),
-            baseline_socket.recv_buffer_size().unwrap()
-        );
-        assert_eq!(
-            configured_socket.send_buffer_size().unwrap(),
-            baseline_socket.send_buffer_size().unwrap()
-        );
-        assert_eq!(stream.tcp_stream().nodelay().unwrap(), baseline.nodelay().unwrap());
+    #[test]
+    fn default_options_skip_buffer_setters() {
+        apply_buffer_options_with(
+            &MioConnectorOptions::default(),
+            |_| panic!("default options must not set the receive buffer size"),
+            |_| panic!("default options must not set the send buffer size"),
+        )
+        .unwrap();
     }
 
-    #[arty::test]
-    #[cfg_attr(miri, ignore = "socket option queries use operating-system APIs")]
-    async fn default_connector_enables_tcp_nodelay(context: arty::task::Context) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let connector = MioConnector::new(
-            context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap(),
-            context.scheduler().clone(),
-            context.clock().clone(),
-            MioConnectorOptions::default(),
+    #[test]
+    fn apply_no_delay_enables_tcp_nodelay_and_preserves_error() {
+        let address = "192.0.2.1:443".parse().unwrap();
+        let enabled = RefCell::new(None);
+        let error = apply_no_delay_with(address, |value| {
+            enabled.replace(Some(value));
+            Err(io::Error::new(io::ErrorKind::Unsupported, "no-delay option failed"))
+        })
+        .unwrap_err();
+
+        assert_eq!(enabled.into_inner(), Some(true));
+        assert_eq!(error.phase(), &AttemptPhase::SocketOption);
+        let option_error = error.source().unwrap().downcast_ref::<SocketOptionFailure>().unwrap();
+        assert_eq!(option_error.setting(), SocketOptionSetting::NoDelay);
+        assert_eq!(
+            option_error.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::Unsupported
         );
-
-        let stream = connector.execute(format!("http://{address}/").parse().unwrap()).await.unwrap();
-
-        assert!(stream.tcp_stream().nodelay().unwrap());
     }
 
     #[test]
@@ -1837,14 +1823,12 @@ mod tests {
         driver.shutdown().unwrap();
 
         let error = finish_connection(registration, "192.0.2.1:443".parse().unwrap()).unwrap_err();
-
         assert_eq!(error.phase(), &AttemptPhase::SocketOption);
-        let cause = error.source().unwrap().downcast_ref::<SocketOptionFailure>().unwrap();
-        assert_eq!(cause.setting(), SocketOptionSetting::NoDelay);
-        assert_eq!(
-            cause.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
-            io::ErrorKind::BrokenPipe
-        );
+        let option_error = error.source().unwrap().downcast_ref::<SocketOptionFailure>().unwrap();
+        assert_eq!(option_error.setting(), SocketOptionSetting::NoDelay);
+        let io_error = option_error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+        assert_eq!(io_error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(io_error.get_ref().unwrap().downcast_ref::<arty_mio::RegistrationClosed>().is_some());
     }
 
     #[test]

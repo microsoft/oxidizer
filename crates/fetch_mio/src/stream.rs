@@ -46,16 +46,6 @@ impl MioStream {
             core: StreamCore::new(RegisteredIo { registration }),
         }
     }
-
-    /// Exposes the socket for option verification.
-    #[cfg(test)]
-    pub(crate) fn tcp_stream(&self) -> &TcpStream {
-        self.core
-            .io
-            .registration
-            .source()
-            .expect("socket-option tests query before the owning driver shuts down")
-    }
 }
 
 impl fmt::Debug for MioStream {
@@ -221,14 +211,36 @@ pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
     fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
 }
 
-/// Adapts a registered TCP socket to `StreamIo`.
+/// Adapts a registered Mio source to `StreamIo`; production uses TCP.
 ///
 /// Reads use caller-owned `ReadBufCursor` storage without filling unused
 /// capacity. Ref: `docs/implementation.md`, "Reading directly into
 /// `ReadBufCursor`".
-struct RegisteredIo {
-    /// Owns the worker-bound TCP registration.
-    registration: Registered<TcpStream>,
+struct RegisteredIo<S = TcpStream>
+where
+    S: mio::event::Source + Send + 'static,
+{
+    /// Owns the worker-bound source registration.
+    registration: Registered<S>,
+}
+
+impl<S> RegisteredIo<S>
+where
+    S: mio::event::Source + Send + 'static,
+{
+    /// Maps read readiness failure to the connector's closed-registration error.
+    fn poll_read_ready_inner(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.registration
+            .poll_read_ready(context)
+            .map(|result| result.map_err(registration_closed))
+    }
+
+    /// Maps write readiness failure to the connector's closed-registration error.
+    fn poll_write_ready_inner(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.registration
+            .poll_write_ready(context)
+            .map(|result| result.map_err(registration_closed))
+    }
 }
 
 // SAFETY: `SockRef::recv` may overwrite initialized values in `buffer` but never
@@ -254,15 +266,11 @@ unsafe impl StreamIo for RegisteredIo {
     }
 
     fn poll_read_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.registration
-            .poll_read_ready(context)
-            .map(|result| result.map_err(registration_closed))
+        self.poll_read_ready_inner(context)
     }
 
     fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.registration
-            .poll_write_ready(context)
-            .map(|result| result.map_err(registration_closed))
+        self.poll_write_ready_inner(context)
     }
 }
 
@@ -280,7 +288,6 @@ pub(crate) fn registration_closed(error: RegistrationClosed) -> io::Error {
 mod tests {
     use std::collections::VecDeque;
     use std::mem::replace;
-    use std::net::{TcpListener, TcpStream as StdTcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::task::{Wake, Waker};
@@ -294,36 +301,19 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-    fn debug_output_identifies_stream() {
-        use mio::Interest;
-
-        let (context, _driver) = manual_driver();
-        let (source, _peer) = connected_mio_stream();
-        let stream = MioStream::new(context.register(source, Interest::READABLE).unwrap());
-
-        let output = format!("{stream:?}");
-
-        assert!(output.contains("MioStream"));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn registered_io_write_readiness_maps_driver_shutdown_to_broken_pipe() {
         use mio::Interest;
 
         let (context, driver) = manual_driver();
-        let (source, _peer) = connected_mio_stream();
         let mut io = RegisteredIo {
-            registration: context.register(source, Interest::WRITABLE).unwrap(),
+            registration: context.register(FakeSource, Interest::WRITABLE).unwrap(),
         };
         let mut context = Context::from_waker(Waker::noop());
 
-        // A live connected socket may report ready immediately or wait for the
-        // driver; either outcome proves the readiness call reached Mio.
-        assert!(matches!(io.poll_write_ready(&mut context), Poll::Pending | Poll::Ready(Ok(()))));
+        assert!(io.poll_write_ready_inner(&mut context).is_pending());
 
         arty_io_core::Driver::shutdown(driver).unwrap();
-        let error = io.poll_write_ready(&mut context).unwrap_ready().unwrap_err();
+        let error = io.poll_write_ready_inner(&mut context).unwrap_ready().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         assert!(error.get_ref().unwrap().downcast_ref::<RegistrationClosed>().is_some());
     }
@@ -334,14 +324,13 @@ mod tests {
         use mio::Interest;
 
         let (context, driver) = manual_driver();
-        let (source, _peer) = connected_mio_stream();
         let mut io = RegisteredIo {
-            registration: context.register(source, Interest::READABLE).unwrap(),
+            registration: context.register(FakeSource, Interest::READABLE).unwrap(),
         };
         let mut context = Context::from_waker(Waker::noop());
 
         drop(driver);
-        let error = io.poll_read_ready(&mut context).unwrap_ready().unwrap_err();
+        let error = io.poll_read_ready_inner(&mut context).unwrap_ready().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         assert!(error.get_ref().unwrap().downcast_ref::<RegistrationClosed>().is_some());
     }
@@ -562,13 +551,21 @@ mod tests {
         core.poll_write_vectored(&mut Context::from_waker(waker), buffers)
     }
 
-    /// Creates a registered-socket fixture with a live loopback peer.
-    fn connected_mio_stream() -> (TcpStream, StdTcpStream) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let peer = StdTcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (stream, _) = listener.accept().unwrap();
-        stream.set_nonblocking(true).unwrap();
-        (TcpStream::from_std(stream), peer)
+    /// Provides a Mio registration source without operating-system I/O.
+    struct FakeSource;
+
+    impl mio::event::Source for FakeSource {
+        fn register(&mut self, _: &mio::Registry, _: mio::Token, _: mio::Interest) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn reregister(&mut self, _: &mio::Registry, _: mio::Token, _: mio::Interest) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn deregister(&mut self, _: &mio::Registry) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     /// Creates a same-thread Mio context whose driver can be shut down directly.
