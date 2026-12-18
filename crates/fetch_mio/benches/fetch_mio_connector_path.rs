@@ -3,7 +3,10 @@
 
 //! Measures connector ordering and dial scheduling without operating-system I/O.
 
-#![allow(missing_docs, reason = "benchmark code")]
+#![allow(
+    missing_docs,
+    reason = "benchmark measurement executables with harness = false are driven by metabench::main!, not exported library APIs"
+)]
 
 use std::hint::black_box;
 
@@ -88,5 +91,4 @@ metabench::main!(
         FAST_FAILURE_THEN_SUCCESS,
         ALL_FAILURES,
     ],
-    allocator = std::alloc::System,
 );

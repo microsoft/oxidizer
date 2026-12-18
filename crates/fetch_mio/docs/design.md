@@ -63,3 +63,10 @@ clients frequently write small request headers and frames. Nagle's algorithm
 can then interact with the peer's delayed acknowledgements and add tens of
 milliseconds of latency. The connector therefore favors low-latency request
 dispatch over Nagle coalescing.
+
+## Closed event driver
+
+When an `arty_mio` event driver shuts down before an operation can use its
+registration, the connector reports `io::ErrorKind::BrokenPipe`. Callers can
+rely on that error kind. The concrete wrapped source type is not part of the
+public error contract.

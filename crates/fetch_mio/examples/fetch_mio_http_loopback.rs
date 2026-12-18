@@ -19,6 +19,7 @@ use layered::Service;
 use native_tls::TlsConnector;
 use observed::Sink;
 use ohno::{AppError, IntoAppError};
+use tick::FutureExt as _;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -33,6 +34,8 @@ async fn main(cx: Context) -> Result<(), AppError> {
         .mount(&server)
         .await;
 
+    // The transport requires a TLS backend configuration even though this
+    // example sends a plain HTTP request.
     let tls: TlsBackend = TlsConnector::new()
         .into_app_err("failed to initialize the example TLS backend")?
         .into();
@@ -57,7 +60,8 @@ async fn request(cx: &Context, uri: String, tls: TlsBackend) -> Result<(StatusCo
     let body_builder = HttpBodyBuilder::new(GlobalPool::new(), cx.clock());
     let mut options = TransportOptions::default();
     options.request_filter = RequestFilter::HttpAndHttps;
-    options.connect_timeout = Duration::from_secs(5);
+    let request_timeout = Duration::from_secs(5);
+    options.connect_timeout = request_timeout;
     options.supported_http_versions = vec![Version::HTTP_11];
     let transport = HyperTransportBuilder::new(
         connector,
@@ -72,15 +76,21 @@ async fn request(cx: &Context, uri: String, tls: TlsBackend) -> Result<(StatusCo
         .get(uri)
         .build()
         .into_app_err("failed to build the loopback HTTP request")?;
-    let response = transport
-        .execute(request)
-        .await
-        .into_app_err("failed to execute the loopback HTTP request")?;
-    let status = response.status();
-    let body = response
-        .into_body()
-        .into_text()
-        .await
-        .into_app_err("failed to read the loopback HTTP response body")?;
+    let (status, body) = async {
+        let response = transport
+            .execute(request)
+            .await
+            .into_app_err("failed to execute the loopback HTTP request")?;
+        let status = response.status();
+        let body = response
+            .into_body()
+            .into_text()
+            .await
+            .into_app_err("failed to read the loopback HTTP response body")?;
+        Ok::<_, AppError>((status, body))
+    }
+    .timeout(cx.clock(), request_timeout)
+    .await
+    .into_app_err("the loopback HTTP request did not complete before the deadline")??;
     Ok((status, body))
 }

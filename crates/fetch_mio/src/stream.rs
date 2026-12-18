@@ -30,10 +30,12 @@ use socket2::SockRef;
 /// registrations.
 ///
 /// An operation that consults registration state returns
-/// `io::ErrorKind::BrokenPipe` with `arty_mio::RegistrationClosed` available
-/// through `io::Error::get_ref()` when the registration is closed; operations
-/// such as flushes or zero-capacity reads can complete without consulting that
+/// `io::ErrorKind::BrokenPipe` when the registration is closed. Operations such
+/// as flushes or zero-capacity reads can complete without consulting that
 /// state.
+///
+/// `poll_shutdown` performs a TCP write half-close with `Shutdown::Write`. The
+/// stream remains readable afterward until the peer closes its write side.
 pub struct MioStream {
     /// Drives the registered socket.
     core: StreamCore<RegisteredIo>,
@@ -292,10 +294,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::task::{Wake, Waker};
 
-    use arty_io_core::{DriverOptions, DriverRole, IoContext};
-    use arty_mio::{MioContext, MioOptions};
     use hyper::rt::ReadBuf;
-    use thread_aware::ThreadBuilder;
 
     use super::*;
 
@@ -304,7 +303,7 @@ mod tests {
     fn registered_io_write_readiness_maps_driver_shutdown_to_broken_pipe() {
         use mio::Interest;
 
-        let (context, driver) = manual_driver();
+        let (context, driver) = crate::manual_driver();
         let mut io = RegisteredIo {
             registration: context.register(FakeSource, Interest::WRITABLE).unwrap(),
         };
@@ -315,7 +314,6 @@ mod tests {
         arty_io_core::Driver::shutdown(driver).unwrap();
         let error = io.poll_write_ready_inner(&mut context).unwrap_ready().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-        assert!(error.get_ref().unwrap().downcast_ref::<RegistrationClosed>().is_some());
     }
 
     #[test]
@@ -323,7 +321,7 @@ mod tests {
     fn registered_io_read_readiness_maps_driver_shutdown_to_broken_pipe() {
         use mio::Interest;
 
-        let (context, driver) = manual_driver();
+        let (context, driver) = crate::manual_driver();
         let mut io = RegisteredIo {
             registration: context.register(FakeSource, Interest::READABLE).unwrap(),
         };
@@ -332,7 +330,6 @@ mod tests {
         drop(driver);
         let error = io.poll_read_ready_inner(&mut context).unwrap_ready().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-        assert!(error.get_ref().unwrap().downcast_ref::<RegistrationClosed>().is_some());
     }
 
     #[test]
@@ -535,7 +532,7 @@ mod tests {
         assert!(weak_waiter.upgrade().is_some());
         drop(core);
 
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
         assert!(weak_waiter.upgrade().is_none());
     }
 
@@ -566,16 +563,6 @@ mod tests {
         fn deregister(&mut self, _: &mio::Registry) -> io::Result<()> {
             Ok(())
         }
-    }
-
-    /// Creates a same-thread Mio context whose driver can be shut down directly.
-    fn manual_driver() -> (MioContext, <MioContext as IoContext>::Driver) {
-        let mut context = MioContext::new(MioOptions::default());
-        let worker = ThreadBuilder::default().build(std::thread::current().id());
-        let driver = context
-            .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
-            .unwrap();
-        (context, driver)
     }
 
     /// Extracts values from scripted polls.
@@ -641,7 +628,8 @@ mod tests {
 
     /// Scripts endpoint I/O for stream-core tests.
     ///
-    /// Counters support same-thread observations after synchronous polls.
+    /// Counters support count-only observations after synchronous polls.
+    /// No other state depends on their values, so relaxed ordering is enough.
     #[derive(Clone)]
     struct ScriptedIo {
         /// Queued read results.
@@ -671,16 +659,13 @@ mod tests {
         }
 
         fn read_calls(&self) -> usize {
-            // This counter is observed after synchronous polls and is independent
-            // of mutex-protected scripts and readiness state, so sequential
-            // consistency is conservative and sufficient for the test invariant.
-            self.read_calls.load(Ordering::SeqCst)
+            self.read_calls.load(Ordering::Relaxed)
         }
     }
 
     impl Drop for ScriptedIo {
         fn drop(&mut self) {
-            self.drops.fetch_add(1, Ordering::SeqCst);
+            self.drops.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -688,7 +673,7 @@ mod tests {
     // the returned prefix. Every other return path initializes no bytes.
     unsafe impl StreamIo for ScriptedIo {
         fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
-            self.read_calls.fetch_add(1, Ordering::SeqCst);
+            self.read_calls.fetch_add(1, Ordering::Relaxed);
             let step = self.reads.lock().unwrap().pop_front().unwrap_or(ReadStep::WouldBlock);
             match step {
                 ReadStep::Data(data) => {

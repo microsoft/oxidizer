@@ -3,7 +3,10 @@
 
 //! Measures connector and stream operations over loopback TCP.
 
-#![allow(missing_docs, reason = "benchmark code")]
+#![allow(
+    missing_docs,
+    reason = "benchmark measurement executables with harness = false are driven by metabench::main!, not exported library APIs"
+)]
 #![expect(
     clippy::panic,
     clippy::unwrap_used,
@@ -14,12 +17,12 @@ use std::borrow::BorrowMut;
 use std::future::poll_fn;
 use std::hint::black_box;
 use std::io::{self, IoSlice, Read as _, Write as _};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{JoinHandle, spawn, yield_now};
+use std::thread::{JoinHandle, spawn};
 use std::time::{Duration, Instant};
 
 use arty::runtime::{Runtime, ThreadPool};
@@ -98,10 +101,9 @@ struct TransferState {
 
 impl TransferState {
     fn new(payload_size: NonZeroUsize) -> Self {
-        let (peer, uri) = EchoPeer::new(payload_size);
         let runtime = LoopbackRuntime::new();
         let connector = runtime.connector();
-        let stream = runtime.connect(&connector, uri);
+        let (peer, stream) = EchoPeer::new(payload_size, &runtime, &connector);
         Self {
             runtime: Some(runtime),
             stream: Some(stream),
@@ -236,16 +238,14 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     vectored.finish();
 }
 
-metabench::main!(
-    criterion = criterion_benchmarks,
-    benchmarks = [NUMERIC_LOOPBACK, ROUNDTRIP],
-    allocator = std::alloc::System,
-);
+metabench::main!(criterion = criterion_benchmarks, benchmarks = [NUMERIC_LOOPBACK, ROUNDTRIP],);
 
 /// Accepts loopback connections until fixture teardown.
 struct AcceptPeer {
-    /// Requests loop exit.
+    /// Signals teardown without publishing associated state.
     stop: Arc<AtomicBool>,
+    /// Identifies the listener used to wake the blocked accept.
+    address: SocketAddr,
     /// Joins the accept thread.
     thread: Option<JoinHandle<()>>,
 }
@@ -253,7 +253,6 @@ struct AcceptPeer {
 impl AcceptPeer {
     fn new() -> (Self, BaseUri) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let thread = spawn({
@@ -262,18 +261,12 @@ impl AcceptPeer {
                 loop {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            // Acquire observes teardown so an already-connected
-                            // client cannot keep the accept loop alive.
-                            if stop.load(Ordering::Acquire) {
+                            // The flag only signals teardown, so it has no
+                            // associated state that requires ordering.
+                            if stop.load(Ordering::Relaxed) {
                                 return;
                             }
                             drop(stream);
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            if stop.load(Ordering::Acquire) {
-                                return;
-                            }
-                            yield_now();
                         }
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                         Err(error) => panic!("loopback accept peer failed: {error}"),
@@ -285,6 +278,7 @@ impl AcceptPeer {
         (
             Self {
                 stop,
+                address,
                 thread: Some(thread),
             },
             uri,
@@ -294,73 +288,44 @@ impl AcceptPeer {
 
 impl Drop for AcceptPeer {
     fn drop(&mut self) {
-        // Release publishes teardown to the accept loop's acquire checks.
-        self.stop.store(true, Ordering::Release);
+        // The flag only signals teardown, so it has no associated state that
+        // requires ordering. The connection wakes the blocking accept call.
+        self.stop.store(true, Ordering::Relaxed);
+        match TcpStream::connect(self.address) {
+            Ok(_) => {}
+            // The peer may already have exited after accepting a queued client
+            // and observing the stop flag, which drops the listener.
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {}
+            Err(error) => panic!("failed to wake loopback accept peer: {error}"),
+        }
         self.thread.take().unwrap().join().unwrap();
     }
 }
 
 /// Echoes fixed-size loopback payloads.
 struct EchoPeer {
-    /// Aborts fixture setup while accepting a connection.
-    stop: Arc<AtomicBool>,
     /// Joins the echo thread.
     thread: Option<JoinHandle<()>>,
 }
 
 impl EchoPeer {
-    fn new(payload_size: NonZeroUsize) -> (Self, BaseUri) {
+    fn new(payload_size: NonZeroUsize, runtime: &LoopbackRuntime, connector: &MioConnector) -> (Self, MioStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = spawn({
-            let stop = Arc::clone(&stop);
-            move || {
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            // Windows accepted streams inherit the listener's
-                            // nonblocking mode, but this echo loop uses blocking I/O.
-                            stream
-                                .set_nonblocking(false)
-                                .expect("accepted loopback stream must support blocking mode");
-                            // Acquire observes teardown before a real client is
-                            // available and lets fixture setup abort promptly.
-                            if stop.load(Ordering::Acquire) {
-                                return;
-                            }
-                            break stream;
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            if stop.load(Ordering::Acquire) {
-                                return;
-                            }
-                            yield_now();
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                        Err(error) => panic!("loopback echo peer failed to accept: {error}"),
-                    }
-                };
-
-                let mut buffer = vec![0; payload_size.get()];
-                loop {
-                    match stream.read_exact(&mut buffer) {
-                        Ok(()) => stream.write_all(&buffer).unwrap(),
-                        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return,
-                        Err(error) => panic!("loopback echo peer failed to read: {error}"),
-                    }
+        let uri = format!("http://{address}/").parse().unwrap();
+        let client = runtime.connect(connector, uri);
+        let mut stream = listener.accept().unwrap().0;
+        let thread = spawn(move || {
+            let mut buffer = vec![0; payload_size.get()];
+            loop {
+                match stream.read_exact(&mut buffer) {
+                    Ok(()) => stream.write_all(&buffer).unwrap(),
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return,
+                    Err(error) => panic!("loopback echo peer failed to read: {error}"),
                 }
             }
         });
-        let uri = format!("http://{address}/").parse().unwrap();
-        (
-            Self {
-                stop,
-                thread: Some(thread),
-            },
-            uri,
-        )
+        (Self { thread: Some(thread) }, client)
     }
 
     fn join(mut self) {
@@ -370,8 +335,6 @@ impl EchoPeer {
 
 impl Drop for EchoPeer {
     fn drop(&mut self) {
-        // Release publishes teardown only to the accept-phase checks.
-        self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             thread.join().unwrap();
         }

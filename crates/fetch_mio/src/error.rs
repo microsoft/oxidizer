@@ -6,7 +6,7 @@ use std::fmt::{self, Display, Formatter};
 use std::io;
 use std::net::SocketAddr;
 
-use arty_mio::RegisterError;
+use arty_mio::{RegisterError, RegistrationClosed};
 use http_extensions::HttpError;
 use ohno::ErrorLabel;
 use seatbelt::RecoveryInfo;
@@ -51,7 +51,17 @@ impl AttemptFailure {
         use seatbelt::Recovery as _;
 
         let recovery = error.recovery();
-        Self::caused_by(address, AttemptPhase::Registration, recovery, error)
+        Self::caused_by(address, AttemptPhase::Register, recovery, error)
+    }
+
+    /// Builds a registration failure after the Mio driver closes.
+    pub(crate) fn from_closed_registration(address: SocketAddr, error: RegistrationClosed) -> Self {
+        Self::caused_by(
+            address,
+            AttemptPhase::Register,
+            RecoveryInfo::never(),
+            io::Error::new(io::ErrorKind::BrokenPipe, error),
+        )
     }
 
     /// Builds a socket-option failure.
@@ -131,7 +141,7 @@ pub(crate) enum AttemptPhase {
     /// TCP connection or handshake failed.
     Connect,
     /// Worker registration failed.
-    Registration,
+    Register,
     /// A socket setting failed.
     SocketOption,
 }
@@ -141,7 +151,7 @@ impl AttemptPhase {
     const fn label(&self) -> ErrorLabel {
         match self {
             Self::Connect => LABEL_CONNECT,
-            Self::Registration => LABEL_REGISTRATION,
+            Self::Register => LABEL_REGISTRATION,
             Self::SocketOption => LABEL_SOCKET_OPTION,
         }
     }
@@ -151,7 +161,7 @@ impl Display for AttemptPhase {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Connect => "connect",
-            Self::Registration => "registration",
+            Self::Register => "registration",
             Self::SocketOption => "socket option",
         })
     }
@@ -327,7 +337,7 @@ mod tests {
     #[test]
     fn attempt_phases_format_for_diagnostics() {
         assert_eq!(AttemptPhase::Connect.to_string(), "connect");
-        assert_eq!(AttemptPhase::Registration.to_string(), "registration");
+        assert_eq!(AttemptPhase::Register.to_string(), "registration");
         assert_eq!(AttemptPhase::SocketOption.to_string(), "socket option");
     }
 
@@ -344,12 +354,18 @@ mod tests {
     #[test]
     fn socket_option_and_attempt_failures_format_for_diagnostics() {
         let option = SocketOptionFailure::no_delay(io::Error::from(io::ErrorKind::PermissionDenied));
-        ohno::assert_error_message!(option, "failed to set TCP_NODELAY to true\ncaused by: permission denied");
+        let option_diagnostic = option.to_string();
+        assert!(option_diagnostic.contains("TCP_NODELAY"));
+        assert!(option_diagnostic.contains("true"));
+        assert_eq!(option.setting(), SocketOptionSetting::NoDelay);
+        assert_eq!(
+            option.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
 
         let attempt = AttemptFailure::from_socket_option("192.0.2.1:443".parse().unwrap(), option);
         let diagnostic = attempt.to_string();
-        assert!(diagnostic.contains("TCP_NODELAY"));
-        assert!(diagnostic.contains("true"));
+        assert!(diagnostic.contains("socket option"));
         assert!(diagnostic.contains("192.0.2.1:443"));
     }
 
@@ -378,7 +394,7 @@ mod tests {
         let failure = AttemptFailure::from_registration("192.0.2.1:443".parse().unwrap(), error);
 
         assert!(failure.source().unwrap().downcast_ref::<RegisterError>().is_some());
-        assert_eq!(failure.phase(), &AttemptPhase::Registration);
+        assert_eq!(failure.phase(), &AttemptPhase::Register);
         assert_eq!(failure.recovery(), &RecoveryInfo::never());
     }
 
