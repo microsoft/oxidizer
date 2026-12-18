@@ -11,6 +11,8 @@ exclude-files = [
     "crates/rest_over_grpc_tests/**",
     "crates/testing_aids/**",
     # Keep the existing package exclusions.
+    "crates/arty_io/**",
+    "crates/arty_io_bench/**",
     "crates/http_headers/**",
     "crates/http_headers_simd/**",
     "crates/rallocator/**",

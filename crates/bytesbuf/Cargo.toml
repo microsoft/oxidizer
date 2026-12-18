@@ -31,15 +31,12 @@ all-features = true
 
 [features]
 default = ["std"]
-# Enables standard I/O adapters (`std::io::Read`, `BufRead`, `Write`) and metrics.
-# Disable for `#![no_std]` environments; the crate still requires `alloc`.
-std = [
-    "dep:nm",
-    "bytes?/std",
-]
 # Interoperability with the `bytes` crate.
 bytes = ["dep:bytes"]
-seismograph = ["std", "dep:seismograph_io"]
+seismograph = ["dep:seismograph_io", "std"]
+# Enables standard I/O adapters (`std::io::Read`, `BufRead`, `Write`) and metrics.
+# Disable for `#![no_std]` environments; the crate still requires `alloc`.
+std = ["bytes?/std", "dep:nm"]
 test-util = ["std"]
 
 [dependencies]
