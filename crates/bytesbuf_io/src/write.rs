@@ -1,8 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::fmt::Debug;
-
 use bytesbuf::BytesView;
 
 /// Asynchronously writes immutable [`BytesView`] sequences.
@@ -10,7 +8,7 @@ use bytesbuf::BytesView;
 /// For dynamic dispatch (`dyn Write` / `dyn Read + Write`), see [`DynWrite`](crate::dynamic::DynWrite),
 /// [`DynWriter`](crate::dynamic::DynWriter), and [`DynStream`](crate::dynamic::DynStream).
 #[trait_variant::make(Send)]
-pub trait Write: Debug {
+pub trait Write {
     /// Type used to signal errors by the implementation of this trait.
     type Error: std::error::Error + Send + Sync + 'static;
 

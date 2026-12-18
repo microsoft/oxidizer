@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 use std::alloc::Allocator;
-use std::fmt::Debug;
 
 use bytesbuf::BytesBuf;
 
@@ -23,7 +22,7 @@ use bytesbuf::BytesBuf;
 /// For dynamic dispatch (`dyn Read` / `dyn Read + Write`), see [`DynRead`](crate::dynamic::DynRead),
 /// [`DynReader`](crate::dynamic::DynReader), and [`DynStream`](crate::dynamic::DynStream).
 #[trait_variant::make(Send)]
-pub trait Read: Debug {
+pub trait Read {
     /// Type used to signal errors by the implementation of this trait.
     type Error: std::error::Error + Send + Sync + 'static;
 

@@ -243,3 +243,48 @@ fn dyn_stream_cancellation_and_reuse_after_drop() {
         assert!(matches!(pinned.poll(&mut cx), Poll::Pending));
     }
 }
+
+#[test]
+fn non_debug_type_implements_read_write_and_dyn_handles() {
+    struct OpaqueStream(EchoStream);
+
+    impl Read for OpaqueStream {
+        type Error = Infallible;
+
+        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            len: usize,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Infallible> {
+            self.0.read_at_most_into(len, into).await
+        }
+
+        async fn read_more_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Infallible> {
+            self.0.read_more_into(into).await
+        }
+
+        async fn read_any(&mut self) -> Result<BytesBuf, Infallible> {
+            self.0.read_any().await
+        }
+    }
+
+    impl Write for OpaqueStream {
+        type Error = Infallible;
+
+        async fn write(&mut self, data: BytesView) -> Result<(), Infallible> {
+            self.0.write(data).await
+        }
+    }
+
+    futures::executor::block_on(async {
+        let mut boxed: Box<dyn DynReadWrite> = Box::new(OpaqueStream(EchoStream::default()));
+        assert_eq!(round_trip_generic(&mut boxed).await, b"hello dyn rw");
+
+        let mut handle = DynStream::new(OpaqueStream(EchoStream::default()));
+        assert_eq!(round_trip_generic(&mut handle).await, b"hello dyn rw");
+        assert!(format!("{handle:?}").contains("DynStream"));
+    });
+}

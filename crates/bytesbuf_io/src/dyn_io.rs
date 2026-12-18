@@ -47,7 +47,7 @@ fn wrap_error<E: std::error::Error + Send + Sync + 'static>(err: E) -> Error {
 ///
 /// Returns boxed futures and erases the concrete error type into [`crate::Error`].
 /// Automatically implemented for every `T: Read + Send`.
-pub trait DynRead: Debug + Send {
+pub trait DynRead: Send {
     /// Dynamically dispatched equivalent of [`Read::read_at_most_into`].
     #[expect(clippy::type_complexity, reason = "explicit boxed future avoids exporting a BoxFuture alias")]
     fn read_at_most_into_dyn(
@@ -68,7 +68,7 @@ pub trait DynRead: Debug + Send {
 ///
 /// Returns boxed futures and erases the concrete error type into [`crate::Error`].
 /// Automatically implemented for every `T: Write + Send`.
-pub trait DynWrite: Debug + Send {
+pub trait DynWrite: Send {
     /// Dynamically dispatched equivalent of [`Write::write`].
     fn write_dyn(&mut self, data: BytesView) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>>;
 }
@@ -385,13 +385,13 @@ impl<Out> Drop for SlotFuture<'_, Out> {
     }
 }
 
-trait SlotReadErased: Debug + Send {
+trait SlotReadErased: Send {
     fn read_at_most_into_slot(&mut self, len: usize, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf), Error>>;
     fn read_more_into_slot(&mut self, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf), Error>>;
     fn read_any_slot(&mut self) -> SlotFuture<'_, Result<BytesBuf, Error>>;
 }
 
-trait SlotWriteErased: Debug + Send {
+trait SlotWriteErased: Send {
     fn write_slot(&mut self, data: BytesView) -> SlotFuture<'_, Result<(), Error>>;
 }
 
@@ -401,12 +401,6 @@ impl<T: SlotReadErased + SlotWriteErased + ?Sized> SlotStreamErased for T {}
 struct SlotAdapter<T> {
     inner: T,
     slot: ReusableFutureSlot,
-}
-
-impl<T: Debug> Debug for SlotAdapter<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SlotAdapter").field("inner", &self.inner).finish_non_exhaustive()
-    }
 }
 
 impl<T: Read + Send> SlotReadErased for SlotAdapter<T> {
@@ -441,9 +435,14 @@ impl<T: Write + Send> SlotWriteErased for SlotAdapter<T> {
 /// Owned, type-erased [`Read`] handle with pooled future slot.
 ///
 /// Reuses one internal future slot so steady-state reads perform zero heap allocations.
-#[derive(Debug)]
 pub struct DynReader {
     inner: Box<dyn SlotReadErased>,
+}
+
+impl Debug for DynReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DynReader").finish_non_exhaustive()
+    }
 }
 
 impl DynReader {
@@ -489,9 +488,14 @@ impl Read for DynReader {
 /// Owned, type-erased [`Write`] handle with pooled future slot.
 ///
 /// Reuses one internal future slot so steady-state writes perform zero heap allocations.
-#[derive(Debug)]
 pub struct DynWriter {
     inner: Box<dyn SlotWriteErased>,
+}
+
+impl Debug for DynWriter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DynWriter").finish_non_exhaustive()
+    }
 }
 
 impl DynWriter {
@@ -521,9 +525,14 @@ impl Write for DynWriter {
 /// Reuses one internal future slot for zero steady-state per-op heap allocations.
 /// Ideal for runtime-selected transports (such as plain TCP vs TLS streams stored
 /// in a homogeneous collection or returned from a connector).
-#[derive(Debug)]
 pub struct DynStream {
     inner: Box<dyn SlotStreamErased>,
+}
+
+impl Debug for DynStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DynStream").finish_non_exhaustive()
+    }
 }
 
 impl DynStream {

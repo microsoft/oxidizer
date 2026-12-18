@@ -29,7 +29,7 @@ use crate::Read;
 /// for each read operation.
 pub struct ReadAsFuturesStream<S>
 where
-    S: Read + Debug,
+    S: Read,
 {
     // References `inner`. Must be defined above `inner` to ensure it gets dropped first.`
     #[expect(clippy::type_complexity, reason = "never needs to be named, good enough")]
@@ -45,7 +45,7 @@ where
 
 impl<S> ReadAsFuturesStream<S>
 where
-    S: Read + Debug,
+    S: Read,
 {
     pub(crate) fn new(inner: S) -> Pin<Box<Self>> {
         Box::pin(Self {
@@ -70,7 +70,7 @@ where
 
 impl<S> futures_core::Stream for ReadAsFuturesStream<S>
 where
-    S: Read + Debug,
+    S: Read,
 {
     type Item = Result<BytesView, S::Error>;
 
