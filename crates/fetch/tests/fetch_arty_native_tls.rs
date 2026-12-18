@@ -13,13 +13,14 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 
 use arty::task::Context;
 use bytesbuf::mem::GlobalPool;
 use fetch::arty::ArtyDeps;
 use fetch::tls::TlsOptions;
 use fetch::{HttpClient, StatusCode, Version};
+use futures::channel::oneshot;
+use futures::future::{Either, select};
 use observed::Sink;
 use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -29,62 +30,8 @@ use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 /// The name appears in the self-signed certificate's Subject Alternative Name and in the client's
 /// `server_name_override`, so TLS hostname verification works against the loopback IP endpoint.
 const SERVER_NAME: &str = "arty-native-tls.example.test";
-/// Gives a loopback worker enough time to start and finish under load.
-const WORKER_TIMEOUT: Duration = Duration::from_secs(10);
-/// Bounds a complete TLS handshake and header exchange while allowing loaded workers to progress.
-const MAX_EXCHANGE_DURATION: Duration = Duration::from_secs(10);
 /// Limits scripted request headers so a peer cannot grow the fixture buffer without bound.
 const MAX_REQUEST_HEADER_BYTES: usize = 64 * 1_024;
-/// Limits cleanup polling latency without consuming meaningful CPU time.
-const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(10);
-
-/// Enforces one absolute deadline across every socket read and write.
-struct DeadlineStream {
-    /// Carries the accepted connection whose operation timeout is updated before each operation.
-    inner: TcpStream,
-    /// Defines the end of the complete TLS and HTTP exchange budget.
-    deadline: Instant,
-}
-
-impl DeadlineStream {
-    /// Wraps an accepted socket with a fresh complete-exchange deadline.
-    fn new(inner: TcpStream) -> Self {
-        Self {
-            inner,
-            deadline: Instant::now().checked_add(MAX_EXCHANGE_DURATION).unwrap(),
-        }
-    }
-
-    /// Returns the positive time left before the complete exchange must stop.
-    fn remaining(&self) -> io::Result<Duration> {
-        match self.deadline.checked_duration_since(Instant::now()) {
-            Some(remaining) if !remaining.is_zero() => Ok(remaining),
-            _ => Err(io::Error::from(io::ErrorKind::TimedOut)),
-        }
-    }
-}
-
-impl Read for DeadlineStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let timeout = self.remaining()?;
-        self.inner.set_read_timeout(Some(timeout))?;
-        self.inner.read(buf)
-    }
-}
-
-impl Write for DeadlineStream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let timeout = self.remaining()?;
-        self.inner.set_write_timeout(Some(timeout))?;
-        self.inner.write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        let timeout = self.remaining()?;
-        self.inner.set_write_timeout(Some(timeout))?;
-        self.inner.flush()
-    }
-}
 
 #[cfg(all(feature = "native-tls", not(feature = "rustls")))]
 #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization")]
@@ -122,6 +69,8 @@ struct LoopbackTlsServer {
     address: SocketAddr,
     /// Provides the DER-encoded self-signed server certificate to the client as a trusted root.
     root: native_tls::Certificate,
+    /// Signals the event-driven accept operation to stop during cleanup.
+    stop_tx: Option<oneshot::Sender<()>>,
     /// Shares TLS worker and `Drop` cleanup state under the invariant guarded by [`LoopbackState`].
     state: Arc<Mutex<LoopbackState>>,
     /// Keeps the background worker until `join` or `Drop` consumes it so it is joined at most once.
@@ -132,7 +81,7 @@ struct LoopbackTlsServer {
 ///
 /// The lock serializes socket registration with cleanup. Once cleanup sets `stopped`, a worker
 /// cannot register a socket. Cleanup either takes a previously registered clone and shuts it down
-/// outside the lock or leaves the bounded `accept` loop to observe `stopped`.
+/// outside the lock or wakes the event-driven accept operation through `stop_tx`.
 struct LoopbackState {
     /// Prevents a worker from registering a socket after cleanup begins.
     stopped: bool,
@@ -165,14 +114,16 @@ impl LoopbackTlsServer {
             stopped: false,
             connection: None,
         }));
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let thread = thread::spawn({
             let state = Arc::clone(&state);
-            move || serve_one_tls(&listener, &state, configuration)
+            move || serve_one_tls(listener, stop_rx, &state, configuration)
         });
 
         Self {
             address,
             root,
+            stop_tx: Some(stop_tx),
             state,
             thread: Some(thread),
         }
@@ -197,13 +148,9 @@ impl LoopbackTlsServer {
 
 impl Drop for LoopbackTlsServer {
     fn drop(&mut self) {
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
+        drop(self.stop_tx.take());
 
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
+        let mut state = self.state.lock().unwrap();
         state.stopped = true;
         let connection = state.connection.take();
         drop(state);
@@ -212,7 +159,9 @@ impl Drop for LoopbackTlsServer {
             _ = connection.shutdown(Shutdown::Both);
         }
 
-        if !thread::panicking() && thread.is_finished() {
+        if !thread::panicking()
+            && let Some(thread) = self.thread.take()
+        {
             _ = thread.join();
         }
     }
@@ -223,8 +172,8 @@ impl Drop for LoopbackTlsServer {
 /// The worker reads through the HTTP header terminator (`\r\n\r\n`), verifies the expected
 /// `GET /secure HTTP/1.1` request line, writes and flushes a fixed `200 OK` response, and exits.
 ///
-/// The exchange applies one deadline and header-size cap across the TLS handshake and request.
-fn serve_one_tls(listener: &TcpListener, state: &Mutex<LoopbackState>, configuration: rustls::ServerConfig) {
+/// The exchange limits request headers to prevent unbounded fixture memory use.
+fn serve_one_tls(listener: TcpListener, stop_rx: oneshot::Receiver<()>, state: &Mutex<LoopbackState>, configuration: rustls::ServerConfig) {
     /// Clears the shared socket clone when `serve_one_tls` returns or unwinds.
     ///
     /// This keeps [`LoopbackTlsServer::drop`] from shutting down a stale socket clone.
@@ -240,15 +189,16 @@ fn serve_one_tls(listener: &TcpListener, state: &Mutex<LoopbackState>, configura
         }
     }
 
-    let Some((stream, _)) = accept_one(listener, state).unwrap() else {
+    let accepted = {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+        runtime.block_on(accept_one(listener, stop_rx))
+    };
+    let Some((stream, _)) = accepted.unwrap() else {
         return;
     };
-    stream.set_nonblocking(false).unwrap();
     // Clone before taking the state lock so a socket duplication panic cannot poison it.
     let connection = stream.try_clone().unwrap();
-    let Ok(mut state_guard) = state.lock() else {
-        return;
-    };
+    let mut state_guard = state.lock().unwrap();
     if state_guard.stopped {
         return;
     }
@@ -257,7 +207,6 @@ fn serve_one_tls(listener: &TcpListener, state: &Mutex<LoopbackState>, configura
     drop(state_guard);
 
     let connection = rustls::ServerConnection::new(Arc::new(configuration)).unwrap();
-    let stream = DeadlineStream::new(stream);
     let mut stream = rustls::StreamOwned::new(connection, stream);
     let mut request = Vec::new();
     let mut buffer = [0; 1_024];
@@ -278,23 +227,22 @@ fn serve_one_tls(listener: &TcpListener, state: &Mutex<LoopbackState>, configura
     stream.flush().unwrap();
 }
 
-/// Accepts one connection, polling until it arrives, cleanup starts, or the worker deadline.
-fn accept_one(listener: &TcpListener, state: &Mutex<LoopbackState>) -> io::Result<Option<(TcpStream, SocketAddr)>> {
-    let deadline = Instant::now().checked_add(WORKER_TIMEOUT).unwrap();
+/// Accepts one connection or stops immediately when `stop_rx` completes.
+async fn accept_one(listener: TcpListener, mut stop_rx: oneshot::Receiver<()>) -> io::Result<Option<(TcpStream, SocketAddr)>> {
+    let listener = tokio::net::TcpListener::from_std(listener)?;
 
     loop {
-        match listener.accept() {
-            Ok(connection) => return Ok(Some(connection)),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                let stopped = state.lock().is_ok_and(|state| state.stopped);
-                if stopped {
-                    return Ok(None);
-                }
-                assert!(Instant::now() < deadline, "loopback fixture accept timed out");
-                thread::sleep(ACCEPT_POLL_INTERVAL);
+        match select(std::pin::pin!(listener.accept()), stop_rx).await {
+            Either::Left((Ok((stream, address)), _)) => {
+                let stream = stream.into_std()?;
+                stream.set_nonblocking(false)?;
+                return Ok(Some((stream, address)));
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
+            Either::Left((Err(error), remaining_stop_rx)) if error.kind() == io::ErrorKind::Interrupted => {
+                stop_rx = remaining_stop_rx;
+            }
+            Either::Left((Err(error), _)) => return Err(error),
+            Either::Right(_) => return Ok(None),
         }
     }
 }
