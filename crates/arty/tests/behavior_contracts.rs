@@ -221,6 +221,174 @@ fn single_queued_blocking_task_does_not_starve_behind_occupied_worker() {
     assert_eq!(worker_ids.len(), 2);
 }
 
+#[cfg(feature = "test-util")]
+#[test]
+fn blocking_pool_waits_for_grace_period_before_growing() {
+    use std::time::Duration;
+
+    use arty::time::ClockControl;
+
+    let control = ClockControl::new();
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(2))
+        .clock(control.clone())
+        .build()
+        .unwrap();
+    let scheduler = runtime.scheduler();
+
+    // Short burst: release the occupied worker before the grace period elapses.
+    // The queued task must run on the existing thread without growing the pool.
+    let burst_gate = Arc::new(BlockingGate {
+        released: Mutex::new(false),
+        changed: Condvar::new(),
+    });
+    let _release_burst = ReleaseBlockingGate(Arc::clone(&burst_gate));
+    let (first_started_tx, first_started_rx) = mpsc::channel();
+    let first = scheduler.spawn_blocking({
+        let gate = Arc::clone(&burst_gate);
+        move || {
+            let worker = thread::current().id();
+            first_started_tx.send(worker).unwrap();
+            gate.wait();
+            worker
+        }
+    });
+    let initial_worker = first_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+
+    let queued = scheduler.spawn_blocking(|| thread::current().id());
+    // Ensure the async worker registered the delayed-growth timer on the frozen clock.
+    scheduler.block_on(async |_| ()).unwrap();
+
+    burst_gate.release();
+    assert_eq!(first.join().unwrap(), initial_worker);
+    assert_eq!(queued.join().unwrap(), initial_worker);
+
+    // Advance past the grace period now that the pool is idle; the timer exits without growing.
+    control.advance(Duration::from_millis(10));
+    scheduler.block_on(async |_| ()).unwrap();
+
+    // Sustained contention: keep the worker blocked past the grace period and verify growth.
+    let stall_gate = Arc::new(BlockingGate {
+        released: Mutex::new(false),
+        changed: Condvar::new(),
+    });
+    let _release_stall = ReleaseBlockingGate(Arc::clone(&stall_gate));
+    let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
+    let blocker = scheduler.spawn_blocking({
+        let gate = Arc::clone(&stall_gate);
+        move || {
+            let worker = thread::current().id();
+            blocker_started_tx.send(worker).unwrap();
+            gate.wait();
+            worker
+        }
+    });
+    let blocker_worker = blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    assert_eq!(blocker_worker, initial_worker);
+
+    let (second_done_tx, second_done_rx) = mpsc::channel();
+    let second = scheduler.spawn_blocking(move || {
+        let worker = thread::current().id();
+        second_done_tx.send(worker).unwrap();
+        worker
+    });
+    scheduler.block_on(async |_| ()).unwrap();
+
+    control.advance(Duration::from_millis(10));
+    let growth_worker = second_done_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    assert_ne!(growth_worker, initial_worker);
+    assert_eq!(second.join().unwrap(), growth_worker);
+
+    stall_gate.release();
+    assert_eq!(blocker.join().unwrap(), initial_worker);
+    runtime.stop().unwrap();
+}
+
+#[cfg(feature = "test-util")]
+#[test]
+fn blocking_pool_grows_immediately_with_zero_async_workers() {
+    use arty::time::ClockControl;
+
+    // A frozen clock is never advanced; with zero async workers the pool must fall back
+    // to immediate growth instead of waiting for a timer.
+    let control = ClockControl::new();
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(0).max_blocking_threads(2))
+        .clock(control)
+        .build()
+        .unwrap();
+    let gate = Arc::new(BlockingGate {
+        released: Mutex::new(false),
+        changed: Condvar::new(),
+    });
+    let _release_gate = ReleaseBlockingGate(Arc::clone(&gate));
+    let scheduler = runtime.scheduler();
+
+    let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
+    let blocker = scheduler.spawn_blocking({
+        let gate = Arc::clone(&gate);
+        move || {
+            let worker = thread::current().id();
+            blocker_started_tx.send(worker).unwrap();
+            gate.wait();
+            worker
+        }
+    });
+    let blocker_worker = blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+
+    let (second_done_tx, second_done_rx) = mpsc::channel();
+    let second = scheduler.spawn_blocking(move || {
+        let worker = thread::current().id();
+        second_done_tx.send(worker).unwrap();
+        worker
+    });
+    let second_worker = second_done_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    assert_ne!(second_worker, blocker_worker);
+    assert_eq!(second.join().unwrap(), second_worker);
+
+    gate.release();
+    assert_eq!(blocker.join().unwrap(), blocker_worker);
+    runtime.stop().unwrap();
+}
+
+#[cfg(feature = "test-util")]
+#[test]
+fn shutdown_cancels_pending_blocking_pool_growth_timer() {
+    use arty::time::ClockControl;
+
+    let control = ClockControl::new();
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(2))
+        .clock(control)
+        .build()
+        .unwrap();
+    let gate = Arc::new(BlockingGate {
+        released: Mutex::new(false),
+        changed: Condvar::new(),
+    });
+    let _release_gate = ReleaseBlockingGate(Arc::clone(&gate));
+    let scheduler = runtime.scheduler();
+
+    let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
+    let blocker = scheduler.spawn_blocking({
+        let gate = Arc::clone(&gate);
+        move || {
+            blocker_started_tx.send(()).unwrap();
+            gate.wait();
+        }
+    });
+    blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+
+    let queued = scheduler.spawn_blocking(|| ());
+    scheduler.block_on(async |_| ()).unwrap();
+
+    runtime.control().shutdown();
+    gate.release();
+    blocker.join().unwrap();
+    assert!(queued.join().unwrap_err().is_shutdown());
+    runtime.stop().unwrap();
+}
+
 #[test]
 fn the_last_thread_pool_replaces_previous_ones() {
     for previous in [

@@ -47,6 +47,17 @@ impl WorkerEndpoint {
     }
 }
 
+/// Outcome of dispatching an internal runtime maintenance task to an attached async worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum InternalSpawn {
+    /// Delivered to an attached async worker.
+    Scheduled,
+    /// No async workers are currently attached to the runtime.
+    NoWorkers,
+    /// The runtime is shutting down or its worker channel closed.
+    ShuttingDown,
+}
+
 /// One attached async worker, resolved once and then used without another lookup.
 pub(crate) type WorkerRef = Arc<WorkerEndpoint>;
 
@@ -383,6 +394,36 @@ impl DispatcherCore {
         // Runtime shutdown calls this only after every driven worker has stopped.
         drop(hooks);
         drop(log);
+    }
+
+    /// Sends an internal maintenance future to an attached async worker without user hooks or task monitoring.
+    pub(crate) fn spawn_internal(&self, future_factory: RemoteFutureFactory) -> InternalSpawn {
+        if matches!(self.shutdown().state(), ShutdownState::Started) {
+            drop(future_factory);
+            return InternalSpawn::ShuttingDown;
+        }
+        let attached = self.attached.load();
+        let current = std::thread::current().id();
+        let Some(worker) = attached
+            .values()
+            .find(|worker| worker.thread.id() != current)
+            .or_else(|| attached.get(&current))
+        else {
+            drop(future_factory);
+            return InternalSpawn::NoWorkers;
+        };
+        if worker
+            .commands
+            .system_sender()
+            .send(SystemCommand::SpawnInternal {
+                future_factory: QueuedFactory::new(future_factory),
+            })
+            .is_err()
+        {
+            return InternalSpawn::ShuttingDown;
+        }
+        worker.waker.wake_by_ref();
+        InternalSpawn::Scheduled
     }
 
     /// Returns the thread pool, which decides where placed tasks run.
@@ -776,6 +817,36 @@ mod tests {
             panic!("a dropped job must cancel its task at once");
         };
         assert!(error.is_cancelled());
+    }
+
+    #[test]
+    fn spawn_internal_reports_scheduled_no_workers_and_shutting_down() {
+        let threads = test_threads(1);
+        let (worker, rx) = endpoint(&threads[0]);
+        let shutdown = Shutdown::default();
+        let core = DispatcherCore::new(NonEmpty::new(worker), shutdown.clone(), Vec::new(), None);
+        let worker_ref = core.worker(threads[0].id()).unwrap();
+
+        assert_eq!(core.spawn_internal(RemoteFutureFactory::new(|_, _| {})), InternalSpawn::Scheduled);
+        assert!(matches!(rx.system_receiver().try_recv(), Ok(SystemCommand::SpawnInternal { .. })));
+
+        // A closed worker command channel reports ShuttingDown.
+        drop(rx);
+        assert_eq!(
+            core.spawn_internal(RemoteFutureFactory::new(|_, _| {})),
+            InternalSpawn::ShuttingDown
+        );
+
+        // Detaching the last worker reports NoWorkers.
+        core.unregister(&worker_ref);
+        assert_eq!(core.spawn_internal(RemoteFutureFactory::new(|_, _| {})), InternalSpawn::NoWorkers);
+
+        // Once shutdown has started, spawn_internal reports ShuttingDown before checking workers.
+        shutdown.begin(ShutdownCause::default());
+        assert_eq!(
+            core.spawn_internal(RemoteFutureFactory::new(|_, _| {})),
+            InternalSpawn::ShuttingDown
+        );
     }
 
     fn endpoint(thread: &Thread) -> (WorkerEndpoint, CommandReceiver) {

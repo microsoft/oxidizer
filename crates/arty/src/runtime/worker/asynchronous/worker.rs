@@ -392,6 +392,9 @@ impl Worker {
                 SystemCommand::RegisterHook { hook, source } => {
                     LocalWorker::install_hook(hook, source.as_ref());
                 }
+                SystemCommand::SpawnInternal { future_factory } => {
+                    future_factory.into_inner().register(state.context.clone(), &self.tasks);
+                }
                 SystemCommand::Shutdown => {
                     // #[gamma::skip(option.none_to_some, tag = "timeout", reason = "The focused shutdown-command test asserts None, but this mutant stalls an earlier worker wait test before the assertion can run.")]
                     return None;

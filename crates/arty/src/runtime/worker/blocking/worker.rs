@@ -4,23 +4,26 @@
 //! Admission and pool execution for blocking workers.
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
-use arty_executor::discard_task_panic_payload;
-use performables::arc::Arc;
+use arty_executor::{ShutdownCause, TaskCompletion, TaskPanicPayload, discard_task_panic_payload};
+use performables::arc::{Arc, Weak};
 use performables::sync::mutex::Mutex;
 use seismograph_runtime::TaskIdentity;
 use thread_aware::Thread;
 
 use crate::runtime::config::RuntimeName;
+use crate::runtime::dispatch::{DispatcherCore, InternalSpawn};
 use crate::runtime::monitoring::LateWorkers;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::thread::{BlockingTask, SharedPool};
 use crate::runtime::worker::blocking::queue::{Queue, QueuedJob};
 use crate::runtime::worker::blocking::{LocalWorker, PoolIdentity};
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{BlockingJob, SpawnOptions, prepare_blocking};
+use crate::task::preparation::{BlockingJob, RemoteFutureFactory, SpawnOptions, prepare_blocking};
 
 const ERR_POISONED_LOCK: &str = "poisoned lock - cannot continue execution because security and privacy guarantees can no longer be upheld";
 
@@ -301,7 +304,7 @@ impl Worker {
             releases_in_flight: true,
         };
         if submit_while_running(runtime_shutdown, job, |job| pool.enqueue(job)) {
-            pool.grow_if_overloaded();
+            pool.schedule_growth();
         }
 
         join_handle
@@ -334,20 +337,46 @@ fn submit_while_running<F>(shutdown: &Shutdown, task: F, submit: impl FnOnce(F) 
     matches!(shutdown.state(), ShutdownState::Running) && submit(task)
 }
 
-#[derive(Debug, Clone)]
+/// Completion sink for internal blocking-pool maintenance futures.
+#[derive(Debug)]
+struct DiscardInternalCompletion;
+
+impl TaskCompletion<()> for DiscardInternalCompletion {
+    fn completed(self, (): ()) {}
+
+    #[cfg_attr(coverage_nightly, coverage(off))] // Internal pool growth futures do not panic.
+    fn panicked(self, panic: TaskPanicPayload, _cause: Option<ShutdownCause>) {
+        discard_task_panic_payload(panic);
+    }
+
+    fn cancelled(self, _cause: ShutdownCause) {}
+}
+
+#[derive(derive_more::Debug, Clone)]
 pub(crate) struct Pool {
     inner: Arc<Mutex<Option<JoinableThreadPool>>>,
     identity: PoolIdentity,
     in_flight_count: Arc<std::sync::atomic::AtomicUsize>,
+    growth_scheduled: Arc<AtomicBool>,
+    #[debug(ignore)]
+    dispatcher: Arc<OnceLock<Weak<DispatcherCore>>>,
     max_thread_count: NonZeroUsize,
 }
 
 impl Pool {
     /// Initial number of threads in the pool.
     ///
-    /// The pool starts with one thread and grows when all existing threads are
-    /// busy and another task is queued.
+    /// The pool starts with one thread and grows when all existing threads remain
+    /// busy with queued work for [`GROWTH_DELAY`](Self::GROWTH_DELAY).
     const INITIAL_THREAD_COUNT: usize = 1;
+
+    /// Grace period before spawning an additional blocking thread when all current
+    /// threads are busy and another task is queued.
+    ///
+    /// Chosen to absorb short sub-millisecond to low-millisecond bursts without
+    /// permanently allocating OS threads in this grow-only pool, while still
+    /// responding quickly when a blocking call stalls a worker thread.
+    pub(crate) const GROWTH_DELAY: Duration = Duration::from_millis(5);
 
     /// Default per-pool thread limit for blocking tasks.
     const MAX_THREAD_COUNT_DEFAULT: NonZeroUsize = NonZeroUsize::new(64).expect("the default blocking thread limit is nonzero");
@@ -372,8 +401,15 @@ impl Pool {
             inner: Arc::new(Mutex::new(Some(thread_pool))),
             identity,
             in_flight_count,
+            growth_scheduled: Arc::new(AtomicBool::new(false)),
+            dispatcher: Arc::new(OnceLock::new()),
             max_thread_count: max_thread_count.unwrap_or(Self::MAX_THREAD_COUNT_DEFAULT),
         }
+    }
+
+    /// Connects this pool to its runtime dispatcher so delayed growth can run on an async worker's [`Clock`](tick::Clock).
+    pub(crate) fn attach_dispatcher(&self, core: &Arc<DispatcherCore>) {
+        _ = self.dispatcher.set(Arc::downgrade(core));
     }
 
     /// Starts the first thread and returns after it registered in monitoring.
@@ -433,6 +469,62 @@ impl Pool {
         // hold its submission lock while waiting for blocking functions to finish.
         // The pool drops at the end of this function, which stops its queue and joins its threads.
         let _pool = self.inner.lock_result().expect(ERR_POISONED_LOCK).take();
+    }
+
+    fn needs_growth(&self) -> bool {
+        let pool = self.inner.lock_result().expect(ERR_POISONED_LOCK);
+        pool.as_ref()
+            .is_some_and(|pool| Self::thread_pool_is_overloaded(pool) && pool.max_count() < self.max_thread_count.get())
+    }
+
+    /// Schedules delayed growth on an attached async worker's [`Clock`](tick::Clock), or falls back
+    /// to immediate growth when the runtime has no attached async workers or no dispatcher.
+    fn schedule_growth(&self) {
+        if !self.needs_growth() {
+            return;
+        }
+        let Some(dispatcher) = self.dispatcher.get().and_then(Weak::upgrade) else {
+            self.grow_if_overloaded();
+            return;
+        };
+        if self.growth_scheduled.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let pool = self.clone();
+        let factory = RemoteFutureFactory::new(move |cx, tasks| {
+            let clock = cx.clock().clone();
+            tasks
+                .task(TaskIdentity::from_location(std::panic::Location::caller()), async move {
+                    pool.drive_delayed_growth(&clock).await;
+                })
+                .register(DiscardInternalCompletion);
+        });
+        match dispatcher.spawn_internal(factory) {
+            InternalSpawn::Scheduled => {}
+            InternalSpawn::NoWorkers => {
+                self.growth_scheduled.store(false, Ordering::SeqCst);
+                self.grow_if_overloaded();
+            }
+            InternalSpawn::ShuttingDown => {
+                self.growth_scheduled.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
+    async fn drive_delayed_growth(&self, clock: &tick::Clock) {
+        let reset = scopeguard::guard((), |()| {
+            self.growth_scheduled.store(false, Ordering::SeqCst);
+        });
+        let mut keep_running = true;
+        while keep_running {
+            clock.delay(Self::GROWTH_DELAY).await;
+            self.grow_if_overloaded();
+            if !self.needs_growth() {
+                self.growth_scheduled.store(false, Ordering::SeqCst);
+                keep_running = self.needs_growth() && !self.growth_scheduled.swap(true, Ordering::SeqCst);
+            }
+        }
+        scopeguard::ScopeGuard::into_inner(reset);
     }
 
     fn grow_if_overloaded(&self) {
@@ -1127,6 +1219,37 @@ mod tests {
         assert_eq!(blocking_pool.in_flight_count.load(Ordering::SeqCst), 0);
         assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 1);
 
+        blocking_pool.join();
+    }
+
+    #[test]
+    fn schedule_growth_clears_flag_and_does_not_grow_when_dispatcher_is_shutting_down() {
+        let shutdown = Shutdown::default();
+        shutdown.begin(ShutdownCause::default());
+        let dispatcher = crate::runtime::dispatch::DispatcherCore::empty(
+            thread_aware::ThreadBuilder::default(),
+            shutdown,
+            Vec::new(),
+            None,
+            crate::runtime::testing::blocking_worker(Shutdown::default()),
+            crate::runtime::thread::WorkerServices {
+                name: RuntimeName::default(),
+                clock: tick::runtime::InactiveClock::new_isolated(),
+                io_runtime: arty_io_host::IoRuntime::new(observed::Sink::noop()),
+                blocking: crate::runtime::thread::BlockingSetup::Custom(
+                    std::sync::Arc::new(crate::runtime::thread::SharedPool::released()),
+                ),
+            },
+            std::sync::Arc::new(crate::runtime::thread::SharedPool::released()),
+        );
+        let blocking_pool = pool(Some(limit(2)));
+        blocking_pool.attach_dispatcher(&dispatcher);
+        blocking_pool.in_flight_count.store(2, Ordering::SeqCst);
+
+        blocking_pool.schedule_growth();
+
+        assert!(!blocking_pool.growth_scheduled.load(Ordering::SeqCst));
+        assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 1);
         blocking_pool.join();
     }
 
