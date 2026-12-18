@@ -9,6 +9,8 @@
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::error::Error as StdError;
+use std::io::Error as StdIoError;
 use std::marker::PhantomPinned;
 use std::mem;
 use std::pin::{Pin, pin};
@@ -21,7 +23,7 @@ use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::dynamic::{DynRead, DynReadWrite, DynReader, DynStream, DynWrite, DynWriter};
 use bytesbuf_io::ext::ReadExt;
 use bytesbuf_io::testing::{FakeRead, FakeWrite, Null, Pending};
-use bytesbuf_io::{Read, Write};
+use bytesbuf_io::{Error, Read, Write};
 
 // Wrapping `std::alloc::System` in a custom `#[global_allocator]` triggers a known
 // Windows Miri Stacked Borrows false positive in `std::sys::alloc::windows::dealloc`
@@ -844,4 +846,666 @@ fn mem_forget_poisons_inline_storage_and_leaks_heap_slot_safely() {
         drop(stream);
         assert_eq!(drops.load(Ordering::Relaxed), 4);
     }
+
+    // Case 3: forgetting a zero-sized future neither leaks heap storage nor poisons inline storage.
+    {
+        let mut stream = DynStream::new(ZstStream);
+        let mut forgotten = Box::pin(stream.write(BytesView::new()));
+        assert!(matches!(forgotten.as_mut().poll(&mut cx), Poll::Pending));
+        mem::forget(forgotten);
+
+        // Next call clears the forgotten ZST marker and still uses zero heap allocations.
+        let (buf, allocs) = alloc_counter::count_allocs(|| block_on_noop(stream.read()).unwrap());
+        assert!(buf.is_empty());
+        #[cfg(not(miri))]
+        assert_eq!(allocs, 0);
+        #[cfg(miri)]
+        let _ = allocs;
+    }
+}
+
+/// Zero-sized ready future for `Read::read`.
+struct ZstReadyRead;
+
+impl Future for ZstReadyRead {
+    type Output = Result<BytesBuf, Infallible>;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Poll::Ready(Ok(BytesBuf::new()))
+    }
+}
+
+/// Zero-sized pending future for `Write::write`.
+struct ZstPendingWrite;
+
+impl Future for ZstPendingWrite {
+    type Output = Result<(), Infallible>;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Poll::Pending
+    }
+}
+
+/// Stream whose `read` and `write` futures are zero-sized types, exercising the ZST slot path
+/// through `DynStream`'s public API.
+struct ZstStream;
+
+impl Read for ZstStream {
+    type Error = Infallible;
+
+    fn read(&mut self) -> impl Future<Output = Result<BytesBuf, Infallible>> {
+        ZstReadyRead
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Infallible> {
+        Ok((0, into))
+    }
+
+    fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        _len: usize,
+        into: BytesBuf<A>,
+    ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Infallible>> {
+        std::future::ready(Ok((0, into)))
+    }
+}
+
+impl Write for ZstStream {
+    type Error = Infallible;
+
+    fn write(&mut self, _data: BytesView) -> impl Future<Output = Result<(), Infallible>> {
+        ZstPendingWrite
+    }
+}
+
+#[test]
+fn dyn_read_into_preserves_custom_and_dyn_allocator_on_growth() {
+    use std::alloc::{AllocError, Layout};
+    use std::ptr::NonNull;
+
+    use bytesbuf::alloc::DynAllocator;
+
+    #[derive(Clone)]
+    struct CountingAlloc {
+        allocs: Arc<AtomicUsize>,
+        deallocs: Arc<AtomicUsize>,
+    }
+
+    // SAFETY: Delegates directly to `Global` while tracking allocation/deallocation counts.
+    unsafe impl Allocator for CountingAlloc {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            self.allocs.fetch_add(1, Ordering::Relaxed);
+            Global.allocate(layout)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            self.deallocs.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: Forwarding caller contract to `Global`.
+            unsafe { Global.deallocate(ptr, layout) };
+        }
+    }
+
+    struct SliceGrowingRead(&'static [u8]);
+
+    impl Read for SliceGrowingRead {
+        type Error = Infallible;
+
+        async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+            let mut buf = BytesBuf::with_capacity(self.0.len());
+            buf.put_slice(self.0);
+            Ok(buf)
+        }
+
+        async fn read_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            mut into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Infallible> {
+            into.put_slice(self.0);
+            Ok((self.0.len(), into))
+        }
+
+        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            len: usize,
+            mut into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Infallible> {
+            let take = self.0.len().min(len);
+            into.put_slice(&self.0[..take]);
+            Ok((take, into))
+        }
+    }
+
+    let allocs = Arc::new(AtomicUsize::new(0));
+    let deallocs = Arc::new(AtomicUsize::new(0));
+    let alloc = CountingAlloc {
+        allocs: Arc::clone(&allocs),
+        deallocs: Arc::clone(&deallocs),
+    };
+
+    // Layer 1: `Box<dyn DynRead>` growing an empty custom-allocator buffer.
+    let mut boxed: Box<dyn DynRead> = Box::new(SliceGrowingRead(b"hello-boxed"));
+    let (n, out) = block_on_noop(boxed.read_into(BytesBuf::new_in(alloc.clone()))).unwrap();
+    assert_eq!(n, 11);
+    assert_eq!(out.into_view().to_vec(), b"hello-boxed");
+    assert!(allocs.load(Ordering::Relaxed) >= 1);
+
+    // Layer 2: `DynReader` growing an empty custom-allocator buffer AND an existing `DynAllocator` buffer.
+    let prev = allocs.load(Ordering::Relaxed);
+    let mut reader = DynReader::new(SliceGrowingRead(b"hello-slot"));
+    let (n, out) = block_on_noop(reader.read_at_most_into(10, BytesBuf::new_in(alloc.clone()))).unwrap();
+    assert_eq!(n, 10);
+    assert_eq!(out.into_view().to_vec(), b"hello-slot");
+    assert!(allocs.load(Ordering::Relaxed) > prev);
+
+    let prev = allocs.load(Ordering::Relaxed);
+    let dyn_alloc = DynAllocator::new(alloc);
+    let mut reader2 = DynReader::new(SliceGrowingRead(b"hello-dyn"));
+    let (n, out) = block_on_noop(reader2.read_into(BytesBuf::new_in(dyn_alloc))).unwrap();
+    assert_eq!(n, 9);
+    assert_eq!(out.into_view().to_vec(), b"hello-dyn");
+    assert!(allocs.load(Ordering::Relaxed) > prev);
+    assert_eq!(deallocs.load(Ordering::Relaxed), allocs.load(Ordering::Relaxed));
+}
+
+#[test]
+fn zst_futures_execute_and_cancel_without_allocating() {
+    const { assert!(size_of::<ZstReadyRead>() == 0) };
+    const { assert!(size_of::<ZstPendingWrite>() == 0) };
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    let mut stream = DynStream::new(ZstStream);
+
+    let (buf, allocs) = alloc_counter::count_allocs(|| block_on_noop(stream.read()).unwrap());
+    assert!(buf.is_empty());
+    #[cfg(not(miri))]
+    assert_eq!(allocs, 0);
+    #[cfg(miri)]
+    let _ = allocs;
+
+    let ((), cancel_allocs) = alloc_counter::count_allocs(|| {
+        let mut fut = pin!(stream.write(BytesView::new()));
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+    });
+    #[cfg(not(miri))]
+    assert_eq!(cancel_allocs, 0);
+    #[cfg(miri)]
+    let _ = cancel_allocs;
+}
+
+/// Yields `Poll::Pending` `remaining` times before resolving to `Poll::Ready(())`.
+struct YieldN(usize);
+
+impl Future for YieldN {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 == 0 {
+            Poll::Ready(())
+        } else {
+            self.0 -= 1;
+            Poll::Pending
+        }
+    }
+}
+
+/// Scripted bidirectional stream with configurable yield counts and `std::io::Error` failures.
+#[derive(Default)]
+struct ScriptedIoStream {
+    reads: VecDeque<(usize, Result<BytesView, StdIoError>)>,
+    writes: VecDeque<(usize, Result<(), StdIoError>)>,
+    written: Vec<BytesView>,
+}
+
+impl Read for ScriptedIoStream {
+    type Error = StdIoError;
+
+    async fn read(&mut self) -> Result<BytesBuf, StdIoError> {
+        let (yields, outcome) = self.reads.pop_front().unwrap_or((0, Ok(BytesView::new())));
+        YieldN(yields).await;
+        let view = outcome?;
+        let mut buf = BytesBuf::with_capacity(view.len());
+        buf.put_bytes(view);
+        Ok(buf)
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        mut into: BytesBuf<A>,
+    ) -> Result<(usize, BytesBuf<A>), StdIoError> {
+        let (yields, outcome) = self.reads.pop_front().unwrap_or((0, Ok(BytesView::new())));
+        YieldN(yields).await;
+        let view = outcome?;
+        let n = view.len();
+        into.put_bytes(view);
+        Ok((n, into))
+    }
+
+    async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        len: usize,
+        mut into: BytesBuf<A>,
+    ) -> Result<(usize, BytesBuf<A>), StdIoError> {
+        let (yields, outcome) = self.reads.pop_front().unwrap_or((0, Ok(BytesView::new())));
+        YieldN(yields).await;
+        let view = outcome?;
+        let take = len.min(view.len());
+        into.put_bytes(view.range(0..take));
+        Ok((take, into))
+    }
+}
+
+impl Write for ScriptedIoStream {
+    type Error = StdIoError;
+
+    async fn write(&mut self, data: BytesView) -> Result<(), StdIoError> {
+        let (yields, outcome) = self.writes.pop_front().unwrap_or((0, Ok(())));
+        YieldN(yields).await;
+        outcome?;
+        self.written.push(data);
+        Ok(())
+    }
+}
+
+/// Stream whose concrete error type is already `bytesbuf_io::Error` (produced through public APIs),
+/// verifying passthrough without double-wrapping.
+struct ExistingErrorStream;
+
+impl ExistingErrorStream {
+    async fn make_error() -> Error {
+        Null::new()
+            .read_exactly(1)
+            .await
+            .expect_err("Null always returns EOF error for non-zero exact read")
+    }
+}
+
+impl Read for ExistingErrorStream {
+    type Error = Error;
+
+    async fn read(&mut self) -> Result<BytesBuf, Error> {
+        Err(Self::make_error().await)
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, _into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Error> {
+        Err(Self::make_error().await)
+    }
+
+    async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        _len: usize,
+        _into: BytesBuf<A>,
+    ) -> Result<(usize, BytesBuf<A>), Error> {
+        Err(Self::make_error().await)
+    }
+}
+
+impl Write for ExistingErrorStream {
+    type Error = Error;
+
+    async fn write(&mut self, _data: BytesView) -> Result<(), Error> {
+        Err(Self::make_error().await)
+    }
+}
+
+#[test]
+fn boxed_and_borrowed_dyn_traits_cover_all_methods_and_error_wrapping() {
+    let alloc = TrackingAlloc {
+        allocs: Arc::new(AtomicUsize::new(0)),
+    };
+
+    // Box<dyn DynRead> and &mut dyn DynRead: read, read_into, read_at_most_into (Ok and Err).
+    {
+        let mut scripted = ScriptedIoStream {
+            reads: VecDeque::from([
+                (0, Ok(BytesView::from_static(b"r1"))),
+                (0, Ok(BytesView::from_static(b"r2"))),
+                (0, Ok(BytesView::from_static(b"r3xyz"))),
+                (0, Err(StdIoError::other("io-read-err"))),
+                (0, Err(StdIoError::other("io-read-into-err"))),
+                (0, Err(StdIoError::other("io-read-at-most-err"))),
+            ]),
+            ..ScriptedIoStream::default()
+        };
+
+        let mut boxed: Box<dyn DynRead> = Box::new(scripted);
+        assert_eq!(block_on_noop(boxed.read()).unwrap().into_view(), b"r1");
+
+        let buf = BytesBuf::with_capacity_in(16, alloc.clone());
+        let (n, out) = block_on_noop(boxed.read_into(buf)).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(out.into_view(), b"r2");
+
+        let buf = BytesBuf::with_capacity_in(16, alloc.clone());
+        let (n, out) = block_on_noop(boxed.read_at_most_into(2, buf)).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(out.into_view(), b"r3");
+
+        let err = block_on_noop(boxed.read()).unwrap_err();
+        assert!(err.source().is_some());
+        assert!(format!("{err:?}").contains("io-read-err"));
+
+        let err = block_on_noop(boxed.read_into(BytesBuf::new())).unwrap_err();
+        assert!(format!("{err:?}").contains("io-read-into-err"));
+
+        let err = block_on_noop(boxed.read_at_most_into(4, BytesBuf::new())).unwrap_err();
+        assert!(format!("{err:?}").contains("io-read-at-most-err"));
+
+        // Direct &mut dyn DynRead with ExistingErrorStream verifies Error passthrough without double-wrapping.
+        let mut existing = ExistingErrorStream;
+        let dyn_read: &mut dyn DynRead = &mut existing;
+        let err = block_on_noop(dyn_read.read()).unwrap_err();
+        assert!(format!("{err:?}").contains("source was closed"));
+        assert!(err.source().and_then(StdError::source).is_none());
+
+        let err = block_on_noop(dyn_read.read_into(BytesBuf::new())).unwrap_err();
+        assert!(format!("{err:?}").contains("source was closed"));
+
+        let err = block_on_noop(dyn_read.read_at_most_into(4, BytesBuf::new())).unwrap_err();
+        assert!(format!("{err:?}").contains("source was closed"));
+
+        // Rebind to satisfy clippy about unused mut on local.
+        scripted = ScriptedIoStream::default();
+        let mut boxed_write: Box<dyn DynWrite> = Box::new(scripted);
+        block_on_noop(boxed_write.write(BytesView::from_static(b"bw"))).unwrap();
+
+        let mut err_write: Box<dyn DynWrite> = Box::new(ExistingErrorStream);
+        let err = block_on_noop(err_write.write(BytesView::from_static(b"fail"))).unwrap_err();
+        assert!(format!("{err:?}").contains("source was closed"));
+    }
+
+    // Box<dyn DynReadWrite> and &mut dyn DynReadWrite: read, read_into, read_at_most_into, write (Ok and Err).
+    {
+        let scripted = ScriptedIoStream {
+            reads: VecDeque::from([
+                (0, Ok(BytesView::from_static(b"rw1"))),
+                (0, Ok(BytesView::from_static(b"rw2"))),
+                (0, Ok(BytesView::from_static(b"rw345"))),
+                (0, Err(StdIoError::other("rw-read-err"))),
+                (0, Err(StdIoError::other("rw-read-into-err"))),
+                (0, Err(StdIoError::other("rw-read-at-most-err"))),
+            ]),
+            writes: VecDeque::from([(0, Ok(())), (0, Err(StdIoError::other("rw-write-err")))]),
+            written: Vec::new(),
+        };
+
+        let mut boxed: Box<dyn DynReadWrite> = Box::new(scripted);
+        assert_eq!(block_on_noop(boxed.read()).unwrap().into_view(), b"rw1");
+
+        let buf = BytesBuf::with_capacity_in(16, alloc.clone());
+        let (n, out) = block_on_noop(boxed.read_into(buf)).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(out.into_view(), b"rw2");
+
+        let buf = BytesBuf::with_capacity_in(16, alloc);
+        let (n, out) = block_on_noop(boxed.read_at_most_into(3, buf)).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(out.into_view(), b"rw3");
+
+        let err = block_on_noop(boxed.read()).unwrap_err();
+        assert!(format!("{err:?}").contains("rw-read-err"));
+
+        let err = block_on_noop(boxed.read_into(BytesBuf::new())).unwrap_err();
+        assert!(format!("{err:?}").contains("rw-read-into-err"));
+
+        let err = block_on_noop(boxed.read_at_most_into(4, BytesBuf::new())).unwrap_err();
+        assert!(format!("{err:?}").contains("rw-read-at-most-err"));
+
+        block_on_noop(boxed.write(BytesView::from_static(b"ok"))).unwrap();
+        let err = block_on_noop(boxed.write(BytesView::from_static(b"bad"))).unwrap_err();
+        assert!(format!("{err:?}").contains("rw-write-err"));
+
+        // Passthrough check for Box<dyn DynReadWrite> wrapping ExistingErrorStream.
+        let mut existing_rw: Box<dyn DynReadWrite> = Box::new(ExistingErrorStream);
+        let err = block_on_noop(existing_rw.read()).unwrap_err();
+        assert!(format!("{err:?}").contains("source was closed"));
+        assert!(err.source().and_then(StdError::source).is_none());
+    }
+}
+
+#[test]
+fn dyn_reader_and_writer_cover_sync_ready_multi_poll_custom_alloc_errors_and_debug() {
+    let alloc = TrackingAlloc {
+        allocs: Arc::new(AtomicUsize::new(0)),
+    };
+
+    // DynReader: sync-ready + multi-poll (YieldN(2)) + errors + custom allocator + Debug.
+    {
+        let scripted = ScriptedIoStream {
+            reads: VecDeque::from([
+                (0, Ok(BytesView::from_static(b"sync-r"))),
+                (2, Ok(BytesView::from_static(b"pend-r"))),
+                (2, Err(StdIoError::other("reader-read-err"))),
+                (0, Ok(BytesView::from_static(b"sync-ri"))),
+                (2, Ok(BytesView::from_static(b"pend-ri"))),
+                (2, Err(StdIoError::other("reader-ri-err"))),
+                (0, Ok(BytesView::from_static(b"sync-ram"))),
+                (2, Ok(BytesView::from_static(b"pend-ram"))),
+                (2, Err(StdIoError::other("reader-ram-err"))),
+            ]),
+            ..ScriptedIoStream::default()
+        };
+
+        let mut reader = DynReader::new(scripted);
+        assert!(format!("{reader:?}").contains("DynReader"));
+
+        assert_eq!(block_on_noop(reader.read()).unwrap().into_view(), b"sync-r");
+        assert_eq!(block_on_noop(reader.read()).unwrap().into_view(), b"pend-r");
+        let err = block_on_noop(reader.read()).unwrap_err();
+        assert!(format!("{err:?}").contains("reader-read-err"));
+
+        let (n, out) = block_on_noop(reader.read_into(BytesBuf::with_capacity_in(16, alloc.clone()))).unwrap();
+        assert_eq!(n, 7);
+        assert_eq!(out.into_view(), b"sync-ri");
+
+        let (n, out) = block_on_noop(reader.read_into(BytesBuf::with_capacity_in(16, alloc.clone()))).unwrap();
+        assert_eq!(n, 7);
+        assert_eq!(out.into_view(), b"pend-ri");
+
+        let err = block_on_noop(reader.read_into(BytesBuf::with_capacity_in(16, alloc.clone()))).unwrap_err();
+        assert!(format!("{err:?}").contains("reader-ri-err"));
+
+        let (n, out) = block_on_noop(reader.read_at_most_into(4, BytesBuf::with_capacity_in(16, alloc.clone()))).unwrap();
+        assert_eq!(n, 4);
+        assert_eq!(out.into_view(), b"sync");
+
+        let (n, out) = block_on_noop(reader.read_at_most_into(4, BytesBuf::with_capacity_in(16, alloc.clone()))).unwrap();
+        assert_eq!(n, 4);
+        assert_eq!(out.into_view(), b"pend");
+
+        let err = block_on_noop(reader.read_at_most_into(4, BytesBuf::with_capacity_in(16, alloc))).unwrap_err();
+        assert!(format!("{err:?}").contains("reader-ram-err"));
+
+        // Passthrough check for ExistingErrorStream inside DynReader.
+        let mut passthrough = DynReader::new(ExistingErrorStream);
+        let err = block_on_noop(passthrough.read()).unwrap_err();
+        assert!(format!("{err:?}").contains("source was closed"));
+        assert!(err.source().and_then(StdError::source).is_none());
+    }
+
+    // DynWriter: sync-ready + multi-poll (YieldN(2)) + error + Debug.
+    {
+        let scripted = ScriptedIoStream {
+            writes: VecDeque::from([(0, Ok(())), (2, Ok(())), (2, Err(StdIoError::other("writer-err")))]),
+            ..ScriptedIoStream::default()
+        };
+
+        let mut writer = DynWriter::new(scripted);
+        assert!(format!("{writer:?}").contains("DynWriter"));
+
+        block_on_noop(writer.write(BytesView::from_static(b"w0"))).unwrap();
+        block_on_noop(writer.write(BytesView::from_static(b"w2"))).unwrap();
+        let err = block_on_noop(writer.write(BytesView::from_static(b"we"))).unwrap_err();
+        assert!(format!("{err:?}").contains("writer-err"));
+    }
+}
+
+#[test]
+fn dyn_stream_and_pending_cancellation_cover_all_operations() {
+    let alloc = TrackingAlloc {
+        allocs: Arc::new(AtomicUsize::new(0)),
+    };
+
+    // DynStream: read, read_into, read_at_most_into, write (sync-ready + multi-poll + custom alloc + errors + Debug).
+    {
+        let scripted = ScriptedIoStream {
+            reads: VecDeque::from([
+                (0, Ok(BytesView::from_static(b"s-r0"))),
+                (2, Ok(BytesView::from_static(b"s-r2"))),
+                (0, Ok(BytesView::from_static(b"s-ri0"))),
+                (2, Ok(BytesView::from_static(b"s-ri2"))),
+                (0, Ok(BytesView::from_static(b"s-ram0"))),
+                (2, Ok(BytesView::from_static(b"s-ram2"))),
+            ]),
+            writes: VecDeque::from([(0, Ok(())), (2, Ok(())), (0, Err(StdIoError::other("stream-write-err")))]),
+            written: Vec::new(),
+        };
+
+        let mut stream = DynStream::new(scripted);
+        assert!(format!("{stream:?}").contains("DynStream"));
+
+        assert_eq!(block_on_noop(stream.read()).unwrap().into_view(), b"s-r0");
+        assert_eq!(block_on_noop(stream.read()).unwrap().into_view(), b"s-r2");
+
+        let (n, out) = block_on_noop(stream.read_into(BytesBuf::with_capacity_in(16, alloc.clone()))).unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(out.into_view(), b"s-ri0");
+
+        let (n, out) = block_on_noop(stream.read_into(BytesBuf::with_capacity_in(16, alloc.clone()))).unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(out.into_view(), b"s-ri2");
+
+        let (n, out) = block_on_noop(stream.read_at_most_into(5, BytesBuf::with_capacity_in(16, alloc.clone()))).unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(out.into_view(), b"s-ram");
+
+        let (n, out) = block_on_noop(stream.read_at_most_into(6, BytesBuf::with_capacity_in(16, alloc.clone()))).unwrap();
+        assert_eq!(n, 6);
+        assert_eq!(out.into_view(), b"s-ram2");
+
+        block_on_noop(stream.write(BytesView::from_static(b"sw0"))).unwrap();
+        block_on_noop(stream.write(BytesView::from_static(b"sw2"))).unwrap();
+        let err = block_on_noop(stream.write(BytesView::from_static(b"swe"))).unwrap_err();
+        assert!(format!("{err:?}").contains("stream-write-err"));
+    }
+
+    // Cancellation after multiple pending polls on DynReader and DynWriter.
+    {
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        let mut reader = DynReader::new(Pending::new());
+        {
+            let mut fut = pin!(reader.read_into(BytesBuf::with_capacity_in(8, alloc.clone())));
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+        }
+        {
+            let mut fut = pin!(reader.read_at_most_into(4, BytesBuf::with_capacity_in(8, alloc)));
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+        }
+
+        let mut writer = DynWriter::new(Pending::new());
+        {
+            let mut fut = pin!(writer.write(BytesView::from_static(b"cancel")));
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+        }
+    }
+}
+
+/// Stream whose methods have escalating heap layout requirements to exercise
+/// heap slot grow, reuse, and re-grow for both larger size and stricter alignment.
+struct EscalatingHeapStream;
+
+impl Read for EscalatingHeapStream {
+    type Error = Infallible;
+
+    async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+        let payload = [0x11_u8; 256];
+        let borrowed: &[u8] = &payload;
+        YieldOnce::default().await;
+        assert_eq!(borrowed[0], 0x11);
+        assert_eq!(borrowed[255], 0x11);
+        Ok(BytesBuf::new())
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Infallible> {
+        let payload = [0x22_u8; 512];
+        let borrowed: &[u8] = &payload;
+        YieldOnce::default().await;
+        assert_eq!(borrowed[0], 0x22);
+        assert_eq!(borrowed[511], 0x22);
+        Ok((0, into))
+    }
+
+    fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        _len: usize,
+        into: BytesBuf<A>,
+    ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Infallible>> {
+        std::future::ready(Ok((0, into)))
+    }
+}
+
+impl Write for EscalatingHeapStream {
+    type Error = Infallible;
+
+    async fn write(&mut self, _data: BytesView) -> Result<(), Infallible> {
+        let aligned = Align32([0x44; 32]);
+        YieldOnce::default().await;
+        assert_eq!((&raw const aligned).addr() % 32, 0);
+        assert_eq!(aligned.0[0], 0x44);
+        Ok(())
+    }
+}
+
+#[test]
+fn heap_slot_grows_reuses_and_regrows_for_larger_size_and_stricter_alignment() {
+    let mut stream = DynStream::new(EscalatingHeapStream);
+    let _ = BytesView::from_static(b"warm");
+
+    // 1. Initial oversized read (256 B, align <= 16) allocates the heap slot.
+    let (buf, allocs) = alloc_counter::count_allocs(|| block_on_noop(stream.read()).unwrap());
+    assert!(buf.is_empty());
+    #[cfg(not(miri))]
+    assert_eq!(allocs, 1);
+    #[cfg(miri)]
+    let _ = allocs;
+
+    // 2. Re-running the same size reuses the heap slot with zero allocations.
+    let (buf, allocs) = alloc_counter::count_allocs(|| block_on_noop(stream.read()).unwrap());
+    assert!(buf.is_empty());
+    #[cfg(not(miri))]
+    assert_eq!(allocs, 0);
+    #[cfg(miri)]
+    let _ = allocs;
+
+    // 3. Larger read_into (512 B) re-grows the existing heap slot (dealloc old + alloc new).
+    let ((n, _), allocs) = alloc_counter::count_allocs(|| block_on_noop(stream.read_into(BytesBuf::new())).unwrap());
+    assert_eq!(n, 0);
+    #[cfg(not(miri))]
+    assert_eq!(allocs, 1);
+    #[cfg(miri)]
+    let _ = allocs;
+
+    // 4. Stricter alignment write (align 32) re-grows again while retaining >= 512 B size.
+    let ((), allocs) = alloc_counter::count_allocs(|| block_on_noop(stream.write(BytesView::from_static(b"a"))).unwrap());
+    #[cfg(not(miri))]
+    assert_eq!(allocs, 1);
+    #[cfg(miri)]
+    let _ = allocs;
+
+    // 5. All three operations now fit in the unified 512 B / align-32 heap slot with zero allocations.
+    let ((), allocs) = alloc_counter::count_allocs(|| {
+        let _ = block_on_noop(stream.read()).unwrap();
+        let _ = block_on_noop(stream.read_into(BytesBuf::new())).unwrap();
+        block_on_noop(stream.write(BytesView::from_static(b"a"))).unwrap();
+    });
+    #[cfg(not(miri))]
+    assert_eq!(allocs, 0);
+    #[cfg(miri)]
+    let _ = allocs;
 }

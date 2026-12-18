@@ -387,7 +387,7 @@ mod tests {
     use std::ffi::c_void;
     use std::ptr::{NonNull, null_mut};
 
-    use bytesbuf::BytesView;
+    use bytesbuf::BytesBuf;
     use windows::Win32::Networking::WinHttp::{
         WINHTTP_ASYNC_RESULT, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
         WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, WINHTTP_CALLBACK_STATUS_RESOLVING_NAME,
@@ -492,7 +492,7 @@ mod tests {
             WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
             0x1234,
         ] {
-            let buffer = OperationBuffer::write(BytesView::copied_from_slice(b"payload"), 7);
+            let buffer = OperationBuffer::write(BytesBuf::from_slice(b"payload").into_view(), 7);
             // SAFETY: the payload is null and the declared length is readable vacuously; decode rejects null without reading.
             let result = unsafe { decode_success(status, null_mut(), 9, buffer) };
             let CompletionResult::InvalidStatusInfo {
@@ -645,7 +645,7 @@ mod tests {
         // bytes than were lent, a read naming a buffer no read was submitted
         // with, or a status this decoder never issues - describes no
         // transferable result and is reported as a protocol violation.
-        let write = || OperationBuffer::write(BytesView::copied_from_slice(b"ab"), 2);
+        let write = || OperationBuffer::write(BytesBuf::from_slice(b"ab").into_view(), 2);
         let read = || OperationBuffer::read(bytesbuf::BytesBuf::with_capacity(8), NonNull::<u8>::dangling().as_ptr().addr(), 8);
         let mut written = 8_u32;
         let payload = (&raw mut written).cast::<c_void>();

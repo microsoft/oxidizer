@@ -14,9 +14,9 @@ impl BytesView {
     ///
     /// ```
     /// use bytes::Buf;
-    /// use bytesbuf::BytesView;
+    /// use bytesbuf::{BytesBuf, BytesView};
     ///
-    /// let view = BytesView::copied_from_slice(b"\x12\x34\x56\x78");
+    /// let view = BytesBuf::from_slice(b"\x12\x34\x56\x78").into_view();
     ///
     /// let mut bytes = view.to_bytes();
     ///

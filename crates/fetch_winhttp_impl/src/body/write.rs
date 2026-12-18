@@ -444,7 +444,7 @@ mod tests {
     use std::panic::{RefUnwindSafe, UnwindSafe};
     use std::sync::Arc;
 
-    use bytesbuf::BytesView;
+    use bytesbuf::{BytesBuf, BytesView};
     use http::HeaderValue;
     use ohno::Labeled as _;
     use static_assertions::{assert_impl_all, assert_not_impl_any};
@@ -544,7 +544,7 @@ mod tests {
             let error = if final_write {
                 crate::mocks::drive(writer.end_automatic_chunking()).unwrap_err()
             } else {
-                crate::mocks::drive(writer.write_view(BytesView::copied_from_slice(b"data"))).unwrap_err()
+                crate::mocks::drive(writer.write_view(BytesBuf::from_slice(b"data").into_view())).unwrap_err()
             };
             let expected = if final_write {
                 "the final request write completion channel disconnected"
@@ -780,7 +780,7 @@ mod tests {
 
     #[test]
     fn a_successful_write_completion_advances_the_view_past_the_written_bytes() {
-        let buffer = BytesView::copied_from_slice(b"abcdef");
+        let buffer = BytesBuf::from_slice(b"abcdef").into_view();
 
         let remaining = write_completion(CompletionResult::WriteComplete {
             buffer: buffer.clone(),
@@ -800,7 +800,7 @@ mod tests {
         assert!(error.to_string().contains("unexpected completion for Write"));
 
         let error = write_completion(CompletionResult::WriteComplete {
-            buffer: BytesView::copied_from_slice(b"x"),
+            buffer: BytesBuf::from_slice(b"x").into_view(),
             len: 0,
         })
         .unwrap_err();

@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use futures::executor::block_on;
 use futures::{FutureExt, stream};
 use http_body::Body;
@@ -32,14 +32,14 @@ fn maps_buffered_and_streaming_content() {
             };
             Ok(Content::Bytes(BytesView::from_views([
                 bytes,
-                BytesView::copied_from_slice(b" output"),
+                BytesBuf::from_slice(b" output").into_view(),
             ])))
         })
         .unwrap();
     assert_eq!(block_on(buffered.into_text()).unwrap(), "buffered output");
 
     let selected_streaming = Cell::new(false);
-    let source = builder.stream(stream::iter([Ok(BytesView::copied_from_slice(b"streaming"))]));
+    let source = builder.stream(stream::iter([Ok(BytesBuf::from_slice(b"streaming").into_view())]));
     let streaming = source
         .map(|content| {
             let Content::Streaming(inner) = content else {
@@ -88,9 +88,9 @@ fn preserves_the_buffer_limit_for_streaming_output() {
             let Content::Bytes(_) = content else {
                 panic!("text content must be buffered");
             };
-            Ok(Content::Streaming(StreamingBody::new(Full::new(BytesView::copied_from_slice(
-                b"four",
-            )))))
+            Ok(Content::Streaming(StreamingBody::new(Full::new(
+                BytesBuf::from_slice(b"four").into_view(),
+            ))))
         })
         .unwrap();
 

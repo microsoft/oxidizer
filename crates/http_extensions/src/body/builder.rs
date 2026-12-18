@@ -3,10 +3,8 @@
 
 use std::alloc::Allocator;
 
-#[cfg(any(feature = "json", test))]
-use bytesbuf::BytesBuf;
-use bytesbuf::BytesView;
 use bytesbuf::alloc::DynAllocator;
+use bytesbuf::{BytesBuf, BytesView};
 use futures::{Stream, TryStreamExt};
 use http_body::{Body, Frame};
 use thread_aware::ThreadAware;
@@ -106,11 +104,11 @@ impl HttpBodyBuilder {
     /// # fn main() {
     /// # #[cfg(feature = "test-util")] {
     /// # use http_extensions::{HttpBodyBuilder, HttpError};
-    /// # use bytesbuf::BytesView;
+    /// # use bytesbuf::{BytesBuf, BytesView};
     /// # let builder = HttpBodyBuilder::new_fake();
     /// let chunks = vec![
-    ///     Ok(BytesView::copied_from_slice(b"hello ")),
-    ///     Ok(BytesView::copied_from_slice(b"world")),
+    ///     Ok(BytesBuf::from_slice(b"hello ").into_view()),
+    ///     Ok(BytesBuf::from_slice(b"world").into_view()),
     /// ];
     /// let body = builder.stream(futures::stream::iter(chunks));
     /// assert_eq!(body.content_length(), None);
@@ -134,7 +132,7 @@ impl HttpBodyBuilder {
 
     /// Creates a body from a slice of bytes.
     pub fn slice(&self, data: impl AsRef<[u8]>) -> HttpBody {
-        self.bytes(BytesView::copied_from_slice_in(data.as_ref(), &self.allocator))
+        self.bytes(BytesBuf::from_slice_in(data.as_ref(), self.allocator.clone()).into_view())
     }
 
     /// Creates a body from an existing `BytesView`.
@@ -280,7 +278,7 @@ mod tests {
         assert_eq!(block_on(builder.text("hello world").into_text()).unwrap(), "hello world");
         assert_eq!(block_on(builder.text(String::from("hello")).into_text()).unwrap(), "hello");
         assert_eq!(block_on(builder.slice([1, 2, 3, 4]).into_bytes()).unwrap(), &[1, 2, 3, 4]);
-        assert_eq!(builder.bytes(BytesView::copied_from_slice(b"test")).content_length(), Some(4));
+        assert_eq!(builder.bytes(BytesBuf::from_slice(b"test").into_view()).content_length(), Some(4));
         assert_eq!(builder.bytes(Bytes::from_static(b"test")).content_length(), Some(4));
         assert_eq!(builder.empty().content_length(), Some(0));
     }
@@ -301,7 +299,7 @@ mod tests {
         let builder = HttpBodyBuilder::new(&clock);
         let chunks: Vec<Result<BytesView>> = [b"hello " as &[u8], b"world"]
             .iter()
-            .map(|c| Ok(BytesView::copied_from_slice(c)))
+            .map(|c| Ok(BytesBuf::from_slice(c).into_view()))
             .collect();
         let options = HttpBodyOptions::default().timeout(Duration::from_secs(30));
         let body = builder.with_options(options).stream(stream::iter(chunks));
@@ -314,7 +312,7 @@ mod tests {
         let options = HttpBodyOptions::default().timeout(Duration::MAX);
         let body = builder
             .with_options(options)
-            .body(http_body_util::Full::new(BytesView::copied_from_slice(b"hello")));
+            .body(http_body_util::Full::new(BytesBuf::from_slice(b"hello").into_view()));
         assert_eq!(block_on(body.into_bytes()).unwrap(), b"hello");
     }
 

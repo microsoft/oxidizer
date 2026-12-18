@@ -921,9 +921,9 @@ impl UringEngine {
             } else {
                 None
             };
-            let p = ring.pending_submits;
-            ring.pending_submits = 0;
-            (p, ring.ring_fd, ts_ptr)
+            // Keep `ring.pending_submits` intact until `io_uring_enter` reports how many SQEs
+            // were actually consumed so EINTR/EAGAIN or short submissions never strand SQEs.
+            (ring.pending_submits, ring.ring_fd, ts_ptr)
         };
         let _ = timeout_ts_ptr;
 
@@ -954,10 +954,18 @@ impl UringEngine {
             }
         };
 
-        if let Err(e) = wait_res {
-            let raw = e.raw_os_error().unwrap_or(0);
-            if raw != libc::ETIME && raw != libc::EINTR && raw != libc::EAGAIN {
-                return Err(e);
+        match wait_res {
+            Ok(submitted) => {
+                if submitted > 0 {
+                    let mut ring = self.ring.lock();
+                    ring.pending_submits = ring.pending_submits.saturating_sub(submitted);
+                }
+            }
+            Err(e) => {
+                let raw = e.raw_os_error().unwrap_or(0);
+                if raw != libc::ETIME && raw != libc::EINTR && raw != libc::EAGAIN {
+                    return Err(e);
+                }
             }
         }
 

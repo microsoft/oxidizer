@@ -3,7 +3,7 @@
 
 //! Type-erased [`Allocator`] handle for non-generic library builder boundaries.
 
-use core::any::{Any, TypeId};
+use core::any::Any;
 use core::fmt;
 use core::ptr::NonNull;
 
@@ -62,23 +62,16 @@ impl DynAllocator {
     /// passing an existing [`DynAllocator`] returns it directly without double-wrapping.
     #[must_use]
     pub fn new<A: Allocator + Send + Sync + 'static>(alloc: A) -> Self {
-        if TypeId::of::<A>() == TypeId::of::<Global>() {
-            return Self::global();
-        }
-        if let Some(existing) = (&alloc as &dyn Any).downcast_ref::<Self>() {
-            return existing.clone();
-        }
-        Self {
+        Self::try_reuse(&alloc).unwrap_or_else(|| Self {
             inner: Inner::Shared(Arc::new(alloc)),
-        }
+        })
     }
 
-    /// Wraps an `Arc` allocator with no extra allocation.
-    #[must_use]
-    pub fn from_arc(alloc: Arc<dyn Allocator + Send + Sync + 'static>) -> Self {
-        Self {
-            inner: Inner::Shared(alloc),
+    fn try_reuse(alloc: &dyn Any) -> Option<Self> {
+        if alloc.is::<Global>() {
+            return Some(Self::global());
         }
+        alloc.downcast_ref::<Self>().cloned()
     }
 
     /// Returns `true` if backed by the [`Global`] variant.

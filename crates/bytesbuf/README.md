@@ -23,10 +23,21 @@ Types for creating and manipulating byte sequences.
 * [`raw`][__link9] provides [`MemoryGuard`][__link10] and [`RawBlockHeader`][__link11]
   for DMA, FFI, and external buffer-ring interop.
 
+## Choosing a constructor
+
+|Goal|Recommended API|
+|----|---------------|
+|Build bytes incrementally|[`BytesBuf::new`][__link12] or [`BytesBuf::with_capacity`][__link13] → [`.into_view()`][__link14]|
+|Copy a borrowed `&[u8]`|[`BytesBuf::from_slice`][__link15] / [`BytesBuf::from_slice_in`][__link16] → [`.into_view()`][__link17]|
+|Wrap `'static` bytes (zero alloc)|[`BytesView::from_static`][__link18]|
+|Wrap owned `Vec<u8>`, `String`, `Bytes` (zero copy)|`BytesView::from(...)` / [`BytesView::from_owner`][__link19]|
+|Concatenate existing views (zero copy)|[`BytesView::from_views`][__link20]|
+|Wrap DMA/arena/pooled memory (`unsafe`)|[`BytesBuf::from_raw_owner_mut`][__link21] / [`BytesBuf::from_raw_header_mut`][__link22] / [`BytesView::from_raw_header`][__link23]|
+
 ## Crate features
 
-* **`std`** *(enabled by default)* enables [`std::io::Read`][__link12], [`std::io::BufRead`][__link13],
-  [`std::io::Write`][__link14], and `nm` metrics. Disable for `#![no_std]` environments
+* **`std`** *(enabled by default)* enables [`std::io::Read`][__link24], [`std::io::BufRead`][__link25],
+  [`std::io::Write`][__link26], and `nm` metrics. Disable for `#![no_std]` environments
   (requires `alloc` and pointer-width atomics).
 * **`bytes`** enables interoperability with the `bytes` crate (`Buf`, `BufMut`,
   `From<Bytes>`, `to_bytes()`).
@@ -52,15 +63,27 @@ assert_eq!(view, b"Hello, world!");
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb8494cT8KzSkbcTa6_Lta6W4bYPVqH__6K9kbKTle0vt5MdRhZIGCaGJ5dGVzYnVmZjAuMTYuMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbMEb1OCvWMNcbTrUO_-txdIAbW23FzdzvNa0bWA7JT1JTiq1hZIGCaGJ5dGVzYnVmZjAuMTYuMQ
  [__link0]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
  [__link1]: https://doc.rust-lang.org/stable/core/?search=alloc::Allocator
  [__link10]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::MemoryGuard
  [__link11]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::RawBlockHeader
- [__link12]: https://doc.rust-lang.org/stable/std/?search=io::Read
- [__link13]: https://doc.rust-lang.org/stable/std/?search=io::BufRead
- [__link14]: https://doc.rust-lang.org/stable/std/?search=io::Write
+ [__link12]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::new
+ [__link13]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::with_capacity
+ [__link14]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::into_view
+ [__link15]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::from_slice
+ [__link16]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::from_slice_in
+ [__link17]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::into_view
+ [__link18]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::from_static
+ [__link19]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::from_owner
  [__link2]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link20]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::from_views
+ [__link21]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::from_raw_owner_mut
+ [__link22]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::from_raw_header_mut
+ [__link23]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::from_raw_header
+ [__link24]: https://doc.rust-lang.org/stable/std/?search=io::Read
+ [__link25]: https://doc.rust-lang.org/stable/std/?search=io::BufRead
+ [__link26]: https://doc.rust-lang.org/stable/std/?search=io::Write
  [__link3]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/alloc/index.html
  [__link4]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::DynAllocator
  [__link5]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/buf/index.html

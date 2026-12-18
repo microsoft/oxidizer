@@ -1677,5 +1677,25 @@ mod tests {
             "expected spare tail reuse across small flushes, saw {} allocations",
             allocs.load(Ordering::Relaxed)
         );
+
+        // Also cover discarding an unusable tiny spare tail (< MIN_FLUSH_OUTPUT) during Flush.
+        let mut tiny_tail_pump = Pump::new(MEMORY.clone(), chunk(1024));
+        let mut tiny_codec = Passthrough::default();
+        // Fill almost all of the first 1008-byte inline block so remaining spare < MIN_FLUSH_OUTPUT (8).
+        tiny_tail_pump.output.reserve(1008);
+        let fill_len = tiny_tail_pump.output.first_unfilled_slice().len() - 4;
+        tiny_tail_pump.output.put_byte_repeated(0xAA, fill_len);
+        tiny_tail_pump.push(BytesView::from_static(b"tail")).unwrap();
+        tiny_tail_pump.flush().unwrap();
+        let mut flushed = Vec::new();
+        loop {
+            match tiny_tail_pump.pull(&mut tiny_codec, Destination::Stream).unwrap() {
+                Output::Data(data) => flushed.extend_from_slice(&data.to_vec()),
+                Output::Progress => {}
+                Output::NeedInput => break,
+                Output::Done => unreachable!(),
+            }
+        }
+        assert!(flushed.ends_with(b"tail"));
     }
 }

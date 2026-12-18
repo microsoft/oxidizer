@@ -42,4 +42,11 @@ mod testing_pending {
 
         stream.write(data).unwrap_pending_for(1);
     }
+
+    #[test]
+    fn builder_returns_pending_instance() {
+        let mut stream = Pending::builder().build();
+
+        Read::read(&mut stream).unwrap_pending_for(1);
+    }
 }

@@ -9,7 +9,7 @@
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::Resources;
 use compressors::format::Format;
 use fetch::fake::{FakeDeps, FakeHandler};
@@ -38,7 +38,7 @@ fn compress(format: Format, data: &[u8]) -> BytesView {
 
 fn compress_zeroes(format: Format, len: usize) -> BytesView {
     const CHUNK_SIZE: usize = 64 * 1024;
-    let chunk = BytesView::copied_from_slice(&vec![0; CHUNK_SIZE]);
+    let chunk = BytesBuf::from_slice(&vec![0; CHUNK_SIZE]).into_view();
     // Share input chunks so a large-output regression does not retain the full payload.
     let input =
         BytesView::from_views(std::iter::repeat_n(chunk.clone(), len / CHUNK_SIZE).chain(std::iter::once(chunk.range(..len % CHUNK_SIZE))));
@@ -413,7 +413,7 @@ async fn a_corrupt_body_fails_when_it_is_read_without_retrying() {
     let tail = corrupt.len() - 8;
     corrupt[tail..].fill(0);
 
-    let (client, seen) = build(Some("gzip"), BytesView::copied_from_slice(&corrupt), |builder| {
+    let (client, seen) = build(Some("gzip"), BytesBuf::from_slice(&corrupt).into_view(), |builder| {
         builder
             .standard_pipeline(|pipeline, _| pipeline.retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::ZERO)))
             .decompression(DecompressionFormat::ALL)

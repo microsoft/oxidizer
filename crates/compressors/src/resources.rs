@@ -113,5 +113,9 @@ mod tests {
             4,
             "the capacity must be honored"
         );
+
+        let mut default_resources = Resources::default();
+        assert!(default_resources.allocator().is_global());
+        let _ = thread_aware::Relocator::between_threads().relocate(&mut default_resources);
     }
 }

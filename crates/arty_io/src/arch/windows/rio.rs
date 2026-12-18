@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 use smallvec::SmallVec;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
-    AF_INET, IPPROTO_TCP, IPPROTO_UDP, LPFN_ACCEPTEX, LPFN_CONNECTEX, RIO_BUF, RIO_BUFFERID, RIO_MSG_DEFER, RIO_MSG_DONT_NOTIFY, RIO_RQ,
+    AF_INET, IPPROTO_TCP, IPPROTO_UDP, LPFN_ACCEPTEX, LPFN_CONNECTEX, RIO_BUF, RIO_BUFFERID, RIO_MSG_DEFER, RIO_RQ,
     SO_UPDATE_ACCEPT_CONTEXT, SO_UPDATE_CONNECT_CONTEXT, SOCK_DGRAM, SOCK_STREAM, SOCKADDR, SOCKADDR_IN, SOCKADDR_INET, SOCKET,
     SOCKET_ERROR, SOL_SOCKET, WSA_FLAG_OVERLAPPED, WSA_FLAG_REGISTERED_IO, WSAGetLastError, WSASocketW, bind, closesocket, listen,
     setsockopt,
@@ -27,8 +27,8 @@ use windows_sys::Win32::Networking::WinSock::{
 
 use super::iocp::{socket_local_addr, socket_peer_addr, socket_set_linger_zero, socket_set_nodelay, socket_shutdown_write};
 use super::{
-    OpState, RIO_INVALID_RQ, RioBorrowOpFuture, RioEngine, RioOpFuture, RioOpState, WindowsIoContext, finish_submit, from_sockaddr_in,
-    load_accept_ex, load_connect_ex, to_sockaddr_in,
+    OpState, RIO_INVALID_RQ, RioBorrowOpFuture, RioEngine, RioExtraGuard, RioOpFuture, RioOpState, SocketGuard, WindowsIoContext,
+    finish_submit, from_sockaddr_in, load_accept_ex, load_connect_ex, to_sockaddr_in,
 };
 use crate::slab::PinnedRegion;
 
@@ -39,7 +39,8 @@ const MAX_OUTSTANDING_SEND: u32 = 64;
 
 const UDP_PREPOST_RECV_COUNT: usize = 8;
 const UDP_ADDR_SLOT_STRIDE: usize = 64;
-const UDP_SEND_ADDR_SLOT: usize = UDP_PREPOST_RECV_COUNT;
+const UDP_SEND_ADDR_BASE: usize = UDP_PREPOST_RECV_COUNT;
+const UDP_SEND_ADDR_COUNT: usize = 32;
 
 struct RioSocketInner {
     socket: SOCKET,
@@ -176,7 +177,7 @@ impl RioTcpListener {
         let accept_fn = self
             .accept_ex
             .ok_or_else(|| io::Error::other("AcceptEx function pointer unavailable"))?;
-        let client_sock = create_rio_tcp_socket()?;
+        let client_sock = SocketGuard::new(create_rio_tcp_socket()?);
         let fut = {
             let mut addr_buf = BytesBuf::with_capacity((ACCEPT_ADDR_SLOT as usize) * 2);
             let addr_ptr = addr_buf.first_unfilled_slice().as_mut_ptr().cast::<u8>();
@@ -187,7 +188,7 @@ impl RioTcpListener {
             let ok = unsafe {
                 accept_fn(
                     self.socket,
-                    client_sock,
+                    client_sock.raw(),
                     addr_ptr.cast(),
                     0,
                     ACCEPT_ADDR_SLOT,
@@ -206,17 +207,13 @@ impl RioTcpListener {
                 Some(addr_buf.extend_lifetime())
             })
         };
-        if let Err(e) = fut.await {
-            // SAFETY: Cleanup unaccepted socket.
-            unsafe { closesocket(client_sock) };
-            return Err(e);
-        }
+        let _ = fut.await?;
 
         let listen_sock = self.socket;
         // SAFETY: Standard `SO_UPDATE_ACCEPT_CONTEXT`.
         if unsafe {
             setsockopt(
-                client_sock,
+                client_sock.raw(),
                 SOL_SOCKET,
                 SO_UPDATE_ACCEPT_CONTEXT,
                 (&raw const listen_sock).cast::<u8>(),
@@ -224,31 +221,17 @@ impl RioTcpListener {
             )
         } == SOCKET_ERROR
         {
-            let err = io::Error::last_os_error();
-            // SAFETY: Cleanup on setsockopt error.
-            unsafe { closesocket(client_sock) };
-            return Err(err);
+            return Err(io::Error::last_os_error());
         }
 
-        let peer = socket_peer_addr(client_sock)?;
+        let peer = socket_peer_addr(client_sock.raw())?;
         let shared = self.context.shared()?;
-        if let Err(err) = shared.associate(client_sock as HANDLE) {
-            // SAFETY: Cleanup on IOCP associate error.
-            unsafe { closesocket(client_sock) };
-            return Err(err);
-        }
-        let rq = match create_rq(&self.rio, client_sock) {
-            Ok(rq) => rq,
-            Err(e) => {
-                // SAFETY: Cleanup on RQ error.
-                unsafe { closesocket(client_sock) };
-                return Err(e);
-            }
-        };
+        shared.associate(client_sock.raw() as HANDLE)?;
+        let rq = create_rq(&self.rio, client_sock.raw())?;
         Ok((
             RioTcpStream {
                 inner: Arc::new(RioSocketInner {
-                    socket: client_sock,
+                    socket: client_sock.into_raw(),
                     rq: Mutex::new(rq),
                     rio: Arc::clone(&self.rio),
                     _context: self.context.clone(),
@@ -278,35 +261,21 @@ impl RioTcpStream {
     pub(crate) async fn connect(context: ContextHandle<WindowsIoContext>, addr: SocketAddr) -> io::Result<Self> {
         let shared = Arc::clone(context.shared()?);
         let rio = shared.rio()?;
-        let socket = create_rio_tcp_socket()?;
+        let socket = SocketGuard::new(create_rio_tcp_socket()?);
         let local_any = to_sockaddr_in(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))?;
         // SAFETY: Binding socket to `0.0.0.0:0` before `ConnectEx`.
         if unsafe {
             bind(
-                socket,
+                socket.raw(),
                 (&raw const local_any).cast::<SOCKADDR>(),
                 i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
             )
         } == SOCKET_ERROR
         {
-            let err = io::Error::last_os_error();
-            // SAFETY: Cleanup on bind error.
-            unsafe { closesocket(socket) };
-            return Err(err);
+            return Err(io::Error::last_os_error());
         }
-        let connect_ex: LPFN_CONNECTEX = match load_connect_ex(socket) {
-            Ok(f) => f,
-            Err(e) => {
-                // SAFETY: Cleanup on WSAIoctl error.
-                unsafe { closesocket(socket) };
-                return Err(e);
-            }
-        };
-        if let Err(err) = shared.associate(socket as HANDLE) {
-            // SAFETY: Cleanup on IOCP associate error.
-            unsafe { closesocket(socket) };
-            return Err(err);
-        }
+        let connect_ex: LPFN_CONNECTEX = load_connect_ex(socket.raw())?;
+        shared.associate(socket.raw() as HANDLE)?;
         let connect_fn = connect_ex.ok_or_else(|| io::Error::other("ConnectEx function pointer unavailable"))?;
         let remote = to_sockaddr_in(addr)?;
         let fut = {
@@ -316,7 +285,7 @@ impl RioTcpStream {
             // SAFETY: Valid `SOCKADDR_IN` and IOCP-associated socket for `ConnectEx`.
             let ok = unsafe {
                 connect_fn(
-                    socket,
+                    socket.raw(),
                     (&raw const remote).cast::<SOCKADDR>(),
                     i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
                     ptr::null(),
@@ -331,31 +300,17 @@ impl RioTcpStream {
                 // SAFETY: Reading Winsock error immediately after `ConnectEx`.
                 unsafe { WSAGetLastError() }
             };
-            finish_submit(socket as HANDLE, op, ok != 0, sent, err, || None)
+            finish_submit(socket.raw() as HANDLE, op, ok != 0, sent, err, || None)
         };
-        if let Err(e) = fut.await {
-            // SAFETY: Cleanup on connect error.
-            unsafe { closesocket(socket) };
-            return Err(e);
-        }
+        let _ = fut.await?;
         // SAFETY: Standard `SO_UPDATE_CONNECT_CONTEXT`.
-        if unsafe { setsockopt(socket, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, ptr::null(), 0) } == SOCKET_ERROR {
-            let err = io::Error::last_os_error();
-            // SAFETY: Cleanup on setsockopt error.
-            unsafe { closesocket(socket) };
-            return Err(err);
+        if unsafe { setsockopt(socket.raw(), SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, ptr::null(), 0) } == SOCKET_ERROR {
+            return Err(io::Error::last_os_error());
         }
-        let rq = match create_rq(&rio, socket) {
-            Ok(rq) => rq,
-            Err(e) => {
-                // SAFETY: Cleanup on RQ error.
-                unsafe { closesocket(socket) };
-                return Err(e);
-            }
-        };
+        let rq = create_rq(&rio, socket.raw())?;
         Ok(Self {
             inner: Arc::new(RioSocketInner {
-                socket,
+                socket: socket.into_raw(),
                 rq: Mutex::new(rq),
                 rio,
                 _context: context,
@@ -462,8 +417,22 @@ impl RioTcpWriteHalf {
 pub(crate) struct RioConcurrentReader {
     inner: Arc<RioSocketInner>,
     target_in_flight: usize,
-    pending: VecDeque<(BytesBuf, RioOpFuture)>,
+    pending: VecDeque<(BytesBuf, NonNull<RioOpState>)>,
     eof: bool,
+}
+
+// SAFETY: `RioOpState` is synchronized via atomic `state` + `refs`; `BytesBuf` and `Arc<RioSocketInner>` are `Send`.
+unsafe impl Send for RioConcurrentReader {}
+
+impl Drop for RioConcurrentReader {
+    fn drop(&mut self) {
+        for (_buf, op) in self.pending.drain(..) {
+            // SAFETY: Each queued entry holds one caller ref; kernel retains its ref + `MemoryGuard` until completion.
+            unsafe {
+                RioOpState::release(op);
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for RioConcurrentReader {
@@ -480,6 +449,13 @@ impl RioConcurrentReader {
         if self.eof {
             return Ok(());
         }
+        // Low-watermark batching: wait until half the receive queue has drained before
+        // refilling so `RIO_MSG_DEFER` amortizes `rq.lock()` and kernel doorbells across
+        // `target_in_flight / 2` receives instead of refilling 1-by-1.
+        let low_watermark = (self.target_in_flight / 2).max(1);
+        if !self.pending.is_empty() && self.pending.len() > low_watermark {
+            return Ok(());
+        }
         let needed = self.target_in_flight.saturating_sub(self.pending.len());
         if needed == 0 {
             return Ok(());
@@ -492,15 +468,29 @@ impl RioConcurrentReader {
             .RIOReceive
             .ok_or_else(|| io::Error::other("RIOReceive missing"))?;
 
-        // Prepare batch of buffers before acquiring `rq.lock()` once across all receives.
+        // Prepare batch of freshly popped exclusive buffers before acquiring `rq.lock()` once.
         let mut prepared: SmallVec<[(BytesBuf, RIO_BUF, NonNull<RioOpState>); 16]> = SmallVec::new();
         for _ in 0..needed {
             let Some(mut buf) = self.inner.rio.recv_pool.try_acquire_buf() else {
                 break;
             };
-            let cap = buf.remaining_capacity();
-            let (rio_buf, guard, locks) = self.inner.rio.prepare_recv_buf(&mut buf, cap)?;
-            let op = RioOpState::acquire(guard, locks);
+            let (ptr, cap) = {
+                let unfilled = buf.first_unfilled_slice();
+                (unfilled.as_ptr().cast::<u8>(), unfilled.len())
+            };
+            let m = self
+                .inner
+                .rio
+                .registry
+                .lookup(ptr, cap)
+                .ok_or_else(|| io::Error::other("fresh RecvPool slot missing from RIO registry"))?;
+            let rio_buf = RIO_BUF {
+                BufferId: m.meta,
+                Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
+                Length: u32::try_from(cap).expect("recv len fits u32"),
+            };
+            // Freshly popped from `recv_pool` exclusively for this op; skip redundant atomic slot lock.
+            let op = RioOpState::acquire(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty);
             prepared.push((buf, rio_buf, op));
         }
         let count = prepared.len();
@@ -517,7 +507,7 @@ impl RioConcurrentReader {
         for (idx, (buf, rio_buf, op)) in &mut iter {
             let flags = if idx + 1 < count { RIO_MSG_DEFER } else { 0 };
             let ctx_ptr = op.as_ptr().cast::<c_void>();
-            // SAFETY: `rio_buf` references a registered, exclusively locked slot pinned by `op`.
+            // SAFETY: `rio_buf` references an exclusively owned registered slot pinned by `op`.
             let ok = unsafe { recv_fn(*rq, &raw const rio_buf, 1, flags, ctx_ptr) };
             if ok == 0 {
                 let err = io::Error::last_os_error();
@@ -529,7 +519,7 @@ impl RioConcurrentReader {
                 break;
             }
             submitted_count += 1;
-            self.pending.push_back((buf, RioOpFuture::new(op, Arc::clone(&self.inner.rio))));
+            self.pending.push_back((buf, op));
         }
         // Recycle any remaining prepared ops after an early submission error.
         for (_, (_, _, op)) in iter {
@@ -558,16 +548,21 @@ impl RioConcurrentReader {
             return Ok(BytesBuf::new());
         }
         self.refill()?;
-        let Some((mut buf, fut)) = self.pending.pop_front() else {
+        let Some((mut buf, op)) = self.pending.pop_front() else {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "RIO pinned slab pool exhausted; no receive slots available",
             ));
         };
-        let n = fut.await? as usize;
+        let n = RioBorrowOpFuture::new(op, &self.inner.rio).await? as usize;
         if n == 0 {
             self.eof = true;
-            self.pending.clear();
+            for (_b, pending_op) in self.pending.drain(..) {
+                // SAFETY: Releasing caller ref on abandoned queued receives after EOF.
+                unsafe {
+                    RioOpState::release(pending_op);
+                }
+            }
             return Ok(BytesBuf::new());
         }
         // SAFETY: Kernel initialized `n` bytes in `buf`.
@@ -654,9 +649,38 @@ async fn read_any_impl(inner: &RioSocketInner) -> io::Result<BytesBuf> {
         .recv_pool
         .try_acquire_buf()
         .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
-    let cap = buf.remaining_capacity();
-    let fut = submit_rio_recv_buf(inner, &mut buf, cap)?;
-    let n = fut.await? as usize;
+    let (ptr, cap) = {
+        let unfilled = buf.first_unfilled_slice();
+        (unfilled.as_ptr().cast::<u8>(), unfilled.len())
+    };
+    let m = inner
+        .rio
+        .registry
+        .lookup(ptr, cap)
+        .ok_or_else(|| io::Error::other("fresh RecvPool slot missing from RIO registry"))?;
+    let rio_buf = RIO_BUF {
+        BufferId: m.meta,
+        Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
+        Length: u32::try_from(cap).expect("recv len fits u32"),
+    };
+    let recv_fn = inner.rio.fns.0.RIOReceive.ok_or_else(|| io::Error::other("RIOReceive missing"))?;
+    // Freshly popped from `recv_pool` exclusively for this op; skip redundant atomic slot lock.
+    let op = RioOpState::acquire(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty);
+    let ctx_ptr = op.as_ptr().cast::<c_void>();
+    let ok = {
+        let rq = inner.rq.lock();
+        // SAFETY: `rio_buf` references an exclusively owned registered slot pinned by `op`.
+        unsafe { recv_fn(*rq, &raw const rio_buf, 1, 0, ctx_ptr) }
+    };
+    if ok == 0 {
+        let err = io::Error::last_os_error();
+        // SAFETY: Submission rejected; sole owner recycles `op`.
+        unsafe {
+            RioOpState::recycle_sole_owner(op);
+        }
+        return Err(err);
+    }
+    let n = RioBorrowOpFuture::new(op, &inner.rio).await? as usize;
     // SAFETY: Kernel initialized `n` bytes in `buf`.
     unsafe {
         buf.advance(n);
@@ -700,16 +724,14 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
     while !data.is_empty() {
         let mut prepared = SmallVec::<[_; 16]>::new();
         for slice in data.slices() {
+            let mut rem = slice;
+            while !rem.is_empty() && prepared.len() < 16 {
+                let n = rem.len().min(max_slot);
+                let (rio_buf, guard, locks) = inner.rio.prepare_send_slice(&data, &rem[..n])?;
+                prepared.push((rio_buf, guard, locks));
+                rem = &rem[n..];
+            }
             if prepared.len() >= 16 {
-                break;
-            }
-            if slice.is_empty() {
-                continue;
-            }
-            let chunk = if slice.len() > max_slot { &slice[..max_slot] } else { slice };
-            let (rio_buf, guard, locks) = inner.rio.prepare_send_slice(&data, chunk)?;
-            prepared.push((rio_buf, guard, locks));
-            if chunk.len() < slice.len() {
                 break;
             }
         }
@@ -722,7 +744,7 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
         {
             let rq = inner.rq.lock();
             for (idx, (rio_buf, guard, locks)) in prepared.into_iter().enumerate() {
-                let flags = if idx == last_idx { 0 } else { RIO_MSG_DEFER | RIO_MSG_DONT_NOTIFY };
+                let flags = if idx == last_idx { 0 } else { RIO_MSG_DEFER };
                 let op = RioOpState::acquire(guard, locks);
                 let ctx_ptr = op.as_ptr().cast::<c_void>();
                 // SAFETY: `rio_buf` is registered, exclusively locked, and pinned by `guard`.
@@ -767,6 +789,7 @@ pub(crate) struct RioUdpSocket {
     addr_buf_id: RIO_BUFFERID,
     preposted: VecDeque<PendingUdpRecv>,
     free_addr_slots: SmallVec<[usize; UDP_PREPOST_RECV_COUNT]>,
+    free_send_slots: Arc<Mutex<SmallVec<[usize; UDP_SEND_ADDR_COUNT]>>>,
 }
 
 // SAFETY: `RIO_RQ` is synchronized under `Mutex`; `PinnedRegion` and `RioEngine` are `Send + Sync`.
@@ -808,20 +831,18 @@ impl RioUdpSocket {
         if socket == !0usize {
             return Err(io::Error::last_os_error());
         }
+        let socket = SocketGuard::new(socket);
         let raw_addr = to_sockaddr_in(addr)?;
         // SAFETY: Binding fresh UDP socket to `raw_addr`.
         if unsafe {
             bind(
-                socket,
+                socket.raw(),
                 (&raw const raw_addr).cast::<SOCKADDR>(),
                 i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
             )
         } == SOCKET_ERROR
         {
-            let err = io::Error::last_os_error();
-            // SAFETY: Cleanup on bind error.
-            unsafe { closesocket(socket) };
-            return Err(err);
+            return Err(io::Error::last_os_error());
         }
         let create_rq_fn = rio
             .fns
@@ -830,18 +851,16 @@ impl RioUdpSocket {
             .ok_or_else(|| io::Error::other("RIOCreateRequestQueue missing"))?;
         let cq = rio.cq_handle();
         // SAFETY: Creating RIO RQ on live UDP socket.
-        let rq = unsafe { create_rq_fn(socket, 32, 1, 32, 1, cq, cq, ptr::null_mut()) };
+        let rq = unsafe { create_rq_fn(socket.raw(), 32, 1, 32, 1, cq, cq, ptr::null_mut()) };
         if rq == RIO_INVALID_RQ {
-            let err = io::Error::last_os_error();
-            // SAFETY: Cleanup on RQ error.
-            unsafe { closesocket(socket) };
-            return Err(err);
+            return Err(io::Error::last_os_error());
         }
         let addr_region = Arc::new(PinnedRegion::allocate(4096)?);
         let addr_buf_id = rio.register_region(&addr_region)?;
+        let free_send_slots = Arc::new(Mutex::new((UDP_SEND_ADDR_BASE..UDP_SEND_ADDR_BASE + UDP_SEND_ADDR_COUNT).collect()));
 
         let mut udp = Self {
-            socket,
+            socket: socket.into_raw(),
             rq: Mutex::new(rq),
             rio,
             _context: context,
@@ -849,6 +868,7 @@ impl RioUdpSocket {
             addr_buf_id,
             preposted: VecDeque::with_capacity(UDP_PREPOST_RECV_COUNT),
             free_addr_slots: SmallVec::new(),
+            free_send_slots,
         };
         for slot in 0..UDP_PREPOST_RECV_COUNT {
             udp.post_recv_slot(slot)?;
@@ -888,7 +908,15 @@ impl RioUdpSocket {
             .0
             .RIOReceiveEx
             .ok_or_else(|| io::Error::other("RIOReceiveEx missing"))?;
-        let op = RioOpState::acquire(guard, locks);
+        // Retain `addr_region` inside `RioOpState` so dropping `RioUdpSocket` while pre-posted
+        // receives remain in flight cannot deregister/unmap address memory before completion.
+        let op = RioOpState::acquire_with_extra(
+            guard,
+            locks,
+            RioExtraGuard::Region {
+                _region: Arc::clone(&self.addr_region),
+            },
+        );
         let ctx_ptr = op.as_ptr().cast::<c_void>();
         let ok = {
             let rq = self.rq.lock();
@@ -927,16 +955,27 @@ impl RioUdpSocket {
         self.refill_free_slots();
         // Poll the front pre-posted entry IN PLACE so dropping/cancelling this future
         // leaves the pending `RIOReceiveEx` intact on the socket instead of leaking a slot.
-        let n = {
+        let res = {
             let Some(front) = self.preposted.front_mut() else {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "no pre-posted RIO UDP receive slots available",
                 ));
             };
-            (&mut front.fut).await? as usize
+            (&mut front.fut).await
         };
+        // Once the front future resolves (Ok OR Err), pop it and recycle `addr_slot` so a
+        // subsequent `recv_from()` never re-polls a consumed future.
         let PendingUdpRecv { mut buf, addr_slot, .. } = self.preposted.pop_front().expect("front checked Some above");
+        let n = match res {
+            Ok(bytes) => bytes as usize,
+            Err(e) => {
+                if self.post_recv_slot(addr_slot).is_err() {
+                    self.free_addr_slots.push(addr_slot);
+                }
+                return Err(e);
+            }
+        };
         // SAFETY: Kernel initialized `n` bytes in `buf` and wrote `SOCKADDR_INET` to `addr_slot`.
         unsafe {
             buf.advance(n);
@@ -975,7 +1014,7 @@ impl RioUdpSocket {
 
     #[expect(
         clippy::needless_pass_by_ref_mut,
-        reason = "&mut self keeps UDP_SEND_ADDR_SLOT exclusive across await"
+        reason = "matches cross-backend UdpSocket::send_to(&mut self) signature"
     )]
     pub(crate) async fn send_to(&mut self, data: BytesView, target: SocketAddr) -> io::Result<usize> {
         let total_len = data.len();
@@ -986,16 +1025,28 @@ impl RioUdpSocket {
             ));
         }
         let target_v4 = to_sockaddr_in(target)?;
+        // Reserve one send address slot until kernel completion so cancelling `send_to(A)` and
+        // immediately calling `send_to(B)` never overwrites an in-flight destination address.
+        let send_slot = self
+            .free_send_slots
+            .lock()
+            .pop()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO UDP send address slots exhausted"))?;
+        let slot_guard = RioExtraGuard::SendAddrSlot {
+            _region: Arc::clone(&self.addr_region),
+            pool: Arc::clone(&self.free_send_slots),
+            slot: send_slot,
+        };
         // SAFETY: `SOCKADDR_INET` is a plain POD union valid when zeroed.
         let mut inet: SOCKADDR_INET = unsafe { std::mem::zeroed() };
         inet.Ipv4 = target_v4;
-        let addr_offset = UDP_SEND_ADDR_SLOT * UDP_ADDR_SLOT_STRIDE;
+        let addr_offset = send_slot * UDP_ADDR_SLOT_STRIDE;
         {
             let base = self.addr_region.base().as_ptr();
             // SAFETY: `addr_offset + size_of::<SOCKADDR_INET>()` fits within 4 KiB `addr_region`.
             #[expect(clippy::cast_ptr_alignment, reason = "4 KiB page-aligned region with 64 B stride")]
             let dst = unsafe { base.add(addr_offset) }.cast::<SOCKADDR_INET>();
-            // SAFETY: Exclusive `&mut self` access to `UDP_SEND_ADDR_SLOT`.
+            // SAFETY: `send_slot` was exclusively popped from `free_send_slots` until kernel completes.
             unsafe {
                 ptr::write_unaligned(dst, inet);
             }
@@ -1034,7 +1085,7 @@ impl RioUdpSocket {
             ));
         }
         let send_ex = self.rio.fns.0.RIOSendEx.ok_or_else(|| io::Error::other("RIOSendEx missing"))?;
-        let op = RioOpState::acquire(guard, locks);
+        let op = RioOpState::acquire_with_extra(guard, locks, slot_guard);
         let ctx_ptr = op.as_ptr().cast::<c_void>();
         let ok = {
             let rq = self.rq.lock();

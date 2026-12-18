@@ -6,7 +6,7 @@
 use bytesbuf::{BytesBuf, BytesView};
 
 fn main() {
-    let hello_world = BytesView::copied_from_slice(b"Hello, world!");
+    let hello_world = BytesBuf::from_slice(b"Hello, world!").into_view();
 
     inspect_bytes(&hello_world);
 

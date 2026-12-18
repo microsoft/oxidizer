@@ -208,6 +208,19 @@ fn from_raw_owner_mut_accepts_non_sync_owner_and_drops_once() {
     assert_eq!(dropped.load(Ordering::Relaxed), 0);
     drop(guard);
     assert_eq!(dropped.load(Ordering::Relaxed), 1);
+
+    // Zero-length `from_raw_owner_mut` drops the owner immediately and returns an empty buffer.
+    let raw_zero = Global.allocate(layout).unwrap().cast::<u8>();
+    let owner_zero = NonSyncOwner {
+        raw: raw_zero,
+        layout,
+        dropped: Arc::clone(&dropped),
+        _not_sync: PhantomData,
+    };
+    // SAFETY: `len == 0` never accesses `raw_zero` and drops `owner_zero` immediately.
+    let empty_buf = unsafe { BytesBuf::from_raw_owner_mut(owner_zero, raw_zero, 0) };
+    assert_eq!(dropped.load(Ordering::Relaxed), 2);
+    assert_eq!(empty_buf.capacity(), 0);
 }
 
 #[test]
@@ -394,4 +407,343 @@ fn non_equivalent_clone_allocator_always_deallocates_on_same_instance() {
     drop(large_view);
     drop(aligned_view);
     assert!(owners.lock().unwrap().is_empty());
+}
+
+#[test]
+fn dyn_allocator_exercises_all_allocator_methods_debug_and_default() {
+    let default_global = DynAllocator::default();
+    assert!(default_global.is_global());
+    assert_eq!(format!("{default_global:?}"), "DynAllocator::Global");
+
+    let counting = CountingAllocator::new();
+    let shared = DynAllocator::new(counting.clone());
+    assert!(!shared.is_global());
+    assert_eq!(format!("{shared:?}"), "DynAllocator::Shared(..)");
+
+    for alloc in [&default_global, &shared] {
+        let small = Layout::from_size_align(16, 8).unwrap();
+        let medium = Layout::from_size_align(32, 8).unwrap();
+        let large = Layout::from_size_align(64, 8).unwrap();
+
+        // allocate + grow + shrink + deallocate
+        let block = alloc.allocate(small).unwrap();
+        assert!(block.len() >= 16);
+        // SAFETY: `block` has at least 16 writable bytes.
+        unsafe { block.as_ptr().cast::<u8>().write_bytes(0xA5, 16) };
+
+        // SAFETY: `block` was allocated by `alloc` with `small` and `medium.size() >= small.size()`.
+        let grown = unsafe { alloc.grow(block.cast::<u8>(), small, medium) }.unwrap();
+        // SAFETY: Leading 16 bytes were initialized before `grow`.
+        assert_eq!(unsafe { std::slice::from_raw_parts(grown.as_ptr().cast::<u8>(), 16) }, [0xA5; 16]);
+
+        // SAFETY: `grown` was allocated by `alloc` with `medium` and `large.size() >= medium.size()`.
+        let grown_zero = unsafe { alloc.grow_zeroed(grown.cast::<u8>(), medium, large) }.unwrap();
+        // SAFETY: First 16 bytes preserved and bytes 32..64 were zeroed by `grow_zeroed`.
+        let grown_bytes = unsafe { std::slice::from_raw_parts(grown_zero.as_ptr().cast::<u8>(), 64) };
+        assert_eq!(&grown_bytes[..16], &[0xA5; 16]);
+        assert_eq!(&grown_bytes[32..64], &[0u8; 32]);
+
+        // SAFETY: `grown_zero` was allocated by `alloc` with `large` and `small.size() <= large.size()`.
+        let shrunk = unsafe { alloc.shrink(grown_zero.cast::<u8>(), large, small) }.unwrap();
+        // SAFETY: Leading 16 bytes remain preserved after `shrink`.
+        assert_eq!(unsafe { std::slice::from_raw_parts(shrunk.as_ptr().cast::<u8>(), 16) }, [0xA5; 16]);
+        // SAFETY: `shrunk` is currently backed by `alloc` with layout `small`.
+        unsafe { alloc.deallocate(shrunk.cast::<u8>(), small) };
+
+        // allocate_zeroed + deallocate
+        let zeroed = alloc.allocate_zeroed(small).unwrap();
+        // SAFETY: `allocate_zeroed` initialized all 16 bytes to zero.
+        assert_eq!(unsafe { std::slice::from_raw_parts(zeroed.as_ptr().cast::<u8>(), 16) }, [0u8; 16]);
+        // SAFETY: `zeroed` was allocated by `alloc` with layout `small`.
+        unsafe { alloc.deallocate(zeroed.cast::<u8>(), small) };
+    }
+
+    // Default `Allocator::{allocate_zeroed, grow, grow_zeroed, shrink}` delegate through `allocate`/`deallocate`
+    // on `CountingAllocator`, so every allocation must have a matching deallocation.
+    assert!(counting.allocs.load(Ordering::Relaxed) >= 2);
+    assert_eq!(counting.allocs.load(Ordering::Relaxed), counting.deallocs.load(Ordering::Relaxed));
+}
+
+#[test]
+fn bytes_buf_default_zero_capacity_allocator_and_swap() {
+    let default_buf: BytesBuf = BytesBuf::default();
+    assert!(default_buf.is_empty());
+    assert_eq!(default_buf.capacity(), 0);
+    assert!(default_buf.into_view().is_empty());
+
+    let zero_cap = BytesBuf::with_capacity(0);
+    assert_eq!(zero_cap.capacity(), 0);
+    assert!(zero_cap.into_view().is_empty());
+
+    let zero_aligned = BytesBuf::with_capacity_aligned(0, 64);
+    assert_eq!(zero_aligned.capacity(), 0);
+
+    let nonzero_aligned = BytesBuf::with_capacity_aligned(64, 64);
+    assert!(nonzero_aligned.remaining_capacity() >= 64);
+    let mut nonzero_aligned = nonzero_aligned;
+    assert_eq!(nonzero_aligned.first_unfilled_slice().as_ptr().addr() % 64, 0);
+
+    let first_alloc = CountingAllocator::new();
+    let second_alloc = CountingAllocator::new();
+    let mut buf = BytesBuf::with_capacity_in(64, first_alloc.clone());
+    assert_eq!(buf.allocator().allocs.load(Ordering::Relaxed), 1);
+    buf.put_slice(b"before-");
+
+    let (mut swapped, prev_alloc) = buf.swap_allocator(second_alloc.clone());
+    assert_eq!(prev_alloc.allocs.load(Ordering::Relaxed), 1);
+    assert_eq!(swapped.allocator().allocs.load(Ordering::Relaxed), 0);
+
+    let rem = swapped.remaining_capacity();
+    swapped.reserve(rem + 256);
+    assert_eq!(second_alloc.allocs.load(Ordering::Relaxed), 1);
+    swapped.put_slice(b"after");
+
+    let view = swapped.into_view();
+    assert_eq!(view, b"before-after");
+    drop(view);
+    assert_eq!(first_alloc.deallocs.load(Ordering::Relaxed), 1);
+    assert_eq!(second_alloc.deallocs.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn from_raw_owner_mut_and_raw_header_mut_zero_len_release_immediately() {
+    struct DropCounter(Arc<AtomicUsize>);
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[repr(C)]
+    struct ZeroSlot {
+        raw: RawBlockHeader,
+        released: Arc<AtomicUsize>,
+    }
+
+    unsafe fn release_zero(raw: NonNull<RawBlockHeader>) {
+        // SAFETY: `raw` is the first `#[repr(C)]` field of `ZeroSlot`.
+        let slot = unsafe { &*raw.cast::<ZeroSlot>().as_ptr() };
+        slot.released.fetch_add(1, Ordering::Release);
+    }
+
+    let dropped = Arc::new(AtomicUsize::new(0));
+    // SAFETY: `len == 0` never dereferences `ptr` and drops `owner` immediately.
+    let buf = unsafe { BytesBuf::from_raw_owner_mut(DropCounter(Arc::clone(&dropped)), NonNull::dangling(), 0) };
+    assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    assert_eq!(buf.capacity(), 0);
+
+    let released = Arc::new(AtomicUsize::new(0));
+    let slot = Box::new(ZeroSlot {
+        raw: RawBlockHeader::new(release_zero),
+        released: Arc::clone(&released),
+    });
+    assert!(format!("{:?}", slot.raw).contains("RawBlockHeader"));
+
+    let hdr_ptr = NonNull::from(&*slot).cast::<RawBlockHeader>();
+    // SAFETY: `slot` outlives this call, refcount starts at 1, and `len == 0` invokes `release` immediately.
+    let buf = unsafe { BytesBuf::from_raw_header_mut(hdr_ptr, NonNull::dangling(), 0) };
+    assert_eq!(released.load(Ordering::Acquire), 1);
+    assert_eq!(buf.capacity(), 0);
+}
+
+#[test]
+fn reserve_variants_cover_noop_and_custom_allocator_paths() {
+    let alloc = CountingAllocator::new();
+
+    // Aligned reserve on empty buffers (`span_builders_reversed` is empty).
+    let mut empty_global = BytesBuf::new();
+    empty_global.reserve_aligned(64, 64);
+    assert_eq!(empty_global.first_unfilled_slice().as_ptr().addr() % 64, 0);
+
+    let mut buf = BytesBuf::with_capacity(64);
+    let initial_cap = buf.remaining_capacity();
+
+    // No-op paths when existing capacity already satisfies the request.
+    buf.reserve(0);
+    buf.reserve(initial_cap);
+    buf.reserve_contiguous(0);
+    buf.reserve_contiguous(16);
+    buf.reserve_aligned(0, 64);
+    buf.reserve_aligned(16, 16);
+    buf.reserve_in(initial_cap, &alloc);
+    assert_eq!(alloc.allocs.load(Ordering::Relaxed), 0);
+
+    // Force `reserve_in` to allocate a fresh span from `alloc`.
+    buf.reserve_in(initial_cap + 64, &alloc);
+    assert_eq!(alloc.allocs.load(Ordering::Relaxed), 1);
+
+    // Force `reserve_contiguous` and `reserve_aligned` to allocate fresh front spans.
+    buf.put_byte_repeated(0x11, initial_cap - 2);
+    buf.reserve_contiguous(32);
+    assert!(buf.first_unfilled_slice().len() >= 32);
+    buf.reserve_aligned(256, 256);
+    let aligned_slice = buf.first_unfilled_slice();
+    assert!(aligned_slice.len() >= 256);
+    assert_eq!(aligned_slice.as_ptr().addr() % 256, 0);
+    buf.reserve_aligned(128, 256);
+
+    drop(buf);
+    assert_eq!(alloc.deallocs.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn put_edge_cases_peek_native_endian_and_io_write() {
+    let mut buf = BytesBuf::new();
+    buf.put_slice(b"");
+    buf.put_slice(b"".as_slice());
+    buf.put_byte_repeated(0xFF, 0);
+    // SAFETY: Advancing by zero bytes accesses no memory.
+    unsafe { buf.advance(0) };
+    buf.put_bytes(BytesView::new());
+    assert_eq!(buf.capacity(), 0);
+    assert!(buf.peek().is_empty());
+
+    // Exact-fill `put_small` freezes the front builder immediately.
+    let mut exact = BytesBuf::with_capacity(64);
+    let exact_cap = exact.remaining_capacity();
+    exact.put_byte_repeated(b'x', exact_cap - 4);
+    exact.put_slice(b"1234".as_slice());
+    assert_eq!(exact.remaining_capacity(), 0);
+    assert_eq!(exact.len(), exact_cap);
+
+    // Peek on a buffer with allocated capacity but zero filled bytes.
+    buf.reserve(64);
+    assert!(buf.peek().is_empty());
+
+    // Whole-builder split-off on an empty buffer (`remaining == 0` path) plus checked boundaries.
+    let mut empty_split = BytesBuf::with_capacity(64);
+    let empty_rem = empty_split.remaining_capacity();
+    assert!(empty_split.split_off_remaining_checked(empty_rem + 1).is_none());
+    assert_eq!(empty_split.split_off_remaining(0).remaining_capacity(), 0);
+    let taken = empty_split.split_off_remaining(empty_rem);
+    assert_eq!(empty_split.remaining_capacity(), 0);
+    assert_eq!(taken.remaining_capacity(), empty_rem);
+
+    // Multi-span `put_slice` where total remaining capacity suffices without auto-growth.
+    let first_len = buf.first_unfilled_slice().len();
+    buf.put_byte_repeated(b'a', first_len - 4);
+    buf.reserve(64);
+    let rem_before = buf.remaining_capacity();
+    assert_eq!(buf.first_unfilled_slice().len(), 4);
+    buf.put_slice(b"0123456789");
+    assert_eq!(buf.remaining_capacity(), rem_before - 10);
+
+    // `put_bytes` freezes unfrozen bytes in the active builder first.
+    buf.put_slice(b"unfrozen");
+    assert_eq!(buf.peek().len(), first_len - 4 + 10 + 8);
+    buf.put_bytes(BytesView::from_static(b"-appended-"));
+
+    // `std::io::Write::write` directly.
+    assert_eq!(buf.write(b"written").unwrap(), 7);
+
+    // Native-endian numeric round-trip covering all numeric widths.
+    let mut nums = BytesBuf::new();
+    nums.put_u16_ne(0x1234);
+    nums.put_i16_ne(-0x1234);
+    nums.put_u32_ne(0x1234_5678);
+    nums.put_i32_ne(-0x1234_5678);
+    nums.put_u64_ne(0x0123_4567_89AB_CDEF);
+    nums.put_i64_ne(-0x0123_4567_89AB_CDEF);
+    nums.put_u128_ne(0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210);
+    nums.put_i128_ne(-0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210);
+    nums.put_f32_ne(1.5_f32);
+    nums.put_f64_ne(-2.25_f64);
+
+    let mut view = nums.into_view();
+    assert_eq!(view.get_u16_ne(), 0x1234);
+    assert_eq!(view.get_i16_ne(), -0x1234);
+    assert_eq!(view.get_u32_ne(), 0x1234_5678);
+    assert_eq!(view.get_i32_ne(), -0x1234_5678);
+    assert_eq!(view.get_u64_ne(), 0x0123_4567_89AB_CDEF);
+    assert_eq!(view.get_i64_ne(), -0x0123_4567_89AB_CDEF);
+    assert_eq!(view.get_u128_ne(), 0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210);
+    assert_eq!(view.get_i128_ne(), -0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210);
+    assert_eq!(view.get_f32_ne().to_bits(), 1.5_f32.to_bits());
+    assert_eq!(view.get_f64_ne().to_bits(), (-2.25_f64).to_bits());
+    assert!(view.is_empty());
+
+    let full = buf.into_view();
+    assert!(full.to_vec().ends_with(b"0123456789unfrozen-appended-written"));
+}
+
+#[test]
+fn consume_across_multiple_and_partial_frozen_spans() {
+    let mut buf = BytesBuf::new();
+    buf.put_bytes(BytesView::from_static(b"aaaa"));
+    buf.put_bytes(BytesView::from_static(b"bbbbbb"));
+    buf.put_bytes(BytesView::from_static(b"cccc"));
+
+    assert!(buf.consume_checked(buf.len() + 1).is_none());
+    assert!(buf.consume_checked(0).unwrap().is_empty());
+
+    // Consumes span 0 completely and slices 3 bytes from span 1.
+    let head = buf.consume(7);
+    assert_eq!(head, b"aaaabbb");
+    assert_eq!(buf.len(), 7);
+
+    // Consumes remaining 3 bytes of span 1 and all of span 2.
+    let tail = buf.consume(7);
+    assert_eq!(tail, b"bbbcccc");
+    assert!(buf.is_empty());
+}
+
+#[test]
+fn vectored_write_unbounded_multi_span_zero_cap_and_extend_lifetime() {
+    let mut buf = BytesBuf::with_capacity(64);
+    let first_cap = buf.remaining_capacity();
+    buf.reserve(first_cap + 64);
+    let total_cap = buf.remaining_capacity();
+    assert!(total_cap > first_cap);
+
+    // Requesting more than remaining capacity returns None.
+    assert!(buf.begin_vectored_write_checked(Some(total_cap + 1)).is_none());
+
+    // Zero-capped vectored write yields no slices.
+    {
+        let mut vw_zero = buf.begin_vectored_write(Some(0));
+        assert!(vw_zero.slices_mut().next().is_none());
+        // SAFETY: Zero bytes written.
+        unsafe { vw_zero.commit(0) };
+    }
+
+    // Bounded vectored write spanning two builders plus `extend_lifetime`.
+    let target = first_cap + 5;
+    let guard = {
+        let mut vw = buf.begin_vectored_write(Some(target));
+        let guard = vw.extend_lifetime();
+        let mut written = 0;
+        for slice in vw.slices_mut() {
+            for slot in slice.iter_mut() {
+                slot.write(0x2A);
+                written += 1;
+            }
+        }
+        assert_eq!(written, target);
+        // SAFETY: Initialized exactly `target` sequential bytes across exposed slices.
+        unsafe { vw.commit(written) };
+        guard
+    };
+    assert_eq!(buf.len(), target);
+
+    // Unbounded vectored write (`max_len = None`) across remaining capacity plus a newly added builder.
+    buf.reserve(buf.remaining_capacity() + 64);
+    let remaining_before = buf.remaining_capacity();
+    {
+        let mut vw = buf.begin_vectored_write(None);
+        let mut written = 0;
+        for slice in vw.slices_mut() {
+            for slot in slice.iter_mut() {
+                slot.write(0x3B);
+                written += 1;
+            }
+        }
+        assert_eq!(written, remaining_before);
+        // SAFETY: Initialized all `remaining_before` bytes across every exposed slice.
+        unsafe { vw.commit(written) };
+    }
+    assert_eq!(buf.remaining_capacity(), 0);
+    let view = buf.into_view();
+    assert_eq!(view.len(), target + remaining_before);
+    drop(view);
+    drop(guard);
 }

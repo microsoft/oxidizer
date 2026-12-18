@@ -29,7 +29,7 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::LazyLock;
 
 use bolero::TypeGenerator;
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::format::Format;
 use compressors::{CompressorBuilder, DecompressorBuilder, DecompressorLimits, Level, Resources, TrailingData};
 
@@ -174,7 +174,7 @@ fn encode(scenario: &Scenario, format: Format, payload: &[u8], resources: &Resou
     let level = Level::new(scenario.level % (Level::MAX.get() + 1))?;
     let compressor = CompressorBuilder::new().level(level).build_format(format, resources).ok()?;
 
-    let view = BytesView::copied_from_slice(payload);
+    let view = BytesBuf::from_slice(payload).into_view();
 
     compressors::compress(view, compressor).ok().map(|encoded| encoded.to_vec())
 }
@@ -214,7 +214,7 @@ fn fragmented(bytes: &[u8], fragments: u8, _resources: &Resources) -> BytesView 
     let segments = usize::from(fragments) % 16 + 1;
     let size = bytes.len().div_ceil(segments).max(1);
 
-    BytesView::from_views(bytes.chunks(size).map(BytesView::copied_from_slice))
+    BytesView::from_views(bytes.chunks(size).map(|s| BytesBuf::from_slice(s).into_view()))
 }
 
 /// Drives one decompression through the collecting convenience.

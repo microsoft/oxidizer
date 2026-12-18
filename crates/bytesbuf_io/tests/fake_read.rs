@@ -7,7 +7,7 @@
 
 #[cfg(feature = "test-util")]
 mod testing_fake_read {
-    use bytesbuf::{BytesBuf, BytesView};
+    use bytesbuf::BytesBuf;
     use bytesbuf_io::Read;
     use bytesbuf_io::ext::ReadExt;
     use bytesbuf_io::testing::FakeRead;
@@ -41,7 +41,7 @@ mod testing_fake_read {
     #[test]
     fn with_max_read_size() {
         async_test(async || {
-            let test_data = BytesView::copied_from_slice(b"Hello, world!");
+            let test_data = BytesBuf::from_slice(b"Hello, world!").into_view();
             let mut read_stream = FakeRead::builder().contents(test_data).max_read_size(nz!(2)).build();
 
             let mut payload = Read::read(&mut read_stream).await.unwrap().consume_all();
@@ -67,7 +67,7 @@ mod testing_fake_read {
     #[test]
     fn read_into_appends_to_buffer() {
         async_test(async || {
-            let test_data = BytesView::copied_from_slice(b"Hello, world!");
+            let test_data = BytesBuf::from_slice(b"Hello, world!").into_view();
             let mut read_stream = FakeRead::builder().contents(test_data.clone()).max_read_size(nz!(2)).build();
 
             let mut payload_buffer = BytesBuf::with_capacity(100);

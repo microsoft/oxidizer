@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 #[cfg(test)]
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 #[cfg(test)]
 use futures::stream;
 #[cfg(test)]
@@ -25,7 +25,7 @@ pub(crate) fn create_stream_body(builder: &HttpBodyBuilder, body: impl AsRef<[u8
             .with_options(*options)
             .stream(stream::iter(Vec::<Result<BytesView>>::new()))
     } else {
-        let chunk = BytesView::copied_from_slice_in(data, builder.allocator());
+        let chunk = BytesBuf::from_slice_in(data, builder.allocator().clone()).into_view();
         builder.clone().with_options(*options).stream(stream::iter(vec![Ok(chunk)]))
     }
 }
@@ -34,7 +34,7 @@ pub(crate) fn create_stream_body(builder: &HttpBodyBuilder, body: impl AsRef<[u8
 pub(crate) fn create_stream_body_from_chunks(builder: &HttpBodyBuilder, chunks: &[&[u8]], options: &HttpBodyOptions) -> crate::HttpBody {
     let items: Vec<Result<BytesView>> = chunks
         .iter()
-        .map(|chunk| Ok(BytesView::copied_from_slice_in(chunk, builder.allocator())))
+        .map(|chunk| Ok(BytesBuf::from_slice_in(chunk, builder.allocator().clone()).into_view()))
         .collect();
     builder.clone().with_options(*options).stream(stream::iter(items))
 }

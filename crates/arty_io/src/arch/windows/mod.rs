@@ -280,23 +280,26 @@ impl RioEngine {
             .recv_pool
             .try_acquire_buf()
             .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
-        let copy_len = slice.len().min(copy_buf.remaining_capacity());
-        copy_buf.put_slice(&slice[..copy_len]);
-        let copy_view = copy_buf.into_view();
-        let copy_slice = copy_view.first_slice();
+        let dst = copy_buf.first_unfilled_slice();
+        let copy_len = slice.len().min(dst.len());
+        let dst_ptr = dst.as_mut_ptr().cast::<u8>();
+        // SAFETY: `slice` and `dst_ptr` are disjoint live buffers of at least `copy_len` bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(slice.as_ptr(), dst_ptr, copy_len);
+        }
         let m = self
             .registry
-            .lookup(copy_slice.as_ptr(), copy_slice.len())
+            .lookup(dst_ptr, copy_len)
             .ok_or_else(|| io::Error::other("fresh RecvPool slot missing from RIO registry"))?;
-        // SAFETY: `self.registry` outlives all RIO operations on this worker.
-        let locks = unsafe { self.registry.try_lock_borrowed(m) }
-            .ok_or_else(|| io::Error::other("freshly popped RecvPool slot was unexpectedly locked"))?;
         let rio_buf = RIO_BUF {
             BufferId: m.meta,
             Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
-            Length: u32::try_from(copy_slice.len()).expect("slot len fits u32"),
+            Length: u32::try_from(copy_len).expect("slot len fits u32"),
         };
-        Ok((rio_buf, copy_view.extend_lifetime(), locks))
+        // This slot was just popped exclusively from `recv_pool` and never exposed outside this op,
+        // so `BorrowedLocks::Empty` is sound without taking an extra atomic slot lock.
+        let guard = copy_buf.extend_lifetime();
+        Ok((rio_buf, guard, BorrowedLocks::Empty))
     }
 
     pub(crate) fn prepare_recv_buf<A: std::alloc::Allocator + Clone + Send + 'static>(
@@ -416,9 +419,6 @@ impl RioEngine {
     }
 
     fn drain_rio_cq(&self) -> io::Result<bool> {
-        // Notification was just discharged by IOCP delivering `RIO_CQ_KEY`; defer re-arming
-        // `RIONotify` until the driver actually needs to sleep in `GetQueuedCompletionStatusEx`.
-        self.notify_armed.store(false, Ordering::Release);
         let mut results: [MaybeUninit<RIORESULT>; 256] = [const { MaybeUninit::uninit() }; 256];
         let mut any = false;
         loop {
@@ -430,9 +430,25 @@ impl RioEngine {
                     .RIODequeueCompletion
                     .ok_or_else(|| io::Error::other("RIODequeueCompletion missing"))?;
                 // SAFETY: Single-consumer CQ serialized by `cq_lock`; kernel initializes `n` entries.
-                unsafe { dequeue_fn(guard.cq, results.as_mut_ptr().cast::<RIORESULT>(), 256) }
+                let n = unsafe { dequeue_fn(guard.cq, results.as_mut_ptr().cast::<RIORESULT>(), 256) };
+                if n != u32::MAX && n < 256 {
+                    // Re-arm `RIONotify` ONCE per drained batch while still holding `cq_lock` so
+                    // low-latency round-trips wake IOCP immediately without a second lock+notify
+                    // pass in `execute_cycle`, while high-throughput workloads still amortize
+                    // `RIONotify` across up to 256 completions.
+                    let notify_fn = self.fns.0.RIONotify.ok_or_else(|| io::Error::other("RIONotify missing"))?;
+                    // SAFETY: CQ was just observed drained under `cq_lock`.
+                    let notify_rc = unsafe { notify_fn(guard.cq) };
+                    if notify_rc != 0 {
+                        self.notify_armed.store(false, Ordering::Release);
+                        return Err(io::Error::from_raw_os_error(notify_rc));
+                    }
+                    self.notify_armed.store(true, Ordering::Release);
+                }
+                n
             };
             if dequeued == u32::MAX {
+                self.notify_armed.store(false, Ordering::Release);
                 return Err(io::Error::other("RIODequeueCompletion returned RIO_CORRUPT_CQ"));
             }
             if dequeued > 0 {
@@ -909,8 +925,9 @@ pub(crate) struct OpState {
     result: UnsafeCell<Option<io::Result<u32>>>,
     waker: UnsafeCell<Option<Waker>>,
     guard: UnsafeCell<Option<MemoryGuard>>,
-    /// Heap-pinned peer address storage for `WSARecvFrom`, retained until both refs drop.
-    peer_addr: UnsafeCell<Option<Box<(SOCKADDR_IN, i32)>>>,
+    /// Inline peer address storage for `WSARecvFrom`, heap-pinned inside `OpState` until both refs drop.
+    peer_addr: UnsafeCell<(SOCKADDR_IN, i32)>,
+    has_peer_addr: UnsafeCell<bool>,
 }
 
 #[expect(
@@ -930,8 +947,13 @@ impl OpState {
             .ok()
             .flatten()
             .unwrap_or_else(|| {
-                // SAFETY: `OVERLAPPED` is valid when zeroed.
+                // SAFETY: `OVERLAPPED` and `SOCKADDR_IN` are C POD valid when zeroed.
                 let overlapped = UnsafeCell::new(unsafe { std::mem::zeroed() });
+                // SAFETY: `SOCKADDR_IN` is C POD valid when zeroed.
+                let peer_addr = UnsafeCell::new((
+                    unsafe { std::mem::zeroed::<SOCKADDR_IN>() },
+                    i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
+                ));
                 let boxed = Box::new(Self {
                     overlapped,
                     state: AtomicU8::new(OP_SUBMITTING),
@@ -939,7 +961,8 @@ impl OpState {
                     result: UnsafeCell::new(None),
                     waker: UnsafeCell::new(None),
                     guard: UnsafeCell::new(None),
-                    peer_addr: UnsafeCell::new(None),
+                    peer_addr,
+                    has_peer_addr: UnsafeCell::new(false),
                 });
                 NonNull::from(Box::leak(boxed))
             });
@@ -966,25 +989,33 @@ impl OpState {
         unsafe { (*op.as_ptr()).overlapped.get() }
     }
 
-    /// Attaches a heap-pinned `(SOCKADDR_IN, i32)` buffer before `WSARecvFrom` so Winsock's
-    /// raw address pointers remain valid until the kernel completion arrives even on cancel.
+    /// Initializes the inline heap-pinned `(SOCKADDR_IN, i32)` storage before `WSARecvFrom`
+    /// so Winsock's raw address pointers remain valid until kernel completion even on cancel,
+    /// with zero heap allocation.
     ///
     /// # Safety
     ///
     /// Must only be called by the submitting thread before invoking `WSARecvFrom`.
     #[inline]
     pub(crate) unsafe fn install_peer_addr(op: NonNull<Self>) -> (*mut SOCKADDR_IN, *mut i32) {
-        // SAFETY: `SOCKADDR_IN` is plain C POD valid when zeroed.
-        let mut boxed = Box::new((
-            unsafe { std::mem::zeroed::<SOCKADDR_IN>() },
-            i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
-        ));
-        let sock_ptr: *mut SOCKADDR_IN = &raw mut boxed.0;
-        let len_ptr: *mut i32 = &raw mut boxed.1;
         // SAFETY: Exclusive owner prior to submitting `WSARecvFrom`.
         let state = unsafe { &mut *op.as_ptr() };
-        *state.peer_addr.get_mut() = Some(boxed);
-        (sock_ptr, len_ptr)
+        let peer = state.peer_addr.get_mut();
+        // SAFETY: `SOCKADDR_IN` is plain C POD valid when zeroed.
+        peer.0 = unsafe { std::mem::zeroed::<SOCKADDR_IN>() };
+        peer.1 = i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32");
+        *state.has_peer_addr.get_mut() = true;
+        (&raw mut peer.0, &raw mut peer.1)
+    }
+
+    #[inline]
+    unsafe fn read_peer_addr(&self) -> Option<SocketAddr> {
+        // SAFETY: Caller synchronized with completion (or holds sole ownership on sync completion).
+        unsafe { *self.has_peer_addr.get() }.then(|| {
+            // SAFETY: Kernel finished writing `peer_addr.0` before completing.
+            let sa = unsafe { &(*self.peer_addr.get()).0 };
+            from_sockaddr_in(sa)
+        })
     }
 
     /// Reclaims `op` on synchronous completion/rejection when the kernel never queued an IOCP packet.
@@ -997,7 +1028,7 @@ impl OpState {
         // SAFETY: Sole owner of `op`; reset slots without locking.
         let state = unsafe { &mut *op.as_ptr() };
         *state.guard.get_mut() = None;
-        *state.peer_addr.get_mut() = None;
+        *state.has_peer_addr.get_mut() = false;
         *state.result.get_mut() = None;
         *state.waker.get_mut() = None;
         let recycled = IOCP_OP_POOL
@@ -1138,7 +1169,7 @@ impl Future for IocpOpFuture {
                     // SAFETY: `Acquire` observed `OP_COMPLETED`, synchronizing with `complete()`.
                     let res = unsafe { (*state.result.get()).take().expect("completed IOCP op missing result") };
                     // SAFETY: Kernel finished writing `peer_addr` before completing.
-                    *peer_out = unsafe { (*state.peer_addr.get()).as_ref().map(|b| from_sockaddr_in(&b.0)) };
+                    *peer_out = unsafe { state.read_peer_addr() };
                     // Disarm BEFORE releasing caller ref so `Drop` never double-releases `op_ptr`!
                     *op = None;
                     // SAFETY: Transferring caller ref out of `Pending`.
@@ -1155,7 +1186,7 @@ impl Future for IocpOpFuture {
                         // SAFETY: `Acquire` observed `OP_COMPLETED`.
                         let res = unsafe { (*state.result.get()).take().expect("completed IOCP op missing result") };
                         // SAFETY: Kernel finished writing `peer_addr` before completing.
-                        *peer_out = unsafe { (*state.peer_addr.get()).as_ref().map(|b| from_sockaddr_in(&b.0)) };
+                        *peer_out = unsafe { state.read_peer_addr() };
                         *op = None;
                         // SAFETY: Transferring caller ref out of `Pending`.
                         unsafe {
@@ -1189,7 +1220,7 @@ impl Future for IocpOpFuture {
                         // SAFETY: See above.
                         let res = unsafe { (*state.result.get()).take().expect("completed IOCP op missing result") };
                         // SAFETY: See above.
-                        *peer_out = unsafe { (*state.peer_addr.get()).as_ref().map(|b| from_sockaddr_in(&b.0)) };
+                        *peer_out = unsafe { state.read_peer_addr() };
                         *op = None;
                         // SAFETY: Transferring caller ref out of `Pending`.
                         unsafe {
@@ -1237,11 +1268,9 @@ where
     if sync_ok {
         // Read `peer_addr` (if attached for `WSARecvFrom`) before recycling `op`.
         // SAFETY: Sole owner on synchronous completion (`FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`).
-        let peer = unsafe { &mut *op.as_ptr() }
-            .peer_addr
-            .get_mut()
-            .as_ref()
-            .map(|b| from_sockaddr_in(&b.0));
+        let state = unsafe { &*op.as_ptr() };
+        // SAFETY: Sole owner synchronized on sync completion.
+        let peer = unsafe { state.read_peer_addr() };
         // SAFETY: No IOCP packet was queued.
         unsafe {
             OpState::recycle_sole_owner(op);
@@ -1268,7 +1297,7 @@ where
         // SAFETY: See above.
         let res = unsafe { (*state.result.get()).take().expect("completed IOCP op missing result") };
         // SAFETY: See above.
-        let peer = unsafe { (*state.peer_addr.get()).as_ref().map(|b| from_sockaddr_in(&b.0)) };
+        let peer = unsafe { state.read_peer_addr() };
         // SAFETY: Kernel already released (or will release) its ref; release caller's ref now.
         unsafe {
             OpState::release(op);
@@ -1287,14 +1316,69 @@ const RIO_REGISTERING: u8 = 1;
 const RIO_WAITING: u8 = 2;
 const RIO_COMPLETED: u8 = 3;
 
+/// RAII guard for raw Winsock `SOCKET` handles during async `AcceptEx`/`ConnectEx` setup
+/// so cancelling or dropping the future never leaks the underlying socket handle.
+pub(crate) struct SocketGuard(Option<SOCKET>);
+
+impl SocketGuard {
+    #[inline]
+    pub(crate) const fn new(socket: SOCKET) -> Self {
+        Self(Some(socket))
+    }
+
+    #[inline]
+    pub(crate) const fn raw(&self) -> SOCKET {
+        self.0.expect("SocketGuard accessed after disarm")
+    }
+
+    #[inline]
+    pub(crate) fn into_raw(mut self) -> SOCKET {
+        self.0.take().expect("SocketGuard disarmed twice")
+    }
+}
+
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        if let Some(socket) = self.0.take() {
+            // SAFETY: Uncommitted owned Winsock socket closed once on error or cancellation.
+            unsafe {
+                windows_sys::Win32::Networking::WinSock::closesocket(socket);
+            }
+        }
+    }
+}
+
+/// Optional secondary lifetime/slot retainer stored in [`RioOpState`] until kernel completion
+/// (used by RIO UDP to keep registered address memory and send address slots alive across drop/cancel).
+pub(crate) enum RioExtraGuard {
+    None,
+    Region {
+        _region: Arc<PinnedRegion>,
+    },
+    SendAddrSlot {
+        _region: Arc<PinnedRegion>,
+        pool: Arc<Mutex<smallvec::SmallVec<[usize; 32]>>>,
+        slot: usize,
+    },
+}
+
+impl Drop for RioExtraGuard {
+    fn drop(&mut self) {
+        if let Self::SendAddrSlot { pool, slot, .. } = self {
+            pool.lock().push(*slot);
+        }
+    }
+}
+
 pub(crate) struct RioOpState {
     state: AtomicU8,
     refs: AtomicU8,
     result: UnsafeCell<Option<io::Result<u32>>>,
     waker: UnsafeCell<Option<Waker>>,
-    /// Released BEFORE `guard` on completion.
+    /// Released BEFORE `guard` and `extra` on completion.
     locks: UnsafeCell<BorrowedLocks>,
     guard: UnsafeCell<Option<MemoryGuard>>,
+    extra: UnsafeCell<RioExtraGuard>,
 }
 
 // SAFETY: Synchronized via the 4-state `state` atomic protocol and 2-ref `refs` lifetime count.
@@ -1305,6 +1389,11 @@ unsafe impl Sync for RioOpState {}
 impl RioOpState {
     #[inline]
     pub(crate) fn acquire(guard: MemoryGuard, locks: BorrowedLocks) -> NonNull<Self> {
+        Self::acquire_with_extra(guard, locks, RioExtraGuard::None)
+    }
+
+    #[inline]
+    pub(crate) fn acquire_with_extra(guard: MemoryGuard, locks: BorrowedLocks, extra: RioExtraGuard) -> NonNull<Self> {
         let ptr = RIO_OP_POOL
             .try_with(|pool| pool.borrow_mut().0.pop())
             .ok()
@@ -1317,6 +1406,7 @@ impl RioOpState {
                     waker: UnsafeCell::new(None),
                     locks: UnsafeCell::new(BorrowedLocks::Empty),
                     guard: UnsafeCell::new(None),
+                    extra: UnsafeCell::new(RioExtraGuard::None),
                 });
                 NonNull::from(Box::leak(boxed))
             });
@@ -1325,6 +1415,7 @@ impl RioOpState {
         let state = unsafe { &mut *ptr.as_ptr() };
         *state.locks.get_mut() = locks;
         *state.guard.get_mut() = Some(guard);
+        *state.extra.get_mut() = extra;
         *state.result.get_mut() = None;
         *state.waker.get_mut() = None;
         state.state.store(RIO_EMPTY, Ordering::Relaxed);
@@ -1340,10 +1431,11 @@ impl RioOpState {
     /// Caller must be the sole owner of `op`.
     #[inline]
     pub(crate) unsafe fn recycle_sole_owner(op: NonNull<Self>) {
-        // SAFETY: Sole owner of `op`; gain `&mut Self` to drop locks BEFORE guard cleanly.
+        // SAFETY: Sole owner of `op`; gain `&mut Self` to drop locks BEFORE guard/extra cleanly.
         let state = unsafe { &mut *op.as_ptr() };
         *state.locks.get_mut() = BorrowedLocks::Empty;
         *state.guard.get_mut() = None;
+        *state.extra.get_mut() = RioExtraGuard::None;
         *state.result.get_mut() = None;
         *state.waker.get_mut() = None;
         let recycled = RIO_OP_POOL
@@ -1385,6 +1477,8 @@ impl RioOpState {
         unsafe { *self.locks.get() = BorrowedLocks::Empty };
         // SAFETY: Completion path holds exclusive ownership of `guard` until `RIO_COMPLETED` (released after locks).
         unsafe { *self.guard.get() = None };
+        // SAFETY: Completion path holds exclusive ownership of `extra` until `RIO_COMPLETED`.
+        unsafe { *self.extra.get() = RioExtraGuard::None };
         // SAFETY: Completion path holds exclusive ownership of `result` until `RIO_COMPLETED`.
         unsafe { *self.result.get() = Some(result) };
         let prev = self.state.swap(RIO_COMPLETED, Ordering::AcqRel);
@@ -1670,7 +1764,7 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     use arty::runtime::Runtime;
-    use bytesbuf::BytesView;
+    use bytesbuf::BytesBuf;
     use bytesbuf_io::{Read as _, Write as _};
 
     use super::windows_context;
@@ -1691,7 +1785,7 @@ mod tests {
                 configure(&cx, IoConfig::new().net(NetBackend::Rio)).unwrap();
                 let mut file = File::open(&cx, &path, OpenOptions::new().read(true).write(true).create(true).truncate(true)).unwrap();
                 let pattern: Vec<u8> = (0..16384_usize).map(|i| u8::try_from((i * 19) % 251).unwrap()).collect();
-                file.write(BytesView::copied_from_slice(&pattern)).await.unwrap();
+                file.write(BytesBuf::from_slice(&pattern).into_view()).await.unwrap();
                 file.set_position(0);
                 let disk_view = file.read().await.unwrap().into_view();
 

@@ -322,7 +322,7 @@ fn run_dyn_tcp(backend: NetBackend, size: usize, iters: usize) -> (f64, f64, f64
                 pb.put_byte_repeated(0x7A, size);
                 pb.into_view()
             } else {
-                BytesView::copied_from_slice(&vec![0x7Au8; size])
+                BytesBuf::from_slice(&vec![0x7Au8; size]).into_view()
             };
 
             let mut s1 = TcpStream::builder(&cx)

@@ -632,8 +632,8 @@ mod tests {
     use std::time::Duration;
     use std::{slice, thread};
 
-    use bytesbuf::BytesView;
     use bytesbuf::alloc::DynAllocator;
+    use bytesbuf::{BytesBuf, BytesView};
     use fetch::options::{ConnectionLifetime, ConnectionPoolOptions, Http2Options, RequestFilter, TransportOptions};
     use fetch::{HttpBodyBuilder, HttpError, HttpRequest};
     use http::header::HeaderValue;
@@ -783,9 +783,9 @@ mod tests {
     #[test]
     fn unknown_length_request_finishes_with_one_zero_length_write() {
         let body_builder = HttpBodyBuilder::new_fake();
-        let body = body_builder.stream(futures::stream::iter([Ok::<_, fetch::HttpError>(BytesView::copied_from_slice(
-            b"ab",
-        ))]));
+        let body = body_builder.stream(futures::stream::iter([Ok::<_, fetch::HttpError>(
+            BytesBuf::from_slice(b"ab").into_view(),
+        )]));
         let request = http::Request::post("https://example.test/path").body(body).unwrap();
         let (result, record) = run_lifecycle(
             request,
@@ -1406,9 +1406,9 @@ mod tests {
     #[test]
     fn request_upload_writes_every_frame_and_contiguous_span_sequentially() {
         let body_builder = HttpBodyBuilder::new(&Clock::new_frozen());
-        let first = BytesView::copied_from_slice(b"ab");
-        let second = BytesView::copied_from_slice(b"cd");
-        let third = BytesView::copied_from_slice(b"ef");
+        let first = BytesBuf::from_slice(b"ab").into_view();
+        let second = BytesBuf::from_slice(b"cd").into_view();
+        let third = BytesBuf::from_slice(b"ef").into_view();
         let expected_addresses = [
             first.first_slice().as_ptr().addr(),
             second.first_slice().as_ptr().addr(),
@@ -1464,7 +1464,7 @@ mod tests {
     #[test]
     fn partial_write_completions_advance_within_the_active_span() {
         let body_builder = HttpBodyBuilder::new(&Clock::new_frozen());
-        let data = BytesView::copied_from_slice(b"abcd");
+        let data = BytesBuf::from_slice(b"abcd").into_view();
         let address = data.first_slice().as_ptr().addr();
         let completed_writes = Arc::new(AtomicUsize::new(0));
         let body = body_builder.body(ScriptedBody::new(
@@ -1516,7 +1516,7 @@ mod tests {
             let body_builder = HttpBodyBuilder::new(&Clock::new_frozen());
             let completed_writes = Arc::new(AtomicUsize::new(0));
             let body = body_builder.body(ScriptedBody::new(
-                [(0, Ok(Frame::data(BytesView::copied_from_slice(b"x"))))],
+                [(0, Ok(Frame::data(BytesBuf::from_slice(b"x").into_view())))],
                 Arc::clone(&completed_writes),
                 1,
                 None,
@@ -1763,7 +1763,7 @@ mod tests {
             let body_builder = HttpBodyBuilder::new(&Clock::new_frozen());
             let completed_writes = Arc::new(AtomicUsize::new(0));
             let body = body_builder.body(ScriptedBody::new(
-                [(0, Ok(Frame::data(BytesView::copied_from_slice(b"data"))))],
+                [(0, Ok(Frame::data(BytesBuf::from_slice(b"data").into_view())))],
                 Arc::clone(&completed_writes),
                 0,
                 Some(4),
@@ -1790,7 +1790,7 @@ mod tests {
         let body_builder = HttpBodyBuilder::new(&Clock::new_frozen());
         let completed_writes = Arc::new(AtomicUsize::new(0));
         let body = body_builder.body(ScriptedBody::new(
-            [(0, Ok(Frame::data(BytesView::copied_from_slice(b"data"))))],
+            [(0, Ok(Frame::data(BytesBuf::from_slice(b"data").into_view())))],
             Arc::clone(&completed_writes),
             0,
             Some(4),
@@ -1820,7 +1820,7 @@ mod tests {
         let body_builder = HttpBodyBuilder::new(&Clock::new_frozen());
         let completed_writes = Arc::new(AtomicUsize::new(0));
         let body = body_builder.body(ScriptedBody::new(
-            [(0, Ok(Frame::data(BytesView::copied_from_slice(b"outstanding"))))],
+            [(0, Ok(Frame::data(BytesBuf::from_slice(b"outstanding").into_view())))],
             Arc::clone(&completed_writes),
             0,
             Some(11),
@@ -1969,7 +1969,7 @@ mod tests {
         let body_builder = HttpBodyBuilder::new(&clock);
         let completed_writes = Arc::new(AtomicUsize::new(0));
         let body = body_builder.body(ScriptedBody::new(
-            [(0, Ok(Frame::data(BytesView::copied_from_slice(b"pending upload"))))],
+            [(0, Ok(Frame::data(BytesBuf::from_slice(b"pending upload").into_view())))],
             Arc::clone(&completed_writes),
             0,
             Some(14),

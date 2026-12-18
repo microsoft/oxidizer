@@ -10,22 +10,31 @@ use core::ptr::NonNull;
 #[cfg(any(test, feature = "std"))]
 use nm::{Event, Magnitude};
 use smallvec::SmallVec;
-use std_alloc::alloc::Allocator;
 #[cfg(not(any(test, feature = "std")))]
 use std_alloc::vec::Vec;
 
-use crate::block::{BlockHandle, BlockSize, RawBlockHeader, box_owner_slice, box_raw_owner};
+use crate::block::{BlockHandle, BlockSize, RawBlockHeader, box_owner_slice};
 use crate::memory_guard::MemoryGuard;
 use crate::telemetry::BufferIdentity;
-use crate::{BytesBuf, MAX_INLINE_SPANS, Span};
+use crate::{MAX_INLINE_SPANS, Span};
 
 /// Immutable, zero-copy view over a sequence of bytes.
 ///
-/// Non-generic and `'static`. The backing spans may originate from any allocator
-/// (`Global`, `Rallocator<Snmalloc>`, `PinnedSlabPool`, `DynAllocator`), a `'static`
-/// slice ([`from_static`](Self::from_static)), an arbitrary owned buffer
-/// ([`from_owner`](Self::from_owner), `Vec<u8>`, `Box<[u8]>`, `bytes::Bytes`), or an
-/// intrusive [`RawBlockHeader`] ring.
+/// Non-generic and `'static`. `BytesView` never allocates memory to copy bytes — use
+/// [`BytesBuf::from_slice`](crate::BytesBuf::from_slice) / [`BytesBuf::from_slice_in`](crate::BytesBuf::from_slice_in)
+/// + [`.into_view()`](crate::BytesBuf::into_view) when copying from a borrowed `&[u8]`.
+///
+/// # Choosing a constructor
+///
+/// | Need | Constructor |
+/// |------|-------------|
+/// | Empty view | [`BytesView::new`] / [`Default`] |
+/// | Borrowed `'static` bytes (zero alloc, zero atomics) | [`BytesView::from_static`] / `From<&'static [u8]>` |
+/// | Owned `Vec<u8>`, `Box<[u8]>`, `String`, `bytes::Bytes` | `BytesView::from(...)` |
+/// | Any other owned `AsRef<[u8]> + Send + Sync + 'static` | [`BytesView::from_owner`] |
+/// | Concatenate existing views zero-copy | [`BytesView::from_views`] |
+/// | Copy bytes from a borrowed `&[u8]` | [`BytesBuf::from_slice`](crate::BytesBuf::from_slice) → [`.into_view()`](crate::BytesBuf::into_view) |
+/// | Wrap an intrusive [`RawBlockHeader`] slot (`unsafe`) | [`BytesView::from_raw_header`] |
 ///
 /// # Example
 ///
@@ -84,30 +93,6 @@ impl BytesView {
         unsafe { Self::from_handle_slices(BlockHandle::static_handle(), ptr, bytes.len()) }
     }
 
-    /// Creates a view by copying `bytes` into `Global` memory.
-    #[must_use]
-    #[inline]
-    pub fn copied_from_slice(bytes: &[u8]) -> Self {
-        if bytes.is_empty() {
-            return Self::new();
-        }
-        let mut buf = BytesBuf::with_capacity(bytes.len());
-        buf.put_slice(bytes);
-        buf.into_view()
-    }
-
-    /// Creates a view by copying `bytes` using `alloc`.
-    #[must_use]
-    #[inline]
-    pub fn copied_from_slice_in<A: Allocator + Clone + Send + 'static>(bytes: &[u8], alloc: &A) -> Self {
-        if bytes.is_empty() {
-            return Self::new();
-        }
-        let mut buf = BytesBuf::with_capacity_in(bytes.len(), alloc.clone());
-        buf.put_slice(bytes);
-        buf.into_view()
-    }
-
     /// Creates a zero-copy view over any owned immutable byte container.
     ///
     /// Boxes `owner` on the heap before obtaining its slice pointer so inline
@@ -121,26 +106,6 @@ impl BytesView {
             return Self::new();
         }
         // SAFETY: `ptr..ptr+len` is owned and immutable for the lifetime of `handle`.
-        unsafe { Self::from_handle_slices(handle, ptr, len) }
-    }
-
-    /// Creates a zero-copy view over externally owned memory.
-    ///
-    /// Covers `[ptr, ptr + len)` kept alive by `owner`, which need only be
-    /// `Send + 'static` (not `Sync`).
-    ///
-    /// # Safety
-    ///
-    /// - `[ptr, ptr + len)` must contain initialized, immutable bytes until `owner` is dropped.
-    /// - Moving `owner` into a heap `Box` must not invalidate `ptr`.
-    #[must_use]
-    pub unsafe fn from_raw_owner<T: Send + 'static>(owner: T, ptr: NonNull<u8>, len: usize) -> Self {
-        if len == 0 {
-            drop(owner);
-            return Self::new();
-        }
-        let handle = box_raw_owner(owner);
-        // SAFETY: Caller guarantees `[ptr, ptr + len)` is initialized and immutable until `owner` drops.
         unsafe { Self::from_handle_slices(handle, ptr, len) }
     }
 
@@ -165,9 +130,18 @@ impl BytesView {
         unsafe { Self::from_handle_slices(handle, ptr, len) }
     }
 
+    #[inline]
     unsafe fn from_handle_slices(handle: BlockHandle, ptr: NonNull<u8>, len: usize) -> Self {
+        // SAFETY: Forwarding caller contract for `[ptr, ptr + len)`.
+        unsafe { Self::from_handle_slices_with_limit::<{ BlockSize::MAX }>(handle, ptr, len) }
+    }
+
+    #[inline]
+    unsafe fn from_handle_slices_with_limit<const MAX_CHUNK: BlockSize>(handle: BlockHandle, ptr: NonNull<u8>, len: usize) -> Self {
         // Fast path: 99.9999% of views fit in a single u32::MAX span — move `handle` directly (0 atomics!).
-        if let Ok(len_u32) = BlockSize::try_from(len) {
+        if len <= MAX_CHUNK as usize
+            && let Ok(len_u32) = BlockSize::try_from(len)
+        {
             let mut spans_reversed = SmallVec::new_const();
             // SAFETY: Caller guarantees `[ptr, ptr + len)` is initialized and immutable.
             spans_reversed.push(unsafe { Span::new(ptr, len_u32, handle) });
@@ -178,8 +152,8 @@ impl BytesView {
         let mut offset = 0usize;
         let mut remaining = len;
         while remaining > 0 {
-            let chunk = remaining.min(BlockSize::MAX as usize);
-            #[expect(clippy::cast_possible_truncation, reason = "clamped to BlockSize::MAX above")]
+            let chunk = remaining.min(MAX_CHUNK as usize);
+            #[expect(clippy::cast_possible_truncation, reason = "clamped to MAX_CHUNK <= BlockSize::MAX above")]
             let chunk_u32 = chunk as BlockSize;
             // SAFETY: `offset + chunk <= len` stays within `[ptr, ptr + len)`.
             let chunk_ptr = unsafe { ptr.add(offset) };
@@ -784,14 +758,33 @@ mod tests {
             HASH_BLOCK_BYTES * 2 + 2,
         ] {
             let content: Vec<u8> = (0..=u8::MAX).cycle().take(len).collect();
-            let view = BytesView::from(content.clone());
-            let mut hasher = RecordingHasher::default();
-            view.hash(&mut hasher);
-
             let mut expected = vec![len.to_ne_bytes().to_vec()];
             expected.extend(content.chunks(HASH_BLOCK_BYTES).map(<[u8]>::to_vec));
-            assert_eq!(hasher.writes, expected);
+
+            for width in [len.max(1), 7, 63] {
+                let view = BytesView::from_views(content.chunks(width).map(|part| BytesView::from(part.to_vec())));
+                let mut hasher = RecordingHasher::default();
+                view.hash(&mut hasher);
+                assert_eq!(hasher.writes, expected);
+                assert_eq!(hasher.finish(), 0);
+            }
         }
+    }
+
+    #[test]
+    fn chunked_slices_splits_static_buffer_into_ordered_spans() {
+        let data: &'static [u8] = b"0123456789";
+        let ptr = NonNull::from(data).cast::<u8>();
+        // SAFETY: `data` is `'static` and immutable.
+        let view = unsafe { BytesView::from_handle_slices_with_limit::<4>(BlockHandle::static_handle(), ptr, data.len()) };
+        assert_eq!(view, data);
+        assert_eq!(view.slices().collect::<Vec<_>>(), [b"0123".as_slice(), b"4567", b"89"]);
+
+        // Also exercise the single-span fast path (`len <= MAX_CHUNK`) on the same instantiation.
+        // SAFETY: `data[..3]` is `'static` and immutable.
+        let short = unsafe { BytesView::from_handle_slices_with_limit::<4>(BlockHandle::static_handle(), ptr, 3) };
+        assert_eq!(short, b"012");
+        assert_eq!(short.slices().len(), 1);
     }
 
     #[test]

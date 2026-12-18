@@ -59,7 +59,7 @@ mod read_futures {
     #[test]
     fn smoke_test() {
         async_test(async || {
-            let contents = BytesView::copied_from_slice(b"Hello, w");
+            let contents = BytesBuf::from_slice(b"Hello, w").into_view();
             let inner = FakeRead::builder().contents(contents).max_read_size(nz!(2)).build();
 
             let mut futures_stream = inner.into_futures_stream();
@@ -137,7 +137,7 @@ mod read_futures {
 
     #[test]
     fn formatting_pending_read_preserves_the_active_borrow() {
-        let contents = BytesView::copied_from_slice(b"Hello");
+        let contents = BytesBuf::from_slice(b"Hello").into_view();
         let inner = YieldThenRead {
             inner: FakeRead::builder().contents(contents).build(),
         };
@@ -162,7 +162,7 @@ mod read_futures {
     #[test]
     fn pending_on_first_poll_then_returns_result() {
         async_test(async || {
-            let contents = BytesView::copied_from_slice(b"Hello");
+            let contents = BytesBuf::from_slice(b"Hello").into_view();
             let inner = YieldThenRead {
                 inner: FakeRead::builder().contents(contents).build(),
             };
@@ -239,5 +239,68 @@ mod read_futures {
     fn stream_is_send_when_source_is_send() {
         const fn assert_send<T: Send>() {}
         assert_send::<Pin<Box<ReadAsFuturesStream<FakeRead>>>>();
+    }
+
+    #[derive(Debug)]
+    struct ScriptedRead {
+        steps: std::collections::VecDeque<(bool, Result<BytesView, TestError>)>,
+    }
+
+    impl bytesbuf_io::Read for ScriptedRead {
+        type Error = TestError;
+
+        async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
+            let (yield_first, outcome) = self.steps.pop_front().unwrap_or((false, Ok(BytesView::new())));
+            if yield_first {
+                YieldFuture::default().await;
+            }
+            outcome.map(|view| {
+                let mut buf = BytesBuf::with_capacity(view.len());
+                buf.put_bytes(view);
+                buf
+            })
+        }
+
+        async fn read_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
+            Ok((0, into))
+        }
+
+        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            _len: usize,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
+            Ok((0, into))
+        }
+    }
+
+    #[test]
+    fn stream_handles_pending_data_error_and_eof() {
+        let reader = ScriptedRead {
+            steps: std::collections::VecDeque::from([
+                (true, Ok(BytesView::from_static(b"chunk"))),
+                (false, Err(TestError("scripted error".to_string()))),
+                (false, Ok(BytesView::new())),
+            ]),
+        };
+
+        let mut stream = reader.into_futures_stream();
+        let mut cx = task::Context::from_waker(Waker::noop());
+
+        assert!(stream.as_mut().poll_next(&mut cx).is_pending());
+        let task::Poll::Ready(Some(Ok(chunk))) = stream.as_mut().poll_next(&mut cx) else {
+            panic!("expected pending chunk to resolve");
+        };
+        assert_eq!(chunk, b"chunk");
+
+        let task::Poll::Ready(Some(Err(TestError(msg)))) = stream.as_mut().poll_next(&mut cx) else {
+            panic!("expected scripted error");
+        };
+        assert_eq!(msg, "scripted error");
+
+        assert!(matches!(stream.as_mut().poll_next(&mut cx), task::Poll::Ready(None)));
     }
 }

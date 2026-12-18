@@ -135,7 +135,7 @@ impl IocpTcpListener {
         let accept_fn = self
             .accept_ex
             .ok_or_else(|| io::Error::other("AcceptEx function pointer unavailable"))?;
-        let client_sock = create_tcp_socket()?;
+        let client_sock = super::SocketGuard::new(create_tcp_socket()?);
         let fut = {
             let mut addr_buf = BytesBuf::with_capacity((ACCEPT_ADDR_SLOT as usize) * 2);
             let addr_ptr = addr_buf.first_unfilled_slice().as_mut_ptr().cast::<u8>();
@@ -146,7 +146,7 @@ impl IocpTcpListener {
             let ok = unsafe {
                 accept_fn(
                     self.socket,
-                    client_sock,
+                    client_sock.raw(),
                     addr_ptr.cast(),
                     0,
                     ACCEPT_ADDR_SLOT,
@@ -165,17 +165,13 @@ impl IocpTcpListener {
                 Some(addr_buf.extend_lifetime())
             })
         };
-        if let Err(e) = fut.await {
-            // SAFETY: Cleanup unaccepted socket.
-            unsafe { closesocket(client_sock) };
-            return Err(e);
-        }
+        let _ = fut.await?;
 
         let listen_sock = self.socket;
         // SAFETY: Standard `SO_UPDATE_ACCEPT_CONTEXT`.
         if unsafe {
             setsockopt(
-                client_sock,
+                client_sock.raw(),
                 SOL_SOCKET,
                 SO_UPDATE_ACCEPT_CONTEXT,
                 (&raw const listen_sock).cast::<u8>(),
@@ -183,22 +179,15 @@ impl IocpTcpListener {
             )
         } == SOCKET_ERROR
         {
-            let err = io::Error::last_os_error();
-            // SAFETY: Cleanup on setsockopt error.
-            unsafe { closesocket(client_sock) };
-            return Err(err);
+            return Err(io::Error::last_os_error());
         }
-        if let Err(err) = self.shared.associate(client_sock as HANDLE) {
-            // SAFETY: Cleanup on IOCP associate error.
-            unsafe { closesocket(client_sock) };
-            return Err(err);
-        }
-        let peer = socket_peer_addr(client_sock)?;
+        self.shared.associate(client_sock.raw() as HANDLE)?;
+        let peer = socket_peer_addr(client_sock.raw())?;
         let recv_pool = self.recv_pool.clone().or_else(|| Some(self.shared.recv_pool.clone()));
         Ok((
             IocpTcpStream {
                 socket: Arc::new(OwnedSocket {
-                    raw: client_sock,
+                    raw: client_sock.into_raw(),
                     _context: self.context.clone(),
                 }),
                 recv_pool,
@@ -232,35 +221,21 @@ impl IocpTcpStream {
         recv_pool: Option<RecvPool>,
     ) -> io::Result<Self> {
         let shared = Arc::clone(context.shared()?);
-        let socket = create_tcp_socket()?;
+        let socket = super::SocketGuard::new(create_tcp_socket()?);
         let local_any = to_sockaddr_in(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))?;
         // SAFETY: Binding socket to `0.0.0.0:0` before `ConnectEx`.
         if unsafe {
             bind(
-                socket,
+                socket.raw(),
                 (&raw const local_any).cast::<SOCKADDR>(),
                 i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
             )
         } == SOCKET_ERROR
         {
-            let err = io::Error::last_os_error();
-            // SAFETY: Cleanup on bind error.
-            unsafe { closesocket(socket) };
-            return Err(err);
+            return Err(io::Error::last_os_error());
         }
-        let connect_ex: LPFN_CONNECTEX = match load_connect_ex(socket) {
-            Ok(f) => f,
-            Err(e) => {
-                // SAFETY: Cleanup on WSAIoctl error.
-                unsafe { closesocket(socket) };
-                return Err(e);
-            }
-        };
-        if let Err(err) = shared.associate(socket as HANDLE) {
-            // SAFETY: Cleanup on IOCP associate error.
-            unsafe { closesocket(socket) };
-            return Err(err);
-        }
+        let connect_ex: LPFN_CONNECTEX = load_connect_ex(socket.raw())?;
+        shared.associate(socket.raw() as HANDLE)?;
         let connect_fn = connect_ex.ok_or_else(|| io::Error::other("ConnectEx function pointer unavailable"))?;
         let remote = to_sockaddr_in(addr)?;
         let fut = {
@@ -270,7 +245,7 @@ impl IocpTcpStream {
             // SAFETY: Valid `SOCKADDR_IN` and IOCP-associated socket for `ConnectEx`.
             let ok = unsafe {
                 connect_fn(
-                    socket,
+                    socket.raw(),
                     (&raw const remote).cast::<SOCKADDR>(),
                     i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
                     ptr::null(),
@@ -285,24 +260,17 @@ impl IocpTcpStream {
                 // SAFETY: Reading Winsock error immediately after `ConnectEx`.
                 unsafe { WSAGetLastError() }
             };
-            finish_submit(socket as HANDLE, op, ok != 0, sent, err, || None)
+            finish_submit(socket.raw() as HANDLE, op, ok != 0, sent, err, || None)
         };
-        if let Err(e) = fut.await {
-            // SAFETY: Cleanup on connect error.
-            unsafe { closesocket(socket) };
-            return Err(e);
-        }
+        let _ = fut.await?;
         // SAFETY: Standard `SO_UPDATE_CONNECT_CONTEXT`.
-        if unsafe { setsockopt(socket, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, ptr::null(), 0) } == SOCKET_ERROR {
-            let err = io::Error::last_os_error();
-            // SAFETY: Cleanup on setsockopt error.
-            unsafe { closesocket(socket) };
-            return Err(err);
+        if unsafe { setsockopt(socket.raw(), SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, ptr::null(), 0) } == SOCKET_ERROR {
+            return Err(io::Error::last_os_error());
         }
         let recv_pool = recv_pool.or_else(|| Some(shared.recv_pool.clone()));
         Ok(Self {
             socket: Arc::new(OwnedSocket {
-                raw: socket,
+                raw: socket.into_raw(),
                 _context: context,
             }),
             recv_pool,
@@ -446,7 +414,10 @@ impl IocpConcurrentReader {
         let Some((mut buf, fut)) = self.pending.pop_front() else {
             return Ok(BytesBuf::new());
         };
-        let n = fut.await? as usize;
+        let n = match fut.try_into_ready() {
+            Ok(res) => res? as usize,
+            Err(pending) => pending.await? as usize,
+        };
         if n == 0 {
             self.eof = true;
             self.pending.clear();
@@ -526,6 +497,31 @@ async fn read_any_impl(socket: SOCKET, recv_pool: Option<&RecvPool>) -> io::Resu
 
 #[inline]
 fn submit_wsasend(socket: SOCKET, data: &BytesView) -> Option<IocpOpFuture> {
+    if data.is_empty() {
+        return None;
+    }
+    if data.slices().len() == 1 {
+        let slice = data.first_slice();
+        let wsa_buf = WSABUF {
+            len: u32::try_from(slice.len()).unwrap_or(u32::MAX),
+            buf: slice.as_ptr().cast_mut(),
+        };
+        let op = OpState::acquire(0);
+        let ov = OpState::overlapped_ptr(op);
+        let mut sent: u32 = 0;
+        // SAFETY: `wsa_buf` points into immutable `data` slice (kept alive by stack borrow and `guard_fn` if async).
+        let rc = unsafe { WSASend(socket, &raw const wsa_buf, 1, &raw mut sent, 0, ov, None) };
+        let err = if rc == 0 {
+            0
+        } else {
+            // SAFETY: Reading Winsock error immediately after `WSASend`.
+            unsafe { WSAGetLastError() }
+        };
+        return Some(finish_submit(socket as HANDLE, op, rc == 0, sent, err, || {
+            Some(data.extend_lifetime())
+        }));
+    }
+
     let mut bufs = [WSABUF {
         len: 0,
         buf: ptr::null_mut(),

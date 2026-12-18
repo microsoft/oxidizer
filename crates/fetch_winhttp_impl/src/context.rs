@@ -725,7 +725,7 @@ unsafe impl Sync for RequestContext {}
 mod tests {
     use std::panic::{RefUnwindSafe, UnwindSafe};
 
-    use bytesbuf::{BytesBuf, BytesView};
+    use bytesbuf::BytesBuf;
     use static_assertions::{assert_impl_all, assert_not_impl_any};
     use windows::Win32::Networking::WinHttp::{
         WINHTTP_ASYNC_RESULT, WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER,
@@ -966,7 +966,7 @@ mod tests {
         // the only reference to the buffer lent to WinHTTP, and must release
         // both exactly once, which Miri verifies.
         let slot = Box::pin(CallbackOperationSlot::new());
-        let buffer = OperationBuffer::write(BytesView::copied_from_slice(b"lent"), 4);
+        let buffer = OperationBuffer::write(BytesBuf::from_slice(b"lent").into_view(), 4);
 
         // SAFETY: arm requires an idle slot whose previous event, if any,
         // reached its terminal state, the exclusive borrow that keeps a second
@@ -990,7 +990,7 @@ mod tests {
         // carry nothing.
         assert!(OperationBuffer::none().into_completion().is_none());
 
-        let write = OperationBuffer::write(BytesView::copied_from_slice(b"lent"), 4);
+        let write = OperationBuffer::write(BytesBuf::from_slice(b"lent").into_view(), 4);
         assert!(matches!(write.into_completion(), Some(CompletionBuffer::Write { .. })));
 
         let read = OperationBuffer::read(BytesBuf::new(), 0x1000, 64);

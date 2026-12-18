@@ -9,7 +9,7 @@
 use std::env;
 use std::time::Duration;
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::{CompressionStream, Resources, gzip};
 use tick::{Clock, ClockControl, Timer};
 use tokio::sync::mpsc;
@@ -33,7 +33,7 @@ fn body(clock: Clock, _resources: Resources) -> impl Stream<Item = Result<BytesV
             let _tick = arrivals.next().await;
 
             let line = format!("{{\"event\":{event},\"message\":\"a log line\"}}\n");
-            let chunk = BytesView::copied_from_slice(line.as_bytes());
+            let chunk = BytesBuf::from_slice(line.as_bytes()).into_view();
 
             if sender.send(Ok(chunk)).await.is_err() {
                 break;

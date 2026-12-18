@@ -12,8 +12,8 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use bytesbuf::BytesView;
 use bytesbuf::alloc::DynAllocator;
+use bytesbuf::{BytesBuf, BytesView};
 
 use crate::core::{Compress, Compression, CompressionInternal, Destination, Output};
 use crate::{Error, Resources, Result};
@@ -68,12 +68,12 @@ pub(crate) fn counting_memory() -> (CountingAllocator, MemoryActivity) {
 
 /// A view over `bytes`.
 pub(crate) fn view(bytes: &[u8]) -> BytesView {
-    BytesView::copied_from_slice(bytes)
+    BytesBuf::from_slice(bytes).into_view()
 }
 
 /// A view over `bytes` split into `segment`-sized spans, exercising the multi-segment paths.
 pub(crate) fn fragmented(bytes: &[u8], segment: usize) -> BytesView {
-    BytesView::from_views(bytes.chunks(segment).map(BytesView::copied_from_slice))
+    BytesView::from_views(bytes.chunks(segment).map(|s| BytesBuf::from_slice(s).into_view()))
 }
 
 /// A chunk size, for the builders and pumps that require a non-zero one.

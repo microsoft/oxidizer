@@ -23,7 +23,7 @@
 use std::hint::black_box;
 use std::num::NonZeroUsize;
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::brotli::{self, WindowSize};
 use compressors::format::Format;
 use compressors::{CompressorBuilder, DecompressorBuilder, Level, Resources};
@@ -100,12 +100,12 @@ fn zstd_native_level(level: Level) -> i32 {
 }
 
 fn view(bytes: &[u8]) -> BytesView {
-    BytesView::copied_from_slice(bytes)
+    BytesBuf::from_slice(bytes).into_view()
 }
 
 /// Splits a payload into `segment` sized spans, the shape this crate exists to handle.
 fn fragmented(bytes: &[u8], segment: usize) -> BytesView {
-    BytesView::from_views(bytes.chunks(segment).map(BytesView::copied_from_slice))
+    BytesView::from_views(bytes.chunks(segment).map(|s| BytesBuf::from_slice(s).into_view()))
 }
 
 fn chunk(size: usize) -> NonZeroUsize {

@@ -25,11 +25,11 @@ fn main() {}
 mod linux {
     use std::hint::black_box;
 
-    use bytesbuf::BytesView;
+    use bytesbuf::{BytesBuf, BytesView};
     use gungraun::{library_benchmark, library_benchmark_group};
 
     fn setup_view() -> BytesView {
-        BytesView::copied_from_slice(&[0x5Au8; 4096])
+        BytesBuf::from_slice(&[0x5Au8; 4096]).into_view()
     }
 
     #[library_benchmark]

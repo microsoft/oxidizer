@@ -34,6 +34,8 @@ fn vec_box_string_and_bytes_zero_copy_conversions() {
     assert_eq!(v_from_b.first_slice().as_ptr(), b_ptr);
     let back = v_from_b.to_bytes();
     assert_eq!(back.as_ptr(), b_ptr);
+    let via_into: Bytes = v_from_b.into();
+    assert_eq!(via_into.as_ptr(), b_ptr);
 }
 
 #[test]

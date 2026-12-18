@@ -16,29 +16,63 @@
 //!
 //! Both layers implement [`Read`] and [`Write`] directly.
 
-use std::alloc::{Allocator, Global, Layout, handle_alloc_error};
-use std::any::Any;
+use std::alloc::{AllocError, Allocator, Global, Layout, handle_alloc_error};
+use std::any::{Any, TypeId};
 use std::cell::UnsafeCell;
 use std::fmt::{self, Debug};
 use std::mem::{self, ManuallyDrop, MaybeUninit};
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::ptr::NonNull;
+use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
 
+use bytesbuf::alloc::DynAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 
 use crate::{Error, Read, Write};
 
+/// Wraps any `Allocator + Send + 'static` (even `!Sync`) so it can be erased into [`DynAllocator`]
+/// across dynamic dispatch without losing custom-allocator growth semantics.
+struct SendAlloc<A>(Mutex<A>);
+
+// SAFETY: Delegates allocation and deallocation directly to the `Mutex`-guarded allocator `A`.
+unsafe impl<A: Allocator + Send> Allocator for SendAlloc<A> {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).allocate(layout)
+    }
+
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        // SAFETY: Forwarding caller contract to `A::deallocate`.
+        unsafe { self.0.lock().unwrap_or_else(PoisonError::into_inner).deallocate(ptr, layout) }
+    }
+}
+
+/// Swaps a buffer's concrete allocator `A` to a type-erased [`DynAllocator`] while preserving
+/// growth allocation behavior for custom allocators and performing zero allocations for [`Global`].
+#[inline]
+fn erase_buf<A: Allocator + Clone + Send + 'static>(into: BytesBuf<A>) -> (BytesBuf<DynAllocator>, A) {
+    let dyn_alloc = if TypeId::of::<A>() == TypeId::of::<Global>() {
+        DynAllocator::global()
+    } else if let Some(existing) = (into.allocator() as &dyn Any).downcast_ref::<DynAllocator>() {
+        existing.clone()
+    } else {
+        DynAllocator::new(SendAlloc(Mutex::new(into.allocator().clone())))
+    };
+    into.swap_allocator(dyn_alloc)
+}
+
+fn wrap_erased_error(err: Box<dyn std::error::Error + Send + Sync + 'static>) -> Error {
+    match err.downcast::<Error>() {
+        // Avoid double-wrapping when the inner error is already `bytesbuf_io::Error`.
+        Ok(existing) => *existing,
+        Err(other) => Error::caused_by(other),
+    }
+}
+
 #[inline]
 fn wrap_error<E: std::error::Error + Send + Sync + 'static>(err: E) -> Error {
-    let any: &dyn Any = &err;
-    if any.is::<Error>() {
-        // Avoid double-wrapping when `E` is already `bytesbuf_io::Error`.
-        let boxed: Box<dyn Any> = Box::new(err);
-        return *boxed.downcast::<Error>().expect("checked type match above");
-    }
-    Error::caused_by(err)
+    wrap_erased_error(Box::new(err))
 }
 
 // ============================================================================
@@ -55,15 +89,18 @@ pub trait DynRead: Send {
 
     /// Dynamically dispatched equivalent of [`Read::read_into`].
     #[expect(clippy::type_complexity, reason = "explicit boxed future avoids exporting a BoxFuture alias")]
-    fn read_into_dyn(&mut self, into: BytesBuf) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf), Error>> + Send + '_>>;
+    fn read_into_dyn(
+        &mut self,
+        into: BytesBuf<DynAllocator>,
+    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<DynAllocator>), Error>> + Send + '_>>;
 
     /// Dynamically dispatched equivalent of [`Read::read_at_most_into`].
     #[expect(clippy::type_complexity, reason = "explicit boxed future avoids exporting a BoxFuture alias")]
     fn read_at_most_into_dyn(
         &mut self,
         len: usize,
-        into: BytesBuf,
-    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf), Error>> + Send + '_>>;
+        into: BytesBuf<DynAllocator>,
+    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<DynAllocator>), Error>> + Send + '_>>;
 }
 
 /// Dyn-compatible counterpart to [`Write`].
@@ -91,7 +128,10 @@ impl<T: Read + Send> DynRead for T {
     }
 
     #[inline]
-    fn read_into_dyn(&mut self, into: BytesBuf) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf), Error>> + Send + '_>> {
+    fn read_into_dyn(
+        &mut self,
+        into: BytesBuf<DynAllocator>,
+    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<DynAllocator>), Error>> + Send + '_>> {
         Box::pin(async move { self.read_into(into).await.map_err(wrap_error) })
     }
 
@@ -99,8 +139,8 @@ impl<T: Read + Send> DynRead for T {
     fn read_at_most_into_dyn(
         &mut self,
         len: usize,
-        into: BytesBuf,
-    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf), Error>> + Send + '_>> {
+        into: BytesBuf<DynAllocator>,
+    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf<DynAllocator>), Error>> + Send + '_>> {
         Box::pin(async move { self.read_at_most_into(len, into).await.map_err(wrap_error) })
     }
 }
@@ -127,7 +167,7 @@ impl Read for DynReadObj<'_> {
     }
 
     async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Error> {
-        let (erased, alloc) = into.swap_allocator(Global);
+        let (erased, alloc) = erase_buf(into);
         let (n, out) = self.read_into_dyn(erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
@@ -137,7 +177,7 @@ impl Read for DynReadObj<'_> {
         len: usize,
         into: BytesBuf<A>,
     ) -> Result<(usize, BytesBuf<A>), Error> {
-        let (erased, alloc) = into.swap_allocator(Global);
+        let (erased, alloc) = erase_buf(into);
         let (n, out) = self.read_at_most_into_dyn(len, erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
@@ -159,7 +199,7 @@ impl Read for DynReadWriteObj<'_> {
     }
 
     async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Error> {
-        let (erased, alloc) = into.swap_allocator(Global);
+        let (erased, alloc) = erase_buf(into);
         let (n, out) = self.read_into_dyn(erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
@@ -169,7 +209,7 @@ impl Read for DynReadWriteObj<'_> {
         len: usize,
         into: BytesBuf<A>,
     ) -> Result<(usize, BytesBuf<A>), Error> {
-        let (erased, alloc) = into.swap_allocator(Global);
+        let (erased, alloc) = erase_buf(into);
         let (n, out) = self.read_at_most_into_dyn(len, erased).await?;
         Ok((n, out.swap_allocator(alloc).0))
     }
@@ -308,7 +348,7 @@ struct ReusableFutureSlot {
 
 // SAFETY: Access requires `&mut ReusableFutureSlot` (exclusive ownership), so no
 // concurrent thread access can occur. Any future placed in `inline` or `heap_ptr`
-// is required to be `Send` by `ReusableFutureSlot::place`.
+// is required to be `Send` by `ReusableFutureSlot::poll_or_place`.
 unsafe impl Send for ReusableFutureSlot {}
 
 impl Debug for ReusableFutureSlot {
@@ -349,21 +389,7 @@ impl ReusableFutureSlot {
     }
 
     #[inline]
-    fn place<'a, F: Future + Send + 'a>(&'a mut self, fut: F) -> SlotFuture<'a, F::Output> {
-        unsafe fn poll_erased<F: Future>(storage: NonNull<u8>, cx: &mut Context<'_>) -> Poll<F::Output> {
-            // SAFETY: `storage` holds an exclusively owned, live `F` until `Drop`.
-            let fut_mut = unsafe { storage.cast::<F>().as_mut() };
-            // SAFETY: `fut_mut` lives at a stable address inside the boxed `SlotAdapter`'s
-            // inline buffer or heap slot and is never moved out before `Drop`.
-            let pinned = unsafe { Pin::new_unchecked(fut_mut) };
-            pinned.poll(cx)
-        }
-
-        unsafe fn drop_erased<F>(storage: NonNull<u8>) {
-            // SAFETY: `storage` holds a live `F`; dropped exactly once on `SlotFuture::drop`.
-            unsafe { storage.cast::<F>().drop_in_place() };
-        }
-
+    fn prepare_storage(&mut self, needed: Layout) -> (NonNull<u8>, ActiveStorage, &mut ActiveStorage) {
         match self.active {
             ActiveStorage::None => {}
             ActiveStorage::Zst => {
@@ -386,42 +412,88 @@ impl ReusableFutureSlot {
             }
         }
 
-        let needed = Layout::new::<F>();
-        let storage = if needed.size() == 0 {
-            self.active = ActiveStorage::Zst;
+        let (storage, kind) = if needed.size() == 0 {
             let align = NonZeroUsize::new(needed.align()).expect("Layout alignment is always nonzero");
-            let p = NonNull::without_provenance(align);
-            // SAFETY: Writing a ZST `F` to a properly aligned non-null pointer is valid.
-            unsafe { p.cast::<F>().write(fut) };
-            p
+            (NonNull::without_provenance(align), ActiveStorage::Zst)
         } else if !self.inline_poisoned && needed.size() <= INLINE_STORAGE_SIZE && needed.align() <= INLINE_STORAGE_ALIGN {
-            // Update `self.active` before deriving the raw pointer into `self.inline` so no
-            // whole-struct `&mut self` accesses occur after `p` is created.
-            self.active = ActiveStorage::Inline;
             let p = NonNull::new((&raw mut self.inline).cast::<u8>()).expect("inline storage address is always non-null");
-            // SAFETY: `p` points to `self.inline`, which is aligned to `INLINE_STORAGE_ALIGN >= needed.align()`
-            // and provides `INLINE_STORAGE_SIZE >= needed.size()` exclusively owned writable bytes
-            // for the lifetime `'a` of the returned `SlotFuture`.
-            unsafe { p.cast::<F>().write(fut) };
-            p
+            (p, ActiveStorage::Inline)
         } else {
             let fits = self.heap_ptr.is_some() && self.heap_layout.size() >= needed.size() && self.heap_layout.align() >= needed.align();
             if !fits {
                 self.grow(needed);
             }
-            self.active = ActiveStorage::Heap;
             let p = self.heap_ptr.expect("slot heap storage ensured above");
-            // SAFETY: `p` is aligned to `>= align_of::<F>()` and owns `>= size_of::<F>()` writable bytes.
-            unsafe { p.cast::<F>().write(fut) };
-            p
+            (p, ActiveStorage::Heap)
         };
 
-        SlotFuture {
-            storage,
-            poll_fn: poll_erased::<F>,
-            drop_fn: drop_erased::<F>,
-            active: &mut self.active,
+        // Project `self.active` directly without re-borrowing `&mut self` (preserving
+        // Stacked Borrows provenance of `storage` inside `self.inline`).
+        (storage, kind, &mut self.active)
+    }
+
+    #[inline]
+    fn poll_or_place<'a, F: Future + Send + 'a>(&'a mut self, fut: F, cx: &mut Context<'_>) -> PollOrSlot<'a, F::Output> {
+        struct InPlaceGuard<F>(NonNull<F>);
+
+        impl<F> Drop for InPlaceGuard<F> {
+            #[inline]
+            fn drop(&mut self) {
+                // SAFETY: `self.0` holds an initialized `F` that has not yet been transferred to `SlotFuture`.
+                unsafe { self.0.drop_in_place() };
+            }
         }
+
+        unsafe fn poll_erased<F: Future>(storage: NonNull<u8>, cx: &mut Context<'_>) -> Poll<F::Output> {
+            // SAFETY: `storage` holds an exclusively owned, live `F` until `Drop`.
+            let fut_mut = unsafe { storage.cast::<F>().as_mut() };
+            // SAFETY: `fut_mut` lives at a stable address inside the boxed `SlotAdapter`'s
+            // inline buffer or heap slot and is never moved out before `Drop`.
+            let pinned = unsafe { Pin::new_unchecked(fut_mut) };
+            pinned.poll(cx)
+        }
+
+        unsafe fn drop_erased<F>(storage: NonNull<u8>) {
+            // SAFETY: `storage` holds a live `F`; dropped exactly once on `SlotFuture::drop`.
+            unsafe { storage.cast::<F>().drop_in_place() };
+        }
+
+        let (storage, kind, active_slot) = self.prepare_storage(Layout::new::<F>());
+        // SAFETY: `storage` is aligned to `>= align_of::<F>()` and provides `>= size_of::<F>()`
+        // exclusively owned writable bytes (or a properly aligned non-null ZST pointer).
+        unsafe { storage.cast::<F>().write(fut) };
+
+        // Guard ensures `F` is dropped in place if `poll` returns `Ready` OR unwinds, with zero
+        // indirect function-pointer calls on the synchronous-ready fast path.
+        let guard = InPlaceGuard(storage.cast::<F>());
+        // SAFETY: `storage` holds an exclusively owned, live `F` until `guard` drops.
+        let fut_mut = unsafe { storage.cast::<F>().as_mut() };
+        // SAFETY: `fut_mut` lives at a stable address inside `self.inline` or `self.heap_ptr`
+        // and will not move before `drop_in_place`.
+        let pinned = unsafe { Pin::new_unchecked(fut_mut) };
+        let poll_res = pinned.poll(cx);
+        match poll_res {
+            Poll::Ready(out) => {
+                drop(guard);
+                PollOrSlot::Ready(out)
+            }
+            Poll::Pending => {
+                mem::forget(guard);
+                *active_slot = kind;
+                PollOrSlot::Pending(SlotFuture {
+                    storage,
+                    poll_fn: poll_erased::<F>,
+                    drop_fn: drop_erased::<F>,
+                    active: active_slot,
+                })
+            }
+        }
+    }
+
+    #[cold]
+    #[cfg_attr(coverage_nightly, coverage(off))] // OOM cannot be triggered deterministically in tests.
+    fn allocate_or_oom(layout: Layout) -> NonNull<u8> {
+        Global.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout)).cast::<u8>()
     }
 
     #[cold]
@@ -434,10 +506,7 @@ impl ReusableFutureSlot {
             unsafe { Global.deallocate(old_ptr, self.heap_layout) };
             self.heap_layout = Layout::new::<()>();
         }
-        let mem = Global
-            .allocate(new_layout)
-            .unwrap_or_else(|_| handle_alloc_error(new_layout))
-            .cast::<u8>();
+        let mem = Self::allocate_or_oom(new_layout);
         self.heap_ptr = Some(mem);
         self.heap_layout = new_layout;
     }
@@ -447,6 +516,12 @@ impl Drop for ReusableFutureSlot {
     fn drop(&mut self) {
         self.deallocate_inactive_heap();
     }
+}
+
+/// Outcome of an optimistic monomorphized first poll in [`ReusableFutureSlot::poll_or_place`].
+enum PollOrSlot<'a, Out> {
+    Ready(Out),
+    Pending(SlotFuture<'a, Out>),
 }
 
 /// Future living inside a `ReusableFutureSlot`.
@@ -460,7 +535,7 @@ struct SlotFuture<'a, Out> {
     active: &'a mut ActiveStorage,
 }
 
-// SAFETY: `ReusableFutureSlot::place` requires `F: Send`, and `SlotFuture` has unique ownership.
+// SAFETY: `ReusableFutureSlot::poll_or_place` requires `F: Send`, and `SlotFuture` has unique ownership.
 unsafe impl<Out> Send for SlotFuture<'_, Out> {}
 
 impl<Out> Unpin for SlotFuture<'_, Out> {}
@@ -496,13 +571,22 @@ trait SlotLifecycle {
 }
 
 trait SlotReadErased: SlotLifecycle + Send {
-    fn read_slot(&mut self) -> SlotFuture<'_, Result<BytesBuf, Error>>;
-    fn read_into_slot(&mut self, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf), Error>>;
-    fn read_at_most_into_slot(&mut self, len: usize, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf), Error>>;
+    fn poll_read_or_slot<'a>(&'a mut self, cx: &mut Context<'_>) -> PollOrSlot<'a, Result<BytesBuf, Error>>;
+    fn poll_read_into_or_slot<'a>(
+        &'a mut self,
+        into: BytesBuf<DynAllocator>,
+        cx: &mut Context<'_>,
+    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<DynAllocator>), Error>>;
+    fn poll_read_at_most_into_or_slot<'a>(
+        &'a mut self,
+        len: usize,
+        into: BytesBuf<DynAllocator>,
+        cx: &mut Context<'_>,
+    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<DynAllocator>), Error>>;
 }
 
 trait SlotWriteErased: SlotLifecycle + Send {
-    fn write_slot(&mut self, data: BytesView) -> SlotFuture<'_, Result<(), Error>>;
+    fn poll_write_or_slot<'a>(&'a mut self, data: BytesView, cx: &mut Context<'_>) -> PollOrSlot<'a, Result<(), Error>>;
 }
 
 trait SlotStreamErased: SlotReadErased + SlotWriteErased {}
@@ -577,25 +661,148 @@ impl<T> SlotLifecycle for SlotAdapter<T> {
 
 impl<T: Read + Send> SlotReadErased for SlotAdapter<T> {
     #[inline]
-    fn read_slot(&mut self) -> SlotFuture<'_, Result<BytesBuf, Error>> {
-        self.slot.place(MapErrFuture(self.inner.read()))
+    fn poll_read_or_slot<'a>(&'a mut self, cx: &mut Context<'_>) -> PollOrSlot<'a, Result<BytesBuf, Error>> {
+        self.slot.poll_or_place(MapErrFuture(self.inner.read()), cx)
     }
 
     #[inline]
-    fn read_into_slot(&mut self, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf), Error>> {
-        self.slot.place(MapErrFuture(self.inner.read_into(into)))
+    fn poll_read_into_or_slot<'a>(
+        &'a mut self,
+        into: BytesBuf<DynAllocator>,
+        cx: &mut Context<'_>,
+    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<DynAllocator>), Error>> {
+        self.slot.poll_or_place(MapErrFuture(self.inner.read_into(into)), cx)
     }
 
     #[inline]
-    fn read_at_most_into_slot(&mut self, len: usize, into: BytesBuf) -> SlotFuture<'_, Result<(usize, BytesBuf), Error>> {
-        self.slot.place(MapErrFuture(self.inner.read_at_most_into(len, into)))
+    fn poll_read_at_most_into_or_slot<'a>(
+        &'a mut self,
+        len: usize,
+        into: BytesBuf<DynAllocator>,
+        cx: &mut Context<'_>,
+    ) -> PollOrSlot<'a, Result<(usize, BytesBuf<DynAllocator>), Error>> {
+        self.slot.poll_or_place(MapErrFuture(self.inner.read_at_most_into(len, into)), cx)
     }
 }
 
 impl<T: Write + Send> SlotWriteErased for SlotAdapter<T> {
     #[inline]
-    fn write_slot(&mut self, data: BytesView) -> SlotFuture<'_, Result<(), Error>> {
-        self.slot.place(MapErrFuture(self.inner.write(data)))
+    fn poll_write_or_slot<'a>(&'a mut self, data: BytesView, cx: &mut Context<'_>) -> PollOrSlot<'a, Result<(), Error>> {
+        self.slot.poll_or_place(MapErrFuture(self.inner.write(data)), cx)
+    }
+}
+
+enum DynReadFuture<'a> {
+    Start(Option<&'a mut dyn SlotReadErased>),
+    Pending(SlotFuture<'a, Result<BytesBuf, Error>>),
+}
+
+impl Future for DynReadFuture<'_> {
+    type Output = Result<BytesBuf, Error>;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        match this {
+            Self::Start(slot) => {
+                let inner = slot.take().expect("DynReadFuture polled after completion");
+                match inner.poll_read_or_slot(cx) {
+                    PollOrSlot::Ready(res) => Poll::Ready(res),
+                    PollOrSlot::Pending(fut) => {
+                        *this = Self::Pending(fut);
+                        Poll::Pending
+                    }
+                }
+            }
+            Self::Pending(fut) => match Pin::new(fut).poll(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(res) => {
+                    *this = Self::Start(None);
+                    Poll::Ready(res)
+                }
+            },
+        }
+    }
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "BytesBuf<A> must live inline in the future until first poll to avoid per-call heap allocation"
+)]
+enum DynReadIntoFuture<'a, A: Allocator + Clone + Send + 'static> {
+    Start(Option<(&'a mut dyn SlotReadErased, BytesBuf<A>, Option<usize>)>),
+    Pending {
+        fut: SlotFuture<'a, Result<(usize, BytesBuf<DynAllocator>), Error>>,
+        alloc: Option<A>,
+    },
+}
+
+impl<A: Allocator + Clone + Send + 'static> Unpin for DynReadIntoFuture<'_, A> {}
+
+impl<A: Allocator + Clone + Send + 'static> Future for DynReadIntoFuture<'_, A> {
+    type Output = Result<(usize, BytesBuf<A>), Error>;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        match this {
+            Self::Start(slot) => {
+                let (inner, into, max_len) = slot.take().expect("DynReadIntoFuture polled after completion");
+                let (erased, alloc) = erase_buf(into);
+                let outcome = match max_len {
+                    None => inner.poll_read_into_or_slot(erased, cx),
+                    Some(len) => inner.poll_read_at_most_into_or_slot(len, erased, cx),
+                };
+                match outcome {
+                    PollOrSlot::Ready(res) => Poll::Ready(res.map(|(n, out)| (n, out.swap_allocator(alloc).0))),
+                    PollOrSlot::Pending(fut) => {
+                        *this = Self::Pending { fut, alloc: Some(alloc) };
+                        Poll::Pending
+                    }
+                }
+            }
+            Self::Pending { fut, alloc } => match Pin::new(fut).poll(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(res) => {
+                    let alloc = alloc.take().expect("allocator present until completion");
+                    *this = Self::Start(None);
+                    Poll::Ready(res.map(|(n, out)| (n, out.swap_allocator(alloc).0)))
+                }
+            },
+        }
+    }
+}
+
+enum DynWriteFuture<'a> {
+    Start(Option<(&'a mut dyn SlotWriteErased, BytesView)>),
+    Pending(SlotFuture<'a, Result<(), Error>>),
+}
+
+impl Future for DynWriteFuture<'_> {
+    type Output = Result<(), Error>;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        match this {
+            Self::Start(slot) => {
+                let (inner, data) = slot.take().expect("DynWriteFuture polled after completion");
+                match inner.poll_write_or_slot(data, cx) {
+                    PollOrSlot::Ready(res) => Poll::Ready(res),
+                    PollOrSlot::Pending(fut) => {
+                        *this = Self::Pending(fut);
+                        Poll::Pending
+                    }
+                }
+            }
+            Self::Pending(fut) => match Pin::new(fut).poll(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(res) => {
+                    *this = Self::Start(None);
+                    Poll::Ready(res)
+                }
+            },
+        }
     }
 }
 
@@ -629,26 +836,25 @@ impl Read for DynReader {
     type Error = Error;
 
     #[inline]
-    async fn read(&mut self) -> Result<BytesBuf, Error> {
-        self.inner.get_mut().read_slot().await
+    fn read(&mut self) -> impl Future<Output = Result<BytesBuf, Error>> + Send {
+        DynReadFuture::Start(Some(self.inner.get_mut()))
     }
 
     #[inline]
-    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Error> {
-        let (erased, alloc) = into.swap_allocator(Global);
-        let (n, out) = self.inner.get_mut().read_into_slot(erased).await?;
-        Ok((n, out.swap_allocator(alloc).0))
+    fn read_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        into: BytesBuf<A>,
+    ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Error>> + Send {
+        DynReadIntoFuture::Start(Some((self.inner.get_mut(), into, None)))
     }
 
     #[inline]
-    async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+    fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         len: usize,
         into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Error> {
-        let (erased, alloc) = into.swap_allocator(Global);
-        let (n, out) = self.inner.get_mut().read_at_most_into_slot(len, erased).await?;
-        Ok((n, out.swap_allocator(alloc).0))
+    ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Error>> + Send {
+        DynReadIntoFuture::Start(Some((self.inner.get_mut(), into, Some(len))))
     }
 }
 
@@ -682,8 +888,8 @@ impl Write for DynWriter {
     type Error = Error;
 
     #[inline]
-    async fn write(&mut self, data: BytesView) -> Result<(), Error> {
-        self.inner.get_mut().write_slot(data).await
+    fn write(&mut self, data: BytesView) -> impl Future<Output = Result<(), Error>> + Send {
+        DynWriteFuture::Start(Some((self.inner.get_mut(), data)))
     }
 }
 
@@ -719,26 +925,25 @@ impl Read for DynStream {
     type Error = Error;
 
     #[inline]
-    async fn read(&mut self) -> Result<BytesBuf, Error> {
-        self.inner.get_mut().read_slot().await
+    fn read(&mut self) -> impl Future<Output = Result<BytesBuf, Error>> + Send {
+        DynReadFuture::Start(Some(self.inner.get_mut()))
     }
 
     #[inline]
-    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Error> {
-        let (erased, alloc) = into.swap_allocator(Global);
-        let (n, out) = self.inner.get_mut().read_into_slot(erased).await?;
-        Ok((n, out.swap_allocator(alloc).0))
+    fn read_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        into: BytesBuf<A>,
+    ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Error>> + Send {
+        DynReadIntoFuture::Start(Some((self.inner.get_mut(), into, None)))
     }
 
     #[inline]
-    async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+    fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         len: usize,
         into: BytesBuf<A>,
-    ) -> Result<(usize, BytesBuf<A>), Error> {
-        let (erased, alloc) = into.swap_allocator(Global);
-        let (n, out) = self.inner.get_mut().read_at_most_into_slot(len, erased).await?;
-        Ok((n, out.swap_allocator(alloc).0))
+    ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Error>> + Send {
+        DynReadIntoFuture::Start(Some((self.inner.get_mut(), into, Some(len))))
     }
 }
 
@@ -746,49 +951,42 @@ impl Write for DynStream {
     type Error = Error;
 
     #[inline]
-    async fn write(&mut self, data: BytesView) -> Result<(), Error> {
-        self.inner.get_mut().write_slot(data).await
+    fn write(&mut self, data: BytesView) -> impl Future<Output = Result<(), Error>> + Send {
+        DynWriteFuture::Start(Some((self.inner.get_mut(), data)))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::convert::Infallible;
     use std::task::Waker;
 
     use super::*;
 
-    struct ZstReady;
+    struct ZstPending;
 
-    impl Future for ZstReady {
-        type Output = usize;
+    impl Future for ZstPending {
+        type Output = Infallible;
 
         fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-            Poll::Ready(42)
+            Poll::Pending
         }
     }
 
     #[test]
-    fn zst_future_and_forget_do_not_occupy_or_poison_storage() {
+    fn internal_slot_and_future_debug_format() {
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
         let mut slot = ReusableFutureSlot::new();
-
-        {
-            let mut fut = slot.place(ZstReady);
-            assert!(format!("{fut:?}").contains("SlotFuture"));
-            assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Ready(42));
-        }
-
-        // Forgetting a ZST future neither leaks heap memory nor poisons inline storage.
-        let fut = slot.place(ZstReady);
-        mem::forget(fut);
-        assert!(!slot.has_leaked_inline_future());
-
-        let mut next = slot.place(async { 7_u64 });
-        assert_eq!(Pin::new(&mut next).poll(&mut cx), Poll::Ready(7));
-        drop(next);
-
-        assert!(!slot.has_leaked_inline_future());
         assert!(format!("{slot:?}").contains("ReusableFutureSlot"));
+
+        let debug_text = match slot.poll_or_place(ZstPending, &mut cx) {
+            PollOrSlot::Pending(mut fut) => {
+                assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Pending);
+                format!("{fut:?}")
+            }
+            PollOrSlot::Ready(never) => match never {},
+        };
+        assert!(debug_text.contains("SlotFuture"));
     }
 }

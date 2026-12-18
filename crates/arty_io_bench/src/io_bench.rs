@@ -271,7 +271,7 @@ fn bench_ox_send_recv_arty(backend: NetBackend, chunk_size: usize, rounds: usize
                     }
                     BytesView::from_views(views)
                 } else {
-                    BytesView::copied_from_slice(payload_ref)
+                    BytesBuf::from_slice(payload_ref).into_view()
                 };
 
                 let t0 = Instant::now();
@@ -471,7 +471,7 @@ fn bench_tcp_rtt_arty(backend: NetBackend, size: usize, iters: usize) -> f64 {
                 pb.put_byte_repeated(0x5A, size);
                 pb.into_view()
             } else {
-                BytesView::copied_from_slice(&vec![0x5Au8; size])
+                BytesBuf::from_slice(&vec![0x5Au8; size]).into_view()
             };
             for _ in 0..100 {
                 c.write(payload.clone()).await.unwrap();
@@ -554,7 +554,7 @@ fn bench_udp_rtt_arty(backend: NetBackend, size: usize, iters: usize) -> f64 {
                 pb.put_byte_repeated(0x33, size);
                 pb.into_view()
             } else {
-                BytesView::copied_from_slice(&vec![0x33u8; size])
+                BytesBuf::from_slice(&vec![0x33u8; size]).into_view()
             };
             for _ in 0..100 {
                 a.send_to(payload.clone(), addr_b).await.unwrap();
@@ -615,7 +615,7 @@ fn bench_file_and_disk_to_net() {
             .block_on(move |cx| async move {
                 configure(&cx, IoConfig::new().file(FileBackend::BlockingPool)).unwrap();
                 let mf = File::open(&cx, &p_blk, base).unwrap();
-                mf.write_at(0, BytesView::copied_from_slice(&vec![0x11u8; size])).await.unwrap();
+                mf.write_at(0, BytesBuf::from_slice(&vec![0x11u8; size]).into_view()).await.unwrap();
                 let t0 = Instant::now();
                 for _ in 0..iters {
                     let (_, b) = mf.read_at_into(0, size, BytesBuf::with_capacity(size)).await.unwrap();
@@ -638,7 +638,7 @@ fn bench_file_and_disk_to_net() {
                 .block_on(move |cx| async move {
                     configure(&cx, IoConfig::new().file(FileBackend::Auto)).unwrap();
                     let f = File::open(&cx, &p_auto, base).unwrap();
-                    f.write_at(0, BytesView::copied_from_slice(&vec![0x22u8; size])).await.unwrap();
+                    f.write_at(0, BytesBuf::from_slice(&vec![0x22u8; size]).into_view()).await.unwrap();
                     let t0 = Instant::now();
                     for _ in 0..iters {
                         let v = f.read_at(0, size).await.unwrap();
@@ -666,7 +666,7 @@ fn bench_file_and_disk_to_net() {
                 .block_on(move |cx| async move {
                     configure(&cx, IoConfig::new().net(NetBackend::Iocp).file(FileBackend::Iocp)).unwrap();
                     let bf = File::open(&cx, &p_iocp_buf, base).unwrap();
-                    bf.write_at(0, BytesView::copied_from_slice(&vec![0x22u8; size])).await.unwrap();
+                    bf.write_at(0, BytesBuf::from_slice(&vec![0x22u8; size]).into_view()).await.unwrap();
                     let t0 = Instant::now();
                     for _ in 0..iters {
                         let (_, b) = bf.read_at_into(0, size, BytesBuf::with_capacity(size)).await.unwrap();
@@ -717,7 +717,7 @@ fn bench_file_and_disk_to_net() {
                 .block_on(move |cx| async move {
                     configure(&cx, IoConfig::new().net(NetBackend::Rio).file(FileBackend::IoRing)).unwrap();
                     let rf = File::open(&cx, &p_ioring, base).unwrap();
-                    rf.write_at(0, BytesView::copied_from_slice(&vec![0x44u8; size])).await.unwrap();
+                    rf.write_at(0, BytesBuf::from_slice(&vec![0x44u8; size]).into_view()).await.unwrap();
                     let t0 = Instant::now();
                     for _ in 0..iters {
                         let v = rf.read_at(0, size).await.unwrap();

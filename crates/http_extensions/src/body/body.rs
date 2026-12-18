@@ -748,6 +748,7 @@ mod tests {
     use std::task::Waker;
 
     use bytes::Bytes;
+    use bytesbuf::BytesBuf;
     use futures::executor::block_on;
     use http_body_util::StreamBody;
     use ohno::{ErrorExt, Labeled};
@@ -887,7 +888,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_success() {
-        let data = BytesView::copied_from_slice(b"test data");
+        let data = BytesBuf::from_slice(b"test data").into_view();
         let stream = futures::stream::iter(vec![Ok(data)]);
 
         let result = block_on(collect_with_limit(stream, Some(100))).unwrap();
@@ -896,8 +897,8 @@ mod tests {
 
     #[test]
     fn collect_with_limit_exceeds() {
-        let data1 = BytesView::copied_from_slice(b"test data 1");
-        let data2 = BytesView::copied_from_slice(b"test data 2");
+        let data1 = BytesBuf::from_slice(b"test data 1").into_view();
+        let data2 = BytesBuf::from_slice(b"test data 2").into_view();
         let stream = futures::stream::iter(vec![Ok(data1), Ok(data2)]);
 
         let result = block_on(collect_with_limit(stream, Some(5)));
@@ -911,7 +912,7 @@ mod tests {
     #[test]
     fn collect_with_limit_stream_error() {
         let error_stream = futures::stream::iter(vec![
-            Ok(BytesView::copied_from_slice(b"valid data")),
+            Ok(BytesBuf::from_slice(b"valid data").into_view()),
             Err(HttpError::validation("stream error")),
         ]);
 
@@ -924,7 +925,7 @@ mod tests {
 
     #[test]
     fn collect_with_custom_limit() {
-        let data = BytesView::copied_from_slice(&[0u8; 1000]);
+        let data = BytesBuf::from_slice(&[0u8; 1000]).into_view();
         let stream = futures::stream::iter(vec![Ok(data)]);
 
         let result = block_on(collect_with_limit(stream, Some(1024))).unwrap();
@@ -944,7 +945,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_default() {
-        let data = BytesView::copied_from_slice(b"test");
+        let data = BytesBuf::from_slice(b"test").into_view();
         let stream = futures::stream::iter(vec![Ok(data)]);
 
         let result = block_on(collect_with_limit(stream, None));
@@ -1017,7 +1018,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_at_boundary() {
-        let data = BytesView::copied_from_slice(&[0u8; 100]);
+        let data = BytesBuf::from_slice(&[0u8; 100]).into_view();
         let stream = futures::stream::iter(vec![Ok(data)]);
 
         let result = block_on(collect_with_limit(stream, Some(100)));
@@ -1026,7 +1027,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_exceeds_boundary() {
-        let data = BytesView::copied_from_slice(&[0u8; 101]);
+        let data = BytesBuf::from_slice(&[0u8; 101]).into_view();
         let stream = futures::stream::iter(vec![Ok(data)]);
 
         let result = block_on(collect_with_limit(stream, Some(100)));

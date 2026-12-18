@@ -8,7 +8,7 @@
 mod read_fixture;
 
 mod read_ext {
-    use bytesbuf::BytesView;
+    use bytesbuf::BytesBuf;
     use bytesbuf_io::ext::ReadExt;
     use new_zealand::nz;
     use testing_aids::async_test;
@@ -20,7 +20,7 @@ mod read_ext {
     #[test]
     fn read_exactly_fully_satisfied() {
         async_test(async || {
-            let contents = BytesView::copied_from_slice(TEST_DATA);
+            let contents = BytesBuf::from_slice(TEST_DATA).into_view();
             let mut stream = FakeRead::new(contents);
 
             let data = stream.read_exactly(5).await.unwrap();
@@ -31,7 +31,7 @@ mod read_ext {
     #[test]
     fn read_exactly_across_multiple_short_reads() {
         async_test(async || {
-            let contents = BytesView::copied_from_slice(TEST_DATA);
+            let contents = BytesBuf::from_slice(TEST_DATA).into_view();
             let mut stream = FakeRead::builder().contents(contents).max_read_size(nz!(2)).build();
 
             let data = stream.read_exactly(7).await.unwrap();
@@ -42,7 +42,7 @@ mod read_ext {
     #[test]
     fn read_exactly_eof_is_error() {
         async_test(async || {
-            let contents = BytesView::copied_from_slice(TEST_DATA);
+            let contents = BytesBuf::from_slice(TEST_DATA).into_view();
             let mut stream = FakeRead::new(contents);
 
             stream.read_exactly(100).await.unwrap_err();

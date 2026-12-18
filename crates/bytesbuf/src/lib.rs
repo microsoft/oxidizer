@@ -15,6 +15,17 @@
 //! * [`raw`] provides [`MemoryGuard`](raw::MemoryGuard) and [`RawBlockHeader`](raw::RawBlockHeader)
 //!   for DMA, FFI, and external buffer-ring interop.
 //!
+//! # Choosing a constructor
+//!
+//! | Goal | Recommended API |
+//! |------|-----------------|
+//! | Build bytes incrementally | [`BytesBuf::new`] or [`BytesBuf::with_capacity`] → [`.into_view()`](BytesBuf::into_view) |
+//! | Copy a borrowed `&[u8]` | [`BytesBuf::from_slice`] / [`BytesBuf::from_slice_in`] → [`.into_view()`](BytesBuf::into_view) |
+//! | Wrap `'static` bytes (zero alloc) | [`BytesView::from_static`] |
+//! | Wrap owned `Vec<u8>`, `String`, `Bytes` (zero copy) | `BytesView::from(...)` / [`BytesView::from_owner`] |
+//! | Concatenate existing views (zero copy) | [`BytesView::from_views`] |
+//! | Wrap DMA/arena/pooled memory (`unsafe`) | [`BytesBuf::from_raw_owner_mut`] / [`BytesBuf::from_raw_header_mut`] / [`BytesView::from_raw_header`] |
+//!
 //! # Crate features
 //!
 //! * **`std`** *(enabled by default)* enables [`std::io::Read`], [`std::io::BufRead`],

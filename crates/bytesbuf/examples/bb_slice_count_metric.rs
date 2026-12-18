@@ -7,11 +7,11 @@
 //!
 //! Reporting via metrics pipeline (e.g. OpenTelemetry) is also possible but out of scope here.
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use nm::Report;
 
 fn main() {
-    let sample1 = BytesView::copied_from_slice(b"Hello, world!");
+    let sample1 = BytesBuf::from_slice(b"Hello, world!").into_view();
     let sample4 = BytesView::from_views([sample1.clone(), sample1.clone(), sample1.clone(), sample1]);
     let _sample16 = BytesView::from_views([sample4.clone(), sample4.clone(), sample4.clone(), sample4]);
 

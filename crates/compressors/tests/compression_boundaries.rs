@@ -9,7 +9,7 @@ use std::error::Error as _;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::LazyLock;
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::format::Format;
 use compressors::{CompressorBuilder, DecompressorBuilder, DecompressorLimits, Error, Resources, TrailingData};
 use recoverable::{Recovery as _, RecoveryInfo};
@@ -63,7 +63,7 @@ fn chunked_roundtrip_truncation_and_trailing_data() {
                 .output_chunk_size(chunk)
                 .build_format(format, resources)
                 .unwrap();
-            let compressed = compressors::compress(BytesView::copied_from_slice(&payload), encoder).unwrap();
+            let compressed = compressors::compress(BytesBuf::from_slice(&payload).into_view(), encoder).unwrap();
             let decoder = DecompressorBuilder::new()
                 .output_chunk_size(chunk)
                 .build_format(format, resources)
@@ -79,7 +79,7 @@ fn chunked_roundtrip_truncation_and_trailing_data() {
                 assert_eq!(error.to_string(), "compressed stream ended before the final block");
             }
 
-            let trailing = BytesView::from_views([compressed, BytesView::copied_from_slice(b"not a frame")]);
+            let trailing = BytesView::from_views([compressed, BytesBuf::from_slice(b"not a frame").into_view()]);
             let decoder = DecompressorBuilder::new()
                 .multi_stream(false)
                 .build_format(format, resources)
@@ -233,7 +233,7 @@ fn stream_source_failure_is_fused() {
     futures::executor::block_on(async {
         let source = stream::iter([
             Err::<BytesView, _>(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
-            Ok(BytesView::copied_from_slice(b"must not be read")),
+            Ok(BytesBuf::from_slice(b"must not be read").into_view()),
         ]);
         let mut stream = compressors::CompressionStream::compress(source, compressors::gzip::Compressor::new(&RESOURCES));
         let mut failure = None;

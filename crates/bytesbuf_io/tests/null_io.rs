@@ -44,4 +44,15 @@ mod testing_null {
             });
         });
     }
+
+    #[test]
+    fn builder_returns_working_instance() {
+        execute_or_terminate_process(|| {
+            futures::executor::block_on(async {
+                let mut s = Null::builder().build();
+                assert!(s.read().await.unwrap().is_empty());
+                s.write(BytesView::from_static(b"ignored")).await.unwrap();
+            });
+        });
+    }
 }

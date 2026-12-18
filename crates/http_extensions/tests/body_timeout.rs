@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use futures::channel::mpsc;
 use futures::executor::block_on;
 use futures::{FutureExt, Stream, stream};
@@ -33,7 +33,7 @@ fn body_size_fits_the_storage_and_policy_budget() {
 #[test]
 fn body_debug_hides_payload_and_stream_implementation() {
     let builder = HttpBodyBuilder::new(&tick::Clock::new_frozen());
-    let bytes = BytesView::copied_from_slice(b"sensitive payload");
+    let bytes = BytesBuf::from_slice(b"sensitive payload").into_view();
 
     let debug = format!("{:?}", builder.bytes(bytes.clone()));
     assert!(debug.starts_with("HttpBody"));
@@ -62,7 +62,7 @@ fn transform_buffered_and_empty_bodies() {
                     Content::Bytes(bytes) => {
                         calls.set(calls.get() + 1);
                         assert_eq!(bytes, expected);
-                        Content::Bytes(BytesView::from_views([bytes, BytesView::copied_from_slice(b"!")]))
+                        Content::Bytes(BytesView::from_views([bytes, BytesBuf::from_slice(b"!").into_view()]))
                     }
                     Content::Streaming(_) => panic!("buffered fixtures must use the bytes path"),
                 })
@@ -163,7 +163,7 @@ fn body_transform_does_not_time_out_after_the_source_finishes() {
     let source = builder
         .clone()
         .with_options(HttpBodyOptions::new().timeout(timeout))
-        .body(Full::new(BytesView::copied_from_slice(b"source")));
+        .body(Full::new(BytesBuf::from_slice(b"source").into_view()));
     let mut body = map_stream(source, |body| {
         StreamBody::new(stream::once(async move {
             let _collected = body.collect().await?;
@@ -187,7 +187,7 @@ fn body_transform_preserves_the_buffer_limit() {
     let body = builder
         .clone()
         .with_options(options)
-        .body(Full::new(BytesView::copied_from_slice(b"abc")))
+        .body(Full::new(BytesBuf::from_slice(b"abc").into_view()))
         .map(Ok)
         .unwrap();
     assert_eq!(block_on(body.into_bytes()).unwrap(), b"abc");
@@ -195,7 +195,7 @@ fn body_transform_preserves_the_buffer_limit() {
     let body = builder
         .clone()
         .with_options(options)
-        .body(Full::new(BytesView::copied_from_slice(b"abcd")))
+        .body(Full::new(BytesBuf::from_slice(b"abcd").into_view()))
         .map(Ok)
         .unwrap();
     let error = block_on(body.into_bytes()).unwrap_err();
@@ -225,14 +225,14 @@ fn transform_does_not_apply_builder_defaults() {
 #[test]
 fn buffer_limit_survives_buffering_cloning_and_buffered_transformations() {
     let builder = HttpBodyBuilder::new(&tick::Clock::new_frozen()).with_options(HttpBodyOptions::new().buffer_limit(3));
-    let source = builder.stream(stream::iter([Ok(BytesView::copied_from_slice(b"abc"))]));
+    let source = builder.stream(stream::iter([Ok(BytesBuf::from_slice(b"abc").into_view())]));
     let buffered = block_on(source.into_buffered()).unwrap();
     let buffered = buffered.map(Ok).unwrap();
     let clone = buffered.try_clone().unwrap();
     let expanded = clone
         .map(|content| {
             Ok(match content {
-                Content::Bytes(_) => Content::Streaming(StreamingBody::new(Full::new(BytesView::copied_from_slice(b"abcd")))),
+                Content::Bytes(_) => Content::Streaming(StreamingBody::new(Full::new(BytesBuf::from_slice(b"abcd").into_view()))),
                 Content::Streaming(inner) => Content::Streaming(inner),
             })
         })
@@ -298,7 +298,7 @@ fn transform_can_complete_streaming_content_and_release_its_source() {
     let body = source
         .map(|content| {
             Ok(match content {
-                Content::Streaming(_) => Content::Bytes(BytesView::copied_from_slice(b"result")),
+                Content::Streaming(_) => Content::Bytes(BytesBuf::from_slice(b"result").into_view()),
                 Content::Bytes(bytes) => Content::Bytes(bytes),
             })
         })
@@ -314,7 +314,7 @@ fn transform_can_complete_streaming_content_and_release_its_source() {
 fn streaming_body_pins_a_non_unpin_source_and_delegates_its_state() {
     let _builder = HttpBodyBuilder::new(&tick::Clock::new_frozen());
     let mut body = StreamingBody::new(PinnedBody {
-        bytes: BytesView::copied_from_slice(b"pinned"),
+        bytes: BytesBuf::from_slice(b"pinned").into_view(),
         yielded: Cell::new(false),
         _pin: PhantomPinned,
     });
@@ -343,7 +343,7 @@ fn streaming_body_converts_source_errors() {
 fn stream_body_returns_data_before_timeout() {
     let control = ClockControl::new();
     let builder = HttpBodyBuilder::new(&control.to_clock());
-    let chunks = vec![Ok(BytesView::copied_from_slice(b"streamed data"))];
+    let chunks = vec![Ok(BytesBuf::from_slice(b"streamed data").into_view())];
     let body = builder
         .with_options(HttpBodyOptions::new().timeout(Duration::from_secs(30)))
         .stream(stream::iter(chunks));
@@ -379,7 +379,7 @@ fn body_timeout_chains_with_buffer_limit() {
 #[test]
 fn size_hint_delegates_to_inner() {
     let builder = HttpBodyBuilder::new(&tick::Clock::new_frozen());
-    let chunks = vec![Ok(BytesView::copied_from_slice(b"hello"))];
+    let chunks = vec![Ok(BytesBuf::from_slice(b"hello").into_view())];
     let body = builder.stream(stream::iter(chunks));
 
     assert_eq!(body.size_hint().lower(), 0);
@@ -391,7 +391,7 @@ fn size_hint_delegates_through_body_timeout() {
     let body = builder
         .clone()
         .with_options(HttpBodyOptions::new().timeout(Duration::from_secs(30)))
-        .body(Full::new(BytesView::copied_from_slice(b"hello")));
+        .body(Full::new(BytesBuf::from_slice(b"hello").into_view()));
 
     assert_eq!(body.size_hint().lower(), 5);
     assert_eq!(body.size_hint().upper(), Some(5));
@@ -413,7 +413,7 @@ fn is_end_stream_false_when_inner_has_data() {
     let body = builder
         .clone()
         .with_options(HttpBodyOptions::new().timeout(Duration::from_secs(1)))
-        .body(Full::new(BytesView::copied_from_slice(b"data")));
+        .body(Full::new(BytesBuf::from_slice(b"data").into_view()));
 
     assert!(!body.is_end_stream());
 }
@@ -424,7 +424,7 @@ fn poll_frame_returns_data_through_body_timeout() {
     let body = builder
         .clone()
         .with_options(HttpBodyOptions::new().timeout(Duration::from_secs(30)))
-        .body(Full::new(BytesView::copied_from_slice(b"payload")));
+        .body(Full::new(BytesBuf::from_slice(b"payload").into_view()));
 
     assert_eq!(block_on(body.into_bytes()).unwrap(), b"payload");
 }
@@ -448,7 +448,7 @@ fn poll_frame_returns_data_even_when_clock_advanced_past_timeout() {
     let body = builder
         .clone()
         .with_options(HttpBodyOptions::new().timeout(Duration::from_millis(1)))
-        .body(Full::new(BytesView::copied_from_slice(b"ready data")));
+        .body(Full::new(BytesBuf::from_slice(b"ready data").into_view()));
 
     control.advance(Duration::from_mins(1));
 
@@ -539,11 +539,11 @@ fn source_frames_reset_the_timeout_inside_the_mapper() {
 
     assert!(body.as_mut().poll_frame(&mut cx).is_pending());
     control.advance(Duration::from_millis(75));
-    sender.unbounded_send(Ok(BytesView::copied_from_slice(b"first"))).unwrap();
+    sender.unbounded_send(Ok(BytesBuf::from_slice(b"first").into_view())).unwrap();
     assert!(body.as_mut().poll_frame(&mut cx).is_pending());
 
     control.advance(Duration::from_millis(75));
-    sender.unbounded_send(Ok(BytesView::copied_from_slice(b"second"))).unwrap();
+    sender.unbounded_send(Ok(BytesBuf::from_slice(b"second").into_view())).unwrap();
     assert!(body.as_mut().poll_frame(&mut cx).is_pending());
     control.advance(Duration::from_millis(100));
 
@@ -579,10 +579,10 @@ fn source_progress_allows_a_coalescing_mapper_to_finish() {
 
     assert!(body.as_mut().poll_frame(&mut cx).is_pending());
     control.advance(Duration::from_millis(75));
-    sender.unbounded_send(Ok(BytesView::copied_from_slice(b"first"))).unwrap();
+    sender.unbounded_send(Ok(BytesBuf::from_slice(b"first").into_view())).unwrap();
     assert!(body.as_mut().poll_frame(&mut cx).is_pending());
     control.advance(Duration::from_millis(75));
-    sender.unbounded_send(Ok(BytesView::copied_from_slice(b"second"))).unwrap();
+    sender.unbounded_send(Ok(BytesBuf::from_slice(b"second").into_view())).unwrap();
     drop(sender);
 
     let Poll::Ready(Some(Ok(frame))) = body.as_mut().poll_frame(&mut cx) else {
@@ -599,7 +599,7 @@ fn timeout_only_override_keeps_the_buffer_limit() {
         .with_options(HttpBodyOptions::new().buffer_limit(3))
         .with_options(HttpBodyOptions::new().timeout(Duration::from_millis(100)));
 
-    let oversized = builder.stream(stream::iter([Ok(BytesView::copied_from_slice(b"four"))]));
+    let oversized = builder.stream(stream::iter([Ok(BytesBuf::from_slice(b"four").into_view())]));
     let error = block_on(oversized.into_buffered()).unwrap_err();
     assert_eq!(error.label(), "body_size_limit");
     assert_eq!(error.message(), "body size exceeds the limit of 3 bytes");
@@ -732,7 +732,7 @@ fn transformed_output_does_not_reset_the_source_timer() {
     assert!(Pin::new(&mut body).poll_frame(&mut cx).is_pending());
     control.advance(Duration::from_millis(75));
     sender
-        .unbounded_send(Ok(Frame::data(BytesView::copied_from_slice(b"output"))))
+        .unbounded_send(Ok(Frame::data(BytesBuf::from_slice(b"output").into_view())))
         .unwrap();
     assert!(matches!(Pin::new(&mut body).poll_frame(&mut cx), Poll::Ready(Some(Ok(_)))));
     assert!(Pin::new(&mut body).poll_frame(&mut cx).is_pending());

@@ -172,8 +172,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use bytesbuf::BytesView;
     use bytesbuf::alloc::DynAllocator;
+    use bytesbuf::{BytesBuf, BytesView};
     use fetch::options::TransportOptions;
     use fetch::{HttpBodyBuilder, HttpError, HttpRequest, HttpRequestBuilder, Recovery, RecoveryInfo};
     use layered::Service;
@@ -375,7 +375,7 @@ mod tests {
         let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Send, 0);
         let transport = WinHttpTransport::new(inputs(sink), BindingsFacade::mock(Arc::new(bindings)));
         let body_builder = HttpBodyBuilder::new(&clock());
-        let body = body_builder.stream(futures::stream::iter([Ok(BytesView::copied_from_slice(b"streaming"))]));
+        let body = body_builder.stream(futures::stream::iter([Ok(BytesBuf::from_slice(b"streaming").into_view())]));
         let mut input = http::Request::builder()
             .method(http::Method::POST)
             .uri("https://example.com/upload")

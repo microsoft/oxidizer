@@ -8,7 +8,7 @@
 use std::num::NonZeroU64;
 use std::sync::LazyLock;
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::format::Format;
 use compressors::{DecompressorLimits, Resources};
 use futures::executor::block_on;
@@ -321,7 +321,7 @@ fn corrupt_and_over_limit_body_labels() {
             let wire = if limited {
                 compressors::format::compress(Format::Gzip, b"payload", &RESOURCES).unwrap()
             } else {
-                BytesView::copied_from_slice(b"invalid gzip")
+                BytesBuf::from_slice(b"invalid gzip").into_view()
             };
             let handler = Compression::client(RESOURCES.clone())
                 .decompress_responses(&[Format::Gzip])

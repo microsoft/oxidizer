@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#[cfg(test)]
+use bytesbuf::BytesBuf;
 use bytesbuf::BytesView;
 
 /// What a single engine step produced.
@@ -87,7 +89,7 @@ mod tests {
 
     #[test]
     fn into_data_returns_bytes_only_for_data() {
-        let view = BytesView::copied_from_slice(b"hello");
+        let view = BytesBuf::from_slice(b"hello").into_view();
 
         assert_eq!(Output::Data(view).into_data().map(|d| d.to_vec()), Some(b"hello".to_vec()));
         assert!(Output::Progress.into_data().is_none());
@@ -97,7 +99,7 @@ mod tests {
 
     #[test]
     fn predicates_identify_exactly_one_variant() {
-        let data = Output::Data(BytesView::copied_from_slice(b"x"));
+        let data = Output::Data(BytesBuf::from_slice(b"x").into_view());
 
         assert!(data.is_data() && !data.is_progress() && !data.is_need_input() && !data.is_done());
         assert!(
@@ -117,7 +119,7 @@ mod tests {
 
     #[test]
     fn data_can_be_inspected_without_being_consumed() {
-        let output = Output::Data(BytesView::copied_from_slice(b"peek"));
+        let output = Output::Data(BytesBuf::from_slice(b"peek").into_view());
 
         assert_eq!(output.as_data().map(BytesView::len), Some(4));
         assert_eq!(output.into_data().unwrap().to_vec(), b"peek".to_vec());

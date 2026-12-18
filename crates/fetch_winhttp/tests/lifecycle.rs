@@ -12,7 +12,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use bytesbuf::BytesView;
+use bytesbuf::BytesBuf;
 use fetch::HttpClient;
 use fetch::options::{ConnectionPoolOptions, PoolSelection};
 use fetch_winhttp::{HttpClientWinHttpExt as _, WinHttpDeps, WinHttpTlsConfig};
@@ -91,7 +91,7 @@ fn dropping_a_pending_download_cancels_it_without_blocking_later_requests() {
     let response = futures::executor::block_on(test_client.client.get(server.url("/stall")).fetch()).unwrap();
     let mut stream = response.into_body().into_stream();
     let first = futures::executor::block_on(stream.try_next()).unwrap().unwrap();
-    assert_eq!(first, BytesView::copied_from_slice(b"first"));
+    assert_eq!(first, BytesBuf::from_slice(b"first").into_view());
 
     let mut pending = Box::pin(stream.try_next());
     let waker = futures::task::noop_waker();
@@ -130,7 +130,7 @@ fn mixed_completion_cancellation_and_body_drops_remain_usable() {
             1 => {
                 let mut stream = response.into_body().into_stream();
                 let first = futures::executor::block_on(stream.try_next()).unwrap().unwrap();
-                assert_eq!(first, BytesView::copied_from_slice(b"partial"));
+                assert_eq!(first, BytesBuf::from_slice(b"partial").into_view());
                 let mut pending = Box::pin(stream.try_next());
                 let waker = futures::task::noop_waker();
                 let mut context = Context::from_waker(&waker);

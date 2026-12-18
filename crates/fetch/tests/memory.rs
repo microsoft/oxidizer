@@ -51,7 +51,8 @@ impl Service<HttpRequest> for InMemoryTransport {
     #[expect(clippy::unwrap_used, reason = "test transport only accepts buffered request bodies")]
     async fn execute(&self, input: HttpRequest) -> Self::Out {
         assert_eq!(BytesView::try_from(input.into_body()).unwrap(), b"request payload");
-        let frames = [b"reply " as &[u8], b"payload"].map(|data| Ok(BytesView::copied_from_slice_in(data, self.body_builder.allocator())));
+        let frames = [b"reply " as &[u8], b"payload"]
+            .map(|data| Ok(BytesBuf::from_slice_in(data, self.body_builder.allocator().clone()).into_view()));
         Ok(HttpResponse::new(self.body_builder.stream(futures::stream::iter(frames))))
     }
 }

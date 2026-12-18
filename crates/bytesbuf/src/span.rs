@@ -152,4 +152,32 @@ mod tests {
     fn span_size_is_24_bytes() {
         assert_eq!(size_of::<Span>(), 24);
     }
+
+    #[test]
+    fn slice_checked_handles_all_bound_kinds_and_out_of_bounds() {
+        let data: &'static [u8] = b"abcdef";
+        // SAFETY: `data` is `'static` and immutable.
+        let span = unsafe { Span::new(NonNull::from(data).cast::<u8>(), 6, BlockHandle::static_handle()) };
+
+        assert_eq!(
+            &*span
+                .slice_checked((Bound::<BlockSize>::Unbounded, Bound::<BlockSize>::Unbounded))
+                .unwrap(),
+            b"abcdef"
+        );
+        assert_eq!(&*span.slice_checked((Bound::Included(2), Bound::Unbounded)).unwrap(), b"cdef");
+        assert_eq!(&*span.slice_checked((Bound::Unbounded, Bound::Included(3))).unwrap(), b"abcd");
+        assert_eq!(&*span.slice_checked((Bound::Included(1), Bound::Excluded(4))).unwrap(), b"bcd");
+        assert_eq!(&*span.slice_checked((Bound::Excluded(1), Bound::Included(4))).unwrap(), b"cde");
+        assert_eq!(&*span.slice_checked((Bound::Excluded(1), Bound::Excluded(4))).unwrap(), b"cd");
+        assert_eq!(&*span.slice_checked((Bound::Excluded(5), Bound::Unbounded)).unwrap(), b"");
+
+        assert!(span.slice_checked((Bound::Included(0), Bound::Excluded(7))).is_none());
+        assert!(span.slice_checked((Bound::Unbounded, Bound::Included(6))).is_none());
+        assert!(span.slice_checked((Bound::Included(4), Bound::Excluded(2))).is_none());
+        assert!(span.slice_checked((Bound::Included(4), Bound::Included(1))).is_none());
+        assert!(span.slice_checked((Bound::Included(10), Bound::Unbounded)).is_none());
+        assert!(span.slice_checked((Bound::Excluded(BlockSize::MAX), Bound::Unbounded)).is_none());
+        assert!(span.slice_checked((Bound::Unbounded, Bound::Included(BlockSize::MAX))).is_none());
+    }
 }

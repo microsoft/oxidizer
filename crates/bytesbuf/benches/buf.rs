@@ -23,7 +23,7 @@ const MANY_SPANS: usize = 32;
 
 fn entrypoint(c: &mut Criterion) {
     let allocs = Session::new();
-    let single_view = BytesView::copied_from_slice(TEST_DATA);
+    let single_view = BytesBuf::from_slice(TEST_DATA).into_view();
     let many_view = BytesView::from_views(iter::repeat_n(single_view, MANY_SPANS));
 
     let mut group = c.benchmark_group("BytesBuf");

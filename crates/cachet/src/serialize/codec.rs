@@ -109,6 +109,14 @@ mod tests {
     }
 
     #[test]
+    fn multi_span_decode_input_flattens_into_owned() {
+        let view = BytesView::from_views([BytesView::from_static(b"ab"), BytesView::from_static(b"cd")]);
+        let contiguous = to_contiguous(&view);
+        assert!(matches!(contiguous, Cow::Owned(_)));
+        assert_eq!(contiguous.as_ref(), b"abcd");
+    }
+
+    #[test]
     fn decode_empty_payload_returns_soft_failure() {
         let codec = PostcardCodec::new(DynAllocator::global());
         let empty = BytesView::from(Vec::<u8>::new());

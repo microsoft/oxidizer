@@ -85,6 +85,12 @@ fn append_reidentifies_combined_data_but_transfers_into_empty_buffers() {
     assert_eq!(tail.to_vec(), b"defg");
     assert_eq!(tail.recording_state().id(), tail_id);
     assert_eq!(tail.recording_state().span_count(), 1);
+
+    // Active unfrozen builder reports span_count 0 when empty and 1 once written.
+    let mut writable = BytesBuf::with_capacity(64);
+    assert_eq!(writable.recording_state().span_count(), 0);
+    writable.put_slice(b"active");
+    assert_eq!(writable.recording_state().span_count(), 1);
 }
 
 #[cfg(feature = "seismograph")]

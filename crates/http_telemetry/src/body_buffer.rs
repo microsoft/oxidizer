@@ -70,13 +70,10 @@ impl BodyBuffer {
             BufferContents::Bytes(None) => Text::from(""),
             BufferContents::Bytes(Some(bytes)) => {
                 let view = bytes.peek();
-                // The bytes are in one slice, unless the limit needs more than one block of the pool.
-                // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "to_vec gives the same bytes either way; the check only saves that copy.")]
-                if view.first_slice().len() == view.len() {
-                    lossy_text(view.first_slice(), self.size_limit)
-                } else {
-                    lossy_text(&view.to_vec(), self.size_limit)
-                }
+                // `BytesBuf::with_capacity(self.size_limit)` allocates a single contiguous block
+                // for every `size_limit <= MAX_BODY_SIZE_LIMIT`.
+                debug_assert_eq!(view.first_slice().len(), view.len());
+                lossy_text(view.first_slice(), self.size_limit)
             }
             BufferContents::Text(text) => text.clone(),
         }
@@ -126,4 +123,15 @@ fn without_incomplete_character(bytes: &[u8]) -> &[u8] {
         .filter(|invalid| str::from_utf8(invalid).is_err_and(|error| error.error_len().is_none()))
         .map_or(0, <[u8]>::len);
     &bytes[..bytes.len() - incomplete]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_span_body_text_flattens_into_buffer() {
+        let view = BytesView::from_views([BytesView::from_static(b"hello "), BytesView::from_static(b"world")]);
+        assert_eq!(body_text(&view, 64).as_str(), "hello world");
+    }
 }

@@ -449,7 +449,7 @@ mod tests {
     use std::task::{Context, Poll, Wake, Waker};
     use std::thread;
 
-    use bytesbuf::{BytesBuf, BytesView};
+    use bytesbuf::BytesBuf;
     use events_once::RawReceiver;
     use performables::arc::Arc as PerformableArc;
     use plurality::Pool;
@@ -1003,7 +1003,7 @@ mod tests {
         let mut written = 4_u32;
         let write = guard.submit(
             OperationKind::Write,
-            OperationBuffer::write(BytesView::copied_from_slice(b"data"), 4),
+            OperationBuffer::write(BytesBuf::from_slice(b"data").into_view(), 4),
             |_, _| {
                 // SAFETY: as for the send completion above, except that this
                 // notification carries a payload: the initialized local
@@ -1102,7 +1102,7 @@ mod tests {
     fn cancellation_retains_read_and_write_operations_until_handle_closing() {
         for buffer in [
             OperationBuffer::read(BytesBuf::with_capacity(8), NonNull::<u8>::dangling().as_ptr().addr(), 8),
-            OperationBuffer::write(BytesView::copied_from_slice(b"outstanding"), 11),
+            OperationBuffer::write(BytesBuf::from_slice(b"outstanding").into_view(), 11),
         ] {
             let (mut guard, context, contexts, session, closes) = installed();
             let kind = match buffer {

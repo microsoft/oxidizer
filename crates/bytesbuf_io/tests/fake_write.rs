@@ -7,7 +7,7 @@
 
 #[cfg(feature = "test-util")]
 mod testing_fake_write {
-    use bytesbuf::BytesView;
+    use bytesbuf::BytesBuf;
     use bytesbuf_io::testing::FakeWrite;
     use testing_aids::async_test;
 
@@ -16,7 +16,7 @@ mod testing_fake_write {
         async_test(async || {
             let mut write_stream = FakeWrite::new();
 
-            write_stream.write(BytesView::copied_from_slice(&[1, 2, 3])).await.unwrap();
+            write_stream.write(BytesBuf::from_slice(&[1, 2, 3]).into_view()).await.unwrap();
 
             assert_eq!(write_stream.contents().len(), 3);
 
@@ -35,12 +35,22 @@ mod testing_fake_write {
         async_test(async || {
             let mut write_stream = FakeWrite::default();
 
-            write_stream.write(BytesView::copied_from_slice(&[42])).await.unwrap();
+            write_stream.write(BytesBuf::from_slice(&[42]).into_view()).await.unwrap();
 
             assert_eq!(write_stream.contents().len(), 1);
 
             let mut contents = write_stream.into_contents();
             assert_eq!(contents.get_byte(), 42);
+        });
+    }
+
+    #[test]
+    fn builder_returns_working_instance() {
+        async_test(async || {
+            let mut write_stream = FakeWrite::builder().build();
+
+            write_stream.write(BytesBuf::from_slice(&[7, 8]).into_view()).await.unwrap();
+            assert_eq!(write_stream.into_contents(), &[7, 8]);
         });
     }
 }

@@ -9,7 +9,7 @@ use std::hint::black_box;
 
 use alloc_tracker::{Allocator, Session};
 use benchmarking::time_sample;
-use bytesbuf::{BytesBuf, BytesView};
+use bytesbuf::BytesBuf;
 use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, BenchmarkId, Criterion, criterion_group, criterion_main};
 use fetch::HttpBodyBuilder;
@@ -28,7 +28,7 @@ fn memory(c: &mut Criterion) {
     for size in [64, 64 * 1024] {
         let payload = "x".repeat(size);
         // Split a response into equal frames to exercise buffered streaming assembly.
-        let frame = BytesView::copied_from_slice(&payload.as_bytes()[..size / 2]);
+        let frame = BytesBuf::from_slice(&payload.as_bytes()[..size / 2]).into_view();
         operation(&mut group, &session, "buf_with_capacity", size, || {
             BytesBuf::with_capacity(black_box(size))
         });

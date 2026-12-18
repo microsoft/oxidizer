@@ -132,15 +132,15 @@ pin_project! {
     /// ```
     /// # #[cfg(feature = "gzip")]
     /// # {
-    /// use bytesbuf::BytesView;
+    /// use bytesbuf::{BytesBuf, BytesView};
     /// use compressors::{CompressionStream, Resources, gzip};
     /// use futures::{StreamExt, stream};
     ///
     /// # futures::executor::block_on(async {
     /// let resources = Resources::new();
     /// let source = stream::iter(vec![
-    ///     Ok::<_, std::io::Error>(BytesView::copied_from_slice(b"first ")),
-    ///     Ok(BytesView::copied_from_slice(b"second")),
+    ///     Ok::<_, std::io::Error>(BytesBuf::from_slice(b"first ").into_view()),
+    ///     Ok(BytesBuf::from_slice(b"second").into_view()),
     /// ]);
     ///
     /// let chunks: Vec<_> =
@@ -226,7 +226,7 @@ where
     /// # {
     /// use std::num::NonZeroU64;
     ///
-    /// use bytesbuf::BytesView;
+    /// use bytesbuf::{BytesBuf, BytesView};
     /// use compressors::{CompressionStream, DecompressorLimits, Resources, gzip};
     /// use futures::{StreamExt, stream};
     ///

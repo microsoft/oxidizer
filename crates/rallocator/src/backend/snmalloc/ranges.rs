@@ -167,26 +167,22 @@ impl CommittedCache {
         while (self.len == COMMITTED_CACHE_SLOTS || self.bytes.saturating_add(size) > COMMITTED_CACHE_MAX_BYTES)
             && *evicted_len < MAX_DECOMMITS_PER_EVENT
         {
-            if let Some(range) = self.pop_oldest() {
-                evicted[*evicted_len] = range;
-                *evicted_len += 1;
-            } else {
-                break;
-            }
+            let range = self
+                .pop_oldest()
+                .expect("size <= COMMITTED_CACHE_MAX_BLOCK implies cache is non-empty when over capacity");
+            evicted[*evicted_len] = range;
+            *evicted_len += 1;
         }
-        if self.len < COMMITTED_CACHE_SLOTS && self.bytes.saturating_add(size) <= COMMITTED_CACHE_MAX_BYTES {
-            let tail = self.slot(self.len);
-            self.entries[tail] = CachedEntry {
-                address,
-                size,
-                freed_at: Some(now),
-            };
-            self.len += 1;
-            self.bytes += size;
-            true
-        } else {
-            false
-        }
+        debug_assert!(self.len < COMMITTED_CACHE_SLOTS && self.bytes.saturating_add(size) <= COMMITTED_CACHE_MAX_BYTES);
+        let tail = self.slot(self.len);
+        self.entries[tail] = CachedEntry {
+            address,
+            size,
+            freed_at: Some(now),
+        };
+        self.len += 1;
+        self.bytes += size;
+        true
     }
 
     fn add_to_observation(&self, ranges: &mut seismograph_rallocator::native::Ranges) {

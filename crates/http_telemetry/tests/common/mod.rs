@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
 use data_privacy::{DataClass, RedactionEngine, Sensitive};
 use http::header::{CONTENT_TYPE, RETRY_AFTER};
@@ -687,7 +687,7 @@ pub(crate) enum Step {
 
 /// A data step with the bytes of `text`.
 pub(crate) fn data(text: &str) -> Step {
-    Step::Data(BytesView::copied_from_slice(text.as_bytes()))
+    Step::Data(BytesBuf::from_slice(text.as_bytes()).into_view())
 }
 
 /// A body that takes one step for each poll, and returns `None` after the last step. It is at its

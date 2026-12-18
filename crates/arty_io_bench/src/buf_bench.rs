@@ -4,7 +4,9 @@
 //! Suite 1: Buffer, allocator, `PinnedSlabPool`, `RecvPool`, `SlabRegistry`,
 //! Batch-32 (delayed decommit), cross-thread, and 4-thread contention benchmarks.
 
+use std::alloc::{Allocator, Layout};
 use std::hint::black_box;
+use std::ptr::NonNull;
 use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,6 +14,35 @@ use std::time::{Duration, Instant};
 use arty_io::pool::{PinnedSlabPool, RecvPool};
 use bytes::BytesMut;
 use bytesbuf::BytesBuf;
+
+struct OwnedSlabSlot {
+    pool: PinnedSlabPool,
+    ptr: NonNull<u8>,
+    layout: Layout,
+}
+
+// SAFETY: `ptr` is uniquely owned by `OwnedSlabSlot` and released once via `pool.deallocate`.
+unsafe impl Send for OwnedSlabSlot {}
+
+impl Drop for OwnedSlabSlot {
+    fn drop(&mut self) {
+        // SAFETY: Matches `PinnedSlabPool::allocate(self.layout)`.
+        unsafe { self.pool.deallocate(self.ptr, self.layout) };
+    }
+}
+
+fn acquire_via_raw_owner(pool: &PinnedSlabPool, layout: Layout) -> BytesBuf {
+    let mem = pool.allocate(layout).unwrap();
+    let ptr = mem.cast::<u8>();
+    let len = mem.len();
+    let owner = OwnedSlabSlot {
+        pool: pool.clone(),
+        ptr,
+        layout,
+    };
+    // SAFETY: `owner` exclusively owns `[ptr, ptr + len)` until dropped.
+    unsafe { BytesBuf::from_raw_owner_mut(owner, ptr, len) }
+}
 
 fn measure_ns<F: FnMut()>(iters: u64, mut f: F) -> f64 {
     let warmup = (iters / 10).max(10);
@@ -250,5 +281,67 @@ pub(crate) fn run(alloc_label: &str) {
             "  4T {:<14}: {per_t_ns:>6.1} ns/op/thread (aggregate {agg_ns:>5.1} ns/op)",
             "64 KiB RecvPool"
         );
+    }
+
+    // Direct comparison: intrusive `RawBlockHeader` (`RecvPool`) vs boxed `from_raw_owner_mut`
+    // vs `BytesBuf::with_capacity_in(64K, PinnedSlabPool)` — isolates the exact cost of removing
+    // `RawBlockHeader` on both single-threaded and 4-thread contended receive paths.
+    println!("\n--- Intrusive RawBlockHeader vs from_raw_owner_mut (64 KiB PinnedSlabPool) ---");
+    let layout_64k = Layout::from_size_align(65_536, 64).unwrap();
+    let raw_hdr_drop = measure_ns(200_000, || {
+        let b = recv_64k.try_acquire_buf().unwrap();
+        black_box(b);
+    });
+    let raw_owner_drop = measure_ns(200_000, || {
+        let b = acquire_via_raw_owner(&slab_64k, layout_64k);
+        black_box(b);
+    });
+    let alloc_64k_drop = measure_ns(200_000, || {
+        let b = BytesBuf::with_capacity_in(65_536, slab_64k.clone());
+        black_box(b);
+    });
+    let raw_hdr_view = measure_ns(200_000, || {
+        let mut b = recv_64k.try_acquire_buf().unwrap();
+        b.put_byte_repeated(7, 64);
+        black_box(b.into_view());
+    });
+    let raw_owner_view = measure_ns(200_000, || {
+        let mut b = acquire_via_raw_owner(&slab_64k, layout_64k);
+        b.put_byte_repeated(7, 64);
+        black_box(b.into_view());
+    });
+    let alloc_64k_view = measure_ns(200_000, || {
+        let mut b = BytesBuf::with_capacity_in(65_536, slab_64k.clone());
+        b.put_byte_repeated(7, 64);
+        black_box(b.into_view());
+    });
+    println!(
+        "  1T acquire+drop          : RecvPool(RawHeader) = {raw_hdr_drop:>6.1} ns | from_raw_owner_mut = {raw_owner_drop:>6.1} ns | with_capacity_in = {alloc_64k_drop:>6.1} ns"
+    );
+    println!(
+        "  1T acquire+64B+view+drop : RecvPool(RawHeader) = {raw_hdr_view:>6.1} ns | from_raw_owner_mut = {raw_owner_view:>6.1} ns | with_capacity_in = {alloc_64k_view:>6.1} ns"
+    );
+    {
+        let per_thread = 100_000_usize;
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let bar = Arc::clone(&barrier);
+            let pool = slab_64k.clone();
+            handles.push(thread::spawn(move || {
+                bar.wait();
+                let t0 = Instant::now();
+                for _ in 0..per_thread {
+                    let mut b = acquire_via_raw_owner(&pool, layout_64k);
+                    b.put_byte_repeated(7, 64);
+                    black_box(b.into_view());
+                }
+                t0.elapsed()
+            }));
+        }
+        let max_d: Duration = handles.into_iter().map(|h| h.join().unwrap()).max().unwrap();
+        let agg_ns = max_d.as_nanos() as f64 / (per_thread * 4) as f64;
+        let per_t_ns = max_d.as_nanos() as f64 / per_thread as f64;
+        println!("  4T from_raw_owner_mut    : {per_t_ns:>6.1} ns/op/thread (aggregate {agg_ns:>5.1} ns/op)");
     }
 }

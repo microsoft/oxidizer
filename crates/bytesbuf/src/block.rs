@@ -38,11 +38,19 @@ const TAG_GLOBAL_OUT_OF_LINE: usize = 0b01;
 const TAG_STATIC: usize = 0b10;
 const TAG_RAW_HEADER: usize = 0b11;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlockTag {
+    GlobalInline,
+    GlobalOutOfLine,
+    Static,
+    RawHeader,
+}
+
 const INLINE_ALIGN: usize = 16;
 const OUT_OF_LINE_THRESHOLD: usize = 65_536;
 
 /// `snmalloc`-native 1/4-power-of-two total allocation steps for inline blocks.
-const SNMALLOC_STEPS: &[usize] = &[1024, 1280, 4096, 5120, 16_384, 20_480, 65_536];
+const SNMALLOC_STEPS: &[usize] = &[160, 256, 512, 1024, 1280, 4096, 5120, 16_384, 20_480, 65_536];
 
 /// Intrusive ref-counted header for pooled memory rings.
 ///
@@ -183,20 +191,15 @@ unsafe impl Sync for BlockHandle {}
 
 impl fmt::Debug for BlockHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.tag() {
-            TAG_STATIC => f.debug_struct("BlockHandle").field("kind", &"Static").finish(),
-            tag => {
-                let kind = match tag {
-                    TAG_GLOBAL_INLINE => "GlobalInline",
-                    TAG_GLOBAL_OUT_OF_LINE => "GlobalOutOfLine",
-                    TAG_RAW_HEADER => "RawHeader",
-                    _ => unreachable!(),
-                };
-                // SAFETY: `tag != TAG_STATIC`, so `self` holds a non-static aligned header pointer.
-                let ptr = unsafe { self.untagged_ptr() };
-                f.debug_struct("BlockHandle").field("kind", &kind).field("ptr", &ptr).finish()
-            }
-        }
+        let kind = match self.tag() {
+            BlockTag::Static => return f.debug_struct("BlockHandle").field("kind", &"Static").finish(),
+            BlockTag::GlobalInline => "GlobalInline",
+            BlockTag::GlobalOutOfLine => "GlobalOutOfLine",
+            BlockTag::RawHeader => "RawHeader",
+        };
+        // SAFETY: `self.tag() != BlockTag::Static`, so `self` holds a non-static aligned header pointer.
+        let ptr = unsafe { self.untagged_ptr() };
+        f.debug_struct("BlockHandle").field("kind", &kind).field("ptr", &ptr).finish()
     }
 }
 
@@ -226,20 +229,26 @@ impl BlockHandle {
     }
 
     #[inline]
-    fn tag(&self) -> usize {
-        self.tagged.as_ptr().addr() & TAG_MASK
+    fn tag(&self) -> BlockTag {
+        match self.tagged.as_ptr().addr() & TAG_MASK {
+            TAG_GLOBAL_INLINE => BlockTag::GlobalInline,
+            TAG_GLOBAL_OUT_OF_LINE => BlockTag::GlobalOutOfLine,
+            TAG_STATIC => BlockTag::Static,
+            // `addr & 0b11` is exhaustively {0, 1, 2, 3}, so the remaining value is `TAG_RAW_HEADER`.
+            _ => BlockTag::RawHeader,
+        }
     }
 
     /// Extracts the aligned backing header pointer with the low 2 tag bits cleared.
     ///
     /// # Safety
     ///
-    /// `self.tag()` must not be `TAG_STATIC` (the static sentinel has address `TAG_STATIC`,
+    /// `self.tag()` must not be [`BlockTag::Static`] (the static sentinel has address `TAG_STATIC`,
     /// which becomes zero once `TAG_MASK` is cleared).
     #[inline]
     unsafe fn untagged_ptr(&self) -> NonNull<u8> {
-        debug_assert_ne!(self.tag(), TAG_STATIC, "static sentinel has no backing header pointer");
-        // SAFETY: Caller guarantees `self.tag() != TAG_STATIC`, so `self.tagged` was constructed
+        debug_assert_ne!(self.tag(), BlockTag::Static, "static sentinel has no backing header pointer");
+        // SAFETY: Caller guarantees `self.tag() != BlockTag::Static`, so `self.tagged` was constructed
         // from an aligned non-null pointer whose upper bits are nonzero.
         self.tagged
             .map_addr(|addr| unsafe { NonZeroUsize::new_unchecked(addr.get() & !TAG_MASK) })
@@ -252,36 +261,51 @@ fn bump_refcount(rc: &AtomicUsize) {
     assert!(prev != usize::MAX, "bytesbuf block reference count overflow");
 }
 
+/// Decrements `rc` and returns `true` if this handle was the final owner.
+#[inline]
+fn release_refcount(rc: &AtomicUsize) -> bool {
+    // Unique-owner fast path: Acquire load observes prior Release drops without RMW.
+    if rc.load(Ordering::Acquire) == 1 {
+        return true;
+    }
+    (rc.fetch_sub(1, Ordering::Release) == 1).then(acquire_after_raced_drop).is_some()
+}
+
+#[cold]
+#[cfg_attr(coverage_nightly, coverage(off))] // Requires winning a concurrent drop race between load(Acquire) and fetch_sub(Release).
+fn acquire_after_raced_drop() {
+    crate::sync_fence::fence(Ordering::Acquire);
+}
+
 impl Clone for BlockHandle {
     #[inline]
     fn clone(&self) -> Self {
         match self.tag() {
-            TAG_STATIC => Self::static_handle(),
-            TAG_GLOBAL_INLINE => {
-                // SAFETY: `self.tag() == TAG_GLOBAL_INLINE != TAG_STATIC`.
+            BlockTag::Static => Self::static_handle(),
+            BlockTag::GlobalInline => {
+                // SAFETY: `self.tag() == BlockTag::GlobalInline != BlockTag::Static`.
                 let ptr = unsafe { self.untagged_ptr() }.cast::<GlobalInlineHeader>();
                 // SAFETY: `GlobalInline` handle keeps `GlobalInlineHeader` alive while cloned.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
                 bump_refcount(rc);
                 Self { tagged: self.tagged }
             }
-            TAG_GLOBAL_OUT_OF_LINE => {
-                // SAFETY: `self.tag() == TAG_GLOBAL_OUT_OF_LINE != TAG_STATIC`.
+            BlockTag::GlobalOutOfLine => {
+                // SAFETY: `self.tag() == BlockTag::GlobalOutOfLine != BlockTag::Static`.
                 let ptr = unsafe { self.untagged_ptr() }.cast::<GlobalOutOfLineHeader>();
                 // SAFETY: `GlobalOutOfLine` handle keeps `GlobalOutOfLineHeader` alive while cloned.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
                 bump_refcount(rc);
                 Self { tagged: self.tagged }
             }
-            TAG_RAW_HEADER => {
-                // SAFETY: `self.tag() == TAG_RAW_HEADER != TAG_STATIC`.
+            BlockTag::RawHeader => {
+                // SAFETY: `self.tag() == BlockTag::RawHeader != BlockTag::Static`.
                 let ptr = unsafe { self.untagged_ptr() }.cast::<RawBlockHeader>();
                 // SAFETY: `RawHeader` handle keeps `RawBlockHeader` alive while cloned.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
                 bump_refcount(rc);
                 Self { tagged: self.tagged }
             }
-            _ => unreachable!(),
         }
     }
 }
@@ -290,60 +314,44 @@ impl Drop for BlockHandle {
     #[inline]
     fn drop(&mut self) {
         match self.tag() {
-            TAG_STATIC => {}
-            TAG_GLOBAL_INLINE => {
-                // SAFETY: `self.tag() == TAG_GLOBAL_INLINE != TAG_STATIC`.
+            BlockTag::Static => {}
+            BlockTag::GlobalInline => {
+                // SAFETY: `self.tag() == BlockTag::GlobalInline != BlockTag::Static`.
                 let ptr = unsafe { self.untagged_ptr() }.cast::<GlobalInlineHeader>();
                 // SAFETY: Live handle guarantees header is valid until final decrement.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
-                // Unique-owner fast path: Acquire load observes prior Release drops without RMW.
-                if rc.load(Ordering::Acquire) == 1 {
-                    // SAFETY: We are the sole owner; no concurrent references exist.
-                    unsafe { drop_global_inline(ptr) };
-                } else if rc.fetch_sub(1, Ordering::Release) == 1 {
-                    crate::sync_fence::fence(Ordering::Acquire);
-                    // SAFETY: Final reference after Acquire fence.
+                if release_refcount(rc) {
+                    // SAFETY: Final owner synchronized via Acquire load or Acquire fence.
                     unsafe { drop_global_inline(ptr) };
                 }
             }
-            TAG_GLOBAL_OUT_OF_LINE => {
-                // SAFETY: `self.tag() == TAG_GLOBAL_OUT_OF_LINE != TAG_STATIC`.
+            BlockTag::GlobalOutOfLine => {
+                // SAFETY: `self.tag() == BlockTag::GlobalOutOfLine != BlockTag::Static`.
                 let ptr = unsafe { self.untagged_ptr() }.cast::<GlobalOutOfLineHeader>();
                 // SAFETY: Live handle guarantees header is valid until final decrement.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
-                if rc.load(Ordering::Acquire) == 1 {
-                    // SAFETY: Sole owner.
-                    unsafe { drop_global_out_of_line(ptr) };
-                } else if rc.fetch_sub(1, Ordering::Release) == 1 {
-                    crate::sync_fence::fence(Ordering::Acquire);
-                    // SAFETY: Final reference after Acquire fence.
+                if release_refcount(rc) {
+                    // SAFETY: Final owner synchronized via Acquire load or Acquire fence.
                     unsafe { drop_global_out_of_line(ptr) };
                 }
             }
-            TAG_RAW_HEADER => {
-                // SAFETY: `self.tag() == TAG_RAW_HEADER != TAG_STATIC`.
+            BlockTag::RawHeader => {
+                // SAFETY: `self.tag() == BlockTag::RawHeader != BlockTag::Static`.
                 let ptr = unsafe { self.untagged_ptr() }.cast::<RawBlockHeader>();
                 // SAFETY: Live handle guarantees header is valid until final decrement.
                 let rc = unsafe { &(*ptr.as_ptr()).rc };
-                if rc.load(Ordering::Acquire) == 1 {
-                    // SAFETY: Sole owner; read `release` fn pointer and invoke it.
-                    let release = unsafe { (*ptr.as_ptr()).release };
-                    // SAFETY: Final drop contract of `RawBlockHeader`.
-                    unsafe { release(ptr) };
-                } else if rc.fetch_sub(1, Ordering::Release) == 1 {
-                    crate::sync_fence::fence(Ordering::Acquire);
-                    // SAFETY: Final reference after Acquire fence.
+                if release_refcount(rc) {
+                    // SAFETY: Final owner; read `release` fn pointer and invoke it.
                     let release = unsafe { (*ptr.as_ptr()).release };
                     // SAFETY: Final drop contract of `RawBlockHeader`.
                     unsafe { release(ptr) };
                 }
             }
-            _ => unreachable!(),
         }
     }
 }
 
-#[cold]
+#[inline]
 unsafe fn drop_global_inline(ptr: NonNull<GlobalInlineHeader>) {
     // SAFETY: Caller holds unique ownership of `ptr`.
     let layout_size = unsafe { (*ptr.as_ptr()).layout_size };
@@ -406,8 +414,20 @@ fn round_to_snmalloc_step(needed: usize) -> Option<usize> {
     SNMALLOC_STEPS.iter().find(|&&step| needed <= step).copied()
 }
 
+#[inline]
+fn try_allocate_global(type_id: TypeId, min_cap: usize, align: usize) -> Option<SpanBuilder> {
+    (type_id == TypeId::of::<Global>()).then(|| allocate_global_span_builder(min_cap, align))
+}
+
+#[inline]
+#[cfg_attr(coverage_nightly, coverage(off))] // OOM abort path via `handle_alloc_error` terminates the process.
+fn alloc_or_oom<A: Allocator>(alloc: &A, layout: Layout) -> NonNull<[u8]> {
+    alloc.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout))
+}
+
 /// Allocates a single [`SpanBuilder`] of at least `min_cap` bytes (clamped to `u32::MAX`)
 /// with at least `align` alignment from `alloc`.
+#[inline]
 pub(crate) fn allocate_span_builder<A: Allocator + Clone + Send + 'static>(
     min_cap: NonZero<BlockSize>,
     align: usize,
@@ -417,13 +437,11 @@ pub(crate) fn allocate_span_builder<A: Allocator + Clone + Send + 'static>(
     let min_cap_usize = min_cap.get() as usize;
 
     // Compile-time monomorphized zero-cost fast path for `Global`.
-    if TypeId::of::<A>() == TypeId::of::<Global>() {
-        return allocate_global_span_builder(min_cap_usize, align);
-    }
-
-    allocate_custom_span_builder(min_cap_usize, align, alloc)
+    try_allocate_global(TypeId::of::<A>(), min_cap_usize, align)
+        .unwrap_or_else(|| allocate_custom_span_builder(min_cap_usize, align, alloc))
 }
 
+#[inline]
 fn allocate_global_span_builder(min_cap: usize, align: usize) -> SpanBuilder {
     if min_cap < OUT_OF_LINE_THRESHOLD
         && align <= INLINE_ALIGN
@@ -432,7 +450,7 @@ fn allocate_global_span_builder(min_cap: usize, align: usize) -> SpanBuilder {
             .and_then(round_to_snmalloc_step)
     {
         let layout = Layout::from_size_align(total, INLINE_ALIGN).expect("snmalloc step layout is valid");
-        let block = Global.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout));
+        let block = alloc_or_oom(&Global, layout);
         let base = block.cast::<u8>();
         // SAFETY: `base` has `total >= 16` writable bytes aligned to 16.
         unsafe {
@@ -453,7 +471,7 @@ fn allocate_global_span_builder(min_cap: usize, align: usize) -> SpanBuilder {
 
     let eff_align = align.max(1);
     let layout = Layout::from_size_align(min_cap, eff_align).expect("block layout overflow");
-    let block = Global.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout));
+    let block = alloc_or_oom(&Global, layout);
     let data = block.cast::<u8>();
     let usable_len = block.len().min(BlockSize::MAX as usize);
     let header = Box::new(GlobalOutOfLineHeader {
@@ -485,7 +503,7 @@ fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: 
         && let Some(total) = min_cap.checked_add(hdr_size).and_then(round_to_snmalloc_step)
     {
         let layout = Layout::from_size_align(total, hdr_align).expect("inline custom allocator layout is valid");
-        let block = block_alloc.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout));
+        let block = alloc_or_oom(&block_alloc, layout);
         let base = block.cast::<u8>();
         let actual_len = block.len().max(total);
         // SAFETY: `base` owns at least `total >= hdr_size` writable bytes aligned to `hdr_align`.
@@ -510,7 +528,7 @@ fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: 
 
     let eff_align = align.max(1);
     let layout = Layout::from_size_align(min_cap, eff_align).expect("block layout overflow");
-    let block = block_alloc.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout));
+    let block = alloc_or_oom(&block_alloc, layout);
     let data = block.cast::<u8>();
     let usable_len = block.len().min(BlockSize::MAX as usize);
     let header = Box::new(AllocOutOfLineHeader {

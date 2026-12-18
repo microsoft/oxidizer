@@ -318,6 +318,3 @@ pub use transform::{Codec, DecodeOutcome, Encoder, TransformCodec, TransformEnco
 // thread-local subscribers compose safely. See `docs/tracing-tests.md`.
 #[cfg(test)]
 testing_aids::init_tracing!();
-
-#[cfg(test)]
-pub(crate) mod testing;

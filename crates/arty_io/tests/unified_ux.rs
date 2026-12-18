@@ -302,7 +302,7 @@ fn rio_cloned_view_concurrent_writes_and_concurrent_reader() {
                 let (s, _) = l1.accept().await.unwrap();
                 let (mut r, _) = s.into_concurrent_reader(8);
                 let mut got = 0;
-                while got < total {
+                loop {
                     let b = r.read().await.unwrap();
                     if b.is_empty() {
                         break;
@@ -315,7 +315,7 @@ fn rio_cloned_view_concurrent_writes_and_concurrent_reader() {
                 let (s, _) = l2.accept().await.unwrap();
                 let (mut r, _) = s.into_concurrent_reader(8);
                 let mut got = 0;
-                while got < total {
+                loop {
                     let b = r.read().await.unwrap();
                     if b.is_empty() {
                         break;
@@ -383,7 +383,7 @@ fn multi_worker_arty_relocation_and_concurrent_connections() {
                 clients.push(cx.scheduler().spawn(move |ccx| async move {
                     let mut c = TcpStream::connect(&ccx, addr).await.unwrap();
                     let payload = vec![i.wrapping_add(1); 1024];
-                    c.write(BytesView::copied_from_slice(&payload)).await.unwrap();
+                    c.write(BytesBuf::from_slice(&payload).into_view()).await.unwrap();
                     let mut got = Vec::with_capacity(1024);
                     while got.len() < 1024 {
                         let b = c.read().await.unwrap();
@@ -410,7 +410,7 @@ where
     <S as bytesbuf_io::Read>::Error: std::fmt::Debug,
     <S as bytesbuf_io::Write>::Error: std::fmt::Debug,
 {
-    stream.write(BytesView::copied_from_slice(payload)).await.unwrap();
+    stream.write(BytesBuf::from_slice(payload).into_view()).await.unwrap();
     let mut out = Vec::with_capacity(payload.len());
     while out.len() < payload.len() {
         let b = stream.read().await.unwrap();
@@ -578,7 +578,7 @@ fn concurrent_reader_read_exactly_preserves_leftover_bytes() {
 
             let sender = cx.scheduler().spawn(move |_| async move {
                 let (mut s, _) = listener.accept().await.unwrap();
-                s.write(BytesView::copied_from_slice(&payload)).await.unwrap();
+                s.write(BytesBuf::from_slice(&payload).into_view()).await.unwrap();
                 s.shutdown().await.unwrap();
             });
 
@@ -676,7 +676,7 @@ fn udp_fragmented_recv_buffer_and_many_span_send_across_backends() {
                 for i in 0..20_u8 {
                     let chunk = vec![b'a' + (i % 26); 32];
                     expected.extend_from_slice(&chunk);
-                    parts.push(BytesView::copied_from_slice(&chunk));
+                    parts.push(BytesBuf::from_slice(&chunk).into_view());
                 }
                 let multi_span = BytesView::from_views(parts);
                 assert!(multi_span.slices().len() > 16);
@@ -719,7 +719,7 @@ fn rio_udp_rejects_oversized_datagram_and_survives_recv_cancellation() {
             let rx_addr = rx.local_addr().unwrap();
 
             // Datagram larger than the configured 4096-byte RIO slab slot must fail with InvalidInput.
-            let oversized = BytesView::copied_from_slice(&vec![0x5a; 8192]);
+            let oversized = BytesBuf::from_slice(&vec![0x5a; 8192]).into_view();
             let err = tx.send_to(oversized, rx_addr).await.unwrap_err();
             assert_eq!(err.kind(), ErrorKind::InvalidInput);
 

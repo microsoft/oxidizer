@@ -95,7 +95,7 @@
 //!
 //! ```
 //! use bytes::Bytes;
-//! use bytesbuf::BytesView;
+//! use bytesbuf::{BytesBuf, BytesView};
 //! use http::header::HeaderValue;
 //! use http_extensions::HeaderValueExt;
 //!
@@ -106,7 +106,7 @@
 //! let large_value = HeaderValue::from_shared(Bytes::from_static(b"my large value")).unwrap();
 //!
 //! // A single contiguous BytesView slice does not copy data.
-//! let view = BytesView::copied_from_slice(b"pooled-header-data");
+//! let view = BytesBuf::from_slice(b"pooled-header-data").into_view();
 //! let pooled_value = HeaderValue::from_shared(view.to_bytes()).unwrap();
 //! assert_eq!(pooled_value, "pooled-header-data");
 //! ```

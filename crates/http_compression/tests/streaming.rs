@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::LazyLock;
 use std::task::{Context, Poll};
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::Resources;
 use compressors::format::Format;
 use futures::Stream as _;
@@ -65,7 +65,7 @@ async fn streaming_response(format: Format) -> (UnboundedSender<Result<Frame<Byt
 }
 
 fn data(bytes: &[u8]) -> Frame<BytesView> {
-    Frame::data(BytesView::copied_from_slice(bytes))
+    Frame::data(BytesBuf::from_slice(bytes).into_view())
 }
 
 fn receive_burst(mut body: Pin<&mut HttpBody>, expected: &[u8]) {

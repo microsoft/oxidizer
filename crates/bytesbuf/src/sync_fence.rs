@@ -85,7 +85,7 @@ mod tests {
     use core::sync::atomic::Ordering;
 
     use super::trace::Trace;
-    use crate::BytesView;
+    use crate::{BytesBuf, BytesView};
 
     #[test]
     fn relaxed_fence_is_rejected() {
@@ -93,10 +93,18 @@ mod tests {
     }
 
     #[test]
+    fn fence_records_ordering_only_while_trace_is_active() {
+        super::fence(Ordering::Acquire);
+        let trace = Trace::start();
+        super::fence(Ordering::Acquire);
+        assert_eq!(trace.events(), vec![Ordering::Acquire]);
+    }
+
+    #[test]
     fn cloned_views_acquire_only_on_non_unique_final_drop() {
         for view in [
             BytesView::from(std::vec![11, 23, 37]),
-            BytesView::copied_from_slice(b"retained"),
+            BytesBuf::from_slice(b"retained").into_view(),
             BytesView::from(bytes::Bytes::from(std::vec![41, 53, 67])),
         ] {
             let other = view.clone();

@@ -38,6 +38,16 @@ const MAX_GROWTH_STEP: usize = 65_536;
 /// [`reserve_contiguous()`](Self::reserve_contiguous), [`reserve_aligned()`](Self::reserve_aligned),
 /// or [`reserve_in()`](Self::reserve_in) to pre-allocate capacity explicitly.
 ///
+/// # Choosing a constructor
+///
+/// | Need | Constructor |
+/// |------|-------------|
+/// | Empty buffer (allocates on first write) | [`BytesBuf::new`] / [`BytesBuf::new_in`] |
+/// | Pre-sized buffer | [`BytesBuf::with_capacity`] / [`BytesBuf::with_capacity_in`] |
+/// | Sector-/DMA-aligned buffer | [`BytesBuf::with_capacity_aligned`] / [`BytesBuf::with_capacity_aligned_in`] |
+/// | Copy bytes from a `&[u8]` | [`BytesBuf::from_slice`] / [`BytesBuf::from_slice_in`] |
+/// | Wrap external/arena/pooled memory (`unsafe`) | [`BytesBuf::from_raw_owner_mut`] / [`BytesBuf::from_raw_header_mut`] |
+///
 /// # Example
 ///
 /// ```
@@ -106,6 +116,17 @@ impl BytesBuf<Global> {
         Self::with_capacity_in(capacity, Global)
     }
 
+    /// Creates a [`Global`] buffer initialized with a copy of `bytes`.
+    ///
+    /// Allocates a block of at least `bytes.len()` bytes (rounded up to the allocator
+    /// size class; no allocation when `bytes` is empty) and copies `bytes` into it.
+    /// Call [`.into_view()`](Self::into_view) to freeze the buffer into a [`BytesView`].
+    #[must_use]
+    #[inline]
+    pub fn from_slice(bytes: &[u8]) -> Self {
+        Self::from_slice_in(bytes, Global)
+    }
+
     /// Creates an aligned [`Global`] buffer with reserved capacity.
     ///
     /// Reserves at least `capacity` bytes starting at an address aligned to `align`
@@ -171,10 +192,50 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     #[must_use]
     #[inline]
     pub fn with_capacity_in(capacity: usize, alloc: A) -> Self {
-        let mut buf = Self::new_in(alloc);
-        if capacity > 0 {
-            buf.reserve(capacity);
+        Self::with_capacity_with_max_span_in::<{ BlockSize::MAX }>(capacity, alloc)
+    }
+
+    /// Creates a buffer using `alloc` initialized with a copy of `bytes`.
+    ///
+    /// Allocates a block of at least `bytes.len()` bytes from `alloc` (no allocation
+    /// when `bytes` is empty) and copies `bytes` into it. Call [`.into_view()`](Self::into_view)
+    /// to freeze the buffer into a [`BytesView`].
+    #[must_use]
+    #[inline]
+    pub fn from_slice_in(bytes: &[u8], alloc: A) -> Self {
+        if bytes.is_empty() {
+            return Self::new_in(alloc);
         }
+        let mut buf = Self::with_capacity_in(bytes.len(), alloc);
+        buf.put_slice(bytes);
+        buf
+    }
+
+    #[inline]
+    fn with_capacity_with_max_span_in<const MAX_SPAN: BlockSize>(capacity: usize, alloc: A) -> Self {
+        if capacity == 0 {
+            return Self::new_in(alloc);
+        }
+        if capacity <= MAX_SPAN as usize
+            && let Ok(cap_u32) = BlockSize::try_from(capacity)
+            && let Some(cap_nz) = NonZero::new(cap_u32)
+        {
+            let builder = allocate_span_builder(cap_nz, DEFAULT_ALIGN, &alloc);
+            let available = builder.remaining_capacity();
+            let mut builders = SmallVec::new_const();
+            builders.push(builder);
+            return Self {
+                identity: BufferIdentity::new(),
+                frozen_spans: SmallVec::new_const(),
+                span_builders_reversed: builders,
+                len: 0,
+                frozen: 0,
+                available,
+                alloc,
+            };
+        }
+        let mut buf = Self::new_in(alloc);
+        buf.reserve(capacity);
         buf
     }
 
@@ -238,8 +299,22 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         unsafe { Self::from_handle_region_in(handle, ptr, len, alloc) }
     }
 
+    #[inline]
     unsafe fn from_handle_region_in(handle: BlockHandle, ptr: NonNull<u8>, len: usize, alloc: A) -> Self {
-        if let Ok(len_u32) = BlockSize::try_from(len) {
+        // SAFETY: Forwarding caller contract for `[ptr, ptr + len)`.
+        unsafe { Self::from_handle_region_with_limit::<{ BlockSize::MAX }>(handle, ptr, len, alloc) }
+    }
+
+    #[inline]
+    unsafe fn from_handle_region_with_limit<const MAX_CHUNK: BlockSize>(
+        handle: BlockHandle,
+        ptr: NonNull<u8>,
+        len: usize,
+        alloc: A,
+    ) -> Self {
+        if len <= MAX_CHUNK as usize
+            && let Ok(len_u32) = BlockSize::try_from(len)
+        {
             let len_nz = NonZero::new(len_u32).expect("len > 0");
             let mut builders: SmallVec<[SpanBuilder; MAX_INLINE_SPANS]> = SmallVec::new_const();
             // SAFETY: Caller guarantees exclusive writable access to `[ptr, ptr + len)` until `handle` drops.
@@ -260,8 +335,8 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         let mut remaining = len;
 
         while remaining > 0 {
-            let chunk = remaining.min(BlockSize::MAX as usize);
-            #[expect(clippy::cast_possible_truncation, reason = "clamped to BlockSize::MAX above")]
+            let chunk = remaining.min(MAX_CHUNK as usize);
+            #[expect(clippy::cast_possible_truncation, reason = "clamped to MAX_CHUNK <= BlockSize::MAX above")]
             let chunk_nz = NonZero::new(chunk as BlockSize).expect("remaining > 0");
             // SAFETY: `offset + chunk <= len` stays within `[ptr, ptr + len)`.
             let chunk_ptr = unsafe { ptr.add(offset) }.cast::<MaybeUninit<u8>>();
@@ -421,48 +496,6 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         );
     }
 
-    /// Reserves `min_contiguous` contiguous bytes using `alloc`.
-    ///
-    /// Ensures [`first_unfilled_slice()`](Self::first_unfilled_slice) has at least
-    /// `min_contiguous` bytes available, allocating from `alloc` if needed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `min_contiguous > u32::MAX` or total buffer capacity would exceed `usize::MAX`.
-    pub fn reserve_contiguous_in<B: Allocator + Clone + Send + 'static>(&mut self, min_contiguous: usize, alloc: &B) {
-        if min_contiguous == 0 || self.first_unfilled_len() >= min_contiguous {
-            return;
-        }
-        let cap_u32 = BlockSize::try_from(min_contiguous).expect("reserve_contiguous requires min_contiguous <= u32::MAX");
-        let cap_nz = NonZero::new(cap_u32).expect("checked nonzero above");
-        self.push_front_builder(allocate_span_builder(cap_nz, DEFAULT_ALIGN, alloc));
-    }
-
-    /// Reserves aligned contiguous bytes using `alloc`.
-    ///
-    /// Ensures [`first_unfilled_slice()`](Self::first_unfilled_slice) has at least `min_bytes`
-    /// contiguous bytes starting at an address aligned to `align`, allocating from `alloc` if needed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `align` is not a power of two, `min_bytes > u32::MAX`, or total buffer
-    /// capacity would exceed `usize::MAX`.
-    pub fn reserve_aligned_in<B: Allocator + Clone + Send + 'static>(&mut self, min_bytes: usize, align: usize, alloc: &B) {
-        assert!(align.is_power_of_two(), "alignment must be a power of two (got {align})");
-        if min_bytes == 0 {
-            return;
-        }
-        if let Some(last) = self.span_builders_reversed.last_mut() {
-            let slice = last.unfilled_slice_mut();
-            if slice.len() >= min_bytes && (slice.as_ptr().addr() & (align - 1)) == 0 {
-                return;
-            }
-        }
-        let cap_u32 = BlockSize::try_from(min_bytes).expect("reserve_aligned requires min_bytes <= u32::MAX");
-        let cap_nz = NonZero::new(cap_u32).expect("checked nonzero above");
-        self.push_front_builder(allocate_span_builder(cap_nz, align, alloc));
-    }
-
     #[inline]
     fn first_unfilled_len(&self) -> usize {
         self.span_builders_reversed.last().map_or(0, SpanBuilder::remaining_capacity)
@@ -524,10 +557,10 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     /// Auto-grows for streaming `put_*` / `io::Write` with bounded geometric growth.
     #[cold]
     pub(crate) fn grow_for_write(&mut self, needed: usize) {
-        if needed <= self.available {
-            return;
-        }
-        let deficit = needed - self.available;
+        debug_assert!(needed > self.available);
+        // Start streaming auto-growth at >= 1 KiB so repeated small `put_*` calls do not
+        // fragment into sub-kilobyte spans.
+        let deficit = (needed - self.available).max(1024);
         Self::reserve_deficit_fields(
             &mut self.span_builders_reversed,
             &mut self.available,
@@ -603,10 +636,9 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             .expect("caller verified front builder exists and is full");
         debug_assert_eq!(builder.remaining_capacity(), 0);
         let len = builder.len() as usize;
-        if len > 0 {
-            self.frozen_spans.push(builder.into_span());
-            self.frozen = self.frozen.checked_add(len).expect("buffer capacity bounded by virtual memory");
-        }
+        debug_assert!(len > 0);
+        self.frozen_spans.push(builder.into_span());
+        self.frozen = self.frozen.checked_add(len).expect("buffer capacity bounded by virtual memory");
     }
 
     /// Converts this buffer into a [`BytesView`] zero-copy.
@@ -614,9 +646,22 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     /// Covers all filled bytes by moving the final span builder by value with
     /// **zero atomic reference-count operations**. Any remaining unfilled capacity is dropped.
     #[must_use]
+    #[inline]
     pub fn into_view(mut self) -> BytesView {
         if self.len == 0 {
             return BytesView::new();
+        }
+
+        // Fast path: 99% of single-chunk buffers have no frozen spans and one active builder.
+        if self.frozen_spans.is_empty()
+            && self.span_builders_reversed.len() == 1
+            && let Some(last) = self.span_builders_reversed.pop()
+        {
+            let mut spans_reversed = SmallVec::new_const();
+            spans_reversed.push(last.into_span());
+            let view = BytesView::from_spans_reversed_with_len(spans_reversed, self.len);
+            view.replace_identity(self.identity.take());
+            return view;
         }
 
         // Move any partially filled front builder straight into `frozen_spans` (0 atomics!).
@@ -700,7 +745,8 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     ///
     /// # Panics
     ///
-    /// Panics if `len > self.len()`.
+    /// Panics if `len > self.len()`. Use [`consume_checked()`](Self::consume_checked)
+    /// for a fallible alternative.
     pub fn consume(&mut self, len: usize) -> BytesView {
         self.consume_checked(len)
             .expect("attempted to consume more bytes than available in buffer")
@@ -780,7 +826,8 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     ///
     /// # Panics
     ///
-    /// Panics if `count > self.remaining_capacity()`.
+    /// Panics if `count > self.remaining_capacity()`. Use
+    /// [`split_off_remaining_checked()`](Self::split_off_remaining_checked) for a fallible alternative.
     #[must_use]
     pub fn split_off_remaining(&mut self, count: usize) -> Self {
         self.split_off_remaining_checked(count)
@@ -855,18 +902,10 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             .last_mut()
             .expect("there must be at least one span builder to freeze bytes");
         debug_assert!(len.get() <= span_builder.len());
-
-        if span_builder.remaining_capacity() == 0 && len.get() == span_builder.len() {
-            self.freeze_full_first_builder();
-            return;
-        }
+        debug_assert!(span_builder.remaining_capacity() > 0);
 
         let span = span_builder.consume(len);
         self.frozen_spans.push(span);
-
-        if span_builder.remaining_capacity() == 0 {
-            self.span_builders_reversed.pop();
-        }
 
         self.frozen = self
             .frozen
@@ -937,7 +976,8 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     ///
     /// # Panics
     ///
-    /// Panics if `max_len > Some(self.remaining_capacity())`.
+    /// Panics if `max_len > Some(self.remaining_capacity())`. Use
+    /// [`begin_vectored_write_checked()`](Self::begin_vectored_write_checked) for a fallible alternative.
     pub fn begin_vectored_write(&mut self, max_len: Option<usize>) -> VectoredWrite<'_, A> {
         self.begin_vectored_write_checked(max_len)
             .expect("max_len exceeds remaining capacity")
@@ -1157,5 +1197,65 @@ mod tests {
     #[test]
     fn bytes_buf_size_is_232_bytes_without_seismograph() {
         assert_eq!(size_of::<BytesBuf<Global>>(), 232 + size_of::<BufferIdentity>());
+    }
+
+    #[test]
+    fn chunked_region_splits_external_buffer_into_ordered_builders() {
+        use std_alloc::alloc::Layout;
+
+        struct RawAlloc {
+            ptr: NonNull<u8>,
+            layout: Layout,
+        }
+
+        // SAFETY: Exclusively owns `ptr` and deallocates it once on drop.
+        unsafe impl Send for RawAlloc {}
+
+        impl Drop for RawAlloc {
+            fn drop(&mut self) {
+                // SAFETY: Matches `Global.allocate(self.layout)` below.
+                unsafe { Global.deallocate(self.ptr, self.layout) };
+            }
+        }
+
+        let layout = Layout::from_size_align(10, 1).unwrap();
+        let ptr = Global.allocate(layout).unwrap().cast::<u8>();
+        let handle = box_raw_owner(RawAlloc { ptr, layout });
+        // SAFETY: `ptr..ptr+10` is exclusively owned by `handle` for the lifetime of the buffer.
+        let mut buf = unsafe { BytesBuf::from_handle_region_with_limit::<4>(handle, ptr, 10, Global) };
+        assert_eq!(buf.remaining_capacity(), 10);
+        assert_eq!(buf.first_unfilled_slice().len(), 4);
+        buf.put_slice(b"0123456789");
+        assert_eq!(buf.remaining_capacity(), 0);
+        let view = buf.into_view();
+        assert_eq!(view, b"0123456789");
+        assert_eq!(view.slices().len(), 3);
+
+        // Also exercise the single-span fast path (`len <= MAX_CHUNK`) on the same instantiation.
+        let small_layout = Layout::from_size_align(3, 1).unwrap();
+        let small_ptr = Global.allocate(small_layout).unwrap().cast::<u8>();
+        let small_handle = box_raw_owner(RawAlloc {
+            ptr: small_ptr,
+            layout: small_layout,
+        });
+        // SAFETY: `small_ptr..small_ptr+3` is exclusively owned by `small_handle`.
+        let mut small_buf = unsafe { BytesBuf::from_handle_region_with_limit::<4>(small_handle, small_ptr, 3, Global) };
+        small_buf.put_slice(b"xyz");
+        assert_eq!(small_buf.into_view(), b"xyz");
+    }
+
+    #[test]
+    fn with_capacity_exceeding_max_span_falls_back_to_reserve() {
+        assert_eq!(BytesBuf::with_capacity_with_max_span_in::<16>(0, Global).capacity(), 0);
+
+        let mut small = BytesBuf::with_capacity_with_max_span_in::<16>(8, Global);
+        assert!(small.remaining_capacity() >= 8);
+        small.put_slice(b"12345678");
+        assert_eq!(small.into_view(), b"12345678");
+
+        let mut buf = BytesBuf::with_capacity_with_max_span_in::<16>(32, Global);
+        assert!(buf.remaining_capacity() >= 32);
+        buf.put_byte_repeated(0x7E, 32);
+        assert_eq!(buf.into_view(), [0x7E; 32]);
     }
 }

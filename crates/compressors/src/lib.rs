@@ -61,15 +61,15 @@
 //! # {
 //! use std::io::Error as IoError;
 //!
-//! use bytesbuf::BytesView;
+//! use bytesbuf::{BytesBuf, BytesView};
 //! use compressors::{CompressionStream, Resources, gzip};
 //! use futures::{TryStreamExt, stream};
 //!
 //! # futures::executor::block_on(async {
 //! let resources = Resources::new();
 //! let body = stream::iter(vec![
-//!     Ok::<_, IoError>(BytesView::copied_from_slice(b"a body ")),
-//!     Ok(BytesView::copied_from_slice(b"in pieces")),
+//!     Ok::<_, IoError>(BytesBuf::from_slice(b"a body ").into_view()),
+//!     Ok(BytesBuf::from_slice(b"in pieces").into_view()),
 //! ]);
 //!
 //! let mut compressed = CompressionStream::compress(body, gzip::Compressor::new(&resources));
@@ -269,12 +269,12 @@ use crate::core::{Compress, Compression, Decompress, process};
 /// ```
 /// # #[cfg(feature = "gzip")]
 /// # {
-/// use bytesbuf::BytesView;
+/// use bytesbuf::{BytesBuf, BytesView};
 /// use compressors::format::Format;
 /// use compressors::{CompressorBuilder, Resources, gzip};
 ///
 /// let resources = Resources::new();
-/// let input = BytesView::copied_from_slice(b"either way");
+/// let input = BytesBuf::from_slice(b"either way").into_view();
 ///
 /// // A compressor built by hand, or one for a format chosen at runtime.
 /// let by_hand = compressors::compress(input.clone(), gzip::Compressor::new(&resources))?;

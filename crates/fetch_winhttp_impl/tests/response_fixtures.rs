@@ -52,8 +52,8 @@ fn collect_frames_keeps_data_order_and_trailers() {
     let mut trailers = HeaderMap::new();
     trailers.insert("x-end", HeaderValue::from_static("done"));
     let frames = [
-        Ok::<_, fetch::HttpError>(http_body::Frame::data(bytesbuf::BytesView::copied_from_slice(b"ab"))),
-        Ok(http_body::Frame::data(bytesbuf::BytesView::copied_from_slice(b"cd"))),
+        Ok::<_, fetch::HttpError>(http_body::Frame::data(bytesbuf::BytesBuf::from_slice(b"ab").into_view())),
+        Ok(http_body::Frame::data(bytesbuf::BytesBuf::from_slice(b"cd").into_view())),
         Ok(http_body::Frame::trailers(trailers.clone())),
     ];
     let body = builder.body(http_body_util::StreamBody::new(futures::stream::iter(frames)));
