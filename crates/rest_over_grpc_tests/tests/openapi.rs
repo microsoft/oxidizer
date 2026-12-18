@@ -4,9 +4,10 @@
 //! Verifies the OpenAPI 3.1 document emitted by `rest_over_grpc::build` at build
 //! time (step 4 of `build.rs`) describes the example service's REST surface.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The spec generated into `OUT_DIR` alongside `library.rest.rs`.
 const SPEC: &str = include_str!(concat!(env!("OUT_DIR"), "/custom/library.openapi.json"));
@@ -25,14 +26,26 @@ fn document_is_openapi_31_with_info() {
 }
 
 #[test]
-fn every_rpc_binding_is_a_path() {
-    let doc = spec();
-    let paths = doc["paths"].as_object().expect("paths object");
-
-    assert_eq!(paths["/v1/shelves/{shelf}"]["get"]["operationId"], "GetShelf");
-    assert_eq!(paths["/v1/shelves"]["post"]["operationId"], "CreateShelf");
-    assert_eq!(paths["/v1/shelves"]["get"]["operationId"], "ListShelves");
-    assert_eq!(paths["/v1/shelves:stream"]["get"]["operationId"], "StreamShelves");
+fn every_representable_library_binding_has_a_unique_operation() {
+    let expected = BTreeMap::from([
+        (("get", "/v1/shelves/{shelf}"), "GetShelf"),
+        (("post", "/v1/shelves"), "CreateShelf"),
+        (("get", "/v1/shelves"), "ListShelves"),
+        (("get", "/v1/shelves/genre/{genre}"), "ListShelvesByGenre"),
+        (("get", "/v1/shelves:stream"), "StreamShelves"),
+        (("get", "/v1/shelves:search"), "SearchShelves"),
+        (("patch", "/v1/shelves/{shelf}"), "UpdateShelf.2"),
+        (("post", "/v1/shelves/{id}:replace"), "UpdateShelf"),
+        (("get", "/v1/shelfThemes:stream"), "StreamShelfThemes"),
+    ]);
+    let mut actual = BTreeMap::new();
+    for (path, item) in spec()["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            actual.insert((method.as_str(), path.as_str()), operation["operationId"].as_str().unwrap());
+        }
+    }
+    assert_eq!(actual.values().collect::<BTreeSet<_>>().len(), actual.len());
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -47,6 +60,7 @@ fn reserved_multi_segment_capture_is_reported_without_a_misleading_path() {
     let omitted = doc["x-rest-over-grpc-omitted-operations"]
         .as_array()
         .expect("explicit omitted operations");
+    assert_eq!(omitted.len(), 1);
     let tree = omitted
         .iter()
         .find(|operation| operation["operationId"] == "GetTree")
@@ -90,11 +104,36 @@ fn create_shelf_binds_the_shelf_body_field() {
 }
 
 #[test]
+fn update_and_replace_use_their_own_request_and_response_projections() {
+    let paths = &spec()["paths"];
+    let patch = &paths["/v1/shelves/{shelf}"]["patch"];
+    let replace = &paths["/v1/shelves/{id}:replace"]["post"];
+    let shelf = json!({"$ref":"#/components/schemas/library.Shelf"});
+    assert_eq!(patch["parameters"][0]["name"], "shelf");
+    assert_eq!(patch["requestBody"]["content"]["application/json"]["schema"], shelf);
+    assert_eq!(
+        patch["responses"]["200"]["content"]["application/json"]["schema"],
+        json!({"anyOf":[shelf,{"type":"null"}]})
+    );
+    assert_eq!(replace["parameters"][0]["name"], "id");
+    assert_eq!(
+        replace["requestBody"]["content"]["application/json"]["schema"],
+        json!({"$ref":"#/components/schemas/library.UpdateShelfRequest"})
+    );
+    assert_eq!(
+        replace["responses"]["200"]["content"]["application/json"]["schema"],
+        json!({"type":"integer","format":"int32"})
+    );
+}
+
+#[test]
 fn streaming_rpc_returns_an_array_of_shelves() {
     let doc = spec();
     let schema = &doc["paths"]["/v1/shelves:stream"]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
     assert_eq!(schema["type"], "array");
     assert_eq!(schema["items"]["$ref"], "#/components/schemas/library.Shelf");
+    let themes = &doc["paths"]["/v1/shelfThemes:stream"]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
+    assert_eq!(themes, &json!({"type":"array","items":{"type":"string"}}));
 }
 
 #[test]

@@ -1,0 +1,55 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+name: REST over gRPC performance
+on:
+  pull_request:
+    paths:
+      - 'crates/rest_over_grpc/**'
+      - 'crates/rest_over_grpc_tests/**'
+      - '.github/workflows/rest-over-grpc-performance.yml'
+      - 'scripts/compare-rest-over-grpc.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  instructions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.1"
+      CARGO_PROFILE_BENCH_DEBUG: "0"
+      CARGO_PROFILE_BENCH_LTO: "false"
+      CARGO_PROFILE_BENCH_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Install native prerequisites
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --quiet valgrind
+          pwsh -NoProfile -File scripts/install-callgrind-tools.ps1
+      - name: Collect paired instruction counts
+        run: |
+          for revision in baseline candidate; do
+            root="$GITHUB_WORKSPACE"
+            if [[ "$revision" == baseline ]]; then root="$root/baseline"; fi
+            cd "$root"
+            for run in 1 2; do
+              for bench in rog_router rog_transcode rog_workloads; do
+                cargo bench --locked -p rest_over_grpc_tests --bench "$bench" -- \
+                  --gungraun --output "$RUNNER_TEMP/$revision-$bench-$run"
+              done
+            done
+          done
+      - name: Compare stable workloads
+        shell: pwsh
+        run: ./scripts/compare-rest-over-grpc.ps1 -Base "$env:RUNNER_TEMP/baseline" -Candidate "$env:RUNNER_TEMP/candidate"

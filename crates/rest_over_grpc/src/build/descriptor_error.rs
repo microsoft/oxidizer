@@ -36,7 +36,7 @@ pub struct DescriptorError {
 
 #[derive(Debug)]
 enum DescriptorErrorKind {
-    Decode(String),
+    Decode(prost_reflect::DescriptorError),
     Malformed {
         rpc: String,
         detail: String,
@@ -69,8 +69,8 @@ impl DescriptorError {
         }
     }
 
-    pub(crate) fn decode(detail: &str) -> Self {
-        Self::new(DescriptorErrorKind::Decode(detail.to_owned()))
+    pub(crate) fn decode(source: prost_reflect::DescriptorError) -> Self {
+        Self::new(DescriptorErrorKind::Decode(source))
     }
 
     pub(crate) fn malformed(rpc: &str, detail: &str) -> Self {
@@ -157,8 +157,8 @@ impl DescriptorError {
 impl fmt::Display for DescriptorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
-            DescriptorErrorKind::Decode(detail) => {
-                write!(f, "failed to decode the descriptor set: {detail}")
+            DescriptorErrorKind::Decode(source) => {
+                write!(f, "failed to decode the descriptor set: {source}")
             }
             DescriptorErrorKind::Malformed { rpc, detail } => {
                 write!(f, "RPC `{rpc}` has a malformed http annotation: {detail}")
@@ -191,6 +191,7 @@ impl fmt::Display for DescriptorError {
 impl Error for DescriptorError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match &self.kind {
+            DescriptorErrorKind::Decode(source) => Some(source),
             DescriptorErrorKind::Template { source, .. } => Some(source),
             DescriptorErrorKind::Io(source) => Some(source),
             _ => None,
@@ -208,7 +209,7 @@ mod tests {
     fn predicates_match_only_their_own_kind() {
         let template_source = PathTemplate::parse("no-leading-slash", Grammar::default()).expect_err("invalid template");
         let errors = [
-            DescriptorError::decode("bad bytes"),
+            DescriptorError::decode(prost_reflect::DescriptorPool::decode(&[0xff][..]).unwrap_err()),
             DescriptorError::malformed("Rpc", "detail"),
             DescriptorError::no_pattern("Rpc"),
             DescriptorError::streaming("pkg.Svc.Rpc"),

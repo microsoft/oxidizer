@@ -31,7 +31,7 @@ pub mod greeter {
     include!(concat!(env!("OUT_DIR"), "/tonic_bridge/greeter.rest.rs"));
 }
 
-/// Compile-only regressions for generated bridge names and message paths.
+/// The generated packages used by the multi-service dispatch tests.
 #[doc(hidden)]
 pub mod bridge_path_fixture {
     /// A package containing a service whose acronym-bearing name collides with

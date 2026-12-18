@@ -24,6 +24,8 @@
 //! reached with `super::` hops and the intervening package modules, matching the
 //! layout `prost`/`pbjson` produce.
 
+use std::collections::HashMap;
+
 use http_path_template::{Grammar, PathTemplate};
 use prost_reflect::{
     DescriptorPool, DynamicMessage, ExtensionDescriptor, FieldDescriptor, Kind, MessageDescriptor, MethodDescriptor, ServiceDescriptor,
@@ -38,6 +40,8 @@ use super::http_rule::HttpRule;
 use super::request_body::RequestBody;
 use super::response_body::ResponseBody;
 use super::service_definition::{ServiceDefinition, prost_snake_identifier, prost_type_identifier};
+use super::service_method::QueryEnums;
+use crate::transcode::normalized_key;
 
 /// Decodes every annotated service in `descriptor_set` into a
 /// [`ServiceDefinition`], its `module` set to the service's proto package (or
@@ -53,13 +57,13 @@ use super::service_definition::{ServiceDefinition, prost_snake_identifier, prost
 /// Returns a [`DescriptorError`] if the descriptor bytes cannot be decoded, a
 /// method's annotation is malformed, an annotated method is client-streaming or
 /// bidirectional (which cannot be transcoded), a path template fails to parse,
-/// a path variable does not target a supported request field, or a `body` /
+/// request field names conflict, a path variable does not target a supported field, or a `body` /
 /// `response_body` names a field the request / response message does not have.
 pub(crate) fn definitions_from_descriptor(
     descriptor_set: &[u8],
     options: &DescriptorOptions,
 ) -> Result<Vec<ServiceDefinition>, DescriptorError> {
-    let pool = DescriptorPool::decode(descriptor_set).map_err(|e| DescriptorError::decode(&e.to_string()))?;
+    let pool = DescriptorPool::decode(descriptor_set).map_err(DescriptorError::decode)?;
     let http_ext = pool.get_extension_by_name("google.api.http");
     let prefixes = options.packages();
 
@@ -91,6 +95,7 @@ pub(crate) fn definitions_from_descriptor(
                 return Err(DescriptorError::streaming(method.full_name()));
             }
 
+            let query_enums = validate_query_fields(method.full_name(), &input)?;
             let request_type = relative_type_path(input.full_name(), &package, options.extern_paths());
             let response_type = relative_type_path(output.full_name(), &package, options.extern_paths());
             let doc = method_leading_comment(&method);
@@ -101,7 +106,7 @@ pub(crate) fn definitions_from_descriptor(
             // from their Rust type by `parse_path_field`.
             for path in rule.path_variable_field_paths() {
                 if let Some(enum_type) = enum_field_rust_type(&input, &path, &package, options.extern_paths()) {
-                    rule = rule.path_field_enum(path.join("."), enum_type);
+                    rule.add_descriptor_enum(path, enum_type);
                 }
             }
 
@@ -117,6 +122,11 @@ pub(crate) fn definitions_from_descriptor(
             } else {
                 definition.add_method(rule, request_type, response_type, doc);
             }
+            definition
+                .methods
+                .last_mut()
+                .expect("both registration paths append a method")
+                .query_enums = query_enums;
             has_methods = true;
         }
 
@@ -128,6 +138,59 @@ pub(crate) fn definitions_from_descriptor(
     }
 
     Ok(definitions)
+}
+
+/// Check field names and collect enum mappings in one walk. Message IDs let
+/// recursive and shared child types reuse the same mappings.
+fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryEnums, DescriptorError> {
+    let mut table = QueryEnums::default();
+    let mut messages = vec![input.clone()];
+    let mut ids = HashMap::from([(input.full_name().to_owned(), 0)]);
+    let mut id = 0;
+    while let Some(message) = messages.get(id).cloned() {
+        let mut fields = HashMap::new();
+        for field in message.fields() {
+            let names = std::iter::once(field.name()).chain((field.name() != field.json_name()).then(|| field.json_name()));
+            for name in names.clone() {
+                let previous = fields.entry(normalized_key(name).into_owned()).or_insert_with(|| field.clone());
+                if previous.number() != field.number() {
+                    return Err(DescriptorError::malformed(
+                        rpc,
+                        &format!(
+                            "fields `{}` and `{}` on request message `{}` both normalize to `{}`",
+                            previous.name(),
+                            field.name(),
+                            message.full_name(),
+                            normalized_key(name)
+                        ),
+                    ));
+                }
+            }
+            match field.kind() {
+                Kind::Message(child) if !field.is_map() && !field.is_list() => {
+                    let child_id = *ids.entry(child.full_name().to_owned()).or_insert_with(|| {
+                        messages.push(child);
+                        messages.len() - 1
+                    });
+                    table.messages.extend(names.map(|name| (id, name.to_owned(), child_id)));
+                }
+                Kind::Enum(enumeration) => {
+                    for value in enumeration.values() {
+                        if ["inf", "infinity", "nan"].iter().any(|s| value.name().eq_ignore_ascii_case(s)) {
+                            table.values.extend(
+                                names
+                                    .clone()
+                                    .map(|name| (id, name.to_owned(), value.name().to_owned(), value.number().to_string())),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        id += 1;
+    }
+    Ok(if table.values.is_empty() { QueryEnums::default() } else { table })
 }
 
 /// Returns `true` if `service`'s fully-qualified proto name is covered by one of
@@ -589,17 +652,14 @@ fn rooted_descriptor_paths_allow_leading_whitespace() {
 #[cfg(test)]
 #[cfg(not(miri))]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::{env, fs, process};
 
     use super::*;
     #[cfg(any(test, feature = "build-openapi"))]
     use crate::build::OpenApiInfo;
     use crate::build::generator::CodegenOptions;
     use crate::build::{Generator, compile_fds};
-
-    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
     fn nested_descriptor_pool() -> DescriptorPool {
         use prost_types::field_descriptor_proto::{Label, Type};
@@ -804,14 +864,23 @@ mod tests {
         assert_eq!(root_path("superb::Type"), "::superb::Type");
     }
 
-    fn scratch_dir(name: &str) -> PathBuf {
-        let suffix = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("rest_over_grpc_codegen_tests")
-            .join(format!("{name}-{}-{suffix}", process::id()));
-        fs::create_dir_all(&dir).expect("scratch directory is created under target");
-        dir
+    fn scratch_dir(name: &str) -> tempfile::TempDir {
+        tempfile::Builder::new().prefix(name).tempdir().unwrap()
+    }
+
+    #[test]
+    fn stale_outputs_do_not_satisfy_a_fresh_codegen_run() {
+        let stale = scratch_dir("compilefds-out");
+        let dispatcher = "transcoder.rest.rs";
+        fs::write(stale.path().join(dispatcher), "stale").unwrap();
+        let current = scratch_dir("compilefds-out");
+        let path = current.path().to_owned();
+        assert!(fs::read_dir(&path).unwrap().next().is_none());
+        assert!(!path.join(dispatcher).exists());
+        fs::write(path.join(dispatcher), "current").unwrap();
+        drop(current);
+        assert!(!path.exists());
+        assert_eq!(fs::read(stale.path().join(dispatcher)).unwrap(), b"stale");
     }
 
     fn annotations_include() -> PathBuf {
@@ -821,9 +890,9 @@ mod tests {
     fn compile_descriptor(name: &str, source: &str, include_annotations: bool) -> Vec<u8> {
         let root = scratch_dir(name);
         let proto_name = format!("{name}.proto");
-        fs::write(root.join(&proto_name), source).expect("test proto is written under target");
+        fs::write(root.path().join(&proto_name), source).unwrap();
 
-        let mut includes = vec![root];
+        let mut includes = vec![root.path().to_owned()];
         if include_annotations {
             includes.push(annotations_include());
         }
@@ -845,10 +914,10 @@ mod tests {
     fn compile_descriptor_files(name: &str, files: &[(&str, &str)]) -> Vec<u8> {
         let root = scratch_dir(name);
         for (file_name, source) in files {
-            fs::write(root.join(file_name), source).expect("test proto is written under target");
+            fs::write(root.path().join(file_name), source).unwrap();
         }
         let annotations = annotations_include();
-        let includes = [root.as_path(), annotations.as_path()];
+        let includes = [root.path(), annotations.as_path()];
         let mut compiler = protox::Compiler::new(includes).expect("protox compiler initializes");
         compiler.include_imports(true);
         compiler.include_source_info(true);
@@ -1953,8 +2022,8 @@ mod tests {
         );
         let out = scratch_dir("compilefds-out");
         compile_fds(&descriptor, &out).expect("descriptor compiles and writes");
-        assert!(out.join("compilefds.rest.rs").exists(), "the service module is written");
-        assert!(out.join("transcoder.rest.rs").exists(), "the transcoder is written");
+        assert!(!fs::read(out.path().join("compilefds.rest.rs")).unwrap().is_empty());
+        assert!(!fs::read(out.path().join("transcoder.rest.rs")).unwrap().is_empty());
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
@@ -2011,7 +2080,7 @@ mod tests {
         let out = scratch_dir("multi-out");
         generator.write(&out).expect("writes merged output");
 
-        let spec = fs::read_to_string(out.join("multi.openapi.json")).expect("merged openapi document exists");
+        let spec = fs::read_to_string(out.path().join("multi.openapi.json")).unwrap();
         assert!(spec.contains("/v1/alpha/{a}"), "alpha path merged: {spec}");
         assert!(spec.contains("/v1/beta/{b}"), "beta path merged: {spec}");
     }

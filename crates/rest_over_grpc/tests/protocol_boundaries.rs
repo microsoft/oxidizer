@@ -39,7 +39,7 @@ fn accept_ignored_parameters_do_not_hide_later_quality() {
     }
     for parameter in ["q", "q=0.1;q=0.2", "q=0.x", "q=0.+5", "q=2", "q=0.0001"] {
         assert_eq!(
-            StreamEncoding::from_accept(&format!("text/event-stream;{parameter}")),
+            StreamEncoding::from_accept(format!("text/event-stream;{parameter}")),
             StreamEncoding::JsonArray
         );
     }
@@ -68,6 +68,20 @@ fn stream_selected_field_serialization_failure_is_status_not_panic() {
         assert_eq!(error.code(), Code::Internal);
         assert!(error.message().contains("deliberate serialization failure"));
     }
+}
+
+#[test]
+fn accept_negotiates_owned_and_borrowed_strings() {
+    let values = vec![
+        String::from("text/plain, TEXT/EVENT-STREAM;q=0.8"),
+        String::from("Application/JSONL;q=0.8"),
+    ];
+    assert_eq!(StreamEncoding::from_accept_values(&values), StreamEncoding::Sse);
+    assert_eq!(StreamEncoding::from_accept_values(values), StreamEncoding::Sse);
+    assert_eq!(
+        StreamEncoding::from_accept(String::from("Application/JSONL")),
+        StreamEncoding::NdJson
+    );
 }
 
 #[test]
@@ -356,6 +370,26 @@ fn overlay_body_query_nested_repeated_and_names() {
     assert_eq!(map.len(), 12);
     assert_eq!(map["k2"], [2, 20]);
     assert_eq!(map["k11"], [11]);
+}
+
+#[test]
+fn invalid_query_scalars_reject_otherwise_complete_requests() {
+    #[derive(Debug, Deserialize)]
+    struct Filters {
+        enabled: bool,
+        threshold: f32,
+    }
+    let decode = |flag, threshold| decode_request::<Filters>(&[("enabled", flag), ("threshold", threshold)], b"", RequestBodyKind::None);
+    let valid = decode("false", "1.25").unwrap();
+    assert!(!valid.enabled);
+    assert_eq!(valid.threshold.to_bits(), 1.25_f32.to_bits());
+    for (error, detail) in [
+        (decode("not-bool", "1.25").unwrap_err(), "expected true or false"),
+        (decode("false", "3.5e38").unwrap_err(), "float is out of range"),
+    ] {
+        assert_eq!(error.code(), Code::InvalidArgument);
+        assert!(error.to_string().contains(detail), "{error}");
+    }
 }
 
 #[test]

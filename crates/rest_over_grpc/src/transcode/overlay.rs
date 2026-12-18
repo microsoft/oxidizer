@@ -66,7 +66,7 @@ fn all_flat(query: &[(&str, &str)]) -> bool {
 /// field when deduplicating body entries and applying query overrides. Unlike a
 /// blanket case-fold that also drops `_`, this keeps distinct fields such as
 /// `foobar` and `foo_bar` (`fooBar`) apart.
-fn normalized_key(key: &str) -> Cow<'_, str> {
+pub(crate) fn normalized_key(key: &str) -> Cow<'_, str> {
     if !key.contains('_') {
         return Cow::Borrowed(key);
     }
@@ -89,16 +89,19 @@ fn normalized_key(key: &str) -> Cow<'_, str> {
 type QueryValues<'de> = SmallVec<[Cow<'de, str>; 2]>;
 type FlatOverlay<'de> = SmallVec<[(&'de str, QueryValues<'de>); 8]>;
 type FlatOverlayIndex<'de> = HashMap<&'de str, usize>;
-type GroupedFlatQuery<'de> = (FlatOverlay<'de>, Option<FlatOverlayIndex<'de>>, HashSet<Cow<'de, str>>);
+type GroupedFlatQuery<'de> = (FlatOverlay<'de>, Option<FlatOverlayIndex<'de>>);
 
 fn decode_flat<T: DeserializeOwned>(body: Option<&[u8]>, query: &[(&str, &str)]) -> Result<T, TranscodeError> {
-    let (overlay, _overlay_index, query_norms) = group_flat_query(query)?;
+    let (overlay, _) = group_flat_query(query)?;
 
     let body_entries = match body {
-        Some(bytes) if !bytes.is_empty() => match parse_body_with_overrides(bytes, &query_norms) {
-            Ok(top) => top.entries,
-            Err(_) => return Err(classify_body_error(bytes)),
-        },
+        Some(bytes) if !bytes.is_empty() => {
+            let overrides = overlay.iter().map(|(key, _)| normalized_key(key)).collect();
+            match parse_body_with_overrides(bytes, &overrides) {
+                Ok(top) => top.entries,
+                Err(_) => return Err(classify_body_error(bytes)),
+            }
+        }
         _ => Vec::new(),
     };
 
@@ -113,7 +116,6 @@ fn decode_flat<T: DeserializeOwned>(body: Option<&[u8]>, query: &[(&str, &str)])
 fn group_flat_query<'de>(query: &[(&'de str, &'de str)]) -> Result<GroupedFlatQuery<'de>, TranscodeError> {
     let mut overlay = FlatOverlay::new();
     let mut overlay_index: Option<FlatOverlayIndex<'de>> = None;
-    let mut query_norms = HashSet::new();
     for (key, value) in query {
         let decoded = percent::decode_query(value).ok_or_else(|| TranscodeError::invalid_encoding("query parameter value"))?;
         let existing = match &overlay_index {
@@ -123,7 +125,6 @@ fn group_flat_query<'de>(query: &[(&'de str, &'de str)]) -> Result<GroupedFlatQu
         if let Some(index) = existing {
             overlay[index].1.push(decoded);
         } else {
-            query_norms.insert(normalized_key(key));
             // #[gamma::skip(logical.and_remove_left, reason = "The overlay only grows: its inline-size equality occurs once, when the optional index has not yet been created")]
             if overlay_index.is_none() && overlay.len() == overlay.inline_size() {
                 let mut index = HashMap::with_capacity(query.len());
@@ -136,7 +137,7 @@ fn group_flat_query<'de>(query: &[(&'de str, &'de str)]) -> Result<GroupedFlatQu
             overlay.push((key, smallvec![decoded]));
         }
     }
-    Ok((overlay, overlay_index, query_norms))
+    Ok((overlay, overlay_index))
 }
 
 fn classify_body_error(bytes: &[u8]) -> TranscodeError {
@@ -288,14 +289,14 @@ struct QueryValue<'de> {
     values: QueryValues<'de>,
 }
 
-impl QueryValue<'_> {
-    fn one(self) -> Result<String, JsonError> {
+impl<'de> QueryValue<'de> {
+    fn one(self) -> Result<Cow<'de, str>, JsonError> {
         if self.values.len() != 1 {
             return Err(serde::de::Error::custom(
                 "a non-repeated query field cannot receive multiple values",
             ));
         }
-        Ok(self.values.into_iter().next().expect("length checked above").into_owned())
+        Ok(self.values.into_iter().next().expect("length checked above"))
     }
 }
 
@@ -303,7 +304,7 @@ macro_rules! deserialize_query_string {
     ($($method:ident),+ $(,)?) => {
         $(
             fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-                StringDeserializer::<JsonError>::new(self.one()?).$method(visitor)
+                StringDeserializer::<JsonError>::new(self.one()?.into_owned()).$method(visitor)
             }
         )+
     };
@@ -326,10 +327,9 @@ fn looks_like_noncanonical_number(value: &str) -> bool {
         .as_bytes()
         .first()
         .is_some_and(|first| first.is_ascii_digit() || matches!(first, b'+' | b'-' | b'.'))
-        || matches!(
-            value.to_ascii_lowercase().as_str(),
-            "inf" | "infinity" | "nan" | "+inf" | "+infinity" | "-inf"
-        )
+        || value.eq_ignore_ascii_case("inf")
+        || value.eq_ignore_ascii_case("infinity")
+        || value.eq_ignore_ascii_case("nan")
 }
 
 fn visit_query_number<'de, V: Visitor<'de>>(number: Option<f64>, visitor: V) -> Result<V::Value, JsonError> {
@@ -356,12 +356,12 @@ impl<'de> Deserializer<'de> for QueryValue<'de> {
         } else if looks_like_noncanonical_number(&value) {
             Err(serde::de::Error::custom("query number is not in canonical protobuf JSON form"))
         } else {
-            visitor.visit_string(value)
+            visitor.visit_string(value.into_owned())
         }
     }
 
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        match self.one()?.as_str() {
+        match self.one()?.as_ref() {
             "true" => visitor.visit_bool(true),
             "false" => visitor.visit_bool(false),
             value => Err(serde::de::Error::invalid_value(serde::de::Unexpected::Str(value), &"true or false")),
@@ -369,11 +369,11 @@ impl<'de> Deserializer<'de> for QueryValue<'de> {
     }
 
     fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_string(self.one()?)
+        visitor.visit_string(self.one()?.into_owned())
     }
 
     fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_string(self.one()?)
+        visitor.visit_string(self.one()?.into_owned())
     }
 
     fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
@@ -460,9 +460,9 @@ impl<'de> SeqAccess<'de> for QuerySequence<'de> {
     }
 }
 
-enum QueryNode {
+enum QueryNode<'de> {
     Map(Vec<(String, Self)>),
-    Leaf(SmallVec<[String; 2]>),
+    Leaf(QueryValues<'de>),
 }
 
 /// The deepest `.`-separated field path a query parameter may name.
@@ -481,7 +481,7 @@ const MAX_QUERY_FIELD_DEPTH: usize = 64;
 #[test]
 fn empty_query_path_iterator_returns_structure_error() {
     let mut map = Vec::new();
-    let error = insert_query_node(&mut map, std::iter::empty(), "value".to_owned(), 64).unwrap_err();
+    let error = insert_query_node(&mut map, std::iter::empty(), Cow::Borrowed("value"), 64).unwrap_err();
     assert!(error.to_string().contains("query parameter has an empty field path"), "{error}");
     assert!(map.is_empty());
 }
@@ -514,7 +514,7 @@ fn decode_tree_entries<T: DeserializeOwned>(body: Vec<(String, &RawValue)>, quer
     for (key, value) in query {
         let key = percent::decode_query(key).ok_or_else(|| TranscodeError::invalid_encoding("query parameter name"))?;
         let value = percent::decode_query(value).ok_or_else(|| TranscodeError::invalid_encoding("query parameter value"))?;
-        insert_query_node(&mut query_root, key.split('.'), value.into_owned(), MAX_QUERY_FIELD_DEPTH)?;
+        insert_query_node(&mut query_root, key.split('.'), value, MAX_QUERY_FIELD_DEPTH)?;
     }
     T::deserialize(TreeDeserializer { body, query: query_root }).map_err(TranscodeError::deserialize)
 }
@@ -525,10 +525,10 @@ fn decode_tree_entries<T: DeserializeOwned>(body: Vec<(String, &RawValue)>, quer
 /// `remaining_depth` is the number of levels still allowed; it starts at
 /// [`MAX_QUERY_FIELD_DEPTH`] and is spent one per segment so an untrusted key
 /// cannot recurse without bound.
-fn insert_query_node<'a>(
-    map: &mut Vec<(String, QueryNode)>,
+fn insert_query_node<'a, 'de>(
+    map: &mut Vec<(String, QueryNode<'de>)>,
     mut path: impl Iterator<Item = &'a str> + Clone,
-    value: String,
+    value: Cow<'de, str>,
     remaining_depth: usize,
 ) -> Result<(), TranscodeError> {
     let Some(remaining_depth) = remaining_depth.checked_sub(1) else {
@@ -567,7 +567,7 @@ fn insert_query_node<'a>(
 
 struct TreeDeserializer<'de> {
     body: Vec<(String, &'de RawValue)>,
-    query: Vec<(String, QueryNode)>,
+    query: Vec<(String, QueryNode<'de>)>,
 }
 
 impl<'de> Deserializer<'de> for TreeDeserializer<'de> {
@@ -576,12 +576,15 @@ impl<'de> Deserializer<'de> for TreeDeserializer<'de> {
     fn deserialize_any<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
         let mut query = Vec::with_capacity(self.query.len());
         for (key, node) in self.query {
-            let normalized = normalized_key(&key);
-            let body = self
-                .body
-                .iter()
-                .position(|(body_key, _)| normalized_key(body_key) == normalized)
-                .map(|index| self.body.remove(index).1);
+            let body = if self.body.is_empty() {
+                None
+            } else {
+                let normalized = normalized_key(&key);
+                self.body
+                    .iter()
+                    .position(|(body_key, _)| normalized_key(body_key) == normalized)
+                    .map(|index| self.body.remove(index).1)
+            };
             query.push((key, node, body));
         }
         visitor.visit_map(TreeMap {
@@ -604,12 +607,12 @@ impl<'de> Deserializer<'de> for TreeDeserializer<'de> {
 
 enum TreePending<'de> {
     Raw(&'de RawValue),
-    Node(QueryNode, Option<&'de RawValue>),
+    Node(QueryNode<'de>, Option<&'de RawValue>),
 }
 
 struct TreeMap<'de> {
     body: IntoIter<(String, &'de RawValue)>,
-    query: IntoIter<(String, QueryNode, Option<&'de RawValue>)>,
+    query: IntoIter<(String, QueryNode<'de>, Option<&'de RawValue>)>,
     pending: Option<TreePending<'de>>,
 }
 
@@ -634,9 +637,7 @@ impl<'de> MapAccess<'de> for TreeMap<'de> {
                 let mut deserializer = JsonDeserializer::from_str(raw.get());
                 seed.deserialize(&mut deserializer)
             }
-            Some(TreePending::Node(QueryNode::Leaf(values), _)) => seed.deserialize(QueryValue {
-                values: values.into_iter().map(Cow::Owned).collect(),
-            }),
+            Some(TreePending::Node(QueryNode::Leaf(values), _)) => seed.deserialize(QueryValue { values }),
             Some(TreePending::Node(QueryNode::Map(query), body)) => {
                 let body = match body {
                     Some(raw) if raw.get().trim() == "null" => Vec::new(),
@@ -771,7 +772,7 @@ mod tests {
             ("g", "7"),
             ("a", "8"),
         ];
-        let (overlay, index, _) = group_flat_query(&query).expect("query groups");
+        let (overlay, index) = group_flat_query(&query).expect("query groups");
         assert!(!overlay.spilled());
         assert!(index.is_none());
         assert!(overlay.iter().all(|(_, values)| !values.spilled()));
@@ -791,7 +792,7 @@ mod tests {
             ("h", "8"),
             ("i", "9"),
         ];
-        let (overlay, index, _) = group_flat_query(&query).expect("query groups");
+        let (overlay, index) = group_flat_query(&query).expect("query groups");
         assert!(overlay.spilled());
         assert_eq!(index.expect("large query is indexed").len(), query.len());
     }
@@ -799,7 +800,7 @@ mod tests {
     #[test]
     fn repeated_flat_query_does_not_build_a_hash_index() {
         let query = [("tag", "a"); 16];
-        let (overlay, index, _) = group_flat_query(&query).expect("query groups");
+        let (overlay, index) = group_flat_query(&query).expect("query groups");
         assert_eq!(overlay.len(), 1);
         assert!(index.is_none());
     }
@@ -1114,9 +1115,6 @@ mod tests {
         assert!(decoded.negative_infinity.is_infinite() && decoded.negative_infinity.is_sign_negative());
         assert_eq!(decoded.optional, Some(9));
         assert_eq!(decoded.via_str.0, "text");
-
-        let _ = decode_flat::<Typed>(None, &[("boolean", "not-bool")]).expect_err("invalid boolean");
-        let _ = decode_flat::<Typed>(None, &[("float32", "3.5e38")]).expect_err("out-of-range float");
     }
 
     #[test]

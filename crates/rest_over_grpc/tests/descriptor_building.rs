@@ -91,15 +91,22 @@ fn descriptor_with_extension_shape(
     method_doc: Option<&str>,
     message_extension: bool,
 ) -> Vec<u8> {
-    let (descriptor_file, http_file) = http_descriptors(message_extension);
+    let nested = message(
+        "Nested",
+        vec![
+            field("leaf", 1, 9, "", false),
+            field("count", 2, 5, "", false),
+            field("self_ref", 3, 11, ".demo.api.Nested", false),
+        ],
+    );
     api_descriptor(
         annotation,
         client_streaming,
         server_streaming,
         service_doc,
         method_doc,
-        &descriptor_file,
-        &http_file,
+        message_extension,
+        &nested,
     )
 }
 
@@ -163,17 +170,10 @@ fn api_descriptor(
     server_streaming: bool,
     service_doc: Option<&str>,
     method_doc: Option<&str>,
-    descriptor_file: &[u8],
-    http_file: &[u8],
+    message_extension: bool,
+    nested: &[u8],
 ) -> Vec<u8> {
-    let nested = message(
-        "Nested",
-        vec![
-            field("leaf", 1, 9, "", false),
-            field("count", 2, 5, "", false),
-            field("self_ref", 3, 11, ".demo.api.Nested", false),
-        ],
-    );
+    let (descriptor_file, http_file) = http_descriptors(message_extension);
     let mut input = message(
         "Input",
         vec![
@@ -231,7 +231,7 @@ fn api_descriptor(
         text(3, "http.proto"),
         bytes(4, &input),
         bytes(4, &output),
-        bytes(4, &nested),
+        bytes(4, nested),
         bytes(5, &enumeration),
         bytes(6, &service),
         if source_info.is_empty() {
@@ -242,7 +242,31 @@ fn api_descriptor(
         text(12, "proto3"),
     ]
     .concat();
-    [bytes(1, descriptor_file), bytes(1, http_file), bytes(1, &api_file)].concat()
+    [bytes(1, &descriptor_file), bytes(1, &http_file), bytes(1, &api_file)].concat()
+}
+
+#[test]
+fn request_field_conflicts_are_checked_per_message_for_both_spellings() {
+    let decode = |name: &str, json_name: &str| {
+        let mut book = field("book_id", 1, 9, "", false);
+        book.extend(text(10, "record_key"));
+        let mut other = field(name, 2, 9, "", false);
+        other.extend(text(10, json_name));
+        let nested = message("Nested", vec![book, other]);
+        let descriptor = api_descriptor(&annotation(2, "/books", "", ""), false, false, None, None, true, &nested);
+        ServiceDefinition::from_fds(descriptor, &DescriptorOptions::new())
+    };
+
+    // Input and Nested can each have a book_id, and bookid is distinct from bookId.
+    decode("other", "bookid").unwrap();
+    for (name, json_name, key) in [("other", "book_Id", "bookId"), ("record_Key", "other", "recordKey")] {
+        let error = decode(name, json_name).unwrap_err();
+        assert!(error.is_malformed(), "{error}");
+        let detail = error.to_string();
+        for expected in ["GetBook", "demo.api.Nested", "book_id", name, key] {
+            assert!(detail.contains(expected), "{detail}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -609,7 +633,7 @@ fn service_paths_stream_docs_and_empty_generics() {
         (" super::super::Input", "demo :: Input", "super :: super :: super :: Input"),
         (" crate::Input", "crate :: Input", "crate :: Input"),
         ("::external::Input", ":: external :: Input", ":: external :: Input"),
-        ("self::Input", "self :: Input", "super :: Input"),
+        ("self::Input", "demo :: api :: inner :: Input", "super :: Input"),
         ("$crate::Input", "$ crate :: Input", "$ crate :: Input"),
     ] {
         let mut service = ServiceDefinition::new("BookService", Some("first\nsecond\n".into()));
@@ -622,7 +646,7 @@ fn service_paths_stream_docs_and_empty_generics() {
         service.add_server_streaming_method(rule, request, "Output", Some("stream first\nstream second".into()));
         service.add_method(
             HttpRule::new("Unary", HttpMethod::POST, PathTemplate::parse("/", Grammar::default()).unwrap()),
-            "Input",
+            "UnaryInput",
             "Output",
             None,
         );

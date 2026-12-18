@@ -3,11 +3,11 @@
 
 //! Custom request-body handling by calling the generated `transcode` directly.
 //!
-//! The `serve_http` / `RestService` adapters keep body handling simple: they
-//! buffer the whole body (with only an optional `RestService::with_max_body_bytes`
-//! size cap) and return an `http::Response<RestBody>` carrying just a status and
-//! content type. When you need an HTTP-level check before transcoding (like
-//! a `415`), a custom over-limit response body, or a cross-cutting response
+//! The `serve_http` / `RestService` adapters buffer request bodies up to
+//! `DEFAULT_MAX_BODY_BYTES` (1 MiB) by default. They enforce the limit as
+//! chunks arrive and preserve handler response headers. When you need an
+//! HTTP-level check before transcoding (like a `415`), a custom over-limit
+//! response body, or a cross-cutting response
 //! header, own the body step yourself: read the bytes under your own policy,
 //! call the generated `transcode` with them, then build your own response.
 //!
@@ -22,7 +22,7 @@
 //! ```
 
 use bytes::Bytes;
-use http::header::CONTENT_TYPE;
+use http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE};
 use http::{HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use rest_over_grpc::transcoding::{Transcode, TranscodeResponse};
@@ -52,12 +52,11 @@ async fn handle(library: &Transcoder<InMemoryLibrary>, request: Request<Full<Byt
         return json(StatusCode::INTERNAL_SERVER_ERROR, br#"{"error":"unexpected streaming response"}"#);
     };
 
-    Response::builder()
-        .status(response.status())
-        .header(CONTENT_TYPE, response.content_type().clone())
-        .header("access-control-allow-origin", "*")
-        .body(response.into_body())
-        .expect("response builds")
+    let mut response = response.into_http();
+    response
+        .headers_mut()
+        .insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    response
 }
 
 /// Collects a body, failing if it exceeds `max`.
@@ -75,9 +74,10 @@ async fn read_capped(body: Full<Bytes>, max: usize) -> Result<Bytes, TooLarge> {
 }
 
 fn is_json(value: Option<&HeaderValue>) -> bool {
-    value
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("application/json"))
+    value.and_then(|value| value.to_str().ok()).is_some_and(|value| {
+        let media_type = value.split_once(';').map_or(value, |(media_type, _)| media_type);
+        media_type.trim().eq_ignore_ascii_case("application/json")
+    })
 }
 
 fn json(status: StatusCode, body: &[u8]) -> Response<Vec<u8>> {
@@ -131,5 +131,45 @@ async fn main() {
             response.status(),
             String::from_utf8_lossy(response.body())
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http::header::{ETAG, LOCATION};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn read_preserves_etag_alongside_cors_header() {
+        let library = Transcoder::new(InMemoryLibrary);
+        let request = Request::get("/v1/shelves/history").body(Full::new(Bytes::new())).unwrap();
+        let response = handle(&library, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[ETAG], "\"shelf-v1\"");
+        assert_eq!(response.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    }
+
+    #[tokio::test]
+    async fn create_accepts_only_json_and_preserves_location() {
+        let library = Transcoder::new(InMemoryLibrary);
+        for (content_type, expected) in [
+            (Some("application/json; charset=utf-8"), StatusCode::OK),
+            (Some("Application/JSON"), StatusCode::OK),
+            (None, StatusCode::UNSUPPORTED_MEDIA_TYPE),
+            (Some("application/jsonp"), StatusCode::UNSUPPORTED_MEDIA_TYPE),
+        ] {
+            let mut request = Request::post("/v1/shelves");
+            if let Some(value) = content_type {
+                request = request.header(CONTENT_TYPE, value);
+            }
+            let request = request.body(Full::new(Bytes::from_static(br#"{"theme":"mystery"}"#))).unwrap();
+            let response = handle(&library, request).await;
+            assert_eq!(response.status(), expected, "{content_type:?}");
+            if expected == StatusCode::OK {
+                assert_eq!(response.headers()[LOCATION], "/v1/shelves/created");
+                assert_eq!(response.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+            }
+        }
     }
 }
