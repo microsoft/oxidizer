@@ -47,7 +47,7 @@ pub mod ext {
 /// Provides boxed-future traits and zero-allocation steady-state handles for
 /// [`Read`] and [`Write`].
 pub mod dynamic {
-    pub use crate::dyn_io::{BoxFuture, DynRead, DynReadWrite, DynReader, DynStream, DynWrite, DynWriter};
+    pub use crate::dyn_io::{DynRead, DynReadWrite, DynReader, DynStream, DynWrite, DynWriter};
 }
 
 /// Adapters integrating [`Read`] with the `futures` ecosystem.

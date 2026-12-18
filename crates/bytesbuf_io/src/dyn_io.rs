@@ -28,9 +28,6 @@ use bytesbuf::{BytesBuf, BytesView};
 
 use crate::{Error, Read, Write};
 
-/// Boxed `Send` future returned by [`DynRead`] and [`DynWrite`].
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
 #[inline]
 fn wrap_error<E: std::error::Error + Send + Sync + 'static>(err: E) -> Error {
     let any: &dyn Any = &err;
@@ -52,13 +49,19 @@ fn wrap_error<E: std::error::Error + Send + Sync + 'static>(err: E) -> Error {
 /// Automatically implemented for every `T: Read + Send`.
 pub trait DynRead: Debug + Send {
     /// Dynamically dispatched equivalent of [`Read::read_at_most_into`].
-    fn read_at_most_into_dyn(&mut self, len: usize, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf), Error>>;
+    #[expect(clippy::type_complexity, reason = "explicit boxed future avoids exporting a BoxFuture alias")]
+    fn read_at_most_into_dyn(
+        &mut self,
+        len: usize,
+        into: BytesBuf,
+    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf), Error>> + Send + '_>>;
 
     /// Dynamically dispatched equivalent of [`Read::read_more_into`].
-    fn read_more_into_dyn(&mut self, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf), Error>>;
+    #[expect(clippy::type_complexity, reason = "explicit boxed future avoids exporting a BoxFuture alias")]
+    fn read_more_into_dyn(&mut self, into: BytesBuf) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf), Error>> + Send + '_>>;
 
     /// Dynamically dispatched equivalent of [`Read::read_any`].
-    fn read_any_dyn(&mut self) -> BoxFuture<'_, Result<BytesBuf, Error>>;
+    fn read_any_dyn(&mut self) -> Pin<Box<dyn Future<Output = Result<BytesBuf, Error>> + Send + '_>>;
 }
 
 /// Dyn-compatible counterpart to [`Write`].
@@ -67,7 +70,7 @@ pub trait DynRead: Debug + Send {
 /// Automatically implemented for every `T: Write + Send`.
 pub trait DynWrite: Debug + Send {
     /// Dynamically dispatched equivalent of [`Write::write`].
-    fn write_dyn(&mut self, data: BytesView) -> BoxFuture<'_, Result<(), Error>>;
+    fn write_dyn(&mut self, data: BytesView) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>>;
 }
 
 /// Combined dyn-compatible [`DynRead`] + [`DynWrite`] trait object.
@@ -81,24 +84,28 @@ impl<T: DynRead + DynWrite + ?Sized> DynReadWrite for T {}
 
 impl<T: Read + Send> DynRead for T {
     #[inline]
-    fn read_at_most_into_dyn(&mut self, len: usize, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf), Error>> {
+    fn read_at_most_into_dyn(
+        &mut self,
+        len: usize,
+        into: BytesBuf,
+    ) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf), Error>> + Send + '_>> {
         Box::pin(async move { self.read_at_most_into(len, into).await.map_err(wrap_error) })
     }
 
     #[inline]
-    fn read_more_into_dyn(&mut self, into: BytesBuf) -> BoxFuture<'_, Result<(usize, BytesBuf), Error>> {
+    fn read_more_into_dyn(&mut self, into: BytesBuf) -> Pin<Box<dyn Future<Output = Result<(usize, BytesBuf), Error>> + Send + '_>> {
         Box::pin(async move { self.read_more_into(into).await.map_err(wrap_error) })
     }
 
     #[inline]
-    fn read_any_dyn(&mut self) -> BoxFuture<'_, Result<BytesBuf, Error>> {
+    fn read_any_dyn(&mut self) -> Pin<Box<dyn Future<Output = Result<BytesBuf, Error>> + Send + '_>> {
         Box::pin(async move { self.read_any().await.map_err(wrap_error) })
     }
 }
 
 impl<T: Write + Send> DynWrite for T {
     #[inline]
-    fn write_dyn(&mut self, data: BytesView) -> BoxFuture<'_, Result<(), Error>> {
+    fn write_dyn(&mut self, data: BytesView) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>> {
         Box::pin(async move { self.write(data).await.map_err(wrap_error) })
     }
 }
