@@ -7,7 +7,7 @@
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/arty/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/arty/favicon.ico")]
 
-//! Mio readiness integration for the Arty asynchronous runtime.
+//! `arty_mio` implements an I/O subsystem for the Arty asynchronous runtime using the Mio I/O API.
 //!
 //! `arty_mio` is a low-level building block intended to sit behind higher-level
 //! I/O endpoints rather than be called directly by application tasks. It

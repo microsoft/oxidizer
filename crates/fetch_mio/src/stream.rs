@@ -39,7 +39,7 @@ pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
     fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
 }
 
-/// Bridges an Arty Mio TCP registration to Hyper's asynchronous I/O.
+/// Bridges an `arty_mio` TCP registration to Hyper's asynchronous I/O.
 ///
 /// The stream implements [`Read`](https://docs.rs/hyper/latest/hyper/rt/trait.Read.html),
 /// [`Write`](https://docs.rs/hyper/latest/hyper/rt/trait.Write.html) (including

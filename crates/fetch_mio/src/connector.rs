@@ -14,7 +14,6 @@ use std::time::Duration;
 use arty::io::ContextHandle;
 use arty::task::{JoinError, Scheduler};
 use arty_mio::{MioContext, Registered};
-use fetch_options::SocketOptions;
 use http::uri::Scheme;
 use http_extensions::{HttpError, Result};
 use layered::Service;
@@ -62,7 +61,8 @@ const MAX_INTERRUPT_RETRIES: u8 = 64;
 /// clock for subsequent connections. Relocation lazily initializes the
 /// destination worker's driver if needed, but does not move existing streams.
 ///
-/// [`MioConnectorOptions`] supplies socket settings. Unset settings keep the
+/// Every outbound connection enables `TCP_NODELAY`. [`MioConnectorOptions`]
+/// supplies optional receive and send buffer sizes. Unset buffer sizes keep the
 /// operating-system defaults.
 ///
 /// [`Service`]: https://docs.rs/layered/latest/layered/trait.Service.html
@@ -75,19 +75,21 @@ pub struct MioConnector {
     scheduler: Scheduler,
     /// Schedules delays between connection attempts.
     clock: Clock,
-    /// Supplies settings for outbound sockets.
+    /// Supplies buffer sizes for outbound sockets.
     // Options are plain configuration and have no thread affinity.
     #[thread_aware(skip)]
     options: MioConnectorOptions,
 }
 
 impl MioConnector {
-    /// Creates a connector from worker-owned runtime services and socket options.
+    /// Creates a connector from worker-owned runtime services and options.
     ///
     /// The connector retains the supplied `ContextHandle<MioContext>`,
     /// [`Scheduler`](https://docs.rs/arty/latest/arty/task/struct.Scheduler.html),
     /// and [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html). Obtain
     /// these values on the worker where the connector and its streams will run.
+    /// Every outbound connection enables `TCP_NODELAY`. Unset buffer sizes keep
+    /// their operating-system defaults.
     ///
     /// # Examples
     ///
@@ -126,7 +128,8 @@ impl Service<BaseUri> for MioConnector {
     ///
     /// Both supported schemes return an unencrypted stream. Dropping this future
     /// stops later local dialing, but does not cancel a blocking lookup that has
-    /// already started.
+    /// already started. The successful outbound connection always enables
+    /// `TCP_NODELAY`; unset buffer sizes keep their operating-system defaults.
     ///
     /// # Errors
     ///
@@ -140,7 +143,7 @@ impl Service<BaseUri> for MioConnector {
         let port = input.try_effective_port()?;
         let dialer = MioDialer {
             context: &self.context,
-            options: self.options.socket,
+            options: &self.options,
         };
         // #[gamma::skip(call.replace_with_default, call_result.default, reason = "Defaulting the optional IP parse follows blocking DNS to the same numeric SocketAddr; this mutation preserves behavior but defeats the intended allocation-free fast path.")]
         if let Some(ip) = parse_ip_literal(input.host()) {
@@ -162,39 +165,67 @@ impl Service<BaseUri> for MioConnector {
 
 /// Configures outbound connections made by [`MioConnector`].
 ///
-/// Every setting starts unset. An unset setting keeps the operating-system TCP
-/// default.
+/// Outbound connections always enable `TCP_NODELAY`. Both buffer sizes start
+/// unset. An unset buffer size keeps the operating-system default.
 ///
 /// # Examples
 ///
 /// ```
 /// use fetch_mio::MioConnectorOptions;
-/// use fetch_options::SocketOptions;
 ///
-/// let options = MioConnectorOptions::default().socket(SocketOptions::default().no_delay(true));
+/// let options = MioConnectorOptions::default()
+///     .receive_buffer_size(32_768)
+///     .send_buffer_size(65_536);
 /// ```
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct MioConnectorOptions {
-    /// Socket settings applied to outbound connections.
-    pub socket: SocketOptions,
+    /// Size of the kernel receive buffer (`SO_RCVBUF`), in bytes.
+    ///
+    /// `None` keeps the operating-system default.
+    pub receive_buffer_size: Option<u32>,
+    /// Size of the kernel send buffer (`SO_SNDBUF`), in bytes.
+    ///
+    /// `None` keeps the operating-system default.
+    pub send_buffer_size: Option<u32>,
 }
 
 impl MioConnectorOptions {
-    /// Replaces the socket settings for outbound connections.
+    /// Sets the receive buffer size while `TCP_NODELAY` stays enabled.
+    ///
+    /// The kernel receive buffer uses `SO_RCVBUF`; the size is in bytes. `None`
+    /// keeps the operating-system default.
     ///
     /// # Examples
     ///
     /// ```
     /// use fetch_mio::MioConnectorOptions;
-    /// use fetch_options::SocketOptions;
     ///
-    /// let options = MioConnectorOptions::default().socket(SocketOptions::default().no_delay(true));
+    /// let options = MioConnectorOptions::default().receive_buffer_size(32_768);
     /// ```
     #[must_use]
     #[inline]
-    pub fn socket(mut self, socket: SocketOptions) -> Self {
-        self.socket = socket;
+    pub fn receive_buffer_size(mut self, size: impl Into<Option<u32>>) -> Self {
+        self.receive_buffer_size = size.into();
+        self
+    }
+
+    /// Sets the send buffer size while `TCP_NODELAY` stays enabled.
+    ///
+    /// The kernel send buffer uses `SO_SNDBUF`; the size is in bytes. `None`
+    /// keeps the operating-system default.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fetch_mio::MioConnectorOptions;
+    ///
+    /// let options = MioConnectorOptions::default().send_buffer_size(65_536);
+    /// ```
+    #[must_use]
+    #[inline]
+    pub fn send_buffer_size(mut self, size: impl Into<Option<u32>>) -> Self {
+        self.send_buffer_size = size.into();
         self
     }
 }
@@ -473,8 +504,8 @@ where
 struct MioDialer<'a> {
     /// Registers attempted sockets with the worker driver.
     context: &'a MioContext,
-    /// Socket settings copied into each attempt.
-    options: SocketOptions,
+    /// Buffer settings borrowed for each attempt.
+    options: &'a MioConnectorOptions,
 }
 
 impl<'context> Dialer for MioDialer<'context> {
@@ -497,8 +528,8 @@ impl<'context> Dialer for MioDialer<'context> {
 struct MioConnectFuture<'a> {
     /// Target address.
     address: SocketAddr,
-    /// Settings staged around registration.
-    options: SocketOptions,
+    /// Buffer settings staged around registration.
+    options: &'a MioConnectorOptions,
     /// Carries registration ownership through the attempt.
     state: MioConnectState<'a>,
 }
@@ -541,7 +572,7 @@ impl Future for MioConnectFuture<'_> {
             }
         }
 
-        Poll::Ready(finish_connection(registration, this.address, this.options.no_delay))
+        Poll::Ready(finish_connection(registration, this.address))
     }
 }
 
@@ -553,7 +584,7 @@ impl Future for MioConnectFuture<'_> {
 fn start_connection(
     context: &MioContext,
     address: SocketAddr,
-    options: SocketOptions,
+    options: &MioConnectorOptions,
 ) -> std::result::Result<Registered<TcpStream>, AttemptFailure> {
     // #[gamma::skip(try.propagate_to_unwrap, reason = "The OS controls immediate TCP connect failures and provides no deterministic fault injection.")]
     let stream = TcpStream::connect(address).map_err(|error| AttemptFailure::from_io(address, AttemptPhase::Connect, error))?;
@@ -568,24 +599,18 @@ fn start_connection(
 ///
 /// Ref: `docs/implementation.md`, "Socket option staging and nonblocking
 /// connect completion".
-fn finish_connection(
-    registration: Registered<TcpStream>,
-    address: SocketAddr,
-    no_delay: Option<bool>,
-) -> std::result::Result<MioStream, AttemptFailure> {
-    if let Some(no_delay) = no_delay {
-        registration
-            .source()
-            .map_err(registration_closed)
-            .and_then(|source| source.set_nodelay(no_delay))
-            .map_err(|error| AttemptFailure::from_socket_option(address, SocketOptionFailure::no_delay(no_delay, error)))?;
-    }
+fn finish_connection(registration: Registered<TcpStream>, address: SocketAddr) -> std::result::Result<MioStream, AttemptFailure> {
+    registration
+        .source()
+        .map_err(registration_closed)
+        .and_then(|source| source.set_nodelay(true))
+        .map_err(|error| AttemptFailure::from_socket_option(address, SocketOptionFailure::no_delay(error)))?;
 
     Ok(MioStream::new(registration))
 }
 
 /// Applies configured socket buffer sizes.
-fn apply_buffer_options(stream: &TcpStream, options: SocketOptions) -> std::result::Result<(), SocketOptionFailure> {
+fn apply_buffer_options(stream: &TcpStream, options: &MioConnectorOptions) -> std::result::Result<(), SocketOptionFailure> {
     let stream = SockRef::from(stream);
     apply_buffer_options_with(
         options,
@@ -596,7 +621,7 @@ fn apply_buffer_options(stream: &TcpStream, options: SocketOptions) -> std::resu
 
 /// Applies configured buffer sizes through injected operations.
 fn apply_buffer_options_with(
-    options: SocketOptions,
+    options: &MioConnectorOptions,
     set_recv: impl FnOnce(usize) -> io::Result<()>,
     set_send: impl FnOnce(usize) -> io::Result<()>,
 ) -> std::result::Result<(), SocketOptionFailure> {
@@ -1497,12 +1522,12 @@ mod tests {
 
     #[test]
     fn buffer_options_pass_exact_sizes_and_propagate_errors() {
-        let options = SocketOptions::default().receive_buffer_size(8_192).send_buffer_size(16_384);
+        let options = MioConnectorOptions::default().receive_buffer_size(8_192).send_buffer_size(16_384);
         let receive = RefCell::new(None);
         let send = RefCell::new(None);
 
         apply_buffer_options_with(
-            options,
+            &options,
             |size| {
                 receive.replace(Some(size));
                 Ok::<(), io::Error>(())
@@ -1519,7 +1544,7 @@ mod tests {
 
         let receive_error = io::Error::new(io::ErrorKind::PermissionDenied, "receive option failed");
         let error = apply_buffer_options_with(
-            options,
+            &options,
             |size| {
                 assert_eq!(size, 8_192);
                 Err(receive_error)
@@ -1536,7 +1561,7 @@ mod tests {
 
         let send_error = io::Error::new(io::ErrorKind::InvalidInput, "send option failed");
         let error = apply_buffer_options_with(
-            options,
+            &options,
             |size| {
                 assert_eq!(size, 8_192);
                 Ok(())
@@ -1560,15 +1585,12 @@ mod tests {
     async fn configured_socket_options_reach_the_registered_socket(context: arty::task::Context) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let options = SocketOptions::default()
-            .no_delay(true)
-            .receive_buffer_size(32_768)
-            .send_buffer_size(65_536);
+        let options = MioConnectorOptions::default().receive_buffer_size(32_768).send_buffer_size(65_536);
         let connector = MioConnector::new(
             context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap(),
             context.scheduler().clone(),
             context.clock().clone(),
-            MioConnectorOptions::default().socket(options),
+            options,
         );
         let stream = connector.execute(format!("http://{address}/").parse().unwrap()).await.unwrap();
         let baseline = StdTcpStream::connect(address).unwrap();
@@ -1590,14 +1612,49 @@ mod tests {
     }
 
     #[arty::test]
+    #[cfg_attr(miri, ignore = "socket option queries use operating-system APIs")]
+    async fn default_connector_enables_tcp_nodelay(context: arty::task::Context) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let connector = MioConnector::new(
+            context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap(),
+            context.scheduler().clone(),
+            context.clock().clone(),
+            MioConnectorOptions::default(),
+        );
+
+        let stream = connector.execute(format!("http://{address}/").parse().unwrap()).await.unwrap();
+
+        assert!(stream.tcp_stream().nodelay().unwrap());
+    }
+
+    #[test]
+    fn connector_options_preserve_and_clear_buffer_sizes() {
+        let options = MioConnectorOptions::default().receive_buffer_size(32_768).send_buffer_size(65_536);
+        assert_eq!(options.receive_buffer_size, Some(32_768));
+        assert_eq!(options.send_buffer_size, Some(65_536));
+
+        let cleared_receive = options.clone().receive_buffer_size(None);
+        assert_eq!(cleared_receive.receive_buffer_size, None);
+        assert_eq!(cleared_receive.send_buffer_size, Some(65_536));
+
+        let cleared_send = options.send_buffer_size(None);
+        assert_eq!(cleared_send.receive_buffer_size, Some(32_768));
+        assert_eq!(cleared_send.send_buffer_size, None);
+
+        assert_eq!(cleared_receive.send_buffer_size(None), MioConnectorOptions::default());
+    }
+
+    #[arty::test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     async fn detached_context_completes_with_registration_failure(context: arty::task::Context) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let io = MioContext::new(MioOptions::default());
+        let options = MioConnectorOptions::default();
         let mut future = Box::pin(MioConnectFuture {
             address,
-            options: SocketOptions::default(),
+            options: &options,
             state: MioConnectState::Start(&io),
         });
 
@@ -1609,9 +1666,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "MioConnectFuture was polled after it returned Ready")]
     fn completed_mio_connect_future_panics_on_another_poll() {
+        let options = MioConnectorOptions::default();
         let mut future = Box::pin(MioConnectFuture {
             address: "192.0.2.1:443".parse().unwrap(),
-            options: SocketOptions::default(),
+            options: &options,
             state: MioConnectState::Done,
         });
 
@@ -1626,12 +1684,12 @@ mod tests {
         let registration = context.register(source, Interest::WRITABLE).unwrap();
         driver.shutdown().unwrap();
 
-        let error = finish_connection(registration, "192.0.2.1:443".parse().unwrap(), Some(true)).unwrap_err();
+        let error = finish_connection(registration, "192.0.2.1:443".parse().unwrap()).unwrap_err();
 
         assert_eq!(error.phase(), &AttemptPhase::SocketOption);
         let cause = error.source().unwrap().downcast_ref::<SocketOptionFailure>().unwrap();
         assert_eq!(cause.kind(), SocketOptionKind::NoDelay);
-        assert_eq!(cause.value(), SocketOptionValue::Enabled(true));
+        assert_eq!(cause.value(), SocketOptionValue::Enabled);
         assert_eq!(
             cause.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
             io::ErrorKind::BrokenPipe
