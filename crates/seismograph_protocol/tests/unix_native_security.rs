@@ -26,6 +26,7 @@ fn scoped_native_registry_uses_secure_creation_and_exact_discovery() {
     fs::set_permissions(temporary.path(), permissions).unwrap();
     let io = MonitorIo::new_native_in(temporary.path().to_owned());
     let directory = seismograph_protocol::discovery::Directory::current(&io).unwrap();
+    assert!(directory.path().starts_with(temporary.path()));
     assert_eq!(fs::metadata(directory.path()).unwrap().permissions().mode() & 0o777, 0o700);
     let discovered = seismograph_protocol::discovery::directories(&io)
         .unwrap()
