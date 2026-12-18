@@ -5,8 +5,8 @@
 //!
 //! Uses [`bytesbuf`] and [`bytesbuf_io`] buffers and traits across four modules:
 //!
-//! - [`net`] — [`TcpListener`](net::TcpListener), [`TcpStream`](net::TcpStream),
-//!   [`UdpSocket`](net::UdpSocket), split halves, and pipelined concurrent readers.
+//! - [`net`] — [`net::TcpListener`], [`net::TcpStream`], [`net::UdpSocket`], split halves, and
+//!   pipelined concurrent readers.
 //! - [`fs`] — [`File`](fs::File), [`OpenOptions`](fs::OpenOptions), and [`DirectIo`](fs::DirectIo).
 //! - [`config`] — optional startup backend and slab configuration ([`configure`](config::configure)).
 //! - [`pool`] — [`PinnedSlabPool`](pool::PinnedSlabPool) and [`RecvPool`](pool::RecvPool).

@@ -1140,17 +1140,22 @@ impl RioUdpSocket {
     pub(crate) async fn recv_from(&mut self) -> io::Result<(BytesView, SocketAddr)> {
         self.refill_free_slots();
         if self.preposted.is_empty() {
+            if self.free_addr_slots.is_empty() {
+                return Err(io::Error::other("RIO UDP socket has no available receive address slots"));
+            }
+            // Acquire the buffer BEFORE popping an address slot so canceling/dropping
+            // this future while awaiting a slab buffer never leaks an address slot.
+            let buf = self.recv_pool.acquire_buf_async().await;
             let slot = self
                 .free_addr_slots
                 .pop()
                 .ok_or_else(|| io::Error::other("RIO UDP socket has no available receive address slots"))?;
-            let buf = self.recv_pool.acquire_buf_async().await;
             if let Err(err) = self.post_recv_slot_with_buf(slot, buf) {
                 self.free_addr_slots.push(slot);
                 return Err(err);
             }
         }
-        // Poll the front pre-posted entry IN PLACE so dropping/cancelling this future
+        // Poll the front pre-posted entry IN PLACE so dropping/canceling this future
         // leaves the pending `RIOReceiveEx` intact on the socket instead of leaking a slot.
         let res = {
             let front = self.preposted.front_mut().expect("preposted ensured non-empty above");

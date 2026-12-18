@@ -962,11 +962,14 @@ impl IoRingFile {
     }
 
     pub(crate) async fn read_into_slab(&self, offset: u64, len: usize) -> io::Result<BytesBuf> {
-        let mut buf = self
-            .engine
-            .recv_pool
-            .try_acquire_buf()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "shared PinnedSlabPool exhausted"))?;
+        if len == 0 {
+            return Ok(BytesBuf::new());
+        }
+        let Some(mut buf) = self.engine.recv_pool.try_acquire_buf() else {
+            let want = len.min(self.engine.recv_pool.slot_size());
+            let (_, buf) = self.read_at(offset, want, BytesBuf::with_capacity(want)).await?;
+            return Ok(buf);
+        };
         let want = len.min(buf.remaining_capacity());
         if want == 0 {
             return Ok(buf);

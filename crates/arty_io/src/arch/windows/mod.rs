@@ -1640,7 +1640,7 @@ const RIO_WAITING: u8 = 2;
 const RIO_COMPLETED: u8 = 3;
 
 /// RAII guard for raw Winsock `SOCKET` handles during async `AcceptEx`/`ConnectEx` setup
-/// so cancelling or dropping the future never leaks the underlying socket handle.
+/// so canceling or dropping the future never leaks the underlying socket handle.
 pub(crate) struct SocketGuard(Option<SOCKET>);
 
 impl SocketGuard {

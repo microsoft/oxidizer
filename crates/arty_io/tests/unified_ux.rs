@@ -745,6 +745,71 @@ fn rio_udp_rejects_oversized_datagram_and_survives_recv_cancellation() {
 
 #[cfg(windows)]
 #[test]
+fn ioring_file_read_falls_back_when_single_slot_rx_pool_is_retained() {
+    let runtime = Runtime::builder().build().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("single-slot.bin");
+    std::fs::write(&path, b"first-half|second-half").unwrap();
+
+    runtime
+        .scheduler()
+        .block_on(move |cx| async move {
+            configure(&cx, IoConfig::new().file(FileBackend::IoRing).rx_slab_pool(4096, 1)).unwrap();
+
+            let file = File::open(&cx, &path, OpenOptions::new().read(true)).unwrap();
+            // Retain the first read result (holding the single registered RX slab slot).
+            let first = file.read_at(0, 10).await.unwrap();
+            assert_eq!(first.to_vec(), b"first-half");
+
+            // Second read while the pool is exhausted must fall back cleanly rather than WouldBlock.
+            let second = file.read_at(11, 11).await.unwrap();
+            assert_eq!(second.to_vec(), b"second-half");
+            drop(first);
+        })
+        .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn rio_udp_canceled_acquire_buf_does_not_leak_addr_slots() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            configure(&cx, IoConfig::new().net(NetBackend::Rio).rx_slab_pool(4096, 1)).unwrap();
+
+            let mut rx = UdpSocket::bind(&cx, localhost_any()).unwrap();
+            let mut tx = UdpSocket::bind(&cx, localhost_any()).unwrap();
+            let rx_addr = rx.local_addr().unwrap();
+
+            // Receive one datagram and retain it so the 1-slot RX pool is exhausted and no
+            // receive is preposted on `rx`.
+            tx.send_to(BytesView::from_static(b"hold-slot"), rx_addr).await.unwrap();
+            let held = rx.recv_from().await.unwrap().0;
+            assert_eq!(held.to_vec(), b"hold-slot");
+
+            // Repeatedly poll and cancel `recv_from()` while `acquire_buf_async()` is pending;
+            // address slots must not be popped or leaked across cancellations.
+            for _ in 0..24 {
+                let mut fut = std::pin::pin!(rx.recv_from());
+                let mut tcx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(fut.as_mut().poll(&mut tcx).is_pending());
+            }
+
+            // Releasing the retained buffer lets a subsequent receive post cleanly and receive.
+            drop(held);
+            let mut recv_fut = std::pin::pin!(rx.recv_from());
+            let mut tcx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(recv_fut.as_mut().poll(&mut tcx).is_pending());
+            tx.send_to(BytesView::from_static(b"after-many-cancels"), rx_addr).await.unwrap();
+            let (pkt, _) = recv_fut.await.unwrap();
+            assert_eq!(pkt.to_vec(), b"after-many-cancels");
+        })
+        .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_file_open_rejects_interior_nul_without_truncating_prefix() {
     let runtime = Runtime::builder().build().unwrap();
     let dir = tempfile::tempdir().unwrap();
