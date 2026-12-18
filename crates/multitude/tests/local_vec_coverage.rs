@@ -8,8 +8,6 @@
 #![allow(clippy::std_instead_of_core, reason = "integration tests use std test facilities")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-mod common;
-
 use core::borrow::{Borrow, BorrowMut};
 use core::cmp::Ordering;
 use core::ops::Bound;
@@ -24,6 +22,7 @@ use std::rc::Rc;
 use common::FailingAllocator;
 use multitude::vec::{LocalCollectIn as _, LocalFromIteratorIn, LocalVec};
 use multitude::{LocalArena, LocalFromIn as _};
+use multitude_testing as common;
 
 fn panic_message(f: impl FnOnce()) -> String {
     let payload = catch_unwind(AssertUnwindSafe(f)).unwrap_err();

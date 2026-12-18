@@ -15,6 +15,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use multitude::{Arena, Box};
+use multitude_testing as common;
 
 trait AmbiguousIfClone<A> {
     fn probe() {}
