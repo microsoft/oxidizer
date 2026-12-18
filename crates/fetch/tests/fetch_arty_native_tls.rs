@@ -9,17 +9,17 @@
 
 testing_aids::init_tracing!();
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arty::task::Context;
 use bytesbuf::mem::GlobalPool;
 use fetch::arty::ArtyDeps;
 use fetch::tls::TlsOptions;
-use fetch::{HttpClient, StatusCode};
+use fetch::{HttpClient, StatusCode, Version};
 use observed::Sink;
 use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -29,6 +29,70 @@ use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 /// The name appears in the self-signed certificate's Subject Alternative Name and in the client's
 /// `server_name_override`, so TLS hostname verification works against the loopback IP endpoint.
 const SERVER_NAME: &str = "arty-native-tls.example.test";
+/// Gives a loopback worker enough time to start and finish under load.
+const WORKER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bounds a complete TLS handshake and header exchange while allowing loaded workers to progress.
+const MAX_EXCHANGE_DURATION: Duration = Duration::from_secs(10);
+/// Limits scripted request headers so a peer cannot grow the fixture buffer without bound.
+const MAX_REQUEST_HEADER_BYTES: usize = 64 * 1_024;
+/// Limits cleanup polling latency without consuming meaningful CPU time.
+const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Enforces one absolute deadline across every socket read and write.
+struct DeadlineStream {
+    /// Carries the accepted connection whose operation timeout is updated before each operation.
+    inner: TcpStream,
+    /// Defines the end of the complete TLS and HTTP exchange budget.
+    deadline: Instant,
+}
+
+impl DeadlineStream {
+    /// Wraps an accepted socket with a fresh complete-exchange deadline.
+    fn new(inner: TcpStream) -> Self {
+        Self {
+            inner,
+            deadline: Instant::now().checked_add(MAX_EXCHANGE_DURATION).unwrap(),
+        }
+    }
+
+    /// Returns the positive time left before the complete exchange must stop.
+    fn remaining(&self) -> io::Result<Duration> {
+        match self.deadline.checked_duration_since(Instant::now()) {
+            Some(remaining) if !remaining.is_zero() => Ok(remaining),
+            _ => Err(io::Error::from(io::ErrorKind::TimedOut)),
+        }
+    }
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let timeout = self.remaining()?;
+        self.inner.set_read_timeout(Some(timeout))?;
+        self.inner.read(buf)
+    }
+}
+
+impl Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let timeout = self.remaining()?;
+        self.inner.set_write_timeout(Some(timeout))?;
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let timeout = self.remaining()?;
+        self.inner.set_write_timeout(Some(timeout))?;
+        self.inner.flush()
+    }
+}
+
+#[cfg(all(feature = "native-tls", not(feature = "rustls")))]
+#[cfg_attr(miri, ignore = "native tests cover platform TLS initialization")]
+#[arty::test]
+async fn arty_native_tls_automatic_backend_builds(context: Context) {
+    let _client = HttpClient::new_arty(&context);
+    let _client = HttpClient::builder_arty(&context).build();
+}
 
 #[cfg_attr(miri, ignore = "native tests cover OS sockets, Mio I/O, and platform TLS initialization")]
 #[arty::test]
@@ -41,7 +105,7 @@ async fn arty_transport_uses_explicit_native_tls(context: Context) {
         .build();
     let client = HttpClient::builder_arty(ArtyDeps::from_context(&context, GlobalPool::new(), Sink::noop()))
         .tls_options(tls)
-        .supported_http_versions(&[http::Version::HTTP_11])
+        .supported_http_versions(&[Version::HTTP_11])
         .build();
 
     let response = client.get(format!("https://{endpoint}/secure")).fetch().await.unwrap();
@@ -66,13 +130,13 @@ struct LoopbackTlsServer {
 
 /// Shares cleanup state between `serve_one_tls` and [`LoopbackTlsServer::drop`] under a `Mutex`.
 ///
-/// Holding the lock prevents the worker from storing a socket or starting a TLS handshake after
-/// `Drop` sets `stopped`. This ensures that `Drop` either shuts down an active socket or wakes
-/// `accept` cleanly.
+/// The lock serializes socket registration with cleanup. Once cleanup sets `stopped`, a worker
+/// cannot register a socket. Cleanup either takes a previously registered clone and shuts it down
+/// outside the lock or leaves the bounded `accept` loop to observe `stopped`.
 struct LoopbackState {
-    /// Stops a worker that wakes from `accept` during cleanup from starting a TLS handshake.
+    /// Prevents a worker from registering a socket after cleanup begins.
     stopped: bool,
-    /// Holds a clone of the accepted client socket so `Drop` can interrupt TLS or request I/O.
+    /// Holds a clone of the accepted client socket so cleanup can interrupt TLS or request I/O.
     connection: Option<TcpStream>,
 }
 
@@ -95,6 +159,7 @@ impl LoopbackTlsServer {
         configuration.alpn_protocols = vec![b"http/1.1".to_vec()];
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(LoopbackState {
             stopped: false,
@@ -136,26 +201,18 @@ impl Drop for LoopbackTlsServer {
             return;
         };
 
-        if thread.is_finished() {
-            _ = thread.join();
-            return;
-        }
-
         let Ok(mut state) = self.state.lock() else {
             return;
         };
         state.stopped = true;
-        if let Some(connection) = state.connection.take() {
-            _ = connection.shutdown(Shutdown::Both);
-            drop(state);
-            _ = thread.join();
-            return;
-        }
+        let connection = state.connection.take();
         drop(state);
 
-        // A successful loopback connection wakes a worker blocked in `accept`.
-        // If it fails, detach rather than risk hiding the original test failure.
-        if TcpStream::connect(self.address).is_ok() {
+        if let Some(connection) = connection {
+            _ = connection.shutdown(Shutdown::Both);
+        }
+
+        if !thread::panicking() && thread.is_finished() {
             _ = thread.join();
         }
     }
@@ -166,8 +223,7 @@ impl Drop for LoopbackTlsServer {
 /// The worker reads through the HTTP header terminator (`\r\n\r\n`), verifies the expected
 /// `GET /secure HTTP/1.1` request line, writes and flushes a fixed `200 OK` response, and exits.
 ///
-/// The socket read timeout is a last-chance watchdog for unexpected cleanup delays, not a normal
-/// request deadline.
+/// The exchange applies one deadline and header-size cap across the TLS handshake and request.
 fn serve_one_tls(listener: &TcpListener, state: &Mutex<LoopbackState>, configuration: rustls::ServerConfig) {
     /// Clears the shared socket clone when `serve_one_tls` returns or unwinds.
     ///
@@ -184,28 +240,34 @@ fn serve_one_tls(listener: &TcpListener, state: &Mutex<LoopbackState>, configura
         }
     }
 
-    let (stream, _) = listener.accept().unwrap();
+    let Some((stream, _)) = accept_one(listener, state).unwrap() else {
+        return;
+    };
+    stream.set_nonblocking(false).unwrap();
+    // Clone before taking the state lock so a socket duplication panic cannot poison it.
+    let connection = stream.try_clone().unwrap();
     let Ok(mut state_guard) = state.lock() else {
         return;
     };
     if state_guard.stopped {
         return;
     }
-    // A cloned socket lets fallback cleanup interrupt the TLS handshake or request read
-    // without taking ownership of the stream used by the server worker.
-    state_guard.connection = Some(stream.try_clone().unwrap());
+    state_guard.connection = Some(connection);
     let _clear_connection = ClearConnection { state };
     drop(state_guard);
 
-    // This is a last-chance watchdog, not a request deadline. Normal requests complete locally.
-    stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let connection = rustls::ServerConnection::new(Arc::new(configuration)).unwrap();
+    let stream = DeadlineStream::new(stream);
     let mut stream = rustls::StreamOwned::new(connection, stream);
     let mut request = Vec::new();
     let mut buffer = [0; 1_024];
     while !request.windows(4).any(|window| window == b"\r\n\r\n") {
         let length = stream.read(&mut buffer).unwrap();
         assert_ne!(length, 0);
+        assert!(
+            request.len().saturating_add(length) <= MAX_REQUEST_HEADER_BYTES,
+            "loopback fixture request headers exceeded the size limit"
+        );
         request.extend_from_slice(&buffer[..length]);
     }
 
@@ -214,4 +276,25 @@ fn serve_one_tls(listener: &TcpListener, state: &Mutex<LoopbackState>, configura
         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecure")
         .unwrap();
     stream.flush().unwrap();
+}
+
+/// Accepts one connection, polling until it arrives, cleanup starts, or the worker deadline.
+fn accept_one(listener: &TcpListener, state: &Mutex<LoopbackState>) -> io::Result<Option<(TcpStream, SocketAddr)>> {
+    let deadline = Instant::now().checked_add(WORKER_TIMEOUT).unwrap();
+
+    loop {
+        match listener.accept() {
+            Ok(connection) => return Ok(Some(connection)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let stopped = state.lock().is_ok_and(|state| state.stopped);
+                if stopped {
+                    return Ok(None);
+                }
+                assert!(Instant::now() < deadline, "loopback fixture accept timed out");
+                thread::sleep(ACCEPT_POLL_INTERVAL);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }

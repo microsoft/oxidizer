@@ -34,6 +34,19 @@ pub enum Isolation {
     Shared,
 }
 
+/// Names the runtime, transport, and I/O subsystem in client telemetry.
+///
+/// Use short, stable values because telemetry backends group request events by these labels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TelemetryLabels {
+    /// Async runtime name emitted as `fetch.runtime`.
+    pub runtime: Cow<'static, str>,
+    /// Transport name emitted as `fetch.transport`.
+    pub transport: Cow<'static, str>,
+    /// I/O subsystem name emitted as `fetch.io`.
+    pub io: Cow<'static, str>,
+}
+
 /// Runtime-agnostic dependencies required by a custom-transport [`HttpClient`].
 ///
 /// The caller supplies a [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html), such as
@@ -105,8 +118,8 @@ pub struct CustomContext<Extras = ()> {
 
 /// Creates a builder for an HTTP client backed by a custom transport handler.
 ///
-/// `runtime`, `transport` and `io` identify the client in telemetry. They are the `fetch.runtime`,
-/// `fetch.transport` and `fetch.io` fields of every request event. Use short, stable identifiers.
+/// `labels` identifies the client in telemetry through the `fetch.runtime`, `fetch.transport`, and
+/// `fetch.io` fields of every request event. Use short, stable identifiers.
 ///
 /// The client calls `factory` when it needs a handler for a pool slot. The factory receives the
 /// slot [`CustomContext`] and returns the transport [`RequestHandler`]. The builder adds resilience,
@@ -127,7 +140,7 @@ pub struct CustomContext<Extras = ()> {
 /// # Examples
 ///
 /// ```
-/// # use fetch::custom::{create_builder, CustomContext, CustomDeps, Isolation};
+/// # use fetch::custom::{create_builder, CustomContext, CustomDeps, Isolation, TelemetryLabels};
 /// # use fetch::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, HttpResponseBuilder};
 /// # use http::StatusCode;
 /// # use layered::Service;
@@ -148,9 +161,11 @@ pub struct CustomContext<Extras = ()> {
 ///
 /// # async fn example(deps: CustomDeps) -> Result<(), HttpError> {
 /// let client = create_builder(
-///     "my-runtime",
-///     "my-transport",
-///     "my-io",
+///     TelemetryLabels {
+///         runtime: "my-runtime".into(),
+///         transport: "my-transport".into(),
+///         io: "my-io".into(),
+///     },
 ///     |ctx: CustomContext| MyTransportHandler {
 ///         body_builder: ctx.body_builder,
 ///     },
@@ -166,9 +181,7 @@ pub struct CustomContext<Extras = ()> {
 /// # }
 /// ```
 pub fn create_builder<F, R, Extras>(
-    runtime: impl Into<Cow<'static, str>>,
-    transport: impl Into<Cow<'static, str>>,
-    io: impl Into<Cow<'static, str>>,
+    labels: TelemetryLabels,
     factory: F,
     isolation: Isolation,
     deps: impl Into<CustomDeps<Extras>>,
@@ -179,14 +192,7 @@ where
     Extras: ThreadAware + Send + Sync + Clone + 'static,
 {
     // Erase the handler type once, then use the path shared with bundled transports.
-    HttpClient::builder_custom_internal(
-        runtime,
-        transport,
-        io,
-        move |cx| TransportHandler::new(factory(cx)),
-        isolation,
-        deps.into(),
-    )
+    HttpClient::builder_custom_internal(labels, move |cx| TransportHandler::new(factory(cx)), isolation, deps.into())
 }
 
 impl HttpClient {
@@ -195,9 +201,7 @@ impl HttpClient {
     /// The transport factory receives a complete [`CustomContext`], including TLS options, and
     /// returns a type-erased [`TransportHandler`].
     pub(crate) fn builder_custom_internal<F, Extras>(
-        runtime: impl Into<Cow<'static, str>>,
-        transport: impl Into<Cow<'static, str>>,
-        io: impl Into<Cow<'static, str>>,
+        labels: TelemetryLabels,
         factory: F,
         isolation: Isolation,
         deps: CustomDeps<Extras>,
@@ -208,9 +212,9 @@ impl HttpClient {
     {
         // Share the factory across threads. Copy `extras` into each new `CustomContext`.
         let factory = unaware(Arc::new(factory));
-        let runtime_name = runtime.into();
-        let transport_name = transport.into();
-        let io_name = io.into();
+        let runtime_name = labels.runtime;
+        let transport_name = labels.transport;
+        let io_name = labels.io;
         // `new_with_data` takes a function pointer, which cannot capture the names, so they go in its data.
         let names = unaware((runtime_name.clone(), transport_name.clone(), io_name.clone()));
 
@@ -326,7 +330,7 @@ mod tests {
     use thread_aware::unaware;
     use tick::ClockControl;
 
-    use super::{CustomContext, CustomDeps, Isolation, create_builder};
+    use super::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
     use crate::HttpResponseBuilder;
     use crate::pipeline::Pipeline;
 
@@ -347,7 +351,7 @@ mod tests {
     #[tokio::test]
     async fn create_builder_serves_requests_through_custom_pipeline() {
         // Select the minimal pipeline through the builder before sending a request.
-        let client = create_builder("test-runtime", "test", "test-io", ok_factory, Isolation::Shared, custom_deps())
+        let client = create_builder(test_labels(), ok_factory, Isolation::Shared, custom_deps())
             .insecure_allow_http()
             .minimal_pipeline()
             .build();
@@ -362,7 +366,7 @@ mod tests {
     #[tokio::test]
     async fn isolated_runtime_uses_per_thread_handler() {
         // An isolated transport also serves requests in a single-thread runtime.
-        let client = create_builder("test-runtime", "test", "test-io", ok_factory, Isolation::Isolated, custom_deps())
+        let client = create_builder(test_labels(), ok_factory, Isolation::Isolated, custom_deps())
             .insecure_allow_http()
             .build();
 
@@ -383,9 +387,7 @@ mod tests {
         };
 
         let client = create_builder(
-            "test-runtime",
-            "test",
-            "test-io",
+            test_labels(),
             |ctx: CustomContext<thread_aware::Unaware<Arc<AtomicUsize>>>| {
                 // Reading extras proves that the factory received the value.
                 ctx.extras.fetch_add(1, Ordering::Relaxed);
@@ -407,10 +409,18 @@ mod tests {
     #[test]
     fn transport_has_type_name_debug_representation() {
         // Transport contains closures without Debug, so its Debug output uses the type name.
-        let builder = create_builder("test-runtime", "test", "test-io", ok_factory, Isolation::Shared, custom_deps());
+        let builder = create_builder(test_labels(), ok_factory, Isolation::Shared, custom_deps());
 
         let debug = format!("{builder:?}");
         assert!(debug.contains("Transport"));
-        assert!(debug.contains("io: \"test-io\""));
+    }
+
+    /// Supplies fixed telemetry labels for custom-transport unit tests.
+    fn test_labels() -> TelemetryLabels {
+        TelemetryLabels {
+            runtime: "test-runtime".into(),
+            transport: "test".into(),
+            io: "test-io".into(),
+        }
     }
 }

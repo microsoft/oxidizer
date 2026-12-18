@@ -25,7 +25,7 @@ use thread_aware::ThreadAware;
 use tick::Clock;
 use tower_service::Service as _;
 
-use crate::custom::{CustomContext, CustomDeps, Isolation};
+use crate::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels};
 use crate::error_labels::LABEL_SCHEME_NOT_ALLOWED;
 use crate::handlers::TransportHandler;
 use crate::{HttpClient, HttpClientBuilder};
@@ -42,8 +42,9 @@ use connector_calls::HttpConnector;
 /// Production services should use [`new`](Self::new) with application-owned resources, then pass
 /// these dependencies to a Tokio client builder.
 ///
-/// Clones retain the same resource handles. Relocation moves the memory provider to the destination
-/// execution context.
+/// Clones retain the same resource handles. Relocation notifies the memory provider on the
+/// destination execution context. The provider decides whether clones share state or use
+/// destination-local resources.
 ///
 /// [`with_clock`](Self::with_clock) and `Default` are convenience paths for examples and demos.
 /// They select an instance-local `GlobalPool`; `Default` also creates a Tokio clock and a no-op sink.
@@ -150,8 +151,9 @@ impl HttpClient {
     ///
     /// # Panics
     ///
-    /// [`HttpClientBuilder::build`] panics outside a Tokio runtime context, if I/O driver creation
-    /// fails, or if TLS setup fails.
+    /// [`HttpClientBuilder::build`] panics if TLS setup fails. Constructing a builder with
+    /// caller-supplied dependencies does not require an active Tokio runtime. Requests require a
+    /// suitable Tokio runtime with I/O enabled at execution time.
     ///
     /// # Examples
     ///
@@ -160,14 +162,11 @@ impl HttpClient {
     /// # use fetch::options::SocketOptions;
     /// # use fetch::tokio::{TokioDeps, TokioTransportOptions};
     /// # use observed::Sink;
-    /// # fn build() -> fetch::HttpClientBuilder {
+    /// # use tick::Clock;
+    /// # fn build(clock: Clock) -> fetch::HttpClientBuilder {
     /// // An application passes its own sink. `Sink::noop()` drops every event.
     /// HttpClient::builder_tokio_with_options(
-    ///     TokioDeps::new(
-    ///         &tick::Clock::new_tokio(),
-    ///         bytesbuf::mem::GlobalPool::new(),
-    ///         Sink::noop(),
-    ///     ),
+    ///     TokioDeps::new(&clock, bytesbuf::mem::GlobalPool::new(), Sink::noop()),
     ///     TokioTransportOptions::default().socket(SocketOptions::default().no_delay(true)),
     /// )
     /// # }
@@ -187,7 +186,8 @@ impl HttpClient {
     ///
     /// # Panics
     ///
-    /// Panics outside a Tokio runtime context, if I/O driver creation fails, or if TLS setup fails.
+    /// Panics if TLS setup fails or if no active Tokio runtime is available for the default
+    /// [`TokioDeps`] clock task.
     #[must_use]
     pub fn new_tokio() -> Self {
         Self::builder_tokio(TokioDeps::default()).build()
@@ -212,9 +212,11 @@ fn create_tokio_builder(
     let sink = deps.sink.clone();
 
     HttpClient::builder_custom_internal(
-        crate::constants::TOKIO_RUNTIME_NAME,
-        crate::constants::HYPER_TRANSPORT_NAME,
-        crate::constants::TOKIO_IO_NAME,
+        TelemetryLabels {
+            runtime: crate::constants::TOKIO_RUNTIME_NAME.into(),
+            transport: crate::constants::HYPER_TRANSPORT_NAME.into(),
+            io: crate::constants::TOKIO_IO_NAME.into(),
+        },
         factory,
         Isolation::Shared,
         CustomDeps {

@@ -122,6 +122,10 @@ async fn main(cx: Context) -> Result<(), AppError> {
 The getting-started program uses `ohno::AppError` as its application-level error. Enable
 `ohno`’s `app-err` feature in the application dependency.
 
+`HttpClient::new_arty(&context)` is for examples and demos. It creates an instance-local memory
+pool and disables telemetry. Production services should provide application-owned memory and
+telemetry through `ArtyDeps::from_context`, then call `HttpClient::builder_arty`:
+
 ```rust
 use arty::task::Context;
 use bytesbuf::mem::OpaqueMemory;
@@ -661,7 +665,9 @@ Or use native TLS with Arty:
 fetch = { version = "*", features = ["native-tls", "arty"] }
 ```
 
-If both TLS backends are enabled:
+If both TLS backends are enabled, rustls is the default. To select a backend for one client, use
+`TlsOptions::builder_rustls()` when the `rustls` feature is enabled or
+`TlsOptions::builder_native_tls()` when the `native-tls` feature is enabled.
 
 ## Automatic Response Decompression
 
@@ -762,7 +768,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbxS7WNOFsT2cb6ACwkd-Nw54bvOqv2896L9kblYHH0Qt1Wo9hZIOCZWZldGNoZjAuMjMuMIJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJtdGVtcGxhdGVkX3VyaWUwLjguMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbKuSonvi5KAcbL4nGQNgW-SYbVUEz1Ov-j28brCIcHkJcY3dhZIOCZWZldGNoZjAuMjMuMIJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJtdGVtcGxhdGVkX3VyaWUwLjguMA
  [__link0]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.17.0/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpClient::put

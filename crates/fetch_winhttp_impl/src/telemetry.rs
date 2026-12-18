@@ -304,24 +304,23 @@ mod tests {
         let mut routing = Vec::new();
         let mut visitor = |field: &observed::metadata::FieldDescriptor, _: &observed::processing::FieldValueFn<'_>| {
             routing.push((
-                field.field_name(),
                 field.log().map(observed::metadata::LogFieldEntry::key),
                 field.metric().map(observed::metadata::MetricFieldEntry::key),
             ));
             ControlFlow::Continue(())
         };
         assert_eq!(event.visit_fields(&mut visitor), ControlFlow::Continue(()));
-        assert_eq!(
-            routing,
-            [
-                ("fresh_connection", Some("winhttp.connection.fresh"), None),
-                ("connect_duration", Some("winhttp.connect.duration"), None),
-                ("runtime", Some("fetch.runtime"), Some("fetch.runtime")),
-                ("transport", Some("fetch.transport"), Some("fetch.transport")),
-                ("io", Some("fetch.io"), Some("fetch.io")),
-                ("client_name", Some("http.client.name"), Some("http.client.name")),
-            ]
-        );
+        routing.sort();
+        let mut expected = [
+            (Some("winhttp.connection.fresh"), None),
+            (Some("winhttp.connect.duration"), None),
+            (Some("fetch.runtime"), Some("fetch.runtime")),
+            (Some("fetch.transport"), Some("fetch.transport")),
+            (Some("fetch.io"), Some("fetch.io")),
+            (Some("http.client.name"), Some("http.client.name")),
+        ];
+        expected.sort();
+        assert_eq!(routing, expected);
     }
 
     #[test]

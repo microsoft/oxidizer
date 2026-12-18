@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
-use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
+use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
 use fetch::fake::{FakeDeps, FakeHandler};
 use fetch::resilience::retry::{HttpRetry, HttpRetryLayerExt};
 use fetch::{HttpClient, HttpClientBuilder, HttpRequest, HttpResponseBuilder};
@@ -38,9 +38,11 @@ fn configured_sink_reaches_custom_transport() {
         extras: (),
     };
     let client = create_builder(
-        "test-runtime",
-        "test",
-        "test-io",
+        TelemetryLabels {
+            runtime: "test-runtime".into(),
+            transport: "test".into(),
+            io: "test-io".into(),
+        },
         |context: CustomContext| {
             let sink = context.sink;
             FakeHandler::from_fn(move |_| {
@@ -71,9 +73,11 @@ fn isolated_pipeline_keeps_supplied_sink() {
         extras: (),
     };
     let builder = create_builder(
-        "test-runtime",
-        "test",
-        "test-io",
+        TelemetryLabels {
+            runtime: "test-runtime".into(),
+            transport: "test".into(),
+            io: "test-io".into(),
+        },
         |_: CustomContext| FakeHandler::from(StatusCode::OK),
         Isolation::Isolated,
         deps,

@@ -177,7 +177,7 @@ mod tests {
                 .body("connection closed")
                 .dimension("fetch.runtime", "tokio")
                 .dimension("fetch.transport", "hyper")
-                .dimension("fetch.io", "tokio")
+                .dimension("fetch.io", "test-io")
                 .dimension("http.client.connection.duration", 0.5)
                 .dimension("http.client.name", "books")
                 .dimension("network.protocol.version", "2")

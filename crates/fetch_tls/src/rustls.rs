@@ -39,14 +39,14 @@ impl RustlsOptions {
             .crypto_provider
             .or_else(|| rustls_defaults.map(|d| Arc::clone(&d.crypto_provider)))
             .ok_or_else(|| {
-                BackendError::caused_by(
+                BackendError::missing_rustls_crypto_provider(
                     "No rustls crypto provider was provided. Call TlsOptionsBuilder::crypto_provider, TlsBackendBuilder::configure_rustls_crypto_provider, or TlsBackendBuilder::configure_rustls(...)",
                 )
             })?;
         let verifier = match self.verifier_factory {
             Some(factory) => factory.invoke(Arc::clone(&crypto_provider)),
             None => rustls_defaults.and_then(|d| d.verifier.as_ref()).map(Arc::clone).ok_or_else(|| {
-                BackendError::caused_by(
+                BackendError::missing_rustls_server_cert_verifier(
                     "No rustls server certificate verifier was provided. Call TlsOptionsBuilder::server_certificate_verifier or TlsBackendBuilder::configure_rustls(...)",
                 )
             })?,
@@ -54,7 +54,7 @@ impl RustlsOptions {
 
         let builder = ClientConfig::builder_with_provider(crypto_provider)
             .with_safe_default_protocol_versions()
-            .map_err(BackendError::caused_by)?
+            .map_err(BackendError::other)?
             .dangerous()
             .with_custom_certificate_verifier(verifier);
 
@@ -62,7 +62,7 @@ impl RustlsOptions {
             (Some(resolver), _) => Ok(builder.with_client_cert_resolver(resolver)),
             (None, Some(identity)) => builder
                 .with_client_auth_cert(identity.cert_chain().to_vec(), identity.private_key().clone_key())
-                .map_err(BackendError::caused_by),
+                .map_err(BackendError::other),
             (None, None) => Ok(builder.with_no_client_auth()),
         }?;
         config.alpn_protocols = map_to_alpn(shared.resolved_supported_http_versions(backend_defaults))
@@ -122,9 +122,11 @@ impl TlsOptionsBuilder<RustlsOptions> {
     /// Selects the rustls
     /// [`CryptoProvider`](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html).
     ///
-    /// This value takes priority over the provider from
-    /// [`TlsBackendBuilder::configure_rustls`](crate::TlsBackendBuilder::configure_rustls).
-    /// If neither source provides one,
+    /// This value takes priority over a backend provider from
+    /// [`TlsBackendBuilder::configure_rustls`](crate::TlsBackendBuilder::configure_rustls)
+    /// or
+    /// [`TlsBackendBuilder::configure_rustls_crypto_provider`](crate::TlsBackendBuilder::configure_rustls_crypto_provider).
+    /// If neither the option nor the builder provides one,
     /// [`TlsBackendBuilder::build_backend`](crate::TlsBackendBuilder::build_backend)
     /// returns [`BackendError`](crate::BackendError).
     pub fn crypto_provider(mut self, crypto_provider: Arc<rustls::crypto::CryptoProvider>) -> Self {
@@ -136,8 +138,11 @@ impl TlsOptionsBuilder<RustlsOptions> {
     /// [`CryptoProvider`](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html).
     ///
     /// [`TlsBackendBuilder::build_backend`](crate::TlsBackendBuilder::build_backend)
-    /// calls the factory with the provider from this builder or
-    /// [`TlsBackendBuilder::configure_rustls`](crate::TlsBackendBuilder::configure_rustls).
+    /// calls the factory with the provider selected for these options. An
+    /// option-level provider takes priority over the backend provider from
+    /// [`TlsBackendBuilder::configure_rustls`](crate::TlsBackendBuilder::configure_rustls)
+    /// or
+    /// [`TlsBackendBuilder::configure_rustls_crypto_provider`](crate::TlsBackendBuilder::configure_rustls_crypto_provider).
     /// The factory must implement `Fn + Send + Sync + 'static`. It can ignore
     /// the provider and return a pre-built verifier, such as
     /// `|_| Arc::new(MyVerifier)`.
@@ -372,6 +377,7 @@ mod tests {
             .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("crypto provider"), "unexpected error: {msg}");
+        assert!(err.is_missing_rustls_crypto_provider());
     }
 
     #[test]
@@ -387,6 +393,7 @@ mod tests {
             .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("server certificate verifier"), "unexpected error: {msg}");
+        assert!(err.is_missing_rustls_server_certificate_verifier());
     }
 
     #[test]

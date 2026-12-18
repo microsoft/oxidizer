@@ -49,5 +49,8 @@ connections. An ordinary clone of a client keeps the same worker partition.
 
 ## Transport configuration boundaries
 
-The Tokio builder exposes TCP socket settings. The bundled Arty transport uses default socket
-settings. Callers must account for this difference when they move a client between runtimes.
+The Tokio builder exposes TCP socket settings. The bundled Arty transport does not expose TCP
+tuning: its connector leaves send and receive buffer sizes at their operating-system defaults and
+enables `TCP_NODELAY`. See the
+[Mio connector design](../../fetch_mio/docs/design.md). Callers must account for this difference when
+they move a client between runtimes.

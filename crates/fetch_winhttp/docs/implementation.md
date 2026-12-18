@@ -1425,7 +1425,7 @@ connect deadline and response/body timeout behavior are covered with controlled 
 
 `HttpClientWinHttpExt::builder_winhttp` (design.md §1.1) does not reimplement any
 pipeline wiring; it delegates to `fetch`'s custom-transport entry point, calling
-`fetch::custom::create_builder("winhttp", "winhttp", "winhttp", factory, Isolation::Isolated, deps)`.
+`fetch::custom::create_builder(TelemetryLabels { runtime: "winhttp".into(), transport: "winhttp".into(), io: "winhttp".into() }, factory, Isolation::Isolated, deps)`.
 There is no `new_winhttp`: the timer-capable `Clock`, `OpaqueMemory`, and `Sink` are
 mandatory environment dependencies and have no runtime-neutral defaults. They are passed
 to `WinHttpDeps::builder(clock, memory, sink)`. TLS and WinHTTP-specific user
@@ -1433,9 +1433,7 @@ configuration default when omitted. The `create_builder` signature this targets 
 
 ```rust,ignore
 pub fn create_builder<F, R, Extras>(
-    runtime: impl Into<Cow<'static, str>>,   // telemetry "fetch.runtime"
-    transport: impl Into<Cow<'static, str>>, // telemetry "fetch.transport"
-    io: impl Into<Cow<'static, str>>,        // telemetry "fetch.io"
+    labels: TelemetryLabels,
     factory: F,                              // Fn(CustomContext<Extras>) -> R
     isolation: Isolation,
     deps: impl Into<CustomDeps<Extras>>,
@@ -1448,7 +1446,11 @@ where
 
 `CustomContext` hands the factory a `HttpBodyBuilder` (carrying the clock and
 read-buffer pool), a `PoolIndex`, the generic `TransportOptions`/`TlsOptions`, the
-`observed::Sink`, and the caller's `Extras`. `fetch_winhttp` ignores `PoolIndex` (per-thread
+`observed::Sink`, and the caller's `Extras`.
+Fetch retains the supplied I/O name for request telemetry and forwards the same value through
+`CustomContext` so WinHTTP uses it for transport telemetry.
+
+`fetch_winhttp` ignores `PoolIndex` (per-thread
 placement comes from `Isolation::Isolated`, §3.2) and ignores `CustomContext::tls` (it
 takes its own `WinHttpTlsConfig` instead; see design.md §1.2). This generic TLS
 configuration is ignored without a runtime warning; the limitation is part of the
