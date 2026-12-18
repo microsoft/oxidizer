@@ -13,7 +13,7 @@ use std::{fmt, io};
 
 use arty::io::ContextHandle;
 use arty::task::{JoinError, Scheduler};
-use arty_mio::{MioContext, Registered};
+use arty_mio::{MioContext, Registered, RegistrationClosed};
 use http::uri::Scheme;
 use http_extensions::{HttpError, Result};
 use layered::Service;
@@ -30,7 +30,6 @@ use crate::error::{
     AttemptFailure, LABEL_DNS, LABEL_RUNTIME, LABEL_SCHEME_NOT_ALLOWED, SocketOptionFailure, UnsupportedScheme, connect_failures,
     dns_lookup_failure, io_error,
 };
-use crate::stream::registration_closed;
 
 /// Sets the RFC 8305 Connection Attempt Delay.
 ///
@@ -761,7 +760,7 @@ impl Future for MioConnectFuture<'_> {
         match poll_complete_connect(&mut registration, cx) {
             Poll::Ready(Ok(())) => {}
             Poll::Ready(Err(error)) => {
-                return Poll::Ready(Err(AttemptFailure::from_connect_io(this.address, error)));
+                return Poll::Ready(Err(connect_attempt_failure(this.address, error)));
             }
             Poll::Pending => {
                 this.state = MioConnectState::Connecting(registration);
@@ -840,8 +839,16 @@ fn apply_no_delay_with(address: SocketAddr, set_no_delay: impl FnOnce(bool) -> i
 }
 
 /// Waits for a registered TCP handshake to complete.
-fn poll_complete_connect(registration: &mut Registered<TcpStream>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+fn poll_complete_connect(registration: &mut Registered<TcpStream>, context: &mut Context<'_>) -> Poll<StdResult<(), ConnectError>> {
     poll_complete_connect_with(registration, context)
+}
+
+/// Preserves the connector stage when a pending connection fails.
+fn connect_attempt_failure(address: SocketAddr, error: ConnectError) -> AttemptFailure {
+    match error {
+        ConnectError::Io(error) => AttemptFailure::from_connect_io(address, error),
+        ConnectError::RegistrationClosed(error) => AttemptFailure::from_closed_registration(address, error),
+    }
 }
 
 /// Exposes socket operations needed to complete a connection.
@@ -850,21 +857,21 @@ fn poll_complete_connect(registration: &mut Registered<TcpStream>, context: &mut
 /// connect completion".
 trait ConnectSocket {
     /// Polls for write readiness.
-    fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
+    fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<StdResult<(), ConnectError>>;
 
     /// Inspects the connection state after readiness.
     fn check_connect(&self) -> ConnectStep;
 }
 
 impl ConnectSocket for Registered<TcpStream> {
-    fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Self::poll_write_ready(self, context).map(|result| result.map_err(registration_closed))
+    fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<StdResult<(), ConnectError>> {
+        Self::poll_write_ready(self, context).map(|result| result.map_err(ConnectError::RegistrationClosed))
     }
 
     fn check_connect(&self) -> ConnectStep {
         let source = match self.source() {
             Ok(source) => source,
-            Err(error) => return ConnectStep::Fail(registration_closed(error)),
+            Err(error) => return ConnectStep::Fail(ConnectError::RegistrationClosed(error)),
         };
         evaluate_connect_step(source.take_error(), || source.peer_addr())
     }
@@ -874,7 +881,7 @@ impl ConnectSocket for Registered<TcpStream> {
 ///
 /// Ref: `docs/implementation.md`, "Socket option staging and nonblocking
 /// connect completion".
-fn poll_complete_connect_with(socket: &mut impl ConnectSocket, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+fn poll_complete_connect_with(socket: &mut impl ConnectSocket, context: &mut Context<'_>) -> Poll<StdResult<(), ConnectError>> {
     #[cfg(test)]
     let mut interrupts = 0_u8;
 
@@ -917,7 +924,14 @@ fn poll_complete_connect_with(socket: &mut impl ConnectSocket, context: &mut Con
     }
 }
 
-#[derive(Debug)]
+/// Represents a failure while completing one pending connection.
+enum ConnectError {
+    /// The socket reported an I/O failure.
+    Io(io::Error),
+    /// The Mio registration closed while the connection was pending.
+    RegistrationClosed(RegistrationClosed),
+}
+
 /// Selects the next action after a connection-state check.
 enum ConnectStep {
     /// Completes the connection.
@@ -927,7 +941,7 @@ enum ConnectStep {
     /// Waits for readiness.
     Wait,
     /// Completes the attempt with an error.
-    Fail(io::Error),
+    Fail(ConnectError),
 }
 
 /// Evaluates socket error and peer-address results.
@@ -950,7 +964,7 @@ fn connect_step_from_error(error: io::Error) -> ConnectStep {
     } else if is_connect_pending(&error) {
         ConnectStep::Wait
     } else {
-        ConnectStep::Fail(error)
+        ConnectStep::Fail(ConnectError::Io(error))
     }
 }
 
@@ -1560,22 +1574,29 @@ mod tests {
 
         let mut failure = ScriptedConnectSocket::new(
             [Poll::Ready(Ok(()))],
-            [ConnectStep::Fail(io::Error::from(io::ErrorKind::ConnectionRefused))],
+            [ConnectStep::Fail(ConnectError::Io(io::Error::from(
+                io::ErrorKind::ConnectionRefused,
+            )))],
         );
-        let error = poll_complete_connect_with(&mut failure, &mut Context::from_waker(Waker::noop()))
+        let ConnectError::Io(error) = poll_complete_connect_with(&mut failure, &mut Context::from_waker(Waker::noop()))
             .unwrap_ready()
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+            .unwrap_err()
+        else {
+            panic!("expected an I/O failure")
+        };
+        let failure_info = connect_attempt_failure("192.0.2.1:443".parse().unwrap(), ConnectError::Io(error));
+        assert_eq!(failure_info.phase(), &AttemptPhase::Connect);
+        assert_eq!(failure_info.recovery(), &RecoveryInfo::from(io::ErrorKind::ConnectionRefused));
         failure.assert_exhausted();
     }
 
     #[test]
     fn connect_readiness_errors_and_pending_complete_without_socket_checks() {
         let mut failure = ScriptedConnectSocket::new([Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))], []);
-        let error = poll_complete_connect_with(&mut failure, &mut Context::from_waker(Waker::noop()))
-            .unwrap_ready()
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(matches!(
+            poll_complete_connect_with(&mut failure, &mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Err(ConnectError::Io(ref error))) if error.kind() == io::ErrorKind::BrokenPipe
+        ));
         failure.assert_exhausted();
 
         let mut pending = ScriptedConnectSocket::new([Poll::Pending], []);
@@ -1886,28 +1907,42 @@ mod tests {
         driver.shutdown().unwrap();
 
         let step = ConnectSocket::check_connect(&registration);
-        assert!(matches!(step, ConnectStep::Fail(ref error) if error.kind() == io::ErrorKind::BrokenPipe));
+        assert!(matches!(step, ConnectStep::Fail(ConnectError::RegistrationClosed(_))));
         let mut socket = ScriptedConnectSocket::new([Poll::Ready(Ok(()))], [step]);
         let error = poll_complete_connect_with(&mut socket, &mut Context::from_waker(Waker::noop()))
             .unwrap_ready()
             .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        let address = "192.0.2.1:443".parse().unwrap();
+        let failure = connect_attempt_failure(address, error);
+        assert_eq!(failure.phase(), &AttemptPhase::Register);
+        assert_eq!(failure.recovery(), &RecoveryInfo::never());
+        let error = connect_failures(vec![failure]);
+        assert_eq!(error.label().as_str(), "connect.registration");
+        assert_eq!(error.recovery(), RecoveryInfo::never());
         socket.assert_exhausted();
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-    fn connect_socket_write_readiness_maps_driver_shutdown_to_broken_pipe() {
+    fn connect_socket_write_readiness_reports_closed_registration() {
         let (context, driver) = crate::manual_driver();
         let (source, _peer) = connected_mio_stream();
-        let mut registration = context.register(source, Interest::WRITABLE).unwrap();
-        let mut context = Context::from_waker(Waker::noop());
+        let address = "192.0.2.1:443".parse().unwrap();
+        let registration = context.register(source, Interest::WRITABLE).unwrap();
+        let options = MioConnectorOptions::default();
+        let mut future = pin!(MioConnectFuture {
+            address,
+            options: &options,
+            state: MioConnectState::Connecting(registration),
+        });
 
         drop(driver);
-        let error = ConnectSocket::poll_write_ready(&mut registration, &mut context)
-            .unwrap_ready()
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        let failure = poll(future.as_mut()).unwrap_ready().unwrap_err();
+        assert_eq!(failure.phase(), &AttemptPhase::Register);
+        assert_eq!(failure.recovery(), &RecoveryInfo::never());
+        let error = connect_failures(vec![failure]);
+        assert_eq!(error.label().as_str(), "connect.registration");
+        assert_eq!(error.recovery(), RecoveryInfo::never());
     }
 
     #[test]
@@ -2428,8 +2463,12 @@ mod tests {
     }
 
     impl ConnectSocket for ScriptedConnectSocket {
-        fn poll_write_ready(&mut self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
-            self.readiness.borrow_mut().pop_front().unwrap()
+        fn poll_write_ready(&mut self, _context: &mut Context<'_>) -> Poll<StdResult<(), ConnectError>> {
+            self.readiness
+                .borrow_mut()
+                .pop_front()
+                .unwrap()
+                .map(|result| result.map_err(ConnectError::Io))
         }
 
         fn check_connect(&self) -> ConnectStep {

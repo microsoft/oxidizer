@@ -383,8 +383,10 @@ mod tests {
     fn read_and_write_would_block_forward_wakers_to_matching_direction() {
         let io = ReadinessRecordingIo::default();
         let mut core = StreamCore::new(io.clone());
-        let read_waker = Waker::from(Arc::new(WakeTarget));
-        let write_waker = Waker::from(Arc::new(WakeTarget));
+        let read_target = Arc::new(CountingWake::default());
+        let write_target = Arc::new(CountingWake::default());
+        let read_waker = Waker::from(Arc::clone(&read_target));
+        let write_waker = Waker::from(Arc::clone(&write_target));
         let mut bytes = [0; 1];
         let mut bytes = ReadBuf::new(&mut bytes);
 
@@ -392,15 +394,19 @@ mod tests {
         {
             let calls = io.calls.lock().unwrap();
             assert_eq!(calls.reads.len(), 1);
-            assert!(calls.reads[0].will_wake(&read_waker));
             assert!(calls.writes.is_empty());
+            calls.reads[0].wake_by_ref();
         }
+        assert_eq!(read_target.count(), 1);
+        assert_eq!(write_target.count(), 0);
 
         assert!(poll_write(&mut core, &write_waker, b"x").is_pending());
         let calls = io.calls.lock().unwrap();
         assert_eq!(calls.reads.len(), 1);
         assert_eq!(calls.writes.len(), 1);
-        assert!(calls.writes[0].will_wake(&write_waker));
+        calls.writes[0].wake_by_ref();
+        assert_eq!(read_target.count(), 1);
+        assert_eq!(write_target.count(), 1);
     }
 
     #[test]
@@ -536,7 +542,7 @@ mod tests {
     fn dropping_pending_stream_cleans_up_io_and_waiter() {
         let io = ScriptedIo::new(vec![], vec![]);
         let drops = Arc::clone(&io.drops);
-        let waiter = Arc::new(WakeTarget);
+        let waiter = Arc::new(CountingWake::default());
         let mut core = StreamCore::new(io);
         let mut bytes = [0; 1];
         let mut bytes = ReadBuf::new(&mut bytes);
@@ -837,16 +843,26 @@ mod tests {
         }
     }
 
-    /// Supplies a task identity and liveness target without wake side effects.
-    struct WakeTarget;
+    /// Counts wake requests for waker-forwarding and liveness tests.
+    #[derive(Default)]
+    struct CountingWake(AtomicUsize);
 
-    #[expect(
-        clippy::manual_noop_waker,
-        reason = "tests need distinct Arc-backed waker identities and Weak drop observation"
-    )]
-    impl Wake for WakeTarget {
+    impl CountingWake {
+        /// Returns the number of wake requests observed by this test target.
+        fn count(&self) -> usize {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Wake for CountingWake {
         fn wake(self: Arc<Self>) {
-            // This target is used only for waker identity and ownership checks.
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            // Test wake observations only count calls from the current thread;
+            // relaxed ordering does not impose unrelated synchronization.
+            self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
