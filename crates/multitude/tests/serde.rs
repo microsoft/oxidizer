@@ -15,7 +15,6 @@ mod local_serde {
 
 use multitude::Arena;
 use multitude_testing as common;
-use multitude_testing as common;
 
 #[test]
 fn arena_arc_str_serializes_to_string() {
