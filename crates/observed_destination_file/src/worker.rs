@@ -39,7 +39,14 @@ pub(crate) const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 /// a flush request.
 pub(crate) const DEFAULT_FLUSH_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 
+// Native coverage retains the production batch bound.
+#[cfg(not(miri))]
 const MAX_LOG_DRAIN_PER_TICK: usize = 256;
+
+// Miri needs enough records to preserve the batch and trailing-record transitions
+// without repeatedly constructing SDK records for an otherwise identical case.
+#[cfg(miri)]
+const MAX_LOG_DRAIN_PER_TICK: usize = 2;
 
 /// The automatic flush interval must be nonzero.
 #[ohno::error]
@@ -431,8 +438,12 @@ mod tests {
     }
 
     fn queued_log(body: &'static str) -> QueuedLog {
-        let scope = opentelemetry::InstrumentationScope::builder("test-lib").build();
         let provider = SdkLoggerProvider::builder().build();
+        queued_log_with_provider(&provider, body)
+    }
+
+    fn queued_log_with_provider(provider: &SdkLoggerProvider, body: &'static str) -> QueuedLog {
+        let scope = opentelemetry::InstrumentationScope::builder("test-lib").build();
         let logger = provider.logger("test-lib");
         let mut record = logger.create_log_record();
         record.set_body(opentelemetry::logs::AnyValue::String(body.into()));
@@ -1309,8 +1320,9 @@ mod tests {
             control.to_simple_clock(),
         );
         worker.apply_resource(&Resource::builder_empty().build());
+        let provider = SdkLoggerProvider::builder().build();
         for _ in 0..MAX_LOG_DRAIN_PER_TICK + 2 {
-            inputs.log_tx.send(queued_log("backlog record")).unwrap();
+            inputs.log_tx.send(queued_log_with_provider(&provider, "backlog record")).unwrap();
         }
         drop(inputs.log_tx);
         // The flush deadline has already passed when the backlog arrives.

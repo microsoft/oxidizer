@@ -23,6 +23,7 @@ fn default_tokio_spawner_debug_keeps_the_outer_type_name() {
 
 #[test]
 fn explicit_tokio_handle_spawns_outside_entered_runtime_and_keeps_name() {
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let builder = Spawner::builder_tokio(runtime.handle().clone());
     assert_eq!(format!("{builder:?}"), "SpawnerBuilder { spawner: Spawner(\"tokio(handle)\") }");
@@ -33,6 +34,7 @@ fn explicit_tokio_handle_spawns_outside_entered_runtime_and_keeps_name() {
 
 #[test]
 fn tokio_spawn_anywhere_preserves_payload_without_relocation() {
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let spawner = Spawner::new_tokio(runtime.handle().clone());
     assert!(

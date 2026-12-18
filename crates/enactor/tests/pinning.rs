@@ -85,6 +85,10 @@ async fn actor_can_share_thread_with_previously_spawned_actor(cx: TaskContext) {
 }
 
 #[arty::test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri repeats synchronous return-type conversion checks; native and cargo careful retain builder type coverage"
+)]
 async fn spawn_return_types_are_consistent(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let actor_ref: ActorRef<ThreadMessage> = system.spawn(ThreadActor { thread_id: None });
@@ -107,6 +111,10 @@ fn short_type_name<T>() -> &'static str {
 }
 
 #[arty::test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri repeats synchronous formatting checks; native and cargo careful retain builder Debug output coverage"
+)]
 async fn builder_debug_output_shows_whether_a_stream_is_set(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let no_stream = short_type_name::<NoStream>();
@@ -122,6 +130,10 @@ async fn builder_debug_output_shows_whether_a_stream_is_set(cx: TaskContext) {
 }
 
 #[arty::test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri repeats synchronous formatting checks; native and cargo careful retain system and supervisor Debug coverage"
+)]
 async fn debug_output_shows_the_worker_and_whether_a_supervisor_is_set(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let supervisor: ActorRef<()> = system.spawn(Idle);

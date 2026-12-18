@@ -910,11 +910,9 @@ mod tests {
         std::collections::BTreeSet<seismograph::recorder::thread::ThreadId>,
         std::collections::BTreeSet<seismograph::recorder::thread::ThreadId>,
     ) {
-        let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
-        let decoded = seismograph::snapshot::decode(bytes.as_bytes()).unwrap();
         let mut started = std::collections::BTreeSet::new();
         let mut stopped = std::collections::BTreeSet::new();
-        for event in decoded.events.events {
+        for event in seismograph::recorder::all_thread_events().unwrap() {
             if event.runtime().is_none_or(|payload| payload.runtime_id != runtime_id) {
                 continue;
             }

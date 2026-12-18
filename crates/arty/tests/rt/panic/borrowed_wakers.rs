@@ -72,7 +72,9 @@ fn scoped_wakers_remain_valid_after_caller_storage_is_destroyed() {
             received.recv_timeout(TEST_TIMEOUT).unwrap()
         };
         std::thread::spawn(move || {
-            for _ in 0..8 {
+            // One shared wake and one consuming wake retain the production
+            // transition. Miri does not gain another state from repeated pairs.
+            for _ in 0..if cfg!(miri) { 2 } else { 8 } {
                 retained.wake_by_ref();
                 let consuming = retained.clone();
                 consuming.wake();

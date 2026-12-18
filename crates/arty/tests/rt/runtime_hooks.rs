@@ -699,10 +699,8 @@ fn spawn_hook_covers_runtime_local_relocating_and_specific_worker_submissions() 
         .build()
         .unwrap();
     runtime.scheduler().spawn_anywhere((), |_, ()| async {}).join().unwrap();
-    let (control, scheduler) = runtime
-        .scheduler()
-        .block_on(async |cx| (cx.control().clone(), cx.scheduler().clone()))
-        .unwrap();
+    let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
+    let control = runtime.control().clone();
     let baseline = calls.load(Ordering::SeqCst);
     let destination = control.workers().next().unwrap();
 
@@ -988,10 +986,8 @@ impl ThreadAware for LateSpawnProbe {
 #[test]
 fn control_registration_precedes_later_task_submissions() {
     let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
-    let (control, scheduler) = runtime
-        .scheduler()
-        .block_on(async |cx| (cx.control().clone(), cx.scheduler().clone()))
-        .unwrap();
+    let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
+    let control = runtime.control().clone();
     let calls = Arc::new(AtomicUsize::new(0));
     let destinations = Arc::new(Mutex::new(Vec::new()));
     let sources = SourceLog::default();
@@ -1528,7 +1524,7 @@ fn panic_callbacks_share_one_borrowed_event() {
 #[test]
 fn control_worker_run_runs_on_every_worker() {
     let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
-    let control = runtime.scheduler().block_on(async |cx| cx.control().clone()).unwrap();
+    let control = runtime.control().clone();
     let calls = Arc::new(AtomicUsize::new(0));
     let (initialized, initialization) = mpsc::channel();
 

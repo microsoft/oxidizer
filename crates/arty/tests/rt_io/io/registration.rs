@@ -233,7 +233,6 @@ fn each_worker_initializes_its_driver_on_first_retrieval() {
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.option_relocations.load(Ordering::SeqCst), 0);
 
-    flush_workers(&workers);
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
 
@@ -473,7 +472,7 @@ fn inconsistent_primary_role_on_another_worker_is_rejected() {
 fn racing_registrations_select_one_consistent_primary() {
     // Sixteen iterations sample both competing registration orders without
     // turning this integration test into an open-ended stress workload.
-    let iterations = if cfg!(miri) { 2 } else { 16 };
+    let iterations = if cfg!(miri) { 1 } else { 16 };
     for _ in 0..iterations {
         race_primary_registration_once();
     }
@@ -504,8 +503,6 @@ fn additional_drivers_are_secondary_on_every_worker() {
         })
         .join()
         .unwrap();
-    flush_workers(&workers);
-
     for worker in &workers {
         worker
             .spawn(async |cx| {
@@ -586,8 +583,6 @@ fn race_primary_registration_once() {
     });
     first_registration.join().unwrap();
     second_registration.join().unwrap();
-    flush_workers(&workers);
-
     for worker in &workers {
         worker
             .spawn(async |cx| {
