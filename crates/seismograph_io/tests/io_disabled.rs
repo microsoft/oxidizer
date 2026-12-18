@@ -3,6 +3,8 @@
 
 //! Disabled I/O recording avoids observable work and retained events.
 
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
