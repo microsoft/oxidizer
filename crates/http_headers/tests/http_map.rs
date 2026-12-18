@@ -403,3 +403,17 @@ fn conditional_tag_view_forwarding_preserves_line_boundaries_and_method_ordering
     assert!(delete < foo);
     assert!(foo < get);
 }
+
+#[test]
+fn append_encoded_handles_empty_and_multi_value_encoders() {
+    let mut map = HeaderMap::new();
+    map.append_encoded(&TRACE_ID, EncodedValues::new()).unwrap();
+    assert!(!map.contains_key(TRACE_ID.as_str()));
+
+    let multi = EncodedValues::from_vec(vec![FieldValue::from_static("first"), FieldValue::from_static("second")]);
+    map.append_encoded(&TRACE_ID, multi).unwrap();
+    assert_eq!(
+        map.get_all(TRACE_ID.as_str()).iter().map(HeaderValue::as_bytes).collect::<Vec<_>>(),
+        [b"first".as_slice(), b"second".as_slice()]
+    );
+}

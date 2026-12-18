@@ -189,9 +189,7 @@ impl<'a> Iterator for DelimitedItems<'a> {
                     escaped = true;
                 } else if byte == b'"' {
                     quoted = !quoted;
-                } else if
-                // #[gamma::skip(logical.and_remove_right, tag = "equivalent", reason = "Outside quotes the fast scan reaches only delimiter or quote, and the preceding branch has already handled quote")]
-                !quoted && byte == self.delimiter {
+                } else {
                     let item = trim_ows(&bytes[self.start..self.position]);
                     // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "written by cargo gamma suppress 2026-11-07")]
                     self.position +=

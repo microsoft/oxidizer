@@ -952,6 +952,14 @@ mod tests {
         mixed.hash(&mut mixed_hash);
         assert_eq!(lower_hash.finish(), mixed_hash.finish());
 
+        let long_lower = FieldName::Custom(CustomFieldName(Arc::from(format!("x-{}", "a".repeat(70)))));
+        let long_mixed = FieldName::Custom(CustomFieldName(Arc::from(format!("X-{}", "A".repeat(70)))));
+        let mut long_lower_hash = DefaultHasher::new();
+        long_lower.hash(&mut long_lower_hash);
+        let mut long_mixed_hash = DefaultHasher::new();
+        long_mixed.hash(&mut long_mixed_hash);
+        assert_eq!(long_lower_hash.finish(), long_mixed_hash.finish());
+
         FieldName::try_from_bytes(b"").expect_err("empty name is invalid");
         FieldName::try_from_bytes(b"bad name").expect_err("space is invalid");
         std::panic::catch_unwind(|| FieldName::from_static("")).expect_err("empty static name panics");

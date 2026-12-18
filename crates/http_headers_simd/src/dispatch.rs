@@ -418,31 +418,28 @@ unsafe fn scan_token_list_x86(bytes: &[u8], empty: EmptyMembers, packed_ranges: 
         // SAFETY: the caller guarantees SSE4.2 and at least one vector.
         return unsafe { crate::x86::scan_token_list_sse42(bytes, empty) };
     }
-    if baseline {
-        if bytes.len() <= LIST_SHORT_LIMIT {
-            if bytes.len() == WIDTH {
-                #[cfg(test)]
-                tests::record_selection("sse2-one");
-                // SAFETY: the caller guarantees SSE2 and exactly one vector.
-                return unsafe {
-                    crate::x86::scan_short_token_list_sse2(
-                        bytes, empty,
-                        // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "At exactly WIDTH bytes both loaded windows coincide; two-window folding shifts away the entire duplicate mask and folds the same WIDTH lanes")]
-                        false,
-                    )
-                };
-            }
+    if bytes.len() <= LIST_SHORT_LIMIT {
+        if bytes.len() == WIDTH {
             #[cfg(test)]
-            tests::record_selection("sse2-two");
-            // SAFETY: the caller guarantees SSE2 and at most two vectors.
-            return unsafe { crate::x86::scan_short_token_list_sse2(bytes, empty, true) };
+            tests::record_selection("sse2-one");
+            // SAFETY: the caller guarantees SSE2 and exactly one vector.
+            return unsafe {
+                crate::x86::scan_short_token_list_sse2(
+                    bytes, empty,
+                    // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "At exactly WIDTH bytes both loaded windows coincide; two-window folding shifts away the entire duplicate mask and folds the same WIDTH lanes")]
+                    false,
+                )
+            };
         }
         #[cfg(test)]
-        tests::record_selection("sse2-long");
-        // SAFETY: the caller guarantees SSE2 and at least one vector.
-        return unsafe { crate::x86::scan_token_list_sse2(bytes, empty) };
+        tests::record_selection("sse2-two");
+        // SAFETY: the caller guarantees SSE2 and at most two vectors.
+        return unsafe { crate::x86::scan_short_token_list_sse2(bytes, empty, true) };
     }
-    list::scan_token_list(bytes, empty)
+    #[cfg(test)]
+    tests::record_selection("sse2-long");
+    // SAFETY: the caller guarantees SSE2 and at least one vector.
+    unsafe { crate::x86::scan_token_list_sse2(bytes, empty) }
 }
 
 /// Scans a `bytes=` field line for a range set that needs no parsing.

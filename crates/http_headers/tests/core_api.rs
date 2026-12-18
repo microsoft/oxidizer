@@ -707,3 +707,51 @@ fn field_name_recognition_only_uses_same_length_candidates() {
     let over_long = vec![b'a'; 64];
     assert_eq!(FieldName::try_from_bytes(&over_long).expect("valid").index(), None);
 }
+
+#[test]
+fn default_push_u64_encodes_decimal_value() {
+    use http_headers::FieldSensitivity;
+    use http_headers::sink::{FieldEncodeOutput, FieldValueWriter};
+
+    struct VecWriter<'a> {
+        target: &'a mut Vec<Vec<u8>>,
+        buf: Vec<u8>,
+    }
+
+    impl FieldValueWriter for VecWriter<'_> {
+        fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), InsertError> {
+            self.buf.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn finish(self) -> Result<(), InsertError> {
+            self.target.push(self.buf);
+            Ok(())
+        }
+    }
+
+    struct VecOutput(Vec<Vec<u8>>);
+
+    impl FieldEncodeOutput for VecOutput {
+        type Writer<'a>
+            = VecWriter<'a>
+        where
+            Self: 'a;
+
+        fn begin_value(&mut self, length: usize, _sensitivity: FieldSensitivity) -> Result<Self::Writer<'_>, InsertError> {
+            Ok(VecWriter {
+                target: &mut self.0,
+                buf: Vec::with_capacity(length),
+            })
+        }
+
+        fn push_value(&mut self, value: FieldValue) -> Result<(), InsertError> {
+            self.0.push(value.as_bytes().to_vec());
+            Ok(())
+        }
+    }
+
+    let mut out = VecOutput(Vec::new());
+    out.push_u64(12345).unwrap();
+    assert_eq!(out.0, [b"12345".to_vec()]);
+}

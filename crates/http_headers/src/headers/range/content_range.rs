@@ -1115,6 +1115,13 @@ mod tests {
             DecodeErrorKind::InvalidSyntax
         );
         assert_eq!(out_of_bounds.extension_payload(), None);
+        let sentinel_unit = ContentRangeOwned {
+            value: FieldValue::from_static("items payload"),
+            unit_len: u32::MAX,
+            parsed: None,
+        };
+        assert_eq!(sentinel_unit.unit().unwrap(), "items");
+        assert_eq!(sentinel_unit.extension_payload(), Some(b"payload".as_slice()));
 
         let invalid_utf8 = FieldValue::from_bytes(b"\xff payload").expect("obs-text field value");
         let invalid_utf8 = ContentRangeOwned {

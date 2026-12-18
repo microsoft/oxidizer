@@ -992,9 +992,20 @@ mod tests {
             "é:example:1".as_bytes(),
             "é.example: 1".as_bytes(),
             "é.example:1 ".as_bytes(),
+            "127。0。0。1".as_bytes(),
         ] {
             assert!(super::parse_international_host(bytes).err().is_some(), "{bytes:?}");
         }
+        assert_eq!(
+            super::validate_normalized_port_host("[bad").unwrap_err().kind(),
+            crate::DecodeErrorKind::InvalidNumber
+        );
+        super::validate_normalized_port_host("[::1]").unwrap();
+        assert_eq!(
+            super::validate_normalized_port_host("foo:80").unwrap_err().kind(),
+            crate::DecodeErrorKind::InvalidSyntax
+        );
+        super::validate_normalized_port_host("example.com").unwrap();
         let parsed = super::parse_international_host("é.example:42".as_bytes()).unwrap();
         assert_eq!(parsed.numeric_port.unwrap().unwrap(), 42);
         assert_eq!(parsed.normalized.as_deref(), Some("xn--9ca.example"));

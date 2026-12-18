@@ -812,3 +812,90 @@ fn field_value_deserialization_covers_sequence_metadata_and_diagnostics() {
         }
     }
 }
+
+#[test]
+fn sensitivity_deserializer_handles_u64_str_and_bytes_variants_and_empty_encoded_values() {
+    use http_headers::FieldSensitivity;
+    use serde::de::{EnumAccess, VariantAccess};
+
+    struct UnitVariantAccess;
+
+    impl<'de> VariantAccess<'de> for UnitVariantAccess {
+        type Error = ValueError;
+
+        fn unit_variant(self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, _seed: T) -> Result<T::Value, Self::Error> {
+            Err(serde::de::Error::custom("unexpected newtype variant"))
+        }
+
+        fn tuple_variant<V: Visitor<'de>>(self, _len: usize, _visitor: V) -> Result<V::Value, Self::Error> {
+            Err(serde::de::Error::custom("unexpected tuple variant"))
+        }
+
+        fn struct_variant<V: Visitor<'de>>(self, _fields: &'static [&'static str], _visitor: V) -> Result<V::Value, Self::Error> {
+            Err(serde::de::Error::custom("unexpected struct variant"))
+        }
+    }
+
+    enum VariantKey {
+        U64(u64),
+        Bytes(&'static [u8]),
+    }
+
+    struct EnumDeserializer(VariantKey);
+
+    impl<'de> EnumAccess<'de> for EnumDeserializer {
+        type Error = ValueError;
+        type Variant = UnitVariantAccess;
+
+        fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error> {
+            let value = match self.0 {
+                VariantKey::U64(index) => seed.deserialize(index.into_deserializer())?,
+                VariantKey::Bytes(bytes) => seed.deserialize(BorrowedBytesDeserializer::new(bytes))?,
+            };
+            Ok((value, UnitVariantAccess))
+        }
+    }
+
+    impl<'de> Deserializer<'de> for EnumDeserializer {
+        type Error = ValueError;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_enum(self)
+        }
+
+        forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf
+            option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier
+            ignored_any
+        }
+    }
+
+    assert_eq!(
+        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::U64(0))).unwrap(),
+        FieldSensitivity::NonSensitive
+    );
+    assert_eq!(
+        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::U64(1))).unwrap(),
+        FieldSensitivity::Sensitive
+    );
+    assert!(FieldSensitivity::deserialize(EnumDeserializer(VariantKey::U64(2))).is_err());
+
+    assert!(serde_json::from_str::<FieldSensitivity>(r#""Unknown""#).is_err());
+
+    assert_eq!(
+        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::Bytes(b"NonSensitive"))).unwrap(),
+        FieldSensitivity::NonSensitive
+    );
+    assert_eq!(
+        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::Bytes(b"Sensitive"))).unwrap(),
+        FieldSensitivity::Sensitive
+    );
+    assert!(FieldSensitivity::deserialize(EnumDeserializer(VariantKey::Bytes(b"Unknown"))).is_err());
+
+    let empty: EncodedValues = serde_json::from_str("[]").unwrap();
+    assert!(empty.is_empty());
+}

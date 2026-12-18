@@ -1181,6 +1181,12 @@ mod tests {
         let result = super::list_from_source(&crate::FieldName::AccessControlAllowMethods, &mut items, 64, false);
         result.unwrap();
         assert!(INITIAL_LIST_CAPACITY.get() >= 64);
+        assert_eq!(
+            super::validate_list_from_source(&crate::FieldName::AccessControlAllowMethods, &mut std::iter::empty(), true,)
+                .unwrap_err()
+                .kind(),
+            crate::DecodeErrorKind::MissingValue
+        );
     }
 
     use std::collections::hash_map::DefaultHasher;

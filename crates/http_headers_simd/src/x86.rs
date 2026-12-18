@@ -1530,6 +1530,44 @@ pub(super) unsafe fn is_simple_uri_tail_avx2(bytes: &[u8]) -> bool {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
+    fn nibble_lut_builders_match_scalar_predicates() {
+        fn unpack((hi, lo): (i64, i64)) -> [u8; 16] {
+            let mut table = [0_u8; 16];
+            table[..8].copy_from_slice(&lo.cast_unsigned().to_le_bytes());
+            table[8..].copy_from_slice(&hi.cast_unsigned().to_le_bytes());
+            table
+        }
+        fn accepts(table: &[u8; 16], byte: u8) -> bool {
+            let high = byte >> 4;
+            high < 8 && (table[(byte & 0x0f) as usize] & (1_u8 << high)) != 0
+        }
+
+        let uri = unpack(super::simple_uri_ssse3_low_nibble_words());
+        let token = unpack(super::token_nibble_lut_words());
+        let interesting = unpack(super::interesting_nibble_lut_words());
+        let base64 = unpack(super::base64_nibble_lut_words());
+
+        for byte in 0..=u8::MAX {
+            assert_eq!(
+                accepts(&uri, byte),
+                byte != b'#' && crate::uri::simple_uri_tail(&[byte], 0),
+                "uri {byte:#04x}"
+            );
+            assert_eq!(accepts(&token, byte), crate::scalar::is_token(&[byte]), "token {byte:#04x}");
+            assert_eq!(
+                accepts(&interesting, byte),
+                crate::scalar::find_interesting(&[byte]).is_some(),
+                "interesting {byte:#04x}"
+            );
+            assert_eq!(
+                accepts(&base64, byte),
+                crate::base64::all_base64_alphabet(&[byte]),
+                "base64 {byte:#04x}"
+            );
+        }
+    }
+
+    #[test]
     fn ssse3_and_avx2_kernels_match_scalar_for_all_bytes_and_tails() {
         let sample_bytes: Vec<u8> = if cfg!(miri) {
             vec![
