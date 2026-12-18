@@ -14,92 +14,69 @@
 //! # Example
 //!
 //! ```no_run
-//! use std::net::SocketAddr;
-//!
-//! use arty::task::Context;
-//! use arty_io::net::TcpStream;
-//! use bytesbuf::BytesView;
-//! use bytesbuf_io::{Read as _, Write as _};
-//!
-//! async fn roundtrip(cx: &Context, addr: SocketAddr) -> std::io::Result<BytesView> {
-//!     let mut stream = TcpStream::connect(cx, addr).await?;
-//!     stream.write(BytesView::from_static(b"ping")).await?;
-//!     Ok(stream.read().await?.into_view())
-//! }
+//! # use std::net::SocketAddr;
+//! # use arty::task::Context;
+//! # use arty_io::net::TcpStream;
+//! # use bytesbuf::BytesView;
+//! # use bytesbuf_io::{Read as _, Write as _};
+//! # async fn f(cx: &Context, addr: SocketAddr) -> std::io::Result<()> {
+//! let mut stream = TcpStream::connect(cx, addr).await?;
+//! stream.write(BytesView::from_static(b"ping")).await?;
+//! let reply = stream.read().await?.into_view();
+//! # let _ = reply; Ok(()) }
 //! ```
 //!
 //! # Recommended Pipelines
 //!
 //! ## Direct zero-copy `File` → `TcpStream`
 //!
-//! Both kernel RX (`File::read_at`, `TcpStream::read`) and application TX slab pools are
-//! registered in the worker's slab registry, so forwarding a received [`BytesView`](bytesbuf::BytesView)
-//! directly into [`Write::write`](bytesbuf_io::Write::write) transfers without copying.
+//! Both kernel RX and TX slab pools are registered in the worker's slab registry, so
+//! forwarding [`File::read`](bytesbuf_io::Read::read) straight into
+//! [`Write::write`](bytesbuf_io::Write::write) transfers without copying.
 //!
 //! ```no_run
-//! use std::net::SocketAddr;
-//! use std::path::Path;
-//!
-//! use arty::task::Context;
-//! use arty_io::fs::{File, OpenOptions};
-//! use arty_io::net::TcpStream;
-//! use bytesbuf_io::Write as _;
-//!
-//! async fn send_file(cx: &Context, path: &Path, addr: SocketAddr) -> std::io::Result<()> {
-//!     let file = File::open(cx, path, OpenOptions::new().read(true))?;
-//!     let mut stream = TcpStream::connect(cx, addr).await?;
-//!     let mut offset = 0;
-//!     loop {
-//!         let chunk = file.read_at(offset, 65_536).await?;
-//!         if chunk.is_empty() {
-//!             break;
-//!         }
-//!         offset += chunk.len() as u64;
-//!         stream.write(chunk).await?;
+//! # use std::net::SocketAddr;
+//! # use std::path::Path;
+//! # use arty::task::Context;
+//! # use arty_io::fs::{File, OpenOptions};
+//! # use arty_io::net::TcpStream;
+//! # use bytesbuf_io::{Read as _, Write as _};
+//! # async fn f(cx: &Context, path: &Path, addr: SocketAddr) -> std::io::Result<()> {
+//! let mut file = File::open(cx, path, OpenOptions::new().read(true))?;
+//! let mut stream = TcpStream::connect(cx, addr).await?;
+//! loop {
+//!     let chunk = file.read().await?.into_view();
+//!     if chunk.is_empty() {
+//!         break;
 //!     }
-//!     stream.shutdown().await
+//!     stream.write(chunk).await?;
 //! }
+//! # Ok(()) }
 //! ```
 //!
-//! ## Transform / compress `File` → `TcpStream` using `tx_allocator()`
+//! ## Transform / compress `File` → `TcpStream` via `tx_allocator()`
 //!
-//! When transforming or compressing file data before sending it on the wire, read raw
-//! input into `Global` (`read_at_into`) so registered slab slots are reserved for wire-bound
-//! output, and pass `stream.tx_allocator()` to your encoder or compressor (`compressors::Resources::new_in(stream.tx_allocator())`):
+//! Read raw input into `Global` (`read_into`) so registered slab slots stay free for
+//! wire-bound output, and allocate output from `stream.tx_allocator()` (for example,
+//! `compressors::Resources::new_in(stream.tx_allocator())`).
 //!
 //! ```no_run
-//! use std::net::SocketAddr;
-//! use std::path::Path;
+//! # use std::net::SocketAddr;
+//! # use std::path::Path;
+//! # use arty::task::Context;
+//! # use arty_io::fs::{File, OpenOptions};
+//! # use arty_io::net::TcpStream;
+//! # use bytesbuf::BytesBuf;
+//! # use bytesbuf_io::{Read as _, Write as _};
+//! # async fn f(cx: &Context, path: &Path, addr: SocketAddr) -> std::io::Result<()> {
+//! let mut file = File::open(cx, path, OpenOptions::new().read(true))?;
+//! let mut stream = TcpStream::connect(cx, addr).await?;
+//! let tx_alloc = stream.tx_allocator(); // slab-backed on RIO/io_uring, Global on IOCP/Readiness
 //!
-//! use arty::task::Context;
-//! use arty_io::fs::{File, OpenOptions};
-//! use arty_io::net::TcpStream;
-//! use bytesbuf::BytesBuf;
-//! use bytesbuf_io::Write as _;
-//!
-//! async fn send_transformed(cx: &Context, path: &Path, addr: SocketAddr) -> std::io::Result<()> {
-//!     let file = File::open(cx, path, OpenOptions::new().read(true))?;
-//!     let mut stream = TcpStream::connect(cx, addr).await?;
-//!     let tx_alloc = stream.tx_allocator(); // slab-backed on RIO/io_uring, Global on IOCP/Readiness
-//!     let chunk_size = tx_alloc.preferred_block_size().map_or(65_536, |n| n.get());
-//!
-//!     let mut offset = 0;
-//!     loop {
-//!         let (n, raw) = file.read_at_into(offset, chunk_size, BytesBuf::with_capacity(chunk_size)).await?;
-//!         if n == 0 {
-//!             break;
-//!         }
-//!         offset += n as u64;
-//!
-//!         // Output allocated from `tx_alloc` goes straight to the wire with 0 shadow copies.
-//!         let mut out = BytesBuf::with_capacity_in(n, tx_alloc.clone());
-//!         for slice in raw.into_view().slices() {
-//!             out.put_slice(slice);
-//!         }
-//!         stream.write(out.into_view()).await?;
-//!     }
-//!     stream.shutdown().await
-//! }
+//! let (_, raw) = file.read_into(BytesBuf::with_capacity(65_536)).await?;
+//! let out = BytesBuf::from_slice_in(raw.into_view().first_slice(), tx_alloc).into_view();
+//! stream.write(out).await?;
+//! # Ok(()) }
 //! ```
 
 #![deny(missing_docs)]

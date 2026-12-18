@@ -40,116 +40,85 @@
 //! # Quick Start
 //!
 //! ```
-//! use bytesbuf::{BytesBuf, BytesView};
-//!
+//! # use bytesbuf::BytesBuf;
 //! let mut buf = BytesBuf::with_capacity(64);
-//! buf.put_slice(b"Hello, ");
-//! buf.put_slice(b"world!");
-//!
-//! let view: BytesView = buf.into_view();
-//! assert_eq!(view, b"Hello, world!");
+//! buf.put_slice(b"Hello, world!");
+//! let view = buf.into_view();
+//! # assert_eq!(view, b"Hello, world!");
 //! ```
 //!
 //! # Recommended Patterns
 //!
-//! ## Service authors: zero-copy forwarding (source → sink)
+//! ## Service authors: zero-copy forwarding
 //!
-//! Pass [`BytesView`] directly from reads to writes — slicing and cloning are zero-copy
-//! reference-counted operations.
+//! Pass [`BytesView`] from reads to writes — slicing and advancing are zero-copy.
 //!
 //! ```
-//! use bytesbuf::{BytesBuf, BytesView};
-//!
-//! fn forward_without_header(mut incoming: BytesView) -> BytesView {
-//!     let _header = incoming.range(..4); // zero-copy header view
-//!     incoming.advance(4); // advance past header zero-copy
-//!     incoming // forward remaining payload zero-copy
-//! }
-//!
-//! let incoming = BytesBuf::from_slice(b"HDR!payload").into_view();
-//! assert_eq!(forward_without_header(incoming), b"payload");
+//! # use bytesbuf::BytesView;
+//! # let mut incoming = BytesView::from_static(b"HDR!payload");
+//! let header = incoming.range(..4); // zero-copy slice
+//! incoming.advance(4); // strip header zero-copy
+//!     
+//! # assert_eq!(header, b"HDR!");
+//! # assert_eq!(incoming, b"payload");
 //! ```
 //!
 //! ## Service authors: allocate from the sink's [`BufferAllocator`](alloc::BufferAllocator)
 //!
-//! When generating data that will be written to a registered I/O sink (such as Winsock RIO
-//! or `io_uring`), allocate output from the sink's [`BufferAllocator`](alloc::BufferAllocator)
-//! so the transport transmits it without a shadow copy. Large reservations automatically split
-//! along [`preferred_block_size`](alloc::BufferAllocator::preferred_block_size).
+//! Allocate outgoing data from the sink's [`BufferAllocator`](alloc::BufferAllocator) so
+//! registered transports (RIO, `io_uring`) send without a shadow copy; large reservations
+//! split automatically along [`preferred_block_size`](alloc::BufferAllocator::preferred_block_size).
 //!
 //! ```
-//! use bytesbuf::BytesBuf;
-//! use bytesbuf::alloc::BufferAllocator;
-//!
-//! fn build_response(sink_alloc: BufferAllocator, body: &[u8]) -> bytesbuf::BytesView {
-//!     let mut buf = BytesBuf::with_capacity_in(body.len(), sink_alloc);
-//!     buf.put_slice(body);
-//!     buf.into_view()
-//! }
-//!
-//! let view = build_response(BufferAllocator::global(), b"ok");
-//! assert_eq!(view, b"ok");
+//! # use bytesbuf::BytesBuf;
+//! # use bytesbuf::alloc::BufferAllocator;
+//! # let sink_alloc = BufferAllocator::global();
+//! let mut buf = BytesBuf::with_capacity_in(64, sink_alloc);
+//! buf.put_slice(b"response body");
+//! let view = buf.into_view(); // zero-copy write into sink
+//!     
+//! # assert_eq!(view, b"response body");
 //! ```
 //!
-//! ## Library authors: accept [`BytesView`] for input, `&mut BytesBuf<A>` for output
+//! ## Library authors: [`BytesView`] in, `&mut BytesBuf<A>` out
 //!
-//! Take [`BytesView`] for read-only input (non-generic, `'static`) and `&mut BytesBuf<A>`
-//! when writing into a caller-supplied buffer so the caller keeps control of allocation
-//! (including custom slabs or arenas) with zero dynamic dispatch.
+//! Take [`BytesView`] for input and `&mut BytesBuf<A>` for output so callers control the
+//! allocator with zero dynamic dispatch.
 //!
 //! ```
-//! use std::alloc::Allocator;
-//!
-//! use bytesbuf::{BytesBuf, BytesView};
-//!
-//! pub fn encode_frame<A: Allocator + Clone + Send + 'static>(
-//!     payload: BytesView,
-//!     out: &mut BytesBuf<A>,
-//! ) {
+//! # use std::alloc::Allocator;
+//! # use bytesbuf::{BytesBuf, BytesView};
+//! pub fn frame<A: Allocator + Clone + Send + 'static>(payload: BytesView, out: &mut BytesBuf<A>) {
 //!     out.put_u32_be(payload.len() as u32);
 //!     out.put_bytes(payload); // zero-copy append
 //! }
-//!
-//! let mut out = BytesBuf::new();
-//! encode_frame(BytesView::from_static(b"hi"), &mut out);
-//! assert_eq!(out.into_view(), b"\x00\x00\x00\x02hi");
+//! # let mut out = BytesBuf::new();
+//! # frame(BytesView::from_static(b"hi"), &mut out);
+//! # assert_eq!(out.into_view(), b"\x00\x00\x00\x02hi");
 //! ```
 //!
-//! ## Library authors: store [`BufferAllocator`](alloc::BufferAllocator) on non-generic builders
+//! ## Library authors: non-generic builders using [`BufferAllocator`](alloc::BufferAllocator)
 //!
-//! When a public struct (such as a codec resource pool or HTTP body builder) should not expose
-//! a generic allocator type parameter, accept `impl Allocator + Send + Sync + 'static` in its
-//! constructor, store [`BufferAllocator`](alloc::BufferAllocator), and respect
-//! [`preferred_block_size`](alloc::BufferAllocator::preferred_block_size) for default chunking.
+//! Accept `impl Allocator + Send + Sync + 'static`, store [`BufferAllocator`](alloc::BufferAllocator),
+//! and default chunk size to [`preferred_block_size`](alloc::BufferAllocator::preferred_block_size).
 //!
 //! ```
-//! use std::alloc::Allocator;
-//!
-//! use bytesbuf::alloc::BufferAllocator;
-//! use bytesbuf::{BytesBuf, BytesView};
-//!
-//! pub struct Encoder {
+//! # use std::alloc::Allocator;
+//! # use bytesbuf::alloc::BufferAllocator;
+//! pub struct Codec {
 //!     alloc: BufferAllocator,
 //!     chunk_size: usize,
 //! }
-//!
-//! impl Encoder {
+//! impl Codec {
 //!     pub fn new_in(alloc: impl Allocator + Send + Sync + 'static) -> Self {
 //!         let alloc = BufferAllocator::new(alloc);
 //!         let chunk_size = alloc.preferred_block_size().map_or(65_536, |n| n.get());
 //!         Self { alloc, chunk_size }
 //!     }
-//!
-//!     pub fn encode(&self, data: &[u8]) -> BytesView {
-//!         let mut buf =
-//!             BytesBuf::with_capacity_in(data.len().min(self.chunk_size), self.alloc.clone());
-//!         buf.put_slice(data);
-//!         buf.into_view()
-//!     }
 //! }
-//!
-//! let enc = Encoder::new_in(BufferAllocator::global());
-//! assert_eq!(enc.encode(b"abc"), b"abc");
+//! # let c = Codec::new_in(BufferAllocator::global());
+//! # assert_eq!(c.chunk_size, 65_536);
+//! # assert!(c.alloc.is_global());
 //! ```
 
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/bytesbuf/logo.png")]

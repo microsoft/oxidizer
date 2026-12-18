@@ -48,113 +48,63 @@ Types for creating and manipulating byte sequences.
 ## Quick Start
 
 ```rust
-use bytesbuf::{BytesBuf, BytesView};
-
 let mut buf = BytesBuf::with_capacity(64);
-buf.put_slice(b"Hello, ");
-buf.put_slice(b"world!");
-
-let view: BytesView = buf.into_view();
-assert_eq!(view, b"Hello, world!");
+buf.put_slice(b"Hello, world!");
+let view = buf.into_view();
 ```
 
 ## Recommended Patterns
 
-### Service authors: zero-copy forwarding (source → sink)
+### Service authors: zero-copy forwarding
 
-Pass [`BytesView`][__link27] directly from reads to writes — slicing and cloning are zero-copy
-reference-counted operations.
+Pass [`BytesView`][__link27] from reads to writes — slicing and advancing are zero-copy.
 
 ```rust
-use bytesbuf::{BytesBuf, BytesView};
-
-fn forward_without_header(mut incoming: BytesView) -> BytesView {
-    let _header = incoming.range(..4); // zero-copy header view
-    incoming.advance(4);               // advance past header zero-copy
-    incoming                           // forward remaining payload zero-copy
-}
-
-let incoming = BytesBuf::from_slice(b"HDR!payload").into_view();
-assert_eq!(forward_without_header(incoming), b"payload");
+let header = incoming.range(..4); // zero-copy slice
+incoming.advance(4);              // strip header zero-copy
 ```
 
 ### Service authors: allocate from the sink’s [`BufferAllocator`][__link28]
 
-When generating data that will be written to a registered I/O sink (such as Winsock RIO
-or `io_uring`), allocate output from the sink’s [`BufferAllocator`][__link29]
-so the transport transmits it without a shadow copy. Large reservations automatically split
-along [`preferred_block_size`][__link30].
+Allocate outgoing data from the sink’s [`BufferAllocator`][__link29] so
+registered transports (RIO, `io_uring`) send without a shadow copy; large reservations
+split automatically along [`preferred_block_size`][__link30].
 
 ```rust
-use bytesbuf::BytesBuf;
-use bytesbuf::alloc::BufferAllocator;
-
-fn build_response(sink_alloc: BufferAllocator, body: &[u8]) -> bytesbuf::BytesView {
-    let mut buf = BytesBuf::with_capacity_in(body.len(), sink_alloc);
-    buf.put_slice(body);
-    buf.into_view()
-}
-
-let view = build_response(BufferAllocator::global(), b"ok");
-assert_eq!(view, b"ok");
+let mut buf = BytesBuf::with_capacity_in(64, sink_alloc);
+buf.put_slice(b"response body");
+let view = buf.into_view(); // zero-copy write into sink
 ```
 
-### Library authors: accept [`BytesView`][__link31] for input, `&mut BytesBuf<A>` for output
+### Library authors: [`BytesView`][__link31] in, `&mut BytesBuf<A>` out
 
-Take [`BytesView`][__link32] for read-only input (non-generic, `'static`) and `&mut BytesBuf<A>`
-when writing into a caller-supplied buffer so the caller keeps control of allocation
-(including custom slabs or arenas) with zero dynamic dispatch.
+Take [`BytesView`][__link32] for input and `&mut BytesBuf<A>` for output so callers control the
+allocator with zero dynamic dispatch.
 
 ```rust
-use std::alloc::Allocator;
-use bytesbuf::{BytesBuf, BytesView};
-
-pub fn encode_frame<A: Allocator + Clone + Send + 'static>(
-    payload: BytesView,
-    out: &mut BytesBuf<A>,
-) {
+pub fn frame<A: Allocator + Clone + Send + 'static>(payload: BytesView, out: &mut BytesBuf<A>) {
     out.put_u32_be(payload.len() as u32);
     out.put_bytes(payload); // zero-copy append
 }
-
-let mut out = BytesBuf::new();
-encode_frame(BytesView::from_static(b"hi"), &mut out);
-assert_eq!(out.into_view(), b"\x00\x00\x00\x02hi");
 ```
 
-### Library authors: store [`BufferAllocator`][__link33] on non-generic builders
+### Library authors: non-generic builders using [`BufferAllocator`][__link33]
 
-When a public struct (such as a codec resource pool or HTTP body builder) should not expose
-a generic allocator type parameter, accept `impl Allocator + Send + Sync + 'static` in its
-constructor, store [`BufferAllocator`][__link34], and respect
-[`preferred_block_size`][__link35] for default chunking.
+Accept `impl Allocator + Send + Sync + 'static`, store [`BufferAllocator`][__link34],
+and default chunk size to [`preferred_block_size`][__link35].
 
 ```rust
-use std::alloc::Allocator;
-use bytesbuf::{BytesBuf, BytesView};
-use bytesbuf::alloc::BufferAllocator;
-
-pub struct Encoder {
+pub struct Codec {
     alloc: BufferAllocator,
     chunk_size: usize,
 }
-
-impl Encoder {
+impl Codec {
     pub fn new_in(alloc: impl Allocator + Send + Sync + 'static) -> Self {
         let alloc = BufferAllocator::new(alloc);
         let chunk_size = alloc.preferred_block_size().map_or(65_536, |n| n.get());
         Self { alloc, chunk_size }
     }
-
-    pub fn encode(&self, data: &[u8]) -> BytesView {
-        let mut buf = BytesBuf::with_capacity_in(data.len().min(self.chunk_size), self.alloc.clone());
-        buf.put_slice(data);
-        buf.into_view()
-    }
 }
-
-let enc = Encoder::new_in(BufferAllocator::global());
-assert_eq!(enc.encode(b"abc"), b"abc");
 ```
 
 
@@ -163,7 +113,7 @@ assert_eq!(enc.encode(b"abc"), b"abc");
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbPdaf3xBw9s4bsvzUbvpKT6kb3Y2nnPClrlwbvnH52mBRTzVhZIGCaGJ5dGVzYnVmZjAuMTYuMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbajNh0PSqCu8bj5n7o1FIl4IbshPrr4qoSlobaMDpKiOvvChhZIGCaGJ5dGVzYnVmZjAuMTYuMQ
  [__link0]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
  [__link1]: https://doc.rust-lang.org/stable/core/?search=alloc::Allocator
  [__link10]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::MemoryGuard
