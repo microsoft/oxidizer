@@ -50,7 +50,7 @@
 //! # use bytesbuf::BytesView;
 //! # let mut incoming = BytesView::from_static(b"HDR!payload");
 //! let header = incoming.get_bytes(4); // zero-copy detach
-//!     
+//!
 //! # assert_eq!(header, b"HDR!");
 //! # assert_eq!(incoming, b"payload");
 //! ```
