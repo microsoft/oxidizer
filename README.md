@@ -62,6 +62,7 @@ These are the primary crates built out of this repo:
 - [`observed_destination_stdout`](./crates/observed_destination_stdout/README.md) - stdout destination for Observed pipeline.
 - [`observed_otel`](./crates/observed_otel/README.md) - OpenTelemetry destinations for the observed crate
 - [`observed_tracing`](./crates/observed_tracing/README.md) - Interoperability layer for observed and tracing
+- [`offspring`](./crates/offspring/README.md) - Child processes that stay contained, bounded, cancellable, and testable.
 - [`ohno`](./crates/ohno/README.md) - High-quality Rust error handling.
 - [`performables`](./crates/performables/README.md) - Thread-aware synchronization and ownership primitives.
 - [`plurality`](./crates/plurality/README.md) - A highly efficient pooling memory allocator.

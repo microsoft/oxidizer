@@ -4,7 +4,7 @@
 [package]
 name = "observed_delayed"
 description = "Allows buffering startup telemetry until event processors are initialized, then replays buffered events and forwards new events directly."
-version = "0.1.0"
+version = "0.1.1"
 readme = "README.md"
 keywords = ["observed", "telemetry", "logging", "metrics", "routing"]
 categories = ["development-tools::debugging"]

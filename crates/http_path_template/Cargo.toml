@@ -4,7 +4,7 @@
 [package]
 name = "http_path_template"
 description = "Parser for the google.api.http path-template grammar"
-version = "0.2.5"
+version = "0.2.6"
 readme = "README.md"
 keywords = ["grpc", "rest", "path", "template", "http"]
 categories = ["parser-implementations", "web-programming"]
@@ -31,6 +31,7 @@ std = []
 
 [dev-dependencies]
 criterion = { workspace = true }
+metabench = { path = "../metabench" }
 
 # Callgrind instruction-count benchmarks (Valgrind is Linux-only).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -38,10 +39,6 @@ gungraun = { workspace = true, features = ["default"] }
 
 [[bench]]
 name = "hpt_parse"
-harness = false
-
-[[bench]]
-name = "hpt_parse_cg"
 harness = false
 
 # >>> anvil-managed: anvil-lints

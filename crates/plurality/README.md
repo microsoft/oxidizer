@@ -230,67 +230,67 @@ Runnable programs covering larger scenarios:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/plurality">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbATF0FzG04T8b9lWzqWkMrE0bfCnmsvNCPMsb1r_1fZDNgT5hZIKDbmFsbG9jYXRvci1hcGkyZTAuNC4wbmFsbG9jYXRvcl9hcGkygmlwbHVyYWxpdHllMC4yLjY
- [__link0]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
- [__link1]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
- [__link10]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool
- [__link11]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
- [__link12]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool
- [__link13]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool
- [__link14]: https://docs.rs/plurality/0.2.6/plurality/?search=Alloc
- [__link15]: https://docs.rs/plurality/0.2.6/plurality/?search=LocalAlloc
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbATF0FzG04T8b9lWzqWkMrE0bfCnmsvNCPMsb1r_1fZDNgT5hZIKDbmFsbG9jYXRvci1hcGkyZTAuNC4wbmFsbG9jYXRvcl9hcGkygmlwbHVyYWxpdHllMC4zLjA
+ [__link0]: https://docs.rs/plurality/0.3.0/plurality/?search=Pool
+ [__link1]: https://docs.rs/plurality/0.3.0/plurality/?search=Box
+ [__link10]: https://docs.rs/plurality/0.3.0/plurality/?search=MultiPool
+ [__link11]: https://docs.rs/plurality/0.3.0/plurality/?search=Pool
+ [__link12]: https://docs.rs/plurality/0.3.0/plurality/?search=MultiPool
+ [__link13]: https://docs.rs/plurality/0.3.0/plurality/?search=MultiPool
+ [__link14]: https://docs.rs/plurality/0.3.0/plurality/?search=Alloc
+ [__link15]: https://docs.rs/plurality/0.3.0/plurality/?search=LocalAlloc
  [__link16]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/docs/PERF.md
- [__link17]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
- [__link18]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
- [__link19]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc
- [__link2]: https://docs.rs/plurality/0.2.6/plurality/?search=Alloc
- [__link20]: https://docs.rs/plurality/0.2.6/plurality/?search=Alloc
- [__link21]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc
- [__link22]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
- [__link23]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool
- [__link24]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
- [__link25]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc
- [__link26]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc
- [__link27]: https://docs.rs/plurality/0.2.6/plurality/?search=Alloc
+ [__link17]: https://docs.rs/plurality/0.3.0/plurality/?search=Pool
+ [__link18]: https://docs.rs/plurality/0.3.0/plurality/?search=Box
+ [__link19]: https://docs.rs/plurality/0.3.0/plurality/?search=Arc
+ [__link2]: https://docs.rs/plurality/0.3.0/plurality/?search=Alloc
+ [__link20]: https://docs.rs/plurality/0.3.0/plurality/?search=Alloc
+ [__link21]: https://docs.rs/plurality/0.3.0/plurality/?search=Rc
+ [__link22]: https://docs.rs/plurality/0.3.0/plurality/?search=Pool
+ [__link23]: https://docs.rs/plurality/0.3.0/plurality/?search=MultiPool
+ [__link24]: https://docs.rs/plurality/0.3.0/plurality/?search=Box
+ [__link25]: https://docs.rs/plurality/0.3.0/plurality/?search=Arc
+ [__link26]: https://docs.rs/plurality/0.3.0/plurality/?search=Rc
+ [__link27]: https://docs.rs/plurality/0.3.0/plurality/?search=Alloc
  [__link28]: https://doc.rust-lang.org/stable/core/?search=pin::Pin::new
  [__link29]: https://doc.rust-lang.org/stable/std/marker/trait.Unpin.html
- [__link3]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc
- [__link30]: https://docs.rs/plurality/0.2.6/plurality/?search=Box::into_pin
- [__link31]: https://docs.rs/plurality/0.2.6/plurality/?search=Box::as_pin_mut
- [__link32]: https://docs.rs/plurality/0.2.6/plurality/?search=Box::assume_init_pin
- [__link33]: https://docs.rs/plurality/0.2.6/plurality/?search=LocalBox::into_pin
- [__link34]: https://docs.rs/plurality/0.2.6/plurality/?search=LocalBox::as_pin_mut
- [__link35]: https://docs.rs/plurality/0.2.6/plurality/?search=LocalBox::assume_init_pin
- [__link36]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc::unsize_pin
- [__link37]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc::unsize_pin
- [__link38]: https://docs.rs/plurality/0.2.6/plurality/?search=LocalRc::unsize_pin
- [__link39]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
- [__link4]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc
- [__link40]: https://docs.rs/plurality/0.2.6/plurality/?search=LocalPool
- [__link41]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool
- [__link42]: https://docs.rs/plurality/0.2.6/plurality/?search=LocalMultiPool
+ [__link3]: https://docs.rs/plurality/0.3.0/plurality/?search=Arc
+ [__link30]: https://docs.rs/plurality/0.3.0/plurality/?search=Box::into_pin
+ [__link31]: https://docs.rs/plurality/0.3.0/plurality/?search=Box::as_pin_mut
+ [__link32]: https://docs.rs/plurality/0.3.0/plurality/?search=Box::assume_init_pin
+ [__link33]: https://docs.rs/plurality/0.3.0/plurality/?search=LocalBox::into_pin
+ [__link34]: https://docs.rs/plurality/0.3.0/plurality/?search=LocalBox::as_pin_mut
+ [__link35]: https://docs.rs/plurality/0.3.0/plurality/?search=LocalBox::assume_init_pin
+ [__link36]: https://docs.rs/plurality/0.3.0/plurality/?search=Arc::unsize_pin
+ [__link37]: https://docs.rs/plurality/0.3.0/plurality/?search=Rc::unsize_pin
+ [__link38]: https://docs.rs/plurality/0.3.0/plurality/?search=LocalRc::unsize_pin
+ [__link39]: https://docs.rs/plurality/0.3.0/plurality/?search=Pool
+ [__link4]: https://docs.rs/plurality/0.3.0/plurality/?search=Rc
+ [__link40]: https://docs.rs/plurality/0.3.0/plurality/?search=LocalPool
+ [__link41]: https://docs.rs/plurality/0.3.0/plurality/?search=MultiPool
+ [__link42]: https://docs.rs/plurality/0.3.0/plurality/?search=LocalMultiPool
  [__link43]: https://docs.rs/allocator-api2/0.4.0/allocator_api2/?search=alloc::Allocator
  [__link44]: https://crates.io/crates/allocator-api2
  [__link45]: https://doc.rust-lang.org/stable/alloc
- [__link46]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
- [__link47]: https://docs.rs/plurality/0.2.6/plurality/?search=LocalBox
- [__link48]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc
- [__link49]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc
- [__link5]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc
- [__link50]: https://docs.rs/plurality/0.2.6/plurality/?search=LocalRc
- [__link51]: https://docs.rs/plurality/0.2.6/plurality/?search=Box::unsize
- [__link52]: https://docs.rs/plurality/0.2.6/plurality/?search=LocalBox::unsize
- [__link53]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc::unsize
- [__link54]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc::unsize
- [__link55]: https://docs.rs/plurality/0.2.6/plurality/?search=LocalRc::unsize
+ [__link46]: https://docs.rs/plurality/0.3.0/plurality/?search=Box
+ [__link47]: https://docs.rs/plurality/0.3.0/plurality/?search=LocalBox
+ [__link48]: https://docs.rs/plurality/0.3.0/plurality/?search=Arc
+ [__link49]: https://docs.rs/plurality/0.3.0/plurality/?search=Rc
+ [__link5]: https://docs.rs/plurality/0.3.0/plurality/?search=Arc
+ [__link50]: https://docs.rs/plurality/0.3.0/plurality/?search=LocalRc
+ [__link51]: https://docs.rs/plurality/0.3.0/plurality/?search=Box::unsize
+ [__link52]: https://docs.rs/plurality/0.3.0/plurality/?search=LocalBox::unsize
+ [__link53]: https://docs.rs/plurality/0.3.0/plurality/?search=Arc::unsize
+ [__link54]: https://docs.rs/plurality/0.3.0/plurality/?search=Rc::unsize
+ [__link55]: https://docs.rs/plurality/0.3.0/plurality/?search=LocalRc::unsize
  [__link56]: https://docs.rs/plurality/latest/plurality/struct.Coercion.html
  [__link57]: https://doc.rust-lang.org/stable/alloc/?search=boxed::Box
  [__link58]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/pool_basic.rs
  [__link59]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/pool_across_threads.rs
- [__link6]: https://docs.rs/plurality/0.2.6/plurality/?search=Alloc
+ [__link6]: https://docs.rs/plurality/0.3.0/plurality/?search=Alloc
  [__link60]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/multi_pool_basic.rs
  [__link61]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/multi_pool_dyn_dispatch.rs
  [__link62]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/local_pool.rs
- [__link7]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
- [__link8]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool
- [__link9]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
+ [__link7]: https://docs.rs/plurality/0.3.0/plurality/?search=Box
+ [__link8]: https://docs.rs/plurality/0.3.0/plurality/?search=MultiPool
+ [__link9]: https://docs.rs/plurality/0.3.0/plurality/?search=Pool
