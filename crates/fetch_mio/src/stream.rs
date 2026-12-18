@@ -41,23 +41,13 @@ pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
 
 /// Bridges an `arty_mio` TCP registration to Hyper's asynchronous I/O.
 ///
-/// The stream implements [`Read`](https://docs.rs/hyper/latest/hyper/rt/trait.Read.html),
+/// The connector returns this raw, unencrypted TCP stream. It implements
+/// [`Read`](https://docs.rs/hyper/latest/hyper/rt/trait.Read.html),
 /// [`Write`](https://docs.rs/hyper/latest/hyper/rt/trait.Write.html) (including
 /// vectored writes), and
 /// [`Connection`](https://docs.rs/hyper-util/latest/hyper_util/client/legacy/connect/trait.Connection.html).
-/// It keeps the registration selected by
-/// [`MioConnector`](crate::MioConnector) for its lifetime.
-///
-/// Callers handle partial reads and writes. Flush completes immediately because
-/// raw TCP writes have no user-space output buffer. Shutdown closes the write
-/// half.
-///
-/// Readiness is only a hint, and each direction is tracked independently. If an
-/// operation borrows a closed registration, it reports
-/// [`io::ErrorKind::BrokenPipe`] with `RegistrationClosed` as its inner error
-/// ([`io::Error::get_ref`]). A readiness wait on a closed registration reports
-/// the same error and inner error. Flush and zero-capacity reads do not need
-/// registration state.
+/// It stays bound to the Arty worker on which
+/// [`MioConnector`](crate::MioConnector) created it.
 pub struct MioStream {
     /// Drives the registered socket.
     core: StreamCore<RegisteredIo>,

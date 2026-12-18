@@ -13,27 +13,27 @@
 
 </div>
 
-`fetch_mio` connects HTTP endpoints on the Arty runtime through `arty_mio` and bridges sockets to Hyper.
+Provides raw TCP connectivity on Arty for the Fetch stack.
 
-`arty_mio` is Arty’s Mio-based I/O subsystem implementation. It registers
-nonblocking sockets using the Mio I/O API and this crate bridges them to
-Hyper’s asynchronous I/O traits.
+`fetch_mio` is a private crate intended only for use by `fetch`. Usage in
+other scenarios is not supported.
 
-[`MioConnector`][__link0] accepts `http` and `https` URIs, resolves host names off
-Arty’s asynchronous workers, and races suitable addresses with Happy
-Eyeballs. It returns the first connection that completes.
+This crate provides multiplatform raw TCP connectivity on the Arty runtime
+through `arty_mio` and exposes each connection as a Hyper asynchronous
+stream. [`MioConnector`][__link0] accepts `http` and `https` URIs and connects to DNS
+names or IP addresses.
 
-Every successful connection is a raw, unencrypted [`MioStream`][__link1]. Add TLS in
-the transport layer for `https`; [`fetch_hyper`][__link2] can provide that layer.
+Every successful connection is a raw, unencrypted [`MioStream`][__link1]. Higher
+layers in `fetch` own TLS, HTTP framing, pooling, and request retry policy;
+[`fetch_hyper`][__link2] provides the Hyper transport and TLS layers.
+
 Every outbound connection enables `TCP_NODELAY`.
 [`MioConnectorOptions`][__link3] controls optional receive and send buffer sizes.
 Unset buffer sizes keep the operating-system defaults.
 
-Construct and invoke the connector on the intended Arty worker. Clones keep
-the current worker attachment without moving existing registrations.
-Relocating a connector via `ThreadAware` to another worker in the same
-runtime switches subsequent connections to that worker’s driver. A
-connected [`MioStream`][__link4] keeps its registration for its lifetime.
+A connector supports `ThreadAware` relocation to another worker in the same
+runtime. A connected [`MioStream`][__link4] stays bound to the Arty worker on which
+it was created.
 
 ## Examples
 
@@ -66,7 +66,7 @@ transport.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb1xpmHQwNgLgb8ET06GbKCLQb-TpjRme4dh8b6O_8JgJCHRBhZIGCaWZldGNoX21pb2UwLjEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbBmlkPg282Qgbuw2j90WwkjMbV4hBxUjhkTUbPgYKEikQRPdhZIGCaWZldGNoX21pb2UwLjEuMA
  [__link0]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnector
  [__link1]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioStream
  [__link2]: https://docs.rs/fetch_hyper/latest/fetch_hyper/

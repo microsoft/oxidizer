@@ -45,25 +45,17 @@ const MAX_INTERRUPT_RETRIES: u8 = 64;
 
 /// Opens raw nonblocking TCP connections for a [`Service`] request.
 ///
-/// The connector accepts only `http` and `https` URIs. It rejects other schemes
-/// before resolution or dialing and returns an unencrypted [`MioStream`] for
-/// either accepted scheme. The transport above the connector owns TLS.
-///
-/// Numeric IP endpoints dial directly. Host names resolve off Arty's
-/// asynchronous workers, then eligible addresses race with staggered Happy
-/// Eyeballs attempts. The service returns the first success it observes while
-/// dropping losing local dial futures.
-///
-/// New registrations use the connector's retained worker driver. Cloning
-/// preserves the current worker attachment without moving existing
-/// registrations. Relocating the connector via `ThreadAware` to another worker
-/// in the same runtime updates its `ContextHandle<MioContext>`, scheduler, and
-/// clock for subsequent connections. Relocation lazily initializes the
-/// destination worker's driver if needed, but does not move existing streams.
+/// The connector accepts only `http` and `https` URIs and rejects other schemes
+/// before name resolution or socket creation as non-recoverable failures. It
+/// connects to DNS names and IP addresses and returns a raw, unencrypted
+/// [`MioStream`] for either scheme. Higher layers own TLS.
 ///
 /// Every outbound connection enables `TCP_NODELAY`. [`MioConnectorOptions`]
 /// supplies optional receive and send buffer sizes. Unset buffer sizes keep the
 /// operating-system defaults.
+///
+/// The connector supports `ThreadAware` relocation to another worker in the
+/// same Arty runtime.
 ///
 /// [`Service`]: https://docs.rs/layered/latest/layered/trait.Service.html
 /// [`BaseUri`]: https://docs.rs/templated_uri/latest/templated_uri/struct.BaseUri.html
@@ -82,12 +74,13 @@ pub struct MioConnector {
 }
 
 impl MioConnector {
-    /// Creates a connector from worker-owned runtime services and options.
+    /// Creates a connector for an Arty worker.
     ///
-    /// The connector retains the supplied `ContextHandle<MioContext>`,
+    /// Supply the worker's `ContextHandle<MioContext>`,
     /// [`Scheduler`](https://docs.rs/arty/latest/arty/task/struct.Scheduler.html),
-    /// and [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html). Obtain
-    /// these values on the worker where the connector and its streams will run.
+    /// [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html), and
+    /// connection options.
+    ///
     /// Every outbound connection enables `TCP_NODELAY`. Unset buffer sizes keep
     /// their operating-system defaults.
     ///
@@ -126,17 +119,14 @@ impl Service<BaseUri> for MioConnector {
 
     /// Opens a raw TCP [`MioStream`] to `input`.
     ///
-    /// Both supported schemes return an unencrypted stream. Dropping this future
-    /// stops later local dialing, but does not cancel a blocking lookup that has
-    /// already started. The successful outbound connection always enables
-    /// `TCP_NODELAY`; unset buffer sizes keep their operating-system defaults.
+    /// Both supported schemes return an unencrypted stream. The successful
+    /// outbound connection always enables `TCP_NODELAY`; unset buffer sizes keep
+    /// their operating-system defaults.
     ///
     /// # Errors
     ///
-    /// Reports unsupported schemes, DNS or runtime failures, and failed
-    /// connection attempts. If every address attempt fails, the aggregate
-    /// retains each failure and uses the final failure in attempt order as its
-    /// representative cause.
+    /// Returns non-recoverable failures for unsupported schemes. Reports DNS,
+    /// runtime, and connection failures from the attempted operation.
     async fn execute(&self, input: BaseUri) -> Self::Out {
         validate_scheme(&input)?;
         // #[gamma::skip(try.propagate_to_unwrap, reason = "validate_scheme restricts the URI to http or https, both of which always have an effective port.")]
@@ -165,8 +155,9 @@ impl Service<BaseUri> for MioConnector {
 
 /// Configures outbound connections made by [`MioConnector`].
 ///
-/// Outbound connections always enable `TCP_NODELAY`. Both buffer sizes start
-/// unset. An unset buffer size keeps the operating-system default.
+/// Outbound connections always enable `TCP_NODELAY`; callers cannot configure
+/// that option. Both buffer sizes start unset. An unset buffer size keeps the
+/// operating-system default.
 ///
 /// # Examples
 ///
@@ -194,7 +185,8 @@ impl MioConnectorOptions {
     /// Sets the receive buffer size while `TCP_NODELAY` stays enabled.
     ///
     /// The kernel receive buffer uses `SO_RCVBUF`; the size is in bytes. `None`
-    /// keeps the operating-system default.
+    /// keeps the operating-system default. `TCP_NODELAY` remains enabled and is
+    /// not configurable through these options.
     ///
     /// # Examples
     ///
@@ -213,7 +205,8 @@ impl MioConnectorOptions {
     /// Sets the send buffer size while `TCP_NODELAY` stays enabled.
     ///
     /// The kernel send buffer uses `SO_SNDBUF`; the size is in bytes. `None`
-    /// keeps the operating-system default.
+    /// keeps the operating-system default. `TCP_NODELAY` remains enabled and is
+    /// not configurable through these options.
     ///
     /// # Examples
     ///
@@ -285,7 +278,7 @@ fn parse_ip_literal(host: &str) -> Option<IpAddr> {
 
 /// Enforces the supported-scheme boundary before external I/O.
 ///
-/// Ref: `docs/design.md`, "Scheme validation and TLS boundary".
+/// Ref: `docs/design.md`, "Scheme validation".
 fn validate_scheme(input: &BaseUri) -> Result<()> {
     let scheme = input.scheme();
     if scheme == &Scheme::HTTP || scheme == &Scheme::HTTPS {

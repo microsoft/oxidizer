@@ -5,27 +5,27 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-//! `fetch_mio` connects HTTP endpoints on the Arty runtime through `arty_mio` and bridges sockets to Hyper.
+//! Provides raw TCP connectivity on Arty for the Fetch stack.
 //!
-//! `arty_mio` is Arty's Mio-based I/O subsystem implementation. It registers
-//! nonblocking sockets using the Mio I/O API and this crate bridges them to
-//! Hyper's asynchronous I/O traits.
+//! `fetch_mio` is a private crate intended only for use by `fetch`. Usage in
+//! other scenarios is not supported.
 //!
-//! [`MioConnector`] accepts `http` and `https` URIs, resolves host names off
-//! Arty's asynchronous workers, and races suitable addresses with Happy
-//! Eyeballs. It returns the first connection that completes.
+//! This crate provides multiplatform raw TCP connectivity on the Arty runtime
+//! through `arty_mio` and exposes each connection as a Hyper asynchronous
+//! stream. [`MioConnector`] accepts `http` and `https` URIs and connects to DNS
+//! names or IP addresses.
 //!
-//! Every successful connection is a raw, unencrypted [`MioStream`]. Add TLS in
-//! the transport layer for `https`; [`fetch_hyper`] can provide that layer.
+//! Every successful connection is a raw, unencrypted [`MioStream`]. Higher
+//! layers in `fetch` own TLS, HTTP framing, pooling, and request retry policy;
+//! [`fetch_hyper`] provides the Hyper transport and TLS layers.
+//!
 //! Every outbound connection enables `TCP_NODELAY`.
 //! [`MioConnectorOptions`] controls optional receive and send buffer sizes.
 //! Unset buffer sizes keep the operating-system defaults.
 //!
-//! Construct and invoke the connector on the intended Arty worker. Clones keep
-//! the current worker attachment without moving existing registrations.
-//! Relocating a connector via `ThreadAware` to another worker in the same
-//! runtime switches subsequent connections to that worker's driver. A
-//! connected [`MioStream`] keeps its registration for its lifetime.
+//! A connector supports `ThreadAware` relocation to another worker in the same
+//! runtime. A connected [`MioStream`] stays bound to the Arty worker on which
+//! it was created.
 //!
 //! # Examples
 //!

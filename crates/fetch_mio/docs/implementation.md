@@ -9,12 +9,17 @@ ownership, and Hyper stream adaptation.
 a `tick::Clock`, and `MioConnectorOptions`. The connector therefore uses
 runtime primitives owned by its caller instead of process-wide state.
 `ContextHandle<MioContext>` holds a single worker-bound `MioContext` and
-dereferences to it for registrations. `MioConnector`'s `ThreadAware::relocate`
-delegates to `ContextHandle<MioContext>`, `Scheduler`, and `Clock` so moving a
-connector to another worker in the same Arty runtime initializes and binds that
-worker's `arty_mio` event driver. Cloning preserves the current attachment.
-The resulting `MioStream` keeps its `Registered<TcpStream>` until the stream is
-dropped.
+dereferences to it for registrations. `MioConnector` is `Clone` for Hyper's
+service model. Cloning preserves the current worker attachment and does not
+move existing sockets or registrations. `ThreadAware::relocate` delegates to
+`ContextHandle<MioContext>`, `Scheduler`, and `Clock`. It lazily initializes the
+destination Arty worker's `arty_mio` event driver when needed, then binds
+subsequent connector operations to it. Relocation does not move existing
+`MioStream` registrations.
+
+`MioStream` does not implement `ThreadAware`. It keeps its
+`Registered<TcpStream>` pinned to the registration worker for its full
+lifetime.
 
 Private `Resolver` and `Dialer` traits separate external I/O from the shared
 connection path. Production uses `SystemResolver` and `MioDialer`; tests and
@@ -38,8 +43,12 @@ a race. Host names resolve through `Scheduler::spawn_blocking`.
 
 Resolution output passes through distinct orderings. Resolver order is
 the raw iterator order. Attempt order is deduplicated in first-seen order and
-interleaved by address family, with the first family leading. Completion order
-is the order in which concurrent futures become ready.
+interleaved by address family, with the first family leading. Interleaving
+preserves the relative order within each family. Completion order is the order
+in which concurrent futures become ready.
+
+Both `http` and `https` URIs produce an unencrypted `MioStream`. Higher layers
+own TLS.
 
 The race allocates one failure slot for each attempt-order index. Each failed
 future writes only to its own slot. When all attempts fail, `finish_failures`
@@ -59,8 +68,10 @@ dialing but does not cancel an already-submitted blocking lookup.
 For multiple addresses, the race launches attempt zero immediately and creates
 a delay using the RFC 8305 recommended Connection Attempt Delay. While another
 address remains, it polls active attempts and that delay together. Attempts are
-polled first, so a ready result wins over a delay that is ready in the same
-poll.
+polled first and in attempt order, so a ready result wins over a delay that is
+ready in the same poll. The connector returns the first success observed during
+polling. It does not guarantee that this is the address whose handshake
+completed first in wall-clock time.
 
 An observed attempt failure records its indexed error and starts the next
 address immediately. An expired delay starts the next address while earlier
@@ -109,8 +120,11 @@ into deterministic failures without adding a timeout to production behavior.
 
 ## Stream readiness loop, closure mapping, and buffer safety
 
-`MioStream` wraps `StreamCore<RegisteredIo>`. `StreamCore` performs the same
-eager-attempt loop for scripted endpoints and production sockets:
+`MioStream` implements Hyper's `Read`, `Write` (including vectored writes), and
+`Connection` traits. Partial reads and writes are normal and callers must
+handle them. `MioStream` wraps `StreamCore<RegisteredIo>`. `StreamCore`
+performs the same eager-attempt loop for scripted endpoints and production
+sockets:
 
 1. Attempt the nonblocking operation.
 2. Return success or any error other than `WouldBlock`.
@@ -120,8 +134,9 @@ eager-attempt loop for scripted endpoints and production sockets:
 The loop treats readiness as a hint, so spurious wakeups do not leak to Hyper.
 Read and write waiters remain independent. Flush succeeds without registration
 access because raw TCP writes have no user-space output buffer. A zero-capacity
-read also completes without registration access. Shutdown calls
-`TcpStream::shutdown(Shutdown::Write)`.
+read also completes without registration access. Because flush and zero-capacity
+reads skip registration state, they can still complete after the `arty_mio`
+event driver shuts down. Shutdown calls `TcpStream::shutdown(Shutdown::Write)`.
 
 Source borrows and readiness waits that encounter a closed registration map
 `RegistrationClosed` to `io::ErrorKind::BrokenPipe` and retain that error as
