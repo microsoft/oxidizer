@@ -16,6 +16,10 @@ impl TestSink {
     pub(crate) fn new() -> Self {
         Self::default()
     }
+
+    pub(crate) fn len(&self) -> usize {
+        self.values.len()
+    }
 }
 
 impl FieldSource for TestSink {
@@ -35,7 +39,9 @@ impl FieldSink for TestSink {
     }
 
     fn append_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
-        self.values.entry(name.clone()).or_default().extend(values);
+        if !values.is_empty() {
+            self.values.entry(name.clone()).or_default().extend(values);
+        }
         Ok(())
     }
 

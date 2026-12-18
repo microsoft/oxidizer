@@ -134,7 +134,7 @@ pub use security::{
 };
 #[cfg(any(test, feature = "headers-set-cookie"))]
 #[doc(inline)]
-pub use set_cookie::{SetCookie, SetCookieOwned, SetCookieView};
+pub use set_cookie::{SetCookie, SetCookieIntoIter, SetCookieIter, SetCookieIterMut, SetCookieOwned, SetCookieView};
 #[cfg(any(test, feature = "headers-negotiation", feature = "headers-user-agent"))]
 use shared::has_non_ows;
 #[cfg(any(
@@ -162,14 +162,6 @@ use shared::normalized_comma_value;
     feature = "headers-websocket",
 ))]
 use shared::trim_ows;
-#[cfg(any(
-    test,
-    feature = "headers-authorization",
-    feature = "headers-cors",
-    feature = "headers-etag",
-    feature = "headers-websocket",
-))]
-use shared::value_from_bytes;
 #[cfg(any(test, feature = "headers-user-agent"))]
 #[doc(inline)]
 pub use user_agent::{UserAgent, UserAgentOwned, UserAgentView};

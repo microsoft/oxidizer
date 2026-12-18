@@ -56,6 +56,11 @@ pub struct IfRange {
 
 /// Owned value for the `If-Range` header.
 ///
+/// HTTP-date parsing delegates non-IMF-fixdate formats to `httpdate`: RFC 850
+/// two-digit years use a fixed `1970..=2069` pivot rather than a rolling
+/// 50-year future window so decoding stays deterministic, and `:60` leap
+/// seconds are rejected.
+///
 /// # Specification
 ///
 /// Defined by [RFC 9110 section 13.1.5].
@@ -82,7 +87,7 @@ pub struct IfRangeOwned {
 }
 
 /// Borrowed value for the `If-Range` header.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 /// # Examples
 ///
 /// ```rust
@@ -99,6 +104,15 @@ pub struct IfRangeOwned {
 pub struct IfRangeView<'a> {
     value: FieldValueRef<'a>,
     parsed: IfRangeValueView<'a>,
+}
+
+impl fmt::Debug for IfRangeView<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.value.is_sensitive() {
+            return f.debug_struct("IfRangeView").field("redacted", &true).finish_non_exhaustive();
+        }
+        f.debug_struct("IfRangeView").field("value", &self.parsed).finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -118,6 +132,9 @@ impl IfRangeMetadata {
 
 impl fmt::Debug for IfRangeOwned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.value.is_sensitive() {
+            return f.debug_struct("IfRangeOwned").field("redacted", &true).finish_non_exhaustive();
+        }
         f.debug_struct("IfRangeOwned")
             .field("value", &self.parsed_value())
             .finish_non_exhaustive()
@@ -173,15 +190,19 @@ impl IfRangeOwned {
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub fn date(date: SystemTime) -> Result<Self, DecodeError> {
-        format_http_date(&FieldName::IfRange, date).and_then(Self::try_from)
+        let (value, date) = format_http_date(&FieldName::IfRange, date)?;
+        Ok(Self {
+            value,
+            parsed: IfRangeMetadata::Date(date),
+        })
     }
 
     /// Returns the parsed alternative.
     ///
     /// # Errors
     ///
-    /// Returns an error if internal preserved offsets no longer agree with
-    /// the field value.
+    /// Infallible for values constructed by this crate; the `Result` return
+    /// type is retained for signature stability.
     /// # Examples
     ///
     /// ```rust
@@ -405,7 +426,7 @@ mod tests {
                 assert_eq!(hash(&constructed), hash(&canonical));
 
                 let wire = constructed.as_field_value();
-                let parsed = IfRangeOwned::try_from(wire.try_as_str().unwrap()).unwrap();
+                let parsed = IfRangeOwned::try_from(wire.to_str().unwrap()).unwrap();
                 assert_eq!(constructed, parsed);
                 assert_eq!(hash(&constructed), hash(&parsed));
                 for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {

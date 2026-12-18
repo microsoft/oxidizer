@@ -348,6 +348,57 @@ impl HttpResponseBuilder<'_> {
     /// # }
     /// # }
     /// ```
+    ///
+    /// With `http_headers` (`http`, `headers-location`, `headers-etag`, `headers-set-cookie`),
+    /// encode typed response fields into `headers_mut()` and decode them from the built response:
+    ///
+    /// ```rust
+    /// # #[cfg(feature = "test-util")]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use http_extensions::HttpResponseBuilder;
+    /// use http_headers::headers::{
+    ///     ETag, ETagOwned, Location, LocationOwned, SetCookie, SetCookieOwned,
+    /// };
+    /// use http_headers::sink::FieldSinkExt;
+    ///
+    /// let mut builder = HttpResponseBuilder::new_fake().status(201);
+    /// if let Some(headers) = builder.headers_mut() {
+    ///     let mut session = SetCookieOwned::new();
+    ///     session.push_str("session=abc; Path=/; HttpOnly")?;
+    ///     let mut prefs = SetCookieOwned::new();
+    ///     prefs.push_str("theme=dark; Path=/")?;
+    ///
+    ///     headers
+    ///         .set_location(LocationOwned::try_from("/v1/items/7")?)?
+    ///         .set_etag(ETagOwned::strong("v1")?)?
+    ///         .append_set_cookie(session)?
+    ///         .append_set_cookie(prefs)?;
+    /// }
+    /// let response = builder.build()?;
+    ///
+    /// assert_eq!(
+    ///     Location::view(&response)?.expect("location").to_str()?,
+    ///     "/v1/items/7"
+    /// );
+    /// assert_eq!(ETag::view(&response)?.expect("etag").opaque_tag(), b"v1");
+    /// assert_eq!(
+    ///     SetCookie::view(&response)?
+    ///         .expect("set-cookie")
+    ///         .iter()
+    ///         .count(),
+    ///     2
+    /// );
+    ///
+    /// // Malformed input surfaces as `http_headers::DecodeError`.
+    /// let bad_etag = HttpResponseBuilder::new_fake()
+    ///     .header(http::header::ETAG, "missing-quotes")
+    ///     .build()?;
+    /// assert!(ETag::view(&bad_etag).is_err());
+    /// # Ok(())
+    /// # }
+    /// # #[cfg(not(feature = "test-util"))]
+    /// # fn main() {}
+    /// ```
     pub fn headers_mut(&mut self) -> Option<&mut http::HeaderMap<HeaderValue>> {
         self.builder.headers_mut()
     }

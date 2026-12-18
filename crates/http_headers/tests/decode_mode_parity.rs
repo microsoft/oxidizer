@@ -11,10 +11,11 @@
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 
 use http_headers::headers::{
-    Accept, AcceptEncoding, AcceptLanguage, ContentRange, ContentType, ETag, Host, IfRange, IfRangeValueView, LastModified, Location, Range,
+    Accept, AcceptEncoding, AcceptLanguage, ContentRange, ContentType, ETag, Host, IfMatch, IfModifiedSince, IfNoneMatch, IfRange,
+    IfRangeValueView, IfUnmodifiedSince, LastModified, Location, Range,
 };
 use http_headers::source::{FieldLines, FieldSource};
-use http_headers::{DecodeMode, Field, FieldName};
+use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName};
 
 #[derive(Debug, Eq, PartialEq)]
 struct Projection {
@@ -34,54 +35,242 @@ impl FieldSource for Source {
 }
 
 type Project = fn(&Source) -> Projection;
-type Reject = fn(&Source) -> bool;
+type Reject = fn(&Source, DecodeErrorKind);
 
 struct Case {
     label: &'static str,
     name: &'static FieldName,
     relaxed: &'static [u8],
+    strict_error: DecodeErrorKind,
     invalid_neighbor: &'static [u8],
+    relaxed_error: DecodeErrorKind,
     strict_rejects: Reject,
     relaxed_rejects: Reject,
     borrowed: Project,
     owned: Project,
 }
 
-fn rejects_strict<H: Field>(source: &Source) -> bool {
-    H::view(source).is_err() && H::owned(source).is_err()
+fn rejects_strict<H: Field>(source: &Source, expected_kind: DecodeErrorKind) {
+    let view_err = H::view(source).err().expect("strict view must reject");
+    let owned_err = H::owned(source).err().expect("strict owned must reject");
+    assert_eq!(view_err, owned_err, "strict view/owned error mismatch for {}", H::name());
+    assert_eq!(view_err.header(), H::name());
+    assert_eq!(view_err.kind(), expected_kind, "strict error kind mismatch for {}", H::name());
 }
 
-fn rejects_relaxed<H: Field>(source: &Source) -> bool {
-    H::view_with(source, DecodeMode::Relaxed).is_err() && H::owned_with(source, DecodeMode::Relaxed).is_err()
+fn rejects_relaxed<H: Field>(source: &Source, expected_kind: DecodeErrorKind) {
+    let view_err = H::view_with(source, DecodeMode::Relaxed).err().expect("relaxed view must reject");
+    let owned_err = H::owned_with(source, DecodeMode::Relaxed).err().expect("relaxed owned must reject");
+    assert_eq!(view_err, owned_err, "relaxed view/owned error mismatch for {}", H::name());
+    assert_eq!(view_err.header(), H::name());
+    assert_eq!(view_err.kind(), expected_kind, "relaxed error kind mismatch for {}", H::name());
 }
 
-macro_rules! list_projection {
-    ($borrowed:ident, $owned:ident, $header:ty) => {
-        fn $borrowed(source: &Source) -> Projection {
-            let value = <$header>::view_with(source, DecodeMode::Relaxed)
-                .expect("relaxed borrowed decode")
-                .expect("field is present");
-            Projection {
-                wire: value.values().map(|line| line.as_bytes().to_vec()).collect(),
-                semantics: format!("{:?}", value.items().map(<[u8]>::to_vec).collect::<Vec<_>>()),
-            }
-        }
-
-        fn $owned(source: &Source) -> Projection {
-            let value = <$header>::owned_with(source, DecodeMode::Relaxed)
-                .expect("relaxed owned decode")
-                .expect("field is present");
-            Projection {
-                wire: value.values().map(|line| line.as_bytes().to_vec()).collect(),
-                semantics: format!("{:?}", value.items().map(<[u8]>::to_vec).collect::<Vec<_>>()),
-            }
-        }
-    };
+fn accept_view(source: &Source) -> Projection {
+    let value = Accept::view_with(source, DecodeMode::Relaxed)
+        .expect("relaxed borrowed decode")
+        .expect("field is present");
+    let entries: Vec<_> = value
+        .entries()
+        .map(|entry| {
+            (
+                entry.range().type_().as_str().to_owned(),
+                entry.range().subtype().as_str().to_owned(),
+                format!("{:?}", entry.quality()),
+                entry.quality().to_quality(),
+            )
+        })
+        .collect();
+    Projection {
+        wire: value.values().map(|line| line.as_bytes().to_vec()).collect(),
+        semantics: format!("{entries:?}"),
+    }
 }
 
-list_projection!(accept_view, accept_owned, Accept);
-list_projection!(accept_encoding_view, accept_encoding_owned, AcceptEncoding);
-list_projection!(accept_language_view, accept_language_owned, AcceptLanguage);
+fn accept_owned(source: &Source) -> Projection {
+    let value = Accept::owned_with(source, DecodeMode::Relaxed)
+        .expect("relaxed owned decode")
+        .expect("field is present");
+    let entries: Vec<_> = value
+        .entries()
+        .map(|entry| {
+            (
+                entry.range().type_().as_str().to_owned(),
+                entry.range().subtype().as_str().to_owned(),
+                format!("{:?}", entry.quality()),
+                entry.quality().to_quality(),
+            )
+        })
+        .collect();
+    Projection {
+        wire: value.values().map(|line| line.as_bytes().to_vec()).collect(),
+        semantics: format!("{entries:?}"),
+    }
+}
+
+fn accept_encoding_view(source: &Source) -> Projection {
+    let value = AcceptEncoding::view_with(source, DecodeMode::Relaxed)
+        .expect("relaxed borrowed decode")
+        .expect("field is present");
+    let entries: Vec<_> = value
+        .entries()
+        .map(|entry| {
+            (
+                entry.coding().as_str().to_owned(),
+                format!("{:?}", entry.quality()),
+                entry.quality().to_quality(),
+            )
+        })
+        .collect();
+    Projection {
+        wire: value.values().map(|line| line.as_bytes().to_vec()).collect(),
+        semantics: format!("{entries:?}"),
+    }
+}
+
+fn accept_encoding_owned(source: &Source) -> Projection {
+    let value = AcceptEncoding::owned_with(source, DecodeMode::Relaxed)
+        .expect("relaxed owned decode")
+        .expect("field is present");
+    let entries: Vec<_> = value
+        .entries()
+        .map(|entry| {
+            (
+                entry.coding().as_str().to_owned(),
+                format!("{:?}", entry.quality()),
+                entry.quality().to_quality(),
+            )
+        })
+        .collect();
+    Projection {
+        wire: value.values().map(|line| line.as_bytes().to_vec()).collect(),
+        semantics: format!("{entries:?}"),
+    }
+}
+
+fn accept_language_view(source: &Source) -> Projection {
+    let value = AcceptLanguage::view_with(source, DecodeMode::Relaxed)
+        .expect("relaxed borrowed decode")
+        .expect("field is present");
+    let entries: Vec<_> = value
+        .entries()
+        .map(|entry| {
+            (
+                entry.range().as_str().to_owned(),
+                format!("{:?}", entry.quality()),
+                entry.quality().to_quality(),
+            )
+        })
+        .collect();
+    Projection {
+        wire: value.values().map(|line| line.as_bytes().to_vec()).collect(),
+        semantics: format!("{entries:?}"),
+    }
+}
+
+fn accept_language_owned(source: &Source) -> Projection {
+    let value = AcceptLanguage::owned_with(source, DecodeMode::Relaxed)
+        .expect("relaxed owned decode")
+        .expect("field is present");
+    let entries: Vec<_> = value
+        .entries()
+        .map(|entry| {
+            (
+                entry.range().as_str().to_owned(),
+                format!("{:?}", entry.quality()),
+                entry.quality().to_quality(),
+            )
+        })
+        .collect();
+    Projection {
+        wire: value.values().map(|line| line.as_bytes().to_vec()).collect(),
+        semantics: format!("{entries:?}"),
+    }
+}
+
+fn if_match_view(source: &Source) -> Projection {
+    let value = IfMatch::view_with(source, DecodeMode::Relaxed)
+        .expect("relaxed borrowed decode")
+        .expect("field is present");
+    let tags: Vec<_> = value.tags().map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec())).collect();
+    Projection {
+        wire: vec![source.value.to_vec()],
+        semantics: format!("{}:{tags:?}", value.is_wildcard()),
+    }
+}
+
+fn if_match_owned(source: &Source) -> Projection {
+    let value = IfMatch::owned_with(source, DecodeMode::Relaxed)
+        .expect("relaxed owned decode")
+        .expect("field is present");
+    let tags: Vec<_> = value.tags().map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec())).collect();
+    Projection {
+        wire: vec![source.value.to_vec()],
+        semantics: format!("{}:{tags:?}", value.is_wildcard()),
+    }
+}
+
+fn if_none_match_view(source: &Source) -> Projection {
+    let value = IfNoneMatch::view_with(source, DecodeMode::Relaxed)
+        .expect("relaxed borrowed decode")
+        .expect("field is present");
+    let tags: Vec<_> = value.tags().map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec())).collect();
+    Projection {
+        wire: vec![source.value.to_vec()],
+        semantics: format!("{}:{tags:?}", value.is_wildcard()),
+    }
+}
+
+fn if_none_match_owned(source: &Source) -> Projection {
+    let value = IfNoneMatch::owned_with(source, DecodeMode::Relaxed)
+        .expect("relaxed owned decode")
+        .expect("field is present");
+    let tags: Vec<_> = value.tags().map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec())).collect();
+    Projection {
+        wire: vec![source.value.to_vec()],
+        semantics: format!("{}:{tags:?}", value.is_wildcard()),
+    }
+}
+
+fn if_modified_since_view(source: &Source) -> Projection {
+    let value = IfModifiedSince::view_with(source, DecodeMode::Relaxed)
+        .expect("relaxed borrowed decode")
+        .expect("field is present");
+    Projection {
+        wire: vec![value.as_field_value().as_bytes().to_vec()],
+        semantics: format!("{:?}", value.date()),
+    }
+}
+
+fn if_modified_since_owned(source: &Source) -> Projection {
+    let value = IfModifiedSince::owned_with(source, DecodeMode::Relaxed)
+        .expect("relaxed owned decode")
+        .expect("field is present");
+    Projection {
+        wire: vec![value.as_field_value().as_bytes().to_vec()],
+        semantics: format!("{:?}", value.date()),
+    }
+}
+
+fn if_unmodified_since_view(source: &Source) -> Projection {
+    let value = IfUnmodifiedSince::view_with(source, DecodeMode::Relaxed)
+        .expect("relaxed borrowed decode")
+        .expect("field is present");
+    Projection {
+        wire: vec![value.as_field_value().as_bytes().to_vec()],
+        semantics: format!("{:?}", value.date()),
+    }
+}
+
+fn if_unmodified_since_owned(source: &Source) -> Projection {
+    let value = IfUnmodifiedSince::owned_with(source, DecodeMode::Relaxed)
+        .expect("relaxed owned decode")
+        .expect("field is present");
+    Projection {
+        wire: vec![value.as_field_value().as_bytes().to_vec()],
+        semantics: format!("{:?}", value.date()),
+    }
+}
 
 fn etag_view(source: &Source) -> Projection {
     let value = ETag::view_with(source, DecodeMode::Relaxed)
@@ -238,7 +427,7 @@ fn location_view(source: &Source) -> Projection {
         .expect("field is present");
     Projection {
         wire: vec![value.as_bytes().to_vec()],
-        semantics: value.as_str().unwrap().to_owned(),
+        semantics: value.to_str().unwrap().to_owned(),
     }
 }
 
@@ -248,7 +437,7 @@ fn location_owned(source: &Source) -> Projection {
         .expect("field is present");
     Projection {
         wire: vec![value.as_bytes().to_vec()],
-        semantics: value.as_str().unwrap().to_owned(),
+        semantics: value.to_str().unwrap().to_owned(),
     }
 }
 
@@ -259,7 +448,9 @@ fn strict_and_relaxed_borrowed_owned_semantics_stay_in_parity() {
             label: "Accept qvalue precision",
             name: &FieldName::Accept,
             relaxed: b"text/html; q = .12345",
+            strict_error: DecodeErrorKind::InvalidSyntax,
             invalid_neighbor: b"text/html;q=-.5",
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
             strict_rejects: rejects_strict::<Accept>,
             relaxed_rejects: rejects_relaxed::<Accept>,
             borrowed: accept_view,
@@ -269,7 +460,9 @@ fn strict_and_relaxed_borrowed_owned_semantics_stay_in_parity() {
             label: "Accept-Encoding qvalue whitespace",
             name: &FieldName::AcceptEncoding,
             relaxed: b"gzip; q=.5",
+            strict_error: DecodeErrorKind::InvalidSyntax,
             invalid_neighbor: b"gzip;q=1.1",
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
             strict_rejects: rejects_strict::<AcceptEncoding>,
             relaxed_rejects: rejects_relaxed::<AcceptEncoding>,
             borrowed: accept_encoding_view,
@@ -279,7 +472,9 @@ fn strict_and_relaxed_borrowed_owned_semantics_stay_in_parity() {
             label: "Accept-Language qvalue precision",
             name: &FieldName::AcceptLanguage,
             relaxed: b"en-US; Q = 1.0000",
+            strict_error: DecodeErrorKind::InvalidSyntax,
             invalid_neighbor: b"en_US;q=.5",
+            relaxed_error: DecodeErrorKind::InvalidToken,
             strict_rejects: rejects_strict::<AcceptLanguage>,
             relaxed_rejects: rejects_relaxed::<AcceptLanguage>,
             borrowed: accept_language_view,
@@ -289,17 +484,45 @@ fn strict_and_relaxed_borrowed_owned_semantics_stay_in_parity() {
             label: "lowercase weak ETag",
             name: &FieldName::Etag,
             relaxed: b"w/\"revision\"",
+            strict_error: DecodeErrorKind::InvalidSyntax,
             invalid_neighbor: b"w/\"bad tag\"",
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
             strict_rejects: rejects_strict::<ETag>,
             relaxed_rejects: rejects_relaxed::<ETag>,
             borrowed: etag_view,
             owned: etag_owned,
         },
         Case {
+            label: "lowercase weak If-Match",
+            name: &FieldName::IfMatch,
+            relaxed: b"w/\"revision\"",
+            strict_error: DecodeErrorKind::InvalidSyntax,
+            invalid_neighbor: b"w/\"bad tag\"",
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
+            strict_rejects: rejects_strict::<IfMatch>,
+            relaxed_rejects: rejects_relaxed::<IfMatch>,
+            borrowed: if_match_view,
+            owned: if_match_owned,
+        },
+        Case {
+            label: "lowercase weak If-None-Match",
+            name: &FieldName::IfNoneMatch,
+            relaxed: b"w/\"revision\"",
+            strict_error: DecodeErrorKind::InvalidSyntax,
+            invalid_neighbor: b"w/\"bad tag\"",
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
+            strict_rejects: rejects_strict::<IfNoneMatch>,
+            relaxed_rejects: rejects_relaxed::<IfNoneMatch>,
+            borrowed: if_none_match_view,
+            owned: if_none_match_owned,
+        },
+        Case {
             label: "Content-Type delimiter whitespace",
             name: &FieldName::ContentType,
             relaxed: b"text / html",
+            strict_error: DecodeErrorKind::InvalidSyntax,
             invalid_neighbor: b"text // html",
+            relaxed_error: DecodeErrorKind::InvalidToken,
             strict_rejects: rejects_strict::<ContentType>,
             relaxed_rejects: rejects_relaxed::<ContentType>,
             borrowed: content_type_view,
@@ -309,7 +532,9 @@ fn strict_and_relaxed_borrowed_owned_semantics_stay_in_parity() {
             label: "Range delimiter whitespace",
             name: &FieldName::Range,
             relaxed: b"bytes = 0 - 499",
+            strict_error: DecodeErrorKind::InvalidToken,
             invalid_neighbor: b"bytes = +1 - 2",
+            relaxed_error: DecodeErrorKind::InvalidNumber,
             strict_rejects: rejects_strict::<Range>,
             relaxed_rejects: rejects_relaxed::<Range>,
             borrowed: range_view,
@@ -319,27 +544,57 @@ fn strict_and_relaxed_borrowed_owned_semantics_stay_in_parity() {
             label: "Content-Range delimiter whitespace",
             name: &FieldName::ContentRange,
             relaxed: b"bytes 0 - 499 / 1234",
+            strict_error: DecodeErrorKind::InvalidNumber,
             invalid_neighbor: b"bytes  0 - 1 / 2",
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
             strict_rejects: rejects_strict::<ContentRange>,
             relaxed_rejects: rejects_relaxed::<ContentRange>,
             borrowed: content_range_view,
             owned: content_range_owned,
         },
         Case {
-            label: "relaxed IMF-style date",
+            label: "relaxed IMF-style Last-Modified date",
             name: &FieldName::LastModified,
             relaxed: b" Sun, 6 Nov 1994 8:49:37 UTC ",
+            strict_error: DecodeErrorKind::InvalidSyntax,
             invalid_neighbor: b"Sun,\t6 Nov 1994 8:49:37 UTC",
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
             strict_rejects: rejects_strict::<LastModified>,
             relaxed_rejects: rejects_relaxed::<LastModified>,
             borrowed: last_modified_view,
             owned: last_modified_owned,
         },
         Case {
+            label: "relaxed IMF-style If-Modified-Since date",
+            name: &FieldName::IfModifiedSince,
+            relaxed: b" Sun, 6 Nov 1994 8:49:37 UTC ",
+            strict_error: DecodeErrorKind::InvalidSyntax,
+            invalid_neighbor: b"Sun,\t6 Nov 1994 8:49:37 UTC",
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
+            strict_rejects: rejects_strict::<IfModifiedSince>,
+            relaxed_rejects: rejects_relaxed::<IfModifiedSince>,
+            borrowed: if_modified_since_view,
+            owned: if_modified_since_owned,
+        },
+        Case {
+            label: "relaxed IMF-style If-Unmodified-Since date",
+            name: &FieldName::IfUnmodifiedSince,
+            relaxed: b" Sun, 6 Nov 1994 8:49:37 UTC ",
+            strict_error: DecodeErrorKind::InvalidSyntax,
+            invalid_neighbor: b"Sun,\t6 Nov 1994 8:49:37 UTC",
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
+            strict_rejects: rejects_strict::<IfUnmodifiedSince>,
+            relaxed_rejects: rejects_relaxed::<IfUnmodifiedSince>,
+            borrowed: if_unmodified_since_view,
+            owned: if_unmodified_since_owned,
+        },
+        Case {
             label: "relaxed If-Range date",
             name: &FieldName::IfRange,
             relaxed: b" Tue, 8 Nov 1994 8:49:37 UTC ",
+            strict_error: DecodeErrorKind::InvalidSyntax,
             invalid_neighbor: b"Tue,\t8 Nov 1994 8:49:37 UTC",
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
             strict_rejects: rejects_strict::<IfRange>,
             relaxed_rejects: rejects_relaxed::<IfRange>,
             borrowed: if_range_view,
@@ -349,7 +604,9 @@ fn strict_and_relaxed_borrowed_owned_semantics_stay_in_parity() {
             label: "internationalized Host",
             name: &FieldName::Host,
             relaxed: "münich.example:443".as_bytes(),
+            strict_error: DecodeErrorKind::InvalidSyntax,
             invalid_neighbor: "münich@example".as_bytes(),
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
             strict_rejects: rejects_strict::<Host>,
             relaxed_rejects: rejects_relaxed::<Host>,
             borrowed: host_view,
@@ -359,7 +616,9 @@ fn strict_and_relaxed_borrowed_owned_semantics_stay_in_parity() {
             label: "Location backslashes",
             name: &FieldName::Location,
             relaxed: br"/a\b\c",
+            strict_error: DecodeErrorKind::InvalidSyntax,
             invalid_neighbor: br"bad\%zz",
+            relaxed_error: DecodeErrorKind::InvalidSyntax,
             strict_rejects: rejects_strict::<Location>,
             relaxed_rejects: rejects_relaxed::<Location>,
             borrowed: location_view,
@@ -372,7 +631,7 @@ fn strict_and_relaxed_borrowed_owned_semantics_stay_in_parity() {
             name: case.name,
             value: case.relaxed,
         };
-        assert!((case.strict_rejects)(&source), "{} must remain strict by default", case.label);
+        (case.strict_rejects)(&source, case.strict_error);
         let borrowed = (case.borrowed)(&source);
         let owned = (case.owned)(&source);
         assert_eq!(borrowed, owned, "{} borrowed/owned parity", case.label);
@@ -382,6 +641,6 @@ fn strict_and_relaxed_borrowed_owned_semantics_stay_in_parity() {
             name: case.name,
             value: case.invalid_neighbor,
         };
-        assert!((case.relaxed_rejects)(&invalid), "{} invalid neighbor", case.label);
+        (case.relaxed_rejects)(&invalid, case.relaxed_error);
     }
 }

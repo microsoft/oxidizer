@@ -105,6 +105,14 @@ macro_rules! decode_owned_list {
 /// Validates one already-delimited list member.
 pub(super) type ItemValidator = fn(&[u8]) -> Result<(), DecodeError>;
 
+fn attach_unterminated_index(error: DecodeError, index: usize) -> DecodeError {
+    if error.kind() == DecodeErrorKind::UnterminatedQuote {
+        error.at_value(index)
+    } else {
+        error
+    }
+}
+
 #[expect(
     clippy::inline_always,
     reason = "specializing per call site folds the header name and item validator into the field line walk"
@@ -116,13 +124,7 @@ pub(super) fn decode_quoted_owned_list(
     validator: ItemValidator,
 ) -> Result<ListValues, DecodeError> {
     clone_checked_values(values, |index, value| {
-        check_quoted_value(name, value, validator).map_err(|error| {
-            if error.kind() == DecodeErrorKind::UnterminatedQuote {
-                error.at_value(index)
-            } else {
-                error
-            }
-        })
+        check_quoted_value(name, value, validator).map_err(|error| attach_unterminated_index(error, index))
     })
 }
 
@@ -155,14 +157,14 @@ fn validate_custom_values(values: &FieldLines<'_>, name: &'static FieldName, val
 
     let source_limit_error = DecodeError::new(name, DecodeErrorKind::SourceLimitExceeded);
     let mut item_count = 0_usize;
-    for value in values.repeated() {
+    for (index, value) in values.repeated().enumerate() {
         for item in QuotedItems::comma(value.as_bytes(), name) {
             // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The immediately following 1024-item limit returns before another iteration can overflow usize")]
             item_count = item_count.checked_add(1).ok_or(source_limit_error)?;
             if item_count > MAX_CUSTOM_LIST_ITEMS {
                 return Err(source_limit_error);
             }
-            validator(item?)?;
+            validator(item.map_err(|error| attach_unterminated_index(error, index))?)?;
         }
     }
     Ok(())
@@ -525,7 +527,7 @@ pub(super) fn check_quoted_values<'a>(
     let mut lines = values.repeated();
     let first = lines.next().expect("untyped values always contain a field line");
     let single = lines.next().is_none();
-    check_quoted_value(name, first, validator)?;
+    check_quoted_value(name, first, validator).map_err(|error| attach_unterminated_index(error, 0))?;
     if single {
         return Ok(Some(first));
     }
@@ -540,8 +542,8 @@ pub(super) fn check_quoted_values<'a>(
 #[inline(never)]
 fn check_repeated_quoted_values(name: &'static FieldName, values: &FieldLines<'_>, validator: ItemValidator) -> Result<(), DecodeError> {
     // #[gamma::skip(literal.int_decrement, tag = "equivalent", reason = "The first line already passed this same pure validator before repeated-line validation; rechecking it cannot change the result")]
-    for line in values.repeated().skip(1) {
-        check_quoted_value(name, line, validator)?;
+    for (index, line) in values.repeated().enumerate().skip(1) {
+        check_quoted_value(name, line, validator).map_err(|error| attach_unterminated_index(error, index))?;
     }
     Ok(())
 }
@@ -1243,6 +1245,19 @@ impl<'a> Iterator for QuotedItems<'a> {
             }
         }
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.finished {
+            return (0, Some(0));
+        }
+        let remaining = self.bytes.len().saturating_sub(self.position);
+        let upper = if self.skip_empty {
+            Some(remaining.div_ceil(2))
+        } else {
+            remaining.checked_add(1)
+        };
+        (0, upper)
+    }
 }
 
 /// Builds a decode failure.
@@ -1790,7 +1805,7 @@ mod token_list_tests {
         };
         use crate::sink::{EncodedValues, FieldSink, InsertError};
         use crate::source::{FieldLines, FieldSource};
-        use crate::{DecodeError, DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, validate};
+        use crate::{DecodeError, DecodeErrorKind, DecodeMode, FieldName, FieldValue, validate};
 
         #[derive(Default)]
         struct Store {

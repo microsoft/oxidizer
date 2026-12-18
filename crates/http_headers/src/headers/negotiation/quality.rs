@@ -12,6 +12,17 @@ use crate::{DecodeMode, FieldName, validate};
 /// An exact HTTP quality in integer thousandths, between zero and one.
 ///
 /// Use [`QualityView`] for relaxed fractions that are not exact thousandths.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::Quality;
+///
+/// let q = Quality::from_thousandths(750)?;
+/// assert_eq!(q.thousandths(), 750);
+/// assert_eq!(q.to_string(), "0.75");
+/// # Ok::<(), http_headers::headers::InvalidQuality>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Quality(u16);
 
@@ -48,7 +59,32 @@ impl fmt::Display for Quality {
     }
 }
 
+impl TryFrom<u16> for Quality {
+    type Error = InvalidQuality;
+
+    #[inline]
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        Self::from_thousandths(value)
+    }
+}
+
+impl From<Quality> for u16 {
+    #[inline]
+    fn from(value: Quality) -> Self {
+        value.thousandths()
+    }
+}
+
 /// An invalid quality spelling or out-of-range number of thousandths.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{InvalidQuality, Quality};
+///
+/// let err: InvalidQuality = Quality::from_thousandths(1001).unwrap_err();
+/// assert!(!err.to_string().is_empty());
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct InvalidQuality {
     _private: (),
@@ -63,6 +99,18 @@ impl fmt::Display for InvalidQuality {
 impl Error for InvalidQuality {}
 
 /// An exact quality that cannot be represented in integer thousandths.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::DecodeMode;
+/// use http_headers::headers::{InexactQuality, QualityView};
+///
+/// let view = QualityView::parse(b"0.1234", DecodeMode::Relaxed)?;
+/// let err: InexactQuality = view.to_quality().unwrap_err();
+/// assert!(!err.to_string().is_empty());
+/// # Ok::<(), http_headers::headers::InvalidQuality>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct InexactQuality {
     _private: (),
@@ -82,6 +130,18 @@ impl Error for InexactQuality {}
 /// values borrow validated fractional digits. Equality, ordering and hashing
 /// are numeric: `0.5`, `.50` and `0.5000` are equal. No rounding or floating
 /// point is used. The original spelling remains in the header's raw members.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::DecodeMode;
+/// use http_headers::headers::QualityView;
+///
+/// let a = QualityView::parse(b"0.5", DecodeMode::Strict)?;
+/// let b = QualityView::parse(b".5000", DecodeMode::Relaxed)?;
+/// assert_eq!(a, b);
+/// # Ok::<(), http_headers::headers::InvalidQuality>(())
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct QualityView<'a> {
     repr: Representation<'a>,
@@ -196,7 +256,7 @@ impl<'a> QualityView<'a> {
         if fraction == 0 { 1 } else { fraction + 2 }
     }
 
-    pub(super) fn append_to(self, bytes: &mut Vec<u8>) {
+    pub(super) fn append_to(self, bytes: &mut super::super::shared::WireBuf) {
         bytes.push(if self.is_one() { b'1' } else { b'0' });
         let fraction = self.fraction_len();
         if fraction != 0 {

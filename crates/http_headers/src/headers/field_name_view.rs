@@ -39,7 +39,7 @@ impl<'a> FieldNameView<'a> {
         if validate::token(name.as_bytes()) {
             Ok(Self(name.as_bytes()))
         } else {
-            Err(InvalidFieldName)
+            Err(InvalidFieldName::new())
         }
     }
 
@@ -65,8 +65,8 @@ impl<'a> FieldNameView<'a> {
     /// Compares to another spelling without allocating or normalizing storage.
     #[must_use]
     #[inline]
-    pub fn eq_ignore_ascii_case(self, other: &str) -> bool {
-        self.0.eq_ignore_ascii_case(other.as_bytes())
+    pub fn eq_ignore_ascii_case(self, other: impl AsRef<str>) -> bool {
+        self.0.eq_ignore_ascii_case(other.as_ref().as_bytes())
     }
 
     /// Materializes an owned field name, normalizing its spelling.

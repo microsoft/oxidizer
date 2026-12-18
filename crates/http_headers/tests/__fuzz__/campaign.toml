@@ -16,7 +16,27 @@ description = "Exercise every representative parser over arbitrary HeaderValue-c
 [[target]]
 name = "expanded_header_values_do_not_panic"
 test = "fuzz"
-description = "Exercise negotiation, conditional, range, CORS, WebSocket, and security parsers."
+description = "Exercise negotiation and routing parsers with grammar-guided prefixes and IDNA/Host parity."
+
+[[target]]
+name = "conditional_and_range_headers_consistent"
+test = "fuzz"
+description = "Exercise conditional and range parsers with date, ETag, and byte-range prefixes."
+
+[[target]]
+name = "cors_and_security_headers_consistent"
+test = "fuzz"
+description = "Exercise CORS and security header parsers with grammar-guided prefixes."
+
+[[target]]
+name = "websocket_headers_consistent"
+test = "fuzz"
+description = "Exercise WebSocket handshake, protocol, and extension header parsers."
+
+[[target]]
+name = "core_primitives_and_raw_source_match_oracles"
+test = "fuzz"
+description = "Compare FieldName, FieldValue, raw unfiltered FieldSource, ContentLength decimal u64, and HeaderMap parity."
 
 [[target]]
 name = "comma_and_quoted_delimiters_match_reference"

@@ -28,7 +28,8 @@ impl FieldSource for Source<'_> {
 }
 
 fn assert_forbidden_field_bytes_are_rejected(wire: &[u8]) {
-    assert_eq!(FieldValue::from_bytes(wire).unwrap_err(), InvalidFieldValue);
+    let error: InvalidFieldValue = FieldValue::from_bytes(wire).unwrap_err();
+    assert_eq!(error.to_string(), "invalid HTTP field value");
     let strict = <ContentRange as SingleValueField>::decode_view(FieldValueRef::new(wire)).unwrap_err();
     assert_eq!(strict.header(), &FieldName::ContentRange);
     for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {

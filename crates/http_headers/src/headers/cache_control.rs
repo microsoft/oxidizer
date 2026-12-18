@@ -3,7 +3,6 @@
 
 //! `Cache-Control` parsing, summaries, and construction.
 
-use std::fmt::Write as _;
 use std::time::Duration;
 use std::{fmt, str};
 
@@ -106,7 +105,7 @@ pub struct CacheControlView<'a> {
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 struct CacheSummary {
     no_cache: bool,
-    max_age: Option<Duration>,
+    max_age_secs: Option<u64>,
 }
 
 impl fmt::Debug for CacheControlOwned {
@@ -182,8 +181,13 @@ impl CacheControlOwned {
     }
 
     pub(crate) fn encoded_value(&self) -> Option<FieldValue> {
-        super::normalized_comma_value(&FieldName::CacheControl, self.directives().map(CacheDirectiveView::as_bytes))
-            .expect("validated cache directives remain valid when comma-joined")
+        let sensitive = self.values.iter().any(FieldValue::is_sensitive);
+        super::normalized_comma_value(
+            &FieldName::CacheControl,
+            self.directives().map(CacheDirectiveView::as_bytes),
+            sensitive,
+        )
+        .expect("validated cache directives remain valid when comma-joined")
     }
 
     /// Creates a builder.
@@ -256,7 +260,7 @@ impl CacheControlOwned {
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub fn max_age(&self) -> Option<Duration> {
-        self.summary.max_age
+        self.summary.max_age_secs.map(Duration::from_secs)
     }
 }
 
@@ -335,7 +339,7 @@ impl<'a> CacheControlView<'a> {
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub fn max_age(&self) -> Option<Duration> {
-        self.summary.max_age
+        self.summary.max_age_secs.map(Duration::from_secs)
     }
 }
 
@@ -453,13 +457,43 @@ impl Field for CacheControl {
         Ok(Some(CacheControlOwned { values: copied, summary }))
     }
 
-    fn insert<S>(sink: &mut S, value: Self::Owned) -> Result<(), InsertError>
+    fn insert<S>(sink: &mut S, mut value: Self::Owned) -> Result<(), InsertError>
     where
         S: FieldSink + ?Sized,
     {
+        if value.values.len() == 1 && is_canonical_unquoted_comma_list(value.values[0].as_bytes()) {
+            let single = value.values.pop().expect("length was checked to be 1");
+            return sink.set_values(Self::name(), EncodedValues::single(single));
+        }
         let encoded = value.encoded_value().map_or_else(EncodedValues::new, EncodedValues::single);
         sink.set_values(Self::name(), encoded)
     }
+}
+
+fn is_canonical_unquoted_comma_list(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || matches!(bytes[0], b' ' | b'\t' | b',') || matches!(bytes[bytes.len() - 1], b' ' | b'\t' | b',') {
+        return false;
+    }
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'"' {
+            return false;
+        }
+        if byte == b',' {
+            if index == 0
+                || matches!(bytes[index - 1], b' ' | b'\t' | b',')
+                || bytes.get(index + 1) != Some(&b' ')
+                || bytes.get(index + 2).is_none_or(|&next| matches!(next, b' ' | b'\t' | b','))
+            {
+                return false;
+            }
+            index += 2;
+            continue;
+        }
+        index += 1;
+    }
+    true
 }
 
 fn observe_directives(bytes: &[u8], value_index: usize, summary: &mut CacheSummary) -> Result<(), DecodeError> {
@@ -547,8 +581,8 @@ impl CacheSummary {
     fn observe(&mut self, directive: DirectiveParts<'_>) {
         match directive.kind {
             DirectiveKind::NoCache => self.no_cache = true,
-            DirectiveKind::MaxAge if self.max_age.is_none() => {
-                self.max_age = directive.delta_seconds.map(Duration::from_secs);
+            DirectiveKind::MaxAge if self.max_age_secs.is_none() => {
+                self.max_age_secs = directive.delta_seconds;
             }
             DirectiveKind::MaxAge | DirectiveKind::Other => {}
         }
@@ -666,12 +700,42 @@ impl CacheControlBuilder {
     }
 
     /// Adds a flag-style extension directive.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use http_headers::headers::CacheControlOwned;
+    ///
+    /// let cc = CacheControlOwned::builder()
+    ///     .extension_flag("x-custom")
+    ///     .build()?;
+    /// assert_eq!(
+    ///     cc.directives().next().map(|dir| dir.name()),
+    ///     Some("x-custom")
+    /// );
+    /// # Ok::<(), http_headers::DecodeError>(())
+    /// ```
     #[must_use]
     pub fn extension_flag(self, name: impl AsRef<str>) -> Self {
         self.extension(name, ExtensionValue::Flag)
     }
 
     /// Adds an extension directive carrying a token or quoted-string value.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use http_headers::headers::CacheControlOwned;
+    ///
+    /// let cc = CacheControlOwned::builder()
+    ///     .extension_value("x-tier", "gold")
+    ///     .build()?;
+    /// assert_eq!(
+    ///     cc.directives().next().and_then(|dir| dir.value()),
+    ///     Some(b"gold".as_slice())
+    /// );
+    /// # Ok::<(), http_headers::DecodeError>(())
+    /// ```
     #[must_use]
     pub fn extension_value(self, name: impl AsRef<str>, value: impl AsRef<str>) -> Self {
         self.extension(name, ExtensionValue::Value(value.as_ref()))
@@ -707,15 +771,20 @@ impl CacheControlBuilder {
         }
         self.directives.iter().try_for_each(BuilderDirective::validate)?;
         let directives = self.directives;
-        builder_wire_len(directives.iter().map(BuilderDirective::wire_len), directives.len()).and_then(|capacity| {
-            let mut wire = String::with_capacity(capacity);
-            for (index, directive) in directives.into_iter().enumerate() {
-                if index != 0 {
-                    wire.push_str(", ");
-                }
-                directive.write_to(&mut wire);
+        let capacity = builder_wire_len(directives.iter().map(BuilderDirective::wire_len), directives.len())?;
+        let mut wire = super::shared::WireBuf::with_capacity(capacity);
+        let mut summary = CacheSummary::default();
+        for (index, directive) in directives.into_iter().enumerate() {
+            if index != 0 {
+                wire.push_bytes(b", ");
             }
-            CacheControlOwned::try_from(wire)
+            directive.observe_summary(&mut summary);
+            directive.write_to(&mut wire);
+        }
+        let header = wire.into_validated_field_value(false);
+        Ok(CacheControlOwned {
+            values: SmallVec::from_buf([header]),
+            summary,
         })
     }
 }
@@ -777,22 +846,12 @@ impl FieldEncoder for CacheControlBuilder {
     }
 }
 
-fn write_decimal<W>(writer: &mut W, mut value: u64) -> Result<(), InsertError>
+fn write_decimal<W>(writer: &mut W, value: u64) -> Result<(), InsertError>
 where
     W: FieldValueWriter,
 {
-    // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Decimal rendering overwrites every byte in the returned suffix; untouched leading storage bytes are never emitted")]
-    let mut storage = [0_u8; 20];
-    let mut start = storage.len();
-    loop {
-        start -= 1;
-        storage[start] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    writer.write_bytes(&storage[start..])
+    let mut buffer = itoa::Buffer::new();
+    writer.write_bytes(buffer.format(value).as_bytes())
 }
 
 impl BuilderDirective {
@@ -818,18 +877,38 @@ impl BuilderDirective {
         }
     }
 
-    fn write_to(self, wire: &mut String) {
+    fn observe_summary(&self, summary: &mut CacheSummary) {
+        match self {
+            Self::Static("no-cache") => summary.no_cache = true,
+            Self::MaxAge(duration) if summary.max_age_secs.is_none() => {
+                summary.max_age_secs = Some(duration.as_secs());
+            }
+            Self::Static(_) | Self::MaxAge(_) => {}
+            Self::Extension { name, value } => match classify_directive(name.as_bytes()) {
+                DirectiveKind::NoCache => summary.no_cache = true,
+                DirectiveKind::MaxAge if summary.max_age_secs.is_none() => {
+                    summary.max_age_secs = value
+                        .as_deref()
+                        .and_then(|value| validate_directive_value(value.as_bytes(), true).ok().flatten());
+                }
+                DirectiveKind::MaxAge | DirectiveKind::Other => {}
+            },
+        }
+    }
+
+    fn write_to(self, wire: &mut super::shared::WireBuf) {
         match self {
             Self::Static(value) => wire.push_str(value),
             Self::Extension { name, value } => {
                 wire.push_str(&name);
                 if let Some(value) = value {
-                    wire.push('=');
+                    wire.push(b'=');
                     wire.push_str(&value);
                 }
             }
             Self::MaxAge(value) => {
-                write!(wire, "max-age={}", value.as_secs()).expect("formatting into a String cannot fail");
+                wire.push_bytes(b"max-age=");
+                wire.push_u64(value.as_secs());
             }
         }
     }
@@ -1062,10 +1141,8 @@ fn validate_token_value(bytes: &[u8], parse_seconds: bool) -> Result<Option<u64>
     if parse_seconds && let Some(seconds) = validate::decimal_u64(bytes) {
         return Ok(Some(seconds));
     }
-    for byte in bytes.iter().copied() {
-        if !is_token_byte(byte) {
-            return Err(super::invalid_syntax(&FieldName::CacheControl));
-        }
+    if !validate::token(bytes) {
+        return Err(super::invalid_syntax(&FieldName::CacheControl));
     }
     Ok(None)
 }

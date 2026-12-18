@@ -51,7 +51,6 @@ mod arm;
 #[cfg(any(test, all(feature = "benchmarking", feature = "std")))]
 pub mod tracking;
 
-/// Direct reference-backend access for differential benchmarks.
 #[cfg(any(test, feature = "benchmarking"))]
 pub mod benchmarking;
 

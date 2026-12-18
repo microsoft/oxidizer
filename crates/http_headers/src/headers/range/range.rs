@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::fmt::Write as _;
 use std::ops::{Bound, RangeBounds};
 use std::{fmt, str};
 
@@ -83,6 +82,7 @@ fn parse_range_relaxed(bytes: &[u8]) -> Result<ParsedRange<'_>, DecodeError> {
     Ok(ParsedRange {
         unit,
         payload,
+        separator,
         bytes: is_bytes,
     })
 }
@@ -300,6 +300,7 @@ pub struct Range {
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub struct RangeOwned {
     value: FieldValue,
+    separator: u32,
     bytes: bool,
 }
 
@@ -325,6 +326,9 @@ pub struct RangeView<'a> {
 
 impl fmt::Debug for RangeOwned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.value.is_sensitive() {
+            return f.debug_struct("RangeOwned").field("redacted", &true).finish_non_exhaustive();
+        }
         f.debug_struct("RangeOwned")
             .field("unit", &self.unit())
             .field("is_bytes", &self.bytes)
@@ -334,6 +338,9 @@ impl fmt::Debug for RangeOwned {
 
 impl fmt::Debug for RangeView<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.value.is_sensitive() {
+            return f.debug_struct("RangeView").field("redacted", &true).finish_non_exhaustive();
+        }
         f.debug_struct("RangeView")
             .field("unit", &self.unit)
             .field("is_bytes", &self.bytes)
@@ -360,12 +367,12 @@ impl RangeOwned {
     {
         let specs = specs.into_iter();
         // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_zero, literal.int_to_one, tag = "equivalent", reason = "Only initial allocation uses the prefix and per-spec estimates; validated ranges are appended independently")]
-        let mut wire = String::with_capacity(6_usize.saturating_add(specs.size_hint().0.saturating_mul(8)));
-        wire.push_str("bytes=");
+        let mut wire = super::super::shared::WireBuf::with_capacity(6_usize.saturating_add(specs.size_hint().0.saturating_mul(8)));
+        wire.push_bytes(b"bytes=");
         let mut count = 0_usize;
         for spec in specs {
             if count != 0 {
-                wire.push_str(", ");
+                wire.push_bytes(b", ");
             }
             append_byte_spec(&mut wire, spec)?;
             // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Only zero versus nonzero controls separators and emptiness; every encoded spec occupies bytes, so doubled counts cannot overflow before Vec length becomes unrepresentable")]
@@ -374,8 +381,12 @@ impl RangeOwned {
         if count == 0 {
             return Err(DecodeError::new(&FieldName::Range, DecodeErrorKind::MissingValue));
         }
-        let value = validated_byte_range_value(wire);
-        Ok(Self { value, bytes: true })
+        let value = wire.into_validated_field_value(false);
+        Ok(Self {
+            value,
+            separator: 5,
+            bytes: true,
+        })
     }
 
     /// Constructs an extension range-unit and opaque range-set.
@@ -409,20 +420,26 @@ impl RangeOwned {
         if !valid_extension_payload(range_set.as_bytes()) {
             return Err(invalid_syntax(&FieldName::Range));
         }
-        // #[gamma::skip(arith.add_to_mul, arith.add_to_sub, literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "The validated unit is nonempty, so unit.len()-1 cannot underflow; this expression only estimates String capacity")]
-        let mut wire = String::with_capacity(unit.len() + 1 + range_set.len());
+        // #[gamma::skip(arith.add_to_mul, arith.add_to_sub, literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "The validated unit is nonempty, so unit.len()-1 cannot underflow; this expression only estimates capacity")]
+        let mut wire = super::super::shared::WireBuf::with_capacity(unit.len() + 1 + range_set.len());
         wire.push_str(unit);
-        wire.push('=');
+        wire.push(b'=');
         wire.push_str(range_set);
-        let value = validated_extension_range_value(wire);
-        Ok(Self { value, bytes: false })
+        let value = wire.into_validated_field_value(false);
+        Ok(Self {
+            value,
+            separator: encode_separator(unit.len()),
+            bytes: false,
+        })
     }
 
     /// Returns the range unit exactly as received.
     ///
     /// # Errors
     ///
-    /// Returns an error if stored metadata does not match the wire value.
+    /// Returns [`DecodeErrorKind::InvalidSyntax`](crate::DecodeErrorKind::InvalidSyntax)
+    /// only if the stored field value lacks the `=` delimiter or valid UTF-8
+    /// unit prefix; values constructed by this crate always succeed.
     /// # Examples
     ///
     /// ```rust
@@ -437,9 +454,8 @@ impl RangeOwned {
     /// ```
     pub fn unit(&self) -> Result<&str, DecodeError> {
         let bytes = self.value.as_bytes();
-        let unit = separator_index(bytes)
-            .and_then(|separator| bytes.get(..separator))
-            .ok_or_else(|| invalid_syntax(&FieldName::Range))?;
+        let separator = self.separator_index()?;
+        let unit = bytes.get(..separator).ok_or_else(|| invalid_syntax(&FieldName::Range))?;
         str::from_utf8(trim_ows(unit)).map_err(|_invalid| invalid_syntax(&FieldName::Range))
     }
 
@@ -504,9 +520,22 @@ impl RangeOwned {
     }
 
     #[inline]
+    fn separator_index(&self) -> Result<usize, DecodeError> {
+        let bytes = self.value.as_bytes();
+        if self.separator != u32::MAX {
+            let index = self.separator as usize;
+            if bytes.get(index) == Some(&b'=') {
+                return Ok(index);
+            }
+        }
+        separator_index(bytes).ok_or_else(|| invalid_syntax(&FieldName::Range))
+    }
+
+    #[inline]
     fn range_set(&self) -> Option<&[u8]> {
         let bytes = self.value.as_bytes();
-        bytes.get(separator_index(bytes)?.saturating_add(1)..).map(trim_ows)
+        let separator = self.separator_index().ok()?;
+        bytes.get(separator.saturating_add(1)..).map(trim_ows)
     }
 
     /// Returns the preserved field value.
@@ -672,8 +701,11 @@ impl SingleValueField for Range {
     }
 
     fn decode_owned_with(value: FieldValue, mode: crate::DecodeMode) -> Result<Self::Owned, DecodeError> {
-        let bytes = parse_range_with(value.as_bytes(), mode)?.bytes;
-        Ok(RangeOwned { value, bytes })
+        let (separator, bytes) = {
+            let parsed = parse_range_with(value.as_bytes(), mode)?;
+            (encode_separator(parsed.separator), parsed.bytes)
+        };
+        Ok(RangeOwned { value, separator, bytes })
     }
 
     fn as_field_value(value: &Self::Owned) -> &FieldValue {
@@ -696,9 +728,17 @@ impl TryFrom<FieldValue> for RangeOwned {
     )]
     #[inline(always)]
     fn try_from(value: FieldValue) -> Result<Self, Self::Error> {
-        let bytes = parse_range(value.as_bytes())?.bytes;
-        Ok(Self { value, bytes })
+        let (separator, bytes) = {
+            let parsed = parse_range(value.as_bytes())?;
+            (encode_separator(parsed.separator), parsed.bytes)
+        };
+        Ok(Self { value, separator, bytes })
     }
+}
+
+#[inline]
+fn encode_separator(separator: usize) -> u32 {
+    u32::try_from(separator).ok().filter(|&index| index != u32::MAX).unwrap_or(u32::MAX)
 }
 
 /// Locates the `=` that separates the range unit from the range set.
@@ -709,6 +749,7 @@ fn separator_index(bytes: &[u8]) -> Option<usize> {
 pub(super) struct ParsedRange<'a> {
     pub(super) unit: &'a str,
     pub(super) payload: &'a [u8],
+    pub(super) separator: usize,
     pub(super) bytes: bool,
 }
 
@@ -726,6 +767,7 @@ pub(super) fn parse_range(bytes: &[u8]) -> Result<ParsedRange<'_>, DecodeError> 
         return Ok(ParsedRange {
             unit: "bytes",
             payload,
+            separator: 5,
             bytes: true,
         });
     }
@@ -751,6 +793,7 @@ pub(super) fn parse_range_slow(bytes: &[u8]) -> Result<ParsedRange<'_>, DecodeEr
     Ok(ParsedRange {
         unit,
         payload,
+        separator,
         bytes: is_bytes,
     })
 }
@@ -1003,34 +1046,26 @@ fn parse_byte_spec(bytes: &[u8]) -> Result<ByteRangeSpec, DecodeError> {
     }
 }
 
-fn append_byte_spec(wire: &mut String, spec: ByteRangeSpec) -> Result<(), DecodeError> {
+fn append_byte_spec(wire: &mut super::super::shared::WireBuf, spec: ByteRangeSpec) -> Result<(), DecodeError> {
     match spec {
         ByteRangeSpec::FromTo { first, last } => {
             if last < first {
                 return Err(invalid_syntax(&FieldName::Range));
             }
-            write!(wire, "{first}").expect("writing to a String is infallible");
-            wire.push('-');
-            write!(wire, "{last}").expect("writing to a String is infallible");
+            wire.push_u64(first);
+            wire.push(b'-');
+            wire.push_u64(last);
         }
         ByteRangeSpec::From { first } => {
-            write!(wire, "{first}").expect("writing to a String is infallible");
-            wire.push('-');
+            wire.push_u64(first);
+            wire.push(b'-');
         }
         ByteRangeSpec::Suffix { length } => {
-            wire.push('-');
-            write!(wire, "{length}").expect("writing to a String is infallible");
+            wire.push(b'-');
+            wire.push_u64(length);
         }
     }
     Ok(())
-}
-
-fn validated_byte_range_value(wire: String) -> FieldValue {
-    FieldValue::try_from(wire).expect("formatted byte ranges form a valid field value")
-}
-
-fn validated_extension_range_value(wire: String) -> FieldValue {
-    FieldValue::try_from(wire).expect("validated extension ranges form a valid field value")
 }
 
 fn valid_extension_payload(bytes: &[u8]) -> bool {
@@ -1292,6 +1327,7 @@ mod tests {
     fn defensive_owned_accessors_revalidate_private_wire_storage() {
         let missing_separator = RangeOwned {
             value: FieldValue::from_static("bytes"),
+            separator: u32::MAX,
             bytes: true,
         };
         assert_eq!(
@@ -1303,6 +1339,7 @@ mod tests {
         let invalid_utf8 = FieldValue::from_bytes(b"\xff=opaque").expect("obs-text field value");
         let invalid_utf8 = RangeOwned {
             value: invalid_utf8,
+            separator: 1,
             bytes: false,
         };
         assert_eq!(

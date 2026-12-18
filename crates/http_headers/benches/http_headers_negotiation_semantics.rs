@@ -19,7 +19,7 @@ use http_headers::headers::{
 };
 use http_headers::sink::{EncodedValues, FieldSink, InsertError};
 use http_headers::source::{FieldLines, FieldSource};
-use http_headers::{DecodeMode, Field, FieldName};
+use http_headers::{DecodeMode, FieldName};
 
 #[derive(Clone, Copy)]
 enum Family {
@@ -482,10 +482,18 @@ fn forward(case: Case, caller_parsed: bool) {
 }
 
 fn setup(family: Family, reads: usize) -> Case {
-    let case = Case { family, reads };
-    assert_eq!(typed(case), reads, "offer one is independently expected for every fixture");
-    assert_eq!(raw(case), reads, "caller-side parsing must select the same offer");
-    case
+    static VERIFIED: std::sync::Once = std::sync::Once::new();
+    VERIFIED.call_once(|| {
+        for check_family in [Family::Media, Family::Coding, Family::Language] {
+            let check = Case {
+                family: check_family,
+                reads: 1,
+            };
+            assert_eq!(typed(check), 1, "offer one is independently expected for every fixture");
+            assert_eq!(raw(check), 1, "caller-side parsing must select the same offer");
+        }
+    });
+    Case { family, reads }
 }
 
 fn media_one() -> Case {

@@ -84,3 +84,18 @@ where
         (**self).lines(name)
     }
 }
+
+impl<S> FieldSource for &mut S
+where
+    S: FieldSource + ?Sized,
+{
+    #[inline]
+    fn contains(&self, name: &'static FieldName) -> bool {
+        (**self).contains(name)
+    }
+
+    #[inline]
+    fn lines(&self, name: &'static FieldName) -> Option<FieldLines<'_>> {
+        (**self).lines(name)
+    }
+}

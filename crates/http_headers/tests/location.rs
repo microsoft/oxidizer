@@ -9,7 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use http_headers::headers::{Location, LocationOwned, UriAuthority, UriReference};
 use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_FIELD_BYTES};
-use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, SingleValueField};
+use http_headers::{DecodeErrorKind, DecodeMode, FieldName, FieldValue, SingleValueField};
 
 fn fingerprint(value: &impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -130,11 +130,11 @@ fn complete_reference_forms_have_independent_expected_components() {
             assert!(!view.was_normalized());
             assert!(!mode_owned.was_normalized());
             assert_eq!(view.as_bytes(), wire.as_bytes());
-            assert_eq!(view.uri_reference().as_str().as_ptr(), view.as_str().unwrap().as_ptr());
+            assert_eq!(view.uri_reference().as_str().as_ptr(), view.to_str().unwrap().as_ptr());
         }
         let uri = owned.uri_reference();
         let rebuilt = LocationOwned::from_components(uri.scheme(), uri.authority(), uri.path(), uri.query(), uri.fragment()).unwrap();
-        assert_eq!(rebuilt.as_str().unwrap(), wire);
+        assert_eq!(rebuilt.to_str().unwrap(), wire);
         assert_eq!(components(rebuilt.uri_reference()), expected, "{wire}");
         assert_eq!(rebuilt, owned);
         assert_eq!(fingerprint(&rebuilt), fingerprint(&owned));
@@ -192,8 +192,8 @@ fn simple_authority_boundaries_exclude_query_and_fragment_delimiters() {
             let owned = <Location as SingleValueField>::decode_owned_with(field.clone(), mode).unwrap();
             assert_eq!(components(view.uri_reference()), expected, "{wire}");
             assert_eq!(components(owned.uri_reference()), expected, "{wire}");
-            assert_eq!(view.as_str().unwrap(), wire);
-            assert_eq!(owned.as_str().unwrap(), wire);
+            assert_eq!(view.to_str().unwrap(), wire);
+            assert_eq!(owned.to_str().unwrap(), wire);
             assert!(!view.was_normalized());
             assert!(!owned.was_normalized());
         }
@@ -237,8 +237,8 @@ fn simple_authority_boundaries_cover_vector_edges_and_long_ports() {
                 let owned = LocationOwned::try_from(field.clone()).unwrap();
                 assert_eq!(components(view.uri_reference()), expected);
                 assert_eq!(components(owned.uri_reference()), expected);
-                assert_eq!(view.as_str().unwrap(), wire);
-                assert_eq!(owned.as_str().unwrap(), wire);
+                assert_eq!(view.to_str().unwrap(), wire);
+                assert_eq!(owned.to_str().unwrap(), wire);
             }
         }
     }
@@ -285,8 +285,8 @@ fn general_parser_lends_original_encoded_text_and_complete_components() {
             let owned = <Location as SingleValueField>::decode_owned_with(field.clone(), mode).unwrap();
             assert_eq!(components(view.uri_reference()), expected);
             assert_eq!(components(owned.uri_reference()), expected);
-            assert_eq!(view.as_str().unwrap(), wire);
-            assert_eq!(view.as_str().unwrap().as_ptr(), field.as_bytes().as_ptr());
+            assert_eq!(view.to_str().unwrap(), wire);
+            assert_eq!(view.to_str().unwrap().as_ptr(), field.as_bytes().as_ptr());
             assert_eq!(view.uri_reference().as_str().as_ptr(), field.as_bytes().as_ptr());
             assert_eq!(owned.uri_reference().as_str().as_ptr(), owned.as_bytes().as_ptr());
             assert!(!view.was_normalized());
@@ -406,8 +406,8 @@ fn percent_encoded_octets_stay_opaque_in_strict_and_normalized_references() {
             assert_eq!(components(owned.uri_reference()), expected);
             assert_eq!(view.uri_reference().as_str(), wire);
             assert_eq!(owned.uri_reference().as_str(), wire);
-            assert_eq!(view.as_str().unwrap(), raw);
-            assert_eq!(owned.as_str().unwrap(), raw);
+            assert_eq!(view.to_str().unwrap(), raw);
+            assert_eq!(owned.to_str().unwrap(), raw);
             assert_eq!(view.was_normalized(), normalized);
             assert_eq!(owned.was_normalized(), normalized);
             let forwarded = owned.into_field_value();
@@ -469,8 +469,8 @@ fn byte_general_parsing_retains_normalized_encoded_components() {
         concat!("https://", "user:p%FFss@", "[2001:db8::1]:/a%2Fb?%FF#%80")
     );
     assert_eq!(owned.uri_reference().as_str(), view.uri_reference().as_str());
-    assert_eq!(view.as_str().unwrap(), wire);
-    assert_eq!(owned.as_str().unwrap(), wire);
+    assert_eq!(view.to_str().unwrap(), wire);
+    assert_eq!(owned.to_str().unwrap(), wire);
     assert!(view.was_normalized());
     assert!(owned.was_normalized());
     let forwarded = owned.into_field_value();
@@ -498,7 +498,7 @@ fn owned_ascii_projection_retains_encoded_octets_across_vector_boundaries() {
             assert_eq!(components(owned.uri_reference()), expected);
             assert_eq!(owned.uri_reference().as_str(), wire);
             assert_eq!(owned.uri_reference().as_str().as_ptr(), owned.as_bytes().as_ptr());
-            assert_eq!(owned.as_str().unwrap(), wire);
+            assert_eq!(owned.to_str().unwrap(), wire);
             assert!(!owned.was_normalized());
         }
         let clone = owned.clone();
@@ -511,7 +511,7 @@ fn owned_ascii_projection_retains_encoded_octets_across_vector_boundaries() {
     for wire in ["", "/", "?", "#", "?#", "//", "//@:", "/%FF", "?%FF", "#%80"] {
         let owned = LocationOwned::try_from(wire).unwrap();
         assert_eq!(owned.uri_reference().as_str(), wire);
-        assert_eq!(owned.as_str().unwrap(), wire);
+        assert_eq!(owned.to_str().unwrap(), wire);
     }
 }
 
@@ -529,12 +529,12 @@ fn owned_ascii_projection_keeps_normalized_backing_separate() {
     };
     assert_eq!(components(owned.uri_reference()), expected);
     assert_eq!(owned.uri_reference().as_str(), "/a/%FF?x=%80#%00");
-    assert_eq!(owned.as_str().unwrap(), wire);
+    assert_eq!(owned.to_str().unwrap(), wire);
     assert!(owned.was_normalized());
     let clone = owned.clone();
     drop(owned);
     assert_eq!(components(clone.uri_reference()), expected);
-    assert_eq!(clone.as_str().unwrap(), wire);
+    assert_eq!(clone.to_str().unwrap(), wire);
     let forwarded = clone.into_field_value();
     assert_eq!(forwarded.as_bytes(), wire.as_bytes());
     assert!(forwarded.is_sensitive());
@@ -546,14 +546,6 @@ fn relaxed_backslashes_retain_wire_and_normalized_component_boundaries() {
         (r"/a\b", "/a/b", None, "/a/b", None, None),
         (r"\\host\a", "//host/a", Some("host"), "/a", None, None),
         (r"https:\\host\a", "https://host/a", Some("host"), "/a", None, None),
-        (
-            r"https://host\@other/x",
-            "https://host/@other/x",
-            Some("host"),
-            "/@other/x",
-            None,
-            None,
-        ),
         (
             r"https://host\?q=\#f=\",
             "https://host/?q=/#f=/",
@@ -575,7 +567,7 @@ fn relaxed_backslashes_retain_wire_and_normalized_component_boundaries() {
         let owned = <Location as SingleValueField>::decode_owned_with(field.clone(), DecodeMode::Relaxed).unwrap();
         assert!(view.was_normalized());
         assert!(owned.was_normalized());
-        assert_eq!(view.as_str().unwrap(), wire);
+        assert_eq!(view.to_str().unwrap(), wire);
         assert_eq!(owned.as_bytes(), wire.as_bytes());
         assert_eq!(fingerprint(&owned), fingerprint(&field));
         assert_eq!(fingerprint(&view), fingerprint(&wire));
@@ -591,7 +583,7 @@ fn relaxed_backslashes_retain_wire_and_normalized_component_boundaries() {
         }
         assert_ne!(owned, expected);
         let cloned = view.clone();
-        let wire_borrow = view.as_str().unwrap();
+        let wire_borrow = view.to_str().unwrap();
         drop(view);
         assert_eq!(wire_borrow, wire);
         assert_eq!(cloned.uri_reference().as_str(), semantic);
@@ -607,10 +599,37 @@ fn relaxed_backslashes_retain_wire_and_normalized_component_boundaries() {
 }
 
 #[test]
+fn relaxed_location_rejects_authority_altering_backslashes() {
+    for wire in [
+        r"/\evil.com",
+        r"\/evil.com",
+        r"https:/\evil.com",
+        r"https:\/evil.com",
+        r"https://host\@other/x",
+    ] {
+        let field = FieldValue::from_str(wire).unwrap();
+        assert_eq!(
+            <Location as SingleValueField>::decode_view_with(field.as_field_value_ref(), DecodeMode::Relaxed)
+                .unwrap_err()
+                .kind(),
+            DecodeErrorKind::InvalidSyntax,
+            "view decode should reject authority-altering backslash input {wire:?}"
+        );
+        assert_eq!(
+            <Location as SingleValueField>::decode_owned_with(field, DecodeMode::Relaxed)
+                .unwrap_err()
+                .kind(),
+            DecodeErrorKind::InvalidSyntax,
+            "owned decode should reject authority-altering backslash input {wire:?}"
+        );
+    }
+}
+
+#[test]
 fn validated_construction_checks_component_and_contextual_grammar() {
     let authority = UriAuthority::new(Some("user:p%40ss"), "[::1]", Some("")).unwrap();
     let constructed = LocationOwned::from_components(Some("https"), Some(authority), "/p%2Fq", Some("a?b/c"), Some("")).unwrap();
-    assert_eq!(constructed.as_str().unwrap(), "https://user:p%40ss@[::1]:/p%2Fq?a?b/c#");
+    assert_eq!(constructed.to_str().unwrap(), "https://user:p%40ss@[::1]:/p%2Fq?a?b/c#");
     assert_eq!(
         constructed.uri_reference().authority(),
         Some(UriAuthority::new(Some("user:p%40ss"), "[::1]", Some("")).unwrap())
@@ -672,7 +691,7 @@ fn authority_construction_preserves_full_generic_host_and_port_grammar() {
                 assert_eq!(authority.host(), host);
                 assert_eq!(authority.port(), port);
                 let built = LocationOwned::from_components(None, Some(authority), "", None, None).unwrap();
-                let parsed = LocationOwned::try_from(built.as_str().unwrap()).unwrap();
+                let parsed = LocationOwned::try_from(built.to_str().unwrap()).unwrap();
                 assert_eq!(parsed.uri_reference().authority(), Some(authority));
                 assert_eq!(fingerprint(&parsed.uri_reference().authority().unwrap()), fingerprint(&authority));
             }
@@ -823,7 +842,7 @@ fn sensitive_debug_and_exact_spelling_equality() {
     assert_eq!(fingerprint(&view), fingerprint(&view.clone()));
     assert_eq!(owned, owned.clone());
     assert_eq!(fingerprint(&owned), fingerprint(&field));
-    assert_eq!(fingerprint(&view), fingerprint(&view.as_str().unwrap()));
+    assert_eq!(fingerprint(&view), fingerprint(&view.to_str().unwrap()));
     let other_case = LocationOwned::try_from("HTTPS://private:secret@host/private?secret#private").unwrap();
     assert_ne!(owned.uri_reference(), other_case.uri_reference());
     let no_port = UriAuthority::new(None, "", None).unwrap();

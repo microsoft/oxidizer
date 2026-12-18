@@ -18,7 +18,7 @@ use crate::FieldValue;
 /// use http_headers::headers::{AccessControlAllowHeadersOwned, CorsHeaderNames};
 ///
 /// let value = AccessControlAllowHeadersOwned::from_header_names(["X-Trace", "content-type"])?;
-/// let names: CorsHeaderNames<'_> = (&value).into_iter();
+/// let names: CorsHeaderNames<'_> = value.header_names();
 /// assert_eq!(
 ///     names.map(|name| name.as_str()).collect::<Vec<_>>(),
 ///     ["X-Trace", "content-type"]
@@ -48,6 +48,10 @@ impl<'a> Iterator for CorsHeaderNames<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.tokens.next().map(FieldNameView::from_validated)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.tokens.size_hint()
     }
 }
 

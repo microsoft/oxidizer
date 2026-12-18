@@ -181,7 +181,8 @@ fn run() -> Result<String, String> {
     if !arguments.no_run && !arguments.check {
         collect(&root, &arguments.artifact)?;
     }
-    let report = render(&read_report(&arguments.artifact)?)?;
+    let version = read_crate_version(&root)?;
+    let report = render(&read_report(&arguments.artifact)?, &version)?;
     if arguments.check {
         let existing = fs::read_to_string(&arguments.report)
             .map_err(|error| format!("cannot read {}: {error}", arguments.report.display()))?;
@@ -197,8 +198,11 @@ fn run() -> Result<String, String> {
         fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
     }
-    fs::write(&arguments.report, report)
-        .map_err(|error| format!("cannot write {}: {error}", arguments.report.display()))?;
+    let tmp = arguments.report.with_extension("md.tmp");
+    fs::write(&tmp, report)
+        .map_err(|error| format!("cannot write {}: {error}", tmp.display()))?;
+    fs::rename(&tmp, &arguments.report)
+        .map_err(|error| format!("cannot replace {}: {error}", arguments.report.display()))?;
     Ok(format!(
         "wrote {} with {} header rows",
         arguments.report.display(),
@@ -207,6 +211,8 @@ fn run() -> Result<String, String> {
 }
 
 fn arguments(root: &Path) -> Result<Arguments, String> {
+    let cwd = env::current_dir()
+        .map_err(|error| format!("cannot determine current directory: {error}"))?;
     let mut artifact = root.join(DEFAULT_ARTIFACT);
     let mut report = root.join(DEFAULT_REPORT);
     let mut no_run = false;
@@ -215,9 +221,9 @@ fn arguments(root: &Path) -> Result<Arguments, String> {
     while let Some(value) = values.next() {
         match value.as_str() {
             "--artifact" => {
-                artifact = absolute(root, values.next().ok_or("missing artifact path")?)
+                artifact = absolute(&cwd, values.next().ok_or("missing artifact path")?)
             }
-            "--output" => report = absolute(root, values.next().ok_or("missing output path")?),
+            "--output" => report = absolute(&cwd, values.next().ok_or("missing output path")?),
             "--no-run" => no_run = true,
             "--check" => {
                 no_run = true;
@@ -238,16 +244,27 @@ fn usage() -> &'static str {
     "usage: perf_report.rs [--no-run|--check] [--artifact PATH] [--output PATH]"
 }
 
-fn absolute(root: &Path, value: String) -> PathBuf {
+fn absolute(base: &Path, value: String) -> PathBuf {
     let path = PathBuf::from(value);
     if path.is_absolute() {
         path
     } else {
-        root.join(path)
+        base.join(path)
     }
 }
 
 fn workspace_root() -> Result<PathBuf, String> {
+    if let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") {
+        let dir = PathBuf::from(manifest_dir);
+        if let Some(root) = find_workspace_root(&dir) {
+            return Ok(root);
+        }
+    }
+    let cwd = env::current_dir()
+        .map_err(|error| format!("cannot determine current directory: {error}"))?;
+    if let Some(root) = find_workspace_root(&cwd) {
+        return Ok(root);
+    }
     let script = env::args()
         .next()
         .ok_or("missing script path")?
@@ -255,13 +272,21 @@ fn workspace_root() -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())?
         .canonicalize()
         .map_err(|error| format!("cannot resolve script path: {error}"))?;
-    script
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "cannot locate workspace root".to_string())
+    find_workspace_root(&script).ok_or_else(|| "cannot locate workspace root".to_string())
+}
+
+fn find_workspace_root(start: &Path) -> Option<PathBuf> {
+    let mut current = if start.is_dir() {
+        start
+    } else {
+        start.parent()?
+    };
+    loop {
+        if current.join("crates/http_headers/Cargo.toml").is_file() {
+            return Some(current.to_path_buf());
+        }
+        current = current.parent()?;
+    }
 }
 
 fn collect(root: &Path, artifact: &Path) -> Result<(), String> {
@@ -311,7 +336,29 @@ fn read_report(path: &Path) -> Result<Report, String> {
     Ok(report)
 }
 
-fn render(report: &Report) -> Result<String, String> {
+fn read_crate_version(root: &Path) -> Result<String, String> {
+    let manifest_path = root.join("crates/http_headers/Cargo.toml");
+    let manifest = fs::read_to_string(&manifest_path)
+        .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("version") {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('=') {
+                let value = rest.trim().trim_matches('"');
+                if !value.is_empty() {
+                    return Ok(value.to_string());
+                }
+            }
+        }
+    }
+    Err(format!(
+        "cannot locate package version in {}",
+        manifest_path.display()
+    ))
+}
+
+fn render(report: &Report, crate_version: &str) -> Result<String, String> {
     let entries = report
         .entries
         .iter()
@@ -361,7 +408,7 @@ fn render(report: &Report) -> Result<String, String> {
         .map_err(|error| format!("cannot render report heading: {error}"))?;
     writeln!(
         output,
-        "This table is the comparative snapshot imported with `http_headers` 0.1.0. It\n\
+        "This table is the comparative snapshot generated for `http_headers` {crate_version}. It\n\
          is not a promise of current timing on different hardware or dependency\n\
          versions; use the repository's metabench targets to measure the current\n\
          checkout.\n"
@@ -481,7 +528,7 @@ fn format_measurements(value: Measurements) -> String {
 }
 
 fn time(nanoseconds: f64) -> String {
-    if nanoseconds >= 1_000.0 {
+    if nanoseconds >= 999.95 {
         format!("{:.2} µs", nanoseconds / 1_000.0)
     } else {
         format!("{nanoseconds:.1} ns")

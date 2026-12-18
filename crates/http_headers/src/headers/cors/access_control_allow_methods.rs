@@ -36,7 +36,7 @@ macro_rules! define_method_list {
         /// let value = http_headers::headers::AccessControlAllowMethodsOwned::try_from(
         ///     FieldValue::from_static("GET, POST"),
         /// )?;
-        /// assert_eq!(value.iter().count(), 2);
+        /// assert_eq!(value.methods().count(), 2);
         /// # Ok::<(), http_headers::DecodeError>(())
         /// ```
         ///
@@ -115,7 +115,7 @@ macro_rules! define_method_list {
             /// let value = AccessControlAllowMethodsOwned::from_methods(["GET", "POST"])?;
             /// assert_eq!(
             ///     value
-            ///         .iter()
+            ///         .methods()
             ///         .map(|method| method.as_str())
             ///         .collect::<Vec<_>>(),
             ///     ["GET", "POST"]
@@ -180,7 +180,7 @@ macro_rules! define_method_list {
             /// use http_headers::FieldValue;
             /// use http_headers::headers::AccessControlAllowMethodsOwned;
             ///
-            /// let value = AccessControlAllowMethodsOwned::from_field_values(vec![
+            /// let value = AccessControlAllowMethodsOwned::from_field_values([
             ///     FieldValue::from_static("GET, POST"),
             ///     FieldValue::from_static("PATCH"),
             /// ])?;
@@ -188,7 +188,9 @@ macro_rules! define_method_list {
             /// assert_eq!(value.field_values().count(), 2);
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
-            pub fn from_field_values(values: Vec<FieldValue>) -> Result<Self, DecodeError> {
+            // LLVM emits an uncallable polymorphized instance for this adapter.
+            #[cfg_attr(coverage_nightly, coverage(off))]
+            pub fn from_field_values(values: impl IntoIterator<Item = FieldValue>) -> Result<Self, DecodeError> {
                 CorsList::from_field_values($name, values, true).map(Self)
             }
 
@@ -203,13 +205,13 @@ macro_rules! define_method_list {
             ///
             /// let value = AccessControlAllowMethodsOwned::from_methods(["GET", "POST"])?;
             /// let methods = value
-            ///     .iter()
+            ///     .methods()
             ///     .map(|method| method.as_str())
             ///     .collect::<Vec<_>>();
             /// assert_eq!(methods, ["GET", "POST"]);
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
-            pub fn iter(&self) -> super::CorsMethods<'_> {
+            pub fn methods(&self) -> super::CorsMethods<'_> {
                 super::CorsMethods::new(self.0.field_values())
             }
 
@@ -225,7 +227,7 @@ macro_rules! define_method_list {
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
             pub fn len(&self) -> usize {
-                self.iter().count()
+                self.methods().count()
             }
 
             /// Returns whether the list has no members.
@@ -243,7 +245,7 @@ macro_rules! define_method_list {
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
             pub fn is_empty(&self) -> bool {
-                self.iter().next().is_none()
+                self.methods().next().is_none()
             }
 
             /// Returns whether any member is `*`.
@@ -261,7 +263,7 @@ macro_rules! define_method_list {
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
             pub fn contains_wildcard(&self) -> bool {
-                self.iter().any(|method| method.as_bytes() == b"*")
+                self.methods().any(|method| method.as_bytes() == b"*")
             }
 
             /// Returns whether `*` is the only list member.
@@ -280,7 +282,7 @@ macro_rules! define_method_list {
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
             pub fn is_wildcard(&self) -> bool {
-                let mut methods = self.iter();
+                let mut methods = self.methods();
                 methods.next().is_some_and(|method| method.as_bytes() == b"*") && methods.next().is_none()
             }
 
@@ -323,12 +325,16 @@ macro_rules! define_method_list {
             }
         }
 
+        #[expect(
+            clippy::into_iter_without_iter,
+            reason = "uses domain-specific methods() iterator method to match other list headers"
+        )]
         impl<'a> IntoIterator for &'a $owned {
             type Item = MethodView<'a>;
             type IntoIter = super::CorsMethods<'a>;
 
             fn into_iter(self) -> Self::IntoIter {
-                self.iter()
+                self.methods()
             }
         }
 
@@ -343,7 +349,6 @@ macro_rules! define_method_list {
             /// # #[cfg(feature = "http")]
             /// # fn main() -> Result<(), http_headers::DecodeError> {
             /// use http::HeaderMap;
-            /// use http_headers::Field;
             /// use http_headers::headers::AccessControlAllowMethods;
             ///
             /// let mut headers = HeaderMap::new();
@@ -353,7 +358,7 @@ macro_rules! define_method_list {
             /// );
             /// let value = AccessControlAllowMethods::view(&headers)?.expect("present");
             /// let methods = value
-            ///     .iter()
+            ///     .methods()
             ///     .map(|method| method.as_str())
             ///     .collect::<Vec<_>>();
             /// assert_eq!(methods, ["GET", "POST"]);
@@ -362,7 +367,7 @@ macro_rules! define_method_list {
             /// # #[cfg(not(feature = "http"))]
             /// # fn main() {}
             /// ```
-            pub fn iter(&self) -> impl Iterator<Item = MethodView<'a>> + '_ {
+            pub fn methods(&self) -> impl Iterator<Item = MethodView<'a>> + '_ {
                 self.0
                     .values
                     .repeated()
@@ -380,7 +385,6 @@ macro_rules! define_method_list {
             /// # #[cfg(feature = "http")]
             /// # fn main() -> Result<(), http_headers::DecodeError> {
             /// use http::HeaderMap;
-            /// use http_headers::Field;
             /// use http_headers::headers::AccessControlAllowMethods;
             ///
             /// let mut headers = HeaderMap::new();
@@ -400,7 +404,7 @@ macro_rules! define_method_list {
             /// # fn main() {}
             /// ```
             pub fn len(&self) -> usize {
-                self.iter().count()
+                self.methods().count()
             }
 
             /// Returns whether the list has no members.
@@ -411,7 +415,6 @@ macro_rules! define_method_list {
             /// # #[cfg(feature = "http")]
             /// # fn main() -> Result<(), http_headers::DecodeError> {
             /// use http::HeaderMap;
-            /// use http_headers::Field;
             /// use http_headers::headers::AccessControlAllowMethods;
             ///
             /// let mut headers = HeaderMap::new();
@@ -427,7 +430,7 @@ macro_rules! define_method_list {
             /// # fn main() {}
             /// ```
             pub fn is_empty(&self) -> bool {
-                self.iter().next().is_none()
+                self.methods().next().is_none()
             }
 
             /// Returns whether any member is `*`.
@@ -438,7 +441,6 @@ macro_rules! define_method_list {
             /// # #[cfg(feature = "http")]
             /// # fn main() -> Result<(), http_headers::DecodeError> {
             /// use http::HeaderMap;
-            /// use http_headers::Field;
             /// use http_headers::headers::AccessControlAllowMethods;
             ///
             /// let mut headers = HeaderMap::new();
@@ -462,7 +464,7 @@ macro_rules! define_method_list {
             /// # fn main() {}
             /// ```
             pub fn contains_wildcard(&self) -> bool {
-                self.iter().any(|method| method.as_bytes() == b"*")
+                self.methods().any(|method| method.as_bytes() == b"*")
             }
 
             /// Returns whether `*` is the only list member.
@@ -473,7 +475,6 @@ macro_rules! define_method_list {
             /// # #[cfg(feature = "http")]
             /// # fn main() -> Result<(), http_headers::DecodeError> {
             /// use http::HeaderMap;
-            /// use http_headers::Field;
             /// use http_headers::headers::AccessControlAllowMethods;
             ///
             /// let mut headers = HeaderMap::new();
@@ -498,7 +499,7 @@ macro_rules! define_method_list {
             /// # fn main() {}
             /// ```
             pub fn is_wildcard(&self) -> bool {
-                let mut methods = self.iter();
+                let mut methods = self.methods();
                 methods.next().is_some_and(|method| method.as_bytes() == b"*") && methods.next().is_none()
             }
 
@@ -617,7 +618,7 @@ mod tests {
     fn constructors_and_accessors_cover_empty_wildcard_and_repeated_lists() {
         let methods = AccessControlAllowMethodsOwned::from_methods(["GET", "CUSTOM", "GET"]).expect("valid method list");
         assert_eq!(
-            methods.iter().map(super::MethodView::as_str).collect::<Vec<_>>(),
+            methods.methods().map(super::MethodView::as_str).collect::<Vec<_>>(),
             ["GET", "CUSTOM", "GET"]
         );
         assert_eq!(methods.len(), 3);

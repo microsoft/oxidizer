@@ -48,9 +48,34 @@ pub struct XContentTypeOptions {
 /// `X-Content-Type-Options: nosniff` is the only supported value.
 ///
 /// [X-Content-Type-Options section]: https://fetch.spec.whatwg.org/#x-content-type-options-header
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone)]
 pub struct XContentTypeOptionsOwned {
-    value: FieldValue,
+    sensitive: bool,
+}
+
+static NOSNIFF_PLAIN: FieldValue = FieldValue::from_static_with_sensitivity("nosniff", false);
+static NOSNIFF_SENSITIVE: FieldValue = FieldValue::from_static_with_sensitivity("nosniff", true);
+
+impl std::fmt::Debug for XContentTypeOptionsOwned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("XContentTypeOptionsOwned")
+            .field("value", self.as_field_value())
+            .finish()
+    }
+}
+
+impl PartialEq for XContentTypeOptionsOwned {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for XContentTypeOptionsOwned {}
+
+impl std::hash::Hash for XContentTypeOptionsOwned {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        b"nosniff".hash(state);
+    }
 }
 
 /// Borrowed value for the `X-Content-Type-Options` header.
@@ -82,9 +107,7 @@ impl XContentTypeOptionsOwned {
     /// assert_eq!(value.as_field_value().as_bytes(), b"nosniff");
     /// ```
     pub fn nosniff() -> Self {
-        Self {
-            value: FieldValue::from_static("nosniff"),
-        }
+        Self { sensitive: false }
     }
 
     /// Returns the stored field value.
@@ -99,7 +122,7 @@ impl XContentTypeOptionsOwned {
     /// assert!(XContentTypeOptionsOwned::try_from("NoSniff").is_err());
     /// ```
     pub fn as_field_value(&self) -> &FieldValue {
-        &self.value
+        if self.sensitive { &NOSNIFF_SENSITIVE } else { &NOSNIFF_PLAIN }
     }
 
     /// Returns reusable wire storage.
@@ -117,7 +140,9 @@ impl XContentTypeOptionsOwned {
     }
 }
 
-super::super::shared::impl_field_value_conversion!(XContentTypeOptionsOwned, |value| value.value);
+super::super::shared::impl_field_value_conversion!(XContentTypeOptionsOwned, |value| {
+    FieldValue::from_static_with_sensitivity("nosniff", value.sensitive)
+});
 
 impl<'a> XContentTypeOptionsView<'a> {
     /// Returns the original `nosniff` field value.
@@ -162,11 +187,11 @@ impl SingleValueField for XContentTypeOptions {
     }
 
     fn as_field_value(value: &Self::Owned) -> &FieldValue {
-        &value.value
+        value.as_field_value()
     }
 
     fn into_field_value(value: Self::Owned) -> FieldValue {
-        value.value
+        value.into_field_value()
     }
 }
 
@@ -182,7 +207,9 @@ impl TryFrom<FieldValue> for XContentTypeOptionsOwned {
 
     fn try_from(value: FieldValue) -> Result<Self, Self::Error> {
         validate_nosniff(value.as_field_value_ref())?;
-        Ok(Self { value })
+        Ok(Self {
+            sensitive: value.is_sensitive(),
+        })
     }
 }
 

@@ -30,7 +30,7 @@ fn header_type_examples_compile() {
     assert_eq!(origin.origin().unwrap(), Some("https://example.com"));
 
     assert_eq!(ETagOwned::strong("revision").unwrap().opaque_tag().unwrap(), b"revision");
-    assert_eq!(LocationOwned::try_from("/next").unwrap().as_str().unwrap(), "/next");
+    assert_eq!(LocationOwned::try_from("/next").unwrap().to_str().unwrap(), "/next");
     assert_eq!(HostOwned::try_from("example.com:443").unwrap().host().unwrap(), "example.com");
     assert!(RangeOwned::try_from("bytes=0-99").unwrap().is_bytes());
 

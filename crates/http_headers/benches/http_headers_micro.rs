@@ -2761,6 +2761,12 @@ fn criterion_scanning_values(group: &mut BenchmarkGroup<'_, WallTime>) {
                 multi_line_list,
                 delimiters_multi_line_reference
             ),
+            (
+                COMMA_ITEMS_IRRELEVANT_BYTES,
+                "comma_items_irrelevant_bytes",
+                comma_items_with_irrelevant_bytes,
+                comma_items_irrelevant_bytes
+            ),
         ]
     );
 }
@@ -2851,6 +2857,12 @@ fn criterion_custom(criterion: &mut Criterion) {
             (CUSTOM_BORROWED_CUSTOM, "custom_borrowed", json_map, custom_borrowed_custom),
             (CUSTOM_OWNED_BUILTIN, "custom_owned", json_map, custom_owned_builtin),
             (CUSTOM_OWNED_CUSTOM, "custom_owned", json_map, custom_owned_custom),
+            (
+                CUSTOM_OWNED_RAW_SOURCE,
+                "custom_owned_raw_source",
+                raw_user_agent_source,
+                custom_owned_raw_source
+            ),
             (CUSTOM_INSERT_BUILTIN, "custom_insert", our_user_agent, custom_insert_builtin),
             (CUSTOM_INSERT_CUSTOM, "custom_insert", downstream_agent, custom_insert_custom),
         ]

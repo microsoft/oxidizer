@@ -197,6 +197,44 @@ impl<R> HttpRequestBuilder<'_, R> {
     /// Use [`header`](Self::header) to add one header.
     ///
     /// If the builder contains an error, this method returns `None`.
+    ///
+    /// # Typed Headers
+    ///
+    /// The returned `http::HeaderMap` and the built `http::Request` work directly with
+    /// `http_headers` when `http_headers` enables `http` and the relevant header features
+    /// (such as `headers-authorization` and `headers-user-agent`):
+    ///
+    /// ```rust
+    /// # #[cfg(feature = "test-util")]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use http_extensions::HttpRequestBuilder;
+    /// use http_headers::headers::{
+    ///     Authorization, AuthorizationOwned, Bearer, UserAgent, UserAgentOwned,
+    /// };
+    ///
+    /// let mut builder = HttpRequestBuilder::new_fake().get("https://example.com/items");
+    /// if let Some(headers) = builder.headers_mut() {
+    ///     Authorization::<Bearer>::insert(headers, AuthorizationOwned::bearer("t0ken")?)?;
+    ///     UserAgent::insert(headers, UserAgentOwned::try_from("my-client/1.0")?)?;
+    /// }
+    /// let request = builder.build()?;
+    ///
+    /// let bearer = Authorization::<Bearer>::view(&request)?.expect("authorization present");
+    /// assert_eq!(bearer.token(), b"t0ken");
+    /// let ua = UserAgent::view(&request)?.expect("user-agent present");
+    /// assert_eq!(ua.to_str()?, "my-client/1.0");
+    ///
+    /// // Malformed input surfaces as `http_headers::DecodeError`.
+    /// let malformed = HttpRequestBuilder::new_fake()
+    ///     .get("https://example.com/items")
+    ///     .header(http::header::AUTHORIZATION, "Basic not-a-bearer-token")
+    ///     .build()?;
+    /// assert!(Authorization::<Bearer>::view(&malformed).is_err());
+    /// # Ok(())
+    /// # }
+    /// # #[cfg(not(feature = "test-util"))]
+    /// # fn main() {}
+    /// ```
     pub fn headers_mut(&mut self) -> Option<&mut HeaderMap<HeaderValue>> {
         self.builder.headers_mut()
     }
