@@ -105,11 +105,13 @@ impl fmt::Debug for ConnectFailures {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let mut debug = f.debug_struct(type_name::<Self>());
         debug.field("attempts", &self.failures.len());
-        if let Some(representative) = self.failures.last() {
-            debug
-                .field("representative_phase", &representative.phase)
-                .field("representative_address", &representative.address);
-        }
+        let representative = self
+            .failures
+            .last()
+            .expect("ConnectFailures is only constructed with at least one failed attempt");
+        debug
+            .field("representative_phase", &representative.phase)
+            .field("representative_address", &representative.address);
         debug.finish_non_exhaustive()
     }
 }
