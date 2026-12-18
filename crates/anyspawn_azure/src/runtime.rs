@@ -154,29 +154,22 @@ impl AbortableTask for RuntimeTask {
 /// stdout or stderr is longer than 16 MiB, or a process that left the
 /// container keeps it open, `run` returns an error instead of the output.
 ///
-/// On Windows, like [`std::process::Command`], a program name is looked up in
-/// the system directories before `PATH`, so `cmd` starts the system shell.
-/// Unlike [`std::process::Command`], the system directories come from
-/// `SystemRoot` and are not searched if it is not set, the directory of the
-/// application is not searched, and a program file next to a file with `.exe`
-/// added gives an [`std::io::ErrorKind::Unsupported`] error. A program whose
-/// file name has no extension, or whose only dot is its first character, is
-/// not started as given: a path gives an [`std::io::ErrorKind::NotFound`]
-/// error unless the file with `.exe` added exists.
+/// The program is looked up by the rules of [`offspring`], not those of
+/// [`std::process::Command`]. A program name is looked up only in the nonempty
+/// entries of `PATH`. On Windows, the system directories are not searched
+/// first, so `cmd` starts the first `cmd.com` or `cmd.exe` in `PATH`. On Unix,
+/// a name is not looked up in default directories if `PATH` is not set, and
+/// later entries are not tried if the first executable file found cannot
+/// start. A program file that exists but cannot be executed gives an
+/// [`std::io::ErrorKind::NotFound`] error, not
+/// [`std::io::ErrorKind::PermissionDenied`].
 ///
-/// On Unix, unlike [`std::process::Command`], a program name is looked up
-/// only in the nonempty entries of `PATH`: not in the current directory for an
-/// empty entry, and not in default directories if `PATH` is not set. The first
-/// executable file found starts; if it cannot start, for example because its
-/// interpreter is missing, later entries are not tried. When a signal
-/// terminates a command, the returned status never reports a core dump.
-///
-/// Error messages show the arguments as `***`.
+/// On Unix, when a signal terminates a command, the returned status never
+/// reports a core dump. Error messages show the arguments as `***`.
 #[cfg(any(test, feature = "azure-identity"))]
 #[async_trait::async_trait]
 impl azure_identity::Executor for Runtime {
     async fn run(&self, program: &std::ffi::OsStr, args: &[&std::ffi::OsStr]) -> std::io::Result<std::process::Output> {
-        let lookup = crate::executor::Lookup::from_env();
-        crate::executor::run(&self.spawner, offspring::Launcher::new(), lookup, program, args).await
+        crate::executor::run(&self.spawner, offspring::Launcher::new(), program, args).await
     }
 }
