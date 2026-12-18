@@ -147,10 +147,24 @@ impl AbortableTask for RuntimeTask {
 ///
 /// Each command runs in its own process tree container. The whole tree stops
 /// when the command exits, or when the future of `run` is dropped first.
+///
+/// Like [`std::process::Command`], a program name is looked up on Windows in
+/// the system directories before `PATH`, so `cmd` starts the system shell.
 #[cfg(any(test, feature = "azure-identity"))]
 #[async_trait::async_trait]
 impl azure_identity::Executor for Runtime {
     async fn run(&self, program: &std::ffi::OsStr, args: &[&std::ffi::OsStr]) -> std::io::Result<std::process::Output> {
-        crate::executor::run(&self.spawner, offspring::Launcher::new(), program, args).await
+        use std::env;
+        use std::path::Path;
+
+        #[cfg(windows)]
+        let system_program = crate::executor::system_program(program, env::var_os("SystemRoot").as_deref(), Path::is_file);
+        #[cfg(windows)]
+        let program = system_program.as_deref().map_or(program, Path::as_os_str);
+
+        crate::executor::run(&self.spawner, offspring::Launcher::new(), program, args, |program| {
+            crate::executor::program_exists(program, env::var_os("PATH").as_deref(), cfg!(windows), Path::exists)
+        })
+        .await
     }
 }
