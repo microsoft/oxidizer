@@ -290,6 +290,7 @@ pub(crate) fn registration_closed(error: RegistrationClosed) -> io::Error {
 mod tests {
     use std::collections::VecDeque;
     use std::mem::replace;
+    use std::net::{TcpListener, TcpStream as StdTcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::task::{Wake, Waker};
@@ -313,6 +314,23 @@ mod tests {
 
         arty_io_core::Driver::shutdown(driver).unwrap();
         let error = io.poll_write_ready_inner(&mut context).unwrap_ready().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn registered_io_trait_write_readiness_maps_driver_shutdown_to_broken_pipe() {
+        let (context, driver) = crate::manual_driver();
+        let (source, _peer) = connected_mio_stream();
+        let mut io = RegisteredIo {
+            registration: context.register(source, mio::Interest::WRITABLE).unwrap(),
+        };
+        let mut context = Context::from_waker(Waker::noop());
+
+        assert!(StreamIo::poll_write_ready(&mut io, &mut context).is_pending());
+
+        arty_io_core::Driver::shutdown(driver).unwrap();
+        let error = StreamIo::poll_write_ready(&mut io, &mut context).unwrap_ready().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 
@@ -546,6 +564,16 @@ mod tests {
 
     fn poll_write_vectored<I: StreamIo>(core: &mut StreamCore<I>, waker: &Waker, buffers: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
         core.poll_write_vectored(&mut Context::from_waker(waker), buffers)
+    }
+
+    fn connected_mio_stream() -> (TcpStream, StdTcpStream) {
+        // Real loopback sockets are an accepted exception for registration
+        // shutdown tests that perform no TCP I/O.
+        let listener = TcpListener::bind("127.0.0.1:0").or_else(|_| TcpListener::bind("[::1]:0")).unwrap();
+        let peer = StdTcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        (TcpStream::from_std(stream), peer)
     }
 
     /// Provides a Mio registration source without operating-system I/O.

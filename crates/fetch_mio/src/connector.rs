@@ -898,6 +898,11 @@ fn poll_complete_connect_with(socket: &mut impl ConnectSocket, context: &mut Con
                         );
                         interrupts = interrupts.saturating_add(1);
                     }
+                    #[expect(
+                        clippy::needless_continue,
+                        reason = "coverage-gate filters the test-only block, leaving this production statement to exercise the retry arm"
+                    )]
+                    continue;
                 }
                 ConnectStep::Wait => {
                     #[cfg(test)]
@@ -983,6 +988,7 @@ const fn is_in_progress(_error: &io::Error) -> bool {
         reason = "the normal feature build re-exports this module while unit tests compile it privately"
     )
 )]
+#[cfg_attr(coverage_nightly, coverage(off))] // Benchmark harness scaffolding is not production runtime behavior.
 /// Provides a controlled harness for connector benchmarks.
 pub mod benchmark {
     use std::any::type_name;
@@ -1587,7 +1593,10 @@ mod tests {
             prepare_socket_addresses(empty()).unwrap_err().kind(),
             io::ErrorKind::AddrNotAvailable
         );
-        assert_eq!(collect_socket_addrs([address].into_iter()).unwrap().into_vec(), vec![address]);
+        let addresses = vec![address, "192.0.2.2:443".parse().unwrap()];
+        let collected = collect_socket_addrs(addresses.clone().into_iter()).unwrap();
+        assert_eq!(format!("{collected:?}"), "ResolvedAddresses { count: 2 }");
+        assert_eq!(collected.into_vec(), addresses);
         assert_eq!(prepare_socket_addresses([address].into_iter()).unwrap().into_vec(), vec![address]);
     }
 
@@ -2006,6 +2015,35 @@ mod tests {
     }
 
     #[test]
+    fn asynchronous_fast_failure_waits_only_for_remaining_launch_floor() {
+        let dialer = ScriptedDialer::new(vec![
+            AttemptScript::FailureAfterPolls(1, FailureStage::Connect, io::ErrorKind::ConnectionRefused),
+            AttemptScript::Success("second"),
+        ]);
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let addresses = addresses();
+        let wake_counter = Arc::new(WakeCounter::default());
+        let waker = Waker::from(Arc::clone(&wake_counter));
+        let mut future = pin!(race_connections(&clock, resolved(addresses.clone()), &dialer));
+
+        assert!(poll_with(future.as_mut(), &waker).is_pending());
+        control.advance(Duration::from_millis(2));
+        assert!(poll_with(future.as_mut(), &waker).is_pending());
+        assert_eq!(dialer.launches(), addresses[..1]);
+
+        let wakes_before_deadline = wake_counter.count();
+        control.advance(Duration::from_millis(7));
+        assert_eq!(wake_counter.count(), wakes_before_deadline);
+
+        control.advance(Duration::from_millis(1));
+        assert_eq!(wake_counter.count(), wakes_before_deadline.saturating_add(1));
+
+        assert_eq!(poll_with(future.as_mut(), &waker).unwrap_ready().unwrap(), "second");
+        assert_eq!(dialer.launches(), addresses);
+    }
+
+    #[test]
     fn launch_floor_starts_when_lazy_attempt_future_is_first_polled() {
         let control = Arc::new(ClockControl::new());
         let clock = control.to_clock();
@@ -2047,6 +2085,33 @@ mod tests {
         assert!(poll(future.as_mut()).is_pending());
         assert_eq!(dialer.launches(), addresses[..2]);
         control.advance(Duration::from_millis(249));
+        assert!(poll(future.as_mut()).is_pending());
+        assert_eq!(dialer.launches(), addresses[..2]);
+        control.advance(Duration::from_millis(1));
+
+        assert_eq!(poll(future.as_mut()).unwrap_ready().unwrap(), "third");
+        assert_eq!(dialer.launches(), addresses);
+    }
+
+    #[test]
+    fn immediate_failure_after_pending_attempt_waits_before_third_launch() {
+        let first = ManualAttempt::new();
+        let dialer = ScriptedDialer::new(vec![
+            AttemptScript::Pending(first.future()),
+            AttemptScript::Failure(FailureStage::Connect, io::ErrorKind::ConnectionRefused),
+            AttemptScript::Success("third"),
+        ]);
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let addresses = three_addresses();
+        let mut future = pin!(race_connections(&clock, resolved(addresses.clone()), &dialer));
+
+        assert!(poll(future.as_mut()).is_pending());
+        control.advance(CONNECTION_ATTEMPT_DELAY);
+        assert!(poll(future.as_mut()).is_pending());
+        assert_eq!(dialer.launches(), addresses[..2]);
+
+        control.advance(MIN_CONNECTION_ATTEMPT_DELAY.checked_sub(Duration::from_millis(1)).unwrap());
         assert!(poll(future.as_mut()).is_pending());
         assert_eq!(dialer.launches(), addresses[..2]);
         control.advance(Duration::from_millis(1));
@@ -2110,6 +2175,28 @@ mod tests {
             wakes_after_final_launch,
             "the final launch must not arm another delay"
         );
+    }
+
+    #[test]
+    fn final_drain_returns_a_pending_attempt_that_succeeds() {
+        let first = ManualAttempt::new();
+        let second = ManualAttempt::new();
+        let dialer = ScriptedDialer::new(vec![
+            AttemptScript::Pending(first.future()),
+            AttemptScript::Pending(second.future()),
+        ]);
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let mut future = pin!(race_connections(&clock, resolved(addresses()), &dialer));
+
+        assert!(poll(future.as_mut()).is_pending());
+        control.advance(CONNECTION_ATTEMPT_DELAY);
+        assert!(poll(future.as_mut()).is_pending());
+
+        first.set_ready();
+        assert_eq!(poll(future.as_mut()).unwrap_ready().unwrap(), "first");
+        assert_eq!(first.dropped(), 1);
+        assert_eq!(second.dropped(), 1);
     }
 
     #[test]

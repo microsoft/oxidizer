@@ -335,6 +335,22 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_formats_representative_failure_with_debug() {
+        let first_address = "192.0.2.1:443".parse().unwrap();
+        let second_address = "192.0.2.2:443".parse().unwrap();
+        let error = connect_failures(vec![
+            AttemptFailure::from_connect_io(first_address, io::ErrorKind::ConnectionRefused.into()),
+            AttemptFailure::from_socket_option(second_address, SocketOptionFailure::no_delay(io::ErrorKind::BrokenPipe.into())),
+        ]);
+        let failures = error.source().unwrap().downcast_ref::<ConnectFailures>().unwrap();
+
+        assert_eq!(
+            format!("{failures:?}"),
+            "fetch_mio::error::ConnectFailures { attempts: 2, representative_phase: SocketOption, representative_address: 192.0.2.2:443, .. }"
+        );
+    }
+
+    #[test]
     fn attempt_phases_format_for_diagnostics() {
         assert_eq!(AttemptPhase::Connect.to_string(), "connect");
         assert_eq!(AttemptPhase::Register.to_string(), "registration");

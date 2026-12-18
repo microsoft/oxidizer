@@ -337,6 +337,15 @@ async fn mio_stream_formats_with_debug(context: Context) {
 
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+async fn mio_connector_formats_with_debug(context: Context) {
+    let options = MioConnectorOptions::default();
+    let connector = connector(&context, options.clone());
+
+    assert_eq!(format!("{connector:?}"), format!("MioConnector {{ options: {options:?}, .. }}"));
+}
+
+#[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn connector_resolves_localhost_hostname(context: Context) {
     let mut addresses = ("localhost", 0).to_socket_addrs().unwrap().collect::<Vec<SocketAddr>>();
     assert!(!addresses.is_empty());
