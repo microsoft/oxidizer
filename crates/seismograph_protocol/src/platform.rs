@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 #[cfg(unix)]
-mod unix;
+pub(crate) mod unix;
 #[cfg(windows)]
 mod windows;
 

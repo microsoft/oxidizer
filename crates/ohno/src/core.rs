@@ -285,11 +285,16 @@ mod tests {
         let mut error = OhnoCore::from("test error");
         error.data.backtrace = Backtrace::from_backtrace(StdBacktrace::force_capture());
 
+        let mut rendered = String::new();
+        write!(&mut rendered, "{}", ErrorDisplay(&error)).unwrap();
         let result = write!(&mut BacktraceFailingSink, "{}", ErrorDisplay(&error));
 
         if error.has_backtrace() {
+            assert!(rendered.starts_with("test error\n\nBacktrace:\n"));
+            assert!(rendered.len() > "test error\n\nBacktrace:\n".len());
             assert_eq!(result, Err(fmt::Error));
         } else {
+            assert_eq!(rendered, "test error");
             assert_eq!(result, Ok(()));
         }
     }

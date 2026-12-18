@@ -530,6 +530,14 @@ impl DirectoryGuard {
 #[derive(Debug)]
 pub(crate) struct TemporaryDirectory<D: DirectoryCleanup = tempfile::TempDir>(Option<D>);
 
+impl<D: DirectoryCleanup> TemporaryDirectory<D> {
+    /// Retains a native directory owner for cleanup by its guard.
+    #[cfg(any(test, feature = "private-test-util"))]
+    pub(crate) const fn from_owned(directory: D) -> Self {
+        Self(Some(directory))
+    }
+}
+
 pub(crate) trait DirectoryCleanup {
     fn close(self) -> std_io::Result<()>;
     fn report_failure(error: std_io::Error);

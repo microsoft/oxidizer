@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-mod discovery;
+pub(crate) mod discovery;
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
@@ -716,6 +716,77 @@ fn poll_result(ready: libc::c_int, last_error: impl FnOnce() -> io::Error) -> io
 
 fn denied(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
+}
+
+/// Gives native integration tests controlled access to Unix socket operations.
+#[cfg(any(test, feature = "private-test-util"))]
+pub(crate) mod private_test_util {
+    use super::*;
+
+    /// Validates and closes one freshly created native descriptor.
+    pub(crate) fn secure_directory(path: &Path, uid: u32) -> io::Result<()> {
+        super::secure_directory(&directory_file(path)?, uid)
+    }
+
+    /// Runs native permission setup on an already opened directory descriptor.
+    pub(crate) fn secure_open_directory(directory: &File, uid: u32) -> io::Result<()> {
+        super::secure_directory(directory, uid)
+    }
+
+    /// Exclusively creates one native descriptor beneath a verified directory.
+    pub(crate) fn create_descriptor(path: &Path, owner: &MonitorOwner) -> io::Result<File> {
+        super::create_descriptor(path, owner)
+    }
+
+    /// Returns a fresh nonblocking Unix socket with close-on-exec enabled.
+    pub(crate) fn connecting_socket() -> io::Result<OwnedFd> {
+        super::connecting_socket()
+    }
+
+    /// Attempts a native connection with an externally controlled retry delay.
+    pub(crate) fn connect_timeout_with(path: &Path, timeout: Duration, wait: impl FnMut(Duration)) -> io::Result<UnixStream> {
+        super::connect_timeout_with(path, timeout, wait)
+    }
+
+    /// Waits for one native socket to become writable or reports the OS result.
+    pub(crate) fn wait_connected(stream: &UnixStream, deadline: Instant) -> io::Result<()> {
+        super::wait_connected(stream, deadline)
+    }
+
+    /// Polls a native descriptor without changing its state.
+    pub(crate) fn poll_ready(stream: &UnixStream, events: libc::c_short, timeout: libc::c_int) -> io::Result<bool> {
+        super::poll_ready(stream.as_fd(), events, timeout)
+    }
+
+    /// Returns the native bind failure after socket identity lookup fails.
+    pub(crate) fn bind_identity_failure(descriptor: &MonitorDescriptor) -> io::Error {
+        Listener::bind_with(
+            descriptor,
+            |_path| Err(io::ErrorKind::NotFound.into()),
+            |_path, _mode| Err(io::ErrorKind::PermissionDenied.into()),
+        )
+        .expect_err("the injected identity lookup must fail")
+    }
+
+    /// Returns the native listener error for an arbitrary descriptor.
+    pub(crate) fn bind_error(descriptor: &MonitorDescriptor) -> io::Error {
+        Listener::bind(descriptor).expect_err("the fixture descriptor must fail native binding")
+    }
+
+    /// Returns the native connection error for an arbitrary descriptor.
+    pub(crate) fn connect_error(descriptor: &MonitorDescriptor, timeout: Duration) -> io::Error {
+        Connection::connect(descriptor, timeout).expect_err("the fixture descriptor must fail native connection")
+    }
+
+    /// Returns the native bind failure after permission setup fails.
+    pub(crate) fn bind_permission_failure(descriptor: &MonitorDescriptor) -> io::Error {
+        Listener::bind_with(
+            descriptor,
+            |path| fs::symlink_metadata(path).map(|metadata| (metadata.dev(), metadata.ino())),
+            |_path, _mode| Err(io::ErrorKind::PermissionDenied.into()),
+        )
+        .expect_err("the injected permission setup must fail")
+    }
 }
 
 #[cfg(test)]
