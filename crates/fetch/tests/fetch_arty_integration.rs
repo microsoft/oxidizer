@@ -40,6 +40,17 @@ assert_impl_all!(ArtyDeps: Clone, Debug, ThreadAware, Send, Sync, Unpin);
 // The caller-supplied memory provider and Arty runtime context determine unwind safety.
 assert_not_impl_any!(ArtyDeps: Copy, UnwindSafe, RefUnwindSafe);
 
+#[cfg_attr(miri, ignore = "pure safe ArtyDeps Debug formatting is covered natively")]
+#[arty::test]
+async fn arty_deps_debug_formats_fields(context: Context) {
+    let deps = ArtyDeps::from_context(&context, GlobalPool::new(), Sink::noop());
+    let debug = format!("{deps:?}");
+    assert!(debug.contains("ArtyDeps"));
+    assert!(debug.contains("clock"));
+    assert!(debug.contains("context"));
+    assert!(debug.contains("sink"));
+}
+
 #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and Mio I/O setup")]
 #[arty::test]
 async fn public_constructors_build_clients(context: Context) {
