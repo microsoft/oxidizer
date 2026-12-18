@@ -934,7 +934,7 @@ pub mod fake;
 
 pub mod custom;
 
-#[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
+#[cfg(any(test, all(feature = "arty", any(feature = "rustls", feature = "native-tls"))))]
 pub mod arty;
 
 #[cfg(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]

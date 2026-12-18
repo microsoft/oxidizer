@@ -12,11 +12,11 @@ pub(crate) const TOKIO_RUNTIME_NAME: &str = "tokio";
 pub(crate) const TOKIO_IO_NAME: &str = "tokio";
 
 /// `fetch.runtime` value for the bundled Arty runtime.
-#[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
+#[cfg(any(test, all(feature = "arty", any(feature = "rustls", feature = "native-tls"))))]
 pub(crate) const ARTY_RUNTIME_NAME: &str = "arty";
 
 /// `fetch.io` value for the I/O subsystem of the bundled Arty runtime.
-#[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
+#[cfg(any(test, all(feature = "arty", any(feature = "rustls", feature = "native-tls"))))]
 pub(crate) const MIO_IO_NAME: &str = "mio";
 
 /// `fetch.transport` value for the bundled hyper transport.
