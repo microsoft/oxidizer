@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Write as _};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
-use std::process::Command;
 use std::{env, fs, io};
 
 use jiff::Timestamp;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+use offspring::{CaptureLimit, Launcher, Stdio};
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
@@ -1086,7 +1086,6 @@ fn incomplete_marker(path: &Path) -> PathBuf {
 #[derive(Clone, Copy, Debug)]
 struct TestHostSources {
     timestamp: fn() -> String,
-    output: fn(&mut Command) -> io::Result<std::process::Output>,
     environment: fn(&str) -> Result<String, env::VarError>,
     #[cfg(target_os = "linux")]
     cpuinfo: fn(&Path) -> io::Result<String>,
@@ -1095,23 +1094,28 @@ struct TestHostSources {
 #[cfg(test)]
 thread_local! {
     static TEST_HOST_SOURCES: std::cell::Cell<Option<TestHostSources>> = const { std::cell::Cell::new(None) };
+    static TEST_HOST_LAUNCHER: std::cell::RefCell<Option<Launcher>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 pub(super) fn with_in_memory_metadata<R>(run: impl FnOnce() -> R) -> R {
-    struct Restore(Option<TestHostSources>);
+    struct Restore(Option<TestHostSources>, Option<Launcher>);
     impl Drop for Restore {
         fn drop(&mut self) {
             TEST_HOST_SOURCES.set(self.0);
+            TEST_HOST_LAUNCHER.set(self.1.take());
         }
     }
-    let _restore = Restore(TEST_HOST_SOURCES.replace(Some(TestHostSources {
-        timestamp: || "2000-01-02T03:04:05Z".into(),
-        output: |_| Err(io::Error::from(io::ErrorKind::NotFound)),
-        environment: |_| Ok("in-memory CPU".into()),
-        #[cfg(target_os = "linux")]
-        cpuinfo: |_| Ok("model name : in-memory CPU\n".into()),
-    })));
+    // A fake with no responses fails every command, so no metadata command runs.
+    let _restore = Restore(
+        TEST_HOST_SOURCES.replace(Some(TestHostSources {
+            timestamp: || "2000-01-02T03:04:05Z".into(),
+            environment: |_| Ok("in-memory CPU".into()),
+            #[cfg(target_os = "linux")]
+            cpuinfo: |_| Ok("model name : in-memory CPU\n".into()),
+        })),
+        TEST_HOST_LAUNCHER.replace(Some(Launcher::fake(&offspring::FakeLauncher::new()))),
+    );
     run()
 }
 
@@ -1225,31 +1229,36 @@ fn nonempty(value: Option<&str>) -> Option<&str> {
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn command_value(program: &str, arguments: &[&str]) -> Option<String> {
-    command_value_with(program, arguments, host_command_output)
+    command_value_with(&host_launcher(), program, arguments)
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
-fn host_command_output(command: &mut Command) -> io::Result<std::process::Output> {
+fn host_launcher() -> Launcher {
     #[cfg(test)]
-    if let Some(sources) = TEST_HOST_SOURCES.get() {
-        return (sources.output)(command);
+    if let Some(launcher) = TEST_HOST_LAUNCHER.with_borrow(Clone::clone) {
+        return launcher;
     }
-    command.output()
+    Launcher::new()
 }
 
+/// Runs `program` and returns its trimmed stdout if it exits with code 0 and
+/// prints valid, nonempty UTF-8.
+///
+/// Like `std::process::Command::output`, stdin is empty, the whole stdout is
+/// kept, and stderr is not shown.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
-fn command_value_with(
-    program: &str,
-    arguments: &[&str],
-    output: impl FnOnce(&mut Command) -> io::Result<std::process::Output>,
-) -> Option<String> {
-    let mut command = Command::new(program);
-    command.args(arguments);
-    let output = output(&mut command).ok()?;
-    if !output.status.success() {
+fn command_value_with(launcher: &Launcher, program: &str, arguments: &[&str]) -> Option<String> {
+    let output = launcher
+        .cmd(program)
+        .args(arguments)
+        .stdout(Stdio::capture_with(CaptureLimit::new(usize::MAX, 0)))
+        .stderr(Stdio::null())
+        .run()
+        .ok()?;
+    if !output.status().success() {
         return None;
     }
-    String::from_utf8(output.stdout)
+    String::from_utf8(output.stdout().to_bytes())
         .ok()
         .and_then(|value| nonempty(Some(&value)).map(str::to_owned))
 }
@@ -1631,72 +1640,56 @@ mod tests {
         }
     }
 
-    struct TestHostScope(Option<TestHostSources>);
+    struct TestHostScope(Option<TestHostSources>, Option<Launcher>);
 
     impl TestHostScope {
         fn new() -> Self {
-            Self(TEST_HOST_SOURCES.replace(Some(TestHostSources {
-                timestamp: || "2001-02-03T04:05:06Z".into(),
-                output: deterministic_host_output,
-                environment: |name| {
-                    assert_eq!(name, "PROCESSOR_IDENTIFIER");
-                    Ok("november fallback CPU".into())
-                },
-                #[cfg(target_os = "linux")]
-                cpuinfo: |path| {
-                    assert_eq!(path, Path::new("/proc/cpuinfo"));
-                    Ok("model name : november CPU\n".into())
-                },
-            })))
+            Self(
+                TEST_HOST_SOURCES.replace(Some(TestHostSources {
+                    timestamp: || "2001-02-03T04:05:06Z".into(),
+                    environment: |name| {
+                        assert_eq!(name, "PROCESSOR_IDENTIFIER");
+                        Ok("november fallback CPU".into())
+                    },
+                    #[cfg(target_os = "linux")]
+                    cpuinfo: |path| {
+                        assert_eq!(path, Path::new("/proc/cpuinfo"));
+                        Ok("model name : november CPU\n".into())
+                    },
+                })),
+                TEST_HOST_LAUNCHER.replace(Some(Launcher::fake(&deterministic_host_commands()))),
+            )
         }
     }
 
     impl Drop for TestHostScope {
         fn drop(&mut self) {
             TEST_HOST_SOURCES.set(self.0);
+            TEST_HOST_LAUNCHER.set(self.1.take());
         }
     }
 
-    fn deterministic_host_output(command: &mut Command) -> io::Result<std::process::Output> {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt as _;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt as _;
-        use std::process::{ExitStatus, Output};
+    /// Responds only to the exact metadata commands, so any other command fails.
+    fn deterministic_host_commands() -> offspring::FakeLauncher {
+        use offspring::{FakeLauncher, FakeResponse};
 
-        let arguments = command.get_args().collect::<Vec<_>>();
-        if command.get_program() == "error-probe" {
-            assert!(arguments.is_empty());
-            return Err(io::Error::other("probe denied"));
+        let fake = FakeLauncher::new();
+        fake.respond_to(
+            "reg",
+            [
+                "query",
+                r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                "/v",
+                "ProcessorNameString",
+            ],
+            FakeResponse::new().stdout("ProcessorNameString REG_SZ november CPU\n"),
+        );
+        for name in ["machdep.cpu.brand_string", "hw.model"] {
+            fake.respond_to("sysctl", ["-n", name], FakeResponse::new().stdout("november CPU\n"));
         }
-        let registry = command.get_program() == "reg";
-        if registry {
-            assert_eq!(
-                arguments,
-                [
-                    "query",
-                    r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0",
-                    "/v",
-                    "ProcessorNameString"
-                ]
-            );
-        } else if command.get_program() == "sysctl" {
-            assert_eq!(arguments[0], "-n");
-            assert!(arguments[1] == "machdep.cpu.brand_string" || arguments[1] == "hw.model");
-            assert_eq!(arguments.len(), 2);
-        } else {
-            assert_eq!(command.get_program(), "november-probe");
-            assert_eq!(arguments, ["--data"]);
-        }
-        Ok(Output {
-            status: ExitStatus::from_raw(0),
-            stdout: if registry {
-                b"ProcessorNameString REG_SZ november CPU\n".to_vec()
-            } else {
-                b"november CPU\n".to_vec()
-            },
-            stderr: Vec::new(),
-        })
+        fake.respond_to("november-probe", ["--data"], FakeResponse::new().stdout("november CPU\n"));
+        fake.respond("error-probe", FakeResponse::new().fails_to_spawn(io::ErrorKind::PermissionDenied));
+        fake
     }
 
     #[test]
@@ -1862,31 +1855,37 @@ mod tests {
 
     #[test]
     fn metadata_commands_validate_status_utf8_and_trim_without_spawning() {
-        use std::ffi::OsStr;
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt as _;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt as _;
-        use std::process::{ExitStatus, Output};
+        use offspring::{FakeLauncher, FakeResponse};
 
+        let arguments = ["first", "space argument"];
         for (status, stdout, expected) in [
             (0, b"  CPU name \r\n".to_vec(), Some("CPU name")),
             (0, b" \t\r\n".to_vec(), None),
             (0, vec![0xff], None),
             (1, b"CPU name".to_vec(), None),
         ] {
-            let actual = command_value_with("metadata-tool", &["first", "space argument"], |command| {
-                assert_eq!(command.get_program(), "metadata-tool");
-                assert_eq!(command.get_args().collect::<Vec<_>>(), ["first", "space argument"].map(OsStr::new));
-                Ok(Output {
-                    status: ExitStatus::from_raw(status),
-                    stdout,
-                    stderr: Vec::new(),
-                })
-            });
+            let fake = FakeLauncher::new();
+            fake.respond_to(
+                "metadata-tool",
+                arguments,
+                FakeResponse::new().exit_code(status).stdout(stdout).stderr("ignored"),
+            );
+            let actual = command_value_with(&Launcher::fake(&fake), "metadata-tool", &arguments);
             assert_eq!(actual.as_deref(), expected);
+            let invocations = fake.invocations();
+            assert_eq!(invocations.len(), 1);
+            assert_eq!(invocations[0].stdin_mode(), offspring::Stdin::null());
         }
-        assert!(command_value_with("metadata-tool", &[], |_| Err(io::Error::other("not installed"))).is_none());
+        let large = format!("{}CPU", " ".repeat(CaptureLimit::DEFAULT_HEAD + CaptureLimit::DEFAULT_TAIL));
+        let fake = FakeLauncher::new();
+        fake.respond("metadata-tool", FakeResponse::new().stdout(large));
+        assert_eq!(
+            command_value_with(&Launcher::fake(&fake), "metadata-tool", &[]).as_deref(),
+            Some("CPU")
+        );
+        let fake = FakeLauncher::new();
+        fake.respond("metadata-tool", FakeResponse::new().fails_to_spawn(io::ErrorKind::NotFound));
+        assert!(command_value_with(&Launcher::fake(&fake), "metadata-tool", &[]).is_none());
     }
 
     #[test]
@@ -2942,7 +2941,7 @@ mod tests {
                 fs::write(&ambient, format!("#!/bin/sh\nprintf 'rustc ambient {version}\\n'\n")).unwrap();
                 fs::set_permissions(&ambient, fs::Permissions::from_mode(0o700)).unwrap();
             }
-            let status = Command::new(env::current_exe().unwrap())
+            let status = std::process::Command::new(env::current_exe().unwrap())
                 .args(["--exact", "report::tests::compiler_metadata_uses_the_build_identity"])
                 .env("METABENCH_TEST_AMBIENT_COMPILER", "1")
                 .env("RUSTC", &ambient)
