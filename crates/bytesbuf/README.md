@@ -24,21 +24,10 @@ Types for creating and manipulating byte sequences.
 * [`raw`][__link9] provides [`MemoryGuard`][__link10] and [`RawBlockHeader`][__link11]
   for DMA, FFI, and external buffer-ring interop.
 
-## Choosing a constructor
-
-|Goal|Recommended API|
-|----|---------------|
-|Build bytes incrementally|[`BytesBuf::new`][__link12] or [`BytesBuf::with_capacity`][__link13] → [`.into_view()`][__link14]|
-|Copy a borrowed `&[u8]`|[`BytesBuf::from_slice`][__link15] / [`BytesBuf::from_slice_in`][__link16] → [`.into_view()`][__link17]|
-|Wrap `'static` bytes (zero alloc)|[`BytesView::from_static`][__link18]|
-|Wrap owned `Vec<u8>`, `String`, `Bytes` (zero copy)|`BytesView::from(...)` / [`BytesView::from_owner`][__link19]|
-|Concatenate existing views (zero copy)|[`BytesView::from_views`][__link20]|
-|Wrap DMA/arena/pooled memory (`unsafe`)|[`BytesBuf::from_raw_owner_mut`][__link21] / [`BytesBuf::from_raw_header_mut`][__link22] / [`BytesView::from_raw_header`][__link23]|
-
 ## Crate features
 
-* **`std`** *(enabled by default)* enables [`std::io::Read`][__link24], [`std::io::BufRead`][__link25],
-  [`std::io::Write`][__link26], and `nm` metrics. Disable for `#![no_std]` environments
+* **`std`** *(enabled by default)* enables [`std::io::Read`][__link12], [`std::io::BufRead`][__link13],
+  [`std::io::Write`][__link14], and `nm` metrics. Disable for `#![no_std]` environments
   (requires `alloc` and pointer-width atomics).
 * **`bytes`** enables interoperability with the `bytes` crate (`Buf`, `BufMut`,
   `From<Bytes>`, `to_bytes()`).
@@ -57,28 +46,30 @@ let view = buf.into_view();
 
 ### Service authors: zero-copy forwarding
 
-Pass [`BytesView`][__link27] from reads to writes — slicing and advancing are zero-copy.
+Pass [`BytesView`][__link15] from reads to writes — slicing and advancing are zero-copy.
 
 ```rust
 let header = incoming.range(..4); // zero-copy slice
-incoming.advance(4);              // strip header zero-copy
+incoming.advance(4); // strip header zero-copy
+    
 ```
 
-### Service authors: allocate from the sink’s [`BufferAllocator`][__link28]
+### Service authors: allocate from the sink’s [`BufferAllocator`][__link16]
 
-Allocate outgoing data from the sink’s [`BufferAllocator`][__link29] so
+Allocate outgoing data from the sink’s [`BufferAllocator`][__link17] so
 registered transports (RIO, `io_uring`) send without a shadow copy; large reservations
-split automatically along [`preferred_block_size`][__link30].
+split automatically along [`preferred_block_size`][__link18].
 
 ```rust
 let mut buf = BytesBuf::with_capacity_in(64, sink_alloc);
 buf.put_slice(b"response body");
 let view = buf.into_view(); // zero-copy write into sink
+    
 ```
 
-### Library authors: [`BytesView`][__link31] in, `&mut BytesBuf<A>` out
+### Library authors: [`BytesView`][__link19] in, `&mut BytesBuf<A>` out
 
-Take [`BytesView`][__link32] for input and `&mut BytesBuf<A>` for output so callers control the
+Take [`BytesView`][__link20] for input and `&mut BytesBuf<A>` for output so callers control the
 allocator with zero dynamic dispatch.
 
 ```rust
@@ -88,10 +79,10 @@ pub fn frame<A: Allocator + Clone + Send + 'static>(payload: BytesView, out: &mu
 }
 ```
 
-### Library authors: non-generic builders using [`BufferAllocator`][__link33]
+### Library authors: non-generic builders using [`BufferAllocator`][__link21]
 
-Accept `impl Allocator + Send + Sync + 'static`, store [`BufferAllocator`][__link34],
-and default chunk size to [`preferred_block_size`][__link35].
+Accept `impl Allocator + Send + Sync + 'static`, store [`BufferAllocator`][__link22],
+and default chunk size to [`preferred_block_size`][__link23].
 
 ```rust
 pub struct Codec {
@@ -113,37 +104,25 @@ impl Codec {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbajNh0PSqCu8bj5n7o1FIl4IbshPrr4qoSlobaMDpKiOvvChhZIGCaGJ5dGVzYnVmZjAuMTYuMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb2_Ir-_VxrxsbHji5QqIWKFwbsqLwzh0dl0QbMVlXSL0OQ19hZIGCaGJ5dGVzYnVmZjAuMTYuMQ
  [__link0]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
  [__link1]: https://doc.rust-lang.org/stable/core/?search=alloc::Allocator
  [__link10]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::MemoryGuard
  [__link11]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::RawBlockHeader
- [__link12]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::new
- [__link13]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::with_capacity
- [__link14]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::into_view
- [__link15]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::from_slice
- [__link16]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::from_slice_in
- [__link17]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::into_view
- [__link18]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::from_static
- [__link19]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::from_owner
+ [__link12]: https://doc.rust-lang.org/stable/std/?search=io::Read
+ [__link13]: https://doc.rust-lang.org/stable/std/?search=io::BufRead
+ [__link14]: https://doc.rust-lang.org/stable/std/?search=io::Write
+ [__link15]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link16]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
+ [__link17]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
+ [__link18]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
+ [__link19]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
  [__link2]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link20]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::from_views
- [__link21]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::from_raw_owner_mut
- [__link22]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::from_raw_header_mut
- [__link23]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::from_raw_header
- [__link24]: https://doc.rust-lang.org/stable/std/?search=io::Read
- [__link25]: https://doc.rust-lang.org/stable/std/?search=io::BufRead
- [__link26]: https://doc.rust-lang.org/stable/std/?search=io::Write
- [__link27]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link28]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
- [__link29]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
+ [__link20]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link21]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
+ [__link22]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
+ [__link23]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
  [__link3]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/alloc/index.html
- [__link30]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
- [__link31]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link32]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link33]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
- [__link34]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
- [__link35]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
  [__link4]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
  [__link5]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/buf/index.html
  [__link6]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/view/index.html
