@@ -668,6 +668,8 @@ pub(crate) struct WinShared {
     /// Per-driver submission gate and active IOCP/RIO in-flight counter.
     /// High bit (`SUBMIT_CLOSED_BIT`) marks shutdown; lower bits count active ops on this driver.
     pub(crate) submit_state: Arc<AtomicUsize>,
+    secondary_failed: AtomicBool,
+    secondary_error: Mutex<Option<io::Error>>,
     pub(crate) rx_pool: PinnedSlabPool,
     pub(crate) tx_pool: PinnedSlabPool,
     pub(crate) recv_pool: RecvPool,
@@ -703,6 +705,30 @@ impl WinShared {
     #[inline]
     pub(crate) fn end_op(&self) {
         end_op_atomic(&self.submit_state);
+    }
+
+    fn record_secondary_error(&self, err: io::Error) {
+        self.submit_state.fetch_or(SUBMIT_CLOSED_BIT, Ordering::AcqRel);
+        if let Some(Ok(ioring)) = self.ioring.get() {
+            ioring.shutdown();
+        }
+        let mut slot = self.secondary_error.lock();
+        if slot.is_none() {
+            *slot = Some(err);
+        }
+        self.secondary_failed.store(true, Ordering::Release);
+    }
+
+    fn take_secondary_error(&self) -> Option<io::Error> {
+        if !self.secondary_failed.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(
+            self.secondary_error
+                .lock()
+                .take()
+                .unwrap_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "Windows secondary I/O driver failed")),
+        )
     }
 
     #[inline]
@@ -865,6 +891,8 @@ impl IoContext for WindowsIoContext {
             config: self.config,
             port: PortHandle(raw.expose_provenance()),
             submit_state: Arc::new(AtomicUsize::new(0)),
+            secondary_failed: AtomicBool::new(false),
+            secondary_error: Mutex::new(None),
             rx_pool,
             tx_pool,
             recv_pool,
@@ -973,6 +1001,9 @@ impl Driver for WindowsIoDriver {
 
     fn execute_cycle(&mut self, cycle: &mut Cycle) -> Result<(), DriverError> {
         if self.role == DriverRole::Secondary {
+            if let Some(err) = self.shared.take_secondary_error() {
+                return Err(DriverError::from_source(err));
+            }
             return Ok(());
         }
         let mut timeout_ms = if cycle.max_wait().is_zero() {
@@ -1061,12 +1092,21 @@ fn secondary_waiter_loop(shared: &Arc<WinShared>, owner_waker: &Waker) {
                     continue;
                 }
                 Ok(false) => {}
-                Err(_) => break,
+                Err(err) => {
+                    shared.record_secondary_error(err);
+                    owner_waker.wake_by_ref();
+                    break;
+                }
             }
         }
         match drain_iocp(shared, INFINITE, Some(owner_waker)) {
             Ok(false) => {}
-            Ok(true) | Err(_) => break,
+            Ok(true) => break,
+            Err(err) => {
+                shared.record_secondary_error(err);
+                owner_waker.wake_by_ref();
+                break;
+            }
         }
     }
 }

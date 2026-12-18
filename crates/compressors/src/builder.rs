@@ -196,6 +196,7 @@ impl<T> DecompressorBuilder<T> {
         not(any(test, any_format)),
         expect(dead_code, reason = "only a format module's build method resolves chunk size")
     )]
+    // #[gamma::skip(fn_value.one, fn_value.two, tag = "timeout", reason = "Replacing default chunk size with 1 or 2 bytes forces large-payload decompression tests to iterate millions of times and time out.")]
     pub(crate) fn resolved_chunk_size(&self, resources: &crate::Resources) -> NonZeroUsize {
         self.chunk_size
             .or_else(|| resources.allocator().preferred_block_size())

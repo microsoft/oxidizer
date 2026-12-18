@@ -38,6 +38,7 @@ mod alloc_counter {
 
     thread_local! {
         static THREAD_ALLOCS: Cell<usize> = const { Cell::new(0) };
+        static THREAD_ALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
         static THREAD_DEALLOCS: Cell<usize> = const { Cell::new(0) };
     }
 
@@ -49,6 +50,7 @@ mod alloc_counter {
     unsafe impl GlobalAlloc for CountingAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get().saturating_add(1)));
+            let _ = THREAD_ALLOC_BYTES.try_with(|c| c.set(c.get().saturating_add(layout.size())));
             // SAFETY: Forwarding valid allocation request to `System`.
             unsafe { System.alloc(layout) }
         }
@@ -61,12 +63,14 @@ mod alloc_counter {
 
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get().saturating_add(1)));
+            let _ = THREAD_ALLOC_BYTES.try_with(|c| c.set(c.get().saturating_add(layout.size())));
             // SAFETY: Forwarding valid zeroed allocation request to `System`.
             unsafe { System.alloc_zeroed(layout) }
         }
 
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get().saturating_add(1)));
+            let _ = THREAD_ALLOC_BYTES.try_with(|c| c.set(c.get().saturating_add(new_size)));
             // SAFETY: Forwarding valid reallocation request to `System`.
             unsafe { System.realloc(ptr, layout, new_size) }
         }
@@ -87,6 +91,13 @@ mod alloc_counter {
         let d1 = THREAD_DEALLOCS.with(Cell::get);
         (result, a1 - a0, d1 - d0)
     }
+
+    pub(super) fn count_alloc_bytes<R>(f: impl FnOnce() -> R) -> (R, usize) {
+        let b0 = THREAD_ALLOC_BYTES.with(Cell::get);
+        let result = f();
+        let b1 = THREAD_ALLOC_BYTES.with(Cell::get);
+        (result, b1 - b0)
+    }
 }
 
 #[cfg(miri)]
@@ -97,6 +108,10 @@ mod alloc_counter {
 
     pub(super) fn count_allocs_deallocs<R>(f: impl FnOnce() -> R) -> (R, usize, usize) {
         (f(), 0, 0)
+    }
+
+    pub(super) fn count_alloc_bytes<R>(f: impl FnOnce() -> R) -> (R, usize) {
+        (f(), 0)
     }
 }
 
@@ -1704,44 +1719,74 @@ fn first_poll_panic_drops_placed_future_in_place() {
 
 #[test]
 fn pending_futures_drop_inner_slot_immediately_upon_ready() {
+    struct ManualYieldFuture<T> {
+        yielded: bool,
+        output: Option<T>,
+        _drop: DropCounter,
+    }
+
+    impl<T> Future for ManualYieldFuture<T> {
+        type Output = T;
+
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<T> {
+            // SAFETY: `ManualYieldFuture` has no self-referential fields; we only toggle `yielded`
+            // and take `output` out of `Option`.
+            let this = unsafe { self.get_unchecked_mut() };
+            if this.yielded {
+                Poll::Ready(this.output.take().unwrap())
+            } else {
+                this.yielded = true;
+                Poll::Pending
+            }
+        }
+    }
+
     struct CountingYieldStream(Arc<AtomicUsize>);
 
     impl Read for CountingYieldStream {
         type Error = Infallible;
 
-        async fn read(&mut self) -> Result<BytesBuf, Infallible> {
-            let _guard = DropCounter(Arc::clone(&self.0));
-            YieldOnce::default().await;
-            Ok(BytesBuf::new())
+        fn read(&mut self) -> impl Future<Output = Result<BytesBuf, Infallible>> {
+            ManualYieldFuture {
+                yielded: false,
+                output: Some(Ok(BytesBuf::new())),
+                _drop: DropCounter(Arc::clone(&self.0)),
+            }
         }
 
-        async fn read_into<A: Allocator + Clone + Send + 'static>(
+        fn read_into<A: Allocator + Clone + Send + 'static>(
             &mut self,
             into: BytesBuf<A>,
-        ) -> Result<(usize, BytesBuf<A>), Infallible> {
-            let _guard = DropCounter(Arc::clone(&self.0));
-            YieldOnce::default().await;
-            Ok((0, into))
+        ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Infallible>> {
+            ManualYieldFuture {
+                yielded: false,
+                output: Some(Ok((0, into))),
+                _drop: DropCounter(Arc::clone(&self.0)),
+            }
         }
 
-        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
             &mut self,
             _len: usize,
             into: BytesBuf<A>,
-        ) -> Result<(usize, BytesBuf<A>), Infallible> {
-            let _guard = DropCounter(Arc::clone(&self.0));
-            YieldOnce::default().await;
-            Ok((0, into))
+        ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Infallible>> {
+            ManualYieldFuture {
+                yielded: false,
+                output: Some(Ok((0, into))),
+                _drop: DropCounter(Arc::clone(&self.0)),
+            }
         }
     }
 
     impl Write for CountingYieldStream {
         type Error = Infallible;
 
-        async fn write(&mut self, _data: BytesView) -> Result<(), Infallible> {
-            let _guard = DropCounter(Arc::clone(&self.0));
-            YieldOnce::default().await;
-            Ok(())
+        fn write(&mut self, _data: BytesView) -> impl Future<Output = Result<(), Infallible>> {
+            ManualYieldFuture {
+                yielded: false,
+                output: Some(Ok(())),
+                _drop: DropCounter(Arc::clone(&self.0)),
+            }
         }
     }
 
@@ -1755,6 +1800,8 @@ fn pending_futures_drop_inner_slot_immediately_upon_ready() {
         assert!(fut.as_mut().poll(&mut cx).is_pending());
         assert_eq!(drops.load(Ordering::Relaxed), 0);
         assert!(fut.as_mut().poll(&mut cx).is_ready());
+        // ManualYieldFuture does NOT drop `_drop` on Poll::Ready; only transitioning
+        // `DynReadFuture` out of `Pending` drops `SlotFuture` immediately.
         assert_eq!(drops.load(Ordering::Relaxed), 1, "DynReadFuture must drop SlotFuture on Ready");
     }
     {
@@ -2011,18 +2058,25 @@ fn mem_forget_zst_and_heap_leak_guards_preserve_pinned_memory() {
         assert!(forgotten.as_mut().poll(&mut cx).is_pending());
         mem::forget(forgotten);
 
-        // Reuse with a smaller-or-equal oversized sync-ready future: MUST allocate a fresh
-        // heap slot and MUST NOT deallocate the forgotten heap slot (`deallocs == 0`).
-        let ((), reuse_allocs, reuse_deallocs) = alloc_counter::count_allocs_deallocs(|| {
-            let _ = block_on_noop(stream.read()).unwrap();
+        // Reuse with a smaller oversized sync-ready future (256 B vs forgotten ~512 B):
+        // MUST allocate a fresh heap slot sized for ~256 B (not the forgotten larger layout!)
+        // and MUST NOT deallocate the forgotten heap slot (`deallocs == 0`).
+        let (((), reuse_bytes), reuse_allocs, reuse_deallocs) = alloc_counter::count_allocs_deallocs(|| {
+            alloc_counter::count_alloc_bytes(|| {
+                let _ = block_on_noop(stream.read()).unwrap();
+            })
         });
         #[cfg(not(miri))]
         {
             assert_eq!(reuse_allocs, 1);
             assert_eq!(reuse_deallocs, 0, "must leak forgotten heap buffer instead of freeing it");
+            assert!(
+                reuse_bytes <= 320,
+                "heap_layout must reset after leaking a larger future (got {reuse_bytes} B)"
+            );
         }
         #[cfg(miri)]
-        let _ = (reuse_allocs, reuse_deallocs);
+        let _ = (reuse_bytes, reuse_allocs, reuse_deallocs);
 
         // Because `active` was reset to `None` before the sync-ready call, dropping the
         // stream now frees the NEW inactive heap buffer + `Box<SlotAdapter>` (`deallocs == 2`).

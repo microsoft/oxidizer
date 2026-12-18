@@ -54,7 +54,7 @@ and kernel-registered slab memory stays eligible for zero-copy transmission down
 
 ```rust
 let header = incoming.get_bytes(4); // zero-copy detach
-    
+
 ```
 
 ### Allocating buffers for an I/O sink
@@ -135,7 +135,7 @@ impl Codec {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbBbZYY1HoIZ8bM4FImjO9eSwbpVtgcazRQtsbbBjVY8C5319hZIGCaGJ5dGVzYnVmZjAuMTYuMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbULcBXJjIPRUbnS9iQeeMASEbHVBn1DZUCqMbGUxep68rtZJhZIGCaGJ5dGVzYnVmZjAuMTYuMQ
  [__link0]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
  [__link1]: https://doc.rust-lang.org/stable/core/?search=alloc::Allocator
  [__link10]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::MemoryGuard

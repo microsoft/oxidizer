@@ -526,6 +526,7 @@ impl ReusableFutureSlot {
         let new_align = self.heap_layout.align().max(needed.align());
         let new_layout = Layout::from_size_align(new_size, new_align).expect("future layout fits allocator bounds");
         if let Some(old_ptr) = self.heap_ptr.take() {
+            debug_assert!(self.heap_layout.size() > 0, "live heap_ptr always has a non-zero layout");
             // SAFETY: `old_ptr` was allocated from `Global` with `self.heap_layout` and is inactive.
             unsafe { Global.deallocate(old_ptr, self.heap_layout) };
         }

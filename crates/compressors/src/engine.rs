@@ -448,10 +448,12 @@ impl Pump {
                 } else {
                     budget
                 };
+                // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, relational.eq_to_ne, tag = "equivalent", reason = "Contiguous reserve on small spare tails is an allocation-coalescing optimization for flushes; all codecs produce identical output bytes regardless of which branch runs.")]
                 if operation == Operation::Flush {
                     // Only require contiguity for `MIN_FLUSH_OUTPUT` so an existing spare tail
                     // larger than `MIN_FLUSH_OUTPUT` is reused instead of pushing a fresh block
                     // on every small flush.
+                    // #[gamma::skip(relational.lt_to_le, tag = "equivalent", reason = "Boundary of MIN_FLUSH_OUTPUT is an internal scratch-buffer coalescing threshold and does not change compressed output bytes.")]
                     if self.output.first_unfilled_slice().len() < MIN_FLUSH_OUTPUT {
                         // Discard unusable tiny spare tail before reserving a fresh block so
                         // repeated small flushes never accumulate dead spare blocks.

@@ -19,7 +19,7 @@ const DEFAULT_TX_SLAB_SLOT_COUNT: usize = 128;
 ///
 /// *Platform-specific behavior below is informational and may change in future releases.*
 ///
-/// - **Windows**: [`NetBackend::Auto`] uses native Win32 IOCP; [`NetBackend::Rio`] selects
+/// - **Windows**: [`NetBackend::Auto`] uses native Win32 IOCP; `NetBackend::Rio` selects
 ///   Winsock Registered I/O; [`NetBackend::Readiness`] uses AFD readiness polling.
 /// - **Linux**: [`NetBackend::Auto`] uses native `io_uring` when permitted at runtime and
 ///   falls back to `epoll` (`Readiness`).

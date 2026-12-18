@@ -24,6 +24,7 @@ use std::thread::{self, JoinHandle};
 use arty::io::ContextHandle;
 use arty::task::Context;
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
+use parking_lot::Mutex;
 use thread_aware::{Thread, ThreadAware};
 
 use self::uring::{UringCapabilities, UringEngine, probe_io_uring_capabilities};
@@ -76,10 +77,45 @@ impl Wake for UringWaker {
     }
 }
 
+struct SecondaryFault {
+    failed: AtomicBool,
+    error: Mutex<Option<io::Error>>,
+}
+
+impl SecondaryFault {
+    fn new() -> Self {
+        Self {
+            failed: AtomicBool::new(false),
+            error: Mutex::new(None),
+        }
+    }
+
+    fn record(&self, err: io::Error) {
+        let mut slot = self.error.lock();
+        if slot.is_none() {
+            *slot = Some(err);
+        }
+        self.failed.store(true, Ordering::Release);
+    }
+
+    fn take_if_failed(&self) -> Option<io::Error> {
+        if !self.failed.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(
+            self.error
+                .lock()
+                .take()
+                .unwrap_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "Linux secondary io_uring driver failed")),
+        )
+    }
+}
+
 pub(crate) struct LinuxDriver {
     engine: Option<Arc<UringEngine>>,
     role: DriverRole,
     secondary_thread: Option<JoinHandle<()>>,
+    secondary_fault: Option<Arc<SecondaryFault>>,
 }
 
 impl Driver for LinuxDriver {
@@ -94,6 +130,11 @@ impl Driver for LinuxDriver {
 
     fn execute_cycle(&mut self, cycle: &mut Cycle) -> Result<(), DriverError> {
         if self.role == DriverRole::Secondary {
+            if let Some(fault) = &self.secondary_fault
+                && let Some(err) = fault.take_if_failed()
+            {
+                return Err(DriverError::from_source(err));
+            }
             return Ok(());
         }
         if let Some(engine) = &self.engine {
@@ -141,6 +182,7 @@ impl IoContext for LinuxIoContext {
                 engine: None,
                 role: options.role(),
                 secondary_thread: None,
+                secondary_fault: None,
             });
         }
 
@@ -152,6 +194,7 @@ impl IoContext for LinuxIoContext {
                     engine: Some(engine),
                     role: DriverRole::Primary,
                     secondary_thread: None,
+                    secondary_fault: None,
                 })
             }
             DriverRole::Secondary => {
@@ -159,6 +202,8 @@ impl IoContext for LinuxIoContext {
                 // matches the thread calling `io_uring_enter`.
                 let (tx, rx) = std::sync::mpsc::sync_channel::<io::Result<Arc<UringEngine>>>(1);
                 let owner_waker = options.owner_waker().clone();
+                let secondary_fault = Arc::new(SecondaryFault::new());
+                let fault_bg = Arc::clone(&secondary_fault);
                 let handle = thread::Builder::new()
                     .name("arty-io-uring-secondary".into())
                     .spawn(move || match UringEngine::new(rx_pool, tx_pool, thread::current().id()) {
@@ -168,7 +213,13 @@ impl IoContext for LinuxIoContext {
                                 match engine.poll_cycle(None) {
                                     Ok(true) => owner_waker.wake_by_ref(),
                                     Ok(false) => {}
-                                    Err(_) => break,
+                                    Err(err) => {
+                                        engine.begin_shutdown();
+                                        fault_bg.record(err);
+                                        owner_waker.wake_by_ref();
+                                        engine.drain_after_shutdown();
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -187,6 +238,7 @@ impl IoContext for LinuxIoContext {
                     engine: Some(engine),
                     role: DriverRole::Secondary,
                     secondary_thread: Some(handle),
+                    secondary_fault: Some(secondary_fault),
                 })
             }
         }
