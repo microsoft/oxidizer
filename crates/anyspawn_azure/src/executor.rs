@@ -51,6 +51,7 @@ impl Drop for CancelOnDrop {
 
 /// Converts the output, rejecting a stream that was not read completely.
 fn into_std_output(output: &offspring::Output) -> io::Result<process::Output> {
+    // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The stream name only labels the error, and FakeLauncher cannot leave stderr incomplete without stdout.")]
     for (name, captured) in [("stdout", output.stdout()), ("stderr", output.stderr())] {
         if !captured.is_complete() {
             return Err(io::Error::other(format!("the {name} of the command was not read completely")));
