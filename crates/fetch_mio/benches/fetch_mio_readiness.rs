@@ -4,11 +4,14 @@
 //! Compares boxed readiness waits with eager direct retries.
 
 #![allow(missing_docs, reason = "benchmark code")]
-#![expect(clippy::panic, reason = "benchmark fixture failures provide sufficient context")]
+#![expect(
+    clippy::panic,
+    reason = "unexpected fixture or I/O outcomes invalidate the benchmark, so stop rather than report a timing"
+)]
 
 use std::hint::black_box;
 use std::io::{self, IoSlice};
-use std::mem::{MaybeUninit, take};
+use std::mem::{MaybeUninit, replace};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -262,13 +265,15 @@ impl<I> BoxedCore<I> {
 impl BoxedCore<ScriptedIo> {
     fn poll_read(&mut self, context: &mut Context<'_>, mut buffer: ReadBufCursor<'_>) -> Poll<io::Result<()>> {
         loop {
-            // SAFETY: `ScriptedIo::read` initializes the returned byte count.
+            // SAFETY: `ScriptedIo::read` preserves already-initialized bytes on
+            // every path: `WouldBlock` writes nothing, while success initializes
+            // only the first slot and reports one.
             match self.io.read(unsafe { buffer.as_mut() }) {
                 Ok(length) => {
                     // The eager retry succeeds before the stored boxed wait is
                     // polled to completion, so it is deliberately discarded.
                     self.read_wait = None;
-                    // SAFETY: `ScriptedIo::read` initialized `length` bytes.
+                    // SAFETY: `ScriptedIo::read` initialized the reported prefix.
                     unsafe {
                         buffer.advance(length);
                     }
@@ -360,8 +365,9 @@ impl ScriptedIo {
     }
 }
 
-// SAFETY: Successful reads initialize the first byte before returning a count
-// of one, and all failure paths initialize no bytes.
+// SAFETY: `ScriptedIo::read` preserves already-initialized bytes. `WouldBlock`
+// writes nothing, while success writes only the first slot with
+// `MaybeUninit::write` and reports one.
 unsafe impl StreamIo for ScriptedIo {
     fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
         self.read_calls += 1;
@@ -398,19 +404,16 @@ unsafe impl StreamIo for ScriptedIo {
 }
 
 /// Shares controlled readiness across polls.
+///
+/// Both readiness operations use the same mutex: `poll_ready` atomically
+/// consumes readiness or registers a waker, and `signal` atomically publishes
+/// readiness and takes a waiter. This prevents a signal from being lost between
+/// the readiness check and waker registration. The selected waker is invoked
+/// after releasing the mutex.
 #[derive(Clone, Default)]
 struct Signal {
     /// Stores signal state.
     state: Arc<Mutex<SignalState>>,
-}
-
-/// Stores mutable readiness state.
-#[derive(Default)]
-struct SignalState {
-    /// Marks the next poll ready.
-    ready: bool,
-    /// Stores the waiting task's waker.
-    waker: Option<Waker>,
 }
 
 impl Signal {
@@ -419,13 +422,22 @@ impl Signal {
             .state
             .lock()
             .expect("benchmark readiness state cannot be poisoned because polling code cannot panic while holding it");
-        if take(&mut state.ready) {
-            return Poll::Ready(Ok(()));
+        match &mut *state {
+            SignalState::Ready => {
+                *state = SignalState::Idle;
+                Poll::Ready(Ok(()))
+            }
+            SignalState::Idle => {
+                *state = SignalState::Waiting(context.waker().clone());
+                Poll::Pending
+            }
+            SignalState::Waiting(waker) => {
+                if !waker.will_wake(context.waker()) {
+                    waker.clone_from(context.waker());
+                }
+                Poll::Pending
+            }
         }
-        if state.waker.as_ref().is_none_or(|waker| !waker.will_wake(context.waker())) {
-            state.waker = Some(context.waker().clone());
-        }
-        Poll::Pending
     }
 
     fn signal(&self) {
@@ -434,13 +446,27 @@ impl Signal {
                 .state
                 .lock()
                 .expect("benchmark readiness state cannot be poisoned because wake publication cannot panic while holding it");
-            state.ready = true;
-            state.waker.take()
+            match replace(&mut *state, SignalState::Ready) {
+                SignalState::Waiting(waker) => Some(waker),
+                SignalState::Idle | SignalState::Ready => None,
+            }
         };
         if let Some(waker) = waker {
             waker.wake();
         }
     }
+}
+
+/// Stores the mutually exclusive readiness states.
+#[derive(Default)]
+enum SignalState {
+    /// Waits for the first poll or signal.
+    #[default]
+    Idle,
+    /// Stores the waker registered by a pending poll.
+    Waiting(Waker),
+    /// Supplies readiness to the next poll.
+    Ready,
 }
 
 /// Adapts a signal to a future.

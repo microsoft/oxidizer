@@ -7,7 +7,7 @@
 #![expect(
     clippy::panic,
     clippy::unwrap_used,
-    reason = "benchmark fixture failures provide sufficient context"
+    reason = "unexpected fixture or I/O outcomes invalidate the benchmark, so stop rather than report a timing"
 )]
 
 use std::hint::black_box;
@@ -46,8 +46,8 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
 /// Supplies I/O for the flush-only benchmark.
 struct RawTcpIo;
 
-// SAFETY: Every method that can report success never does so from `read`, so
-// the benchmark fixture cannot violate the read initialization guarantees.
+// SAFETY: `read` panics without touching the destination buffer, so it preserves
+// previously initialized bytes and cannot return a successful length.
 unsafe impl StreamIo for RawTcpIo {
     fn read(&mut self, _buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
         unreachable!()

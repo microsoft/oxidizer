@@ -26,8 +26,8 @@ use fetch_hyper::{HyperIo, HyperTransportBuilder};
 use fetch_mio::{MioConnector, MioConnectorOptions, MioStream};
 use fetch_options::{RequestFilter, TransportOptions};
 use fetch_tls::TlsBackend;
-use http::StatusCode;
-use http_extensions::{HttpBodyBuilder, HttpRequestBuilder};
+use http::{StatusCode, Version};
+use http_extensions::{HttpBodyBuilder, HttpRequestBuilder, HttpResponse};
 use hyper::rt::{Read as _, ReadBuf, Write as _};
 use layered::Service as _;
 use observed::Sink;
@@ -55,6 +55,44 @@ assert_not_impl_any!(MioStream: ThreadAware);
 
 /// Bounds loopback fixture waits when a test cannot make further progress.
 const LOOPBACK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Joins a loopback peer after releasing an `accept` blocked by a failed client.
+struct LoopbackPeerGuard {
+    /// Port used to release a peer blocked in `accept`.
+    port: u16,
+    /// Thread that owns the peer listener and exchange.
+    thread: Option<JoinHandle<()>>,
+}
+
+impl LoopbackPeerGuard {
+    /// Retains a peer thread until cleanup or the end of the test.
+    fn new(port: u16, thread: JoinHandle<()>) -> Self {
+        Self {
+            port,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for LoopbackPeerGuard {
+    fn drop(&mut self) {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+
+        // The failed-client path may leave the peer blocked before it accepts.
+        // A loopback connection releases `accept`; the peer treats the immediate
+        // close as a completed test cleanup path.
+        if let Ok(unblocker) = TcpStream::connect(("127.0.0.1", self.port)) {
+            drop(unblocker);
+        }
+        if let Err(payload) = thread.join()
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
 
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
@@ -91,12 +129,16 @@ async fn connector_accepts_http_loopback(context: Context) {
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn refused_loopback_connection_completes_with_failure(context: Context) {
     let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    // Keep the socket bound to reserve the ephemeral port, but unlistened so
+    // the connection is refused.
     socket.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
     let address = socket.local_addr().unwrap().as_socket().unwrap();
 
     let error = connector(&context, MioConnectorOptions::default())
         .execute(format!("http://{address}/").parse().unwrap())
+        .timeout(context.clock(), LOOPBACK_TIMEOUT)
         .await
+        .expect("refused loopback connection did not complete before the deadline")
         .unwrap_err();
 
     assert_eq!(error.label().as_str(), "connect");
@@ -171,8 +213,8 @@ async fn read_rearms_readiness_after_draining_socket(context: Context) {
 
     // The wait must observe a real notification before retrying the read. An
     // eager retry could consume new data without proving that the stream
-    // schedules an async consumer after an empty read. Repeating the complete
-    // empty-read, wake, and read cycle verifies that readiness is re-armed after
+    // schedules an async consumer after a pending read. Repeating the complete
+    // pending-read, wake, and read cycle verifies that readiness is re-armed after
     // the first byte is drained.
     for expected in b"ab".iter().copied() {
         poll_fn(|cx| {
@@ -219,24 +261,7 @@ async fn mio_stream_supports_writes_shutdown_and_vectored_io(context: Context) {
     assert!(Pin::new(&stream).is_write_vectored());
 
     let first_payload = b"first";
-    let mut first_written = 0;
-    poll_fn(|cx| {
-        loop {
-            match Pin::new(&mut stream).poll_write(cx, &first_payload[first_written..]) {
-                Poll::Ready(Ok(length)) => {
-                    assert!(length > 0, "a nonempty stream write must make progress");
-                    first_written += length;
-                    if first_written == first_payload.len() {
-                        return Poll::Ready(Ok(()));
-                    }
-                }
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-    })
-    .await
-    .unwrap();
+    write_all(&mut stream, first_payload).await.unwrap();
 
     let second_payload = b"second-part";
     let split = b"second".len();
@@ -285,32 +310,13 @@ async fn mio_stream_supports_writes_shutdown_and_vectored_io(context: Context) {
 
     peer.write_all(b"read").unwrap();
     let mut read = [0; 4];
-    let mut read_length = 0;
-    poll_fn(|cx| {
-        loop {
-            let mut read_buffer = ReadBuf::new(&mut read[read_length..]);
-            match Pin::new(&mut stream).poll_read(cx, read_buffer.unfilled()) {
-                Poll::Ready(Ok(())) => {
-                    let length = read_buffer.filled().len();
-                    assert!(length > 0, "a connected stream read must make progress");
-                    read_length += length;
-                    if read_length == read.len() {
-                        return Poll::Ready(Ok(()));
-                    }
-                }
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-    })
-    .await
-    .unwrap();
+    read_exact(&mut stream, &mut read).await.unwrap();
     assert_eq!(&read, b"read");
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-fn closed_registration_propagates_through_all_stream_operations() {
+fn closed_registration_propagates_through_operations_that_use_registration() {
     let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -363,15 +369,31 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (sink, processor) = test_emitter(TEST_ID);
-    let server = thread::spawn(move || {
-        let (mut peer, _) = listener.accept().unwrap();
-        let mut request = [0; 4];
-        peer.read_exact(&mut request).unwrap();
-        assert_eq!(&request, b"ping");
-        peer.write_all(b"pong").unwrap();
-    });
+    let server = LoopbackPeerGuard::new(
+        port,
+        thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
+            peer.set_write_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
+            let mut request = [0; 4];
+            match peer.read_exact(&mut request) {
+                Ok(()) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    return;
+                }
+                Err(error) => panic!("failed to read relocated loopback request: {error}"),
+            }
+            assert_eq!(&request, b"ping");
+            peer.write_all(b"pong").unwrap();
+        }),
+    );
 
-    let (source, scheduler, connector, workers) = runtime
+    let (source, scheduler, clock, connector, workers) = runtime
         .scheduler()
         .block_on(async move |context| {
             let connector = MioConnector::new(
@@ -386,6 +408,7 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
             (
                 context.thread().id(),
                 context.scheduler().clone(),
+                context.clock().clone(),
                 connector,
                 context.control().workers().collect::<Vec<_>>(),
             )
@@ -405,11 +428,19 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
 
     let destination = workers.into_iter().find(|worker| worker.id() != source).unwrap();
     let destination_id = destination.id();
-    let worker_id = runtime
+    let relocated = runtime
         .scheduler()
-        .block_on(async move |_| scheduler.spawn_at(&destination, (connector, port), connect_relocated).await)
-        .unwrap()
+        .block_on(async move |_| {
+            scheduler
+                .spawn_at(&destination, (connector, port), connect_relocated)
+                .timeout(&clock, LOOPBACK_TIMEOUT)
+                .await
+        })
         .unwrap();
+    let Ok(relocated_result) = relocated else {
+        panic!("relocated loopback exchange did not complete before the deadline");
+    };
+    let worker_id = relocated_result.unwrap();
 
     assert_eq!(worker_id, destination_id);
     // A destination connection can use the source worker's active driver even
@@ -423,8 +454,60 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
             .count(),
         2
     );
-    server.join().unwrap();
+    drop(server);
     runtime.stop().unwrap();
+}
+
+/// Writes a complete payload through an asynchronous stream poll loop.
+async fn write_all(stream: &mut MioStream, payload: &[u8]) -> io::Result<()> {
+    if payload.is_empty() {
+        return Ok(());
+    }
+
+    let mut written = 0;
+    poll_fn(|cx| {
+        loop {
+            match Pin::new(&mut *stream).poll_write(cx, &payload[written..]) {
+                Poll::Ready(Ok(length)) => {
+                    assert!(length > 0, "a nonempty stream write must make progress");
+                    written += length;
+                    if written == payload.len() {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    })
+    .await
+}
+
+/// Fills a byte buffer through an asynchronous stream poll loop.
+async fn read_exact(stream: &mut MioStream, buffer: &mut [u8]) -> io::Result<()> {
+    if buffer.is_empty() {
+        return Ok(());
+    }
+
+    let mut read = 0;
+    poll_fn(|cx| {
+        loop {
+            let mut read_buffer = ReadBuf::new(&mut buffer[read..]);
+            match Pin::new(&mut *stream).poll_read(cx, read_buffer.unfilled()) {
+                Poll::Ready(Ok(())) => {
+                    let length = read_buffer.filled().len();
+                    assert!(length > 0, "a connected stream read must make progress");
+                    read += length;
+                    if read == buffer.len() {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    })
+    .await
 }
 
 /// Connects and exchanges bytes after Arty relocates the connector.
@@ -433,57 +516,21 @@ async fn connect_relocated((connector, port): (MioConnector, u16)) -> thread::Th
         .execute(format!("http://127.0.0.1:{port}/").parse().unwrap())
         .await
         .unwrap();
-    let mut written = 0;
-    poll_fn(|cx| {
-        loop {
-            match Pin::new(&mut stream).poll_write(cx, &b"ping"[written..]) {
-                Poll::Ready(Ok(length)) => {
-                    assert!(length > 0, "a nonempty stream write must make progress");
-                    written += length;
-                    if written == b"ping".len() {
-                        return Poll::Ready(Ok(()));
-                    }
-                }
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-    })
-    .await
-    .unwrap();
+    write_all(&mut stream, b"ping").await.unwrap();
 
     let mut response = [0; 4];
-    let mut read = 0;
-    poll_fn(|cx| {
-        loop {
-            let mut buffer = ReadBuf::new(&mut response[read..]);
-            match Pin::new(&mut stream).poll_read(cx, buffer.unfilled()) {
-                Poll::Ready(Ok(())) => {
-                    let length = buffer.filled().len();
-                    assert!(length > 0, "a connected stream read must make progress");
-                    read += length;
-                    if read == response.len() {
-                        return Poll::Ready(Ok(()));
-                    }
-                }
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-    })
-    .await
-    .unwrap();
+    read_exact(&mut stream, &mut response).await.unwrap();
     assert_eq!(&response, b"pong");
 
     thread::current().id()
 }
 
 /// Executes an HTTP/1.1 request with the supplied TLS backend.
-async fn request(context: &Context, uri: String, tls: TlsBackend) -> http_extensions::HttpResponse {
+async fn request(context: &Context, uri: String, tls: TlsBackend) -> HttpResponse {
     let mut options = TransportOptions::default();
     options.request_filter = RequestFilter::HttpAndHttps;
     options.connect_timeout = LOOPBACK_TIMEOUT;
-    options.supported_http_versions = vec![http::Version::HTTP_11];
+    options.supported_http_versions = vec![Version::HTTP_11];
 
     let handler = HyperTransportBuilder::new(
         connector(context, MioConnectorOptions::default()),
@@ -535,12 +582,25 @@ fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, JoinHandle<
         let (stream, _) = listener.accept().unwrap();
         let connection = rustls::ServerConnection::new(Arc::new(configuration)).unwrap();
         let mut stream = rustls::StreamOwned::new(connection, stream);
-        let mut request = Vec::new();
-        let mut buffer = [0; 1_024];
-        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-            let length = stream.read(&mut buffer).unwrap();
+        // The fixture accepts only a small loopback GET, so a fixed header bound prevents an
+        // unexpectedly verbose request from growing this test helper without limit.
+        let mut request = [0; 4_096];
+        let mut request_length = 0;
+        loop {
+            let previous_length = request_length;
+            let length = stream.read(&mut request[request_length..]).unwrap();
             assert_ne!(length, 0);
-            request.extend_from_slice(&buffer[..length]);
+            request_length += length;
+            if request[previous_length.saturating_sub(3)..request_length]
+                .windows(4)
+                .any(|window| window == b"\r\n\r\n")
+            {
+                break;
+            }
+            assert!(
+                request_length < request.len(),
+                "loopback TLS request headers filled the fixture buffer before the terminator"
+            );
         }
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")

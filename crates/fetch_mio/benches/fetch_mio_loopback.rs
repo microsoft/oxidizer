@@ -7,7 +7,7 @@
 #![expect(
     clippy::panic,
     clippy::unwrap_used,
-    reason = "benchmark fixture failures provide sufficient context"
+    reason = "unexpected fixture or I/O outcomes invalidate the benchmark, so stop rather than report a timing"
 )]
 
 use std::borrow::BorrowMut;
@@ -19,7 +19,7 @@ use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, JoinHandle};
+use std::thread::{JoinHandle, spawn, yield_now};
 use std::time::{Duration, Instant};
 
 use arty::runtime::{Runtime, ThreadPool};
@@ -36,9 +36,9 @@ const CONNECT_GROUP: &str = "fetch_mio_loopback/connect";
 const ROUNDTRIP_GROUP: &str = "fetch_mio_loopback/roundtrip";
 /// Names the vectored-write benchmark group.
 const VECTORED_GROUP: &str = "fetch_mio_loopback/write_vectored";
-/// Supplies the small transfer case.
+/// Supplies a stable low comparison point for small transfers.
 const LOW_PAYLOAD: NonZeroUsize = NonZeroUsize::new(64).unwrap();
-/// Supplies the large transfer case.
+/// Completes the stable low/high pair by selecting a bulk transfer.
 const HIGH_PAYLOAD: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
 /// Selects the slice count for vectored writes.
 const VECTORED_SLICE_COUNT: usize = 4;
@@ -131,6 +131,7 @@ impl TransferState {
 
 impl Drop for TransferState {
     fn drop(&mut self) {
+        // Close the client before joining so the blocking echo peer receives EOF.
         self.stream.take();
         if let Some(peer) = self.peer.take() {
             peer.join();
@@ -255,7 +256,7 @@ impl AcceptPeer {
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        let thread = thread::spawn({
+        let thread = spawn({
             let stop = Arc::clone(&stop);
             move || {
                 loop {
@@ -272,7 +273,7 @@ impl AcceptPeer {
                             if stop.load(Ordering::Acquire) {
                                 return;
                             }
-                            thread::yield_now();
+                            yield_now();
                         }
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                         Err(error) => panic!("loopback accept peer failed: {error}"),
@@ -301,7 +302,7 @@ impl Drop for AcceptPeer {
 
 /// Echoes fixed-size loopback payloads.
 struct EchoPeer {
-    /// Requests thread exit.
+    /// Aborts fixture setup while accepting a connection.
     stop: Arc<AtomicBool>,
     /// Joins the echo thread.
     thread: Option<JoinHandle<()>>,
@@ -313,7 +314,7 @@ impl EchoPeer {
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        let thread = thread::spawn({
+        let thread = spawn({
             let stop = Arc::clone(&stop);
             move || {
                 let mut stream = loop {
@@ -335,7 +336,7 @@ impl EchoPeer {
                             if stop.load(Ordering::Acquire) {
                                 return;
                             }
-                            thread::yield_now();
+                            yield_now();
                         }
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                         Err(error) => panic!("loopback echo peer failed to accept: {error}"),
@@ -369,7 +370,7 @@ impl EchoPeer {
 
 impl Drop for EchoPeer {
     fn drop(&mut self) {
-        // Release publishes teardown to the setup and echo-loop checks.
+        // Release publishes teardown only to the accept-phase checks.
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             thread.join().unwrap();

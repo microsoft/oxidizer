@@ -24,8 +24,11 @@
 //! Unset buffer sizes keep the operating-system defaults.
 //!
 //! A connector supports `ThreadAware` relocation to another worker in the same
-//! runtime. A connected [`MioStream`] stays bound to the Arty worker on which
-//! it was created.
+//! runtime. Each socket remains registered with the Mio driver to which its
+//! [`MioConnector`] was bound when it registered the socket. Moving the
+//! connector without relocation does not rebind it, and moving an
+//! [`MioStream`] value does not migrate the socket registration. Relocating the
+//! connector through `ThreadAware::relocate` rebinds it for future connections.
 //!
 //! # Examples
 //!
@@ -47,13 +50,14 @@
 //! }
 //! ```
 //!
-//! Pass the connector and
-//! `Spawner::new_arty(context.scheduler().clone())` to [`HyperTransportBuilder`]
-//! to integrate it with a transport, then select the TLS backend on that
-//! transport.
+//! Configure [`HyperTransportBuilder`] with the connector and
+//! `Spawner::new_arty(context.scheduler().clone())`, then call
+//! `.build(tls_backend)` to select the TLS backend and create the transport.
+//! See the [`fetch_mio_http_loopback` example] for a complete setup.
 //!
 //! [`fetch_hyper`]: https://docs.rs/fetch_hyper/latest/fetch_hyper/
 //! [`HyperTransportBuilder`]: https://docs.rs/fetch_hyper/latest/fetch_hyper/struct.HyperTransportBuilder.html
+//! [`fetch_mio_http_loopback` example]: https://github.com/microsoft/oxidizer/blob/main/crates/fetch_mio/examples/fetch_mio_http_loopback.rs
 
 mod connector;
 mod error;

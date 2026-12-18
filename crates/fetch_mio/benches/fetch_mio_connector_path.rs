@@ -44,6 +44,12 @@ fn all_failures(harness: Harness) -> Output {
 }
 
 /// Maps scenarios to Criterion benchmark names.
+///
+/// The immediate-success cases isolate direct connection work and race setup
+/// bookkeeping. The delayed case measures controlled-clock and scheduling work,
+/// not a real 250 ms wait. The fallback case includes failure-triggered
+/// fallback, and the all-failed case includes aggregate error construction. Real
+/// DNS and network delay are outside all these measurements.
 const CASES: [(Scenario, &str, &str); 5] = [
     (Scenario::OneAddress, "one_address", "one"),
     (Scenario::TwoAddressesFirstSuccess, "two_addresses_first_success", "two"),
