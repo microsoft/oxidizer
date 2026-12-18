@@ -26,6 +26,10 @@ impl crate::backend::Backend for Mimalloc {}
 // The owner/remote-free protocol supports transfer between threads. Resize preparation
 // copies the retained prefix without releasing the original block.
 unsafe impl Operations for Mimalloc {
+    fn collect(&self) {
+        heap::collect_current();
+    }
+
     unsafe fn allocate<const ZEROED: bool>(&self, layout: Layout) -> *mut u8 {
         heap::allocate::<ZEROED>(layout)
     }

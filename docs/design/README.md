@@ -138,6 +138,9 @@ network access and can fail if the endpoint or network is unavailable.
 Examples that need developer credentials, manual arguments, or separately
 installed profiling tools remain build-only in
 `[package.metadata.anvil.examples].no-run`.
+Rallocator's native collection validator also uses this setting because its inspection requires Windows or Linux.
+Required repository jobs explicitly run it through `anvil-examples` on Windows/Linux x64 and ARM.
+The macOS allocator jobs exercise default example selection without running the unsupported native validator.
 Server examples use OS-assigned ports by default. Axum and Routerama stop
 after two seconds during automated runs. Fetch streaming uses an unnamed
 temporary file. Snapshot examples write their named artifacts to the current

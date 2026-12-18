@@ -20,9 +20,9 @@
 //! within 256-MiB regions. Small pages keep their metadata before their blocks.
 //! Rust determines the metadata size, so its physical layout differs from C.
 //!
-//! The supported interface is Rust's global allocator. The separate C APIs for
-//! explicit heaps, custom arenas, runtime configuration, and block visitation
-//! are not exposed.
+//! The supported interfaces are Rust's global allocator and
+//! [`Rallocator::collect`](crate::Rallocator::collect). The separate C APIs for explicit
+//! heaps, custom arenas, runtime configuration, and block visitation are not exposed.
 
 mod abandoned;
 mod allocator;

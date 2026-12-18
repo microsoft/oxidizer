@@ -63,14 +63,25 @@ If you omit `default`, `dynamic` uses `system`.
 |Unset or empty|The `default` allocator|
 |Any other value|The `default` allocator, after a warning on standard error|
 
+## Release unused memory
+
+After freeing burst allocations and joining worker threads, call
+[`Rallocator::collect()`][__link4] on the installed allocator as `GLOBAL.collect()`.
+Mimalloc requests release of unused backing memory. Snmalloc flushes the calling thread’s cache and remote returns.
+System does nothing because it has no portable collection operation.
+Running workers can call it to collect their own cached pages.
+The call creates no unused native owner and does not choose an unused dynamic backend.
+See the method’s documentation for best-effort release limits.
+
 
 <hr/>
 <sub>
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/rallocator">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbQ6-wcnyIDM8b6SDn8WAIpfIbGfeY9xXcLV8btSsZXnhR-mFhZIGCanJhbGxvY2F0b3JlMC42LjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb9dwfcn3i-ZMbzgYu8dPURVYb71lBVm04krQbjf8XK162dvdhZIGCanJhbGxvY2F0b3JlMC42LjA
  [__link0]: https://docs.rs/seismograph/latest/seismograph/fn.recorder.html
  [__link1]: https://docs.rs/rallocator/0.6.0/rallocator/macro.rallocator.html
  [__link2]: https://github.com/microsoft/snmalloc
  [__link3]: https://github.com/microsoft/mimalloc
+ [__link4]: https://docs.rs/rallocator/0.6.0/rallocator/?search=Rallocator::collect

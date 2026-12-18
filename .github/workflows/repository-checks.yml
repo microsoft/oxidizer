@@ -26,6 +26,7 @@ jobs:
       feature_regressions_matrix: ${{ steps.select.outputs.feature_regressions_matrix }}
       feature_regressions: ${{ steps.select.outputs.feature_regressions }}
       metabench_native_contracts: ${{ steps.select.outputs.metabench_native_contracts }}
+      rallocator_collection: ${{ steps.select.outputs.rallocator_collection }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,6 +53,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       internity_32_bit_handles: ${{ steps.select.outputs.internity_32_bit_handles }}
+      rallocator_collection: ${{ steps.select.outputs.rallocator_collection }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -210,6 +212,26 @@ jobs:
       - name: Test isolated feature combination
         run: just test-feature-regressions --package "${{ matrix.package }}"
 
+  rallocator-collection:
+    name: "Rallocator native collection (${{ matrix.runner }})"
+    needs: [select-linux, select-windows]
+    if: needs.select-linux.outputs.rallocator_collection == 'true' || needs.select-windows.outputs.rallocator_collection == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.anvil/github/actions/setup
+        with:
+          group: build
+      - name: Run native backing-release and live-data assertions
+        env:
+          ANVIL_IMPACT: "off"
+        run: just anvil-examples --package rallocator --example mimalloc_collect_validation
+
   rallocator-macos:
     name: "Rallocator macOS (${{ matrix.runner }})"
     needs: select-macos
@@ -233,6 +255,10 @@ jobs:
           cargo +1.95 clippy --package rallocator --package seismograph --package seismograph_rallocator --package seismograph_cli --all-targets --all-features --locked -- -D warnings
           cargo +1.95 test --package rallocator --package seismograph --package seismograph_rallocator --package seismograph_cli --all-features --locked
           cargo +1.95 test --package rallocator --release --all-features --locked
+      - name: Build examples without running unsupported native validation
+        env:
+          ANVIL_IMPACT: "off"
+        run: just anvil-examples --package rallocator
 
   metabench-native-contracts:
     name: Metabench native contracts (Linux)
@@ -278,6 +304,7 @@ jobs:
       - internity-32-bit-handles
       - internity-no-std-serde
       - feature-regressions
+      - rallocator-collection
       - rallocator-macos
       - metabench-native-contracts
     runs-on: ubuntu-latest
@@ -295,6 +322,7 @@ jobs:
           RUN_INTERNITY_32_BIT_HANDLES: ${{ needs.select-windows.outputs.internity_32_bit_handles }}
           RUN_INTERNITY_NO_STD_SERDE: ${{ needs.select-linux.outputs.internity_no_std_serde }}
           RUN_FEATURE_REGRESSIONS: ${{ needs.select-linux.outputs.feature_regressions }}
+          RUN_RALLOCATOR_COLLECTION: ${{ needs.select-linux.outputs.rallocator_collection == 'true' || needs.select-windows.outputs.rallocator_collection == 'true' }}
           RUN_RALLOCATOR_MACOS: ${{ needs.select-macos.outputs.rallocator_macos }}
           RUN_METABENCH_NATIVE_CONTRACTS: ${{ needs.select-linux.outputs.metabench_native_contracts }}
           RELEASE_SCRIPT_TESTS: ${{ needs.release-script-tests.result }}
@@ -303,6 +331,7 @@ jobs:
           INTERNITY_32_BIT_HANDLES: ${{ needs.internity-32-bit-handles.result }}
           INTERNITY_NO_STD_SERDE: ${{ needs.internity-no-std-serde.result }}
           FEATURE_REGRESSIONS: ${{ needs.feature-regressions.result }}
+          RALLOCATOR_COLLECTION: ${{ needs.rallocator-collection.result }}
           RALLOCATOR_MACOS: ${{ needs.rallocator-macos.result }}
           METABENCH_NATIVE_CONTRACTS: ${{ needs.metabench-native-contracts.result }}
         run: |
@@ -341,6 +370,11 @@ jobs:
                   Name = 'feature-regressions'
                   Selected = [bool]::Parse($env:RUN_FEATURE_REGRESSIONS)
                   Result = $env:FEATURE_REGRESSIONS
+              },
+              @{
+                  Name = 'rallocator-collection'
+                  Selected = [bool]::Parse($env:RUN_RALLOCATOR_COLLECTION)
+                  Result = $env:RALLOCATOR_COLLECTION
               },
               @{
                   Name = 'rallocator-macos'

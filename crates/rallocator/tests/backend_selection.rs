@@ -29,6 +29,8 @@ fn constructed_backend_handles_keep_live_allocations_separate() {
     unsafe { left.write_bytes(0x35, layout.size()) };
     // SAFETY: The second backend owns a separate writable allocation.
     unsafe { right.write_bytes(0xa6, layout.size()) };
+    snmalloc.collect();
+    mimalloc.collect();
     // SAFETY: Both allocations remain live and were fully initialized.
     let left_payload = unsafe { std::slice::from_raw_parts(left, layout.size()) };
     // SAFETY: The second allocation remains live and fully initialized.
@@ -47,4 +49,20 @@ fn constructed_backend_handles_keep_live_allocations_separate() {
     unsafe { snmalloc.dealloc(left, layout) };
     // SAFETY: The second block is likewise retired once through its own backend.
     unsafe { mimalloc.dealloc(right, layout) };
+}
+
+#[test]
+fn system_collection_keeps_live_allocations_valid() {
+    // SAFETY: The handle owns and retires only System allocations in this instance.
+    let allocator = unsafe { Rallocator::new(backend::System) };
+    let layout = Layout::from_size_align(83, 16).unwrap();
+    // SAFETY: The layout is valid and nonzero.
+    let pointer = unsafe { allocator.alloc_zeroed(layout) };
+    assert!(!pointer.is_null());
+    allocator.collect();
+    allocator.collect();
+    // SAFETY: The live allocation retains its initialized bytes.
+    assert_eq!(unsafe { std::slice::from_raw_parts(pointer, layout.size()) }, &[0; 83]);
+    // SAFETY: The allocation returns once to its creating backend.
+    unsafe { allocator.dealloc(pointer, layout) };
 }

@@ -392,7 +392,6 @@ pub(crate) fn with_fresh_owner(action: impl FnOnce()) {
     action();
 }
 
-#[cfg(test)]
 pub(crate) fn flush() {
     CURRENT.with(|current| {
         let owner = current.get();
@@ -938,6 +937,8 @@ mod tests {
     fn teardown_throttle_preserves_budget_rings_and_explicit_flush() {
         for (count, should_flush) in [(127, true), (128, true), (129, false), (255, false), (256, true)] {
             std::thread::spawn(move || {
+                // SAFETY: Each block returns to this linked Snmalloc instance.
+                let allocator = unsafe { crate::Rallocator::new(crate::backend::Snmalloc) };
                 let owner = fresh_owner();
                 let sender = fresh_owner();
                 assert_ne!(owner, 0);
@@ -970,12 +971,12 @@ mod tests {
                     // SAFETY: second remains live until this transfer.
                     unsafe { deallocate(second) };
                     assert_eq!(queue.can_dequeue(), should_flush);
-                    flush();
+                    allocator.collect();
                     assert_eq!(TEARDOWN_COUNT.with(Cell::get), count);
                     assert!(queue.retained_message().is_some());
 
                     CURRENT.with(|current| current.set(owner));
-                    flush();
+                    allocator.collect();
                     // Separate posts retain one final object; the unflushed
                     // same-slab ring retains both, matching native queue policy.
                     // SAFETY: CURRENT once again leases owner.

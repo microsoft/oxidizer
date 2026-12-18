@@ -265,6 +265,19 @@ fn with_heap<R>(action: impl FnOnce(&mut Heap) -> R) -> R {
     })
 }
 
+pub(super) fn collect_current() {
+    STORAGE.with(|storage| {
+        if storage.current.get().is_null() {
+            Memory::collect(true);
+        } else {
+            storage.thread.with(|heap| {
+                // SAFETY: ThreadHeap::with exclusively borrows the existing calling-thread heap.
+                unsafe { heap.collect_all(true) };
+            });
+        }
+    });
+}
+
 // Keep registration and teardown recovery out of the steady-state allocation
 // body. Otherwise downstream Windows codegen spills registers and refuses to
 // inline the direct allocation path into callers with constant layouts.
@@ -1736,6 +1749,9 @@ mod tests {
             let pointer = std::ptr::with_exposed_provenance_mut::<u8>(address);
             // SAFETY: The producer transferred its live block only for deallocation.
             unsafe { deallocate(pointer) };
+            // SAFETY: Collection uses the same linked backend that owns the block.
+            let allocator = unsafe { crate::Rallocator::new(crate::backend::Mimalloc) };
+            allocator.collect();
             STORAGE.with(|storage| !storage.current.get().is_null())
         })
         .join()
@@ -1770,6 +1786,9 @@ mod tests {
                 // SAFETY: The producer transfers both live aligned blocks exactly once.
                 unsafe { deallocate(pointer) };
             }
+            // SAFETY: Collection uses the same linked backend that owns the blocks.
+            let allocator = unsafe { crate::Rallocator::new(crate::backend::Mimalloc) };
+            allocator.collect();
             STORAGE.with(|storage| !storage.current.get().is_null())
         })
         .join()

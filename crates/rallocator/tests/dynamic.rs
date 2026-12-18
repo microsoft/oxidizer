@@ -18,6 +18,7 @@ const _: &rallocator::Rallocator<rallocator::backend::Dynamic<rallocator::backen
 fn installed_allocator_transfers_blocks_and_records_only_successful_resizes() {
     let mut buffer = std::thread::spawn(|| vec![0x5a_u8; 113]).join().unwrap();
     buffer.reserve(8192);
+    GLOBAL.collect();
     assert_eq!(buffer, [0x5a; 113]);
     drop(buffer);
 
