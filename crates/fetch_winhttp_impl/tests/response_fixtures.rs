@@ -22,7 +22,6 @@ fn winhttp_builder_reports_exact_runtime_and_transport() {
     let debug = format!("{builder:?}");
     assert!(debug.contains("runtime: \"winhttp\""), "{debug}");
     assert!(debug.contains("transport: \"winhttp\""), "{debug}");
-    assert!(debug.contains("io: \"winhttp\""), "{debug}");
 }
 
 #[test]

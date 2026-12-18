@@ -100,8 +100,9 @@ impl HttpClientBuilder {
 
     /// Sets the connection timeout.
     ///
-    /// Bundled transports apply this timeout to name resolution and connection attempts. A custom
-    /// transport must enforce it. The default timeout is 30 seconds.
+    /// Bundled transports use one timeout budget for name resolution, TCP connection attempts, and
+    /// the TLS handshake for HTTPS. A custom transport must enforce it. The default timeout is 30
+    /// seconds.
     pub const fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.options.transport.connect_timeout = timeout;
         self

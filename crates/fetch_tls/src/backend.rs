@@ -13,7 +13,71 @@ use http::uri::Authority;
 
 /// An error from building a [`TlsBackend`] from [`TlsOptions`](super::TlsOptions).
 #[ohno::error]
-pub struct BackendError;
+pub struct BackendError {
+    kind: BackendErrorKind,
+}
+
+/// Classifies backend setup failures that callers can recover from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BackendErrorKind {
+    /// An error that does not identify a recoverable setup condition.
+    Other,
+    /// Automatic backend selection has no backend default.
+    MissingDefaultBackend,
+    /// New rustls configuration has no crypto provider.
+    MissingRustlsCryptoProvider,
+    /// New rustls configuration has no server certificate verifier.
+    MissingRustlsServerCertVerifier,
+}
+
+impl BackendError {
+    /// Wraps an error without classifying it as a recoverable setup condition.
+    pub(crate) fn other(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Self::caused_by(BackendErrorKind::Other, error)
+    }
+
+    /// Wraps an automatic backend selection error.
+    pub(crate) fn missing_default_backend(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Self::caused_by(BackendErrorKind::MissingDefaultBackend, error)
+    }
+
+    /// Wraps a missing rustls crypto provider error.
+    pub(crate) fn missing_rustls_crypto_provider(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Self::caused_by(BackendErrorKind::MissingRustlsCryptoProvider, error)
+    }
+
+    /// Wraps a missing rustls server certificate verifier error.
+    pub(crate) fn missing_rustls_server_cert_verifier(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Self::caused_by(BackendErrorKind::MissingRustlsServerCertVerifier, error)
+    }
+
+    /// Returns whether automatic backend selection needs a default backend.
+    ///
+    /// Callers can use this to configure a default backend and retry.
+    #[inline]
+    #[must_use]
+    pub const fn is_missing_default_backend(&self) -> bool {
+        matches!(self.kind, BackendErrorKind::MissingDefaultBackend)
+    }
+
+    /// Returns whether new rustls configuration needs a crypto provider.
+    ///
+    /// Callers can use this to configure a provider and retry.
+    #[inline]
+    #[must_use]
+    pub const fn is_missing_rustls_crypto_provider(&self) -> bool {
+        matches!(self.kind, BackendErrorKind::MissingRustlsCryptoProvider)
+    }
+
+    /// Returns whether new rustls configuration needs a certificate verifier.
+    ///
+    /// Callers can use this to configure a verifier and retry.
+    #[inline]
+    #[must_use]
+    pub const fn is_missing_rustls_server_certificate_verifier(&self) -> bool {
+        matches!(self.kind, BackendErrorKind::MissingRustlsServerCertVerifier)
+    }
+}
 
 /// A platform native TLS backend.
 ///
@@ -131,6 +195,33 @@ impl From<::native_tls::TlsConnector> for TlsBackend {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backend_error_predicates_only_match_their_classification() {
+        let errors = [
+            (BackendError::missing_default_backend("missing default"), (true, false, false)),
+            (
+                BackendError::missing_rustls_crypto_provider("missing provider"),
+                (false, true, false),
+            ),
+            (
+                BackendError::missing_rustls_server_cert_verifier("missing verifier"),
+                (false, false, true),
+            ),
+            (BackendError::other("generic error"), (false, false, false)),
+        ];
+
+        for (error, expected) in errors {
+            assert_eq!(
+                (
+                    error.is_missing_default_backend(),
+                    error.is_missing_rustls_crypto_provider(),
+                    error.is_missing_rustls_server_certificate_verifier(),
+                ),
+                expected
+            );
+        }
+    }
 
     #[test]
     #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI

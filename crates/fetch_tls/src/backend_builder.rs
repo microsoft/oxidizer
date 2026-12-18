@@ -69,12 +69,18 @@ impl TlsBackendBuilder {
     /// Sets the default rustls
     /// [`CryptoProvider`](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html).
     ///
-    /// This replaces the configured provider and clears any verifier previously supplied by
-    /// [`configure_rustls`](Self::configure_rustls).
+    /// This replaces the configured provider and clears any verifier previously
+    /// supplied by [`configure_rustls`](Self::configure_rustls). The verifier
+    /// may have been constructed for the previous provider, so retaining it
+    /// could pair incompatible provider and verifier state.
     ///
-    /// To build a rustls backend after this call, the [`TlsOptions`] must supply a verifier, or the
-    /// caller must call [`configure_rustls`](Self::configure_rustls). Otherwise,
-    /// [`build_backend`](Self::build_backend) returns [`BackendError`].
+    /// When this method follows [`configure_rustls`](Self::configure_rustls),
+    /// the caller must configure the verifier again through [`TlsOptions`] or
+    /// call [`configure_rustls`](Self::configure_rustls) last. When building a
+    /// new rustls configuration, including automatically selected and explicit
+    /// rustls options, [`build_backend`](Self::build_backend) returns
+    /// [`BackendError`] if neither source supplies a verifier. Pre-configured
+    /// backends pass through unchanged.
     ///
     /// The method selects rustls as the default backend only when no default is selected.
     #[cfg_attr(
@@ -137,9 +143,12 @@ impl TlsBackendBuilder {
     /// Sets the default backend to rustls.
     ///
     /// This default applies when [`TlsOptions`] does not select a backend.
-    /// You must also call [`configure_rustls`](Self::configure_rustls).
-    /// Otherwise, [`build_backend`](Self::build_backend) returns
-    /// [`BackendError`].
+    /// Configure the crypto provider with
+    /// [`configure_rustls`](Self::configure_rustls) or
+    /// [`configure_rustls_crypto_provider`](Self::configure_rustls_crypto_provider).
+    /// A newly constructed rustls configuration also needs a verifier from the
+    /// options or [`configure_rustls`](Self::configure_rustls). Otherwise,
+    /// [`build_backend`](Self::build_backend) returns [`BackendError`].
     #[cfg(any(feature = "rustls", test))]
     #[must_use]
     pub fn defaults_to_rustls(mut self) -> Self {
@@ -210,7 +219,7 @@ impl TlsBackendBuilder {
                 // Keep shared options in builds where backend features are disabled.
                 let _shared = shared;
 
-                Err(BackendError::caused_by(
+                Err(BackendError::missing_default_backend(
                     "TlsBackendBuilder has no default TLS backend. Enable a backend feature if needed, then select that backend as the default before building automatic TlsOptions",
                 ))
             }
@@ -287,6 +296,7 @@ mod tests {
             let err = defaults.build_backend(TlsOptions::default()).unwrap_err();
             let msg = format!("{err}");
             assert!(msg.contains("no default TLS backend"), "unexpected error: {msg}");
+            assert!(err.is_missing_default_backend());
         }
 
         mod rustls {
@@ -310,6 +320,7 @@ mod tests {
                 let err = defaults.build_backend(TlsOptions::builder_rustls().build()).unwrap_err();
                 let msg = format!("{err}");
                 assert!(msg.contains("server certificate verifier"), "unexpected error: {msg}");
+                assert!(err.is_missing_rustls_server_certificate_verifier());
             }
 
             #[test]
@@ -337,6 +348,7 @@ mod tests {
                 let err = TlsBackendBuilder::new().build_backend(tls).unwrap_err();
                 let msg = format!("{err}");
                 assert!(msg.contains("crypto provider"), "unexpected error: {msg}");
+                assert!(err.is_missing_rustls_crypto_provider());
             }
 
             #[test]
@@ -396,6 +408,7 @@ mod tests {
                     msg.contains("server certificate verifier"),
                     "configuration did not promote rustls with configured provider: {msg}"
                 );
+                assert!(err.is_missing_rustls_server_certificate_verifier());
             }
 
             #[test]
@@ -446,6 +459,7 @@ mod tests {
                 let err = defaults.build_backend(TlsOptions::default()).unwrap_err();
                 let msg = format!("{err}");
                 assert!(msg.contains("crypto provider"), "unexpected error: {msg}");
+                assert!(err.is_missing_rustls_crypto_provider());
             }
 
             #[test]

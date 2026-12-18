@@ -9,9 +9,9 @@
 //! make the corresponding backend available.
 
 #[cfg(any(
+    test,
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    all(feature = "tokio", any(feature = "rustls", feature = "native-tls")),
-    all(test, feature = "rustls")
+    all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))
 ))]
 use fetch_options::TransportOptions;
 #[cfg(any(feature = "native-tls", test))]
@@ -20,9 +20,9 @@ pub use fetch_tls::NativeTlsOptions;
 pub use fetch_tls::RustlsOptions;
 pub use fetch_tls::{AutoBackend, ClientIdentity, ClientIdentityError, TlsOptions, TlsOptionsBuilder};
 #[cfg(any(
+    test,
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    all(feature = "tokio", any(feature = "rustls", feature = "native-tls")),
-    all(test, feature = "rustls")
+    all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))
 ))]
 use fetch_tls::{TlsBackend, TlsBackendBuilder};
 
@@ -36,9 +36,9 @@ use fetch_tls::{TlsBackend, TlsBackendBuilder};
 ///
 /// Panics if platform verifier initialization or backend construction fails.
 #[cfg(any(
+    test,
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    all(feature = "tokio", any(feature = "rustls", feature = "native-tls")),
-    all(test, feature = "rustls")
+    all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))
 ))]
 pub(crate) fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> TlsBackend {
     let mut builder = TlsBackendBuilder::new();
@@ -48,11 +48,11 @@ pub(crate) fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> 
         builder = builder.supported_http_versions(&options.supported_http_versions);
     }
 
-    #[cfg(all(feature = "native-tls", not(any(feature = "rustls", test))))]
+    #[cfg(all(feature = "native-tls", not(feature = "rustls")))]
     let builder = with_native_tls_default(builder);
 
     // Ref: crates/fetch/TODO.md, "Fallible TLS client construction".
-    #[cfg(all(feature = "rustls", any(feature = "tokio", feature = "arty", test)))]
+    #[cfg(any(test, all(feature = "rustls", any(feature = "tokio", feature = "arty"))))]
     let backend = match builder.clone().build_backend(tls.clone()) {
         Ok(backend) => Ok(backend),
         Err(error) if backend_needs_rustls_provider(&error) => {
@@ -66,27 +66,26 @@ pub(crate) fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> 
         Err(error) if backend_needs_rustls_verifier(&error) => configure_rustls_defaults(builder).build_backend(tls),
         Err(error) => Err(error),
     };
-    #[cfg(not(all(feature = "rustls", any(feature = "tokio", feature = "arty", test))))]
+    #[cfg(not(any(test, all(feature = "rustls", any(feature = "tokio", feature = "arty")))))]
     let backend = builder.build_backend(tls);
 
     backend.expect("TLS backend construction must succeed for the configured TlsOptions")
 }
 
 /// Reports whether building the backend still needs a rustls provider.
-#[cfg(all(feature = "rustls", any(feature = "tokio", feature = "arty", test)))]
+#[cfg(any(test, all(feature = "rustls", any(feature = "tokio", feature = "arty"))))]
 fn backend_needs_rustls_provider(error: &fetch_tls::BackendError) -> bool {
-    let message = error.to_string();
-    message.contains("No rustls crypto provider was provided") || message.contains("TlsBackendBuilder has no default TLS backend")
+    error.is_missing_rustls_crypto_provider() || error.is_missing_default_backend()
 }
 
 /// Reports whether building the backend still needs a rustls certificate verifier.
-#[cfg(all(feature = "rustls", any(feature = "tokio", feature = "arty", test)))]
+#[cfg(any(test, all(feature = "rustls", any(feature = "tokio", feature = "arty"))))]
 fn backend_needs_rustls_verifier(error: &fetch_tls::BackendError) -> bool {
-    error.to_string().contains("No rustls server certificate verifier was provided")
+    error.is_missing_rustls_server_certificate_verifier()
 }
 
 /// Adds the default rustls provider while retaining any configured verifier.
-#[cfg(all(feature = "rustls", any(feature = "tokio", feature = "arty", test)))]
+#[cfg(any(test, all(feature = "rustls", any(feature = "tokio", feature = "arty"))))]
 fn configure_rustls_provider(builder: TlsBackendBuilder) -> TlsBackendBuilder {
     let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
     builder.configure_rustls_crypto_provider(provider)
@@ -97,7 +96,7 @@ fn configure_rustls_provider(builder: TlsBackendBuilder) -> TlsBackendBuilder {
 /// # Panics
 ///
 /// Panics if the platform certificate verifier cannot initialize.
-#[cfg(all(feature = "rustls", any(feature = "tokio", feature = "arty", test)))]
+#[cfg(any(test, all(feature = "rustls", any(feature = "tokio", feature = "arty"))))]
 fn configure_rustls_defaults(builder: TlsBackendBuilder) -> TlsBackendBuilder {
     let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
     let verifier = std::sync::Arc::new(
@@ -116,29 +115,18 @@ fn with_native_tls_default(builder: TlsBackendBuilder) -> TlsBackendBuilder {
     builder.defaults_to_native_tls()
 }
 
-#[cfg(all(test, any(feature = "rustls", feature = "native-tls")))]
+#[cfg(test)]
 mod tests {
-    #[cfg(feature = "rustls")]
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    #[cfg(feature = "rustls")]
-    use std::sync::Arc;
-    #[cfg(feature = "rustls")]
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
-    #[cfg(feature = "rustls")]
     use fetch_options::TransportOptions;
-    #[cfg(feature = "rustls")]
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-    #[cfg(feature = "rustls")]
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-    #[cfg(feature = "rustls")]
     use rustls::{DigitallySignedStruct, SignatureScheme};
 
-    #[cfg(any(feature = "rustls", feature = "native-tls"))]
-    use super::TlsBackend;
-    use super::TlsOptions;
-    #[cfg(feature = "rustls")]
-    use super::build_tls_backend;
+    use super::{TlsBackend, TlsOptions, build_tls_backend};
     #[cfg(feature = "native-tls")]
     use super::{TlsBackendBuilder, with_native_tls_default};
 
@@ -153,17 +141,16 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "rustls")]
     #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and ALPN configuration")]
     fn tls_backend_preserves_explicit_alpn_preference() {
-        for versions in [vec![http::Version::HTTP_2], vec![http::Version::HTTP_11]] {
+        for versions in [vec![crate::Version::HTTP_2], vec![crate::Version::HTTP_11]] {
             let mut options = TransportOptions::default();
             options.supported_http_versions = versions.clone();
-            let backend = build_tls_backend(&options, TlsOptions::default());
+            let backend = build_tls_backend(&options, TlsOptions::builder_rustls().build());
             let TlsBackend::Rustls(config) = backend else {
                 panic!("unit-test configuration selects rustls");
             };
-            let expected = if versions[0] == http::Version::HTTP_2 {
+            let expected = if versions[0] == crate::Version::HTTP_2 {
                 b"h2".as_slice()
             } else {
                 b"http/1.1".as_slice()
@@ -173,30 +160,40 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "rustls")]
     #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization")]
     fn tls_backend_accepts_empty_supported_http_versions() {
         let mut options = TransportOptions::default();
         options.supported_http_versions = Vec::new();
 
-        _ = build_tls_backend(&options, TlsOptions::default());
+        _ = build_tls_backend(&options, TlsOptions::builder_rustls().build());
     }
 
     #[test]
-    #[cfg(feature = "rustls")]
     #[cfg_attr(miri, ignore = "rustls crypto provider initialization is covered by native TLS tests")]
     fn custom_verifier_uses_default_crypto_provider() {
+        let provider_seen = Arc::new(Mutex::new(None));
         let tls = TlsOptions::builder_rustls()
-            .server_certificate_verifier(|_| Arc::new(RejectHandshake))
+            .server_certificate_verifier({
+                let provider_seen = Arc::clone(&provider_seen);
+                move |provider| {
+                    *provider_seen.lock().unwrap() = Some(provider);
+                    Arc::new(RejectHandshake)
+                }
+            })
             .build();
 
         let backend = build_tls_backend(&TransportOptions::default(), tls);
 
-        assert!(matches!(backend, TlsBackend::Rustls(_)));
+        let TlsBackend::Rustls(config) = backend else {
+            panic!("explicit rustls options must select the rustls backend");
+        };
+        let provider = provider_seen.lock().unwrap().clone().unwrap();
+        let expected = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(format!("{provider:?}"), format!("{expected:?}"));
+        assert!(Arc::ptr_eq(&provider, config.crypto_provider()));
     }
 
     #[test]
-    #[cfg(feature = "rustls")]
     #[cfg_attr(miri, ignore = "rustls crypto provider initialization uses aws-lc-rs foreign functions")]
     fn custom_crypto_provider_uses_default_verifier() {
         let mut provider = rustls::crypto::aws_lc_rs::default_provider();
@@ -212,7 +209,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "rustls")]
     #[expect(
         clippy::assertions_on_result_states,
         reason = "the test contract requires the build to panic after catching it"
@@ -242,7 +238,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "rustls")]
     #[expect(
         clippy::assertions_on_result_states,
         reason = "the test contract requires the build to panic after catching it"
@@ -270,11 +265,9 @@ mod tests {
     }
 
     /// Rejects handshakes so TLS configuration tests never depend on a peer.
-    #[cfg(feature = "rustls")]
     #[derive(Debug)]
     struct RejectHandshake;
 
-    #[cfg(feature = "rustls")]
     impl ServerCertVerifier for RejectHandshake {
         fn verify_server_cert(
             &self,

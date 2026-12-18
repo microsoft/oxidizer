@@ -24,9 +24,9 @@
 //! The bundled Tokio transport reports `"tokio"` for `fetch.runtime`, `"hyper"` for
 //! `fetch.transport` and `"tokio"` for `fetch.io`. The bundled Arty transport reports `"arty"`,
 //! `"hyper"` and `"mio"`. Fake clients report `"fake"` for all three values. Custom clients report
-//! the values passed to [`custom::create_builder`](crate::custom::create_builder). Transports
-//! receive all four attributes in [`CustomContext`](crate::custom::CustomContext) for their own
-//! events.
+//! the values in [`TelemetryLabels`](crate::custom::TelemetryLabels) passed to
+//! [`custom::create_builder`](crate::custom::create_builder). Transports receive all four
+//! attributes in [`CustomContext`](crate::custom::CustomContext) for their own events.
 //!
 //! # Request telemetry
 //!
@@ -52,7 +52,8 @@
 //!
 //! # Connection telemetry
 //!
-//! Bundled transports emit these events for each connection.
+//! The Hyper transport used by the bundled Tokio and Arty integrations emits these events for each
+//! connection.
 //!
 //! | Event | Severity | Message | Emitted when | Metric |
 //! |-------|----------|---------|--------------|--------|
@@ -62,7 +63,7 @@
 //! | `http.client.connection.abandoned` | Warn | `server connection abandoned` | The connection setup is dropped before its result, for example because an outer timeout passed | [`http.client.connection.setup.duration`](#httpclientconnectionsetupduration) |
 //! | `http.client.connection.closed` | Debug | `connection closed` | A connection is closed (the underlying stream is dropped) | [`http.client.connection.duration`](#httpclientconnectionduration) |
 //!
-//! Bundled transports do not emit `http.client.connection.abandoned` or
+//! The Hyper transport does not emit `http.client.connection.abandoned` or
 //! `http.client.connection.closed` events during panic unwinding.
 //!
 //! The events have these fields:

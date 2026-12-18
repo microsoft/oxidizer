@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use bytesbuf::mem::OpaqueMemory;
-use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
+use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
 use fetch::{HttpClient, HttpClientBuilder};
 use observed::Sink;
 use thread_aware::ThreadAware;
@@ -128,9 +128,11 @@ pub(crate) mod sealed {
 
 fn create_builder_with_bindings(deps: WinHttpDeps, bindings: BindingsFacade) -> HttpClientBuilder {
     create_builder(
-        "winhttp",
-        "winhttp",
-        "winhttp",
+        TelemetryLabels {
+            runtime: "winhttp".into(),
+            transport: "winhttp".into(),
+            io: "winhttp".into(),
+        },
         move |context| create_handler(context, bindings.clone()),
         Isolation::Isolated,
         into_custom_deps(deps),

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
-use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
+use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
 use fetch::fake::{FakeDeps, FakeHandler};
 use fetch::pipeline::RecoveryMode;
 use fetch::{HttpClient, HttpClientBuilder, HttpResponseBuilder};
@@ -212,9 +212,11 @@ fn custom_transport_names_reach_request_events() {
         extras: (),
     };
     let client = create_builder(
-        "my-runtime",
-        "my-custom",
-        "my-io",
+        TelemetryLabels {
+            runtime: "my-runtime".into(),
+            transport: "my-custom".into(),
+            io: "my-io".into(),
+        },
         |_: CustomContext| FakeHandler::from(StatusCode::OK),
         Isolation::Shared,
         deps,
@@ -240,9 +242,11 @@ fn custom_transport_gets_client_attributes() {
         extras: (),
     };
     let client = create_builder(
-        "my-runtime",
-        "my-custom",
-        "my-io",
+        TelemetryLabels {
+            runtime: "my-runtime".into(),
+            transport: "my-custom".into(),
+            io: "my-io".into(),
+        },
         move |context: CustomContext| {
             recorded
                 .lock()

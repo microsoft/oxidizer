@@ -12,26 +12,86 @@
 testing_aids::init_tracing!();
 
 use std::fmt::Debug;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arty::task::Context;
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch::arty::ArtyDeps;
-use fetch::{HttpClient, StatusCode};
+use fetch::tls::TlsOptions;
+use fetch::{HttpClient, StatusCode, Version};
 use observed::Sink;
 use observed_testing::{CapturedEvent, TEST_ID, test_emitter};
+use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
+use rustls::client::WebPkiServerVerifier;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
+use thread_aware::ThreadAware;
 
-assert_impl_all!(ArtyDeps: Clone, Debug, Send, Sync, Unpin);
-// `ArtyDeps` exposes `Clock`, `Scheduler`, `OpaqueMemory`, and `Sink` as public fields; those
-// types hold interior mutability (`UnsafeCell`) or erased trait objects without unwind-safety
-// bounds, so `ArtyDeps` intentionally does not implement `UnwindSafe` or `RefUnwindSafe`.
-assert_not_impl_any!(ArtyDeps: Copy, RefUnwindSafe, UnwindSafe);
+/// Gives a loopback worker enough time to start and finish under load.
+const WORKER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bounds a complete handshake and header exchange while allowing loaded workers to progress.
+const MAX_EXCHANGE_DURATION: Duration = Duration::from_secs(10);
+/// Limits scripted request headers so a peer cannot grow the fixture buffer without bound.
+const MAX_REQUEST_HEADER_BYTES: usize = 64 * 1_024;
+/// Limits cleanup polling latency without consuming meaningful CPU time.
+const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+assert_impl_all!(ArtyDeps: Clone, Debug, ThreadAware, Send, Sync, Unpin);
+// The caller-supplied memory provider and Arty runtime context determine unwind safety.
+assert_not_impl_any!(ArtyDeps: Copy, UnwindSafe, RefUnwindSafe);
+
+/// Enforces one absolute deadline across every socket read and write.
+struct DeadlineStream {
+    /// Carries the accepted connection whose operation timeout is updated before each operation.
+    inner: TcpStream,
+    /// Defines the end of the complete TLS and HTTP exchange budget.
+    deadline: Instant,
+}
+
+impl DeadlineStream {
+    /// Wraps an accepted socket with a fresh complete-exchange deadline.
+    fn new(inner: TcpStream) -> Self {
+        Self {
+            inner,
+            deadline: Instant::now().checked_add(MAX_EXCHANGE_DURATION).unwrap(),
+        }
+    }
+
+    /// Returns the positive time left before the complete exchange must stop.
+    fn remaining(&self) -> io::Result<Duration> {
+        match self.deadline.checked_duration_since(Instant::now()) {
+            Some(remaining) if !remaining.is_zero() => Ok(remaining),
+            _ => Err(io::Error::from(io::ErrorKind::TimedOut)),
+        }
+    }
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let timeout = self.remaining()?;
+        self.inner.set_read_timeout(Some(timeout))?;
+        self.inner.read(buf)
+    }
+}
+
+impl Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let timeout = self.remaining()?;
+        self.inner.set_write_timeout(Some(timeout))?;
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let timeout = self.remaining()?;
+        self.inner.set_write_timeout(Some(timeout))?;
+        self.inner.flush()
+    }
+}
 
 #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and Mio I/O setup")]
 #[arty::test]
@@ -45,13 +105,12 @@ async fn public_constructors_build_clients(context: Context) {
 #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and Mio I/O setup")]
 #[arty::test]
 async fn explicit_dependencies_build_clients(context: Context) {
-    let deps = ArtyDeps {
-        clock: context.clock().clone(),
-        scheduler: context.scheduler().clone(),
-        io: context.io().clone(),
-        memory: OpaqueMemory::new(GlobalPool::new()),
-        sink: Sink::noop(),
-    };
+    let mut deps = ArtyDeps::from_context(&context, OpaqueMemory::new(GlobalPool::new()), Sink::noop());
+    deps.clock = context.clock().clone();
+    deps.memory = OpaqueMemory::new(GlobalPool::new());
+    deps.sink = Sink::noop();
+    _ = deps.scheduler();
+    _ = deps.io();
     let _client = HttpClient::new_arty(deps);
 }
 
@@ -67,7 +126,7 @@ async fn arty_transport_sends_request_and_emits_client_telemetry(context: Contex
         .name("books_client")
         .insecure_allow_http()
         // The scripted loopback peer implements HTTP/1.1 only.
-        .supported_http_versions(&[http::Version::HTTP_11])
+        .supported_http_versions(&[Version::HTTP_11])
         .build();
 
     let response = client.get(format!("http://{}/books", server.address())).fetch().await.unwrap();
@@ -96,6 +155,31 @@ async fn arty_transport_sends_request_and_emits_client_telemetry(context: Contex
     }
 }
 
+#[cfg_attr(miri, ignore = "native tests cover OS sockets, Mio I/O, and rustls initialization")]
+#[arty::test]
+async fn arty_rustls_https_round_trip(context: Context) {
+    let server = LoopbackTlsServer::start();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(server.root().clone()).unwrap();
+    let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+        .build()
+        .unwrap();
+    let tls = TlsOptions::builder_rustls()
+        .crypto_provider(provider)
+        .server_certificate_verifier(move |_| Arc::clone(&verifier) as Arc<_>)
+        .build();
+    let client = HttpClient::builder_arty(&context)
+        .tls_options(tls)
+        .supported_http_versions(&[Version::HTTP_11])
+        .build();
+
+    let response = client.get(format!("https://{}/secure", server.address())).fetch().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.into_body().into_text().await.unwrap(), "secure");
+    server.join();
+}
+
 #[cfg_attr(miri, ignore = "native tests cover OS sockets, Mio I/O, and platform TLS initialization")]
 #[arty::test(workers = 2)]
 async fn relocated_arty_client_initializes_destination_worker_io(context: Context) {
@@ -111,7 +195,7 @@ async fn relocated_arty_client_initializes_destination_worker_io(context: Contex
     let (sink, processor) = test_emitter(TEST_ID);
     let client = HttpClient::builder_arty(ArtyDeps::from_context(&context, GlobalPool::new(), sink))
         .insecure_allow_http()
-        .supported_http_versions(&[http::Version::HTTP_11])
+        .supported_http_versions(&[Version::HTTP_11])
         .build();
     let uri = format!("http://{}/relocated", server.address());
     let source_worker_id = format!("{:?}", context.thread().id());
@@ -160,13 +244,13 @@ struct LoopbackServer {
 
 /// Shares cleanup state between `serve_one` and [`LoopbackServer::drop`] under a `Mutex`.
 ///
-/// Holding the lock prevents the worker from storing a socket or starting a read after `Drop`
-/// sets `stopped`. This ensures that `Drop` either shuts down an active socket or wakes `accept`
-/// cleanly.
+/// The lock serializes socket registration with cleanup. Once cleanup sets `stopped`, a worker
+/// cannot register a socket. Cleanup either takes a previously registered clone and shuts it down
+/// outside the lock or leaves the bounded `accept` loop to observe `stopped`.
 struct LoopbackState {
-    /// Stops a worker that wakes from `accept` during cleanup from beginning a request read.
+    /// Prevents a worker from registering a socket after cleanup begins.
     stopped: bool,
-    /// Holds a clone of the accepted client socket so `Drop` can interrupt a request read.
+    /// Holds a clone of the accepted client socket so cleanup can interrupt request I/O.
     connection: Option<TcpStream>,
 }
 
@@ -177,6 +261,7 @@ impl LoopbackServer {
     /// `response`.
     fn start(expected_request_line: &'static [u8], response: &'static [u8]) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(LoopbackState {
             stopped: false,
@@ -212,26 +297,18 @@ impl Drop for LoopbackServer {
             return;
         };
 
-        if thread.is_finished() {
-            _ = thread.join();
-            return;
-        }
-
         let Ok(mut state) = self.state.lock() else {
             return;
         };
         state.stopped = true;
-        if let Some(connection) = state.connection.take() {
-            _ = connection.shutdown(Shutdown::Both);
-            drop(state);
-            _ = thread.join();
-            return;
-        }
+        let connection = state.connection.take();
         drop(state);
 
-        // A successful loopback connection wakes a worker blocked in `accept`.
-        // If it fails, detach rather than risk hiding the original test failure.
-        if TcpStream::connect(self.address).is_ok() {
+        if let Some(connection) = connection {
+            _ = connection.shutdown(Shutdown::Both);
+        }
+
+        if !thread::panicking() && thread.is_finished() {
             _ = thread.join();
         }
     }
@@ -242,8 +319,7 @@ impl Drop for LoopbackServer {
 /// The worker verifies that the request starts with `expected_request_line`, writes and flushes
 /// `response`, and exits.
 ///
-/// The socket read timeout is a last-chance watchdog for unexpected cleanup delays, not a normal
-/// request deadline.
+/// The exchange applies one deadline and header-size cap to every socket operation.
 fn serve_one(listener: &TcpListener, state: &Mutex<LoopbackState>, expected_request_line: &[u8], response: &[u8]) {
     /// Clears the shared socket clone when `serve_one` returns or unwinds.
     ///
@@ -260,30 +336,183 @@ fn serve_one(listener: &TcpListener, state: &Mutex<LoopbackState>, expected_requ
         }
     }
 
-    let (stream, _) = listener.accept().unwrap();
+    let Some((stream, _)) = accept_one(listener, state).unwrap() else {
+        return;
+    };
+    stream.set_nonblocking(false).unwrap();
+    // Clone before taking the state lock so a socket duplication panic cannot poison it.
+    let connection = stream.try_clone().unwrap();
     let Ok(mut state_guard) = state.lock() else {
         return;
     };
     if state_guard.stopped {
         return;
     }
-    // A cloned socket lets fallback cleanup interrupt a read without taking ownership
-    // of the stream used by the server worker.
-    state_guard.connection = Some(stream.try_clone().unwrap());
+    state_guard.connection = Some(connection);
     let _clear_connection = ClearConnection { state };
     drop(state_guard);
 
-    // This is a last-chance watchdog, not a request deadline. Normal requests complete locally.
-    stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let mut stream = DeadlineStream::new(stream);
+    exchange(&mut stream, expected_request_line, response);
+}
 
-    let mut stream = stream;
+/// Accepts one connection, polling until it arrives, cleanup starts, or the worker deadline.
+fn accept_one(listener: &TcpListener, state: &Mutex<LoopbackState>) -> io::Result<Option<(TcpStream, SocketAddr)>> {
+    let deadline = Instant::now().checked_add(WORKER_TIMEOUT).unwrap();
+
+    loop {
+        match listener.accept() {
+            Ok(connection) => return Ok(Some(connection)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let stopped = state.lock().is_ok_and(|state| state.stopped);
+                if stopped {
+                    return Ok(None);
+                }
+                assert!(Instant::now() < deadline, "loopback fixture accept timed out");
+                thread::sleep(ACCEPT_POLL_INTERVAL);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Runs a one-shot rustls HTTPS/1.1 loopback server.
+struct LoopbackTlsServer {
+    address: SocketAddr,
+    root: CertificateDer<'static>,
+    state: Arc<Mutex<LoopbackState>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl LoopbackTlsServer {
+    /// Generates an ephemeral RSA self-signed certificate for the loopback address.
+    fn start() -> Self {
+        let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
+        let certificate = CertificateParams::new(["127.0.0.1".to_owned()]).unwrap().self_signed(&key).unwrap();
+        let root = certificate.der().clone();
+        let private_key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der()));
+        let mut configuration = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![root.clone()], private_key)
+            .unwrap();
+        configuration.alpn_protocols = vec![b"http/1.1".to_vec()];
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(LoopbackState {
+            stopped: false,
+            connection: None,
+        }));
+        let thread = thread::spawn({
+            let state = Arc::clone(&state);
+            move || serve_one_tls(&listener, &state, configuration)
+        });
+
+        Self {
+            address,
+            root,
+            state,
+            thread: Some(thread),
+        }
+    }
+
+    /// Returns the bound loopback endpoint for the HTTPS client.
+    fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// Returns the self-signed certificate that the client must trust.
+    fn root(&self) -> &CertificateDer<'static> {
+        &self.root
+    }
+
+    /// Waits for the TLS worker and propagates a server failure.
+    fn join(mut self) {
+        let thread = self.thread.take();
+        thread.unwrap().join().unwrap();
+    }
+}
+
+impl Drop for LoopbackTlsServer {
+    fn drop(&mut self) {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        state.stopped = true;
+        let connection = state.connection.take();
+        drop(state);
+
+        if let Some(connection) = connection {
+            _ = connection.shutdown(Shutdown::Both);
+        }
+
+        if !thread::panicking() && thread.is_finished() {
+            _ = thread.join();
+        }
+    }
+}
+
+/// Accepts one HTTPS connection, verifies its request, and writes a fixed response.
+fn serve_one_tls(listener: &TcpListener, state: &Mutex<LoopbackState>, configuration: rustls::ServerConfig) {
+    /// Clears the registered clone after the worker releases the accepted socket.
+    struct ClearConnection<'a> {
+        state: &'a Mutex<LoopbackState>,
+    }
+
+    impl Drop for ClearConnection<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut state) = self.state.lock() {
+                state.connection = None;
+            }
+        }
+    }
+
+    let Some((stream, _)) = accept_one(listener, state).unwrap() else {
+        return;
+    };
+    stream.set_nonblocking(false).unwrap();
+    // Clone before taking the state lock so a socket duplication panic cannot poison it.
+    let connection = stream.try_clone().unwrap();
+    let Ok(mut state_guard) = state.lock() else {
+        return;
+    };
+    if state_guard.stopped {
+        return;
+    }
+    state_guard.connection = Some(connection);
+    let _clear_connection = ClearConnection { state };
+    drop(state_guard);
+
+    let connection = rustls::ServerConnection::new(Arc::new(configuration)).unwrap();
+    let stream = DeadlineStream::new(stream);
+    let mut stream = rustls::StreamOwned::new(connection, stream);
+    exchange(
+        &mut stream,
+        b"GET /secure HTTP/1.1\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecure",
+    );
+}
+
+/// Exchanges one complete HTTP request and fixed response under a single deadline.
+fn exchange(stream: &mut (impl Read + Write), expected_request_line: &[u8], response: &[u8]) {
     let mut request = Vec::new();
     let mut buffer = [0; 1_024];
+
     while !request.windows(4).any(|window| window == b"\r\n\r\n") {
         let length = stream.read(&mut buffer).unwrap();
-        if length == 0 {
-            return;
-        }
+        assert_ne!(length, 0);
+        assert!(
+            request.len().saturating_add(length) <= MAX_REQUEST_HEADER_BYTES,
+            "loopback fixture request headers exceeded the size limit"
+        );
         request.extend_from_slice(&buffer[..length]);
     }
 

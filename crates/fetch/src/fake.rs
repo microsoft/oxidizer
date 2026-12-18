@@ -16,7 +16,7 @@ use observed::Sink;
 use thread_aware::ThreadAware;
 use tick::{Clock, ClockControl};
 
-use crate::custom::{CustomContext, CustomDeps, Isolation};
+use crate::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels};
 use crate::handlers::TransportHandler;
 use crate::{HttpClient, HttpClientBuilder};
 
@@ -95,9 +95,11 @@ impl HttpClient {
 
         // Pass FakeHandler through CustomDeps::extras and clone it for each pool slot.
         Self::builder_custom_internal(
-            crate::constants::FAKE_RUNTIME_NAME,
-            crate::constants::FAKE_TRANSPORT_NAME,
-            crate::constants::FAKE_IO_NAME,
+            TelemetryLabels {
+                runtime: crate::constants::FAKE_RUNTIME_NAME.into(),
+                transport: crate::constants::FAKE_TRANSPORT_NAME.into(),
+                io: crate::constants::FAKE_IO_NAME.into(),
+            },
             move |cx: CustomContext<FakeHandler>| TransportHandler::new(cx.extras),
             Isolation::Shared,
             CustomDeps {

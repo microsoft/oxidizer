@@ -134,14 +134,10 @@
 //!
 //! The getting-started program uses `ohno::AppError` as its application-level error. Enable
 //! `ohno`'s `app-err` feature in the application dependency.
-#![cfg_attr(
-    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "[`HttpClient::new_arty`] and `From<&Context>` are for examples and demos. They create an instance-local memory pool and disable telemetry. Production services should provide application-owned memory and telemetry through [`ArtyDeps::from_context`](arty::ArtyDeps::from_context), then call [`HttpClient::builder_arty`]:"
-)]
-#![cfg_attr(
-    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "`HttpClient::new_arty` and `From<&Context>` are for examples and demos. They create an instance-local memory pool and disable telemetry. Production services should provide application-owned memory and telemetry through `ArtyDeps::from_context`, then call `HttpClient::builder_arty`. Enable `arty` and a TLS backend to use these APIs:"
-)]
+//!
+//! `HttpClient::new_arty(&context)` is for examples and demos. It creates an instance-local memory
+//! pool and disables telemetry. Production services should provide application-owned memory and
+//! telemetry through `ArtyDeps::from_context`, then call `HttpClient::builder_arty`:
 //!
 //! ```rust,no_run
 //! # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
@@ -782,14 +778,16 @@
 //! fetch = { version = "*", features = ["native-tls", "arty"] }
 //! ```
 //!
-//! If both TLS backends are enabled:
+//! If both TLS backends are enabled, rustls is the default. To select a backend for one client, use
+//! `TlsOptions::builder_rustls()` when the `rustls` feature is enabled or
+//! `TlsOptions::builder_native_tls()` when the `native-tls` feature is enabled.
 #![cfg_attr(
-    all(any(feature = "rustls", test), any(feature = "native-tls", test)),
-    doc = "Use [`TlsOptions::builder_rustls`](tls::TlsOptions::builder_rustls) or [`TlsOptions::builder_native_tls`](tls::TlsOptions::builder_native_tls) to select a backend for each client."
+    feature = "rustls",
+    doc = "[`TlsOptions::builder_rustls`](tls::TlsOptions::builder_rustls) selects rustls explicitly."
 )]
 #![cfg_attr(
-    not(all(any(feature = "rustls", test), any(feature = "native-tls", test))),
-    doc = "Use `TlsOptions::builder_rustls` or `TlsOptions::builder_native_tls` to select a backend for each client. These builders are available when the `rustls` and `native-tls` features are enabled."
+    feature = "native-tls",
+    doc = "[`TlsOptions::builder_native_tls`](tls::TlsOptions::builder_native_tls) selects native TLS explicitly."
 )]
 //!
 //! # Automatic Response Decompression
