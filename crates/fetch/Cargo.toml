@@ -156,9 +156,10 @@ tower-service = { workspace = true, optional = true }
 # external
 alloc_tracker = { workspace = true }
 # internal
-anyspawn = { path = "../anyspawn", features = ["tokio"] }
+anyspawn = { path = "../anyspawn", features = ["arty", "tokio"] }
 argh = { workspace = true }
 arty = { path = "../arty", features = ["macros", "rt", "test-util"] }
+arty_mio = { path = "../arty_mio" }
 benchmarking = { path = "../benchmarking" }
 bytes = { workspace = true }
 compressors = { path = "../compressors", features = [
@@ -173,6 +174,7 @@ ctor = { workspace = true, features = ["proc_macro"] }
 data_privacy = { path = "../data_privacy" }
 fastrand = { workspace = true }
 fetch_hyper = { path = "../fetch_hyper", features = ["rustls", "native-tls"] }
+fetch_mio = { path = "../fetch_mio" }
 fetch_tls = { path = "../fetch_tls", features = ["rustls", "native-tls"] }
 future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["executor", "std"] }
