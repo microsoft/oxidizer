@@ -45,11 +45,11 @@ const SNMALLOC_STEPS: &[usize] = &[1024, 1280, 4096, 5120, 16_384, 20_480, 65_53
 
 /// Intrusive ref-counted header for pooled memory rings.
 ///
-/// External I/O rings (such as `RecvPool`, `RioRecvRing`, `IoRing`, or `io_uring`
-/// `PBUF_RING`) can embed `RawBlockHeader` in a preallocated slot table and construct
-/// zero-allocation [`BytesBuf`](crate::BytesBuf) or [`BytesView`](crate::BytesView)
-/// instances via [`BytesBuf::from_raw_header_mut`](crate::BytesBuf::from_raw_header_mut)
-/// and [`BytesView::from_raw_header`](crate::BytesView::from_raw_header).
+/// External buffer pools and I/O rings can embed `RawBlockHeader` in a preallocated
+/// slot table and construct zero-allocation [`BytesBuf`](crate::BytesBuf) or
+/// [`BytesView`](crate::BytesView) instances via
+/// [`BytesBuf::from_raw_header_mut`](crate::BytesBuf::from_raw_header_mut) and
+/// [`BytesView::from_raw_header`](crate::BytesView::from_raw_header).
 ///
 /// # Alignment
 ///

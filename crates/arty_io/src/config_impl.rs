@@ -11,10 +11,18 @@ const DEFAULT_SLAB_SLOT_COUNT: usize = 256;
 
 /// Selects which network I/O backend to use.
 ///
-/// The default is [`NetBackend::Auto`]:
-/// - **Windows**: Native Win32 IOCP (with Winsock RIO available via [`configure`](crate::config::configure)).
-/// - **Linux**: Native `io_uring` when supported at runtime, falling back to `epoll`.
-/// - **macOS / BSD**: `kqueue`.
+/// The default is [`NetBackend::Auto`], which selects the best available backend for the
+/// current platform.
+///
+/// # Platform notes
+///
+/// *Platform-specific behavior below is informational and may change in future releases.*
+///
+/// - **Windows**: [`NetBackend::Auto`] uses native Win32 IOCP; [`NetBackend::Rio`] selects
+///   Winsock Registered I/O; [`NetBackend::Readiness`] uses AFD readiness polling.
+/// - **Linux**: [`NetBackend::Auto`] uses native `io_uring` when permitted at runtime and
+///   falls back to `epoll` (`Readiness`).
+/// - **macOS / BSD**: [`NetBackend::Auto`] and [`NetBackend::Readiness`] use `kqueue`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum NetBackend {
@@ -22,8 +30,6 @@ pub enum NetBackend {
     #[default]
     Auto,
     /// Readiness-based I/O via `arty_mio`.
-    ///
-    /// Uses `epoll` on Linux, `kqueue` on macOS/BSD, and `AFD` on Windows.
     Readiness,
     /// Native Win32 IOCP completion-based networking.
     #[cfg(windows)]
@@ -41,14 +47,23 @@ pub enum NetBackend {
 }
 
 /// Selects which file I/O backend to use.
+///
+/// The default is [`FileBackend::Auto`], which selects the best available backend for the
+/// current platform.
+///
+/// # Platform notes
+///
+/// *Platform-specific behavior below is informational and may change in future releases.*
+///
+/// - **Windows**: [`FileBackend::Auto`] uses Windows 11 `IoRing` v3 when available and falls
+///   back to overlapped Win32 IOCP.
+/// - **Linux**: [`FileBackend::Auto`] uses `io_uring` when active and falls back to Arty's
+///   blocking pool.
+/// - **Other Unix**: [`FileBackend::Auto`] uses Arty's blocking pool.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum FileBackend {
     /// Automatically selects the best file backend for the OS.
-    ///
-    /// - **Windows**: Windows 11 `IoRing` v3 when available, falling back to overlapped Win32 IOCP.
-    /// - **Linux**: `io_uring` when active, falling back to Arty's blocking pool.
-    /// - **Other Unix**: Arty's blocking pool.
     #[default]
     Auto,
     /// Positioned file I/O offloaded to Arty's blocking pool.
@@ -60,7 +75,7 @@ pub enum FileBackend {
     Iocp,
     /// Native Windows 11 `IoRing` v3 file I/O.
     ///
-    /// Shares the runtime's pinned slab pool with Winsock RIO for disk-to-network zero-copy.
+    /// Shares the runtime's pinned slab pool for zero-copy disk-to-network transfers.
     #[cfg(windows)]
     IoRing,
     /// Native Linux `io_uring` file I/O.
@@ -69,6 +84,10 @@ pub enum FileBackend {
 }
 
 /// Controls unbuffered / direct-DMA file I/O.
+///
+/// # Platform notes
+///
+/// *Platform-specific behavior below is informational and may change in future releases.*
 ///
 /// Maps to `FILE_FLAG_NO_BUFFERING` on Windows and `O_DIRECT` on Unix.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -40,8 +40,7 @@ struct RecvPoolInner {
 /// to the pool.
 ///
 /// Because every slot lives inside the pool's single contiguous OS-pinned region,
-/// the same pool can back Winsock RIO, Windows `IoRing`, or Linux `io_uring`
-/// fixed buffers directly.
+/// the same pool can back kernel-registered fixed-buffer I/O directly.
 #[derive(Clone)]
 pub struct RecvPool {
     inner: Arc<RecvPoolInner>,

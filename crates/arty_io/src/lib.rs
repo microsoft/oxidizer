@@ -90,10 +90,7 @@ pub mod net {
     pub use crate::udp::{UdpSocket, UdpSocketBuilder};
 }
 
-/// Asynchronous positioned file I/O.
-///
-/// Supports Windows 11 `IoRing` v3, overlapped IOCP (including direct 4 KiB DMA),
-/// and Arty's blocking worker pool.
+/// Asynchronous positioned and sequential file I/O.
 pub mod fs {
     pub use crate::config_impl::DirectIo;
     pub use crate::file::{File, OpenOptions};

@@ -398,8 +398,8 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     ///
     /// Ensures [`remaining_capacity()`](Self::remaining_capacity) is at least `additional`,
     /// allocating any missing capacity from `alloc` (without requiring `alloc` to match `A`).
-    /// This allows transports (e.g. RIO or `io_uring`) to grow a caller's `BytesBuf<Global>`
-    /// directly from a pinned slab pool without changing the buffer's type.
+    /// This allows I/O transports to grow a caller's `BytesBuf<Global>` directly from a
+    /// registered slab pool without changing the buffer's type.
     ///
     /// # Panics
     ///
