@@ -185,12 +185,24 @@ required-features = ["benchmarking", "http", "headers-content-type", "headers-ne
 [[bench]]
 name = "http_headers_auth_cors_shapes"
 harness = false
-required-features = ["benchmarking", "http", "headers-authorization", "headers-content-length", "headers-cors"]
+required-features = [
+    "benchmarking",
+    "http",
+    "headers-authorization",
+    "headers-content-length",
+    "headers-cors",
+]
 
 [[bench]]
 name = "http_headers_conditional_range_shapes"
 harness = false
-required-features = ["benchmarking", "http", "headers-conditional", "headers-etag", "headers-range"]
+required-features = [
+    "benchmarking",
+    "http",
+    "headers-conditional",
+    "headers-etag",
+    "headers-range",
+]
 
 [[bench]]
 name = "http_headers_policy_shapes"
