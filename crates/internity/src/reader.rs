@@ -67,7 +67,6 @@ pub trait Reader: Sealed + Send + Sync {
     /// is handle order; for a reader from
     /// [`ThreadedLexicon::freeze`](crate::ThreadedLexicon::freeze) it is grouped by
     /// shard.
-    #[must_use]
     fn iter(&self) -> Box<dyn Iterator<Item = (Sym, &str)> + '_>;
 
     /// Resolves a handle to its string.

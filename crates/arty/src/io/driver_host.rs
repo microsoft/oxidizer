@@ -129,7 +129,6 @@ pub(crate) enum ContextLookup<C, F> {
 // Public I/O access cannot manually install hosts or inspect their primary-driver bookkeeping.
 mod tests {
     use std::cell::Cell;
-    use std::error::Error as _;
 
     use arty_executor::Executor;
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions};
