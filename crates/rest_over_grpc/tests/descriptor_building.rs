@@ -261,20 +261,20 @@ fn request_field_conflicts_are_checked_per_message_for_both_spellings() {
     decode("other", "bookid").unwrap();
     let error = decode("other", "options.genre").unwrap_err();
     assert!(error.is_request_field_conflict(), "{error}");
-    assert!(
-        error
-            .to_string()
-            .contains("JSON name `options.genre` of field `demo.api.Nested.other` contains the query path separator `.`"),
-        "{error}"
+    assert_eq!(
+        error.to_string(),
+        "RPC `demo.api.BookService.GetBook` has conflicting request fields: JSON name `options.genre` of field `demo.api.Nested.other` contains the query path separator `.`"
     );
     for (name, json_name, key) in [("other", "book_Id", "bookId"), ("record_Key", "other", "recordKey")] {
         let error = decode(name, json_name).unwrap_err();
         assert!(!error.is_malformed(), "{error}");
         assert!(error.is_request_field_conflict(), "{error}");
-        let detail = error.to_string();
-        for expected in ["GetBook", "demo.api.Nested", "book_id", name, key] {
-            assert!(detail.contains(expected), "{detail}");
-        }
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "RPC `demo.api.BookService.GetBook` has conflicting request fields: fields `book_id` and `{name}` on request message `demo.api.Nested` both normalize to `{key}`"
+            )
+        );
     }
 }
 

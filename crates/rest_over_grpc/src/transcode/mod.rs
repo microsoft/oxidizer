@@ -80,26 +80,30 @@ use crate::path::{MAX_QUERY_BYTES, MAX_QUERY_KEY_BYTES, MAX_QUERY_PAIRS};
 /// # Ok::<(), rest_over_grpc::codegen_helpers::TranscodeError>(())
 /// ```
 pub fn decode_request<T: DeserializeOwned>(query: &[(&str, &str)], body: &[u8], body_kind: RequestBodyKind) -> Result<T, TranscodeError> {
-    decode_request_with_enums(query, body, body_kind, |_, _| None)
+    decode_request_with_fields(query, body, body_kind, |_, _| None, |_, _, _| None)
 }
 
-/// Decodes a request with a generated lookup for enum names that resemble floats.
+/// Decodes a request with generated lookups for nested fields and enum names.
+///
+/// Starting at message zero, `child` returns the next message ID and whether
+/// its keys are literal map keys. Unknown fields retain message alias matching.
 ///
 /// # Errors
 ///
 /// Returns the same errors as [`decode_request`].
-pub fn decode_request_with_enums<T: DeserializeOwned>(
+pub fn decode_request_with_fields<T: DeserializeOwned>(
     query: &[(&str, &str)],
     body: &[u8],
     body_kind: RequestBodyKind,
-    enum_number: impl Fn(&str, &str) -> Option<i32> + Copy,
+    child: fn(usize, &str) -> Option<(usize, bool)>,
+    enum_number: fn(usize, &str, &str) -> Option<i32>,
 ) -> Result<T, TranscodeError> {
     validate_query_budget(query)?;
     if let Some(result) = try_decode_fast(&body_kind, query, body) {
         return result;
     }
 
-    if let Some(result) = overlay::try_decode_overlay(&body_kind, query, body, enum_number) {
+    if let Some(result) = overlay::try_decode_overlay(&body_kind, query, body, overlay::QueryLookup { child, enum_number }) {
         return result;
     }
 

@@ -41,7 +41,7 @@ use super::http_rule::HttpRule;
 use super::request_body::RequestBody;
 use super::response_body::ResponseBody;
 use super::service_definition::{ServiceDefinition, prost_snake_identifier, prost_type_identifier};
-use super::service_method::QueryEnums;
+use super::service_method::QueryFields;
 use crate::transcode::{is_special_float_name, normalized_key};
 
 /// Decodes every annotated service in `descriptor_set` into a
@@ -96,7 +96,7 @@ pub(crate) fn definitions_from_descriptor(
                 return Err(DescriptorError::streaming(method.full_name()));
             }
 
-            let query_enums = validate_query_fields(method.full_name(), &input)?;
+            let query_fields = validate_query_fields(method.full_name(), &input)?;
             let request_type = relative_type_path(input.full_name(), &package, options.extern_paths());
             let response_type = relative_type_path(output.full_name(), &package, options.extern_paths());
             let doc = method_leading_comment(&method);
@@ -127,7 +127,7 @@ pub(crate) fn definitions_from_descriptor(
                 .methods
                 .last_mut()
                 .expect("both registration paths append a method")
-                .query_enums = query_enums;
+                .query_fields = query_fields;
             has_methods = true;
         }
 
@@ -141,10 +141,10 @@ pub(crate) fn definitions_from_descriptor(
     Ok(definitions)
 }
 
-/// Check field names and collect enum mappings in one walk. Message IDs let
+/// Check field names and collect map and enum metadata in one walk. Message IDs let
 /// recursive and shared child types reuse the same mappings.
-fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryEnums, DescriptorError> {
-    let mut table = QueryEnums::default();
+fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFields, DescriptorError> {
+    let mut table = QueryFields::default();
     let mut messages = VecDeque::from([input.clone()]);
     let mut ids = HashMap::from_iter([(input.full_name().to_owned(), 0)]);
     while let Some(message) = messages.pop_front() {
@@ -187,7 +187,7 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryEn
                         messages.push_back(child);
                         next_id
                     });
-                    table.messages.extend(names.map(|name| (id, name, child_id)));
+                    table.messages.extend(names.map(|name| (id, name, child_id, field.is_map())));
                 }
                 Kind::Enum(enumeration) => {
                     for value in enumeration.values() {
@@ -929,24 +929,24 @@ mod tests {
             );
             let descriptor = compile_descriptor("choices", &source, true);
             let services = ServiceDefinition::from_fds(&descriptor, &opts()).unwrap();
-            let table = &services[0].methods[0].query_enums;
+            let table = &services[0].methods[0].query_fields;
             assert_eq!(
                 table.messages,
                 if expected {
                     vec![
-                        (0, Some("child_node".into()), 1),
-                        (0, Some("childNode".into()), 1),
-                        (0, Some("entries".into()), 2),
-                        (0, Some("labels".into()), 3),
-                        (1, Some("next".into()), 1),
-                        (2, None, 1),
+                        (0, Some("child_node".into()), 1, false),
+                        (0, Some("childNode".into()), 1, false),
+                        (0, Some("entries".into()), 2, true),
+                        (0, Some("labels".into()), 3, true),
+                        (1, Some("next".into()), 1, false),
+                        (2, None, 1, false),
                     ]
                 } else {
                     vec![
-                        (0, Some("entries".into()), 1),
-                        (0, Some("labels".into()), 2),
-                        (1, None, 3),
-                        (3, Some("next".into()), 3),
+                        (0, Some("entries".into()), 1, true),
+                        (0, Some("labels".into()), 2, true),
+                        (1, None, 3, false),
+                        (3, Some("next".into()), 3, false),
                     ]
                 }
             );
@@ -980,11 +980,33 @@ mod tests {
             true,
         );
         let code = generated(&descriptor, &opts());
-        assert!(code.contains("(0usize , path)"), "{code}");
-        assert!(code.contains("\"NAN\""));
-        assert!(!code.contains("path . split"));
+        assert!(code.contains("(0usize , \"genre\" , \"NAN\")"), "{code}");
+        assert!(!code.contains("match (message , field)"));
         let ordinary = generated(&valid_descriptor(), &opts());
         assert!(!ordinary.contains("match (message , field , value)"));
+        assert!(!ordinary.contains("match (message , field)"));
+    }
+
+    #[test]
+    fn nested_lookup_is_generated_for_either_maps_or_ambiguous_enums() {
+        for (field, needs_lookup) in [("map<string, string> labels", true), ("Choice genre", true), ("string name", false)] {
+            let source = format!(
+                r#"
+                syntax = "proto3";
+                import "google/api/annotations.proto";
+                enum Choice {{ DEFAULT = 0; NAN = 1; }}
+                message Entry {{ {field} = 1; }}
+                message Request {{ Entry entry = 1; }}
+                service Books {{ rpc Get(Request) returns (Request) {{ option (google.api.http) = {{ get: "/books" }}; }} }}
+            "#
+            );
+            let code = generated(&compile_descriptor("nested_lookup", &source, true), &opts());
+            assert_eq!(
+                code.contains(r#"(0usize , "entry") => :: core :: option :: Option :: Some ((1usize , false))"#),
+                needs_lookup,
+                "{field}: {code}"
+            );
+        }
     }
 
     /// Concatenates generated code with the default code-generation options.
@@ -2081,9 +2103,22 @@ mod tests {
             true,
         );
         let out = scratch_dir("compilefds-out");
-        compile_fds(&descriptor, &out).expect("descriptor compiles and writes");
-        assert!(!fs::read(out.path().join("compilefds.rest.rs")).unwrap().is_empty());
-        assert!(!fs::read(out.path().join("transcoder.rest.rs")).unwrap().is_empty());
+        compile_fds(&descriptor, &out).unwrap();
+        let parse = |name| syn::parse_file(&fs::read_to_string(out.path().join(name)).unwrap()).unwrap();
+        let service = parse("compilefds.rest.rs");
+        let dispatcher = parse("transcoder.rest.rs");
+        assert!(
+            service
+                .items
+                .iter()
+                .any(|item| matches!(item, syn::Item::Trait(t) if t.ident == "OneShot"))
+        );
+        assert!(
+            dispatcher
+                .items
+                .iter()
+                .any(|item| matches!(item, syn::Item::Struct(s) if s.ident == "Transcoder"))
+        );
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
