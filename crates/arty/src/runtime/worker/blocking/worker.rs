@@ -5,7 +5,7 @@
 
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -135,6 +135,22 @@ impl JoinableThreadPool {
 
     // #[gamma::skip(fn_value.unit, parameter.default_shadow, tag = "timeout", reason = "Spawning zero blocking worker threads stalls tests that wait for a blocking callback to start.")]
     fn add_threads(&mut self, thread_count: usize, attachment_mode: AttachmentMode) {
+        self.add_threads_with(thread_count, attachment_mode, |name, stack_size, body| {
+            let mut builder = thread::Builder::new().name(name);
+            if let Some(stack_size) = stack_size {
+                builder = builder.stack_size(stack_size);
+            }
+            builder.spawn(body).expect("blocking worker thread creation must succeed")
+        });
+    }
+
+    // #[gamma::skip(fn_value.unit, parameter.default_shadow, tag = "timeout", reason = "Spawning zero blocking worker threads stalls tests that wait for a blocking callback to start.")]
+    fn add_threads_with(
+        &mut self,
+        thread_count: usize,
+        attachment_mode: AttachmentMode,
+        mut spawn: impl FnMut(String, Option<usize>, Box<dyn FnOnce() + Send + 'static>) -> thread::JoinHandle<()>,
+    ) {
         for worker_index in self.workers.len()..thread_count {
             let receiver = std::sync::Arc::clone(&self.receiver);
             let in_flight_count = Arc::clone(&self.in_flight_count);
@@ -142,12 +158,10 @@ impl JoinableThreadPool {
             let monitoring = self.monitoring.clone();
             let (attached_tx, attached_rx) = Self::attachment_channel(attachment_mode);
             let name = self.name.blocking_worker(worker_index);
-            let mut builder = thread::Builder::new().name(name);
-            if let Some(stack_size) = self.stack_size {
-                builder = builder.stack_size(stack_size);
-            }
-            let worker = builder
-                .spawn(move || {
+            let worker = spawn(
+                name,
+                self.stack_size,
+                Box::new(move || {
                     // #[gamma::skip(call.replace_with_default, stmt.delete_call, reason = "The reset changes nothing outside Linux, and blocking_threads_do_not_inherit_the_affinity_of_a_pinned_worker checks it on Linux.")]
                     reset_affinity();
                     let monitoring = monitoring.register_blocking();
@@ -182,8 +196,8 @@ impl JoinableThreadPool {
                     if let Some(monitoring) = monitoring {
                         monitoring.thread_stopped();
                     }
-                })
-                .expect("blocking worker thread creation must succeed");
+                }),
+            );
             if let Some(attached_rx) = attached_rx {
                 attached_rx.recv().expect("a blocking worker must attach before its pool starts");
             }
@@ -352,81 +366,40 @@ impl TaskCompletion<()> for DiscardInternalCompletion {
     fn cancelled(self, _cause: ShutdownCause) {}
 }
 
-/// Packed state bits for `Pool::growth_state`: low two bits store the phase, upper bits store the generation.
-const GROWTH_STATE_MASK: usize = 0b11;
-const GROWTH_STATE_IDLE: usize = 0;
-const GROWTH_STATE_SCHEDULING: usize = 1;
-const GROWTH_STATE_SCHEDULED: usize = 2;
-const GROWTH_GENERATION_STEP: usize = 4;
-
 /// Owns a scheduled blocking-pool growth slot from creation through completion or cancellation.
 ///
 /// If the target async worker detaches or cancels the internal growth task before it runs or
-/// finishes, dropping this guard resets the pool's growth state and reschedules growth if work
+/// finishes, dropping this guard resets `growth_scheduled` and reschedules growth if work
 /// is still queued.
 struct GrowthGuard {
     pool: Pool,
-    scheduling: usize,
-    scheduled: usize,
-    next_idle: usize,
     armed: bool,
 }
 
 impl GrowthGuard {
-    const fn new(pool: Pool, base: usize) -> Self {
-        Self {
-            pool,
-            scheduling: base.wrapping_add(GROWTH_STATE_SCHEDULING),
-            scheduled: base.wrapping_add(GROWTH_STATE_SCHEDULED),
-            next_idle: base.wrapping_add(GROWTH_GENERATION_STEP),
-            armed: true,
-        }
+    const fn new(pool: Pool) -> Self {
+        Self { pool, armed: true }
     }
 
     async fn drive(mut self, clock: &tick::Clock) {
-        let mut keep_running = true;
-        while keep_running {
+        loop {
             clock.delay(Pool::GROWTH_DELAY).await;
             self.pool.grow_if_overloaded();
             if !self.pool.needs_growth() {
-                self.pool.growth_state.store(self.next_idle, Ordering::SeqCst);
-                let next_scheduled = self.next_idle.wrapping_add(GROWTH_STATE_SCHEDULED);
-                if self.pool.needs_growth()
-                    && self
-                        .pool
-                        .growth_state
-                        .compare_exchange(self.next_idle, next_scheduled, Ordering::SeqCst, Ordering::SeqCst)
-                        .is_ok()
-                {
-                    self.scheduling = self.next_idle.wrapping_add(GROWTH_STATE_SCHEDULING);
-                    self.scheduled = next_scheduled;
-                    self.next_idle = self.next_idle.wrapping_add(GROWTH_GENERATION_STEP);
-                } else {
-                    keep_running = false;
-                }
+                self.pool.growth_scheduled.store(false, Ordering::SeqCst);
+                self.armed = false;
+                self.pool.schedule_growth();
+                return;
             }
         }
-        self.armed = false;
     }
 }
 
 impl Drop for GrowthGuard {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        if self
-            .pool
-            .growth_state
-            .compare_exchange(self.scheduled, self.next_idle, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
+        if self.armed {
+            self.pool.growth_scheduled.store(false, Ordering::SeqCst);
             self.pool.schedule_growth();
-        } else {
-            _ = self
-                .pool
-                .growth_state
-                .compare_exchange(self.scheduling, self.next_idle, Ordering::SeqCst, Ordering::SeqCst);
         }
     }
 }
@@ -436,7 +409,7 @@ pub(crate) struct Pool {
     inner: Arc<Mutex<Option<JoinableThreadPool>>>,
     identity: PoolIdentity,
     in_flight_count: Arc<AtomicUsize>,
-    growth_state: Arc<AtomicUsize>,
+    growth_scheduled: Arc<AtomicBool>,
     #[debug(ignore)]
     dispatcher: Arc<OnceLock<Weak<DispatcherCore>>>,
     max_thread_count: NonZeroUsize,
@@ -480,7 +453,7 @@ impl Pool {
             inner: Arc::new(Mutex::new(Some(thread_pool))),
             identity,
             in_flight_count,
-            growth_state: Arc::new(AtomicUsize::new(GROWTH_STATE_IDLE)),
+            growth_scheduled: Arc::new(AtomicBool::new(false)),
             dispatcher: Arc::new(OnceLock::new()),
             max_thread_count: max_thread_count.unwrap_or(Self::MAX_THREAD_COUNT_DEFAULT),
         }
@@ -559,55 +532,34 @@ impl Pool {
     /// Schedules delayed growth on an attached async worker's [`Clock`](tick::Clock), or falls back
     /// to immediate growth when the runtime has no attached async workers or no dispatcher.
     fn schedule_growth(&self) {
-        loop {
-            if !self.needs_growth() {
-                return;
-            }
-            let Some(dispatcher) = self.dispatcher.get().and_then(Weak::upgrade) else {
-                self.grow_if_overloaded();
-                return;
-            };
-            let current = self.growth_state.load(Ordering::SeqCst);
-            if current & GROWTH_STATE_MASK != GROWTH_STATE_IDLE {
-                return;
-            }
-            let scheduling = current.wrapping_add(GROWTH_STATE_SCHEDULING);
-            let scheduled = current.wrapping_add(GROWTH_STATE_SCHEDULED);
-            if self
-                .growth_state
-                .compare_exchange(current, scheduling, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-            {
-                return;
-            }
-            let guard = GrowthGuard::new(self.clone(), current);
-            let factory = RemoteFutureFactory::new(move |cx, tasks| {
+        if !self.needs_growth() {
+            return;
+        }
+        let Some(dispatcher) = self.dispatcher.get().and_then(Weak::upgrade) else {
+            self.grow_if_overloaded();
+            return;
+        };
+        if self.growth_scheduled.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        match dispatcher.spawn_internal(|| {
+            let guard = GrowthGuard::new(self.clone());
+            RemoteFutureFactory::new(move |cx, tasks| {
                 let clock = cx.clock().clone();
                 tasks
                     .task(TaskIdentity::from_location(std::panic::Location::caller()), async move {
                         guard.drive(&clock).await;
                     })
                     .register(DiscardInternalCompletion);
-            });
-            match dispatcher.spawn_internal(factory) {
-                InternalSpawn::Scheduled => {
-                    // Transition SCHEDULING -> SCHEDULED; if the worker already ran or dropped the
-                    // guard before `spawn_internal` returned, re-check `needs_growth()` in the loop.
-                    if self
-                        .growth_state
-                        .compare_exchange(scheduling, scheduled, Ordering::SeqCst, Ordering::SeqCst)
-                        .is_ok()
-                    {
-                        return;
-                    }
-                }
-                InternalSpawn::NoWorkers => {
-                    self.grow_if_overloaded();
-                    return;
-                }
-                InternalSpawn::ShuttingDown => {
-                    return;
-                }
+            })
+        }) {
+            InternalSpawn::Scheduled => {}
+            InternalSpawn::NoWorkers => {
+                self.growth_scheduled.store(false, Ordering::SeqCst);
+                self.grow_if_overloaded();
+            }
+            InternalSpawn::ShuttingDown => {
+                self.growth_scheduled.store(false, Ordering::SeqCst);
             }
         }
     }
@@ -1246,26 +1198,24 @@ mod tests {
     }
 
     #[test]
-    fn joinable_pool_preserves_configured_stack_size() {
-        let pool = JoinableThreadPool::new(
-            RuntimeName::default(),
-            Some(65_536),
-            0,
-            Arc::new(()),
-            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            crate::runtime::monitoring::LateWorkers::closed(),
-        );
-
-        assert_eq!(pool.stack_size, Some(65_536));
-        drop(pool);
-
+    fn blocking_pool_propagates_configured_stack_size_to_thread_spawner() {
         let wrapped = Pool::new(
             RuntimeName::default(),
             Some(65_536),
             None,
             crate::runtime::monitoring::LateWorkers::closed(),
         );
-        assert_eq!(wrapped.inner.lock_result().unwrap().as_ref().unwrap().stack_size, Some(65_536));
+        let mut observed = Vec::new();
+        wrapped.inner.lock_result().unwrap().as_mut().unwrap().add_threads_with(
+            1,
+            super::AttachmentMode::Detached,
+            |name, stack_size, _body| {
+                observed.push((name, stack_size));
+                thread::spawn(|| {})
+            },
+        );
+
+        assert_eq!(observed, vec![("arty-blocking-0".to_owned(), Some(65_536))]);
         wrapped.join();
     }
 
@@ -1333,10 +1283,7 @@ mod tests {
 
         blocking_pool.schedule_growth();
 
-        assert_eq!(
-            blocking_pool.growth_state.load(Ordering::SeqCst) & super::GROWTH_STATE_MASK,
-            super::GROWTH_STATE_IDLE
-        );
+        assert!(!blocking_pool.growth_scheduled.load(Ordering::SeqCst));
         assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 1);
         blocking_pool.join();
     }
@@ -1382,10 +1329,7 @@ mod tests {
 
         // Schedule delayed growth onto one of the attached workers without polling it.
         blocking_pool.schedule_growth();
-        assert_eq!(
-            blocking_pool.growth_state.load(Ordering::SeqCst) & super::GROWTH_STATE_MASK,
-            super::GROWTH_STATE_SCHEDULED
-        );
+        assert!(blocking_pool.growth_scheduled.load(Ordering::SeqCst));
 
         let (first_worker, first_rx, second_worker, second_rx) =
             if let Ok(cmd @ SystemCommand::SpawnInternal { .. }) = rx1.system_receiver().try_recv() {
@@ -1399,25 +1343,19 @@ mod tests {
             };
 
         // Detaching the first worker and dropping its unpolled growth task must reset
-        // `growth_state` and reschedule onto the remaining attached worker.
+        // `growth_scheduled` and reschedule onto the remaining attached worker.
         dispatcher.unregister(&first_worker);
         drop(first_rx);
-        assert_eq!(
-            blocking_pool.growth_state.load(Ordering::SeqCst) & super::GROWTH_STATE_MASK,
-            super::GROWTH_STATE_SCHEDULED
-        );
+        assert!(blocking_pool.growth_scheduled.load(Ordering::SeqCst));
         let rescheduled = second_rx.system_receiver().try_recv().unwrap();
         assert!(matches!(rescheduled, SystemCommand::SpawnInternal { .. }));
 
         // Detaching the last worker and dropping its unpolled growth task must reset
-        // `growth_state` to idle and fall back to immediate growth.
+        // `growth_scheduled` to false and fall back to immediate growth.
         dispatcher.unregister(&second_worker);
         drop(second_rx);
         drop(rescheduled);
-        assert_eq!(
-            blocking_pool.growth_state.load(Ordering::SeqCst) & super::GROWTH_STATE_MASK,
-            super::GROWTH_STATE_IDLE
-        );
+        assert!(!blocking_pool.growth_scheduled.load(Ordering::SeqCst));
         assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 2);
         blocking_pool.join();
     }

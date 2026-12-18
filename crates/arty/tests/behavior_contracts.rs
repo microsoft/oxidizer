@@ -159,10 +159,38 @@ fn blocking_pool_growth_respects_its_configured_limit() {
     assert_blocking_pool_limit(1);
 }
 
+#[cfg(feature = "test-util")]
+fn flush_worker_cycle(scheduler: &arty::task::RuntimeScheduler) {
+    // Two yields on a single-worker runtime guarantee at least one complete worker
+    // cycle after every previously sent system command or woken timer has been polled.
+    scheduler
+        .block_on(async |_| {
+            for _ in 0..2 {
+                let mut yielded = false;
+                std::future::poll_fn(|cx| {
+                    if yielded {
+                        Poll::Ready(())
+                    } else {
+                        yielded = true;
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    }
+                })
+                .await;
+            }
+        })
+        .unwrap();
+}
+
+#[cfg(feature = "test-util")]
 #[test]
 fn single_queued_blocking_task_does_not_starve_behind_occupied_worker() {
+    use arty::time::ClockControl;
+
+    let control = ClockControl::new().auto_advance_timers(true);
     let runtime = Runtime::builder()
         .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(2))
+        .clock(control)
         .build()
         .unwrap();
     let gate = Arc::new(BlockingGate {
@@ -236,7 +264,7 @@ fn blocking_pool_waits_for_grace_period_before_growing() {
         .unwrap();
     let scheduler = runtime.scheduler();
 
-    // Short burst: release the occupied worker before the grace period elapses.
+    // Short burst: release the occupied worker before the 5ms grace period elapses.
     // The queued task must run on the existing thread without growing the pool.
     let burst_gate = Arc::new(BlockingGate {
         released: Mutex::new(false),
@@ -256,16 +284,19 @@ fn blocking_pool_waits_for_grace_period_before_growing() {
     let initial_worker = first_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
 
     let queued = scheduler.spawn_blocking(|| thread::current().id());
-    // Ensure the async worker registered the delayed-growth timer on the frozen clock.
-    scheduler.block_on(async |_| ()).unwrap();
+    flush_worker_cycle(scheduler);
+
+    // Advance just before the 5ms grace period; the pool must not have grown.
+    control.advance(Duration::from_millis(4));
+    flush_worker_cycle(scheduler);
 
     burst_gate.release();
     assert_eq!(first.join().unwrap(), initial_worker);
     assert_eq!(queued.join().unwrap(), initial_worker);
 
-    // Advance past the grace period now that the pool is idle; the timer exits without growing.
-    control.advance(Duration::from_millis(10));
-    scheduler.block_on(async |_| ()).unwrap();
+    // Advance to the 5ms deadline now that the pool is idle; the timer retires without growing.
+    control.advance(Duration::from_millis(1));
+    flush_worker_cycle(scheduler);
 
     // Sustained contention: keep the worker blocked past the grace period and verify growth.
     let stall_gate = Arc::new(BlockingGate {
@@ -292,9 +323,15 @@ fn blocking_pool_waits_for_grace_period_before_growing() {
         second_done_tx.send(worker).unwrap();
         worker
     });
-    scheduler.block_on(async |_| ()).unwrap();
+    flush_worker_cycle(scheduler);
 
-    control.advance(Duration::from_millis(10));
+    // Right before the 5ms deadline, no second blocking worker has been spawned.
+    control.advance(Duration::from_millis(4));
+    flush_worker_cycle(scheduler);
+    assert_eq!(second_done_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+    // Crossing the 5ms deadline triggers growth and runs the queued task on the new worker.
+    control.advance(Duration::from_millis(1));
     let growth_worker = second_done_rx.recv_timeout(TEST_TIMEOUT).unwrap();
     assert_ne!(growth_worker, initial_worker);
     assert_eq!(second.join().unwrap(), growth_worker);
@@ -380,7 +417,7 @@ fn shutdown_cancels_pending_blocking_pool_growth_timer() {
     blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
 
     let queued = scheduler.spawn_blocking(|| ());
-    scheduler.block_on(async |_| ()).unwrap();
+    flush_worker_cycle(scheduler);
 
     runtime.control().shutdown();
     gate.release();

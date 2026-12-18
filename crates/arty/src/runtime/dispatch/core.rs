@@ -397,32 +397,36 @@ impl DispatcherCore {
     }
 
     /// Sends an internal maintenance future to an attached async worker without user hooks or task monitoring.
-    pub(crate) fn spawn_internal(&self, future_factory: RemoteFutureFactory) -> InternalSpawn {
+    ///
+    /// `make_factory` is only invoked once an open attached worker has been selected.
+    pub(crate) fn spawn_internal(&self, make_factory: impl FnOnce() -> RemoteFutureFactory) -> InternalSpawn {
         if matches!(self.shutdown().state(), ShutdownState::Started) {
-            drop(future_factory);
             return InternalSpawn::ShuttingDown;
         }
         let attached = self.attached.load();
         let current = std::thread::current().id();
-        let Some(worker) = attached
-            .values()
+        let mut open_workers = attached.values().filter(|worker| !worker.commands.system_sender().is_closed());
+        let Some(worker) = open_workers
+            .clone()
             .find(|worker| worker.thread.id() != current)
-            .or_else(|| attached.get(&current))
+            .or_else(|| open_workers.next())
         else {
-            drop(future_factory);
-            return InternalSpawn::NoWorkers;
+            return if attached.is_empty() {
+                InternalSpawn::NoWorkers
+            } else {
+                InternalSpawn::ShuttingDown
+            };
         };
         if worker
             .commands
             .system_sender()
             .send(SystemCommand::SpawnInternal {
-                future_factory: QueuedFactory::new(future_factory),
+                future_factory: QueuedFactory::new(make_factory()),
             })
-            .is_err()
+            .is_ok()
         {
-            return InternalSpawn::ShuttingDown;
+            worker.waker.wake_by_ref();
         }
-        worker.waker.wake_by_ref();
         InternalSpawn::Scheduled
     }
 
@@ -827,24 +831,30 @@ mod tests {
         let core = DispatcherCore::new(NonEmpty::new(worker), shutdown.clone(), Vec::new(), None);
         let worker_ref = core.worker(threads[0].id()).unwrap();
 
-        assert_eq!(core.spawn_internal(RemoteFutureFactory::new(|_, _| {})), InternalSpawn::Scheduled);
+        assert_eq!(
+            core.spawn_internal(|| RemoteFutureFactory::new(|_, _| {})),
+            InternalSpawn::Scheduled
+        );
         assert!(matches!(rx.system_receiver().try_recv(), Ok(SystemCommand::SpawnInternal { .. })));
 
-        // A closed worker command channel reports ShuttingDown.
+        // A closed worker command channel reports ShuttingDown without invoking the factory.
         drop(rx);
         assert_eq!(
-            core.spawn_internal(RemoteFutureFactory::new(|_, _| {})),
+            core.spawn_internal(|| panic!("factory must not be built when all worker channels are closed")),
             InternalSpawn::ShuttingDown
         );
 
-        // Detaching the last worker reports NoWorkers.
+        // Detaching the last worker reports NoWorkers without invoking the factory.
         core.unregister(&worker_ref);
-        assert_eq!(core.spawn_internal(RemoteFutureFactory::new(|_, _| {})), InternalSpawn::NoWorkers);
+        assert_eq!(
+            core.spawn_internal(|| panic!("factory must not be built when no workers are attached")),
+            InternalSpawn::NoWorkers
+        );
 
         // Once shutdown has started, spawn_internal reports ShuttingDown before checking workers.
         shutdown.begin(ShutdownCause::default());
         assert_eq!(
-            core.spawn_internal(RemoteFutureFactory::new(|_, _| {})),
+            core.spawn_internal(|| panic!("factory must not be built after shutdown")),
             InternalSpawn::ShuttingDown
         );
     }
