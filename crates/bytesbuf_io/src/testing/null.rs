@@ -16,12 +16,14 @@ pub struct Null;
 impl Null {
     /// Starts building a new `Null`.
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "NullBuilder is a unit struct whose Default value is NullBuilder.")]
     pub fn builder() -> NullBuilder {
         NullBuilder
     }
 
     /// Creates a new `Null`.
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "Null is a unit struct whose Default value is Null.")]
     pub fn new() -> Self {
         Self
     }
@@ -106,6 +108,7 @@ impl Read for Null {
         self.read_into(into).await
     }
 
+    // #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "Null always reads 0 bytes regardless of len.")]
     async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         len: usize,
@@ -132,6 +135,7 @@ impl NullBuilder {
     /// Builds the [`Null`].
     #[must_use]
     #[expect(clippy::unused_self, reason = "builder API symmetry")]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "Null is a unit struct whose Default value is Null.")]
     pub fn build(self) -> Null {
         Null
     }

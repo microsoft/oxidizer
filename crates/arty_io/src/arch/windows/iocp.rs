@@ -40,6 +40,7 @@ const DMA_ALIGN: usize = 4096;
 #[derive(Debug)]
 struct OwnedSocket {
     raw: SOCKET,
+    shared: Arc<WinShared>,
     _context: ContextHandle<WindowsIoContext>,
 }
 
@@ -82,8 +83,8 @@ impl Drop for IocpTcpListener {
 impl IocpTcpListener {
     pub(crate) fn bind(context: ContextHandle<WindowsIoContext>, addr: SocketAddr, recv_pool: Option<RecvPool>) -> io::Result<Self> {
         let shared = Arc::clone(context.shared()?);
-        let socket = create_tcp_socket()?;
         let raw_addr = to_sockaddr_in(addr)?;
+        let socket = create_tcp_socket()?;
         // SAFETY: Valid `SOCKADDR_IN` for fresh listener socket.
         if unsafe {
             bind(
@@ -139,6 +140,7 @@ impl IocpTcpListener {
         let fut = {
             let mut addr_buf = BytesBuf::with_capacity((ACCEPT_ADDR_SLOT as usize) * 2);
             let addr_ptr = addr_buf.first_unfilled_slice().as_mut_ptr().cast::<u8>();
+            self.shared.try_begin_op()?;
             let op = OpState::acquire(0);
             let ov = OpState::overlapped_ptr(op);
             let mut received: u32 = 0;
@@ -161,7 +163,7 @@ impl IocpTcpListener {
                 // SAFETY: Reading Winsock error immediately after `AcceptEx`.
                 unsafe { WSAGetLastError() }
             };
-            finish_submit(self.socket as HANDLE, op, ok != 0, received, err, || {
+            finish_submit(&self.shared.submit_state, self.socket as HANDLE, op, ok != 0, received, err, || {
                 Some(addr_buf.extend_lifetime())
             })
         };
@@ -188,6 +190,7 @@ impl IocpTcpListener {
             IocpTcpStream {
                 socket: Arc::new(OwnedSocket {
                     raw: client_sock.into_raw(),
+                    shared: Arc::clone(&self.shared),
                     _context: self.context.clone(),
                 }),
                 recv_pool,
@@ -239,6 +242,7 @@ impl IocpTcpStream {
         let connect_fn = connect_ex.ok_or_else(|| io::Error::other("ConnectEx function pointer unavailable"))?;
         let remote = to_sockaddr_in(addr)?;
         let fut = {
+            shared.try_begin_op()?;
             let op = OpState::acquire(0);
             let ov = OpState::overlapped_ptr(op);
             let mut sent: u32 = 0;
@@ -260,7 +264,7 @@ impl IocpTcpStream {
                 // SAFETY: Reading Winsock error immediately after `ConnectEx`.
                 unsafe { WSAGetLastError() }
             };
-            finish_submit(socket.raw() as HANDLE, op, ok != 0, sent, err, || None)
+            finish_submit(&shared.submit_state, socket.raw() as HANDLE, op, ok != 0, sent, err, || None)
         };
         let _ = fut.await?;
         // SAFETY: Standard `SO_UPDATE_CONNECT_CONTEXT`.
@@ -271,6 +275,7 @@ impl IocpTcpStream {
         Ok(Self {
             socket: Arc::new(OwnedSocket {
                 raw: socket.into_raw(),
+                shared,
                 _context: context,
             }),
             recv_pool,
@@ -298,7 +303,7 @@ impl IocpTcpStream {
     }
 
     pub(crate) async fn shutdown(&self) -> io::Result<()> {
-        super::disconnect_ex_socket(self.socket.raw).await
+        super::disconnect_ex_socket(&self.socket.shared.submit_state, self.socket.raw).await
     }
 
     pub(crate) fn into_split(self) -> (IocpTcpReadHalf, IocpTcpWriteHalf) {
@@ -316,19 +321,19 @@ impl IocpTcpStream {
         len: usize,
         into: BytesBuf<A>,
     ) -> io::Result<(usize, BytesBuf<A>)> {
-        read_at_most_impl(self.socket.raw, len, into).await
+        read_at_most_impl(&self.socket.shared, self.socket.raw, len, into).await
     }
 
     pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
-        read_more_impl(self.socket.raw, into).await
+        read_more_impl(&self.socket.shared, self.socket.raw, into).await
     }
 
     pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
-        read_any_impl(self.socket.raw, self.recv_pool.as_ref()).await
+        read_any_impl(&self.socket.shared, self.socket.raw, self.recv_pool.as_ref()).await
     }
 
     pub(crate) async fn write(&self, data: BytesView) -> io::Result<()> {
-        write_impl(self.socket.raw, data).await
+        write_impl(&self.socket.shared, self.socket.raw, data).await
     }
 }
 
@@ -349,15 +354,15 @@ impl IocpTcpReadHalf {
         len: usize,
         into: BytesBuf<A>,
     ) -> io::Result<(usize, BytesBuf<A>)> {
-        read_at_most_impl(self.socket.raw, len, into).await
+        read_at_most_impl(&self.socket.shared, self.socket.raw, len, into).await
     }
 
     pub(crate) async fn read_into<A: Allocator + Clone + Send + 'static>(&self, into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
-        read_more_impl(self.socket.raw, into).await
+        read_more_impl(&self.socket.shared, self.socket.raw, into).await
     }
 
     pub(crate) async fn read(&self) -> io::Result<BytesBuf> {
-        read_any_impl(self.socket.raw, self.recv_pool.as_ref()).await
+        read_any_impl(&self.socket.shared, self.socket.raw, self.recv_pool.as_ref()).await
     }
 }
 
@@ -367,11 +372,11 @@ impl IocpTcpWriteHalf {
     }
 
     pub(crate) async fn shutdown(&self) -> io::Result<()> {
-        super::disconnect_ex_socket(self.socket.raw).await
+        super::disconnect_ex_socket(&self.socket.shared.submit_state, self.socket.raw).await
     }
 
     pub(crate) async fn write(&self, data: BytesView) -> io::Result<()> {
-        write_impl(self.socket.raw, data).await
+        write_impl(&self.socket.shared, self.socket.raw, data).await
     }
 }
 
@@ -404,7 +409,7 @@ impl IocpConcurrentReader {
                 None => BytesBuf::with_capacity(self.chunk_size),
             };
             let cap = buf.first_unfilled_slice().len().min(self.chunk_size);
-            let fut = submit_wsarecv(self.socket.raw, &mut buf, cap);
+            let fut = submit_wsarecv(&self.socket.shared, self.socket.raw, &mut buf, cap);
             self.pending.push_back((buf, fut));
         }
     }
@@ -432,7 +437,15 @@ impl IocpConcurrentReader {
     }
 }
 
-fn submit_wsarecv<A: Allocator + Clone + Send + 'static>(socket: SOCKET, buf: &mut BytesBuf<A>, max_len: usize) -> IocpOpFuture {
+fn submit_wsarecv<A: Allocator + Clone + Send + 'static>(
+    shared: &WinShared,
+    socket: SOCKET,
+    buf: &mut BytesBuf<A>,
+    max_len: usize,
+) -> IocpOpFuture {
+    if let Err(err) = shared.try_begin_op() {
+        return IocpOpFuture::ready(Err(err));
+    }
     let (ptr, cap) = {
         let unfilled = buf.first_unfilled_slice();
         (unfilled.as_mut_ptr().cast::<u8>(), unfilled.len().min(max_len))
@@ -453,10 +466,13 @@ fn submit_wsarecv<A: Allocator + Clone + Send + 'static>(socket: SOCKET, buf: &m
         // SAFETY: Reading Winsock error immediately after `WSARecv`.
         unsafe { WSAGetLastError() }
     };
-    finish_submit(socket as HANDLE, op, rc == 0, recvd, err, || Some(buf.extend_lifetime()))
+    finish_submit(&shared.submit_state, socket as HANDLE, op, rc == 0, recvd, err, || {
+        Some(buf.extend_lifetime())
+    })
 }
 
 async fn read_at_most_impl<A: Allocator + Clone + Send + 'static>(
+    shared: &WinShared,
     socket: SOCKET,
     len: usize,
     mut into: BytesBuf<A>,
@@ -467,7 +483,7 @@ async fn read_at_most_impl<A: Allocator + Clone + Send + 'static>(
     if into.remaining_capacity() == 0 {
         into.reserve(len);
     }
-    let n = match submit_wsarecv(socket, &mut into, len).try_into_ready() {
+    let n = match submit_wsarecv(shared, socket, &mut into, len).try_into_ready() {
         Ok(res) => res? as usize,
         Err(pending) => pending.await? as usize,
     };
@@ -478,27 +494,34 @@ async fn read_at_most_impl<A: Allocator + Clone + Send + 'static>(
     Ok((n, into))
 }
 
-async fn read_more_impl<A: Allocator + Clone + Send + 'static>(socket: SOCKET, mut into: BytesBuf<A>) -> io::Result<(usize, BytesBuf<A>)> {
+async fn read_more_impl<A: Allocator + Clone + Send + 'static>(
+    shared: &WinShared,
+    socket: SOCKET,
+    mut into: BytesBuf<A>,
+) -> io::Result<(usize, BytesBuf<A>)> {
     if into.remaining_capacity() == 0 {
         into.reserve(DEFAULT_READ_CHUNK_SIZE);
     }
     let cap = into.first_unfilled_slice().len();
-    read_at_most_impl(socket, cap, into).await
+    read_at_most_impl(shared, socket, cap, into).await
 }
 
-async fn read_any_impl(socket: SOCKET, recv_pool: Option<&RecvPool>) -> io::Result<BytesBuf> {
+async fn read_any_impl(shared: &WinShared, socket: SOCKET, recv_pool: Option<&RecvPool>) -> io::Result<BytesBuf> {
     let buf = match recv_pool {
         Some(pool) => pool.acquire_buf_or_global(),
         None => BytesBuf::with_capacity(DEFAULT_READ_CHUNK_SIZE),
     };
-    let (_, buf) = read_more_impl(socket, buf).await?;
+    let (_, buf) = read_more_impl(shared, socket, buf).await?;
     Ok(buf)
 }
 
 #[inline]
-fn submit_wsasend(socket: SOCKET, data: &BytesView) -> Option<IocpOpFuture> {
+fn submit_wsasend(shared: &WinShared, socket: SOCKET, data: &BytesView) -> Option<IocpOpFuture> {
     if data.is_empty() {
         return None;
+    }
+    if let Err(err) = shared.try_begin_op() {
+        return Some(IocpOpFuture::ready(Err(err)));
     }
     if data.slices().len() == 1 {
         let slice = data.first_slice();
@@ -517,9 +540,15 @@ fn submit_wsasend(socket: SOCKET, data: &BytesView) -> Option<IocpOpFuture> {
             // SAFETY: Reading Winsock error immediately after `WSASend`.
             unsafe { WSAGetLastError() }
         };
-        return Some(finish_submit(socket as HANDLE, op, rc == 0, sent, err, || {
-            Some(data.extend_lifetime())
-        }));
+        return Some(finish_submit(
+            &shared.submit_state,
+            socket as HANDLE,
+            op,
+            rc == 0,
+            sent,
+            err,
+            || Some(data.extend_lifetime()),
+        ));
     }
 
     let mut bufs = [WSABUF {
@@ -540,6 +569,7 @@ fn submit_wsasend(socket: SOCKET, data: &BytesView) -> Option<IocpOpFuture> {
         }
     }
     if count == 0 {
+        shared.end_op();
         return None;
     }
     let op = OpState::acquire(0);
@@ -563,14 +593,20 @@ fn submit_wsasend(socket: SOCKET, data: &BytesView) -> Option<IocpOpFuture> {
         // SAFETY: Reading Winsock error immediately after `WSASend`.
         unsafe { WSAGetLastError() }
     };
-    Some(finish_submit(socket as HANDLE, op, rc == 0, sent, err, || {
-        Some(data.extend_lifetime())
-    }))
+    Some(finish_submit(
+        &shared.submit_state,
+        socket as HANDLE,
+        op,
+        rc == 0,
+        sent,
+        err,
+        || Some(data.extend_lifetime()),
+    ))
 }
 
-async fn write_impl(socket: SOCKET, mut data: BytesView) -> io::Result<()> {
+async fn write_impl(shared: &WinShared, socket: SOCKET, mut data: BytesView) -> io::Result<()> {
     while !data.is_empty() {
-        let Some(fut) = submit_wsasend(socket, &data) else {
+        let Some(fut) = submit_wsasend(shared, socket, &data) else {
             break;
         };
         let n = match fut.try_into_ready() {
@@ -589,6 +625,7 @@ async fn write_impl(socket: SOCKET, mut data: BytesView) -> io::Result<()> {
 pub(crate) struct IocpUdpSocket {
     socket: SOCKET,
     recv_pool: RecvPool,
+    shared: Arc<WinShared>,
     _context: ContextHandle<WindowsIoContext>,
 }
 
@@ -604,12 +641,12 @@ impl Drop for IocpUdpSocket {
 impl IocpUdpSocket {
     pub(crate) fn bind(context: ContextHandle<WindowsIoContext>, addr: SocketAddr, recv_pool: Option<RecvPool>) -> io::Result<Self> {
         let shared = Arc::clone(context.shared()?);
+        let raw_addr = to_sockaddr_in(addr)?;
         // SAFETY: Creating overlapped IPv4 UDP socket.
         let socket = unsafe { WSASocketW(i32::from(AF_INET), SOCK_DGRAM, IPPROTO_UDP, ptr::null(), 0, WSA_FLAG_OVERLAPPED) };
         if socket == !0usize {
             return Err(io::Error::last_os_error());
         }
-        let raw_addr = to_sockaddr_in(addr)?;
         // SAFETY: Binding fresh UDP socket to `raw_addr`.
         if unsafe {
             bind(
@@ -632,6 +669,7 @@ impl IocpUdpSocket {
         Ok(Self {
             socket,
             recv_pool: recv_pool.unwrap_or_else(|| shared.recv_pool.clone()),
+            shared,
             _context: context,
         })
     }
@@ -667,6 +705,7 @@ impl IocpUdpSocket {
                 count += 1;
             }
         }
+        self.shared.try_begin_op()?;
         let op = OpState::acquire(0);
         let ov = OpState::overlapped_ptr(op);
         let mut sent: u32 = 0;
@@ -690,9 +729,15 @@ impl IocpUdpSocket {
             // SAFETY: Reading Winsock error immediately after `WSASendTo`.
             unsafe { WSAGetLastError() }
         };
-        Ok(finish_submit(self.socket as HANDLE, op, rc == 0, sent, err, || {
-            Some(view_ref.extend_lifetime())
-        }))
+        Ok(finish_submit(
+            &self.shared.submit_state,
+            self.socket as HANDLE,
+            op,
+            rc == 0,
+            sent,
+            err,
+            || Some(view_ref.extend_lifetime()),
+        ))
     }
 
     pub(crate) async fn send_to(&self, data: BytesView, target: SocketAddr) -> io::Result<usize> {
@@ -705,6 +750,9 @@ impl IocpUdpSocket {
     }
 
     fn submit_recv_from<A: Allocator + Clone + Send + 'static>(&self, into: &mut BytesBuf<A>, max_len: usize) -> IocpOpFuture {
+        if let Err(err) = self.shared.try_begin_op() {
+            return IocpOpFuture::ready(Err(err));
+        }
         let (ptr, cap) = {
             let unfilled = into.first_unfilled_slice();
             (unfilled.as_mut_ptr().cast::<u8>(), unfilled.len().min(max_len))
@@ -739,7 +787,9 @@ impl IocpUdpSocket {
             // SAFETY: Reading Winsock error immediately after `WSARecvFrom`.
             unsafe { WSAGetLastError() }
         };
-        finish_submit(self.socket as HANDLE, op, rc == 0, recvd, err, || Some(into.extend_lifetime()))
+        finish_submit(&self.shared.submit_state, self.socket as HANDLE, op, rc == 0, recvd, err, || {
+            Some(into.extend_lifetime())
+        })
     }
 
     pub(crate) async fn recv_from_into<A: Allocator + Clone + Send + 'static>(
@@ -774,6 +824,7 @@ impl IocpUdpSocket {
 pub(crate) struct IocpFile {
     handle: HANDLE,
     no_buffering: bool,
+    shared: Arc<WinShared>,
     _context: ContextHandle<WindowsIoContext>,
 }
 
@@ -795,7 +846,7 @@ impl Drop for IocpFile {
 
 impl IocpFile {
     pub(crate) fn open(context: ContextHandle<WindowsIoContext>, path: &Path, opts: crate::fs::OpenOptions) -> io::Result<Self> {
-        let shared = context.shared()?;
+        let shared = Arc::clone(context.shared()?);
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
         let mut access = 0u32;
         if opts.read {
@@ -838,6 +889,7 @@ impl IocpFile {
         Ok(Self {
             handle,
             no_buffering,
+            shared,
             _context: context,
         })
     }
@@ -938,6 +990,9 @@ impl IocpFile {
                     Ok(res) => res? as usize,
                     Err(pending) => pending.await? as usize,
                 };
+                if n == 0 {
+                    return Err(io::Error::new(io::ErrorKind::WriteZero, "WriteFile wrote 0 bytes"));
+                }
                 offset += n as u64;
                 total += n;
                 data.advance(n);
@@ -955,18 +1010,34 @@ impl IocpFile {
         for s in data.slices() {
             bounce.put_slice(s);
         }
-        let bounce_view = bounce.into_view();
-        let fut = {
-            let slice = bounce_view.first_slice();
-            self.submit_write_raw(offset, slice.as_ptr(), slice.len(), || Some(bounce_view.extend_lifetime()))
-        };
-        Ok(fut.await? as usize)
+        let mut bounce_view = bounce.into_view();
+        let mut total = 0;
+        while !bounce_view.is_empty() {
+            let fut = {
+                let slice = bounce_view.first_slice();
+                self.submit_write_raw(offset, slice.as_ptr(), slice.len(), || Some(bounce_view.extend_lifetime()))
+            };
+            let n = match fut.try_into_ready() {
+                Ok(res) => res? as usize,
+                Err(pending) => pending.await? as usize,
+            };
+            if n == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "WriteFile wrote 0 bytes"));
+            }
+            offset += n as u64;
+            total += n;
+            bounce_view.advance(n);
+        }
+        Ok(total)
     }
 
     fn submit_read_raw<F>(&self, offset: u64, ptr: *mut u8, len: usize, guard_fn: F) -> IocpOpFuture
     where
         F: FnOnce() -> Option<MemoryGuard>,
     {
+        if let Err(err) = self.shared.try_begin_op() {
+            return IocpOpFuture::ready(Err(err));
+        }
         let op = OpState::acquire(offset);
         let ov = OpState::overlapped_ptr(op);
         let mut read: u32 = 0;
@@ -982,15 +1053,19 @@ impl IocpFile {
             unsafe {
                 OpState::recycle_sole_owner(op);
             }
+            self.shared.end_op();
             return IocpOpFuture::ready(Ok(0));
         }
-        finish_submit(self.handle, op, ok != 0, read, err, guard_fn)
+        finish_submit(&self.shared.submit_state, self.handle, op, ok != 0, read, err, guard_fn)
     }
 
     fn submit_write_raw<F>(&self, offset: u64, ptr: *const u8, len: usize, guard_fn: F) -> IocpOpFuture
     where
         F: FnOnce() -> Option<MemoryGuard>,
     {
+        if let Err(err) = self.shared.try_begin_op() {
+            return IocpOpFuture::ready(Err(err));
+        }
         let op = OpState::acquire(offset);
         let ov = OpState::overlapped_ptr(op);
         let mut written: u32 = 0;
@@ -1009,7 +1084,7 @@ impl IocpFile {
         } else {
             io::Error::last_os_error().raw_os_error().unwrap_or(0)
         };
-        finish_submit(self.handle, op, ok != 0, written, err, guard_fn)
+        finish_submit(&self.shared.submit_state, self.handle, op, ok != 0, written, err, guard_fn)
     }
 }
 

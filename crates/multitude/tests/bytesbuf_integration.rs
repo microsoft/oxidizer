@@ -42,10 +42,28 @@ fn reserve_drop_releases_arena_chunk_hold() {
 #[test]
 fn reserve_exact_size() {
     let arena = Arena::new();
-    let mut buf = arena.reserve(5);
-    buf.put_slice(*b"exact");
-    let view = buf.consume_all();
-    assert_eq!(view, b"exact");
+    let mut buf1 = arena.reserve(5);
+    assert_eq!(buf1.remaining_capacity(), 5);
+    let mut buf2 = arena.reserve(5);
+    assert_eq!(buf2.remaining_capacity(), 5);
+
+    buf1.put_slice(*b"exact");
+    assert_eq!(buf1.remaining_capacity(), 0);
+    buf2.put_slice(*b"other");
+    assert_eq!(buf2.remaining_capacity(), 0);
+
+    let view1 = buf1.consume_all();
+    let view2 = buf2.consume_all();
+    assert_eq!(view1, b"exact");
+    assert_eq!(view2, b"other");
+
+    // Verify `alloc_uninit_slice_arc(min_bytes)` does not over-allocate by even 1 byte:
+    // allocating exactly `max_normal_alloc` (4096) fits in the normal chunk (`live_chunks == 1`),
+    // whereas `4096 + 1` spills to an oversized chunk (`live_chunks == 2`).
+    let alloc = common::SendTrackingAllocator::new();
+    let arena_exact = Arena::builder_in(alloc.clone()).max_normal_alloc(4096).build();
+    let _b = arena_exact.reserve(4096);
+    assert_eq!(alloc.live_chunks(), 1);
 }
 
 #[test]

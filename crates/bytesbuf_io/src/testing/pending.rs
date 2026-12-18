@@ -16,12 +16,14 @@ pub struct Pending;
 impl Pending {
     /// Starts building a new `Pending`.
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "PendingBuilder is a unit struct whose Default value is PendingBuilder.")]
     pub fn builder() -> PendingBuilder {
         PendingBuilder
     }
 
     /// Creates a new `Pending`.
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "Pending is a unit struct whose Default value is Pending.")]
     pub fn new() -> Self {
         Self
     }
@@ -60,6 +62,7 @@ impl Pending {
     /// Never completes.
     #[cfg_attr(coverage_nightly, coverage(off))]
     #[expect(clippy::needless_pass_by_ref_mut, reason = "API compatibility between trait and inherent fn")]
+    // #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "Pending never completes regardless of _len.")]
     pub async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         _len: usize,
@@ -94,6 +97,7 @@ impl Read for Pending {
         self.read_into(into).await
     }
 
+    // #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "Pending never completes regardless of len.")]
     async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         len: usize,
@@ -120,6 +124,7 @@ impl PendingBuilder {
     /// Builds the [`Pending`].
     #[must_use]
     #[expect(clippy::unused_self, reason = "builder API symmetry")]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "Pending is a unit struct whose Default value is Pending.")]
     pub fn build(self) -> Pending {
         Pending
     }

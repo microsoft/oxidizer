@@ -20,7 +20,7 @@ use std::mem::MaybeUninit;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::pin::Pin;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle};
@@ -154,8 +154,22 @@ struct CqState {
     _notify_overlapped: PinnedOverlapped,
 }
 
-static ACTIVE_IOCP_OPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static ACTIVE_RIO_OPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const SUBMIT_CLOSED_BIT: usize = 1usize << (usize::BITS - 1);
+
+#[inline]
+pub(crate) fn try_begin_op_atomic(submit_state: &AtomicUsize) -> io::Result<()> {
+    let prev = submit_state.fetch_add(1, Ordering::AcqRel);
+    if (prev & SUBMIT_CLOSED_BIT) != 0 {
+        submit_state.fetch_sub(1, Ordering::Release);
+        return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Windows I/O driver has shut down"));
+    }
+    Ok(())
+}
+
+#[inline]
+pub(crate) fn end_op_atomic(submit_state: &AtomicUsize) {
+    submit_state.fetch_sub(1, Ordering::Release);
+}
 
 #[derive(Default)]
 pub(crate) struct RioStatsAtomic {
@@ -172,6 +186,7 @@ pub(crate) struct RioEngine {
     /// Deferred until `WindowsIoDriver` is actually about to sleep in IOCP so
     /// busy user-space polling (`try_dequeue_ready`) avoids `RIONotify` syscalls!
     notify_armed: AtomicBool,
+    pub(crate) submit_state: Arc<AtomicUsize>,
     pub(crate) rx_pool: PinnedSlabPool,
     pub(crate) tx_pool: PinnedSlabPool,
     pub(crate) recv_pool: RecvPool,
@@ -188,7 +203,13 @@ impl std::fmt::Debug for RioEngine {
 }
 
 impl RioEngine {
-    fn new(port: PortHandle, rx_pool: &PinnedSlabPool, tx_pool: &PinnedSlabPool, recv_pool: RecvPool) -> io::Result<Arc<Self>> {
+    fn new(
+        port: PortHandle,
+        submit_state: Arc<AtomicUsize>,
+        rx_pool: &PinnedSlabPool,
+        tx_pool: &PinnedSlabPool,
+        recv_pool: RecvPool,
+    ) -> io::Result<Arc<Self>> {
         let fns = load_rio_table()?;
         // SAFETY: `OVERLAPPED` is valid when zeroed; pinned for the lifetime of `RIO_CQ`.
         let notify_overlapped = Box::pin(unsafe { std::mem::zeroed::<OVERLAPPED>() });
@@ -221,6 +242,7 @@ impl RioEngine {
                 _notify_overlapped: PinnedOverlapped(notify_overlapped),
             }),
             notify_armed: AtomicBool::new(false),
+            submit_state,
             rx_pool: rx_pool.clone(),
             tx_pool: tx_pool.clone(),
             recv_pool,
@@ -320,8 +342,7 @@ impl RioEngine {
         let mut copy_buf = self
             .tx_staging_pool
             .try_acquire_buf()
-            .or_else(|| self.recv_pool.try_acquire_buf())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO TX staging slab pool exhausted"))?;
         let dst = copy_buf.first_unfilled_slice();
         let copy_len = slice.len().min(dst.len());
         let dst_ptr = dst.as_mut_ptr().cast::<u8>();
@@ -395,12 +416,22 @@ impl RioEngine {
         if dequeued > 0 {
             // SAFETY: `RIODequeueCompletion` initialized the first `dequeued` elements.
             let slice = unsafe { std::slice::from_raw_parts(results.as_ptr().cast::<RIORESULT>(), dequeued as usize) };
-            Self::dispatch_rio_results(slice);
+            self.dispatch_rio_results(slice);
         }
         Ok(dequeued > 0)
     }
 
-    fn dispatch_rio_results(results: &[RIORESULT]) {
+    #[inline]
+    pub(crate) fn try_begin_op(&self) -> io::Result<()> {
+        try_begin_op_atomic(&self.submit_state)
+    }
+
+    #[inline]
+    pub(crate) fn end_op(&self) {
+        end_op_atomic(&self.submit_state);
+    }
+
+    fn dispatch_rio_results(&self, results: &[RIORESULT]) {
         for r in results {
             if r.RequestContext != 0 {
                 let ctx_addr = usize::try_from(r.RequestContext).expect("64-bit pointer fits usize");
@@ -415,7 +446,7 @@ impl RioEngine {
                 // SAFETY: Kernel ref keeps `op` valid through `complete`.
                 let op_ref = unsafe { &*op.as_ptr() };
                 op_ref.complete(res);
-                ACTIVE_RIO_OPS.fetch_sub(1, Ordering::Release);
+                self.end_op();
                 // SAFETY: Releasing kernel ref immediately after completion.
                 unsafe {
                     RioOpState::release(op);
@@ -455,7 +486,7 @@ impl RioEngine {
         if dequeued > 0 {
             // SAFETY: `RIODequeueCompletion` initialized the first `dequeued` elements.
             let slice = unsafe { std::slice::from_raw_parts(results.as_ptr().cast::<RIORESULT>(), dequeued as usize) };
-            Self::dispatch_rio_results(slice);
+            self.dispatch_rio_results(slice);
             return Ok(true);
         }
         Ok(false)
@@ -498,7 +529,7 @@ impl RioEngine {
                 any = true;
                 // SAFETY: `RIODequeueCompletion` initialized the first `dequeued` elements.
                 let slice = unsafe { std::slice::from_raw_parts(results.as_ptr().cast::<RIORESULT>(), dequeued as usize) };
-                Self::dispatch_rio_results(slice);
+                self.dispatch_rio_results(slice);
             }
             if dequeued < 256 {
                 break;
@@ -530,7 +561,9 @@ impl Drop for RioEngine {
 pub(crate) struct WinShared {
     pub(crate) config: IoConfig,
     pub(crate) port: PortHandle,
-    pub(crate) closed: AtomicBool,
+    /// Per-driver submission gate and active IOCP/RIO in-flight counter.
+    /// High bit (`SUBMIT_CLOSED_BIT`) marks shutdown; lower bits count active ops on this driver.
+    pub(crate) submit_state: Arc<AtomicUsize>,
     pub(crate) rx_pool: PinnedSlabPool,
     pub(crate) tx_pool: PinnedSlabPool,
     pub(crate) recv_pool: RecvPool,
@@ -542,14 +575,34 @@ impl std::fmt::Debug for WinShared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WinShared")
             .field("config", &self.config)
-            .field("closed", &self.closed.load(Ordering::Relaxed))
+            .field("closed", &self.is_closed())
             .finish_non_exhaustive()
     }
 }
 
 impl WinShared {
+    #[inline]
+    pub(crate) fn is_closed(&self) -> bool {
+        (self.submit_state.load(Ordering::Acquire) & SUBMIT_CLOSED_BIT) != 0
+    }
+
+    #[inline]
+    pub(crate) fn active_ops(&self) -> usize {
+        self.submit_state.load(Ordering::Acquire) & !SUBMIT_CLOSED_BIT
+    }
+
+    #[inline]
+    pub(crate) fn try_begin_op(&self) -> io::Result<()> {
+        try_begin_op_atomic(&self.submit_state)
+    }
+
+    #[inline]
+    pub(crate) fn end_op(&self) {
+        end_op_atomic(&self.submit_state);
+    }
+
     pub(crate) fn associate(&self, handle: HANDLE) -> io::Result<()> {
-        if self.closed.load(Ordering::Acquire) {
+        if self.is_closed() {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Windows IOCP driver is closed"));
         }
         // SAFETY: Associating socket/file handle with live worker IOCP port.
@@ -566,9 +619,16 @@ impl WinShared {
     }
 
     pub(crate) fn rio(&self) -> io::Result<Arc<RioEngine>> {
-        let res = self
-            .rio
-            .get_or_init(|| RioEngine::new(self.port, &self.rx_pool, &self.tx_pool, self.recv_pool.clone()).map_err(|e| e.to_string()));
+        let res = self.rio.get_or_init(|| {
+            RioEngine::new(
+                self.port,
+                Arc::clone(&self.submit_state),
+                &self.rx_pool,
+                &self.tx_pool,
+                self.recv_pool.clone(),
+            )
+            .map_err(|e| e.to_string())
+        });
         match res {
             Ok(engine) => Ok(Arc::clone(engine)),
             Err(msg) => Err(io::Error::new(io::ErrorKind::Unsupported, msg.clone())),
@@ -687,7 +747,7 @@ impl IoContext for WindowsIoContext {
         let shared = Arc::new(WinShared {
             config: self.config,
             port: PortHandle(raw.expose_provenance()),
-            closed: AtomicBool::new(false),
+            submit_state: Arc::new(AtomicUsize::new(0)),
             rx_pool,
             tx_pool,
             recv_pool,
@@ -766,7 +826,7 @@ impl Wake for WinWaker {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        if !self.shared.closed.load(Ordering::Acquire) {
+        if !self.shared.is_closed() {
             // SAFETY: Valid IOCP handle; posting `WAKE_KEY`.
             unsafe {
                 PostQueuedCompletionStatus(self.shared.port.as_raw(), 0, WAKE_KEY, ptr::null());
@@ -816,7 +876,7 @@ impl Driver for WindowsIoDriver {
     }
 
     fn shutdown(mut self) -> Result<(), DriverError> {
-        self.shared.closed.store(true, Ordering::Release);
+        self.shared.submit_state.fetch_or(SUBMIT_CLOSED_BIT, Ordering::AcqRel);
         // SAFETY: Waking secondary waiter thread to exit cleanly.
         unsafe {
             PostQueuedCompletionStatus(self.shared.port.as_raw(), 0, SHUTDOWN_KEY, ptr::null());
@@ -827,8 +887,8 @@ impl Driver for WindowsIoDriver {
         if let Some(Ok(ioring)) = self.shared.ioring.get() {
             ioring.shutdown();
         }
-        // Drain any already-queued or `CancelIoEx`-cancelled completions from IOCP, RIO, and
-        // IoRing before dropping the driver so kernel references and `MemoryGuard`s are reclaimed.
+        // Drain any already-queued or `CancelIoEx`-cancelled completions owned by this driver
+        // before dropping it so kernel references and `MemoryGuard`s are reclaimed.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
         loop {
             let rio_progressed = self
@@ -845,8 +905,7 @@ impl Driver for WindowsIoDriver {
                 .is_some_and(|ioring| ioring.drain_cq());
             let iocp_progressed = drain_iocp(&self.shared, 0, None).unwrap_or(false);
             let progressed = rio_progressed || ioring_progressed || iocp_progressed;
-            let pending_ops = ACTIVE_IOCP_OPS.load(Ordering::Acquire)
-                + ACTIVE_RIO_OPS.load(Ordering::Acquire)
+            let pending_ops = self.shared.active_ops()
                 + usize::from(
                     self.shared
                         .ioring
@@ -866,7 +925,7 @@ impl Driver for WindowsIoDriver {
 }
 
 fn secondary_waiter_loop(shared: &Arc<WinShared>, owner_waker: &Waker) {
-    while !shared.closed.load(Ordering::Acquire) {
+    while !shared.is_closed() {
         if let Some(Ok(rio)) = shared.rio.get() {
             match rio.drain_or_arm_notify() {
                 Ok(true) => {
@@ -948,7 +1007,7 @@ fn drain_iocp(shared: &Arc<WinShared>, timeout_ms: u32, owner_waker: Option<&Wak
                 // SAFETY: Kernel ref keeps `op` valid through `complete`.
                 let op_ref = unsafe { &*op.as_ptr() };
                 op_ref.complete(res);
-                ACTIVE_IOCP_OPS.fetch_sub(1, Ordering::Release);
+                shared.end_op();
                 // SAFETY: Releasing kernel ref immediately after completion.
                 unsafe {
                     OpState::release(op);
@@ -1065,7 +1124,6 @@ impl OpState {
         ov.hEvent = ptr::null_mut();
         state.state.store(OP_SUBMITTING, Ordering::Relaxed);
         state.refs.store(2, Ordering::Release);
-        ACTIVE_IOCP_OPS.fetch_add(1, Ordering::Relaxed);
         ptr
     }
 
@@ -1111,7 +1169,6 @@ impl OpState {
     /// Caller must be the sole owner of `op` (no IOCP completion packet will arrive).
     #[inline]
     pub(crate) unsafe fn recycle_sole_owner(op: NonNull<Self>) {
-        ACTIVE_IOCP_OPS.fetch_sub(1, Ordering::Release);
         // SAFETY: Sole owner of `op`.
         unsafe {
             Self::recycle_to_pool(op);
@@ -1350,6 +1407,7 @@ impl Drop for IocpOpFuture {
 
 #[inline]
 pub(crate) fn finish_submit<F>(
+    submit_state: &AtomicUsize,
     handle: HANDLE,
     op: NonNull<OpState>,
     sync_ok: bool,
@@ -1370,6 +1428,7 @@ where
         unsafe {
             OpState::recycle_sole_owner(op);
         }
+        end_op_atomic(submit_state);
         return IocpOpFuture::ready_with_peer(Ok(sync_bytes), peer);
     }
     if err_code == ERROR_IO_PENDING.cast_signed() || err_code == WSA_IO_PENDING {
@@ -1403,6 +1462,7 @@ where
     unsafe {
         OpState::recycle_sole_owner(op);
     }
+    end_op_atomic(submit_state);
     IocpOpFuture::ready(Err(io::Error::from_raw_os_error(err_code)))
 }
 
@@ -1515,7 +1575,6 @@ impl RioOpState {
         *state.waker.get_mut() = None;
         state.state.store(RIO_EMPTY, Ordering::Relaxed);
         state.refs.store(2, Ordering::Release);
-        ACTIVE_RIO_OPS.fetch_add(1, Ordering::Relaxed);
         let _ = ptr.as_ptr().expose_provenance();
         ptr
     }
@@ -1527,7 +1586,6 @@ impl RioOpState {
     /// Caller must be the sole owner of `op`.
     #[inline]
     pub(crate) unsafe fn recycle_sole_owner(op: NonNull<Self>) {
-        ACTIVE_RIO_OPS.fetch_sub(1, Ordering::Release);
         // SAFETY: Sole owner of `op`.
         unsafe {
             Self::recycle_to_pool(op);
@@ -1823,9 +1881,10 @@ pub(crate) fn load_disconnect_ex(socket: SOCKET) -> io::Result<LPFN_DISCONNECTEX
 
 /// Performs overlapped `DisconnectEx` graceful shutdown on an IOCP-associated Winsock socket
 /// (works for both IOCP and Winsock RIO sockets, where synchronous `shutdown()` is forbidden).
-pub(crate) async fn disconnect_ex_socket(socket: SOCKET) -> io::Result<()> {
+pub(crate) async fn disconnect_ex_socket(submit_state: &AtomicUsize, socket: SOCKET) -> io::Result<()> {
     let disconnect_fn = load_disconnect_ex(socket)?.ok_or_else(|| io::Error::other("DisconnectEx function pointer unavailable"))?;
     let fut = {
+        try_begin_op_atomic(submit_state)?;
         let op = OpState::acquire(0);
         let ov = OpState::overlapped_ptr(op);
         // SAFETY: Valid IOCP-associated Winsock socket and pinned `OVERLAPPED` in `op`.
@@ -1836,7 +1895,7 @@ pub(crate) async fn disconnect_ex_socket(socket: SOCKET) -> io::Result<()> {
             // SAFETY: Reading Winsock error immediately after `DisconnectEx`.
             unsafe { WSAGetLastError() }
         };
-        finish_submit(socket as HANDLE, op, ok != 0, 0, err, || None)
+        finish_submit(submit_state, socket as HANDLE, op, ok != 0, 0, err, || None)
     };
     let _ = fut.await?;
     Ok(())

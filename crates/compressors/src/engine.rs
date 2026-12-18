@@ -455,10 +455,7 @@ impl Pump {
                     if self.output.first_unfilled_slice().len() < MIN_FLUSH_OUTPUT {
                         // Discard unusable tiny spare tail before reserving a fresh block so
                         // repeated small flushes never accumulate dead spare blocks.
-                        let stale_spare = self.output.remaining_capacity();
-                        if stale_spare > 0 {
-                            drop(self.output.split_off_remaining(stale_spare));
-                        }
+                        drop(self.output.split_off_remaining(self.output.remaining_capacity()));
                         self.output.reserve_contiguous(engine_budget);
                     }
                 } else {

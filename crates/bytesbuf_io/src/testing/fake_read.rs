@@ -56,7 +56,8 @@ impl FakeRead {
     ///
     /// This call never fails.
     pub async fn read(&mut self) -> Result<BytesBuf, Infallible> {
-        Ok(self.read_at_most_into(PREFERRED_READ_SIZE, BytesBuf::new()).await?.1)
+        let Ok((_, buf)) = self.read_at_most_into(PREFERRED_READ_SIZE, BytesBuf::new()).await;
+        Ok(buf)
     }
 
     /// Reads an implementation-chosen number of bytes into `into`.

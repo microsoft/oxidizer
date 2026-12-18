@@ -345,10 +345,8 @@ impl InlineStorage {
 /// Which backing region currently holds a live (or `mem::forget`-ed) future.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveStorage {
-    /// No future is currently placed in the slot.
+    /// No future is currently placed in inline or heap storage (including ZST futures, which occupy zero bytes).
     None,
-    /// A zero-sized future is active (occupies neither inline nor heap storage).
-    Zst,
     /// A future is active in `ReusableFutureSlot::inline`.
     Inline,
     /// A future is active in `ReusableFutureSlot::heap_ptr`.
@@ -413,7 +411,6 @@ impl ReusableFutureSlot {
             // SAFETY: `ptr` was allocated from `Global` with `self.heap_layout` and does
             // not host an active or forgotten future.
             unsafe { Global.deallocate(ptr, self.heap_layout) };
-            self.heap_layout = Layout::new::<()>();
         }
     }
 
@@ -421,15 +418,12 @@ impl ReusableFutureSlot {
     fn prepare_storage(&mut self, needed: Layout) -> (NonNull<u8>, ActiveStorage, &mut ActiveStorage) {
         match self.active {
             ActiveStorage::None => {}
-            ActiveStorage::Zst => {
-                // Defensive guard: a prior ZST `SlotFuture` was `mem::forget`-ed; no buffer was occupied.
-                self.active = ActiveStorage::None;
-            }
             ActiveStorage::Inline => {
                 // Defensive guard: a prior inline `SlotFuture` was `mem::forget`-ed without running `Drop`.
                 // Poison inline storage permanently so subsequent calls spill to the heap and never
                 // overwrite or alias the forgotten future's bytes.
                 self.inline_poisoned = true;
+                // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "Once inline_poisoned is set, has_leaked_inline_future() is permanently true and future calls never reuse inline storage.")]
                 self.active = ActiveStorage::None;
             }
             ActiveStorage::Heap => {
@@ -443,11 +437,12 @@ impl ReusableFutureSlot {
 
         let (storage, kind) = if needed.size() == 0 {
             let align = NonZeroUsize::new(needed.align()).expect("Layout alignment is always nonzero");
-            (NonNull::without_provenance(align), ActiveStorage::Zst)
+            (NonNull::without_provenance(align), ActiveStorage::None)
         } else if !self.inline_poisoned && needed.size() <= INLINE_STORAGE_SIZE && needed.align() <= INLINE_STORAGE_ALIGN {
             let p = NonNull::new((&raw mut self.inline).cast::<u8>()).expect("inline storage address is always non-null");
             (p, ActiveStorage::Inline)
         } else {
+            // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "When heap_ptr is None, heap_layout is always Layout::new::<()>() (size 0), and needed.size() > 0 here so heap_layout.size() >= needed.size() is already false.")]
             let fits = self.heap_ptr.is_some() && self.heap_layout.size() >= needed.size() && self.heap_layout.align() >= needed.align();
             if !fits {
                 self.grow(needed);
@@ -533,7 +528,6 @@ impl ReusableFutureSlot {
         if let Some(old_ptr) = self.heap_ptr.take() {
             // SAFETY: `old_ptr` was allocated from `Global` with `self.heap_layout` and is inactive.
             unsafe { Global.deallocate(old_ptr, self.heap_layout) };
-            self.heap_layout = Layout::new::<()>();
         }
         let mem = Self::allocate_or_oom(new_layout);
         self.heap_ptr = Some(mem);

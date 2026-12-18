@@ -256,8 +256,8 @@ fn iocp_cancel_io_ex_retains_memory_guard() {
             let s_cancel = cx.scheduler().spawn(move |_| async move {
                 let (mut s, _) = l_cancel.accept().await.unwrap();
                 // Wait for client's second probe so the server stays open while the first read is cancelled.
-                let probe = s.read().await.unwrap();
-                assert_eq!(probe.into_view().to_vec(), b"after-cancel");
+                let probe = s.read_exactly(12).await.unwrap();
+                assert_eq!(probe.to_vec(), b"after-cancel");
                 s.write(BytesView::from_static(b"ok")).await.unwrap();
             });
             let mut c_cancel = TcpStream::connect(&cx, a_cancel).await.unwrap();
@@ -271,8 +271,8 @@ fn iocp_cancel_io_ex_retains_memory_guard() {
             }
             // Drive real I/O on the same IOCP port so cancelled completion drains cleanly.
             c_cancel.write(BytesView::from_static(b"after-cancel")).await.unwrap();
-            let reply = c_cancel.read().await.unwrap();
-            assert_eq!(reply.into_view().to_vec(), b"ok");
+            let reply = c_cancel.read_exactly(2).await.unwrap();
+            assert_eq!(reply.to_vec(), b"ok");
             s_cancel.await.unwrap();
             // After IOCP drains the cancelled completion, the MemoryGuard must have been released.
             assert_eq!(live_allocs.load(Ordering::Acquire), 0);
@@ -804,6 +804,68 @@ fn rio_honors_custom_recv_pool_on_tcp_and_udp() {
                 .unwrap();
             let (pkt, _) = u_rx.recv_from().await.unwrap();
             assert_eq!(pkt, b"custom-rio-udp");
+        })
+        .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn rio_single_tx_slot_handles_large_unregistered_write() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            // Only 1 TX staging slot of 4 KiB; a 12 KiB unregistered write must flush partial
+            // batches cleanly instead of stalling with WouldBlock on chunk 2.
+            configure(
+                &cx,
+                IoConfig::new().net(NetBackend::Rio).rx_slab_pool(4096, 8).tx_slab_pool(4096, 1),
+            )
+            .unwrap();
+
+            let mut listener = TcpListener::bind(&cx, localhost_any()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let payload: Vec<u8> = (0..12 * 1024_usize).map(|i| u8::try_from((i * 19) % 251).unwrap()).collect();
+            let expected = payload.clone();
+
+            let server = cx.scheduler().spawn(move |_| async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let got = s.read_exactly(expected.len()).await.unwrap();
+                assert_eq!(got.to_vec(), expected);
+            });
+
+            let mut client = TcpStream::connect(&cx, addr).await.unwrap();
+            client.write(BytesBuf::from_slice(&payload).into_view()).await.unwrap();
+            client.shutdown().await.unwrap();
+            server.await.unwrap();
+        })
+        .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn rio_udp_multispan_send_succeeds_with_full_rx_prepost() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            // 8 RX slots are all consumed by one UDP socket's preposted receives, while TX has
+            // free staging capacity. Sending a 2-span datagram must coalesce from TX, not RX.
+            configure(
+                &cx,
+                IoConfig::new().net(NetBackend::Rio).rx_slab_pool(4096, 8).tx_slab_pool(4096, 4),
+            )
+            .unwrap();
+
+            let mut sock = UdpSocket::bind(&cx, localhost_any()).unwrap();
+            let addr = sock.local_addr().unwrap();
+            let two_span = BytesView::from_views([BytesView::from_static(b"a"), BytesView::from_static(b"b")]);
+            assert_eq!(two_span.slices().len(), 2);
+
+            let sent = sock.send_to(two_span, addr).await.unwrap();
+            assert_eq!(sent, 2);
+            let (pkt, _) = sock.recv_from().await.unwrap();
+            assert_eq!(pkt, b"ab");
         })
         .unwrap();
 }

@@ -18,12 +18,14 @@ pub struct FakeWrite {
 impl FakeWrite {
     /// Starts building a new `FakeWrite`.
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "FakeWriteBuilder is a unit struct whose Default value is FakeWriteBuilder.")]
     pub fn builder() -> FakeWriteBuilder {
         FakeWriteBuilder
     }
 
     /// Creates a new `FakeWrite`.
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "FakeWrite::new delegates directly to Self::default().")]
     pub fn new() -> Self {
         Self::default()
     }
@@ -73,6 +75,7 @@ impl FakeWriteBuilder {
     /// Builds the [`FakeWrite`].
     #[must_use]
     #[expect(clippy::unused_self, reason = "builder API symmetry")]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "FakeWrite::new() equals FakeWrite::default().")]
     pub fn build(self) -> FakeWrite {
         FakeWrite::new()
     }
