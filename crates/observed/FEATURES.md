@@ -14,10 +14,11 @@
 
 ## Context & Enrichment
 
-- **Explicit sink passing** - `emit!(sink, event)` takes an `&Sink` as first argument; no ambient/global event or enrichment state
+- **Explicit sink passing** - `emit!(sink, event)` takes an `&Sink` as first argument; no ambient event or enrichment state that spans sinks
 - **Scoped enrichment** - `.enrich(&sink, entries)` on closures/futures attaches untargeted key-value context to events emitted through that sink's scope
-- **Per-sink thread-local storage** - each `Sink` owns a per-thread enrichment slot backed by `thread_local` crate;
-  enrichments are pushed onto a per-thread linked list with RAII guards
+- **Per-sink thread-local storage** - each thread keeps one enrichment chain head per `Sink` it uses, in a thread-local vector at
+  an index that each sink gets when it is built; enrichments are pushed onto the chain with RAII guards; the heads drop with their
+  thread, so a later thread never inherits them, and a thread-local destructor can still enrich and emit while its thread exits
 - **Typed enrichment structs** - `#[derive(Enrichment)]` converts structs into enrichment entries with the same field-level
   attributes as `Event` (`#[dimension(...)]`, `#[if_none(...)]`, `#[data_class]`, `#[unredacted]`);
   enrichment can opt into metric dimensions via `#[dimension(metric = "...")]` but cannot define a metric instrument

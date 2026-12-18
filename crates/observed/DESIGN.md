@@ -106,8 +106,16 @@ Rust services and libraries need structured telemetry that is:
 
 1. **No globals/statics for telemetry configuration.** Global state leads to unexpected behavior,
    complicates testing, and breaks when multiple versions of the crate coexist in the dependency
-   tree. The one shipped exception is a thread-local recursion guard used only while processors
-   run; it drops nested emissions thread-wide across sinks to prevent cross-sink cycles.
+   tree. No configuration lives in statics. Some statics hold internal state:
+
+   - A thread-local recursion guard, used only while processors run. It drops nested emissions
+     thread-wide across sinks to prevent cross-sink cycles.
+   - The enrichment chain heads of each thread, one per sink, in a thread-local vector. A thread
+     drops its heads when it exits. A mutex hands out the index of each sink in that vector.
+   - A thread-local scratch buffer for redacted values.
+
+   Each crate version has its own copies and uses them only for its own sinks, so the copies
+   cannot disagree.
 
 ## *Nice-to-have* requirements
 

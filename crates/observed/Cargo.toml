@@ -50,7 +50,6 @@ pin-project = { workspace = true }
 rustc-hash = { workspace = true }
 smallvec = { workspace = true }
 thread_aware = { workspace = true, features = ["std", "derive"] }
-thread_local = { workspace = true }
 tick = { workspace = true }
 
 [dev-dependencies]
