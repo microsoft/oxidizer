@@ -6,7 +6,7 @@
 //! Client-streaming gRPC methods do not have `google.api.http` mappings. This
 //! module demonstrates a dedicated HTTP upload route that reads each body frame
 //! as it arrives while forwarding the remaining routes to the generated
-//! [`custom::Transcoder`].
+//! [`crate::custom::Transcoder`].
 
 use bytes::Bytes;
 use http::header::CONTENT_TYPE;
