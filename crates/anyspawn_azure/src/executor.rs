@@ -324,10 +324,16 @@ fn into_std_output(output: &offspring::Output) -> io::Result<process::Output> {
 fn into_std_status(status: offspring::ExitStatus) -> process::ExitStatus {
     use std::os::unix::process::ExitStatusExt;
 
-    // A wait status holds an exit code in bits 8 to 15 and a signal in bits 0 to 6.
-    let raw = status
-        .code()
-        .map_or_else(|| status.signal().unwrap_or_default() & 0x7f, |code| (code & 0xff) << 8);
+    // A wait status holds the low 8 bits of an exit code in bits 8 to 15, or a
+    // signal number in bits 0 to 6.
+    const EXIT_CODE_MASK: i32 = 0xff;
+    const EXIT_CODE_SHIFT: u32 = 8;
+    const SIGNAL_MASK: i32 = 0x7f;
+
+    let raw = status.code().map_or_else(
+        || status.signal().unwrap_or_default() & SIGNAL_MASK,
+        |code| (code & EXIT_CODE_MASK) << EXIT_CODE_SHIFT,
+    );
     process::ExitStatus::from_raw(raw)
 }
 
@@ -335,8 +341,12 @@ fn into_std_status(status: offspring::ExitStatus) -> process::ExitStatus {
 fn into_std_status(status: offspring::ExitStatus) -> process::ExitStatus {
     use std::os::windows::process::ExitStatusExt;
 
-    // Windows has no signals, so a child that a signal stopped reports exit code 1.
-    process::ExitStatus::from_raw(status.code().map_or(1, i32::cast_unsigned))
+    // Windows has no signals, so only a status made with `from_signal`, for
+    // example by a fake launcher, has no exit code. Report the generic failure
+    // code 1 for it.
+    const NO_CODE_EXIT_CODE: u32 = 1;
+
+    process::ExitStatus::from_raw(status.code().map_or(NO_CODE_EXIT_CODE, i32::cast_unsigned))
 }
 
 /// Converts an Offspring error to the I/O error that [`process::Command::output`]
