@@ -293,6 +293,26 @@ mod tests {
             use super::*;
 
             #[test]
+            #[cfg_attr(miri, ignore = "rustls crypto provider initialization uses aws-lc-rs foreign functions")]
+            fn configure_rustls_crypto_provider_supplies_default_provider() {
+                let tls = TlsOptions::builder_rustls()
+                    .server_certificate_verifier(|_| Arc::new(AcceptAll))
+                    .build();
+                let defaults = TlsBackendBuilder::new().configure_rustls_crypto_provider(Arc::new(aws_lc_rs::default_provider()));
+                let backend = defaults.build_backend(tls).unwrap();
+                assert!(matches!(backend, TlsBackend::Rustls(_)));
+            }
+
+            #[test]
+            #[cfg_attr(miri, ignore = "rustls crypto provider initialization uses aws-lc-rs foreign functions")]
+            fn configure_rustls_crypto_provider_clears_prior_verifier() {
+                let defaults = rustls_defaults().configure_rustls_crypto_provider(Arc::new(aws_lc_rs::default_provider()));
+                let err = defaults.build_backend(TlsOptions::builder_rustls().build()).unwrap_err();
+                let msg = format!("{err}");
+                assert!(msg.contains("server certificate verifier"), "unexpected error: {msg}");
+            }
+
+            #[test]
             #[cfg_attr(miri, ignore)]
             fn rustls_falls_back_to_default_verifier() {
                 let tls = TlsOptions::builder_rustls().build();
@@ -365,6 +385,28 @@ mod tests {
 
         mod auto {
             use super::*;
+
+            #[test]
+            #[cfg_attr(miri, ignore = "rustls crypto provider initialization uses aws-lc-rs foreign functions")]
+            fn configure_rustls_crypto_provider_promotes_unselected_to_rustls() {
+                let defaults = TlsBackendBuilder::new().configure_rustls_crypto_provider(Arc::new(aws_lc_rs::default_provider()));
+                let err = defaults.build_backend(TlsOptions::default()).unwrap_err();
+                let msg = format!("{err}");
+                assert!(
+                    msg.contains("server certificate verifier"),
+                    "configuration did not promote rustls with configured provider: {msg}"
+                );
+            }
+
+            #[test]
+            #[cfg_attr(miri, ignore = "rustls crypto provider initialization uses aws-lc-rs foreign functions")]
+            fn configure_rustls_crypto_provider_after_native_default_preserves_native_tls() {
+                let defaults = TlsBackendBuilder::new()
+                    .defaults_to_native_tls()
+                    .configure_rustls_crypto_provider(Arc::new(aws_lc_rs::default_provider()));
+                let backend = defaults.build_backend(TlsOptions::default()).unwrap();
+                assert!(matches!(backend, TlsBackend::NativeTls(_)));
+            }
 
             #[test]
             #[cfg_attr(miri, ignore)]

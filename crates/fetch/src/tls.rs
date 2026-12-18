@@ -119,7 +119,11 @@ fn with_native_tls_default(builder: TlsBackendBuilder) -> TlsBackendBuilder {
 #[cfg(all(test, any(feature = "rustls", feature = "native-tls")))]
 mod tests {
     #[cfg(feature = "rustls")]
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    #[cfg(feature = "rustls")]
     use std::sync::Arc;
+    #[cfg(feature = "rustls")]
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[cfg(feature = "rustls")]
     use fetch_options::TransportOptions;
@@ -189,6 +193,80 @@ mod tests {
         let backend = build_tls_backend(&TransportOptions::default(), tls);
 
         assert!(matches!(backend, TlsBackend::Rustls(_)));
+    }
+
+    #[test]
+    #[cfg(feature = "rustls")]
+    #[cfg_attr(miri, ignore = "rustls crypto provider initialization uses aws-lc-rs foreign functions")]
+    fn custom_crypto_provider_uses_default_verifier() {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.cipher_suites.truncate(1);
+        let tls = TlsOptions::builder_rustls().crypto_provider(Arc::new(provider)).build();
+
+        let backend = build_tls_backend(&TransportOptions::default(), tls);
+
+        let TlsBackend::Rustls(config) = backend else {
+            panic!("explicit rustls options must select the rustls backend");
+        };
+        assert_eq!(config.crypto_provider().cipher_suites.len(), 1);
+    }
+
+    #[test]
+    #[cfg(feature = "rustls")]
+    #[expect(
+        clippy::assertions_on_result_states,
+        reason = "the test contract requires the build to panic after catching it"
+    )]
+    #[cfg_attr(miri, ignore = "rustls crypto provider initialization uses aws-lc-rs foreign functions")]
+    fn unrelated_provider_failure_does_not_retry_verifier_factory() {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.cipher_suites.clear();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tls = TlsOptions::builder_rustls()
+            .crypto_provider(Arc::new(provider))
+            .server_certificate_verifier({
+                let calls = Arc::clone(&calls);
+                move |_| {
+                    // The factory and assertion run on this thread, so no cross-thread ordering is needed.
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Arc::new(RejectHandshake)
+                }
+            })
+            .build();
+
+        let result = catch_unwind(AssertUnwindSafe(|| build_tls_backend(&TransportOptions::default(), tls)));
+
+        assert!(result.is_err());
+        // The factory and assertion run on this thread, so no cross-thread ordering is needed.
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    #[cfg(feature = "rustls")]
+    #[expect(
+        clippy::assertions_on_result_states,
+        reason = "the test contract requires the build to panic after catching it"
+    )]
+    #[cfg_attr(miri, ignore = "rustls crypto provider initialization uses aws-lc-rs foreign functions")]
+    fn unrelated_identity_failure_does_not_retry_verifier_factory() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tls = TlsOptions::builder_rustls()
+            .server_certificate_verifier({
+                let calls = Arc::clone(&calls);
+                move |_| {
+                    // The factory and assertion run on this thread, so no cross-thread ordering is needed.
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Arc::new(RejectHandshake)
+                }
+            })
+            .client_identity(super::ClientIdentity::from_der(vec![vec![0x30_u8, 0x00]], vec![0x30_u8, 0x00]))
+            .build();
+
+        let result = catch_unwind(AssertUnwindSafe(|| build_tls_backend(&TransportOptions::default(), tls)));
+
+        assert!(result.is_err());
+        // The factory and assertion run on this thread, so no cross-thread ordering is needed.
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     /// Rejects handshakes so TLS configuration tests never depend on a peer.
