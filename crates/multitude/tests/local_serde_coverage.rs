@@ -15,8 +15,6 @@
 #![allow(clippy::elidable_lifetime_names, reason = "lifetimes make replay inputs explicit")]
 #![allow(clippy::panic, reason = "the rejecting allocator cannot legally deallocate")]
 
-mod common;
-
 use core::alloc::Layout;
 use core::cell::{Cell, RefCell};
 use core::cmp::Reverse;
@@ -38,6 +36,7 @@ use multitude::de::{
 use multitude::strings::{LocalUtf16String, Utf16Str};
 use multitude::vec::LocalVec;
 use multitude::{Arena, Box as ArenaBox, LocalArena, LocalBox, LocalCow, LocalRc};
+use multitude_testing as common;
 use serde::Deserialize;
 use serde::de::value::{
     BoolDeserializer, BorrowedBytesDeserializer, BorrowedStrDeserializer, Error as ValueError, SeqDeserializer, StrDeserializer,

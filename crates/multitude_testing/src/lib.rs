@@ -111,12 +111,12 @@ unsafe impl Allocator for FailOnceAllocator {
 /// Allocator that panics on one selected successful reservation and forwards
 /// every other request to `Global`.
 #[derive(Clone)]
-pub(crate) struct PanicOnceAllocator {
+pub struct PanicOnceAllocator {
     remaining_before_panic: std::sync::Arc<core::sync::atomic::AtomicUsize>,
 }
 
 impl PanicOnceAllocator {
-    pub(crate) fn new(allocations_before_panic: usize) -> Self {
+    pub fn new(allocations_before_panic: usize) -> Self {
         Self {
             remaining_before_panic: std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(allocations_before_panic)),
         }

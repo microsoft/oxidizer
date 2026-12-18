@@ -13,13 +13,12 @@ use multitude::de::{
     DeserializationLimits, DeserializationResource, DeserializeIn, DeserializeInSeed, Entry, JsonEachError, JsonError, Number, Value,
 };
 use multitude::{Arc, Arena, Box, Cow, Rc};
+use multitude_testing as common;
 use serde::Deserialize as _;
 use serde::de::value::{
     BoolDeserializer, BorrowedBytesDeserializer, BytesDeserializer, Error as ValueError, MapDeserializer, SeqDeserializer, UnitDeserializer,
 };
 use serde::de::{DeserializeSeed as _, Deserializer, EnumAccess, IntoDeserializer, VariantAccess, Visitor};
-
-mod common;
 
 extern crate multitude as renamed_multitude;
 
