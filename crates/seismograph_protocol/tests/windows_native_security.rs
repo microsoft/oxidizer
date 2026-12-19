@@ -93,6 +93,41 @@ fn scoped_native_registry_uses_production_acl_creation_and_exact_discovery() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native directory enumeration uses Windows FFI")]
+fn native_directory_enumerates_multiple_pages_of_descriptors() {
+    let temporary = tempfile::tempdir().unwrap();
+    let io = MonitorIo::new_native_in(temporary.path().to_owned());
+    let owner = io.current_owner().unwrap();
+    let directory = Directory::current(&io).unwrap();
+    let mut expected = std::collections::HashSet::new();
+
+    // The canonical descriptor filenames make the directory entries exceed the
+    // 8 KiB native enumeration buffer, so discovery must continue through
+    // multiple FILE_FULL_DIR_INFO pages.
+    for index in 0_u8..160 {
+        let instance_id = InstanceId::from_bytes([index; 16]);
+        let descriptor = MonitorDescriptor {
+            name: "windows-directory-enumeration".into(),
+            instance: None,
+            endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, io.process_id(), instance_id),
+            owner: owner.clone(),
+            process_id: io.process_id(),
+            instance_id,
+        };
+        descriptor.write_file(&io, directory.path().join(descriptor.file_name())).unwrap();
+        assert!(expected.insert(instance_id));
+    }
+
+    let discovered = directory.descriptors().unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(discovered.len(), 160);
+    let actual = discovered
+        .into_iter()
+        .map(|descriptor| descriptor.instance_id)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(actual, expected);
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "native token and named-pipe access checks use Windows FFI")]
 fn pipe_and_directory_reject_a_token_without_the_allowed_identities() {
     let temporary = tempfile::tempdir().unwrap();
