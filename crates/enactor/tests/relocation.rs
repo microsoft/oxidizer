@@ -74,6 +74,20 @@ impl Actor for Parent {
     }
 }
 
+/// Passes each [`ThreadOf`] on to the actor that it got in its data.
+struct Forwarder {
+    target: ActorRef<ThreadOf>,
+}
+
+impl Actor for Forwarder {
+    type Message = ThreadOf;
+
+    async fn handle(&mut self, message: ThreadOf, _ctx: &mut Context<ThreadOf>) {
+        // If the send fails, the reply drops and the ask of the test fails.
+        let _ = self.target.tell(message).await;
+    }
+}
+
 /// The data of [`make_with_worker_state`]: state that belongs to a worker,
 /// and a channel that gets what `make` saw.
 type WorkerStateData = (
@@ -168,6 +182,17 @@ async fn task_context_and_system_in_the_data_arrive_bound_to_the_worker_of_the_a
     let (context_worker, child) = seen.await.unwrap();
     assert_eq!(context_worker, other);
     assert_eq!(child.ask(ThreadOf).await.unwrap(), other.id());
+}
+
+#[arty::test(workers = 2)]
+async fn actor_ref_in_the_data_still_sends_to_its_actor_from_another_worker(cx: TaskContext) {
+    let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
+    let system = ActorSystem::new(&cx);
+    let target = system.spawn(Where);
+
+    let forwarder = system.builder().thread(other).spawn_with(target, |target| Forwarder { target });
+
+    assert_eq!(forwarder.ask(ThreadOf).await.unwrap(), cx.thread().id());
 }
 
 #[arty::test(workers = 2)]

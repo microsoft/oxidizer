@@ -12,6 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::task::Poll;
 use std::time::Duration;
 
+use arty::core::{Thread, ThreadAware};
 use futures::TryFutureExt;
 use futures::future::{Either, select};
 use performables::sync::channel;
@@ -100,6 +101,15 @@ impl<M: Message> PartialEq for ActorRef<M> {
 }
 
 impl<M: Message> Eq for ActorRef<M> {}
+
+/// A handle keeps nothing that belongs to one worker. Its actor id and its
+/// channels work from any thread, so relocation leaves it unchanged. With this
+/// impl, a handle can go in the data of
+/// [`ActorSystem::spawn_with`](crate::ActorSystem::spawn_with), or in a type
+/// that derives `ThreadAware`, without `unaware`.
+impl<M: Message> ThreadAware for ActorRef<M> {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+}
 
 impl<M: Message> Hash for ActorRef<M> {
     fn hash<H: Hasher>(&self, state: &mut H) {
