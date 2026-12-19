@@ -34,6 +34,29 @@ where
     }
 }
 
+#[test]
+fn tower_future_debug_is_nonempty() {
+    block_on(async {
+        let clock = Clock::new_frozen();
+        let context = ResilienceContext::new(clock);
+
+        let stack = (
+            Injection::layer("test_injection", &context)
+                .rate(0.0)
+                .output(Ok::<_, String>("injected".to_string())),
+            Execute::new(|input: String| async move { Ok::<_, String>(input) }),
+        );
+        let mut service = stack.into_service();
+
+        poll_fn(|cx| TowerService::poll_ready(&mut service, cx)).await.unwrap();
+        let future = TowerService::call(&mut service, "test input".to_string());
+        let rendered = format!("{future:?}");
+
+        assert!(!rendered.is_empty());
+        assert_eq!(future.await, Ok("test input".to_string()));
+    });
+}
+
 #[rstest]
 #[case::layered(false)]
 #[case::tower(true)]

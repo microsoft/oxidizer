@@ -181,7 +181,6 @@ futures = { workspace = true, features = ["executor", "std"] }
 http_compression = { path = "../http_compression", features = ["brotli", "deflate", "gzip", "zstd"] }
 http_extensions = { path = "../http_extensions", features = ["test-util", "json"] }
 hyper-util = { workspace = true, features = ["tokio", "http1", "http2", "client-legacy"] }
-insta = { workspace = true }
 native-tls = { workspace = true, features = ["alpn"] }
 observed_testing = { path = "../observed_testing" }
 ohno = { workspace = true, features = ["test-util", "app-err"] }
