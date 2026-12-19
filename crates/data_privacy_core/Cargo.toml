@@ -34,6 +34,10 @@ serde_core = { workspace = true, optional = true, default-features = false, feat
 serde_core = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 
+[[test]]
+name = "data_class_serde"
+required-features = ["serde"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

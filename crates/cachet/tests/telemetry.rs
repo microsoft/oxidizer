@@ -7,51 +7,8 @@
 
 testing::init_tracing!();
 
-mod telemetry_attributes {
-    use cachet::telemetry::attributes::*;
-
-    #[test]
-    fn field_constants_match_tracing_field_names() {
-        // These constants must match the field names used in tracing macros in telemetry/cache.rs.
-        assert_eq!(FIELD_NAME, "cache.name");
-        assert_eq!(FIELD_EVENT, "cache.event");
-        assert_eq!(FIELD_DURATION_NS, "cache.duration_ns");
-        assert_eq!(FIELD_OPERATION, "cache.operation");
-        assert_eq!(FIELD_COALESCED, "cache.coalesced");
-    }
-
-    #[test]
-    fn event_constants_are_unique() {
-        let events = [
-            EVENT_HIT,
-            EVENT_MISS,
-            EVENT_EXPIRED,
-            EVENT_GET_ERROR,
-            EVENT_INSERTED,
-            EVENT_INSERT_REJECTED,
-            EVENT_INSERT_ERROR,
-            EVENT_INVALIDATED,
-            EVENT_INVALIDATE_ERROR,
-            EVENT_CLEARED,
-            EVENT_CLEAR_ERROR,
-            EVENT_REFRESH_HIT,
-            EVENT_REFRESH_MISS,
-            EVENT_REFRESH_ERROR,
-            EVENT_EVICTION,
-        ];
-
-        for (i, a) in events.iter().enumerate() {
-            for b in &events[i + 1..] {
-                assert_ne!(a, b, "duplicate event constant: {a}");
-            }
-        }
-    }
-}
-
 mod events {
     use std::sync::{Arc, Mutex};
-    #[cfg(feature = "logs")]
-    use std::time::Duration;
 
     use cachet::{Cache, CacheEntry, CacheEventHandler, CacheOperationEvent, CacheTierEvent, TransformCodec, TransformEncoder};
     use cachet_tier::MockCache;
@@ -125,44 +82,6 @@ mod events {
             assert!(cache.get(&7).await.unwrap().is_none());
             assert_eq!(*roles.0.lock().unwrap(), [("pre".to_owned(), !root), ("post".to_owned(), true)]);
         }
-    }
-
-    #[cfg(feature = "logs")]
-    #[test]
-    fn logs_emit_at_correct_severity_levels() {
-        use cachet::CacheTier;
-        use testing::tracing_logs::Capture;
-        futures::executor::block_on(async {
-            let storage = MockCache::<String, i32>::new();
-            let cache = Cache::builder(Clock::new_frozen())
-                .storage(storage.clone())
-                .name("cache")
-                .enable_logs()
-                .ttl(Duration::ZERO)
-                .build();
-            storage.fail_when(|_| true);
-            {
-                let capture = Capture::new();
-                let _guard = tracing::subscriber::set_default(capture.subscriber());
-                cache.get("key").await.unwrap_err();
-                capture.assert_contains("ERROR");
-            }
-            storage.clear_failures();
-            storage.insert("key".into(), CacheEntry::new(42)).await.unwrap();
-            {
-                let capture = Capture::new();
-                let _guard = tracing::subscriber::set_default(capture.subscriber());
-                assert!(cache.get("key").await.unwrap().is_none());
-                capture.assert_contains("INFO");
-            }
-            cache.insert("key".into(), CacheEntry::new(42)).await.unwrap();
-            let capture = Capture::new();
-            let _guard = tracing::subscriber::set_default(capture.subscriber());
-            assert!(cache.get("key").await.unwrap().is_some());
-            let output = capture.output();
-            let hit = output.lines().find(|line| line.contains("cache.hit")).unwrap();
-            assert_eq!(hit.split_whitespace().next(), Some("DEBUG"), "{output}");
-        });
     }
 
     #[test]

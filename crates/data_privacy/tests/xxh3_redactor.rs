@@ -6,6 +6,7 @@
 
 use data_privacy::xxh3_redactor::{REDACTED_LEN, xxH3Redactor};
 use data_privacy::{DataClass, Redactor};
+use xxhash_rust::xxh3::xxh3_64_with_secret;
 
 fn get_test_redactor() -> xxH3Redactor {
     let mut secret: Vec<u8> = vec![0; 192];
@@ -14,6 +15,23 @@ fn get_test_redactor() -> xxH3Redactor {
     }
 
     xxH3Redactor::with_secret(secret)
+}
+
+#[test]
+fn accepted_secret_lengths_produce_expected_redacted_output() {
+    let data_class = DataClass::new("test_taxonomy", "test_class");
+    let input = "sensitive_data";
+
+    // Cover the constructor's accepted range at its lower boundary, recommended interior, and upper boundary.
+    for secret_len in [136, 190, 256] {
+        let secret = vec![0x5a; secret_len];
+        let expected = format!("{:016x}", xxh3_64_with_secret(input.as_bytes(), &secret));
+        let mut output = String::new();
+
+        xxH3Redactor::with_secret(&secret).redact(&data_class, input, &mut output).unwrap();
+
+        assert_eq!(output, expected);
+    }
 }
 
 #[test]

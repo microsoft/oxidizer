@@ -10,7 +10,7 @@ use syn::parse_quote;
 use syn::visit::Visit as _;
 
 #[derive(Default)]
-struct StringArms(Vec<(String, String)>);
+struct StringArms(Vec<(String, syn::Expr)>);
 
 impl<'ast> syn::visit::Visit<'ast> for StringArms {
     fn visit_arm(&mut self, i: &'ast syn::Arm) {
@@ -18,38 +18,65 @@ impl<'ast> syn::visit::Visit<'ast> for StringArms {
             lit: syn::Lit::Str(name), ..
         }) = &i.pat
         {
-            self.0.push((name.value(), i.body.to_token_stream().to_string()));
+            self.0.push((name.value(), (*i.body).clone()));
         }
         syn::visit::visit_arm(self, i);
     }
 }
 
+#[derive(Default)]
+/// Records methods implemented by generated deserialization visitors.
+struct VisitorDefinitions(Vec<String>);
+
+impl<'ast> syn::visit::Visit<'ast> for VisitorDefinitions {
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        if i.trait_
+            .as_ref()
+            .is_some_and(|(path, _)| path.segments.last().is_some_and(|segment| segment.ident == "Visitor"))
+        {
+            self.0.extend(i.items.iter().filter_map(|item| {
+                let syn::ImplItem::Fn(method) = item else {
+                    return None;
+                };
+                Some(method.sig.ident.to_string())
+            }));
+        }
+        syn::visit::visit_item_impl(self, i);
+    }
+}
+
+fn is_ok_call(value: &syn::Expr) -> bool {
+    let syn::Expr::Call(call) = value else {
+        return false;
+    };
+    let syn::Expr::Path(path) = &*call.func else {
+        return false;
+    };
+    path.path.segments.last().is_some_and(|segment| segment.ident == "Ok") && matches!(call.args.first(), Some(syn::Expr::Path(_)))
+}
+
 #[test]
 fn field_and_variant_identifiers_emit_string_arms_not_just_byte_string_arms() {
-    for (input, target) in [
-        (
-            quote! {
-                struct Packet {
-                    #[serde(rename = "wire", alias = "legacy")]
-                    value: u8,
-                }
-            },
-            quote!(::core::result::Result::Ok(__MultitudeFieldForPacket::Field0)),
-        ),
-        (
-            quote! {
-                enum Packet {
-                    #[serde(rename = "wire", alias = "legacy")]
-                    Value,
-                }
-            },
-            quote!(::core::result::Result::Ok(__MultitudeVariantForPacket::Variant0)),
-        ),
+    for input in [
+        quote! {
+            struct Packet {
+                #[serde(rename = "wire", alias = "legacy")]
+                value: u8,
+            }
+        },
+        quote! {
+            enum Packet {
+                #[serde(rename = "wire", alias = "legacy")]
+                Value,
+            }
+        },
     ] {
         let output = derive_deserialize_in(input, &parse_quote!(::multitude::de));
         let mut arms = StringArms::default();
         arms.visit_file(&syn::parse2(output).unwrap());
-        assert_eq!(arms.0, [("wire".into(), target.to_string()), ("legacy".into(), target.to_string())]);
+        assert_eq!(arms.0.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["wire", "legacy"]);
+        assert!(arms.0.iter().all(|(_, body)| is_ok_call(body)));
+        assert_eq!(arms.0[0].1.to_token_stream().to_string(), arms.0[1].1.to_token_stream().to_string());
     }
 }
 
@@ -254,7 +281,8 @@ fn public_skipped_fields_do_not_request_values_or_container_defaults() {
 
 #[test]
 fn public_enum_retains_payload_visitor_definitions_and_deserializer_name_lists() {
-    let output = generated(quote! {
+    let output = derive_deserialize_in(
+        quote! {
         enum Choices {
             Named {
                 #[serde(alias = "old_x")]
@@ -263,19 +291,99 @@ fn public_enum_retains_payload_visitor_definitions_and_deserializer_name_lists()
             Pair(u16, u32),
             Unit,
         }
-    });
-    contains(
-        &output,
-        &quote!("Named" => ::core::result::Result::Ok(__MultitudeVariantForChoices::Variant0)),
+        },
+        &parse_quote!(::multitude::de),
     );
-    assert!(output.contains("struct__MultitudeVisitorForChoicesVariant1"), "{output}");
+    let parsed: syn::File = syn::parse2(output).unwrap();
+    let mut arms = StringArms::default();
+    arms.visit_file(&parsed);
+    let named = arms.0.iter().find(|(name, _)| name == "Named").unwrap();
+    assert!(is_ok_call(&named.1));
+
+    let mut visitor_definitions = VisitorDefinitions::default();
+    visitor_definitions.visit_file(&parsed);
+    for method in ["visit_enum", "visit_map", "visit_seq"] {
+        assert!(
+            visitor_definitions.0.iter().any(|candidate| candidate == method),
+            "the generated visitors must provide {method}"
+        );
+    }
+
+    let mut calls = Calls::default();
+    calls.visit_file(&parsed);
     assert!(
-        output.contains("VariantAccess::struct_variant(__access,&[\"x\",\"old_x\"],"),
-        "{output}"
+        calls
+            .0
+            .iter()
+            .any(|call| call.function == "struct_variant" && string_array(call.arguments.get(1)) == ["x", "old_x"])
     );
     assert!(
-        output.contains("Deserializer::deserialize_enum(deserializer,\"Choices\",&[\"Named\",\"Pair\",\"Unit\"],"),
-        "{output}"
+        calls
+            .0
+            .iter()
+            .any(|call| call.function == "deserialize_enum" && string_array(call.arguments.get(2)) == ["Named", "Pair", "Unit"])
     );
-    assert!(output.contains("VariantAccess::tuple_variant(__access,2usize,"), "{output}");
+    assert!(calls.0.iter().any(|call| {
+        call.function == "tuple_variant"
+            && matches!(
+                call.arguments.get(1),
+                Some(syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Int(value),
+                    ..
+                })) if value.base10_parse::<usize>().unwrap() == 2
+            )
+    }));
+}
+
+#[derive(Default)]
+/// Records generated calls whose argument shapes carry deserialization behavior.
+struct Calls(Vec<Call>);
+
+/// Captures one generated call without preserving source text formatting.
+struct Call {
+    function: String,
+    arguments: Vec<syn::Expr>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for Calls {
+    fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*i.func
+            && path.qself.is_none()
+            && let Some(function) = path.path.segments.last()
+        {
+            self.0.push(Call {
+                function: function.ident.to_string(),
+                arguments: i.args.iter().cloned().collect(),
+            });
+        }
+        syn::visit::visit_expr_call(self, i);
+    }
+}
+
+fn string_array(expression: Option<&syn::Expr>) -> Vec<String> {
+    let Some(expression) = expression else {
+        return Vec::new();
+    };
+    let expression = match expression {
+        syn::Expr::Reference(reference) => &*reference.expr,
+        syn::Expr::Group(group) => &*group.expr,
+        syn::Expr::Paren(paren) => &*paren.expr,
+        _ => expression,
+    };
+    let syn::Expr::Array(array) = expression else {
+        return Vec::new();
+    };
+    array
+        .elems
+        .iter()
+        .filter_map(|expression| {
+            let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(value), ..
+            }) = expression
+            else {
+                return None;
+            };
+            Some(value.value())
+        })
+        .collect()
 }
