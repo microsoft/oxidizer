@@ -954,7 +954,6 @@ dependencies = [
  "bytesbuf_testing",
  "criterion",
  "gungraun",
- "libc",
  "new_zealand",
  "nm",
  "performables",
@@ -965,7 +964,6 @@ dependencies = [
  "static_assertions",
  "testing",
  "thread_aware",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
