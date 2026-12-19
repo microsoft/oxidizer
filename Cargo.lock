@@ -1016,7 +1016,6 @@ dependencies = [
  "cachet_tier",
  "futures",
  "layered",
- "tokio",
 ]
 
 [[package]]
@@ -1864,7 +1863,6 @@ dependencies = [
  "http_extensions",
  "http_telemetry",
  "hyper-util",
- "insta",
  "layered",
  "native-tls",
  "observed",
@@ -1927,7 +1925,6 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
- "insta",
  "layered",
  "native-tls",
  "observed",
@@ -1952,7 +1949,6 @@ name = "fetch_options"
 version = "0.2.8"
 dependencies = [
  "http",
- "insta",
  "static_assertions",
 ]
 
@@ -1962,7 +1958,6 @@ version = "0.5.4"
 dependencies = [
  "base64 0.23.1",
  "http",
- "insta",
  "native-tls",
  "ohno 0.5.4",
  "rstest",
@@ -2616,7 +2611,6 @@ dependencies = [
  "ohno 0.5.4",
  "seatbelt",
  "smallvec",
- "tokio",
 ]
 
 [[package]]
@@ -5447,7 +5441,6 @@ dependencies = [
  "futures-util",
  "gungraun",
  "http",
- "insta",
  "jiff",
  "layered",
  "observed",
