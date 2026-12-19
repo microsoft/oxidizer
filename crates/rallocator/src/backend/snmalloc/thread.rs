@@ -599,11 +599,16 @@ mod tests {
         // Size above COMMITTED_CACHE_MAX_BLOCK (16 MiB) exercises immediate `hal::decommit`.
         let layout = Layout::from_size_align(32 << 20, 16384).unwrap();
         let dirty = allocate(layout);
+        #[expect(
+            clippy::redundant_else,
+            reason = "CodeQL requires an explicit else branch after handle_alloc_error"
+        )]
         if dirty.is_null() {
             std::alloc::handle_alloc_error(layout);
+        } else {
+            // SAFETY: This checked, live allocation owns every byte in the layout.
+            unsafe { dirty.write_bytes(0x5a, layout.size()) };
         }
-        // SAFETY: This checked, live allocation owns every byte in the layout.
-        unsafe { dirty.write_bytes(0x5a, layout.size()) };
         crate::backend::snmalloc::hal::fail_next(crate::backend::snmalloc::hal::Failure::Decommit);
         // SAFETY: The initialized allocation is uniquely owned and retired once.
         unsafe { deallocate(dirty) };
