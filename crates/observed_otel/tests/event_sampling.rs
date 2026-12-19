@@ -9,6 +9,8 @@
 //! Integration tests for event samplers added with
 //! [`observed_otel::Builder::sampled`].
 
+mod support;
+
 use std::any::type_name;
 use std::borrow::Cow;
 use std::error::Error;
@@ -24,7 +26,7 @@ use observed::metadata::{EventDescription, FieldDescriptor};
 use observed::processing::{EventProcessor, EventView, FieldValueFn};
 use observed::{Enrichment, Event, FlushError, SinkFlushError, Value, emit, event};
 use observed_destination_core::{DestinationResult, LogDestination};
-use observed_destination_memory::{memory_logs, memory_metrics};
+use observed_destination_memory::memory_logs;
 use observed_otel::sampling::{EventSampler, EventSamplingContext};
 use observed_otel::{RedactionPolicy, builder, log, metric, processor_builder, sampled};
 use opentelemetry::logs::AnyValue;
@@ -37,6 +39,8 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMe
 use performables::arc::Arc;
 use performables::sync::mutex::Mutex;
 use tick::SimpleClock;
+
+use crate::support::FlushedMetrics;
 
 const PUBLIC: DataClass = DataClass::new("sampling", "public");
 const PRIVATE: DataClass = DataClass::new("sampling", "private");
@@ -698,7 +702,7 @@ fn settings_of_a_sampled_pipeline_add_to_sink_settings() {
 fn sampler_samples_metric_only_destinations() {
     let metrics = InMemoryMetricExporter::default();
     let sink = builder()
-        .sampled(DropEvent("health.check"), metric(memory_metrics(metrics.clone())))
+        .sampled(DropEvent("health.check"), metric(FlushedMetrics(metrics.clone())))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -717,7 +721,7 @@ fn metrics_without_a_sampler_count_every_event() {
     let metrics = InMemoryMetricExporter::default();
     let sink = builder()
         .sampled(DropEvent("health.check"), log(logs.clone()))
-        .metric(memory_metrics(metrics.clone()))
+        .metric(FlushedMetrics(metrics.clone()))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
