@@ -83,6 +83,7 @@ use crate::monitor::{InstanceId, MonitorDescriptor, MonitorEndpoint, MonitorOwne
 use crate::{Error, platform};
 
 #[cfg_attr(all(coverage_nightly, windows), coverage(off))] // Windows OS entropy depends on the native platform source.
+// #[gamma::skip(fn_value.ok, reason = "thin OS entropy adapter; asserting on uncontrolled random bytes is disallowed, and instance_id_with deterministically tests byte filling and error forwarding")]
 fn native_entropy(bytes: &mut [u8]) -> std_io::Result<()> {
     getrandom::fill(bytes).map_err(std_io::Error::other)
 }
