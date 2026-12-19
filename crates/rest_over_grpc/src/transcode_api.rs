@@ -257,6 +257,28 @@ mod tests {
     }
 
     #[test]
+    fn try_transcode_with_extensions_defaults_to_try_transcode() {
+        #[derive(Clone)]
+        struct Extra;
+
+        let mut extensions = http::Extensions::new();
+        extensions.insert(Extra);
+
+        let unmatched = futures::executor::block_on(NoRoute.try_transcode_with_extensions(
+            "GET",
+            "/x",
+            http::HeaderMap::new(),
+            extensions.clone(),
+            b"",
+        ));
+        assert!(unmatched.is_none());
+
+        let matched =
+            futures::executor::block_on(StreamingRoute.try_transcode_with_extensions("GET", "/x", http::HeaderMap::new(), extensions, b""));
+        assert_eq!(classify(matched.unwrap()), ("streaming", http::StatusCode::OK));
+    }
+
+    #[test]
     fn arc_forwards_try_transcode_with_extensions_and_transcode_with_extensions() {
         #[derive(Clone)]
         struct Tag(&'static str);
