@@ -403,6 +403,9 @@ fn serve_http_preserves_custom_transcode_override() {
     use rest_over_grpc::serving::serve_http;
     use rest_over_grpc::transcoding::Transcode;
 
+    #[derive(Clone)]
+    struct RequestId;
+
     struct CustomFallback;
 
     impl Transcode for CustomFallback {
@@ -439,12 +442,23 @@ fn serve_http_preserves_custom_transcode_override() {
     assert_eq!(response.status(), http::StatusCode::IM_A_TEAPOT);
     assert_eq!(body_bytes(response).as_ref(), br#"{"custom":true}"#);
 
-    let arc = std::sync::Arc::new(CustomFallback);
-    let request = Request::builder()
+    let mut request = Request::builder()
         .method(Method::GET)
         .uri("/unmatched")
         .body(Full::new(bytes::Bytes::new()))
         .unwrap();
+    request.extensions_mut().insert(RequestId);
+    let response = futures::executor::block_on(serve_http(request, &CustomFallback));
+    assert_eq!(response.status(), http::StatusCode::IM_A_TEAPOT);
+    assert_eq!(body_bytes(response).as_ref(), br#"{"custom":true}"#);
+
+    let arc = std::sync::Arc::new(CustomFallback);
+    let mut request = Request::builder()
+        .method(Method::GET)
+        .uri("/unmatched")
+        .body(Full::new(bytes::Bytes::new()))
+        .unwrap();
+    request.extensions_mut().insert(RequestId);
     let response = futures::executor::block_on(serve_http(request, &arc));
     assert_eq!(response.status(), http::StatusCode::IM_A_TEAPOT);
     assert_eq!(body_bytes(response).as_ref(), br#"{"custom":true}"#);
@@ -482,6 +496,19 @@ fn serve_http_forwards_extensions_through_composing_transcode_wrapper() {
             let caller = extensions.get::<Caller>().map_or("missing", |c| c.0);
             core::future::ready(Some(HttpResponse::ok_json(caller.as_bytes().to_vec()).into()))
         }
+
+        async fn transcode_with_extensions(
+            &self,
+            method: &str,
+            target: &str,
+            headers: http::HeaderMap,
+            extensions: http::Extensions,
+            body: &[u8],
+        ) -> TranscodeResponse {
+            self.try_transcode_with_extensions(method, target, headers, extensions, body)
+                .await
+                .unwrap_or_else(|| TranscodeResponse::Unary(HttpResponse::not_found()))
+        }
     }
 
     struct ComposingWrapper<T>(T);
@@ -506,6 +533,17 @@ fn serve_http_forwards_extensions_through_composing_transcode_wrapper() {
             body: &[u8],
         ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
             self.0.try_transcode_with_extensions(method, target, headers, extensions, body)
+        }
+
+        fn transcode_with_extensions(
+            &self,
+            method: &str,
+            target: &str,
+            headers: http::HeaderMap,
+            extensions: http::Extensions,
+            body: &[u8],
+        ) -> impl core::future::Future<Output = TranscodeResponse> + Send {
+            self.0.transcode_with_extensions(method, target, headers, extensions, body)
         }
     }
 
