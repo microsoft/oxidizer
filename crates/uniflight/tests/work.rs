@@ -2,6 +2,9 @@
 // Licensed under the MIT License.
 
 //! Integration tests for [`Merger::execute()`].
+//!
+//! Tests that simulate work with `sleep` start with a paused Tokio clock, so the
+//! runtime advances time only after every task is idle and no wall time passes.
 
 use std::pin::pin;
 use std::sync::Arc;
@@ -26,7 +29,7 @@ async fn await_notify(notify: &Notify, msg: &str) {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn direct_call() {
     let group = Merger::<String, String, _>::new_per_process();
     let result = group
@@ -39,7 +42,7 @@ async fn direct_call() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn parallel_call() {
     let call_counter = AtomicUsize::default();
 
@@ -58,7 +61,7 @@ async fn parallel_call() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn parallel_call_seq_await() {
     let call_counter = AtomicUsize::default();
 
@@ -79,7 +82,7 @@ async fn parallel_call_seq_await() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn call_with_static_str_key() {
     let group = Merger::<String, String, _>::new_per_process();
     let result = group
@@ -92,7 +95,7 @@ async fn call_with_static_str_key() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn call_with_static_string_key() {
     let group = Merger::<String, String, _>::new_per_process();
     let result = group
@@ -105,7 +108,7 @@ async fn call_with_static_string_key() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn call_with_custom_key() {
     #[derive(Clone, PartialEq, Eq, Hash)]
     struct K(i32);
@@ -120,7 +123,7 @@ async fn call_with_custom_key() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn late_wait() {
     let group = Merger::<String, String, _>::new_per_process();
     let fut_early = group.execute("key", || async {
@@ -214,7 +217,7 @@ async fn leader_panic_returns_error_to_all() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn debug_impl() {
     let group: Merger<String, String> = Merger::new();
 
@@ -263,7 +266,7 @@ async fn per_thread_strategy() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn clone_shares_state() {
     let group1 = Merger::<String, String, _>::new_per_process();
     let group2 = group1.clone();
@@ -356,7 +359,7 @@ async fn default_impl() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mixed_panic_and_success() {
     let group: Merger<String, String> = Merger::new();
 
