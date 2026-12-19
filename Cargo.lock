@@ -4163,9 +4163,9 @@ dependencies = [
 
 [[package]]
 name = "opool"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdd40b720b302b5aa0c78879e2ee393cda363b8cbca87ab59539c9a64146afaa"
+checksum = "d3f14a0dbf53bffd6f5319804d69de776765c47b7ec50359f38b486836778766"
 dependencies = [
  "crossbeam-queue",
 ]
