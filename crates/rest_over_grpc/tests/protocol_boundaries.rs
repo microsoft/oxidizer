@@ -27,17 +27,53 @@ fn enum_lookup_uses_decoded_query_fields_and_charges_raw_bytes() {
         let query = format!("{key}=%49NF&pad=");
         let query = format!("{query}{}", "x".repeat(16 * 1024 - query.len()));
         let pairs = QueryPairs::parse_limited(&query).unwrap();
-        let result = decode_request_with_fields::<Value>(pairs.as_slice(), b"", RequestBodyKind::None, |_, _| None, lookup).unwrap();
+        let result =
+            decode_request_with_fields::<Value>(pairs.as_slice(), b"", RequestBodyKind::None, |_, key| key, |_, _| None, lookup).unwrap();
         let field = if key == "genre" { "genre" } else { "genre name" };
         assert_eq!(result[field], i32::MIN);
-        let strings =
-            decode_request_with_fields::<BTreeMap<String, String>>(pairs.as_slice(), b"", RequestBodyKind::None, |_, _| None, lookup)
-                .unwrap();
+        let strings = decode_request_with_fields::<BTreeMap<String, String>>(
+            pairs.as_slice(),
+            b"",
+            RequestBodyKind::None,
+            |_, key| key,
+            |_, _| None,
+            lookup,
+        )
+        .unwrap();
         assert_eq!(strings[field], "INF");
     }
     for (key, value, part) in [("genre%zz", "INF", "name"), ("genre", "%zz", "value")] {
-        let error = decode_request_with_fields::<Value>(&[(key, value)], b"", RequestBodyKind::None, |_, _| None, lookup).unwrap_err();
+        let error = decode_request_with_fields::<Value>(&[(key, value)], b"", RequestBodyKind::None, |_, key| key, |_, _| None, lookup)
+            .unwrap_err();
         assert!(error.to_string().contains(&format!("query parameter {part}")), "{error}");
+    }
+}
+
+#[test]
+fn descriptor_aliases_override_body_fields_in_their_own_message_only() {
+    let decode = |key: &str, body: &[u8]| {
+        decode_request_with_fields::<Value>(
+            &[(key, "new")],
+            body,
+            RequestBodyKind::Whole,
+            |message, name| match (message, name) {
+                (0, "book_id") => "record_key",
+                (1, "book_id") => "entry_id",
+                _ => name,
+            },
+            |message, key| (message == 0 && key == "entry").then_some((1, false)),
+            |_, _, _| None,
+        )
+    };
+    assert_eq!(decode("book_id", br#"{"record_key":"old"}"#).unwrap(), json!({"book_id":"new"}));
+    assert_eq!(decode("record_key", br#"{"book_id":"old"}"#).unwrap(), json!({"record_key":"new"}));
+    assert_eq!(
+        decode("entry%2ebook_id", br#"{"entry":{"entry_id":"old","record_key":"keep"}}"#).unwrap(),
+        json!({"entry":{"book_id":"new","record_key":"keep"}})
+    );
+    for key in ["book_id", "entry.book_id"] {
+        let error = decode(key, br#"{"book_id":"a","record_key":"b"}"#).unwrap_err();
+        assert!(error.to_string().contains("duplicate field"), "{error}");
     }
 }
 
@@ -77,12 +113,18 @@ fn nested_map_keys_are_literal_but_message_fields_still_accept_aliases() {
         #[serde(alias = "bookId")]
         book_id: String,
     }
-    let query = [("labels.book_id", "query"), ("entries.first.book_id", "new")];
+    let query = [
+        ("labels.book_id", "query"),
+        ("labels.example%2Ecom", "domain"),
+        ("entries.first.book_id", "new"),
+        ("entries%2Eexample%2ecom.book_id", "nested"),
+    ];
     let decode = |body: &[u8]| {
         decode_request_with_fields::<Request>(
             &query,
             body,
             RequestBodyKind::Whole,
+            |_, key| key,
             |message, key| match (message, key) {
                 (0, "labels" | "entries") => Some((1, true)),
                 (1, _) => Some((2, false)),
@@ -95,7 +137,9 @@ fn nested_map_keys_are_literal_but_message_fields_still_accept_aliases() {
     let request = decode(body).unwrap();
     assert_eq!(request.labels["bookId"], "body");
     assert_eq!(request.labels["book_id"], "query");
+    assert_eq!(request.labels["example.com"], "domain");
     assert_eq!(request.entries["first"].book_id, "new");
+    assert_eq!(request.entries["example.com"].book_id, "nested");
 
     for body in [
         br#"{"labels":{"book_id":"a","book_id":"b"},"entries":{}}"#.as_slice(),

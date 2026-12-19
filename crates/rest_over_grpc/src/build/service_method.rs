@@ -18,10 +18,11 @@ pub(crate) struct ServiceMethod {
     pub(super) query_fields: QueryFields,
 }
 
-/// Message transitions and enum names that `deserialize_any` would otherwise treat as floats.
+/// Custom JSON names, message transitions and enum names that look like floats.
 /// A missing field name matches a single dynamic map key.
 #[derive(Debug, Default, Clone)]
 pub(super) struct QueryFields {
+    pub(super) aliases: Vec<(usize, String, String)>,
     pub(super) messages: Vec<(usize, Option<String>, usize, bool)>,
     pub(super) values: Vec<(usize, Option<String>, String, i32)>,
 }

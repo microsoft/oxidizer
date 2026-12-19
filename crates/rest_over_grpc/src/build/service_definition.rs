@@ -169,7 +169,9 @@ impl ServiceDefinition {
     ///
     /// Relative request and response type paths resolve from the service module.
     /// Enum paths passed to [`HttpRule::path_field_enum`] instead resolve from
-    /// the transcoder's scope.
+    /// the transcoder's scope. If you previously relied on a service module
+    /// such as `catalog` to qualify `path_field_enum("state", "State")`,
+    /// use `path_field_enum("state", "crate::catalog::State")` instead.
     ///
     /// Returns `&mut Self` so calls can be chained or issued in a loop.
     ///
@@ -1054,12 +1056,26 @@ fn stream_encoding_binding() -> TokenStream {
 // enum names from numbers in deserialize_any. Supply both from the descriptor.
 fn query_lookups(method: &ServiceMethod) -> TokenStream {
     let table = &method.query_fields;
+    let json_name = if table.aliases.is_empty() {
+        quote! { |_, field| field }
+    } else {
+        let aliases = table.aliases.iter().map(|(id, name, json)| quote! { (#id, #name) => #json, });
+        quote! {
+            |message, field| match (message, field) {
+                #(#aliases)*
+                _ => field,
+            }
+        }
+    };
     let pattern = |name: &Option<String>| name.as_ref().map_or_else(|| quote! { _ }, |name| quote! { #name });
     let children = table.messages.iter().map(|(id, name, child, is_map)| {
         let field = pattern(name);
         quote! { (#id, #field) => ::core::option::Option::Some((#child, #is_map)), }
     });
-    let needs_children = table.messages.iter().any(|&(_, _, _, is_map)| is_map || !table.values.is_empty());
+    let needs_children = table
+        .messages
+        .iter()
+        .any(|&(_, _, _, is_map)| is_map || !table.values.is_empty() || !table.aliases.is_empty());
     let child_lookup = if needs_children {
         quote! {
             |message, field| match (message, field) {
@@ -1071,14 +1087,14 @@ fn query_lookups(method: &ServiceMethod) -> TokenStream {
         quote! { |_, _| ::core::option::Option::None }
     };
     if table.values.is_empty() {
-        return quote! { #child_lookup, |_, _, _| ::core::option::Option::None };
+        return quote! { #json_name, #child_lookup, |_, _, _| ::core::option::Option::None };
     }
     let values = table.values.iter().map(|(id, field, name, number)| {
         let field = pattern(field);
         quote! { (#id, #field, #name) => ::core::option::Option::Some(#number), }
     });
     quote! {
-        #child_lookup,
+        #json_name, #child_lookup,
         |message, field, value| match (message, field, value) {
             #(#values)*
             _ => ::core::option::Option::None,

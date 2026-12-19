@@ -13,6 +13,7 @@
     reason = "metabench emits Gungraun entry points"
 )]
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::sync::LazyLock;
@@ -65,32 +66,36 @@ fn typed<T: serde::de::DeserializeOwned>(input: &TypedInput) -> T {
     decode_request(black_box(&input.query), black_box(&input.body), RequestBodyKind::Whole).unwrap()
 }
 
-fn verified_typed(input: TypedInput) -> TypedInput {
+enum WidthResult {
+    Boolean(BTreeMap<String, bool>),
+    List(BTreeMap<String, Vec<u32>>),
+    Nested(BTreeMap<String, BTreeMap<String, u32>>),
+    Flat(BTreeMap<String, u32>),
+}
+
+fn verified_typed(input: TypedInput) -> impl Borrow<TypedInput> {
     let expected = input.query.len();
-    match input.shape {
-        "boolean" => {
-            let map = typed::<BTreeMap<String, bool>>(&input);
+    let (result, input) = decode_width(Box::new(input));
+    match result {
+        WidthResult::Boolean(map) => {
             assert_eq!(map.len(), expected);
             assert!(map.values().all(|v| *v));
         }
-        "list" => {
-            let map = typed::<BTreeMap<String, Vec<u32>>>(&input);
+        WidthResult::List(map) => {
             assert_eq!(map.len() * 2, expected);
             assert!(map.values().all(|v| v == &[42, 43]));
         }
-        _ => {
-            let map = if matches!(input.shape, "dotted" | "nested") {
-                typed::<BTreeMap<String, BTreeMap<String, u32>>>(&input).remove("options").unwrap()
-            } else {
-                typed::<BTreeMap<String, u32>>(&input)
-            };
-            assert_eq!(map.len(), expected);
-            for (key, _) in &KEYS[..expected] {
-                assert_eq!(map[key], 42);
-            }
-        }
+        WidthResult::Nested(map) => verify_numbers(&map["options"], expected),
+        WidthResult::Flat(map) => verify_numbers(&map, expected),
     }
     input
+}
+
+fn verify_numbers(map: &BTreeMap<String, u32>, expected: usize) {
+    assert_eq!(map.len(), expected);
+    for (key, _) in &KEYS[..expected] {
+        assert_eq!(map[key], 42);
+    }
 }
 
 #[metabench::benchmark(WIDTH, OVERLAY, "width", gungraun_setup = verified_typed)]
@@ -121,13 +126,15 @@ fn verified_typed(input: TypedInput) -> TypedInput {
 #[bench::overlap_128(typed_input("overlap", 128))]
 #[bench::escaped_8(typed_input("escaped", 8))]
 #[bench::list_8(typed_input("list", 8))]
-fn decode_width(input: TypedInput) {
-    match input.shape {
-        "boolean" => drop(black_box(typed::<BTreeMap<String, bool>>(&input))),
-        "list" => drop(black_box(typed::<BTreeMap<String, Vec<u32>>>(&input))),
-        "dotted" | "nested" => drop(black_box(typed::<BTreeMap<String, BTreeMap<String, u32>>>(&input))),
-        _ => drop(black_box(typed::<BTreeMap<String, u32>>(&input))),
-    }
+fn decode_width<S: Borrow<TypedInput>>(owner: S) -> (WidthResult, S) {
+    let input = owner.borrow();
+    let result = match input.shape {
+        "boolean" => WidthResult::Boolean(typed(input)),
+        "list" => WidthResult::List(typed(input)),
+        "dotted" | "nested" => WidthResult::Nested(typed(input)),
+        _ => WidthResult::Flat(typed(input)),
+    };
+    (black_box(result), owner)
 }
 
 struct OverlayInput {

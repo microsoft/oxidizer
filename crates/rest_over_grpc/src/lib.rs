@@ -277,6 +277,10 @@ pub mod transcoding {
     //! query parameters. Other query parameters use proto3 JSON field names and
     //! may be dotted for nested messages. Repeated keys decode into repeated
     //! fields; supplying a repeated key for a scalar is an invalid request.
+    //! Descriptor-based registrations match a field's proto name and custom
+    //! JSON name when merging query and body values. Within a protobuf map
+    //! key, encode a literal dot as `%2E` (for example, `labels.example%2Ecom`).
+    //! Use an unescaped dot after a map key to select a field of its value.
     //!
     //! Query names and values are strictly percent-decoded, with `+` interpreted
     //! as a space. Normal path captures decode all valid escapes; reserved
