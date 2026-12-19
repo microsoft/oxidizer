@@ -18,10 +18,12 @@ struct GeneratedExpressions {
     methods: Vec<syn::ExprMethodCall>,
     macros: Vec<syn::ExprMacro>,
     redaction_bounds: bool,
+    redaction_calls: bool,
 }
 
 impl<'ast> syn::visit::Visit<'ast> for GeneratedExpressions {
     fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
+        self.redaction_calls |= is_redacted_display_call(i);
         self.calls.push(i.clone());
         syn::visit::visit_expr_call(self, i);
     }
@@ -152,6 +154,20 @@ fn struct_wide_unredacted_applies_to_optional_group() {
         !expressions.redaction_bounds,
         "the unredacted container must not require a redaction bound"
     );
+    assert!(
+        !expressions.redaction_calls,
+        "the unredacted container must not call RedactedDisplay::fmt"
+    );
+}
+
+/// Reports whether a call targets `RedactedDisplay::fmt`, including qualified paths.
+fn is_redacted_display_call(call: &syn::ExprCall) -> bool {
+    let syn::Expr::Path(path) = &*call.func else {
+        return false;
+    };
+    let mut segments = path.path.segments.iter().rev();
+    segments.next().is_some_and(|segment| segment.ident == "fmt")
+        && segments.next().is_some_and(|segment| segment.ident == "RedactedDisplay")
 }
 
 #[test]
