@@ -6,7 +6,6 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
 mod memory_providers {
-    mod block_ref;
     mod callback;
     mod fixed_block;
     mod global;
