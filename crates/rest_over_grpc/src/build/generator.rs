@@ -138,7 +138,7 @@ impl Generator {
                 Ok(output)
             })
             .collect::<std::io::Result<Vec<_>>>()?;
-        let transcoder = generate_transcoder(&self.services);
+        let transcoder = generate_transcoder(&self.services, options.emit_tonic);
         Ok((transcoder, outputs))
     }
 

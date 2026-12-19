@@ -540,3 +540,165 @@ fn tonic_bridge_preserves_error_details_and_metadata_at_each_stage() {
         "value": "e30uLg=="
     })));
 }
+
+#[test]
+fn tonic_bridge_forwards_http_extensions_through_serve_http_and_rest_service() {
+    use std::pin::Pin;
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use futures::stream::{self, Stream};
+    use http_body_util::{BodyExt as _, Full};
+    use rest_over_grpc::serving::{RestService, serve_http};
+    use rest_over_grpc_tests::tonic_bridge::greeter::{HelloReply, HelloRequest, greeter_server};
+    use tower_service::Service as _;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct ValidatedIdentity {
+        subject: String,
+    }
+
+    #[derive(Clone, Copy)]
+    struct IdentityGreeter;
+
+    #[tonic::async_trait]
+    impl greeter_server::Greeter for IdentityGreeter {
+        async fn say_hello(&self, request: tonic::Request<HelloRequest>) -> Result<tonic::Response<HelloReply>, tonic::Status> {
+            let subject = request
+                .extensions()
+                .get::<ValidatedIdentity>()
+                .map(|id| id.subject.clone())
+                .ok_or_else(|| tonic::Status::unauthenticated("missing ValidatedIdentity extension"))?;
+            Ok(tonic::Response::new(HelloReply {
+                message: format!("Hello, {} (as {subject})!", request.into_inner().name),
+            }))
+        }
+
+        type StreamGreetingsStream = Pin<Box<dyn Stream<Item = Result<HelloReply, tonic::Status>> + Send + 'static>>;
+
+        async fn stream_greetings(
+            &self,
+            request: tonic::Request<HelloRequest>,
+        ) -> Result<tonic::Response<Self::StreamGreetingsStream>, tonic::Status> {
+            let subject = request
+                .extensions()
+                .get::<ValidatedIdentity>()
+                .map(|id| id.subject.clone())
+                .ok_or_else(|| tonic::Status::unauthenticated("missing ValidatedIdentity extension"))?;
+            let reply = HelloReply {
+                message: format!("Stream, {} (as {subject})!", request.into_inner().name),
+            };
+            Ok(tonic::Response::new(Box::pin(stream::iter([Ok(reply)]))))
+        }
+    }
+
+    let make_request = |uri: &str, subject: Option<&str>| {
+        let mut req = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(uri)
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        if let Some(subject) = subject {
+            req.extensions_mut().insert(ValidatedIdentity {
+                subject: subject.to_owned(),
+            });
+        }
+        req
+    };
+
+    let transcoder = Arc::new(Transcoder::new(GreeterRestBridge::externally_authenticated(IdentityGreeter)));
+
+    // 1. serve_http forwards extensions to both unary and server-streaming tonic handlers.
+    let unary_resp = block_on(serve_http(make_request("/v1/greet/World", Some("alice@contoso")), &transcoder));
+    assert_eq!(unary_resp.status(), http::StatusCode::OK);
+    let unary_bytes = block_on(unary_resp.into_body().collect()).unwrap().to_bytes();
+    let unary_json: serde_json::Value = serde_json::from_slice(&unary_bytes).unwrap();
+    assert_eq!(unary_json["message"], "Hello, World (as alice@contoso)!");
+
+    let stream_resp = block_on(serve_http(
+        make_request("/v1/greet/World:stream", Some("alice@contoso")),
+        &transcoder,
+    ));
+    assert_eq!(stream_resp.status(), http::StatusCode::OK);
+    let stream_bytes = block_on(stream_resp.into_body().collect()).unwrap().to_bytes();
+    let stream_json: serde_json::Value = serde_json::from_slice(&stream_bytes).unwrap();
+    assert_eq!(stream_json[0]["message"], "Stream, World (as alice@contoso)!");
+
+    // 2. RestService (tower::Service) over Arc<Transcoder> forwards extensions too.
+    let mut service = RestService::new(Arc::clone(&transcoder));
+    let tower_unary = block_on(service.call(make_request("/v1/greet/Tower", Some("bob@contoso")))).unwrap();
+    assert_eq!(tower_unary.status(), http::StatusCode::OK);
+    let tower_unary_bytes = block_on(tower_unary.into_body().collect()).unwrap().to_bytes();
+    let tower_unary_json: serde_json::Value = serde_json::from_slice(&tower_unary_bytes).unwrap();
+    assert_eq!(tower_unary_json["message"], "Hello, Tower (as bob@contoso)!");
+
+    let tower_stream = block_on(service.call(make_request("/v1/greet/Tower:stream", Some("bob@contoso")))).unwrap();
+    assert_eq!(tower_stream.status(), http::StatusCode::OK);
+    let tower_stream_bytes = block_on(tower_stream.into_body().collect()).unwrap().to_bytes();
+    let tower_stream_json: serde_json::Value = serde_json::from_slice(&tower_stream_bytes).unwrap();
+    assert_eq!(tower_stream_json[0]["message"], "Stream, Tower (as bob@contoso)!");
+
+    // 3. Direct transcode_with_extensions forwards extensions.
+    let mut direct_ext = http::Extensions::new();
+    direct_ext.insert(ValidatedIdentity {
+        subject: "carol@contoso".to_owned(),
+    });
+    let direct_resp = unary(block_on(transcoder.transcode_with_extensions(
+        "GET",
+        "/v1/greet/Direct",
+        http::HeaderMap::new(),
+        direct_ext,
+        b"",
+    )));
+    assert_eq!(direct_resp.status(), http::StatusCode::OK);
+    let direct_json: serde_json::Value = serde_json::from_slice(direct_resp.body()).unwrap();
+    assert_eq!(direct_json["message"], "Hello, Direct (as carol@contoso)!");
+
+    // 4. Absent extension is observed as None by the tonic handler.
+    let missing_resp = block_on(service.call(make_request("/v1/greet/NoExt", None))).unwrap();
+    assert_eq!(missing_resp.status(), http::StatusCode::UNAUTHORIZED);
+}
+
+#[test]
+fn from_tonic_builder_supports_with_guard_and_transcode_builder_trait() {
+    use bytes::Bytes;
+    use http_body_util::{BodyExt as _, Full};
+    use rest_over_grpc::serving::RestService;
+    use rest_over_grpc::transcoding::TranscodeBuilder;
+    use tower_service::Service as _;
+
+    fn mount_externally_authenticated<B: TranscodeBuilder>(builder: B) -> RestService<B::Output> {
+        RestService::new(builder.externally_authenticated())
+    }
+
+    let request = |authorized: bool| {
+        let mut builder = http::Request::builder().method(http::Method::GET).uri("/v1/greet/Builder");
+        if authorized {
+            builder = builder.header(http::header::AUTHORIZATION, "Bearer trusted");
+        }
+        builder.body(Full::new(Bytes::new())).unwrap()
+    };
+
+    // 1. Generic auth-enforcing wrapper bounded on TranscodeBuilder (zero turbofish, no bridge name).
+    let mut wrapped = mount_externally_authenticated(Transcoder::from_tonic(GreeterService));
+    let wrapped_resp = block_on(wrapped.call(request(false))).unwrap();
+    assert_eq!(wrapped_resp.status(), http::StatusCode::OK);
+    let wrapped_bytes = block_on(wrapped_resp.into_body().collect()).unwrap().to_bytes();
+    let wrapped_json: serde_json::Value = serde_json::from_slice(&wrapped_bytes).unwrap();
+    assert_eq!(wrapped_json["message"], "Hello, Builder!");
+
+    // 2. Direct inherent externally_authenticated() on the builder.
+    let mut direct = RestService::new(Transcoder::from_tonic(GreeterService).externally_authenticated());
+    let direct_resp = block_on(direct.call(request(false))).unwrap();
+    assert_eq!(direct_resp.status(), http::StatusCode::OK);
+
+    // 3. Direct inherent with_guard() on the builder with concrete tonic MetadataMap/Status.
+    let mut guarded = RestService::new(Transcoder::from_tonic(GreeterService).with_guard(authenticated));
+    let unauth_resp = block_on(guarded.call(request(false))).unwrap();
+    assert_eq!(unauth_resp.status(), http::StatusCode::UNAUTHORIZED);
+    let auth_resp = block_on(guarded.call(request(true))).unwrap();
+    assert_eq!(auth_resp.status(), http::StatusCode::OK);
+    let auth_bytes = block_on(auth_resp.into_body().collect()).unwrap().to_bytes();
+    let auth_json: serde_json::Value = serde_json::from_slice(&auth_bytes).unwrap();
+    assert_eq!(auth_json["message"], "Hello, Builder!");
+}
