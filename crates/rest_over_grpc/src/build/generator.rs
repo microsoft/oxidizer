@@ -306,7 +306,7 @@ fn rendered_module_keeps_each_bridge_and_service_separator() {
 /// # Errors
 ///
 /// Returns a [`DescriptorError`] if the descriptor bytes cannot be decoded,
-/// an annotation is malformed, request field names conflict after normalization,
+/// an annotation is malformed, request fields share a proto or JSON name,
 /// a service name is invalid, a package conflicts with `transcoder.rest.rs`,
 /// or a generated file cannot be written.
 #[cfg(any(test, feature = "build"))]

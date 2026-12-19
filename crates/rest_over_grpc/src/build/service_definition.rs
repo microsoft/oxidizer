@@ -13,7 +13,7 @@ use super::http_rule::{EnumTypePath, HttpRule};
 use super::request_body::RequestBody;
 use super::response_body::ResponseBody;
 use super::route::Route;
-use super::service_method::ServiceMethod;
+use super::service_method::{QueryFields, ServiceMethod};
 use super::{DescriptorError, DescriptorOptions};
 
 /// Defines an individual REST service and its mapping to an existing gRPC service.
@@ -25,10 +25,12 @@ use super::{DescriptorError, DescriptorOptions};
 /// For manual registrations, ensure that distinct request fields in the same
 /// message have distinct names after converting `snake_case` to `lowerCamelCase`.
 /// This applies to aliases and custom JSON names too. Reserve `.` for nested
-/// query paths; do not use it in JSON names. [`from_fds`](Self::from_fds)
-/// checks this automatically for the request and its nested query fields.
-/// Use [`from_fds`](Self::from_fds) to match protobuf map keys literally.
-/// Manual registrations treat nested keys as message field names.
+/// query paths; do not use it in JSON names. Manual registrations treat
+/// nested keys as message field names.
+///
+/// [`from_fds`](Self::from_fds) matches exact proto and JSON names, checks
+/// for conflicting spellings in each request message and its nested query
+/// fields, and treats protobuf map keys literally.
 ///
 /// # Examples
 ///
@@ -258,7 +260,7 @@ impl ServiceDefinition {
     /// # Errors
     ///
     /// Returns a [`DescriptorError`] if descriptor processing fails, including
-    /// when two request fields have conflicting names after normalization.
+    /// when two request fields share a proto or JSON name.
     #[cfg(any(test, feature = "build"))]
     pub fn from_fds(descriptor_set: impl AsRef<[u8]>, options: &DescriptorOptions) -> Result<Vec<Self>, DescriptorError> {
         super::descriptor::definitions_from_descriptor(descriptor_set.as_ref(), options)
@@ -1054,8 +1056,7 @@ fn stream_encoding_binding() -> TokenStream {
 
 // Serde does not distinguish map visitors from custom message visitors, or
 // enum names from numbers in deserialize_any. Supply both from the descriptor.
-fn query_lookups(method: &ServiceMethod) -> TokenStream {
-    let table = &method.query_fields;
+fn query_lookups(table: &QueryFields) -> TokenStream {
     let json_name = if table.aliases.is_empty() {
         quote! { |_, field| field }
     } else {
@@ -1108,10 +1109,15 @@ fn query_lookups(method: &ServiceMethod) -> TokenStream {
 /// `?` operator on the decode and each poke can early-return a status.
 fn decode_and_poke(variant: &RouteVariant, req_ty: &TokenStream, body_kind: &TokenStream, method: &ServiceMethod) -> TokenStream {
     let pokes = variant_pokes(variant);
-    let query = query_lookups(method);
+    let decode = if let Some(table) = &method.query_fields {
+        let query = query_lookups(table);
+        quote! { decode_request_with_fields::<#req_ty>(query_pairs.as_slice(), body, #body_kind, #query) }
+    } else {
+        quote! { decode_request::<#req_ty>(query_pairs.as_slice(), body, #body_kind) }
+    };
     quote! {
         (|| -> ::core::result::Result<#req_ty, ::rest_over_grpc::handling::Status> {
-            let mut request = ::rest_over_grpc::codegen_helpers::decode_request_with_fields::<#req_ty>(query_pairs.as_slice(), body, #body_kind, #query)
+            let mut request = ::rest_over_grpc::codegen_helpers::#decode
                 .map_err(::rest_over_grpc::codegen_helpers::TranscodeError::into_status)?;
             #pokes
             ::core::result::Result::Ok(request)

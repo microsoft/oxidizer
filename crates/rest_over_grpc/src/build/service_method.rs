@@ -15,10 +15,10 @@ pub(crate) struct ServiceMethod {
     doc: Option<String>,
     enum_fields: Vec<(Vec<String>, EnumTypePath)>,
     response_body_defaults: Vec<Option<String>>,
-    pub(super) query_fields: QueryFields,
+    pub(super) query_fields: Option<QueryFields>,
 }
 
-/// Custom JSON names, message transitions and enum names that look like floats.
+/// JSON aliases, message transitions and enum names that look like floats.
 /// A missing field name matches a single dynamic map key.
 #[derive(Debug, Default, Clone)]
 pub(super) struct QueryFields {
@@ -61,7 +61,7 @@ impl ServiceMethod {
             doc,
             enum_fields,
             response_body_defaults,
-            query_fields: QueryFields::default(),
+            query_fields: None,
         }
     }
 

@@ -29,7 +29,7 @@ struct QueryScalar<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct QueryLookup {
-    pub(super) json_name: fn(usize, &str) -> &str,
+    pub(super) json_name: Option<fn(usize, &str) -> &str>,
     pub(super) child: fn(usize, &str) -> Option<(usize, bool)>,
     pub(super) enum_number: fn(usize, &str, &str) -> Option<i32>,
 }
@@ -38,7 +38,7 @@ pub(super) struct QueryLookup {
 struct FieldKeys {
     message: Option<usize>,
     is_map: bool,
-    json_name: fn(usize, &str) -> &str,
+    json_name: Option<fn(usize, &str) -> &str>,
 }
 
 impl FieldKeys {
@@ -50,11 +50,19 @@ impl FieldKeys {
         }
     }
 
-    fn normalized(self, key: &str) -> Cow<'_, str> {
-        if self.is_map {
-            return Cow::Borrowed(key);
+    fn query_key(self, key: &str) -> &str {
+        match (self.json_name, self.message, self.is_map) {
+            (Some(json_name), Some(id), false) => json_name(id, key),
+            _ => key,
         }
-        normalized_key(self.message.map_or(key, |id| (self.json_name)(id, key)))
+    }
+
+    fn normalized(self, key: &str) -> Cow<'_, str> {
+        if self.json_name.is_none() {
+            normalized_key(key)
+        } else {
+            Cow::Borrowed(self.query_key(key))
+        }
     }
 }
 
@@ -109,16 +117,9 @@ fn all_flat(query: &[(&str, &str)]) -> bool {
     query.iter().all(|(key, _)| !key.contains('.'))
 }
 
-/// Maps a proto3-JSON field key to its `lowerCamelCase` JSON name.
-///
-/// proto3 JSON accepts a field under both its `snake_case` proto name and its
-/// `lowerCamelCase` JSON name, which denote the same field. Applying the proto3
-/// JSON-name algorithm (drop each `_` and ASCII-uppercase the following letter)
-/// maps both spellings to one key, so the overlay can treat them as the same
-/// field when deduplicating body entries and applying query overrides. Unlike a
-/// blanket case-fold that also drops `_`, this keeps distinct fields such as
-/// `foobar` and `foo_bar` (`fooBar`) apart.
-pub(crate) fn normalized_key(key: &str) -> Cow<'_, str> {
+/// Manual registrations lack descriptors, so match body overrides using
+/// the default proto3 `snake_case` to `lowerCamelCase` conversion.
+fn normalized_key(key: &str) -> Cow<'_, str> {
     if !key.contains('_') {
         return Cow::Borrowed(key);
     }
@@ -169,11 +170,13 @@ fn decode_flat<T: DeserializeOwned>(body: Option<&[u8]>, query: &[(&str, &str)],
 fn group_flat_query<'de>(query: &[(&'de str, &'de str)], lookup: QueryLookup) -> Result<GroupedFlatQuery<'de>, TranscodeError> {
     let mut overlay = FlatOverlay::new();
     let mut overlay_index: Option<FlatOverlayIndex<'de>> = None;
+    let keys = FieldKeys::root(lookup);
     for (key, value) in query {
         let decoded = lookup.scalar(Some(0), key, query_text(value)?);
+        let identity = keys.query_key(key);
         let existing = match &overlay_index {
-            Some(index) => index.get(key).copied(),
-            None => overlay.iter().position(|(existing, _)| existing == key),
+            Some(index) => index.get(identity).copied(),
+            None => overlay.iter().position(|(existing, _)| keys.query_key(existing) == identity),
         };
         if let Some(index) = existing {
             overlay[index].1.push(decoded);
@@ -181,11 +184,16 @@ fn group_flat_query<'de>(query: &[(&'de str, &'de str)], lookup: QueryLookup) ->
             // #[gamma::skip(logical.and_remove_left, reason = "The overlay only grows: its inline-size equality occurs once, when the optional index has not yet been created")]
             if overlay_index.is_none() && overlay.len() == overlay.inline_size() {
                 let mut index = HashMap::with_capacity(query.len());
-                index.extend(overlay.iter().enumerate().map(|(position, (existing, _))| (*existing, position)));
+                index.extend(
+                    overlay
+                        .iter()
+                        .enumerate()
+                        .map(|(position, (existing, _))| (keys.query_key(existing), position)),
+                );
                 overlay_index = Some(index);
             }
             if let Some(index) = &mut overlay_index {
-                index.insert(*key, overlay.len());
+                index.insert(identity, overlay.len());
             }
             overlay.push((key, smallvec![decoded]));
         }
@@ -608,7 +616,12 @@ fn insert_query_node<'de>(
     };
     let (segment, tail) = split_query_path(path, map.keys.is_map);
     let key = percent::decode_query(segment).ok_or_else(|| TranscodeError::invalid_encoding("query parameter name"))?;
-    let (key, node) = if let Some(entry) = map.entries.iter_mut().find(|(existing, _)| *existing == key) {
+    let identity = map.keys.query_key(&key);
+    let (key, node) = if let Some(entry) = map
+        .entries
+        .iter_mut()
+        .find(|(existing, _)| map.keys.query_key(existing) == identity)
+    {
         entry
     } else {
         let node = if tail.is_some() {
@@ -730,9 +743,8 @@ impl<'de> MapAccess<'de> for TreeMap<'de> {
     }
 }
 
-#[cfg(test)]
-const NO_FIELDS: QueryLookup = QueryLookup {
-    json_name: |_, field| field,
+pub(super) const NO_FIELDS: QueryLookup = QueryLookup {
+    json_name: None,
     child: |_, _| None,
     enum_number: |_, _, _| None,
 };

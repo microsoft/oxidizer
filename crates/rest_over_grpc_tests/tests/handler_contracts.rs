@@ -257,6 +257,11 @@ fn generated_query_uses_custom_json_names_and_literal_encoded_map_dots() {
         ("book_id=new", r#"{"record_key":"old"}"#, serde_json::json!({"record_key":"new"})),
         ("record_key=new", r#"{"book_id":"old"}"#, serde_json::json!({"record_key":"new"})),
         (
+            "child_node.enabled=true&settings.genre=INF&include_archived=true",
+            r#"{"settings":{"record_key":"keep"},"includeArchived":false}"#,
+            serde_json::json!({"settings":{"enabled":true,"genre":"INF","record_key":"keep"},"includeArchived":true}),
+        ),
+        (
             "options%2ebook_id=new&genres.example%2Ecom=INF&entries.example%2ecom.record_key=updated",
             r#"{"options":{"record_key":"old"},"genres":{"example.com":"SCIENCE"},"entries":{"example.com":{"book_id":"old","enabled":true}}}"#,
             serde_json::json!({

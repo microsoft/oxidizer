@@ -89,7 +89,9 @@ type Upload = http::Request<UnsyncBoxBody<Bytes, Infallible>>;
 
 fn upload(bytes: usize, count: usize) -> Upload {
     let payload = Bytes::from(vec![b'x'; bytes]);
-    let frames = (0..count).map(move |i| Ok(Frame::data(payload.slice(i * bytes / count..(i + 1) * bytes / count))));
+    let frames: Vec<_> = (0..count)
+        .map(|i| Ok(Frame::data(payload.slice(i * bytes / count..(i + 1) * bytes / count))))
+        .collect();
     http::Request::new(StreamBody::new(futures::stream::iter(frames)).boxed_unsync())
 }
 
