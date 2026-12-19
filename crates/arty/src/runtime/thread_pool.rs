@@ -343,6 +343,7 @@ static SYSTEM_SINGLETON_PLACEMENTS: OnceLock<Vec<ProcessorSet>> = OnceLock::new(
 impl AsyncWorkers {
     /// Returns one process-wide placement for each worker.
     fn system_placements(self) -> Vec<ProcessorSet> {
+        // #[gamma::skip(cond.always_false, reason = "placements_from also returns an empty vector for zero workers; this branch only avoids topology lookup and caching.")]
         if self == Self::Count(0) {
             return Vec::new();
         }
