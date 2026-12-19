@@ -6,23 +6,71 @@
 #![cfg(all(windows, feature = "test-util"))]
 #![expect(clippy::unwrap_used, reason = "native integration fixtures panic with test setup diagnostics")]
 
-use std::fs;
+use std::ffi::{OsStr, c_void};
+use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt as _;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::Path;
+use std::{fs, io, ptr};
 
 use seismograph_protocol::Error;
 use seismograph_protocol::discovery::Directory;
 use seismograph_protocol::io::MonitorIo;
 use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor, MonitorEndpoint, MonitorOwner};
-use seismograph_protocol::testing::internal::windows;
 use seismograph_protocol::transport::{Connection, Listener};
-use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::{
+    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, ImpersonateLoggedOnUser, RevertToSelf, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES,
+    TOKEN_DUPLICATE, TOKEN_QUERY,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_EXISTING,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
+const SYSTEM_SID: &str = "S-1-5-18";
+
+/// Owns a native security allocation until the dependent Windows call ends.
+#[derive(Debug)]
+struct LocalAllocation(*mut c_void);
+
+impl LocalAllocation {
+    /// Returns the allocation for synchronous Windows security APIs.
+    const fn pointer(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+impl Drop for LocalAllocation {
+    fn drop(&mut self) {
+        // SAFETY: callers construct this type only from successful LocalAlloc
+        // family calls and retain no other owner of the returned allocation.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// Restores thread impersonation when a restricted-token test fixture ends.
+#[derive(Debug)]
+struct RestrictedIdentity {
+    _token: OwnedHandle,
+    // Windows impersonation state belongs to the thread that creates this guard.
+    _not_send: PhantomData<*const ()>,
+}
+
+impl Drop for RestrictedIdentity {
+    fn drop(&mut self) {
+        // SAFETY: construction happens only after this thread successfully starts
+        // impersonating, so the same thread must restore its original identity.
+        assert_ne!(unsafe { RevertToSelf() }, 0);
+    }
+}
 
 #[test]
 #[cfg_attr(miri, ignore = "native registry ACL calls use Windows FFI")]
@@ -61,17 +109,17 @@ fn pipe_and_directory_reject_a_token_without_the_allowed_identities() {
         instance_id,
     };
     let _listener = Listener::bind(&io, &descriptor).unwrap();
-    let _restricted = windows::impersonate_without_allowed_identities(&owner).unwrap();
+    let _restricted = impersonate_without_allowed_identities(&owner).unwrap();
     assert_eq!(
         Connection::connect(&io, &descriptor, std::time::Duration::from_secs(1))
             .unwrap_err()
             .kind(),
         std::io::ErrorKind::PermissionDenied
     );
-    assert_eq!(
-        windows::open_directory(directory.path(), &owner).unwrap_err().kind(),
-        std::io::ErrorKind::PermissionDenied
-    );
+    let Err(Error::Registry { source, .. }) = Directory::open(&io, directory.path(), &owner) else {
+        panic!("a restricted token must not open the monitor directory");
+    };
+    assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
 }
 
 #[test]
@@ -79,33 +127,32 @@ fn pipe_and_directory_reject_a_token_without_the_allowed_identities() {
 fn unsafe_registry_permissions_and_owner_types_are_rejected() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("monitor");
-    let owner = MonitorIo::new_native_in(temporary.path().to_owned()).current_owner().unwrap();
-    windows::create_untrusted_directory(&path, &owner).unwrap();
-    assert_eq!(
-        windows::open_directory(&path, &owner).unwrap_err().kind(),
-        std::io::ErrorKind::PermissionDenied
-    );
+    let io = MonitorIo::new_native_in(temporary.path().to_owned());
+    let owner = io.current_owner().unwrap();
+    create_untrusted_directory(&path, &owner).unwrap();
+    let Err(Error::Registry { source, .. }) = Directory::open(&io, &path, &owner) else {
+        panic!("untrusted directory permissions must be rejected");
+    };
+    assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
 
-    let ordinary = temporary.path().join("ordinary");
-    windows::create_directory(&ordinary, &owner).unwrap();
-    assert_eq!(
-        windows::open_directory(&ordinary, &MonitorOwner::UnixUser(1001))
-            .unwrap_err()
-            .kind(),
-        std::io::ErrorKind::PermissionDenied
-    );
+    let parent_io = MonitorIo::new_native_in(temporary.path().to_owned());
+    let parent = Directory::current(&parent_io).unwrap();
+    let Err(Error::Registry { source, .. }) = Directory::open(&parent_io, parent.path(), &MonitorOwner::UnixUser(1001)) else {
+        panic!("a Windows registry must reject a non-Windows owner");
+    };
+    assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "native registry ACL inheritance uses Windows FFI")]
 fn safe_inherited_user_permissions_do_not_require_reprovisioning() {
     let temporary = tempfile::tempdir().unwrap();
-    let owner = MonitorIo::new_native_in(temporary.path().to_owned()).current_owner().unwrap();
-    let parent = temporary.path().join("application");
-    windows::create_directory(&parent, &owner).unwrap();
-    let child = parent.join("monitor");
+    let io = MonitorIo::new_native_in(temporary.path().to_owned());
+    let owner = io.current_owner().unwrap();
+    let parent = Directory::current(&io).unwrap();
+    let child = parent.path().join("monitor");
     fs::create_dir(&child).unwrap();
-    windows::open_directory(&child, &owner).unwrap();
+    Directory::open(&io, &child, &owner).unwrap();
 }
 
 #[test]
@@ -141,6 +188,126 @@ fn native_directory_open_rejects_a_junction_in_the_path() {
     assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
     assert_eq!(source.to_string(), "monitor directory is not an ordinary directory");
     fs::remove_dir(redirect).unwrap();
+}
+
+/// Creates a directory that grants read access to unauthenticated users.
+fn create_untrusted_directory(path: &Path, owner: &MonitorOwner) -> io::Result<()> {
+    let sid = owner_sid(owner)?;
+    let sddl = format!("O:{sid}D:P(A;OICI;GA;;;{sid})(A;OICI;GA;;;BA)(A;OICI;GA;;;SY)(A;OICI;GR;;;WD)");
+    let text = wide(OsStr::new(&sddl))?;
+    let mut descriptor = ptr::null_mut();
+    // SAFETY: text is terminated and descriptor is a writable output pointer for
+    // the synchronous conversion.
+    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, &raw mut descriptor, ptr::null_mut()) }
+        == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let descriptor = LocalAllocation(descriptor);
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap(),
+        lpSecurityDescriptor: descriptor.pointer(),
+        bInheritHandle: 0,
+    };
+    let path = wide(path.as_os_str())?;
+    // SAFETY: path is terminated, attributes remains valid for the call, and the
+    // security descriptor allocation remains owned until directory creation ends.
+    if unsafe { CreateDirectoryW(path.as_ptr(), &raw const attributes) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Replaces this thread's identity with a token lacking trusted monitor SIDs.
+fn impersonate_without_allowed_identities(owner: &MonitorOwner) -> io::Result<RestrictedIdentity> {
+    let mut sids = Vec::new();
+    for sid in [owner_sid(owner)?, ADMINISTRATORS_SID, SYSTEM_SID] {
+        let text = wide(OsStr::new(sid))?;
+        let mut pointer = ptr::null_mut();
+        // SAFETY: text is terminated and pointer is writable for the synchronous conversion.
+        if unsafe { ConvertStringSidToSidW(text.as_ptr(), &raw mut pointer) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        sids.push(LocalAllocation(pointer));
+    }
+    let disabled = sids
+        .iter()
+        .map(|sid| SID_AND_ATTRIBUTES {
+            Sid: sid.pointer(),
+            Attributes: 0,
+        })
+        .collect::<Vec<_>>();
+
+    // SAFETY: GetCurrentProcess returns a valid non-owning process pseudo-handle.
+    let process = unsafe { GetCurrentProcess() };
+    let mut token = ptr::null_mut();
+    // SAFETY: process is valid and token is writable for the synchronous call.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &raw mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = owned_handle(token)?;
+    let mut restricted = ptr::null_mut();
+    // SAFETY: SID and attribute storage outlives token creation, while each
+    // omitted SID list is represented by a zero count and ignored pointer.
+    if unsafe {
+        CreateRestrictedToken(
+            token.as_raw_handle(),
+            DISABLE_MAX_PRIVILEGE,
+            u32::try_from(disabled.len()).unwrap(),
+            disabled.as_ptr(),
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            &raw mut restricted,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let restricted = owned_handle(restricted)?;
+    // SAFETY: restricted is a valid token owned until the thread guard is dropped.
+    if unsafe { ImpersonateLoggedOnUser(restricted.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(RestrictedIdentity {
+        _token: restricted,
+        _not_send: PhantomData,
+    })
+}
+
+/// Returns the Windows SID text carried by a monitor owner.
+fn owner_sid(owner: &MonitorOwner) -> io::Result<&str> {
+    let MonitorOwner::WindowsSid(sid) = owner else {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "a Windows monitor requires a Windows user SID",
+        ));
+    };
+    Ok(sid)
+}
+
+/// Converts an OS string to a null-terminated UTF-16 Windows string.
+fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
+    let mut wide = text.encode_wide().collect::<Vec<_>>();
+    if wide.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "native fixture name contains a null character",
+        ));
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+/// Transfers a successful Windows handle to Rust ownership.
+fn owned_handle(handle: HANDLE) -> io::Result<OwnedHandle> {
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: callers pass a fresh owning handle returned by a successful
+    // creation or token API, so transferring it exactly once is valid.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
 fn junction(path: &Path, target: &Path) {
