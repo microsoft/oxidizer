@@ -139,6 +139,7 @@ message SearchOptions {
   // Whether the nested option is enabled.
   bool enabled = 1;
   Genre genre = 2;
+  string book_id = 3 [json_name = "record_key"];
 }
 
 // Query fields covering every protobuf scalar shape involved in the audit.
@@ -157,6 +158,7 @@ message SearchShelvesRequest {
   string numeric_text = 6;
   map<string, Genre> genres = 7;
   map<string, SearchOptions> entries = 8;
+  string book_id = 9 [json_name = "record_key"];
 }
 
 // Request shared by the primary update binding and its additional binding.

@@ -80,12 +80,13 @@ use crate::path::{MAX_QUERY_BYTES, MAX_QUERY_KEY_BYTES, MAX_QUERY_PAIRS};
 /// # Ok::<(), rest_over_grpc::codegen_helpers::TranscodeError>(())
 /// ```
 pub fn decode_request<T: DeserializeOwned>(query: &[(&str, &str)], body: &[u8], body_kind: RequestBodyKind) -> Result<T, TranscodeError> {
-    decode_request_with_fields(query, body, body_kind, |_, _| None, |_, _, _| None)
+    decode_request_with_fields(query, body, body_kind, |_, field| field, |_, _| None, |_, _, _| None)
 }
 
 /// Decodes a request with generated lookups for nested fields and enum names.
 ///
-/// Starting at message zero, `child` returns the next message ID and whether
+/// Starting at message zero, `json_name` maps proto names to custom JSON names.
+/// `child` returns the next message ID and whether
 /// its keys are literal map keys. Unknown fields retain message alias matching.
 ///
 /// # Errors
@@ -95,6 +96,7 @@ pub fn decode_request_with_fields<T: DeserializeOwned>(
     query: &[(&str, &str)],
     body: &[u8],
     body_kind: RequestBodyKind,
+    json_name: fn(usize, &str) -> &str,
     child: fn(usize, &str) -> Option<(usize, bool)>,
     enum_number: fn(usize, &str, &str) -> Option<i32>,
 ) -> Result<T, TranscodeError> {
@@ -103,7 +105,16 @@ pub fn decode_request_with_fields<T: DeserializeOwned>(
         return result;
     }
 
-    if let Some(result) = overlay::try_decode_overlay(&body_kind, query, body, overlay::QueryLookup { child, enum_number }) {
+    if let Some(result) = overlay::try_decode_overlay(
+        &body_kind,
+        query,
+        body,
+        overlay::QueryLookup {
+            json_name,
+            child,
+            enum_number,
+        },
+    ) {
         return result;
     }
 

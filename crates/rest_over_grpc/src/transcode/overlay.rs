@@ -29,8 +29,33 @@ struct QueryScalar<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct QueryLookup {
+    pub(super) json_name: fn(usize, &str) -> &str,
     pub(super) child: fn(usize, &str) -> Option<(usize, bool)>,
     pub(super) enum_number: fn(usize, &str, &str) -> Option<i32>,
+}
+
+#[derive(Clone, Copy)]
+struct FieldKeys {
+    message: Option<usize>,
+    is_map: bool,
+    json_name: fn(usize, &str) -> &str,
+}
+
+impl FieldKeys {
+    fn root(lookup: QueryLookup) -> Self {
+        Self {
+            message: Some(0),
+            is_map: false,
+            json_name: lookup.json_name,
+        }
+    }
+
+    fn normalized(self, key: &str) -> Cow<'_, str> {
+        if self.is_map {
+            return Cow::Borrowed(key);
+        }
+        normalized_key(self.message.map_or(key, |id| (self.json_name)(id, key)))
+    }
 }
 
 impl QueryLookup {
@@ -123,8 +148,9 @@ fn decode_flat<T: DeserializeOwned>(body: Option<&[u8]>, query: &[(&str, &str)],
 
     let body_entries = match body {
         Some(bytes) if !bytes.is_empty() => {
-            let overrides = overlay.iter().map(|(key, _)| normalized_key(key)).collect();
-            match parse_body_with_overrides(bytes, &overrides) {
+            let keys = FieldKeys::root(lookup);
+            let overrides = overlay.iter().map(|(key, _)| keys.normalized(key)).collect();
+            match parse_body(bytes, keys, Some(&overrides)) {
                 Ok(top) => top.entries,
                 Err(_) => return Err(classify_body_error(bytes)),
             }
@@ -183,28 +209,14 @@ struct BodyTop<'de> {
 
 struct BodyTopSeed<'a, 'q> {
     overrides: Option<&'a HashSet<Cow<'q, str>>>,
-    key: fn(&str) -> Cow<'_, str>,
+    keys: FieldKeys,
 }
 
-fn parse_body_with_overrides<'de>(bytes: &'de [u8], overrides: &HashSet<Cow<'_, str>>) -> Result<BodyTop<'de>, JsonError> {
+fn parse_body<'de>(bytes: &'de [u8], keys: FieldKeys, overrides: Option<&HashSet<Cow<'_, str>>>) -> Result<BodyTop<'de>, JsonError> {
     let mut deserializer = JsonDeserializer::from_slice(bytes);
-    let body = BodyTopSeed {
-        overrides: Some(overrides),
-        key: normalized_key,
-    }
-    .deserialize(&mut deserializer)?;
+    let body = BodyTopSeed { overrides, keys }.deserialize(&mut deserializer)?;
     deserializer.end()?;
     Ok(body)
-}
-
-impl<'de> serde::Deserialize<'de> for BodyTop<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        BodyTopSeed {
-            overrides: None,
-            key: normalized_key,
-        }
-        .deserialize(deserializer)
-    }
 }
 
 impl<'de> DeserializeSeed<'de> for BodyTopSeed<'_, '_> {
@@ -227,7 +239,7 @@ impl<'de> Visitor<'de> for BodyTopSeed<'_, '_> {
         let mut seen = HashSet::new();
         while let Some(key) = map.next_key::<String>()? {
             let value: &'de RawValue = map.next_value()?;
-            let normalized = (self.key)(&key);
+            let normalized = self.keys.normalized(&key);
             let overridden = self.overrides.is_some_and(|overrides| overrides.contains(normalized.as_ref()));
             // Validate duplicates before filtering overridden fields.
             if !seen.insert(normalized.into_owned()) {
@@ -503,23 +515,8 @@ enum QueryNode<'de> {
 }
 
 struct QueryObject<'de> {
-    message: Option<usize>,
-    is_map: bool,
+    keys: FieldKeys,
     entries: Vec<(String, QueryNode<'de>)>,
-}
-
-impl QueryObject<'_> {
-    fn root() -> Self {
-        Self {
-            message: Some(0),
-            is_map: false,
-            entries: Vec::new(),
-        }
-    }
-
-    fn key_matcher(&self) -> fn(&str) -> Cow<'_, str> {
-        if self.is_map { |key| Cow::Borrowed(key) } else { normalized_key }
-    }
 }
 
 /// The deepest `.`-separated field path a query parameter may name.
@@ -536,21 +533,13 @@ impl QueryObject<'_> {
 const MAX_QUERY_FIELD_DEPTH: usize = 64;
 
 #[test]
-fn empty_query_path_iterator_returns_structure_error() {
-    let mut map = QueryObject::root();
-    let error = insert_query_node(&mut map, std::iter::empty(), Cow::Borrowed("value"), 64, NO_FIELDS).unwrap_err();
-    assert!(error.to_string().contains("query parameter has an empty field path"), "{error}");
-    assert!(map.entries.is_empty());
-}
-
-#[test]
 fn body_seed_duplicate_error_survives_without_public_reclassification() {
     use serde::de::DeserializeSeed as _;
 
     let mut deserializer = serde_json::Deserializer::from_str(r#"{"foo_bar":1,"fooBar":2}"#);
     let Err(error) = (BodyTopSeed {
         overrides: None,
-        key: normalized_key,
+        keys: FieldKeys::root(NO_FIELDS),
     })
     .deserialize(&mut deserializer) else {
         panic!("normalized duplicate fields must be rejected");
@@ -561,7 +550,7 @@ fn body_seed_duplicate_error_survives_without_public_reclassification() {
 /// vector-backed tree; percent-decoding cannot increase the name byte length.
 fn decode_tree<T: DeserializeOwned>(body: Option<&[u8]>, query: &[(&str, &str)], lookup: QueryLookup) -> Result<T, TranscodeError> {
     let body = match body {
-        Some(bytes) if !bytes.is_empty() => match from_slice::<BodyTop<'_>>(bytes) {
+        Some(bytes) if !bytes.is_empty() => match parse_body(bytes, FieldKeys::root(lookup), None) {
             Ok(top) => top.entries,
             Err(_) => return Err(classify_body_error(bytes)),
         },
@@ -575,17 +564,30 @@ fn decode_tree_entries<T: DeserializeOwned>(
     query: &[(&str, &str)],
     lookup: QueryLookup,
 ) -> Result<T, TranscodeError> {
-    let mut query_root = QueryObject::root();
+    let mut query_root = QueryObject {
+        keys: FieldKeys::root(lookup),
+        entries: Vec::new(),
+    };
     for (key, value) in query {
-        let key = percent::decode_query(key).ok_or_else(|| TranscodeError::invalid_encoding("query parameter name"))?;
-        insert_query_node(&mut query_root, key.split('.'), query_text(value)?, MAX_QUERY_FIELD_DEPTH, lookup)?;
+        insert_query_node(&mut query_root, key, value, MAX_QUERY_FIELD_DEPTH, lookup)?;
     }
-    T::deserialize(TreeDeserializer {
-        body,
-        key_of: query_root.key_matcher(),
-        query: query_root.entries,
-    })
-    .map_err(TranscodeError::deserialize)
+    T::deserialize(TreeDeserializer { body, query: query_root }).map_err(TranscodeError::deserialize)
+}
+
+// Split before decoding: an escaped dot is data in a map key but separates
+// message fields. A literal dot always starts the next segment.
+fn split_query_path(path: &str, is_map: bool) -> (&str, Option<&str>) {
+    // #[gamma::skip(collection.reverse_array, reason = "match_indices searches for either character in input order, independent of pattern order")]
+    for (index, marker) in path.match_indices(['.', '%']) {
+        let rest = &path[index + 1..];
+        if marker == "." {
+            return (&path[..index], Some(rest));
+        }
+        if !is_map && let Some(tail) = rest.strip_prefix("2E").or_else(|| rest.strip_prefix("2e")) {
+            return (&path[..index], Some(tail));
+        }
+    }
+    (path, None)
 }
 
 /// Inserts `value` at the `.`-separated field `path`, descending one level per
@@ -594,56 +596,47 @@ fn decode_tree_entries<T: DeserializeOwned>(
 /// `remaining_depth` is the number of levels still allowed; it starts at
 /// [`MAX_QUERY_FIELD_DEPTH`] and is spent one per segment so an untrusted key
 /// cannot recurse without bound.
-fn insert_query_node<'a, 'de>(
+fn insert_query_node<'de>(
     map: &mut QueryObject<'de>,
-    mut path: impl Iterator<Item = &'a str> + Clone,
-    value: Cow<'de, str>,
+    path: &str,
+    value: &'de str,
     remaining_depth: usize,
     lookup: QueryLookup,
 ) -> Result<(), TranscodeError> {
     let Some(remaining_depth) = remaining_depth.checked_sub(1) else {
         return Err(TranscodeError::structure("query parameter field path is nested too deeply"));
     };
-    let key = path
-        .next()
-        .ok_or_else(|| TranscodeError::structure("query parameter has an empty field path"))?;
-    let has_more = path.clone().next().is_some();
-    let node = if let Some((_, node)) = map.entries.iter_mut().find(|(existing, _)| existing == key) {
-        node
+    let (segment, tail) = split_query_path(path, map.keys.is_map);
+    let key = percent::decode_query(segment).ok_or_else(|| TranscodeError::invalid_encoding("query parameter name"))?;
+    let (key, node) = if let Some(entry) = map.entries.iter_mut().find(|(existing, _)| *existing == key) {
+        entry
     } else {
-        let (_, node) = map.entries.push_mut((
-            key.to_owned(),
-            if has_more {
-                let child = map.message.and_then(|id| (lookup.child)(id, key));
-                QueryNode::Map(QueryObject {
+        let node = if tail.is_some() {
+            let child = map.keys.message.and_then(|id| (lookup.child)(id, &key));
+            QueryNode::Map(QueryObject {
+                keys: FieldKeys {
                     message: child.map(|(id, _)| id),
                     is_map: child.is_some_and(|(_, is_map)| is_map),
-                    entries: Vec::new(),
-                })
-            } else {
-                QueryNode::Leaf(SmallVec::new())
-            },
-        ));
-        node
+                    json_name: lookup.json_name,
+                },
+                entries: Vec::new(),
+            })
+        } else {
+            QueryNode::Leaf(SmallVec::new())
+        };
+        map.entries.push_mut((key.into_owned(), node))
     };
-    if has_more {
-        match node {
-            QueryNode::Map(children) => insert_query_node(children, path, value, remaining_depth, lookup)?,
-            QueryNode::Leaf(_) => return Err(TranscodeError::structure("query field conflicts with a nested field")),
-        }
-    } else {
-        match node {
-            QueryNode::Leaf(values) => values.push(lookup.scalar(map.message, key, value)),
-            QueryNode::Map(_) => return Err(TranscodeError::structure("query field conflicts with a nested field")),
-        }
+    match (tail, node) {
+        (Some(rest), QueryNode::Map(children)) => insert_query_node(children, rest, value, remaining_depth, lookup)?,
+        (None, QueryNode::Leaf(values)) => values.push(lookup.scalar(map.keys.message, key, query_text(value)?)),
+        _ => return Err(TranscodeError::structure("query field conflicts with a nested field")),
     }
     Ok(())
 }
 
 struct TreeDeserializer<'de> {
     body: Vec<(String, &'de RawValue)>,
-    query: Vec<(String, QueryNode<'de>)>,
-    key_of: fn(&str) -> Cow<'_, str>,
+    query: QueryObject<'de>,
 }
 
 impl<'de> Deserializer<'de> for TreeDeserializer<'de> {
@@ -651,17 +644,17 @@ impl<'de> Deserializer<'de> for TreeDeserializer<'de> {
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let mut entries = self.body;
-        let key_of = self.key_of;
-        let mut query = Vec::with_capacity(self.query.len());
-        for (key, node) in self.query {
+        let keys = self.query.keys;
+        let mut query = Vec::with_capacity(self.query.entries.len());
+        for (key, node) in self.query.entries {
             // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Searching an empty body also returns None but needlessly normalizes the query key")]
             let body = if entries.is_empty() {
                 None
             } else {
-                let normalized = key_of(&key);
+                let normalized = keys.normalized(&key);
                 entries
                     .iter()
-                    .position(|(body_key, _)| key_of(body_key) == normalized)
+                    .position(|(body_key, _)| keys.normalized(body_key) == normalized)
                     .map(|index| entries.remove(index).1)
             };
             query.push((key, node, body));
@@ -718,24 +711,19 @@ impl<'de> MapAccess<'de> for TreeMap<'de> {
             }
             Some(TreePending::Node(QueryNode::Leaf(values), _)) => seed.deserialize(QueryValue { values }),
             Some(TreePending::Node(QueryNode::Map(query), body)) => {
-                let key_of = query.key_matcher();
                 let body = match body {
                     None => Vec::new(),
                     Some(raw) if raw.get().trim() == "null" => Vec::new(),
                     Some(raw) => {
                         BodyTopSeed {
                             overrides: None,
-                            key: key_of,
+                            keys: query.keys,
                         }
                         .deserialize(&mut JsonDeserializer::from_str(raw.get()))?
                         .entries
                     }
                 };
-                seed.deserialize(TreeDeserializer {
-                    body,
-                    query: query.entries,
-                    key_of,
-                })
+                seed.deserialize(TreeDeserializer { body, query })
             }
             None => Err(serde::de::Error::custom("value requested before key")),
         }
@@ -744,6 +732,7 @@ impl<'de> MapAccess<'de> for TreeMap<'de> {
 
 #[cfg(test)]
 const NO_FIELDS: QueryLookup = QueryLookup {
+    json_name: |_, field| field,
     child: |_, _| None,
     enum_number: |_, _, _| None,
 };

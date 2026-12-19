@@ -3,19 +3,11 @@
 
 name: REST over gRPC performance
 on:
-  pull_request:
-    paths:
-      - 'crates/rest_over_grpc/**'
-      - 'crates/rest_over_grpc_tests/**'
-      - 'crates/http_path_template/**'
-      - 'crates/routerama*/**'
-      - 'crates/metabench*/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/config.toml'
-      - '.github/workflows/rest-over-grpc-performance.yml'
-      - 'scripts/compare-rest-over-grpc.ps1'
-      - 'scripts/install-callgrind-tools.ps1'
+  workflow_call:
+    inputs:
+      base_ref:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -36,7 +28,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ inputs.base_ref }}
           path: baseline
           persist-credentials: false
       - name: Install native prerequisites

@@ -177,6 +177,9 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFi
                     ));
                 }
             }
+            if normalized_key(field.name()) != field.json_name() {
+                table.aliases.push((id, field.name().to_owned(), field.json_name().to_owned()));
+            }
             // A synthetic map entry consumes one arbitrary key. Its key field
             // is always scalar, so only the value can contribute transitions.
             let names = names.map(|name| (!message.is_map_entry()).then(|| name.to_owned()));
@@ -950,7 +953,9 @@ mod tests {
                     ]
                 }
             );
+            assert_eq!(table.aliases, vec![(0, "genre".to_owned(), "genre name".to_owned())]);
             let code = generated(&descriptor, &opts());
+            assert!(code.contains(r#"(0usize , "genre") => "genre name""#), "{code}");
             for (name, number) in [("INF", "1"), ("NaN", "2"), ("INFINITY", "3")] {
                 for field in ["genre", "genre name"] {
                     assert!(
@@ -989,13 +994,18 @@ mod tests {
 
     #[test]
     fn nested_lookup_is_generated_for_either_maps_or_ambiguous_enums() {
-        for (field, needs_lookup) in [("map<string, string> labels", true), ("Choice genre", true), ("string name", false)] {
+        for (field, needs_lookup) in [
+            ("map<string, string> labels = 1", true),
+            ("Choice genre = 1", true),
+            (r#"string book_id = 1 [json_name = "record_key"]"#, true),
+            ("string book_id = 1", false),
+        ] {
             let source = format!(
                 r#"
                 syntax = "proto3";
                 import "google/api/annotations.proto";
                 enum Choice {{ DEFAULT = 0; NAN = 1; }}
-                message Entry {{ {field} = 1; }}
+                message Entry {{ {field}; }}
                 message Request {{ Entry entry = 1; }}
                 service Books {{ rpc Get(Request) returns (Request) {{ option (google.api.http) = {{ get: "/books" }}; }} }}
             "#
