@@ -42,7 +42,7 @@ use super::request_body::RequestBody;
 use super::response_body::ResponseBody;
 use super::service_definition::{ServiceDefinition, prost_snake_identifier, prost_type_identifier};
 use super::service_method::QueryFields;
-use crate::transcode::{is_special_float_name, normalized_key};
+use crate::transcode::is_special_float_name;
 
 /// Decodes every annotated service in `descriptor_set` into a
 /// [`ServiceDefinition`], its `module` set to the service's proto package (or
@@ -127,7 +127,7 @@ pub(crate) fn definitions_from_descriptor(
                 .methods
                 .last_mut()
                 .expect("both registration paths append a method")
-                .query_fields = query_fields;
+                .query_fields = Some(query_fields);
             has_methods = true;
         }
 
@@ -163,21 +163,18 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFi
             }
             let names = std::iter::once(field.name()).chain((field.name() != field.json_name()).then(|| field.json_name()));
             for name in names.clone() {
-                let previous = fields.entry(normalized_key(name).into_owned()).or_insert_with(|| field.clone());
-                if previous.number() != field.number() {
+                if let Some(previous) = fields.insert(name.to_owned(), field.name().to_owned()) {
                     return Err(DescriptorError::request_field_conflict(
                         rpc,
                         format!(
-                            "fields `{}` and `{}` on request message `{}` both normalize to `{}`",
-                            previous.name(),
+                            "fields `{previous}` and `{}` on request message `{}` both accept `{name}`",
                             field.name(),
-                            message.full_name(),
-                            normalized_key(name)
+                            message.full_name()
                         ),
                     ));
                 }
             }
-            if normalized_key(field.name()) != field.json_name() {
+            if field.name() != field.json_name() {
                 table.aliases.push((id, field.name().to_owned(), field.json_name().to_owned()));
             }
             // A synthetic map entry consumes one arbitrary key. Its key field
@@ -897,7 +894,7 @@ mod tests {
             r#"
             syntax = "proto3";
             import "google/api/annotations.proto";
-            message Entry { string book_id = 1; string other = 2 [json_name = "book_Id"]; }
+            message Entry { string book_id = 1; string other = 2 [json_name = "book_id"]; }
             message Request { map<string, string> labels = 1; map<string, Entry> entries = 2; }
             service Books { rpc Get(Request) returns (Request) { option (google.api.http) = { get: "/books" }; } }
         "#,
@@ -907,7 +904,7 @@ mod tests {
         assert!(error.is_request_field_conflict());
         assert_eq!(
             error.to_string(),
-            "RPC `Books.Get` has conflicting request fields: fields `book_id` and `other` on request message `Entry` both normalize to `bookId`"
+            "RPC `Books.Get` has conflicting request fields: fields `book_id` and `other` on request message `Entry` both accept `book_id`"
         );
     }
 
@@ -932,7 +929,7 @@ mod tests {
             );
             let descriptor = compile_descriptor("choices", &source, true);
             let services = ServiceDefinition::from_fds(&descriptor, &opts()).unwrap();
-            let table = &services[0].methods[0].query_fields;
+            let table = services[0].methods[0].query_fields.as_ref().unwrap();
             assert_eq!(
                 table.messages,
                 if expected {
@@ -953,7 +950,11 @@ mod tests {
                     ]
                 }
             );
-            assert_eq!(table.aliases, vec![(0, "genre".to_owned(), "genre name".to_owned())]);
+            let mut aliases = vec![(0, "genre".to_owned(), "genre name".to_owned())];
+            if expected {
+                aliases.push((0, "child_node".to_owned(), "childNode".to_owned()));
+            }
+            assert_eq!(table.aliases, aliases);
             let code = generated(&descriptor, &opts());
             assert!(code.contains(r#"(0usize , "genre") => "genre name""#), "{code}");
             for (name, number) in [("INF", "1"), ("NaN", "2"), ("INFINITY", "3")] {
@@ -993,12 +994,13 @@ mod tests {
     }
 
     #[test]
-    fn nested_lookup_is_generated_for_either_maps_or_ambiguous_enums() {
+    fn nested_lookup_is_generated_for_maps_aliases_or_ambiguous_enums() {
         for (field, needs_lookup) in [
             ("map<string, string> labels = 1", true),
             ("Choice genre = 1", true),
             (r#"string book_id = 1 [json_name = "record_key"]"#, true),
-            ("string book_id = 1", false),
+            ("string book_id = 1", true),
+            ("string title = 1", false),
         ] {
             let source = format!(
                 r#"

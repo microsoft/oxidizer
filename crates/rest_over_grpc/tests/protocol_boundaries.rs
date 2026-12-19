@@ -68,12 +68,51 @@ fn descriptor_aliases_override_body_fields_in_their_own_message_only() {
     assert_eq!(decode("book_id", br#"{"record_key":"old"}"#).unwrap(), json!({"book_id":"new"}));
     assert_eq!(decode("record_key", br#"{"book_id":"old"}"#).unwrap(), json!({"record_key":"new"}));
     assert_eq!(
+        decode("recordKey", br#"{"record_key":"keep"}"#).unwrap(),
+        json!({"record_key":"keep","recordKey":"new"})
+    );
+    assert_eq!(
+        decode("entry.entryId", br#"{"entry":{"book_id":"keep"}}"#).unwrap(),
+        json!({"entry":{"book_id":"keep","entryId":"new"}})
+    );
+    assert_eq!(
         decode("entry%2ebook_id", br#"{"entry":{"entry_id":"old","record_key":"keep"}}"#).unwrap(),
         json!({"entry":{"book_id":"new","record_key":"keep"}})
     );
     for key in ["book_id", "entry.book_id"] {
         let error = decode(key, br#"{"book_id":"a","record_key":"b"}"#).unwrap_err();
         assert!(error.to_string().contains("duplicate field"), "{error}");
+    }
+}
+
+#[test]
+fn repeated_aliases_share_a_query_field_before_and_after_indexing() {
+    for width in [0, 8] {
+        let mut query = vec![("book_ids", "first"), ("record_keys", "second")];
+        for key in &["a", "b", "c", "d", "e", "f", "g", "h"][..width] {
+            query.push((key, "pad"));
+        }
+        query.extend([
+            ("record_keys", "third"),
+            ("book_ids", "fourth"),
+            ("new_ids", "fifth"),
+            ("newKeys", "sixth"),
+        ]);
+        let result = decode_request_with_fields::<BTreeMap<String, Vec<String>>>(
+            &query,
+            b"",
+            RequestBodyKind::None,
+            |_, key| match key {
+                "book_ids" => "record_keys",
+                "new_ids" => "newKeys",
+                _ => key,
+            },
+            |_, _| None,
+            |_, _, _| None,
+        )
+        .unwrap();
+        assert_eq!(result["book_ids"], ["first", "second", "third", "fourth"]);
+        assert_eq!(result["new_ids"], ["fifth", "sixth"]);
     }
 }
 
@@ -124,7 +163,7 @@ fn nested_map_keys_are_literal_but_message_fields_still_accept_aliases() {
             &query,
             body,
             RequestBodyKind::Whole,
-            |_, key| key,
+            |id, key| if id == 2 && key == "book_id" { "bookId" } else { key },
             |message, key| match (message, key) {
                 (0, "labels" | "entries") => Some((1, true)),
                 (1, _) => Some((2, false)),

@@ -91,7 +91,12 @@ fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
     let dispatcher = prettyplease::unparse(&syn::parse2(dispatcher).unwrap());
     assert_eq!(outputs.len(), services.len());
     let compact: String = dispatcher.split_whitespace().collect();
-    assert!(compact.contains("super::State::from_str_name"));
+    let enum_paths: Vec<_> = compact
+        .split("::parse_path_enum_value(")
+        .skip(1)
+        .map(|call| call.split_once(',').unwrap().1.split_once(')').unwrap().0.trim_end_matches(','))
+        .collect();
+    assert_eq!(enum_paths, vec!["super::State::from_str_name"; services.len()]);
     for (index, ((module, name, field), output)) in services.into_iter().zip(outputs).enumerate() {
         assert!(dispatcher.contains(&format!("{field}: T{index},")), "{field}");
         assert!(compact.contains(&format!("self.{field}.")), "{field}");

@@ -159,6 +159,7 @@ message SearchShelvesRequest {
   map<string, Genre> genres = 7;
   map<string, SearchOptions> entries = 8;
   string book_id = 9 [json_name = "record_key"];
+  SearchOptions child_node = 10 [json_name = "settings"];
 }
 
 // Request shared by the primary update binding and its additional binding.

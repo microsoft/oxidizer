@@ -257,22 +257,25 @@ fn request_field_conflicts_are_checked_per_message_for_both_spellings() {
         ServiceDefinition::from_fds(descriptor, &DescriptorOptions::new())
     };
 
-    // Input and Nested can each have a book_id, and bookid is distinct from bookId.
+    // Only exact spellings conflict, and only within the same message.
     decode("other", "bookid").unwrap();
+    decode("other", "book_Id").unwrap();
+    decode("record_Key", "other").unwrap();
+    decode("recordKey", "bookId").unwrap();
     let error = decode("other", "options.genre").unwrap_err();
     assert!(error.is_request_field_conflict(), "{error}");
     assert_eq!(
         error.to_string(),
         "RPC `demo.api.BookService.GetBook` has conflicting request fields: JSON name `options.genre` of field `demo.api.Nested.other` contains the query path separator `.`"
     );
-    for (name, json_name, key) in [("other", "book_Id", "bookId"), ("record_Key", "other", "recordKey")] {
+    for (name, json_name, key) in [("other", "book_id", "book_id"), ("record_key", "other", "record_key")] {
         let error = decode(name, json_name).unwrap_err();
         assert!(!error.is_malformed(), "{error}");
         assert!(error.is_request_field_conflict(), "{error}");
         assert_eq!(
             error.to_string(),
             format!(
-                "RPC `demo.api.BookService.GetBook` has conflicting request fields: fields `book_id` and `{name}` on request message `demo.api.Nested` both normalize to `{key}`"
+                "RPC `demo.api.BookService.GetBook` has conflicting request fields: fields `book_id` and `{name}` on request message `demo.api.Nested` both accept `{key}`"
             )
         );
     }
