@@ -8,8 +8,8 @@
 
 mod client;
 mod core;
-pub(crate) use core::WorkerRef;
-pub(super) use core::{DispatcherCore, WorkerEndpoint};
+pub(super) use core::WorkerEndpoint;
+pub(crate) use core::{DispatcherCore, InternalSpawn, WorkerRef};
 
 pub(crate) use client::DispatcherClient;
 
