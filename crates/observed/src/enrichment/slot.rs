@@ -7,11 +7,13 @@
 
 use std::any::type_name;
 use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::sync::{Arc as SharedIdentity, Mutex, PoisonError};
 
 use performables::arc::Arc;
 use smallvec::{SmallVec, smallvec};
 use thread_aware::{Thread, ThreadAware};
-use thread_local::ThreadLocal;
 
 use crate::SinkId;
 use crate::enrichment::{Enrichment, EnrichmentEntry};
@@ -30,9 +32,93 @@ pub(crate) struct EnrichmentNode {
     pub(crate) parent: OptEnrichmentNode,
 }
 
-/// Thread-local slot per sink, holding the current enrichment chain tail.
+/// The indices of live slots, and the sequence numbers that tell the slots
+/// with one index apart.
+struct Indices {
+    /// The indices of dropped slots. The smallest one is used first, so that
+    /// the heads of a thread stay short.
+    free: BinaryHeap<Reverse<usize>>,
+    /// The smallest index that no slot used yet.
+    next: usize,
+    /// The sequence number of the next slot. It starts at 1, because 0 marks
+    /// an entry that no slot used.
+    sequence: u64,
+}
+
+impl Indices {
+    const fn new() -> Self {
+        Self {
+            free: BinaryHeap::new(),
+            next: 0,
+            sequence: 1,
+        }
+    }
+
+    /// Returns the smallest free index, and a sequence number that no earlier
+    /// call returned.
+    fn take(&mut self) -> (usize, u64) {
+        let index = if let Some(Reverse(index)) = self.free.pop() {
+            index
+        } else {
+            self.next += 1;
+            self.next - 1
+        };
+        let sequence = self.sequence;
+        self.sequence += 1;
+        (index, sequence)
+    }
+
+    /// Lets a later [`take`](Self::take) return `index` again.
+    fn give(&mut self, index: usize) {
+        self.free.push(Reverse(index));
+    }
+}
+
+/// Hands out the indices of slots. Only creating and dropping a slot takes
+/// the lock. Each crate version has its own, and uses it only for its own
+/// slots.
+static INDICES: Mutex<Indices> = Mutex::new(Indices::new());
+
+/// The identity that the clones of a [`Slot`] share.
+#[derive(Debug)]
+struct Identity {
+    /// The index of the slot's entry in the heads of each thread.
+    index: usize,
+    /// Tells this slot apart from the earlier slots with the same index.
+    sequence: u64,
+}
+
+impl Identity {
+    fn new() -> Self {
+        let (index, sequence) = INDICES.lock().unwrap_or_else(PoisonError::into_inner).take();
+        Self { index, sequence }
+    }
+}
+
+impl Drop for Identity {
+    // #[gamma::skip(fn_value.unit, stmt.delete_call, reason = "Only a later slot reuses the index. Tests share the allocator and run at the same time, so no test can tell which index a new slot gets. The tests of Indices cover the order of reuse.")]
+    fn drop(&mut self) {
+        INDICES.lock().unwrap_or_else(PoisonError::into_inner).give(self.index);
+    }
+}
+
+thread_local! {
+    /// The enrichment chain heads of this thread, at the index of their slot,
+    /// each with the sequence number of the slot.
+    ///
+    /// The heads drop with the thread, so no later thread sees them. A slot
+    /// ignores an entry with another sequence number: it belongs to an earlier
+    /// slot with the same index. Every access goes through `try_with`: a
+    /// thread-local destructor that runs after the thread dropped the heads
+    /// finds none and changes none.
+    static HEADS: RefCell<Vec<(u64, OptEnrichmentNode)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The enrichment chain of one sink, with one head per thread.
+///
+/// Clones share the identity of the slot and thus its heads.
 #[derive(Clone)]
-pub(crate) struct Slot(Arc<ThreadLocal<RefCell<OptEnrichmentNode>>>);
+pub(crate) struct Slot(SharedIdentity<Identity>);
 
 impl thread_aware::ThreadAware for Slot {
     fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {
@@ -42,25 +128,72 @@ impl thread_aware::ThreadAware for Slot {
 
 impl Slot {
     pub(crate) fn new() -> Self {
-        Self(Arc::new(ThreadLocal::new()))
+        Self(SharedIdentity::new(Identity::new()))
     }
 
     pub(crate) fn current(&self) -> OptEnrichmentNode {
-        let cell = self.0.get()?;
-        cell.borrow().clone()
+        HEADS
+            .try_with(|heads| match heads.borrow().get(self.0.index) {
+                Some((sequence, head)) if *sequence == self.0.sequence => head.clone(),
+                _ => None,
+            })
+            .ok()
+            .flatten()
     }
 
-    /// Returns `true` if both handles address the same thread-local storage.
+    /// Returns `true` if both handles are clones of one slot.
     ///
     /// Slot identity is preserved by `Sink::clone` and by folding a leaf into a
     /// composite, so this identifies the underlying leaf sink.
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        SharedIdentity::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Runs `change` on the head of this slot on this thread.
+    ///
+    /// Returns `None` without running `change` if this thread already dropped
+    /// its heads.
+    fn change<R>(&self, change: impl FnOnce(&mut OptEnrichmentNode) -> R) -> Option<R> {
+        HEADS
+            .try_with(|cell| {
+                let (result, _earlier) = {
+                    let mut heads = cell.borrow_mut();
+                    let index = self.0.index;
+                    let owned = matches!(heads.get(index), Some((sequence, _)) if *sequence == self.0.sequence);
+                    // The head that an earlier slot with this index left drops
+                    // only after the borrow of the heads ends.
+                    let earlier = if owned { None } else { self.claim(&mut heads) };
+                    (change(&mut heads[index].1), earlier)
+                };
+                result
+            })
+            .ok()
+    }
+
+    /// Makes the entry at the index of this slot its own, and returns the head
+    /// that an earlier slot with this index left.
+    #[cold]
+    fn claim(&self, heads: &mut Vec<(u64, OptEnrichmentNode)>) -> OptEnrichmentNode {
+        let index = self.0.index;
+        if heads.len() <= index {
+            // #[gamma::skip(expr.increment, literal.int_increment, tag = "equivalent", reason = "Entries that resizing adds hold no head, so a slot that finds its sequence number in one finds no head either. An extra entry only costs memory.")]
+            heads.resize_with(index + 1, || (0, None));
+        }
+        let (sequence, head) = &mut heads[index];
+        *sequence = self.0.sequence;
+        head.take()
     }
 
     fn replace(&self, node: OptEnrichmentNode) -> OptEnrichmentNode {
-        let cell = self.0.get_or(|| RefCell::new(None));
-        cell.replace(node)
+        self.change(|head| std::mem::replace(head, node)).flatten()
+    }
+
+    /// Replaces the head of this slot on this thread with `node`, and returns
+    /// the previous head.
+    ///
+    /// Returns `node` as the error if this thread already dropped its heads.
+    fn try_replace(&self, mut node: OptEnrichmentNode) -> Result<OptEnrichmentNode, OptEnrichmentNode> {
+        self.change(|head| std::mem::replace(head, node.take())).ok_or(node)
     }
 
     /// Installs a reusable node with one TLS lookup and one mutable borrow.
@@ -68,30 +201,31 @@ impl Slot {
     /// The replacement is built before the slot changes, so an allocation
     /// panic leaves the current chain intact.
     fn push_reusable(&self, entries: &Arc<[EnrichmentEntry]>, node: &mut Option<Arc<EnrichmentNode>>) -> OptEnrichmentNode {
-        let cell = self.0.get_or(|| RefCell::new(None));
-        let mut current = cell.borrow_mut();
-        let parent = current.clone();
-        let pushed = if let Some(cached) = node {
-            if let Some(cached_node) = Arc::get_mut(cached) {
-                cached_node.parent = parent;
-                Arc::clone(cached)
+        self.change(|current| {
+            let parent = current.clone();
+            let pushed = if let Some(cached) = node {
+                if let Some(cached_node) = Arc::get_mut(cached) {
+                    cached_node.parent = parent;
+                    Arc::clone(cached)
+                } else {
+                    let pushed = Arc::new(EnrichmentNode {
+                        entries: Arc::clone(entries),
+                        parent,
+                    });
+                    *cached = Arc::clone(&pushed);
+                    pushed
+                }
             } else {
                 let pushed = Arc::new(EnrichmentNode {
                     entries: Arc::clone(entries),
                     parent,
                 });
-                *cached = Arc::clone(&pushed);
+                *node = Some(Arc::clone(&pushed));
                 pushed
-            }
-        } else {
-            let pushed = Arc::new(EnrichmentNode {
-                entries: Arc::clone(entries),
-                parent,
-            });
-            *node = Some(Arc::clone(&pushed));
-            pushed
-        };
-        current.replace(pushed)
+            };
+            current.replace(pushed)
+        })
+        .flatten()
     }
 
     /// Pushes entries onto the enrichment chain and returns a guard.
@@ -104,17 +238,17 @@ impl Slot {
             return Guard::empty();
         }
 
-        let prev = {
-            let cell = self.0.get_or(|| RefCell::new(None));
+        let prev = self.change(|current| {
             let next = Arc::new(EnrichmentNode {
                 entries,
-                parent: cell.borrow().clone(),
+                parent: current.clone(),
             });
-            cell.borrow_mut().replace(next)
-        };
-        Guard {
+            current.replace(next)
+        });
+        // Without heads, the thread exits, and there is nothing to restore.
+        prev.map_or_else(Guard::empty, |prev| Guard {
             slots: smallvec![(self.clone(), prev)],
-        }
+        })
     }
 }
 
@@ -261,13 +395,14 @@ impl ApplyState {
     }
 }
 
-/// Restores slot heads installed by an [`EnrichmentTransfer`].
+/// Restores slot heads installed by an [`EnrichmentTransfer`] and returns the
+/// lent heads to it.
 ///
 /// Borrows reusable storage owned by the attached future so transfers with
 /// more than [`INLINE_SLOT_CAPACITY`] slots do not allocate on every poll.
 #[must_use]
 pub(crate) struct AppliedGuard<'a> {
-    slots: &'a [(Slot, OptEnrichmentNode)],
+    slots: &'a mut [(Slot, OptEnrichmentNode)],
     state: &'a mut ApplyState,
 }
 
@@ -281,8 +416,8 @@ impl Drop for AppliedGuard<'_> {
     fn drop(&mut self) {
         debug_assert_eq!(self.slots.len(), self.state.previous_heads.len());
         while let Some(previous) = self.state.previous_heads.pop() {
-            let slot = &self.slots[self.state.previous_heads.len()].0;
-            let _ = slot.replace(previous);
+            let (slot, head) = &mut self.slots[self.state.previous_heads.len()];
+            *head = slot.replace(previous);
         }
     }
 }
@@ -291,9 +426,9 @@ impl Drop for AppliedGuard<'_> {
 ///
 /// Created by [`Sink::transfer_context`](crate::Sink::transfer_context).
 /// Carries one `(slot, head)` pair per leaf sink that contributed to the
-/// capture - slot identity (the `Arc<ThreadLocal<…>>` inside [`Slot`])
-/// is preserved across `Sink::clone`, so each pair addresses the *same*
-/// enrichment chain on whichever thread the transfer is applied on.
+/// capture - slot identity (the `Arc` inside [`Slot`]) is preserved across
+/// `Sink::clone`, so each pair addresses the *same* enrichment chain on
+/// whichever thread the transfer is applied on.
 ///
 /// Apply on the target thread via
 /// [`Transfer::apply_current_thread`](crate::context::Transfer::apply_current_thread); each captured
@@ -311,23 +446,35 @@ impl EnrichmentTransfer {
         self.slots.push((slot.clone(), slot.current()));
     }
 
-    /// Restores every captured `(slot, head)` on this thread, returning a
-    /// guard that pops each slot back to its prior head on drop.
-    ///
-    /// Borrows `self` so the same transfer can be applied repeatedly (e.g.
-    /// from a future's `poll` loop) without cloning the captured slots.
+    /// Creates the scratch storage that [`apply`](Self::apply) uses to
+    /// remember the heads it replaces.
     pub(crate) fn apply_state(&self) -> ApplyState {
         ApplyState::new(self.slots.len())
     }
 
-    /// Restores captured heads using scratch storage retained by the caller.
-    pub(crate) fn apply<'a>(&'a self, state: &'a mut ApplyState) -> AppliedGuard<'a> {
+    /// Lends every captured head to its slot on this thread until the returned
+    /// guard drops.
+    ///
+    /// Each head moves into its slot, and the guard moves it back when it
+    /// drops, also during unwinding. The same transfer can thus be applied on
+    /// every poll of a future without reference-count updates on the captured
+    /// chains. While the guard lives, the transfer holds no heads that it lent.
+    /// A thread that already dropped its heads takes none, so the transfer
+    /// keeps them for a later poll on another thread.
+    pub(crate) fn apply<'a>(&'a mut self, state: &'a mut ApplyState) -> AppliedGuard<'a> {
         debug_assert!(state.previous_heads.is_empty());
-        for (slot, head) in &self.slots {
-            let previous = slot.replace(head.clone());
-            state.previous_heads.push(previous);
+        for (slot, head) in &mut self.slots {
+            match slot.try_replace(head.take()) {
+                Ok(previous) => state.previous_heads.push(previous),
+                Err(captured) => *head = captured,
+            }
         }
-        AppliedGuard { slots: &self.slots, state }
+        // Heads that a thread dropped stay dropped, so the slots that took a head come first.
+        let lent = state.previous_heads.len();
+        AppliedGuard {
+            slots: &mut self.slots[..lent],
+            state,
+        }
     }
 
     /// Restores captured heads with an owned guard that can outlive this transfer.
@@ -456,6 +603,39 @@ mod coverage_tests {
         assert!(Arc::ptr_eq(&slot.current().unwrap(), &current));
         drop(current_guard);
         assert!(slot.current().is_none());
+    }
+
+    #[test]
+    fn applying_a_transfer_lends_its_heads_and_gets_them_back() {
+        let slot = Slot::new();
+        let captured_guard = slot.push(Arc::from(vec![EnrichmentEntry::unclassified("captured", 1_i64)]));
+        let mut transfer = EnrichmentTransfer::default();
+        transfer.add_slot(&slot);
+        drop(captured_guard);
+        let captured = Arc::clone(transfer.slots[0].1.as_ref().unwrap());
+        let references = Arc::strong_count(&captured);
+        let mut state = transfer.apply_state();
+
+        for _ in 0..2 {
+            {
+                let _applied = transfer.apply(&mut state);
+                assert_eq!(
+                    Arc::strong_count(&captured),
+                    references,
+                    "applying must move the head, not clone it"
+                );
+                assert!(Arc::ptr_eq(&slot.current().unwrap(), &captured));
+
+                let nested = slot.push(Arc::from(vec![EnrichmentEntry::unclassified("nested", 2_i64)]));
+                assert!(Arc::ptr_eq(slot.current().unwrap().parent.as_ref().unwrap(), &captured));
+                drop(nested);
+                assert!(Arc::ptr_eq(&slot.current().unwrap(), &captured));
+            }
+
+            assert!(slot.current().is_none());
+            assert!(Arc::ptr_eq(transfer.slots[0].1.as_ref().unwrap(), &captured));
+            assert_eq!(Arc::strong_count(&captured), references);
+        }
     }
 
     #[test]
@@ -748,6 +928,72 @@ mod coverage_tests {
         transfer.push_entries(&entries);
 
         assert!(transfer.slots.is_empty());
+    }
+
+    #[test]
+    fn indices_reuse_the_smallest_free_index_with_a_new_sequence_number() {
+        let mut indices = Indices::new();
+        let first = indices.take();
+        let second = indices.take();
+        let third = indices.take();
+        indices.give(third.0);
+        indices.give(first.0);
+
+        assert_eq!([first, second, third], [(0, 1), (1, 2), (2, 3)]);
+        assert_eq!(indices.take(), (0, 4));
+        assert_eq!(indices.take(), (2, 5));
+        assert_eq!(indices.take(), (3, 6));
+    }
+
+    #[test]
+    fn claiming_an_entry_keeps_the_heads_at_higher_indices() {
+        // A new thread starts without heads.
+        std::thread::spawn(|| {
+            let first = Slot::new();
+            let second = Slot::new();
+            let (low, high) = if first.0.index < second.0.index {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            let entries = || Arc::from(vec![EnrichmentEntry::unclassified("k", 1_i64)]);
+
+            let high_guard = high.push(entries());
+            let low_guard = low.push(entries());
+
+            assert!(high.current().is_some());
+            assert!(low.current().is_some());
+            drop(low_guard);
+            drop(high_guard);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_slot_ignores_the_head_that_an_earlier_slot_with_its_index_left() {
+        // A new thread starts without heads.
+        std::thread::spawn(|| {
+            let slot = Slot::new();
+            let earlier = Some(Arc::new(EnrichmentNode {
+                entries: Arc::from(vec![EnrichmentEntry::unclassified("earlier", 1_i64)]),
+                parent: None,
+            }));
+            HEADS.with(|heads| {
+                let mut heads = heads.borrow_mut();
+                heads.resize_with(slot.0.index + 1, || (0, None));
+                heads[slot.0.index] = (slot.0.sequence + 1, earlier.clone());
+            });
+
+            assert!(slot.current().is_none());
+            let guard = slot.push(Arc::from(vec![EnrichmentEntry::unclassified("own", 2_i64)]));
+            assert!(slot.current().unwrap().parent.is_none());
+            drop(guard);
+            assert!(slot.current().is_none());
+            assert_eq!(Arc::strong_count(earlier.as_ref().unwrap()), 1, "the earlier head must drop");
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

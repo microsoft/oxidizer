@@ -3784,6 +3784,7 @@ version = "0.32.1"
 dependencies = [
  "criterion",
  "data_privacy",
+ "loom",
  "metabench",
  "observed_macros",
  "ohno 0.5.4",
@@ -3791,10 +3792,10 @@ dependencies = [
  "opentelemetry_sdk",
  "performables",
  "pin-project",
+ "rustc-hash",
  "smallvec",
  "static_assertions",
  "thread_aware",
- "thread_local",
  "tick",
  "tokio",
 ]
@@ -3922,6 +3923,9 @@ dependencies = [
 name = "observed_otel"
 version = "0.1.1"
 dependencies = [
+ "alloc_tracker",
+ "benchmarking",
+ "criterion",
  "data_privacy",
  "log",
  "observed",
@@ -3937,7 +3941,6 @@ dependencies = [
  "smallvec",
  "tempfile",
  "testing_aids",
- "thread_local",
  "tick",
 ]
 

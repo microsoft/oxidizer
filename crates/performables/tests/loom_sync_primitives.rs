@@ -1289,6 +1289,73 @@ fn channel_close_cannot_race_past_receiver_registration() {
     });
 }
 
+// A queue receiver whose poll returned `Pending` keeps the receive wake count
+// of the status word. A later poll skips the lock while the count is the same,
+// so a send that takes the receiver's wait list entry must change the count
+// before it wakes the receiver.
+#[derive(Debug, Default)]
+struct ConfirmedWaitQueue {
+    value: Option<usize>,
+    registered: bool,
+    wakes: usize,
+}
+
+#[test]
+fn a_confirmed_receive_wait_cannot_miss_the_send_that_took_its_entry() {
+    loom::model(|| {
+        let state = Arc::new(Mutex::new(ConfirmedWaitQueue::default()));
+        let status = Arc::new(AtomicUsize::new(0));
+        let woken = Arc::new(AtomicBool::new(false));
+
+        // The first poll found the queue empty, registered, and kept the count.
+        let mut seen = {
+            let mut state = state.lock().unwrap();
+            state.registered = true;
+            state.wakes
+        };
+
+        let sender = {
+            let (state, status, woken) = (Arc::clone(&state), Arc::clone(&status), Arc::clone(&woken));
+            thread::spawn(move || {
+                let took_entry = {
+                    let mut state = state.lock().unwrap();
+                    state.value = Some(7);
+                    let took_entry = std::mem::take(&mut state.registered);
+                    if took_entry {
+                        state.wakes += 1;
+                        status.store(state.wakes, Ordering::Release);
+                    }
+                    took_entry
+                };
+                if took_entry {
+                    woken.store(true, Ordering::Release);
+                }
+            })
+        };
+
+        // Each pass is one poll. The first one can run before or after the send.
+        let value = loop {
+            if status.load(Ordering::Acquire) == seen {
+                // The wait still holds without the lock, so the next poll needs a wake.
+                while !woken.load(Ordering::Acquire) {
+                    thread::yield_now();
+                }
+                woken.store(false, Ordering::Relaxed);
+                continue;
+            }
+            let mut state = state.lock().unwrap();
+            if let Some(value) = state.value.take() {
+                break value;
+            }
+            state.registered = true;
+            seen = state.wakes;
+        };
+
+        assert_eq!(value, 7);
+        sender.join().unwrap();
+    });
+}
+
 fn initialize_once(state: &AtomicUsize, value: &AtomicUsize, initializations: &AtomicUsize) -> usize {
     if state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Acquire).is_ok() {
         initializations.fetch_add(1, Ordering::Relaxed);

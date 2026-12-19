@@ -283,6 +283,66 @@ fn stampede_configuration_survives_fallback_and_transform_builders() {
 }
 
 #[test]
+fn miss_stampede_configuration_survives_fallback_and_transform_builders() {
+    block_on(async {
+        let clock = Clock::new_frozen();
+        let recorder = Recorder::default();
+        // The fallback builder's later call replaces the mode that the primary builder set.
+        let cache = Cache::builder(clock.clone())
+            .storage(MockCache::<u32, u32>::new())
+            .event_handler(recorder.clone())
+            .stampede_protection()
+            .fallback(Cache::builder(clock.clone()).storage(MockCache::<u32, u32>::new()))
+            .stampede_protection_for_misses()
+            .build();
+        cache.get(&7).await.unwrap();
+        cache.invalidate(&7).await.unwrap();
+        cache.get_or_insert(&7, || ready(13)).await.unwrap();
+        assert_eq!(*cache.get_or_insert(&7, || ready(17)).await.unwrap(), 13);
+
+        let transformed_recorder = Recorder::default();
+        let transformed = Cache::builder(clock.clone())
+            .storage(MockCache::<u32, u32>::new())
+            .event_handler(transformed_recorder.clone())
+            .stampede_protection_for_misses()
+            .transform(
+                TransformEncoder::new(infallible(|k: &u32| u64::from(*k))),
+                TransformCodec::new(
+                    infallible(|v: &u32| u64::from(*v)),
+                    infallible_owned(|v: u64| u32::try_from(v).unwrap()),
+                ),
+            )
+            .fallback(Cache::builder(clock).storage(MockCache::<u64, u64>::new()))
+            .build();
+        transformed.get_or_insert(&7, || ready(13)).await.unwrap();
+        assert_eq!(*transformed.get_or_insert(&7, || ready(17)).await.unwrap(), 13);
+
+        let operations = |recorder: &Recorder| {
+            recorder
+                .0
+                .lock()
+                .unwrap()
+                .drain(..)
+                .filter(|event| matches!(event, Event::Operation(..)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            operations(&recorder),
+            [
+                operation("cache.get", false),
+                operation("cache.invalidate", false),
+                operation("cache.get_or_insert", true),
+                operation("cache.get_or_insert", false),
+            ]
+        );
+        assert_eq!(
+            operations(&transformed_recorder),
+            [operation("cache.get_or_insert", true), operation("cache.get_or_insert", false)]
+        );
+    });
+}
+
+#[test]
 fn transform_debug_labels_and_underlying_lookup_errors_are_preserved() {
     block_on(async {
         let clock = Clock::new_frozen();

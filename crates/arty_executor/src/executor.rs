@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::task;
 use std::thread::ThreadId;
+use std::time::Duration;
 
 use nm::{Event, Magnitude, MetricsPusher, Push};
 use tick::{SimpleClock, Stopwatch};
@@ -69,6 +70,7 @@ pub struct Executor {
     active: VecDeque<TaskHandle>,
     pending: TaskList,
     stopwatch: Stopwatch,
+    since_metrics_push: Duration,
 }
 
 trait PollMode: Copy {
@@ -142,6 +144,7 @@ impl Executor {
             active: VecDeque::new(),
             pending: TaskList::default(),
             stopwatch,
+            since_metrics_push: Duration::ZERO,
         }
     }
 
@@ -202,7 +205,7 @@ impl Executor {
         self.poll_active_tasks(mode);
         self.cancel_if_shutting_down();
         let outcome = self.cycle_outcome();
-        self.finish_cycle();
+        self.finish_cycle(&outcome);
         if record_cycle {
             mode.cycle_finished(&self.shared, new_tasks, woken_tasks);
         }
@@ -211,19 +214,23 @@ impl Executor {
 
     fn start_cycle(&mut self) {
         if self.stopwatch.is_running() {
-            CYCLE_GAP_MILLIS.with(|event| {
-                event.observe_millis(self.stopwatch.elapsed());
-            });
+            let gap = self.stopwatch.elapsed();
+            CYCLE_GAP_MILLIS.with(|event| event.observe_millis(gap));
+            self.since_metrics_push = self.since_metrics_push.saturating_add(gap);
         }
         self.stopwatch.restart();
     }
 
-    fn finish_cycle(&mut self) {
-        CYCLE_DURATION_MILLIS.with(|event| {
-            event.observe_millis(self.stopwatch.elapsed());
-        });
+    fn finish_cycle(&mut self, outcome: &CycleOutcome) {
+        let duration = self.stopwatch.elapsed();
+        CYCLE_DURATION_MILLIS.with(|event| event.observe_millis(duration));
         self.stopwatch.restart();
-        EXECUTOR_PUSHER.with(MetricsPusher::push);
+        self.since_metrics_push = self.since_metrics_push.saturating_add(duration);
+        // The owner can wait for a long time after a cycle that does not continue.
+        if self.since_metrics_push >= METRICS_PUSH_INTERVAL || !matches!(outcome, CycleOutcome::Continue) {
+            EXECUTOR_PUSHER.with(MetricsPusher::push);
+            self.since_metrics_push = Duration::ZERO;
+        }
     }
 
     fn accept_new_tasks(&mut self) -> usize {
@@ -262,9 +269,12 @@ impl Executor {
         for task_handle in self.active.range(first_awakened..) {
             // SAFETY: Retirement removes queued notifications before releasing their live tasks.
             unsafe { task_handle.as_task() }.clear_queued_notification();
-            TASKS_ACTIVATED_VIA_AWAKENED_SET.with(Event::observe_once);
         }
-        self.active.len().saturating_sub(first_awakened)
+        let activated = self.active.len().saturating_sub(first_awakened);
+        if let Some(activated) = NonZeroUsize::new(activated) {
+            TASKS_ACTIVATED_VIA_AWAKENED_SET.with(|event| event.batch(activated.get()).observe_once());
+        }
+        activated
     }
 
     fn poll_active_tasks(&mut self, mode: impl PollMode) {
@@ -415,12 +425,22 @@ const MILLIS_BUCKETS: &[Magnitude] = &[0, 1, 20, 50, 100, 1_000, 10_000];
 const TASKS_TOUCHED_PER_CYCLE_BUCKETS: &[Magnitude] = &[0, 1, 10, 100, 1_000];
 const TASKS_MANAGED_PER_CYCLE_BUCKETS: &[Magnitude] = &[0, 1, 10, 100, 1_000];
 
+/// How much time in and between cycles passes before a busy executor publishes its metrics again.
+///
+/// A push copies each changed metric to the storage that reports read. A push after each cycle
+/// takes a measurable part of the time of a short cycle. Dashboards read reports every few
+/// seconds, so values that are 10 ms old are still current. A larger value saves more pushes, but
+/// reports show older values. A cycle that does not return [`CycleOutcome::Continue`] publishes at
+/// once. The executor measures this time with its cycle stopwatch, so a coarse clock can make the
+/// interval longer by up to one clock tick.
+const METRICS_PUSH_INTERVAL: Duration = Duration::from_millis(10);
+
 #[cfg(test)]
 mod shutdown_tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::task::Poll;
-    use std::time::{Duration, SystemTime};
+    use std::time::SystemTime;
 
     use super::*;
 
@@ -528,10 +548,12 @@ mod shutdown_tests {
         assert_eq!(metric(event), (before.0 + count, before.1 + sum));
     }
 
-    fn assert_all_observations_pushed() {
+    // Returns each registered metric of this thread whose latest observations are not pushed.
+    fn unpushed_metrics() -> Vec<String> {
         EXECUTOR_PUSHER.with(|pusher| {
             let debug = format!("{pusher:?}");
             let mut pairs = 0;
+            let mut unpushed = Vec::new();
             for pair in debug.split("LocalGlobalPair {").skip(1) {
                 let count = pair
                     .split_once("count: Cell { value: ")
@@ -553,11 +575,35 @@ mod shutdown_tests {
                     .trim()
                     .parse::<u64>()
                     .unwrap();
-                assert_eq!(pushed, count, "{pair}");
+                if pushed != count {
+                    unpushed.push(pair.to_owned());
+                }
                 pairs += 1;
             }
             assert!(pairs > 0);
-        });
+            unpushed
+        })
+    }
+
+    fn assert_all_observations_pushed() {
+        let unpushed = unpushed_metrics();
+        assert!(unpushed.is_empty(), "{unpushed:?}");
+    }
+
+    fn register_self_waking_task(executor: &Executor, mut wakes: usize) {
+        executor
+            .tasks()
+            .task(
+                TaskIdentity::from_location(std::panic::Location::caller()),
+                std::future::poll_fn(move |cx| {
+                    if wakes > 0 {
+                        wakes -= 1;
+                        cx.waker().wake_by_ref();
+                    }
+                    Poll::<()>::Pending
+                }),
+            )
+            .register(Completion);
     }
 
     #[derive(Debug)]
@@ -735,6 +781,113 @@ mod shutdown_tests {
         assert_delta(&CYCLE_DURATION_MILLIS, duration, 2, 5);
         assert_delta(&CYCLE_GAP_MILLIS, gap, 1, 7);
         assert_all_observations_pushed();
+    }
+
+    #[test]
+    fn continue_cycles_publish_metrics_after_ten_milliseconds_of_cycle_and_gap_time() {
+        let control = tick::ClockControl::new_at(SystemTime::UNIX_EPOCH);
+        let mut executor = Executor::builder().build();
+        executor.stopwatch = Stopwatch::new(control.to_simple_clock());
+        let poll_time = Rc::new(Cell::new(Duration::from_millis(4)));
+        let task_poll_time = Rc::clone(&poll_time);
+        let task_control = control.clone();
+        executor
+            .tasks()
+            .task(
+                TaskIdentity::from_location(std::panic::Location::caller()),
+                std::future::poll_fn(move |cx| {
+                    task_control.advance(task_poll_time.get());
+                    cx.waker().wake_by_ref();
+                    Poll::<()>::Pending
+                }),
+            )
+            .register(Completion);
+
+        // A 4 ms cycle.
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
+        assert!(!unpushed_metrics().is_empty());
+        // A 5 ms gap gives 9 ms in total.
+        poll_time.set(Duration::ZERO);
+        control.advance(Duration::from_millis(5));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
+        assert!(!unpushed_metrics().is_empty());
+        // A 1 ms gap reaches 10 ms.
+        control.advance(Duration::from_millis(1));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
+        assert_all_observations_pushed();
+        // The push starts a new interval. A 9 ms cycle and a 2 ms gap pass it.
+        poll_time.set(Duration::from_millis(9));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
+        assert!(!unpushed_metrics().is_empty());
+        poll_time.set(Duration::ZERO);
+        control.advance(Duration::from_millis(2));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
+        assert_all_observations_pushed();
+    }
+
+    #[test]
+    fn suspend_shutdown_and_drop_publish_metrics_at_once() {
+        let mut executor = Executor::builder().build();
+        executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
+        register_self_waking_task(&executor, 1);
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
+        assert!(!unpushed_metrics().is_empty());
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+        assert_all_observations_pushed();
+
+        register_self_waking_task(&executor, usize::MAX);
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
+        assert!(!unpushed_metrics().is_empty());
+        executor.shutdown().trigger(ShutdownCause::default());
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+        assert_all_observations_pushed();
+        drop(executor);
+
+        let mut executor = Executor::builder().build();
+        executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
+        register_self_waking_task(&executor, usize::MAX);
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
+        assert!(!unpushed_metrics().is_empty());
+        drop(executor);
+        assert_all_observations_pushed();
+    }
+
+    #[test]
+    fn each_activated_task_adds_one_to_the_activation_count_and_sum() {
+        let mut executor = Executor::builder().build();
+        executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
+        let wakers = Rc::new(RefCell::new(Vec::new()));
+        for _ in 0..3 {
+            let wakers = Rc::clone(&wakers);
+            executor
+                .tasks()
+                .task(
+                    TaskIdentity::from_location(std::panic::Location::caller()),
+                    std::future::poll_fn(move |cx| {
+                        wakers.borrow_mut().push(cx.waker().clone());
+                        Poll::<()>::Pending
+                    }),
+                )
+                .register(Completion);
+        }
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+        let activated = metric(&TASKS_ACTIVATED_VIA_AWAKENED_SET);
+        let accepted = metric(&TASKS_ACCEPTED);
+
+        // A new task is accepted in the same cycle and does not count as activated.
+        executor
+            .tasks()
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
+            .register(Completion);
+        for waker in wakers.take() {
+            waker.wake();
+        }
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+        assert_delta(&TASKS_ACCEPTED, accepted, 1, 1);
+        assert_delta(&TASKS_ACTIVATED_VIA_AWAKENED_SET, activated, 3, 3);
+
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+        assert_delta(&TASKS_ACTIVATED_VIA_AWAKENED_SET, activated, 3, 3);
     }
 
     #[test]

@@ -33,6 +33,9 @@ all-features = true
 
 [features]
 default = []
+# Marker feature selecting the Loom model-checking test target. The model itself
+# is compiled under `--cfg loom` by `just anvil-loom`.
+loom = []
 test-util = []
 
 [dependencies]
@@ -44,9 +47,9 @@ performables = { workspace = true }
 
 # 3rd-party
 pin-project = { workspace = true }
+rustc-hash = { workspace = true }
 smallvec = { workspace = true }
 thread_aware = { workspace = true, features = ["std", "derive"] }
-thread_local = { workspace = true }
 tick = { workspace = true }
 
 [dev-dependencies]
@@ -60,14 +63,26 @@ thread_aware = { path = "../thread_aware", default-features = false, features = 
 tick = { path = "../tick", features = ["test-util", "tokio"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync"] }
 
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
 [[test]]
 name = "context_contracts"
 required-features = ["test-util"]
+
+[[test]]
+name = "loom_interest_cache"
+path = "tests/loom_interest_cache.rs"
+required-features = ["loom"]
 
 [[bench]]
 name = "observed_benchmarks"
 harness = false
 required-features = ["test-util"]
+
+[[bench]]
+name = "observed_declined_emit"
+harness = false
 
 # >>> anvil-managed: anvil-lints
 [lints]

@@ -51,10 +51,12 @@ opentelemetry_sdk = { workspace = true, features = ["logs", "metrics", "trace"] 
 performables = { workspace = true }
 rustc-hash = { workspace = true }
 smallvec = { workspace = true, features = ["union"] }
-thread_local = { workspace = true }
 tick = { workspace = true }
 
 [dev-dependencies]
+alloc_tracker = { workspace = true }
+benchmarking = { path = "../benchmarking" }
+criterion = { workspace = true }
 log = { workspace = true }
 observed_destination_file = { path = "../observed_destination_file" }
 observed_destination_memory = { path = "../observed_destination_memory" }
@@ -63,6 +65,10 @@ opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 testing_aids = { path = "../testing_aids" }
 tick = { path = "../tick", features = ["test-util"] }
+
+[[bench]]
+name = "observed_otel_metric_record"
+harness = false
 
 # >>> anvil-managed: anvil-lints
 [lints]
