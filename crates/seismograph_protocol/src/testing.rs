@@ -237,60 +237,6 @@ pub mod internal {
         Ok(())
     }
 
-    /// Exposes only fixture-oriented Windows security operations to integration tests.
-    #[cfg(windows)]
-    #[doc(hidden)]
-    pub mod windows {
-        use std::fs::File;
-        use std::io;
-        use std::path::Path;
-
-        use crate::monitor::MonitorOwner;
-        use crate::platform::private_test_util as platform;
-
-        /// Restores the process identity when a restricted-token fixture ends.
-        #[derive(Debug)]
-        pub struct RestrictedIdentity {
-            _identity: platform::RestrictedIdentity,
-        }
-
-        /// Creates a directory with the production native security policy.
-        ///
-        /// # Errors
-        ///
-        /// Returns native creation or security-validation failures.
-        pub fn create_directory(path: &Path, owner: &MonitorOwner) -> io::Result<()> {
-            platform::create_directory(path, owner)
-        }
-
-        /// Creates a directory that grants read access to unauthenticated users.
-        ///
-        /// # Errors
-        ///
-        /// Returns native creation or security-validation failures.
-        pub fn create_untrusted_directory(path: &Path, owner: &MonitorOwner) -> io::Result<()> {
-            platform::create_untrusted_directory(path, owner)
-        }
-
-        /// Opens and validates a directory with the production security policy.
-        ///
-        /// # Errors
-        ///
-        /// Returns native open, ownership, or access-control failures.
-        pub fn open_directory(path: &Path, owner: &MonitorOwner) -> io::Result<File> {
-            platform::open_directory(path, owner)
-        }
-
-        /// Restricts the current thread to a token without allowed registry identities.
-        ///
-        /// # Errors
-        ///
-        /// Returns token creation or impersonation failures.
-        pub fn impersonate_without_allowed_identities(owner: &MonitorOwner) -> io::Result<RestrictedIdentity> {
-            platform::impersonate_without_allowed_identities(owner).map(|identity| RestrictedIdentity { _identity: identity })
-        }
-    }
-
     /// Exposes only fixture-oriented Unix operations to integration tests.
     #[cfg(unix)]
     #[doc(hidden)]
