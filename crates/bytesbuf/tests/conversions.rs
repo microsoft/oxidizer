@@ -9,7 +9,7 @@ mod conversions {
     mod buf;
     mod from_bytes;
     mod from_vec;
-    mod test_memory;
+    bytesbuf_testing::define_test_memory!();
     mod to_bytes;
     mod view;
 }

@@ -3,8 +3,8 @@
 
 //! Arty integration tests that require the runtime feature.
 
-mod panic_support;
-mod support;
+arty_testing::define_panic_support!();
+arty_testing::define_support!();
 
 mod builder_contracts;
 mod relocation;

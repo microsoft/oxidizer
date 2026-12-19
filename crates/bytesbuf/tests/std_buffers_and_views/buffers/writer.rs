@@ -6,18 +6,22 @@
 use std::io::Write;
 
 use bytesbuf::BytesBuf;
-use new_zealand::nz;
+use bytesbuf::mem::Memory;
 
-use crate::test_memory::TestMemory;
+use crate::MEMORY;
+
+fn _can_use_in_dyn_traits(mem: &dyn Memory) {
+    let _ = BytesBuf::new().into_writer(mem);
+}
 
 #[test]
 fn smoke_test_write_and_verify_data() {
     let test_data = b"Hello, world! This is a test.";
 
-    let memory = TestMemory::new();
+    let memory = &*MEMORY;
     let builder = memory.reserve(100);
 
-    let mut write_adapter = builder.into_writer(&memory);
+    let mut write_adapter = builder.into_writer(memory);
 
     // no-op
     write_adapter.flush().unwrap();
@@ -32,14 +36,14 @@ fn smoke_test_write_and_verify_data() {
 
 #[test]
 fn existing_content_is_preserved() {
-    let memory = TestMemory::new();
+    let memory = &*MEMORY;
     let mut builder = memory.reserve(100);
 
     // Add some initial content to the builder
     let initial_data = b"Initial content";
     builder.put_slice(initial_data.as_slice());
 
-    let mut write_adapter = builder.into_writer(&memory);
+    let mut write_adapter = builder.into_writer(memory);
 
     let additional_data = b" - Additional data";
     let bytes_written = write_adapter.write(additional_data).expect("write should succeed");
@@ -56,13 +60,13 @@ fn existing_content_is_preserved() {
 fn sufficient_capacity_not_extended() {
     let test_data = b"Small data"; // Much smaller than 100 bytes
 
-    let memory = TestMemory::with_block_size(nz!(1024));
+    let memory = &*MEMORY;
     let builder = memory.reserve(100);
 
     let initial_capacity = builder.capacity();
     assert!(initial_capacity >= 100);
 
-    let mut write_adapter = builder.into_writer(&memory);
+    let mut write_adapter = builder.into_writer(memory);
 
     // Write data that fits within existing capacity
     let bytes_written = write_adapter.write(test_data).expect("write should succeed");
@@ -80,11 +84,11 @@ fn sufficient_capacity_not_extended() {
 
 #[test]
 fn empty_buffer_small_write_grows_and_preserves_data() {
-    let memory = TestMemory::new();
+    let memory = &*MEMORY;
     let buf = BytesBuf::new();
     assert_eq!(buf.capacity(), 0);
 
-    let mut writer = buf.into_writer(&memory);
+    let mut writer = buf.into_writer(memory);
     writer.write_all(b"hello").unwrap();
 
     let mut buf = writer.into_inner();
@@ -94,12 +98,12 @@ fn empty_buffer_small_write_grows_and_preserves_data() {
 
 #[test]
 fn empty_buffer_large_write_grows_and_preserves_data() {
-    let memory = TestMemory::new();
+    let memory = &*MEMORY;
     let buf = BytesBuf::new();
 
     let payload = vec![7u8; 8193];
 
-    let mut writer = buf.into_writer(&memory);
+    let mut writer = buf.into_writer(memory);
     writer.write_all(&payload).unwrap();
 
     let mut buf = writer.into_inner();
@@ -109,17 +113,19 @@ fn empty_buffer_large_write_grows_and_preserves_data() {
 
 #[test]
 fn non_empty_buffer_grows_and_preserves_existing_data() {
-    let memory = TestMemory::new();
+    let memory = &*MEMORY;
     let mut buf = memory.reserve(16);
-    buf.put_slice([1; 16]);
+    let initial_len = buf.capacity();
+    buf.put_byte_repeated(1, initial_len);
     assert_eq!(buf.remaining_capacity(), 0);
     assert!(buf.capacity() > 0);
 
-    let mut writer = buf.into_writer(&memory);
+    let mut writer = buf.into_writer(memory);
     writer.write_all(b"more data").unwrap();
 
     let mut buf = writer.into_inner();
-    let expected = [&[1; 16][..], b"more data"].concat();
+    let mut expected = vec![1; initial_len];
+    expected.extend_from_slice(b"more data");
     assert!(buf.capacity() >= expected.len());
     assert_eq!(buf.consume_all(), expected.as_slice());
 }

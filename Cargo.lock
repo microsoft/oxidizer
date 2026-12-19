@@ -295,6 +295,7 @@ dependencies = [
  "arty_io_core",
  "arty_io_host",
  "arty_macros",
+ "arty_testing",
  "bolero",
  "criterion",
  "derive_more",
@@ -407,6 +408,10 @@ dependencies = [
  "static_assertions",
  "thread_aware",
 ]
+
+[[package]]
+name = "arty_testing"
+version = "0.0.0"
 
 [[package]]
 name = "arty_tokio"
