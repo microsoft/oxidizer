@@ -145,14 +145,22 @@ use a unique seed or preserve corpus state for later runs.
 Tests must remain order-independent and produce the same result under
 `cargo test` and `cargo nextest`.
 
-Tests that mutate shared or process-global state must lock and restore that
-state from setup through cleanup. Deterministic infrastructure with a
-process-lifetime scope, such as the global tracing subscriber required by
-`docs/tracing-tests.md`, is an exception when repository policy explicitly
-requires one shared initialization. When a test binary uses process-global
-capture helpers, every test in that binary must be serialized, for example with
-`#[serial]`, not only the tests that emit into the sink. Thread-local capture can
-remain local to its test.
+Tests must mutate shared or process-global state only when a design document
+explicitly accepts the limitation. In an approved case, every reader and writer
+must hold mutual exclusion from setup through cleanup. Restore the original
+state before releasing the lock, whether the test succeeds or fails. If
+multiple processes may concurrently access an approved shared mutable external
+resource, every process that accesses it must use cross-process
+synchronization.
+
+Deterministic tracing infrastructure with a process-lifetime scope, such as
+the global tracing subscriber required by `docs/tracing-tests.md`, is exempt
+only from the per-test lock-and-restore rule when repository policy explicitly
+requires one shared initialization. This exception does not waive
+design-document approval or any other rule. When a test binary uses
+process-global capture helpers, every test in that binary must be serialized,
+for example with `#[serial]`, not only the tests that emit into the sink.
+Thread-local capture can remain local to its test.
 
 Target less than one second for each test, excluding compilation. Prefer
 in-memory values and injected collaborators. Bound loops and explored schedules,
