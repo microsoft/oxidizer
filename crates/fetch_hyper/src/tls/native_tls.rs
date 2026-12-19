@@ -342,8 +342,7 @@ fn server_name(backend: &fetch_tls::NativeTlsBackend, destination: &Uri) -> Stri
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::error::Error as _;
-    use std::io::{Read as _, Write as _};
-    use std::net::{SocketAddr, TcpListener as StdTcpListener};
+    use std::time::Duration;
 
     use anyspawn::Spawner;
     use bytes::Bytes;
@@ -352,13 +351,12 @@ mod tests {
     use http_extensions::{HttpBodyBuilder, HttpRequestBuilder};
     use layered::Service as _;
     use observed::Sink;
-    use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
+    use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use seatbelt::{Recovery, RecoveryKind};
     use templated_uri::BaseUri;
     use tick::Clock;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
     use tower::Service as _;
 
     use super::*;
@@ -453,15 +451,21 @@ mod tests {
         FakeConnector::new_success(Bytes::new(), Clock::new_frozen())
     }
 
+    // The endpoint is only an authority and override key: the duplex connector never resolves it.
+    const ENDPOINT: &str = "localhost:8443";
+
+    // Bounds a genuine deadlock. Tests using it run with paused Tokio time, which advances only
+    // when every task is blocked, so a slow machine cannot trigger it.
+    const STALL_TIMEOUT: Duration = Duration::from_secs(5);
+
     struct LoopbackTls {
-        address: SocketAddr,
         root: native_tls::Certificate,
         server_config: Arc<rustls::ServerConfig>,
     }
 
     impl LoopbackTls {
-        async fn new(server_name: &str) -> (Self, TcpListener) {
-            let leaf_key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
+        fn new(server_name: &str) -> Self {
+            let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
             let leaf = CertificateParams::new([server_name.to_owned()])
                 .unwrap()
                 .self_signed(&leaf_key)
@@ -474,16 +478,10 @@ mod tests {
                 .with_no_client_auth()
                 .with_single_cert(vec![leaf.der().clone()], private_key)
                 .unwrap();
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            (
-                Self {
-                    address,
-                    root,
-                    server_config: Arc::new(server_config),
-                },
-                listener,
-            )
+            Self {
+                root,
+                server_config: Arc::new(server_config),
+            }
         }
 
         fn backend(&self, endpoint: &str, server_name: &str, versions: &[Version]) -> fetch_tls::TlsBackend {
@@ -580,18 +578,61 @@ mod tests {
         }
     }
 
+    /// In-memory stream handed to the connector under test; `TokioIo<DuplexStream>` lacks `Connection`.
+    struct DuplexIo(TokioIo<DuplexStream>);
+
+    impl hyper::rt::Read for DuplexIo {
+        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: ReadBufCursor<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+
+    impl Write for DuplexIo {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
+    impl Connection for DuplexIo {
+        fn connected(&self) -> Connected {
+            Connected::new()
+        }
+    }
+
+    /// Connects exactly once to an in-process peer and records the requested destination.
     #[derive(Clone)]
-    struct RecordingTcpConnector {
-        address: SocketAddr,
+    struct DuplexConnector {
+        client: Arc<Mutex<Option<DuplexStream>>>,
         destination: Arc<Mutex<Option<BaseUri>>>,
     }
 
-    impl layered::Service<BaseUri> for RecordingTcpConnector {
-        type Out = http_extensions::Result<TokioIo<TcpStream>>;
+    impl DuplexConnector {
+        /// Returns the connector and the server half of the connection it will hand out.
+        fn new() -> (Self, DuplexStream) {
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            let connector = Self {
+                client: Arc::new(Mutex::new(Some(client))),
+                destination: Arc::new(Mutex::new(None)),
+            };
+            (connector, server)
+        }
+    }
+
+    impl layered::Service<BaseUri> for DuplexConnector {
+        type Out = http_extensions::Result<DuplexIo>;
 
         async fn execute(&self, input: BaseUri) -> Self::Out {
             *self.destination.lock().unwrap() = Some(input);
-            Ok(TokioIo::new(TcpStream::connect(self.address).await?))
+            let client = self.client.lock().unwrap().take().unwrap();
+            Ok(DuplexIo(TokioIo::new(client)))
         }
     }
 
@@ -708,49 +749,41 @@ mod tests {
     }
 
     #[cfg_attr(miri, ignore)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn override_reaches_client_hello_without_changing_destination() {
-        let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let endpoint = format!("localhost:{}", address.port());
         let expected_server_name = "expected.example.test";
-        let destination = Arc::new(Mutex::new(None));
-        let tcp_connector = RecordingTcpConnector {
-            address,
-            destination: Arc::clone(&destination),
-        };
+        let (duplex_connector, mut server) = DuplexConnector::new();
+        let destination = Arc::clone(&duplex_connector.destination);
         let options = fetch_tls::TlsOptions::builder_native_tls()
-            .server_name_override(endpoint.as_str(), expected_server_name)
+            .server_name_override(ENDPOINT, expected_server_name)
             .build();
         let backend = fetch_tls::TlsBackendBuilder::new().build_backend(options).unwrap();
         let fetch_tls::TlsBackend::NativeTls(backend) = backend else {
             panic!("expected native TLS backend");
         };
-        let mut connector = NativeTlsConnector::new(backend, tcp_connector, &RequestFilter::Https);
+        let mut connector = NativeTlsConnector::new(backend, duplex_connector, &RequestFilter::Https);
         let request = Uri::builder()
             .scheme("https")
-            .authority(endpoint.as_str())
+            .authority(ENDPOINT)
             .path_and_query("/original-path/")
             .build()
             .unwrap();
         let request_authority = request.authority().unwrap().clone();
 
-        let peer = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-            let server_name = read_client_hello_server_name(&mut stream);
-            stream.write_all(&[21, 3, 3, 0, 2, 2, 40]).unwrap();
+        let peer = tokio::spawn(async move {
+            let server_name = read_client_hello_server_name(&mut server).await;
+            server.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
             server_name
         });
 
-        let Err(error) = tokio::time::timeout(std::time::Duration::from_secs(5), connector.call(request))
+        let Err(error) = tokio::time::timeout(STALL_TIMEOUT, connector.call(request))
             .await
-            .expect("native TLS handshake must not stall")
+            .expect("native TLS handshake must not deadlock")
         else {
             panic!("scripted TLS peer should fail after reading ClientHello");
         };
 
-        assert_eq!(peer.join().unwrap(), expected_server_name);
+        assert_eq!(peer.await.unwrap(), expected_server_name);
         assert_eq!(destination.lock().unwrap().as_ref().unwrap().authority(), &request_authority);
         assert_eq!(
             error.downcast_ref::<http_extensions::HttpError>().unwrap().recovery().kind(),
@@ -777,19 +810,16 @@ mod tests {
     }
 
     #[cfg_attr(miri, ignore)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn handshake_write_reset_is_retryable_without_stalling() {
         let fetch_tls::TlsBackend::NativeTls(backend) = native_tls_backend() else {
             panic!("expected native TLS backend");
         };
         let mut connector = NativeTlsConnector::new(backend, WriteResetConnector, &RequestFilter::Https);
 
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            connector.call(Uri::from_static("https://example.com/")),
-        )
-        .await
-        .expect("handshake write errors must not stall");
+        let result = tokio::time::timeout(STALL_TIMEOUT, connector.call(Uri::from_static("https://example.com/")))
+            .await
+            .expect("handshake write errors must not stall");
         let Err(error) = result else {
             panic!("connection reset should fail the handshake");
         };
@@ -801,17 +831,17 @@ mod tests {
     }
 
     #[cfg_attr(miri, ignore)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn matching_override_succeeds_and_preserves_http_authority() {
         let expected_server_name = "expected.example.test";
-        let (server, listener) = LoopbackTls::new(expected_server_name).await;
-        let endpoint = format!("localhost:{}", server.address.port());
+        let server = LoopbackTls::new(expected_server_name);
+        let (connector, server_stream) = DuplexConnector::new();
+        let destination = Arc::clone(&connector.destination);
         let observed_host = Arc::new(Mutex::new(None));
         let host_capture = Arc::clone(&observed_host);
         let acceptor = server.acceptor(&["http/1.1"]);
         let peer = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut stream = acceptor.accept(stream).await.unwrap();
+            let mut stream = acceptor.accept(server_stream).await.unwrap();
             let mut request = Vec::new();
             let mut buffer = [0_u8; 1024];
             while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -832,11 +862,6 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let destination = Arc::new(Mutex::new(None));
-        let connector = RecordingTcpConnector {
-            address: server.address,
-            destination: Arc::clone(&destination),
-        };
         let mut transport_options = TransportOptions::default();
         transport_options.supported_http_versions = vec![Version::HTTP_11];
         let handler = HyperTransportBuilder::new(
@@ -847,50 +872,43 @@ mod tests {
             transport_options,
             Sink::noop(),
         )
-        .build(server.backend(&endpoint, expected_server_name, &[Version::HTTP_11]));
+        .build(server.backend(ENDPOINT, expected_server_name, &[Version::HTTP_11]));
         let body_builder = HttpBodyBuilder::new_fake();
         let request = HttpRequestBuilder::new(&body_builder)
             .method(Method::GET)
-            .uri(format!("https://{endpoint}/hello"))
+            .uri(format!("https://{ENDPOINT}/hello"))
             .build()
             .unwrap();
 
-        let response = tokio::time::timeout(std::time::Duration::from_secs(5), handler.execute(request))
+        let response = tokio::time::timeout(STALL_TIMEOUT, handler.execute(request))
             .await
-            .expect("native TLS request must not stall")
+            .expect("native TLS request must not deadlock")
             .unwrap();
         peer.await.unwrap();
 
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(observed_host.lock().unwrap().as_deref(), Some(endpoint.as_str()));
-        assert_eq!(destination.lock().unwrap().as_ref().unwrap().authority().as_str(), endpoint);
+        assert_eq!(observed_host.lock().unwrap().as_deref(), Some(ENDPOINT));
+        assert_eq!(destination.lock().unwrap().as_ref().unwrap().authority().as_str(), ENDPOINT);
     }
 
     #[cfg_attr(miri, ignore)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn mismatched_override_fails_certificate_validation() {
-        let (server, listener) = LoopbackTls::new("expected.example.test").await;
-        let endpoint = format!("localhost:{}", server.address.port());
+        let server = LoopbackTls::new("expected.example.test");
+        let (connector, server_stream) = DuplexConnector::new();
         let acceptor = server.acceptor(&["http/1.1"]);
         let peer = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let _ = acceptor.accept(stream).await;
+            let _ = acceptor.accept(server_stream).await;
         });
-        let connector = RecordingTcpConnector {
-            address: server.address,
-            destination: Arc::new(Mutex::new(None)),
-        };
-        let fetch_tls::TlsBackend::NativeTls(backend) = server.backend(&endpoint, "wrong.example.test", &[Version::HTTP_11]) else {
+        let fetch_tls::TlsBackend::NativeTls(backend) = server.backend(ENDPOINT, "wrong.example.test", &[Version::HTTP_11]) else {
             panic!("expected native TLS backend");
         };
         let mut connector = NativeTlsConnector::new(backend, connector, &RequestFilter::Https);
 
-        let Err(error) = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            connector.call(Uri::from_maybe_shared(format!("https://{endpoint}/")).unwrap()),
-        )
-        .await
-        .expect("native TLS handshake must not stall") else {
+        let Err(error) = tokio::time::timeout(STALL_TIMEOUT, connector.call(Uri::from_static("https://localhost:8443/")))
+            .await
+            .expect("native TLS handshake must not deadlock")
+        else {
             panic!("mismatched override must fail certificate validation");
         };
         peer.await.unwrap();
@@ -902,32 +920,22 @@ mod tests {
     }
 
     #[cfg_attr(miri, ignore)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn successful_h2_negotiation_sets_connection_metadata() {
         let expected_server_name = "expected.example.test";
-        let (server, listener) = LoopbackTls::new(expected_server_name).await;
-        let endpoint = format!("localhost:{}", server.address.port());
+        let server = LoopbackTls::new(expected_server_name);
+        let (connector, server_stream) = DuplexConnector::new();
         let acceptor = server.acceptor(&["h2"]);
-        let peer = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            acceptor.accept(stream).await.unwrap()
-        });
-        let connector = RecordingTcpConnector {
-            address: server.address,
-            destination: Arc::new(Mutex::new(None)),
-        };
-        let fetch_tls::TlsBackend::NativeTls(backend) = server.backend(&endpoint, expected_server_name, &[Version::HTTP_2]) else {
+        let peer = tokio::spawn(async move { acceptor.accept(server_stream).await.unwrap() });
+        let fetch_tls::TlsBackend::NativeTls(backend) = server.backend(ENDPOINT, expected_server_name, &[Version::HTTP_2]) else {
             panic!("expected native TLS backend");
         };
         let mut connector = NativeTlsConnector::new(backend, connector, &RequestFilter::Https);
 
-        let stream = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            connector.call(Uri::from_maybe_shared(format!("https://{endpoint}/")).unwrap()),
-        )
-        .await
-        .expect("native TLS handshake must not stall")
-        .unwrap();
+        let stream = tokio::time::timeout(STALL_TIMEOUT, connector.call(Uri::from_static("https://localhost:8443/")))
+            .await
+            .expect("native TLS handshake must not deadlock")
+            .unwrap();
 
         assert!(stream.connected().is_negotiated_h2());
         let _peer_stream = peer.await.unwrap();
@@ -948,14 +956,14 @@ mod tests {
         assert!(error.to_string().contains("fail"), "got: {error}");
     }
 
-    fn read_client_hello_server_name(stream: &mut std::net::TcpStream) -> String {
+    async fn read_client_hello_server_name(stream: &mut DuplexStream) -> String {
         let mut header = [0_u8; 5];
-        stream.read_exact(&mut header).unwrap();
+        stream.read_exact(&mut header).await.unwrap();
         let record_length = usize::from(u16::from_be_bytes([header[3], header[4]]));
         let mut bytes = Vec::with_capacity(record_length + header.len());
         bytes.extend_from_slice(&header);
         bytes.resize(record_length + header.len(), 0);
-        stream.read_exact(&mut bytes[header.len()..]).unwrap();
+        stream.read_exact(&mut bytes[header.len()..]).await.unwrap();
         parse_client_hello_server_name(&bytes).expect("ClientHello should contain an SNI server name")
     }
 
