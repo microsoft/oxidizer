@@ -276,7 +276,7 @@
 //!
 //! ```
 //! # mod example {
-//! # use metabench::__private::criterion::Criterion;
+//! # use metabench::__private::criterion::{BenchmarkId, Criterion};
 //! # use metabench::__private::gungraun::{Dhat, LibraryBenchmarkConfig};
 //!
 //! #[metabench::benchmark(PARSE, "parsers", "parse")]
@@ -292,7 +292,18 @@
 //! }
 //!
 //! fn criterion_benchmarks(criterion: &mut Criterion) {
-//!     let _ = criterion.benchmark_group("parsers");
+//!     let mut group = criterion.benchmark_group("parsers");
+//!     group.bench_with_input(
+//!         BenchmarkId::new(PARSE.benchmark_name(), "short"),
+//!         &"hello",
+//!         |bencher, input| bencher.iter(|| parse(input)),
+//!     );
+//!     group.bench_with_input(
+//!         BenchmarkId::new(PARSE_PREFIX.benchmark_name(), "short"),
+//!         &"hello",
+//!         |bencher, input| bencher.iter(|| parse_prefix(input)),
+//!     );
+//!     group.finish();
 //! }
 //!
 //! fn prepare_suite() {}

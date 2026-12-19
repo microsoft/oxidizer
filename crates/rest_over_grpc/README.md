@@ -153,10 +153,30 @@ mod rest {
 4. Implement the generated `tonic` server trait as usual, then wrap that
    implementation in the generated transcoder:
 
-```rust
-let service = rest_over_grpc::serving::RestService::new(LibraryApi)
+```text
+#[derive(Clone)]
+struct LibraryService;
+
+#[tonic::async_trait]
+impl library::library_server::Library for LibraryService {
+    async fn get_shelf(
+        &self,
+        request: tonic::Request<library::GetShelfRequest>,
+    ) -> Result<tonic::Response<library::Shelf>, tonic::Status> {
+        let shelf = request.into_inner().shelf;
+        Ok(tonic::Response::new(library::Shelf {
+            name: format!("shelves/{shelf}"),
+        }))
+    }
+}
+
+let bridge = library::__rest_over_grpc_bridge_Library::LibraryRestBridge::with_guard(
+    LibraryService,
+    authorize_rest_metadata,
+);
+let transcoder = rest::Transcoder::new(bridge);
+let service = rest_over_grpc::serving::RestService::new(transcoder)
     .with_max_body_bytes(1 << 20);
-let _ = service;
 ```
 
 `authorize_rest_metadata` is an application-provided guard that checks the
@@ -217,7 +237,7 @@ as an Axum fallback service.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_grpc">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbqK5uxy-xTMAbU4po-thS7yQbAZJsKNFbswQbLGU09ORg9llhZIOCZ2xheWVyZWRmMC4zLjEygm5yZXN0X292ZXJfZ3JwY2UwLjMuNINtdG93ZXItc2VydmljZWUwLjMuM210b3dlcl9zZXJ2aWNl
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb4nbQTcnsnssbmP-DdmZXmeMbCI5RAOrityMb_2fi-_PqW5phZIOCZ2xheWVyZWRmMC4zLjEygm5yZXN0X292ZXJfZ3JwY2UwLjMuNINtdG93ZXItc2VydmljZWUwLjMuM210b3dlcl9zZXJ2aWNl
  [__link0]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=handling::Status
  [__link1]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=serving::RestService::new
  [__link10]: https://docs.rs/rest_over_grpc/0.3.4/rest_over_grpc/?search=transcoding::Transcode::try_transcode

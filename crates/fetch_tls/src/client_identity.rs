@@ -24,14 +24,12 @@ pub struct ClientIdentityError;
 /// ```
 /// use fetch_tls::ClientIdentity;
 ///
-/// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// // The API permits an empty certificate chain with a synthetic PKCS#8 key.
 /// let cert_pem = b"";
 /// let key_pem = b"-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-----END PRIVATE KEY-----\n";
 /// let identity = ClientIdentity::from_pem(cert_pem, key_pem)?;
 /// # let _ = identity;
-/// # Ok(())
-/// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct ClientIdentity {
     cert_chain: Vec<rustls_pki_types::CertificateDer<'static>>,
