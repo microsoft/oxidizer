@@ -45,7 +45,11 @@ pub(crate) trait Container: Send {
     /// Starts to read the piped `stream` into `sink` until the stream closes.
     fn start_capture(&mut self, stream: Stream, sink: Arc<CaptureSink>) -> io::Result<()>;
 
-    /// Returns the exit of the main child, if it exited.
+    /// Checks without blocking whether the main child exited.
+    ///
+    /// This reports the main child alone, even while other processes of the
+    /// tree still run. A poll that waits for the whole tree would let a
+    /// descendant that keeps running hold off the final kill.
     fn poll_leader(&mut self) -> io::Result<Option<LeaderExit>>;
 
     /// Asks every process in the tree to exit.
