@@ -167,4 +167,4 @@ fn fallback_builder_nested_fallback() {
     });
 }
 
-testing_aids::init_tracing!();
+testing::init_tracing!();

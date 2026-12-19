@@ -191,4 +191,4 @@ fn probes(count: usize) -> Vec<ExpectedEvent> {
         .collect()
 }
 
-testing_aids::init_tracing!();
+testing::init_tracing!();

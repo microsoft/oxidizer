@@ -12,7 +12,7 @@ use std::time::Instant;
 use performables::sync::Async;
 use performables::sync::notify::Notify;
 use support::{DEADLINE, Task, join};
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 
 #[test]
 fn notification_order_follows_registration_not_future_construction() {
@@ -221,7 +221,4 @@ fn separately_registered_executor_threads_each_receive_one_notification() {
     assert_eq!(completed, (0..workers).collect::<Vec<_>>());
     assert!(!notify.try_wait());
 }
-#[path = "support/edge_cases.rs"]
-mod support;
-#[path = "support/waker.rs"]
-mod waker_support;
+use performables_testing::{edge_cases as support, waker as waker_support};

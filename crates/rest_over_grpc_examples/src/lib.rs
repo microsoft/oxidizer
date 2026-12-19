@@ -39,5 +39,6 @@
 
 #![allow(clippy::allow_attributes, reason = "generated code carries #[allow] attributes to suppress lints")]
 
+pub mod client_streaming_upload;
 pub mod custom;
 pub mod tonic_bridge;

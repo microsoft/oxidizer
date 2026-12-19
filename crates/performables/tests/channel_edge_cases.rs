@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use performables::sync::channel::{bounded, oneshot, unbounded, watch};
 use support::{DEADLINE, Task, join};
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 
 #[derive(Debug)]
 struct Payload(Arc<AtomicUsize>);
@@ -617,7 +617,4 @@ fn blocking_receives_work_in_thread_local_destructors() {
     assert_eq!(reports.recv().unwrap(), Err(true));
 }
 
-#[path = "support/edge_cases.rs"]
-mod support;
-#[path = "support/waker.rs"]
-mod waker_support;
+use performables_testing::{edge_cases as support, waker as waker_support};

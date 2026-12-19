@@ -3,9 +3,8 @@
 
 #![expect(missing_docs, reason = "Test code")]
 
+use fundle_macros_impl_testing::expand_fundle_deps;
 use syn::{ItemStruct, ItemUnion, parse_quote};
-
-mod util;
 
 #[test]
 #[cfg_attr(miri, ignore)]

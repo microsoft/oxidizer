@@ -3,17 +3,42 @@
 
 //! Content-Type equality and hashing independent of construction and metadata.
 
-#![cfg(feature = "headers-content-type")]
-
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use http_headers::headers::{ContentType, ContentTypeOwned};
-use http_headers::{FieldSensitivity, FieldValue};
+use http_headers::sink::{EncodedValues, FieldSink, InsertError};
+use http_headers::source::{FieldLines, FieldSource};
+use http_headers::{FieldName, FieldSensitivity, FieldValue};
 
-use self::common::TestMap;
+#[derive(Default)]
+struct TestMap(HashMap<FieldName, Vec<FieldValue>>);
 
-mod common;
+impl FieldSource for TestMap {
+    fn lines(&self, name: &'static FieldName) -> Option<FieldLines<'_>> {
+        FieldLines::from_slice(name, self.0.get(name).map_or(&[], Vec::as_slice))
+    }
+}
+
+impl FieldSink for TestMap {
+    fn set_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
+        if values.is_empty() {
+            self.0.remove(name);
+        } else {
+            self.0.insert(name.clone(), values.into_iter().collect());
+        }
+        Ok(())
+    }
+
+    fn append_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
+        self.0.entry(name.clone()).or_default().extend(values);
+        Ok(())
+    }
+
+    fn remove_values(&mut self, name: &'static FieldName) {
+        self.0.remove(name);
+    }
+}
 
 const COMMON: [(&str, &str); 6] = [
     ("application", "json"),

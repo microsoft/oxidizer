@@ -6,11 +6,10 @@
 #![cfg(feature = "zerocopy")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-mod common;
-
 use std::thread;
 
 use multitude::Arena;
+use multitude_testing as common;
 use zerocopy::FromZeros;
 
 #[derive(Debug, PartialEq, FromZeros)]

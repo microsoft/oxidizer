@@ -111,7 +111,7 @@ fn test_deadline() -> Option<Instant> {
     if crate::sync::effects::park_is_injected() {
         return None;
     }
-    (!testing_aids::is_mutation_testing()).then(|| Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 2 }))
+    (!testing::is_mutation_testing()).then(|| Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 2 }))
 }
 
 #[cfg(test)]

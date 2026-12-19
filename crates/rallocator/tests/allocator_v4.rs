@@ -9,5 +9,4 @@ rallocator::rallocator!(backend = snmalloc);
 
 const _: &rallocator::Rallocator<rallocator::backend::Snmalloc> = &GLOBAL;
 
-#[path = "common/allocator.rs"]
-mod contracts;
+mod common;

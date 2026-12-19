@@ -5,7 +5,7 @@
 
 use insta::assert_snapshot;
 use quote::quote;
-use testing_aids::render_expansion;
+use testing::render_expansion;
 use thread_aware_macros_impl::derive_thread_aware;
 
 fn expand(input: proc_macro2::TokenStream) -> String {

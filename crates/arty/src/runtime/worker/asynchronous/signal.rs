@@ -89,7 +89,7 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
-    use testing_aids::{TEST_TIMEOUT, is_mutation_testing};
+    use ::testing::{TEST_TIMEOUT, is_mutation_testing};
 
     use super::*;
 
