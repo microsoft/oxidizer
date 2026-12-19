@@ -12,7 +12,7 @@ Describe 'Get-RepositoryCheckSelection' {
     It 'keeps every Linux test unselected for docs-only changes' {
         $selection = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--skip' `
+            -AffectedSelection '' `
             -ChangedPath @('docs/example.md')
 
         $selection.ReleaseScripts | Should -BeFalse
@@ -25,36 +25,36 @@ Describe 'Get-RepositoryCheckSelection' {
     It 'selects the release-script runners for release test inputs' {
         $scriptSelection = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--skip' `
+            -AffectedSelection '' `
             -ChangedPath @('scripts/release-packages.ps1')
         $workflowSelection = Get-RepositoryCheckSelection `
             -OsFamily windows `
-            -AffectedSelection '--skip' `
+            -AffectedSelection '' `
             -ChangedPath @('.github/workflows/repository-checks.yml')
         $docsSelection = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--skip' `
+            -AffectedSelection '' `
             -ChangedPath @('docs/releasing.md')
         $manifestSelection = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--skip' `
+            -AffectedSelection '' `
             -ChangedPath @('crates/internity/Cargo.toml')
         $toolchainSelection = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--skip' `
+            -AffectedSelection '' `
             -ChangedPath @('rust-toolchain.toml')
         $justfilesSelection = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--skip' `
-            -ChangedPath @('justfiles/anvil/mod.just')
+            -AffectedSelection '' `
+            -ChangedPath @('.anvil/anvil.just')
         $cargoConfigSelection = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--skip' `
+            -AffectedSelection '' `
             -ChangedPath @('.cargo/config.toml')
         $setupActionSelection = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--skip' `
-            -ChangedPath @('.github/actions/anvil-setup/action.yml')
+            -AffectedSelection '' `
+            -ChangedPath @('.anvil/github/actions/setup/action.yml')
 
         $scriptSelection.ReleaseScripts | Should -BeTrue
         $workflowSelection.ReleaseScripts | Should -BeTrue
@@ -69,24 +69,25 @@ Describe 'Get-RepositoryCheckSelection' {
     It 'selects feature regression entries as individual affected packages' {
         $selection = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--package fetch@0.22.0 --package bytesbuf@0.1.0' `
+            -AffectedSelection "fetch@0.22.0`nbytesbuf@0.1.0`n" `
             -ChangedPath @()
 
         $selection.FeatureRegressionPackages | Should -Be @('fetch')
     }
 
-    It 'widening from a workspace trip wire selects all OS-family checks' {
+    It 'selects all OS-family checks when every required package is affected' {
+        $affected = "http_headers_simd@0.1.3`ninternity@0.3.2`ncompressors@0.1.0`nfetch@0.22.0`nmetabench@0.3.1`nrallocator@0.5.0`n"
         $linux = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--workspace' `
+            -AffectedSelection $affected `
             -ChangedPath @()
         $windows = Get-RepositoryCheckSelection `
             -OsFamily windows `
-            -AffectedSelection '--workspace' `
+            -AffectedSelection $affected `
             -ChangedPath @()
         $macos = Get-RepositoryCheckSelection `
             -OsFamily macos `
-            -AffectedSelection '--workspace' `
+            -AffectedSelection $affected `
             -ChangedPath @()
 
         $linux.SimdNoStd | Should -BeTrue
@@ -100,15 +101,15 @@ Describe 'Get-RepositoryCheckSelection' {
     It 'uses the affected package set for the current OS family only' {
         $linux = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--package internity@0.3.2' `
+            -AffectedSelection "internity@0.3.2`r`n" `
             -ChangedPath @()
         $windows = Get-RepositoryCheckSelection `
             -OsFamily windows `
-            -AffectedSelection '--skip' `
+            -AffectedSelection '' `
             -ChangedPath @()
         $macos = Get-RepositoryCheckSelection `
             -OsFamily macos `
-            -AffectedSelection '--package rallocator@0.5.0' `
+            -AffectedSelection 'rallocator@0.5.0' `
             -ChangedPath @()
 
         $linux.InternityNoStdSerde | Should -BeTrue
@@ -116,11 +117,15 @@ Describe 'Get-RepositoryCheckSelection' {
         $macos.RallocatorMacos | Should -BeTrue
     }
 
-    It 'rejects an unsupported Anvil selection instead of skipping checks' {
+    It 'rejects an invalid package identity instead of skipping checks' -ForEach @(
+        @{ Affected = '--exclude metabench' }
+        @{ Affected = 'fetch@' }
+        @{ Affected = '@0.22.0' }
+    ) {
         {
             Get-RepositoryCheckSelection `
                 -OsFamily linux `
-                -AffectedSelection '--exclude metabench' `
+                -AffectedSelection $Affected `
                 -ChangedPath @()
         } | Should -Throw
     }
@@ -128,7 +133,7 @@ Describe 'Get-RepositoryCheckSelection' {
     It 'writes one package as a JSON array for the dynamic matrix' {
         $selection = Get-RepositoryCheckSelection `
             -OsFamily linux `
-            -AffectedSelection '--package fetch@0.22.0' `
+            -AffectedSelection 'fetch@0.22.0' `
             -ChangedPath @()
         $outputPath = Join-Path $TestDrive 'selection.txt'
 

@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Observed Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/observed/logo.png" alt="Observed Logo" width="96">
 
 # Observed
 
@@ -162,20 +162,20 @@ collects all visible entries and passes them to processors along with the event.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb1SmQIktLSxwbmWzbKhxlHJ0bKokGO4GLFZYbbB3Ci3fRiUFhZIKCbGRhdGFfcHJpdmFjeWYwLjEzLjSCaG9ic2VydmVkZjAuMzIuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb1SmQIktLSxwbmWzbKhxlHJ0bKokGO4GLFZYbbB3Ci3fRiUFhZIKCbGRhdGFfcHJpdmFjeWYwLjEzLjWCaG9ic2VydmVkZjAuMzIuMQ
  [__link0]: `emit!`
- [__link1]: https://docs.rs/data_privacy/0.13.4/data_privacy/?search=RedactionEngine
- [__link10]: https://docs.rs/observed/0.32.0/observed/?search=context::Transfer::with_enrichment
- [__link11]: https://docs.rs/observed/0.32.0/observed/?search=context::Transfer::with_enrichment_for
- [__link12]: https://docs.rs/observed/0.32.0/observed/?search=enrichment::EnrichFutureExt::enrich
- [__link13]: https://docs.rs/observed/0.32.0/observed/?search=context::Transferred::enrich
- [__link14]: https://docs.rs/observed/0.32.0/observed/?search=context::Transfer::apply_current_thread
- [__link15]: https://docs.rs/observed/0.32.0/observed/?search=enrichment::EnrichFutureExt::attach
- [__link2]: https://docs.rs/observed/0.32.0/observed/?search=processing::EventProcessor
- [__link3]: https://docs.rs/observed/0.32.0/observed/?search=processing::EventProcessor
- [__link4]: https://docs.rs/observed/0.32.0/observed/?search=enrichment::EnrichFutureExt::enrich
- [__link5]: https://docs.rs/observed/0.32.0/observed/?search=enrichment::EnrichFnExt::enrich
+ [__link1]: https://docs.rs/data_privacy/0.13.5/data_privacy/?search=RedactionEngine
+ [__link10]: https://docs.rs/observed/0.32.1/observed/?search=context::Transfer::with_enrichment
+ [__link11]: https://docs.rs/observed/0.32.1/observed/?search=context::Transfer::with_enrichment_for
+ [__link12]: https://docs.rs/observed/0.32.1/observed/?search=enrichment::EnrichFutureExt::enrich
+ [__link13]: https://docs.rs/observed/0.32.1/observed/?search=context::Transferred::enrich
+ [__link14]: https://docs.rs/observed/0.32.1/observed/?search=context::Transfer::apply_current_thread
+ [__link15]: https://docs.rs/observed/0.32.1/observed/?search=enrichment::EnrichFutureExt::attach
+ [__link2]: https://docs.rs/observed/0.32.1/observed/?search=processing::EventProcessor
+ [__link3]: https://docs.rs/observed/0.32.1/observed/?search=processing::EventProcessor
+ [__link4]: https://docs.rs/observed/0.32.1/observed/?search=enrichment::EnrichFutureExt::enrich
+ [__link5]: https://docs.rs/observed/0.32.1/observed/?search=enrichment::EnrichFnExt::enrich
  [__link6]: https://docs.rs/observed_arty
- [__link7]: https://docs.rs/observed/0.32.0/observed/?search=Sink::transfer_context
- [__link8]: https://docs.rs/observed/0.32.0/observed/?search=context::Transfer
- [__link9]: https://docs.rs/observed/0.32.0/observed/?search=enrichment::EnrichFutureExt::attach
+ [__link7]: https://docs.rs/observed/0.32.1/observed/?search=Sink::transfer_context
+ [__link8]: https://docs.rs/observed/0.32.1/observed/?search=context::Transfer
+ [__link9]: https://docs.rs/observed/0.32.1/observed/?search=enrichment::EnrichFutureExt::attach

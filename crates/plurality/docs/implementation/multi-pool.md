@@ -1,16 +1,16 @@
 # The multi pool
 
-This document covers the two pieces that turn the shared pool body into a pool
-of any type: the crate-private `LayoutPool`, which serves one runtime layout,
-and `MultiPool`, the directory that routes each allocation to one. Back to the
+This document covers the shared routed machinery behind `MultiPool` and
+`LocalMultiPool`: the crate-private `LayoutPool`, which serves one runtime
+layout, and the directory that routes each allocation to it. Back to the
 [implementation hub](../IMPLEMENTATION.md). For the user-visible model see
 [the multi pool's design](../design/multi-pool.md).
 
 ## `LayoutPool`
 
 ```rust
-pub(crate) struct LayoutPool<A: Allocator> {
-    inner: NonNull<PoolInner<A, RuntimeGeometry>>,
+pub(crate) struct LayoutPool<A: Allocator, C: PoolCoreOps> {
+    inner: NonNull<PoolInner<A, RuntimeGeometry<C::SlotLink>, C>>,
 }
 ```
 
@@ -21,37 +21,38 @@ only user.
 It owns the pool it points at: dropping it releases the pool's reference, so
 outstanding handles keep the body alive exactly as they do for a typed pool.
 
-The wide allocation surface lives on `MultiPool`, not here. A layout pool
-exposes one allocation primitive — claim a slot — and the multi pool layers the
-handle flavors and construction forms over it. Putting the ~40 methods in one
-place keeps a single set of doc comments and a single translation of "claimed
-slot" into "handle", which is the only logic those methods contain.
+The wide allocation surface lives on `MultiPool` or `LocalMultiPool`, not here.
+A layout pool exposes one allocation primitive — claim a slot — and each
+router layers its matching handle families and construction forms over it.
 
 That primitive is reached through a **non-owning view**:
 
 ```rust
-#[derive(Clone, Copy)]
-pub(crate) struct LayoutPoolRef<A: Allocator> {
-    inner: NonNull<PoolInner<A, RuntimeGeometry>>,
+// Manual `Clone` and `Copy` impls avoid `A: Copy` / `C: Copy` bounds.
+pub(crate) struct LayoutPoolRef<'owner, A: Allocator, C: PoolCoreOps> {
+    inner: NonNull<PoolInner<A, RuntimeGeometry<C::SlotLink>, C>>,
+    _owner: PhantomData<&'owner ()>,
 }
 
-impl<A: Allocator> LayoutPool<A> {
-    pub(crate) fn as_ref(&self) -> LayoutPoolRef<A>;
+impl<A: Allocator, C: PoolCoreOps> LayoutPool<A, C> {
+    pub(crate) fn as_ref(&self) -> LayoutPoolRef<'_, A, C>;
 }
 
-impl<A: Allocator> LayoutPoolRef<A> {
-    pub(crate) fn core(&self) -> &PoolCore;
+impl<A: Allocator, C: PoolCoreOps> LayoutPoolRef<'_, A, C> {
+    pub(crate) fn core(&self) -> &PoolCore<C>;
 
     /// # Safety
     /// `Layout::new::<T>()` must route to the pool.
-    pub(crate) unsafe fn alloc_slot<T>(self) -> Result<NonNull<SlotCell<T>>, AllocError>;
+    pub(crate) unsafe fn alloc_slot<T>(self) -> Result<NonNull<SlotCell<T, C::SlotLink>>, AllocError>;
 }
 ```
 
-The view exists so that the router can drop its borrow of the directory before
-running any user code. It carries no lifetime and copies freely, which is what
-lets the allocation path hold nothing borrowed while a value's constructor —
-which may itself allocate into the same multi pool — runs.
+The view exists so that the router can release its borrow of the directory
+before running any user code. Its `'owner` lifetime binds the view to the
+router borrow that keeps the `LayoutPool` alive, and layout pools are never
+retired before the router drops. The view can therefore copy the pool pointer
+and let the allocation path drop the directory borrow while a value's
+constructor — which may itself allocate into the same multi pool — runs.
 
 `alloc_slot` is `unsafe` with the precondition that the element type routes to
 this pool. The precondition exists because it is the invariant
@@ -96,29 +97,46 @@ the compiler's own object-size bound is orders of magnitude below the ceiling,
 so the floor is unreachable there. Handling it fallibly is what keeps the
 promise that a `try_` call reports rather than panics, on every target.
 
+## Local router
+
+`LocalMultiPool` mirrors this structure. It uses
+`LayoutPool<A, LocalCore>`, `RuntimeGeometry<Cell<u32>>`, and `LocalBox`,
+`LocalRc`, and `LocalAlloc`. It also has an `Rc<()>` marker that makes the
+router and every returned handle statically `!Send + !Sync`. The directory,
+lookup, publication order, reentrancy discipline, and sizing code remain
+shared. Only the core operations and wrapper-specific auto traits differ.
+
+`MultiPoolBuilder` and `LocalMultiPoolBuilder` maintain the same byte or slot
+sizing, chunk caps, layout cap, and allocator-clone behavior. This is a parity
+requirement: a validation or sizing change must be applied to both builders.
+
 ## The router
 
 ### State
 
 ```rust
 pub struct MultiPool<A: Allocator + Clone = Global> {
-    layouts: UnsafeCell<Vec<Layout>>,
-    pools: UnsafeCell<Vec<LayoutPool<A>>>,
-    sizing: ChunkSizing,
-    max_chunks: Option<u32>,
-    max_layouts: Option<usize>,
+    directory: RouteDirectory<A, AtomicCore>,
+    config: RouterConfig,
     allocator: A,
 }
 ```
 
+`LocalMultiPool` uses `RouteDirectory<A, LocalCore>` and
+`LayoutPool<A, LocalCore>` in place of their atomic counterparts and adds
+`_not_send_sync: PhantomData<Rc<()>>` to make the wrapper thread-confined.
+`RouterConfig` carries `ValidatedChunkSizing`, so internal construction cannot
+bypass the routed builders' request validation.
+
 Each layout pool owns a clone of the allocator, which is why `A: Clone` is a
 bound of the pool rather than of individual methods.
 
-The two vectors are parallel: `layouts[i]` is served by `pools[i]`. Keys are
-kept in their own contiguous vector so that a lookup scans keys only, without
-striding over pool pointers it does not need. `layouts` is the shorter of the
-two at every instant (see [Reentrancy](#reentrancy)), so a key is never visible
-without its pool.
+`RouteDirectory` privately owns the two parallel vectors: `layouts[i]` is
+served by `pools[i]`. It exposes lookup, reservation, and pool-before-key
+installation, so callers cannot pair unrelated directories. Keys remain in
+their own contiguous vector so lookup scans keys without striding over pool
+pointers. `layouts` is the shorter vector at every instant (see
+[Reentrancy](#reentrancy)), so a key is never visible without its pool.
 
 The multi pool needs no heap indirection of its own. Nothing points at it:
 chunk headers point at their layout pool's core, and handles point at values.
@@ -153,11 +171,11 @@ performance guidance requires a measured win before adding either.
 
 ### Interior mutability and the allocator thread
 
-Allocation takes `&self` and may grow the directory, so the vectors sit behind
-`UnsafeCell`. The soundness argument is the one the chunk directory uses:
-`!Sync` keeps every access on one thread, and the only operations that reach
-the directory are the `&self` operations on the pool object itself —
-allocation and introspection. Reclamation never reaches it.
+Allocation takes `&self` and may grow the directory, so `RouteDirectory` stores
+the vectors behind `UnsafeCell`. The soundness argument is the one the chunk
+directory uses: `!Sync` keeps every access on one thread, and the only
+operations that reach the directory are the `&self` operations on the pool
+object itself — allocation and introspection. Reclamation never reaches it.
 
 `!Sync` excludes another thread, not a second entry on this one: a custom
 allocator may re-enter allocation while an outer allocation is mid-flight. The
@@ -240,7 +258,12 @@ without disturbing the in-flight operation, because the local points at a
 capacity overflow as `AllocError`. `Vec::push` is only ever called into capacity
 that has already been reserved.
 
-The fallible family reports pool failures as `Err`, and it is not panic-free
+The fallible family reports pool failures as `Err`. A routing layout that
+cannot be represented reports `AllocError` with
+`is_capacity_exhausted() == true` and a display message that identifies the
+layout-representation cause. This result is independent of configured caps.
+A valid routing layout whose later one-slot chunk layout cannot be represented
+reports an allocator failure instead. The fallible family is not panic-free
 with respect to code outside this module: a construction closure, a rejected
 value's destructor, `A::clone`, `A::drop` and the allocator's own methods may
 all panic, and those panics propagate.
@@ -303,6 +326,13 @@ directory vectors — comes from the global allocator, and every step of the col
 path that touches it is fallible, so a multi pool reports metadata failure
 rather than aborting. The disposition of both failures is described in
 [the pool body](./pool-body.md#failure).
+
+Routing-key construction happens before any allocator call or configured-cap
+check. If widening the value layout for slot metadata cannot produce a
+representable `Layout`, allocation returns capacity exhaustion whose display
+message identifies layout representation. If the routing key exists but the
+later chunk layout cannot represent even one slot, allocation returns
+allocator failure.
 
 The cold path is ordered so that failure leaks nothing and reserves nothing
 prematurely: the layout pool is constructed first, so a construction failure

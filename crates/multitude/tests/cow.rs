@@ -181,3 +181,14 @@ fn cow_delegates_common_value_traits() {
     "a".hash(&mut str_hasher);
     assert_eq!(left_hasher.finish(), str_hasher.finish());
 }
+
+#[test]
+fn cow_display_follows_borrowed_and_owned_storage() {
+    let arena = Arena::new();
+    let mut value: Cow<'_, str> = "borrowed".into();
+
+    assert_eq!(format!("{value}"), "borrowed");
+    value.to_mut(&arena).make_ascii_uppercase();
+    assert!(value.is_owned());
+    assert_eq!(format!("{value}"), "BORROWED");
+}

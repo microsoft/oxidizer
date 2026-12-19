@@ -1,7 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! String-specific impls for `Arc<Utf16Str>` / `Box<Utf16Str>`.
+//! Access, comparison, serialization, and conversion implementations for
+//! arena-backed UTF-16 string owners.
 //!
 //! The generic `Arc<T>` / `Box<T>` impls already cover `Clone`, `Drop`,
 //! `Deref<Target = Utf16Str>` (which in turn derefs to
@@ -86,12 +87,12 @@ impl<A: Allocator + Clone> From<Arc<Utf16Str, A>> for Arc<[u16], A> {
     /// without copying — the same UTF-16 units, viewed as `[u16]`. **O(1)**.
     #[inline]
     fn from(s: Arc<Utf16Str, A>) -> Self {
-        let me = ManuallyDrop::new(s);
+        let s = ManuallyDrop::new(s);
         // SAFETY: `Utf16Str` and `[u16]` share layout, metadata (the `usize`
         // element count) and the strong-count prefix; `ManuallyDrop`
         // transfers the chunk `+1` and `thin_ptr` keeps chunk-wide
         // provenance.
-        unsafe { Self::from_raw(me.thin_ptr()) }
+        unsafe { Self::from_raw(s.thin_ptr()) }
     }
 }
 
@@ -100,12 +101,12 @@ impl<A: Allocator + Clone> From<Box<Utf16Str, A>> for Box<[u16], A> {
     /// without copying. See [`From<Arc<Utf16Str, A>> for Arc<[u16], A>`].
     #[inline]
     fn from(s: Box<Utf16Str, A>) -> Self {
-        let me = ManuallyDrop::new(s);
+        let s = ManuallyDrop::new(s);
         // SAFETY: `Utf16Str` and `[u16]` share layout and metadata (the `usize`
         // element count); `Box` carries no strong count. `ManuallyDrop`
         // transfers the chunk `+1` to the new `Box<[u16]>` and `thin_ptr` keeps
         // chunk-wide provenance.
-        unsafe { Self::from_raw(me.thin_ptr()) }
+        unsafe { Self::from_raw(s.thin_ptr()) }
     }
 }
 
@@ -114,11 +115,11 @@ impl<A: Allocator + Clone> From<Rc<Utf16Str, A>> for Rc<[u16], A> {
     /// without copying. See [`From<Arc<Utf16Str, A>> for Arc<[u16], A>`].
     #[inline]
     fn from(s: Rc<Utf16Str, A>) -> Self {
-        let me = ManuallyDrop::new(s);
+        let s = ManuallyDrop::new(s);
         // SAFETY: `Utf16Str` and `[u16]` share layout, metadata (the `usize`
         // element count) and the non-atomic strong-count prefix; `ManuallyDrop`
         // transfers the chunk `+1` to the new `Rc<[u16]>` and `thin_ptr` keeps
         // chunk-wide provenance.
-        unsafe { Self::from_raw(me.thin_ptr()) }
+        unsafe { Self::from_raw(s.thin_ptr()) }
     }
 }

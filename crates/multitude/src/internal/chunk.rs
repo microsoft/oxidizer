@@ -27,26 +27,44 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 use allocator_api2::alloc::Allocator;
 
-use super::chunk_alloc::chunk_alloc_size;
-use super::chunk_provider::ChunkProvider;
-use super::constants::{CHUNK_ALIGN, refcount_overflow_abort};
 use crate::AllocError;
+use crate::internal::chunk_alloc::{chunk_alloc_size, decode_capacity, encode_capacity, is_one_shot};
+use crate::internal::chunk_ops::{ChunkLink, ChunkOps};
+use crate::internal::chunk_provider::ChunkProvider;
+use crate::internal::constants::{CHUNK_ALIGN, SizeClass, refcount_overflow_abort};
+use crate::internal::thin_dst::AtomicStrong;
 use crate::sync_fence::fence;
 
 #[cfg(test)]
 #[path = "chunk_lifecycle_tests.rs"]
 mod chunk_lifecycle_tests;
 
+/// Identifies the lifecycle route used to acquire a chunk.
+///
+/// A normal chunk derives its payload from a size class and may return to the
+/// cache. A one-shot chunk carries an arbitrary payload size and must be freed.
+#[derive(Clone, Copy)]
+pub(in crate::internal) enum ChunkAcquisition {
+    Normal(SizeClass),
+    OneShot { payload_size: usize },
+}
+
 /// A bump-allocation chunk whose allocations can outlive the arena.
 ///
 /// Reference counts and cache-list links are atomic so that handles released
 /// from any thread can safely race with the arena's own teardown path. The
-/// header is followed in memory by `capacity` bytes of payload; see
+/// header is followed in memory by the decoded payload length from `capacity`;
+/// see
 /// [`payload_ptr`](Self::payload_ptr).
 #[repr(C)]
 pub(crate) struct Chunk<A: Allocator + Clone> {
+    /// Keeps the backing allocator alive until this chunk is deallocated.
     allocator: Arc<A>,
+    /// Weak cache-return handle; detachment from the arena does not retain it.
     provider: Weak<ChunkProvider<A>>,
+    /// Packed payload byte count plus the one-shot acquisition flag.
+    ///
+    /// Use [`capacity`](Self::capacity) for the decoded payload length.
     capacity: usize,
     ref_count: AtomicUsize,
     /// Intrusive cache-freelist / retired-list link. Atomic because releases
@@ -80,7 +98,6 @@ fn refcount_credit_accepts_the_exact_maximum_and_rejects_overflow() {
 impl<A: Allocator + Clone> Chunk<A> {
     /// Reads the wasted-tail count stashed at retire time.
     #[cfg(any(test, feature = "stats"))]
-    #[inline]
     pub(in crate::internal) fn wasted_at_retire(&self) -> u32 {
         // Acquire pairs with `set_wasted_at_retire`'s Release store. The
         // last-reference path also executes an Acquire fence before release.
@@ -92,12 +109,10 @@ impl<A: Allocator + Clone> Chunk<A> {
     /// `Release` pairs with the release-time acquire load. The last-reference
     /// acquire fence on the refcount provides the primary teardown ordering.
     #[cfg(any(test, feature = "stats"))]
-    #[inline]
     fn set_wasted_at_retire(&self, n: u32) {
         self.wasted_at_retire.store(n, Ordering::Release);
     }
 
-    #[inline]
     // This is the exact fixed header size for either feature layout.
     pub(in crate::internal) const fn header_size() -> usize {
         // Under `stats`, `wasted_at_retire` is the last fixed-size field;
@@ -113,7 +128,6 @@ impl<A: Allocator + Clone> Chunk<A> {
         }
     }
 
-    #[inline]
     const fn struct_align() -> usize {
         let base = Self::value_align();
         if base >= CHUNK_ALIGN { base } else { CHUNK_ALIGN }
@@ -121,7 +135,6 @@ impl<A: Allocator + Clone> Chunk<A> {
 
     /// The chunk type's own alignment, used to round allocation size. This is
     /// separate from [`Self::struct_align`], the base-address alignment.
-    #[inline]
     const fn value_align() -> usize {
         let a = mem::align_of::<Arc<A>>();
         let b = mem::align_of::<usize>();
@@ -131,8 +144,12 @@ impl<A: Allocator + Clone> Chunk<A> {
     /// Recovers a thin chunk-header pointer from an in-payload pointer.
     ///
     /// Uses [`NonNull::byte_sub`] to preserve provenance.
-    #[inline]
-    pub(crate) fn header_from_value_ptr(value: NonNull<u8>) -> NonNull<u8> {
+    ///
+    /// # Safety
+    ///
+    /// `value` must point into the first `CHUNK_ALIGN` bytes of a live `Self`
+    /// chunk whose allocation base is aligned to `CHUNK_ALIGN`.
+    pub(crate) unsafe fn header_from_value_ptr(value: NonNull<u8>) -> NonNull<u8> {
         let offset_within_chunk = (value.as_ptr() as usize) & (CHUNK_ALIGN - 1);
         // SAFETY: the smart-pointer invariant guarantees `value` lies
         // within the first `CHUNK_ALIGN` bytes of its chunk, so
@@ -147,15 +164,16 @@ impl<A: Allocator + Clone> Chunk<A> {
     ///
     /// # Safety
     ///
-    /// `header` must carry full chunk-allocation provenance.
-    #[inline]
+    /// `header` must be the initialized base of a live allocation for exactly
+    /// `Self`, with that allocation's original provenance. The capacity field
+    /// is read at its fixed offset from this base.
     #[expect(
         clippy::cast_ptr_alignment,
         reason = "chunk header is over-aligned; capacity offset is a multiple of usize alignment"
     )]
     pub(crate) unsafe fn header_to_fat(header: *mut u8) -> *mut Self {
         let cap_field_offset = mem::offset_of!(Self, capacity);
-        let cap = ptr::read(header.add(cap_field_offset).cast::<usize>());
+        let cap = decode_capacity(ptr::read(header.add(cap_field_offset).cast::<usize>()));
         ptr::slice_from_raw_parts_mut(header, cap) as *mut Self
     }
 
@@ -164,13 +182,19 @@ impl<A: Allocator + Clone> Chunk<A> {
         clippy::cast_ptr_alignment,
         reason = "alloc_chunk_raw returns storage aligned to struct_align(), which is at least Chunk's value alignment"
     )]
-    pub(in crate::internal) fn allocate(
-        allocator: Arc<A>,
-        provider: Weak<ChunkProvider<A>>,
-        payload_size: usize,
-    ) -> Result<NonNull<Self>, AllocError> {
+    pub(in crate::internal) fn allocate(provider: &ChunkProvider<A>, acquisition: ChunkAcquisition) -> Result<NonNull<Self>, AllocError> {
+        let (payload_size, one_shot) = match acquisition {
+            ChunkAcquisition::Normal(class) => (
+                class
+                    .bytes()
+                    .checked_sub(Self::header_size())
+                    .expect("size classes exceed the fixed chunk header"),
+                false,
+            ),
+            ChunkAcquisition::OneShot { payload_size } => (payload_size, true),
+        };
         let (raw_u8_ptr, _layout) = crate::internal::chunk_alloc::alloc_chunk_raw(
-            allocator.as_ref(),
+            provider.allocator_handle().as_ref(),
             Self::header_size(),
             payload_size,
             Self::value_align(),
@@ -181,9 +205,9 @@ impl<A: Allocator + Clone> Chunk<A> {
         // header. Each header field is initialized through a projected raw
         // pointer; the slice tail stays uninitialized for the bump allocator.
         unsafe {
-            ptr::write(&raw mut (*fat).allocator, allocator);
-            ptr::write(&raw mut (*fat).provider, provider);
-            ptr::write(&raw mut (*fat).capacity, payload_size);
+            ptr::write(&raw mut (*fat).allocator, Arc::clone(provider.allocator_handle()));
+            ptr::write(&raw mut (*fat).provider, provider.weak_handle());
+            ptr::write(&raw mut (*fat).capacity, encode_capacity(payload_size, one_shot));
             ptr::write(&raw mut (*fat).ref_count, AtomicUsize::new(1));
             ptr::write(&raw mut (*fat).next, AtomicPtr::new(ptr::null_mut()));
             #[cfg(any(test, feature = "stats"))]
@@ -196,12 +220,10 @@ impl<A: Allocator + Clone> Chunk<A> {
     /// payload holds `payload` bytes. The single source of truth for chunk
     /// byte accounting: every reserve / release / cache path routes through
     /// here so the rounded footprint stays balanced.
-    #[inline]
     pub(in crate::internal) fn footprint(payload: usize) -> Result<usize, AllocError> {
         chunk_alloc_size(Self::header_size(), payload, Self::value_align())
     }
 
-    #[inline]
     pub(in crate::internal) unsafe fn payload_ptr(chunk: NonNull<Self>) -> NonNull<u8> {
         // SAFETY: project through the DST tail so the pointer keeps payload
         // provenance; `data_slice_ptr` is non-null and points at the first
@@ -217,7 +239,7 @@ impl<A: Allocator + Clone> Chunk<A> {
     pub(in crate::internal) unsafe fn destroy(chunk: NonNull<Self>) {
         let header = Self::header_size();
         let header_ref = &*chunk.as_ptr();
-        let capacity = header_ref.capacity;
+        let capacity = header_ref.capacity();
         let allocator: Arc<A> = ptr::read(&raw const (*chunk.as_ptr()).allocator);
         ptr::drop_in_place(&raw mut (*chunk.as_ptr()).provider);
         let layout = crate::internal::chunk_alloc::chunk_layout(header, capacity, Self::value_align(), Self::struct_align())
@@ -234,7 +256,6 @@ impl<A: Allocator + Clone> Chunk<A> {
     ///
     /// Chunk must be allocated (header live); ordering of accesses
     /// through the returned pointer is the caller's responsibility.
-    #[inline]
     pub(in crate::internal) unsafe fn cache_link(chunk: NonNull<Self>) -> *const AtomicPtr<u8> {
         &raw const (*chunk.as_ptr()).next
     }
@@ -246,9 +267,9 @@ impl<A: Allocator + Clone> Chunk<A> {
     ///
     /// # Safety
     ///
-    /// Chunk must be live; the caller must hold exclusive access for the
-    /// duration of the call (owning-thread invariant for the retired list).
-    #[inline]
+    /// Chunk must be live; the caller must hold exclusive access to the
+    /// intrusive link for the duration of the call (the owning-thread retired
+    /// list still confines access to one thread).
     pub(crate) unsafe fn next(chunk: NonNull<Self>) -> *mut u8 {
         chunk.as_ref().next.load(Ordering::Relaxed)
     }
@@ -258,7 +279,6 @@ impl<A: Allocator + Clone> Chunk<A> {
     /// # Safety
     ///
     /// Same as [`Self::next`].
-    #[inline]
     pub(crate) unsafe fn set_next(chunk: NonNull<Self>, next: *mut u8) {
         chunk.as_ref().next.store(next, Ordering::Relaxed);
     }
@@ -270,7 +290,6 @@ impl<A: Allocator + Clone> Chunk<A> {
     ///
     /// `chunk` must be a freshly popped, refcount-zero, uniquely-owned
     /// chunk; the cache link is invalidated by this call.
-    #[inline]
     pub(in crate::internal) unsafe fn reinit_for_acquire(chunk: NonNull<Self>) {
         // SAFETY: caller owns the unique reference; the store is safe to
         // issue unconditionally.
@@ -286,31 +305,11 @@ impl<A: Allocator + Clone> Chunk<A> {
         self.ref_count.store(count, Ordering::Relaxed);
     }
 
-    /// Releases one strong ref and routes zero-ref chunks through
-    /// [`teardown_and_release`](super::chunk_ops::ChunkOps::teardown_and_release).
-    ///
-    /// # Safety
-    ///
-    /// Caller must hold exactly one strong reference to `chunk` that
-    /// is being released by this call; after the call returns the
-    /// caller must not dereference `chunk` again.
-    #[inline]
-    pub(in crate::internal) unsafe fn release_one_ref(chunk: NonNull<Self>) {
-        // SAFETY: caller holds a +1 we are releasing. `dec_ref`
-        // observes the previous refcount; if it returns true the
-        // caller holds the unique remaining reference and we route
-        // through `teardown_and_release`.
-        if Self::dec_ref(chunk) {
-            Self::teardown_and_release(chunk);
-        }
-    }
-
     /// Atomically reserves `n` additional strong references. Aborts on
     /// overflow.
     ///
     /// Used by arena surplus pre-credit; unused refs are returned through
     /// [`Self::refund_refs`] when the chunk is retired.
-    #[inline]
     pub(crate) fn pre_credit_refs(&self, n: usize) {
         #[cfg_attr(coverage_nightly, coverage(off))]
         #[inline(never)]
@@ -337,7 +336,6 @@ impl<A: Allocator + Clone> Chunk<A> {
     /// Caller must own exactly `n` previously-credited (unhanded-out)
     /// strong references on this chunk. After this call those `n`
     /// references no longer exist.
-    #[inline]
     pub(crate) unsafe fn refund_refs(&self, n: usize) {
         if n == 0 {
             return;
@@ -357,7 +355,6 @@ impl<A: Allocator + Clone> Chunk<A> {
     /// Caller must own exactly `n` previously-credited refs plus one strong
     /// reference on this chunk. After this call those references no longer
     /// exist.
-    #[inline]
     pub(crate) unsafe fn refund_refs_and_release_one(chunk: NonNull<Self>, n: usize) -> bool {
         #[cfg_attr(coverage_nightly, coverage(off))]
         #[inline(never)]
@@ -379,15 +376,18 @@ impl<A: Allocator + Clone> Chunk<A> {
     }
 
     /// Returns the chunk's payload capacity in bytes (i.e. `data.len()`).
-    #[inline]
     // Returning an incorrect capacity can make allocation retries infinite.
     pub(in crate::internal) fn capacity(&self) -> usize {
-        self.capacity
+        decode_capacity(self.capacity)
+    }
+
+    /// Reports whether this chunk must bypass the normal cache on release.
+    pub(in crate::internal) fn is_one_shot(&self) -> bool {
+        is_one_shot(self.capacity)
     }
 
     /// Increments the chunk's strong reference count by one (smart-pointer
     /// `clone` of a family handle). Aborts the process on overflow.
-    #[inline]
     pub(crate) fn inc_ref(&self) {
         #[cfg_attr(coverage_nightly, coverage(off))]
         #[inline(never)]
@@ -409,7 +409,6 @@ impl<A: Allocator + Clone> Chunk<A> {
     ///
     /// Caller must own the strong reference being released and must not
     /// access `chunk` afterward unless this returns `true`.
-    #[inline]
     pub(crate) unsafe fn dec_ref(chunk: NonNull<Self>) -> bool {
         // Borrow only the atomic: another releaser can destroy the header
         // before this call returns after a non-final decrement.
@@ -458,9 +457,63 @@ impl<A: Allocator + Clone> Chunk<A> {
     }
 }
 
+// SAFETY: the header layout, CHUNK_ALIGN recovery, pointer range, and atomic
+// reference transitions satisfy `ChunkOps`. A successful decrement that reaches
+// zero runs an Acquire fence, pairing with all preceding Release decrements and
+// giving its caller exclusive reclamation rights.
+unsafe impl<A: Allocator + Clone> ChunkOps<A> for Chunk<A> {
+    type FreezablePrefix = AtomicStrong;
+
+    unsafe fn header_from_value_ptr(value: NonNull<u8>) -> NonNull<u8> {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::header_from_value_ptr(value) }
+    }
+
+    unsafe fn header_to_fat(header: *mut u8) -> *mut Self {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::header_to_fat(header) }
+    }
+
+    unsafe fn payload_ptr(chunk: NonNull<Self>) -> NonNull<u8> {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::payload_ptr(chunk) }
+    }
+
+    // #[gamma::skip(fn_value.zero, fn_value.one, tag = "timeout", reason = "A false capacity reports a permanently empty or undersized chunk, causing refill callers to retry indefinitely; the allocator path has no practical per-loop progress measure for this corrupted metadata read.")]
+    unsafe fn capacity(chunk: NonNull<Self>) -> usize {
+        // SAFETY: trait callers keep `chunk` live for the duration of the call.
+        unsafe { chunk.as_ref() }.capacity()
+    }
+
+    unsafe fn dec_ref(chunk: NonNull<Self>) -> bool {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::dec_ref(chunk) }
+    }
+
+    unsafe fn teardown_and_release(chunk: NonNull<Self>) {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::teardown_and_release(chunk) };
+    }
+
+    unsafe fn next(chunk: NonNull<Self>) -> ChunkLink<Self> {
+        // SAFETY: forwarded from the caller.
+        unsafe { ChunkLink::from_header(Self::next(chunk)) }
+    }
+
+    unsafe fn set_next(chunk: NonNull<Self>, next: ChunkLink<Self>) {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::set_next(chunk, next.as_ptr()) };
+    }
+
+    #[cfg(any(test, feature = "stats"))]
+    unsafe fn record_retire(chunk: NonNull<Self>, wasted: u32) {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::record_retire(chunk, wasted) };
+    }
+}
+
 /// Largest payload byte count a chunk can offer to a bump allocator after
 /// accounting for the header.
-#[inline]
 #[must_use]
 pub(crate) const fn max_bump_extent<A: Allocator + Clone>() -> usize {
     super::constants::MAX_CHUNK_BYTES - Chunk::<A>::header_size()
@@ -579,7 +632,8 @@ mod tests {
     fn value_align_matches_real_alignment() {
         // SAFETY: single-threaded test; refcount forced to 0 before destroy.
         unsafe {
-            let chunk = Chunk::<Global>::allocate(Arc::new(Global), Weak::new(), 64).expect("allocate chunk");
+            let provider = ChunkProvider::new(Global, crate::internal::chunk_provider::ChunkProviderConfig::default());
+            let chunk = Chunk::<Global>::allocate(&provider, ChunkAcquisition::OneShot { payload_size: 64 }).expect("allocate chunk");
             let real = mem::align_of_val(chunk.as_ref());
             assert_eq!(
                 Chunk::<Global>::value_align(),
@@ -608,7 +662,8 @@ mod tests {
         // SAFETY: the test owns the chunk and restores its count before
         // destruction.
         unsafe {
-            let chunk = Chunk::<Global>::allocate(Arc::new(Global), Weak::new(), 64).expect("allocate chunk");
+            let provider = ChunkProvider::new(Global, crate::internal::chunk_provider::ChunkProviderConfig::default());
+            let chunk = Chunk::<Global>::allocate(&provider, ChunkAcquisition::OneShot { payload_size: 64 }).expect("allocate chunk");
             chunk.as_ref().set_ref_count_for_test(usize::MAX);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 chunk.as_ref().inc_ref();
@@ -626,7 +681,8 @@ mod tests {
         // SAFETY: single-threaded test owning the only references; we
         // restore the refcount to 0 before destroying the chunk.
         unsafe {
-            let chunk = Chunk::<Global>::allocate(Arc::new(Global), Weak::new(), 64).expect("allocate chunk");
+            let provider = ChunkProvider::new(Global, crate::internal::chunk_provider::ChunkProviderConfig::default());
+            let chunk = Chunk::<Global>::allocate(&provider, ChunkAcquisition::OneShot { payload_size: 64 }).expect("allocate chunk");
             let header = chunk.as_ref();
             let before = header.ref_count.load(Ordering::Relaxed);
 
@@ -655,7 +711,9 @@ mod tests {
     // The test configuration turns pre-credit overflow into a panic.
     #[test]
     fn precredit_accepts_the_exact_maximum_through_its_overflow_check() {
-        let chunk = Chunk::<Global>::allocate(Arc::new(Global), Weak::new(), 64).expect("a 64-byte test chunk must fit");
+        let provider = ChunkProvider::new(Global, crate::internal::chunk_provider::ChunkProviderConfig::default());
+        let chunk =
+            Chunk::<Global>::allocate(&provider, ChunkAcquisition::OneShot { payload_size: 64 }).expect("a 64-byte test chunk must fit");
         // SAFETY: This test owns the fresh chunk's only reference.
         let header = unsafe { chunk.as_ref() };
         header.set_ref_count_for_test(usize::MAX - 7);
@@ -676,7 +734,8 @@ mod tests {
         // SAFETY: the test owns the chunk and restores its count before
         // destruction.
         unsafe {
-            let chunk = Chunk::<Global>::allocate(Arc::new(Global), Weak::new(), 64).expect("allocate chunk");
+            let provider = ChunkProvider::new(Global, crate::internal::chunk_provider::ChunkProviderConfig::default());
+            let chunk = Chunk::<Global>::allocate(&provider, ChunkAcquisition::OneShot { payload_size: 64 }).expect("allocate chunk");
             chunk.as_ref().set_ref_count_for_test(usize::MAX);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 chunk.as_ref().pre_credit_refs(1);
@@ -694,7 +753,8 @@ mod tests {
         // SAFETY: the overflow guard runs before touching the refcount; the
         // test restores the count before destroying its exclusively-owned chunk.
         unsafe {
-            let chunk = Chunk::<Global>::allocate(Arc::new(Global), Weak::new(), 64).expect("allocate chunk");
+            let provider = ChunkProvider::new(Global, crate::internal::chunk_provider::ChunkProviderConfig::default());
+            let chunk = Chunk::<Global>::allocate(&provider, ChunkAcquisition::OneShot { payload_size: 64 }).expect("allocate chunk");
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _ = Chunk::refund_refs_and_release_one(chunk, usize::MAX);
             }));

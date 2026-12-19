@@ -5,7 +5,8 @@
 //!
 //! Unix prefers `$XDG_RUNTIME_DIR/seismograph`. Without a usable runtime
 //! directory, each monitor owns a private randomized directory directly under
-//! `/tmp`. Windows uses the user's local application-data directory.
+//! `/tmp`. Clients can discover these monitors only if they see the same `/tmp`.
+//! Windows uses the user's local application-data directory.
 //! No administrator setup is required. Discovery aggregates accessible
 //! registries while retaining owner and administrator access checks.
 //! Windows registries require direct local-disk paths; network locations,
@@ -24,6 +25,8 @@ pub struct Directory {
     path: PathBuf,
     owner: MonitorOwner,
     io: MonitorIo,
+    #[cfg(unix)]
+    from_xdg: bool,
     _guard: DirectoryGuard,
 }
 
@@ -43,8 +46,37 @@ impl Directory {
             path,
             owner,
             io: io.clone(),
+            #[cfg(unix)]
+            from_xdg: guard.is_native_persistent(),
             _guard: guard,
         })
+    }
+
+    /// Creates a private temporary registry if this handle came from the Unix runtime directory.
+    ///
+    /// Use this after a socket or descriptor write fails in the directory from
+    /// [`Self::current`]. Explicitly opened, temporary and mocked directories
+    /// have no fallback. Keep the new handle until the monitor stops.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `/tmp` is unsafe or the private directory cannot be created.
+    #[cfg(unix)]
+    pub fn temporary_fallback(&self) -> Result<Option<Self>, Error> {
+        if !self.from_xdg {
+            return Ok(None);
+        }
+        let (path, guard) = self
+            .io
+            .create_registry(&self.owner, crate::platform::fallback_directory)
+            .map_err(Error::Io)?;
+        Ok(Some(Self {
+            path,
+            owner: self.owner.clone(),
+            io: self.io.clone(),
+            from_xdg: false,
+            _guard: guard,
+        }))
     }
 
     /// Opens a directory and verifies owner-only and administrator access.
@@ -58,6 +90,8 @@ impl Directory {
             path: path.to_owned(),
             owner: owner.clone(),
             io: io.clone(),
+            #[cfg(unix)]
+            from_xdg: false,
             _guard: guard,
         })
     }
@@ -157,6 +191,32 @@ mod tests {
     use super::*;
     use crate::io::IoOperation;
     use crate::monitor::{InstanceId, MonitorEndpoint};
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_current_runtime_registry_can_fall_back_to_a_private_temporary_directory() {
+        let (io, control) = MonitorIo::new_mocked();
+        let owner = io.current_owner().unwrap();
+        let root = io.current_exe().unwrap().parent().unwrap().to_owned();
+        let opened = Directory::open(&io, &root, &owner).unwrap();
+        assert!(opened.temporary_fallback().unwrap().is_none());
+        assert!(!control.operations().contains(&IoOperation::CreateDirectory));
+
+        // Simulate the runtime selection, but keep creation and discovery in the same in-memory I/O instance.
+        let runtime = Directory { from_xdg: true, ..opened };
+        let temporary = runtime.temporary_fallback().unwrap().unwrap();
+        assert_eq!(temporary.owner(), &owner);
+        assert_eq!(temporary.path(), root.join(owner.to_string()));
+        assert!(temporary.temporary_fallback().unwrap().is_none());
+        let found = directories(temporary.io()).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path(), temporary.path());
+        assert_eq!(found[0].owner(), &owner);
+        assert!(Directory::current(&io).unwrap().temporary_fallback().unwrap().is_none());
+
+        control.set_owner(other_owner(&owner));
+        assert_eq!(kind(runtime.temporary_fallback().unwrap_err()), io::ErrorKind::PermissionDenied);
+    }
 
     #[test]
     fn directory_cached_owner_mismatch_reports_exact_error() {

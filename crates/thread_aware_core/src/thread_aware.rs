@@ -54,9 +54,9 @@ use crate::Thread;
 /// - Remain correct. If adaptation is not available, keep usable old state and accept lower
 ///   performance. The value must also work if the runtime never calls this method.
 ///
-/// - Do not panic or perform long blocking work. Do not take a contended lock, perform network or
-///   disk I/O, or wait for external progress. Brief in-memory coordination is allowed. Defer longer
-///   work and keep usable state.
+/// - Do not panic on valid calls or perform long blocking work. Do not take a contended lock,
+///   perform network or disk I/O, or wait for external progress. Brief in-memory coordination is
+///   allowed. Defer longer work and keep usable state.
 ///
 /// - Accept repeated calls. A call with equal relevant coordinates must be safe and cheap. Compare
 ///   the relevant ids and return early if they did not change.
@@ -71,9 +71,10 @@ use crate::Thread;
 /// A [`Thread`] can be cloned and stored. Its thread id remains unique after the OS thread exits.
 /// The stored coordinate does not keep the thread or runtime operational.
 ///
-/// A runtime calls [`relocate`](Self::relocate) on the thread that owns the moved value. It passes
-/// `None` if the previous [`Thread`] is unknown. It creates one [`Owner`](crate::Owner) for each
-/// runtime. It must not depend on relocation for correctness. Nothing enforces these requirements.
+/// The caller must always pass a [`Thread`] describing the current thread as `destination` and
+/// must not reuse the same [`Thread`] metadata on multiple threads. The runtime passes `None` if
+/// the previous [`Thread`] is unknown. It creates one [`Owner`](crate::Owner) for each runtime. It
+/// must not depend on relocation for correctness.
 ///
 /// # Examples
 ///
@@ -131,14 +132,22 @@ use crate::Thread;
 pub trait ThreadAware: Send {
     /// Adapts this value to its current [`Thread`].
     ///
-    /// A runtime calls this method after it moves the value.
+    /// A runtime calls this method after it moves the value. The caller must always provide a
+    /// `destination` [`Thread`] describing the current thread, and must not reuse the same
+    /// [`Thread`] metadata on multiple threads.
     ///
-    /// `destination` describes the thread that runs this method and owns the value. It is not a
-    /// request to move the value. `source` describes the previous thread. It is `None` for an
-    /// unknown source, a first placement, or a value from outside the runtime. `None` is not an
+    /// `destination` describes the current thread that runs this method and owns the value. It is
+    /// not a request to move the value. `source` describes the previous thread. It is `None` for
+    /// an unknown source, a first placement, or a value from outside the runtime. `None` is not an
     /// error.
     ///
-    /// This method cannot return an error. It must not panic. Repeated calls and equal coordinates
-    /// must be safe. See the [requirements](Self#requirements) and [examples](Self#examples).
+    /// This method cannot return an error. Repeated calls and equal coordinates must be safe. See
+    /// the [requirements](Self#requirements) and [examples](Self#examples).
+    ///
+    /// # Panics
+    ///
+    /// Implementations may panic if they detect a mismatch between the [`Thread`] metadata and the
+    /// actual thread (for example, `destination` not describing the current thread, or the same
+    /// [`Thread`] used for multiple real threads).
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread);
 }

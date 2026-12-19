@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Anyspawn Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/anyspawn/logo.png" alt="Anyspawn Logo" width="96">
 
 # Anyspawn
 
@@ -120,9 +120,9 @@ async {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/anyspawn">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb1W5eItJLy00bvY518P3Z3f4boMeLU4lAoAQbyWb-ENs6ebxhZIKCaGFueXNwYXduZjAuMTMuMIJsdGhyZWFkX2F3YXJlZjAuMTIuNA
- [__link0]: https://docs.rs/anyspawn/0.13.0/anyspawn/?search=Spawner
- [__link1]: https://docs.rs/anyspawn/0.13.0/anyspawn/?search=SpawnerBuilder
- [__link2]: https://docs.rs/anyspawn/0.13.0/anyspawn/?search=JoinHandle
- [__link3]: https://docs.rs/thread_aware/0.12.4/thread_aware/?search=ThreadAware
- [__link4]: https://docs.rs/anyspawn/0.13.0/anyspawn/?search=SpawnerBuilder
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb1W5eItJLy00bvY518P3Z3f4boMeLU4lAoAQbyWb-ENs6ebxhZIKCaGFueXNwYXduZjAuMTQuMIJsdGhyZWFkX2F3YXJlZjAuMTIuNQ
+ [__link0]: https://docs.rs/anyspawn/0.14.0/anyspawn/?search=Spawner
+ [__link1]: https://docs.rs/anyspawn/0.14.0/anyspawn/?search=SpawnerBuilder
+ [__link2]: https://docs.rs/anyspawn/0.14.0/anyspawn/?search=JoinHandle
+ [__link3]: https://docs.rs/thread_aware/0.12.5/thread_aware/?search=ThreadAware
+ [__link4]: https://docs.rs/anyspawn/0.14.0/anyspawn/?search=SpawnerBuilder

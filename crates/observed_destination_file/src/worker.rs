@@ -1367,6 +1367,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pure safe bounded-batch backlog drain formatting loop is covered natively; other Miri tests exercise worker batching and flushing"
+    )]
     fn ready_backlog_is_written_in_bounded_batches_without_waiting() {
         let control = tick::ClockControl::new();
         let stats = Arc::new(Mutex::new(WriteStats::default()));

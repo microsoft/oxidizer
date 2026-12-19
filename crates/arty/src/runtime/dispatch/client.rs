@@ -139,15 +139,22 @@ impl Debug for DispatcherClient {
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // Public schedulers cannot fabricate endpoints or expose command queues and pool identity.
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc as StdArc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Waker;
 
+    use arty_executor::Executor;
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
     use observed::Sink;
-    use thread_aware::Thread;
+    use thread_aware::{Thread, ThreadBuilder};
+    use tick::runtime::InactiveClock;
 
     use super::*;
+    use crate::io::RuntimeDriverHost;
     use crate::runtime::dispatch::test_threads;
     use crate::runtime::testing::{blocking_worker, worker_endpoint};
+    use crate::runtime::worker::asynchronous::{LocalWorker, SystemCommand, command_channel};
     use crate::task::scheduler::Scheduler;
 
     #[test]
@@ -155,32 +162,6 @@ mod tests {
         use arty_io_host::IoRuntime;
 
         use crate::io::Io;
-        use crate::runtime::worker::asynchronous::{SystemCommand, command_channel};
-
-        struct Options(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-        impl Clone for Options {
-            fn clone(&self) -> Self {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Self(std::sync::Arc::clone(&self.0))
-            }
-        }
-        #[derive(Clone)]
-        struct ProbeContext;
-        impl ThreadAware for ProbeContext {
-            fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-        }
-        impl IoContext for ProbeContext {
-            type ContextOptions = Options;
-            type Driver = TestDriver;
-
-            fn new(_options: Self::ContextOptions) -> Self {
-                Self
-            }
-
-            fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
-                Ok(TestDriver)
-            }
-        }
 
         let thread = test_threads(1).remove(0);
         let (tx, rx) = command_channel();
@@ -202,12 +183,68 @@ mod tests {
             worker_shutdown.begin(ShutdownCause::default());
             drop(access);
         });
-        let result = io.try_context::<TestIo>(&());
+        let result = io.context::<TestIo>(|| Ok(()));
         assert_eq!(result.err().unwrap().to_string(), Error::runtime_shutting_down().to_string());
         worker.join().unwrap();
-        let clones = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        assert!(io.try_context::<ProbeContext>(&Options(std::sync::Arc::clone(&clones))).is_err());
-        assert_eq!(clones.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let provider_calls = StdArc::new(AtomicUsize::new(0));
+        assert!(
+            io.context::<TestIo>({
+                let provider_calls = StdArc::clone(&provider_calls);
+                move || {
+                    provider_calls.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                }
+            })
+            .is_err()
+        );
+        // The rejected call returns before any worker can run the provider.
+        assert_eq!(provider_calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn private_io_panics_are_reported_by_the_access_closure_before_channel_disconnect() {
+        use arty_io_host::IoRuntime;
+
+        use crate::io::Io;
+
+        let thread = ThreadBuilder::default().build(std::thread::current().id());
+        let (commands, command_rx) = command_channel();
+        let shutdown = Shutdown::default();
+        let endpoint = worker_endpoint(commands, Waker::noop().clone(), thread.clone(), blocking_worker(shutdown.clone()));
+        let dispatcher = DispatcherClient::new(DispatcherCore::new(nonempty::NonEmpty::new(endpoint), shutdown, Vec::new(), None));
+        let runtime = IoRuntime::new(Sink::noop());
+        let io = Io::new(runtime.clone(), dispatcher.clone(), thread.clone());
+        let (clock, _clock_driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
+        let context = Context::new(dispatcher.clone(), clock, io.clone(), thread.clone());
+        let worker_context = context.clone();
+        let executor = Executor::builder().thread(thread.clone()).build();
+        let (driver_host, _driver_waker) = RuntimeDriverHost::new(&runtime, dispatcher.clone(), &thread, Waker::noop().clone());
+        LocalWorker::install(
+            dispatcher.monitoring().clone(),
+            context,
+            executor.tasks(),
+            executor.shutdown(),
+            driver_host,
+            Vec::new(),
+        );
+        let _worker = scopeguard::guard(executor, |executor| {
+            LocalWorker::clear_scheduler();
+            executor.shutdown().trigger(ShutdownCause::default());
+            drop(executor);
+            drop(RuntimeDriverHost::uninstall());
+        });
+
+        let caller = std::thread::spawn(move || match io.context::<TestIo>(|| panic!("external options provider failed")) {
+            Ok(_) => panic!("the panicking provider must not produce a context"),
+            Err(error) => error,
+        });
+        let SystemCommand::AccessIo { access } = command_rx.system_receiver().recv().unwrap() else {
+            panic!("the external context request must enqueue an I/O command");
+        };
+        let panic = catch_unwind(AssertUnwindSafe(|| access.into_inner()(&worker_context)));
+
+        assert!(panic.is_err());
+        assert_eq!(caller.join().unwrap().to_string(), "a runtime worker panicked");
     }
 
     #[test]
@@ -466,11 +503,11 @@ mod tests {
 
     #[test]
     fn context_access_rejects_an_unregistered_worker() {
-        assert!(io(false).try_context::<TestIo>(&()).is_err());
+        assert!(io(false).context::<TestIo>(|| Ok(())).is_err());
     }
 
     #[test]
     fn context_access_rejects_a_closed_worker_channel() {
-        assert!(io(true).try_context::<TestIo>(&()).is_err());
+        assert!(io(true).context::<TestIo>(|| Ok(())).is_err());
     }
 }

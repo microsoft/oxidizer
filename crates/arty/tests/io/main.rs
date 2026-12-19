@@ -10,7 +10,8 @@
 mod support;
 
 use std::collections::HashSet;
-use std::error::Error as _;
+use std::error::Error as StdError;
+use std::io::{Error as StdIoError, ErrorKind};
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
@@ -26,7 +27,7 @@ use arty::runtime::{Runtime, RuntimeBuilder, ThreadPool};
 use arty::task::{JoinError, JoinHandle, Scheduler};
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
-use testing_aids::is_mutation_testing;
+use testing_aids::{TEST_TIMEOUT, is_mutation_testing};
 use tick::SimpleClock;
 
 const WORKERS: usize = 2;
@@ -53,46 +54,6 @@ assert_impl_all!(Io: Clone, Send, ThreadAware);
 assert_not_impl_any!(Io: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(RuntimeBuilder: Send, Sync);
 
-#[derive(Debug)]
-struct IoError(String);
-
-impl fmt::Display for IoError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-trait IoTestExt {
-    fn try_context<C>(&self, options: &C::ContextOptions) -> Result<C, IoError>
-    where
-        C: IoContext,
-        C::ContextOptions: Clone + ThreadAware;
-}
-
-impl IoTestExt for Io {
-    fn try_context<C>(&self, options: &C::ContextOptions) -> Result<C, IoError>
-    where
-        C: IoContext,
-        C::ContextOptions: Clone + ThreadAware,
-    {
-        catch_unwind(AssertUnwindSafe(|| self.context::<C>(options))).map_err(|panic| {
-            let message = match panic.downcast::<String>() {
-                Ok(message) => *message,
-                Err(panic) => match panic.downcast::<&'static str>() {
-                    Ok(message) => (*message).to_owned(),
-                    Err(panic) => std::panic::resume_unwind(panic),
-                },
-            };
-            IoError(
-                message
-                    .strip_prefix("failed to access Arty I/O context: ")
-                    .unwrap_or(&message)
-                    .to_owned(),
-            )
-        })
-    }
-}
-
 trait Marker: Send + 'static {
     const NAME: &'static str;
 }
@@ -112,7 +73,6 @@ macro_rules! markers {
 markers!(
     CacheContext,
     ConstructionFailure,
-    GetFailure,
     LateConstructionFailure,
     InconsistentPrimary,
     RacePrimaryA,
@@ -148,6 +108,9 @@ markers!(
     ShutdownWhileWaiting,
     ShutdownTaskCleanup,
     SystemBeforeSpawn,
+    OptionsFailure,
+    NestedOptionsFailureRecovery,
+    SpawnAtOptionsFailure,
 );
 
 #[derive(Clone, Copy)]
@@ -271,18 +234,32 @@ impl Scenario {
     fn wait_until_driver_blocked(&self) {
         let mut gate = self.driver_gate.lock().unwrap();
         if is_mutation_testing() {
-            gate = self.driver_gate_changed.wait_while(gate, |gate| !gate.entered).unwrap();
-            assert!(gate.entered);
+            gate = self
+                .driver_gate_changed
+                .wait_while(gate, |gate| gate.progress == GateProgress::Waiting)
+                .unwrap();
+            let progress = gate.progress;
+            drop(gate);
+            assert_ne!(
+                progress,
+                GateProgress::ExitedBeforeEntry,
+                "registration task ended before entering the driver gate"
+            );
             return;
         }
         let (gate, timeout) = self
             .driver_gate_changed
-            .wait_timeout_while(gate, testing_aids::TEST_TIMEOUT, |gate| !gate.entered)
+            .wait_timeout_while(gate, TEST_TIMEOUT, |gate| gate.progress == GateProgress::Waiting)
             .unwrap();
-        let entered = gate.entered;
+        let progress = gate.progress;
         drop(gate);
+        assert_ne!(
+            progress,
+            GateProgress::ExitedBeforeEntry,
+            "registration task ended before entering the driver gate"
+        );
         assert!(!timeout.timed_out(), "driver initialization did not reach its gate");
-        assert!(entered);
+        assert_eq!(progress, GateProgress::Entered);
     }
 
     fn release_driver(&self) {
@@ -299,7 +276,7 @@ impl Scenario {
 
     fn block_at_gate(&self) {
         let mut gate = self.driver_gate.lock().unwrap();
-        gate.entered = true;
+        gate.progress = GateProgress::Entered;
         self.driver_gate_changed.notify_all();
         if is_mutation_testing() {
             gate = self.driver_gate_changed.wait_while(gate, |gate| !gate.released).unwrap();
@@ -308,7 +285,7 @@ impl Scenario {
         }
         let (gate, timeout) = self
             .driver_gate_changed
-            .wait_timeout_while(gate, testing_aids::TEST_TIMEOUT, |gate| !gate.released)
+            .wait_timeout_while(gate, TEST_TIMEOUT, |gate| !gate.released)
             .unwrap();
         let released = gate.released;
         drop(gate);
@@ -348,6 +325,15 @@ impl Deref for ScenarioOptions {
     }
 }
 
+impl ScenarioOptions {
+    /// Tracks task exit while callers hold the guard across driver registration.
+    fn observe_registration_exit(&self) -> RegistrationExit {
+        RegistrationExit {
+            scenario: Arc::clone(&self.0),
+        }
+    }
+}
+
 impl ThreadAware for ScenarioOptions {
     fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
         self.option_relocations.fetch_add(1, Ordering::SeqCst);
@@ -356,11 +342,39 @@ impl ThreadAware for ScenarioOptions {
     }
 }
 
+/// Records the mutually exclusive progress of a driver gate.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+enum GateProgress {
+    /// The driver has not entered the gate and its registration remains active.
+    #[default]
+    Waiting,
+    /// The driver entered the gate.
+    Entered,
+    /// The registration task exited before the driver entered the gate.
+    ExitedBeforeEntry,
+}
+
 /// A synchronization gate that pauses one driver construction attempt deterministically.
 #[derive(Default)]
 struct DriverGate {
-    entered: bool,
+    progress: GateProgress,
     released: bool,
+}
+
+/// Wakes driver-gate waits when a registering task exits before gate entry.
+struct RegistrationExit {
+    scenario: Arc<Scenario>,
+}
+
+impl Drop for RegistrationExit {
+    fn drop(&mut self) {
+        let mut gate = self.scenario.driver_gate.lock().unwrap();
+        if gate.progress == GateProgress::Waiting {
+            gate.progress = GateProgress::ExitedBeforeEntry;
+        }
+        drop(gate);
+        self.scenario.driver_gate_changed.notify_all();
+    }
 }
 
 /// An action that context construction uses for nested-registration scenarios.
@@ -408,7 +422,12 @@ impl<M: Marker> IoContext for TestContext<M> {
         let action = options.context_action.lock().unwrap().take();
         match action {
             Some(ContextAction::RegisterSelf { io }) => {
-                let error = io.try_context::<Self>(&options).unwrap_err();
+                let error = io
+                    .context::<Self>({
+                        let options = options.clone();
+                        move || Ok(options)
+                    })
+                    .unwrap_err();
                 assert_eq!(error.to_string(), "I/O context retrieval cannot be nested during initialization");
             }
             None => {}
@@ -421,7 +440,7 @@ impl<M: Marker> IoContext for TestContext<M> {
     }
 
     fn driver(&mut self, options: DriverOptions) -> Result<Self::Driver, DriverError> {
-        assert_eq!(self.thread.as_ref(), Some(options.thread()));
+        self.thread = Some(options.thread().clone());
         let attempt = self.scenario.driver_attempts.fetch_add(1, Ordering::SeqCst) + 1;
         self.scenario.block_driver_if_configured(attempt);
         if self.scenario.fail_driver_at.load(Ordering::SeqCst) == attempt {
@@ -533,11 +552,7 @@ impl<M: Marker> Driver for TestDriver<M> {
                 self.wake.wait_for_notification();
                 true
             } else {
-                let wait = if block_until_woken {
-                    testing_aids::TEST_TIMEOUT
-                } else {
-                    cycle.max_wait()
-                };
+                let wait = if block_until_woken { TEST_TIMEOUT } else { cycle.max_wait() };
                 self.wake.wait(wait)
             };
             if !was_notified {
@@ -593,7 +608,7 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
         return;
     }
     let clock = SimpleClock::new_system();
-    let deadline = clock.instant() + testing_aids::TEST_TIMEOUT;
+    let deadline = clock.instant() + TEST_TIMEOUT;
     while !condition() {
         assert!(clock.instant() < deadline, "condition did not become true before the test timeout");
         thread::yield_now();
@@ -605,6 +620,12 @@ fn serialize_invariant_test() -> std::sync::MutexGuard<'static, ()> {
 }
 
 mod cycles;
+#[cfg(not(miri))] // pure safe external-access matrix is covered natively and under cargo careful; cycles keeps arty::io under Miri.
 mod external;
+#[cfg(not(miri))] // pure safe driver-failure matrix is covered natively and under cargo careful; cycles keeps arty::io under Miri.
 mod failures;
+#[cfg(not(miri))] // pure safe driver-registration matrix is covered natively and under cargo careful; cycles keeps arty::io under Miri.
 mod registration;
+#[cfg(not(miri))]
+// pure safe ContextHandle relocation matrix is covered natively and under cargo careful; cycles keeps arty::io under Miri.
+mod relocation;

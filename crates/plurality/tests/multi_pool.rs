@@ -39,6 +39,9 @@ use allocator_api2::alloc::{AllocError as BackingAllocError, Allocator, Global};
 use common::DropCounter;
 use plurality::{Arc as PoolArc, Box as PoolBox, Coercion, MultiPool, Pool, Rc as PoolRc, coerce};
 
+/// Gives the pinned `MultiPool` test a distinct non-default `A: 'static` type.
+static GLOBAL: Global = Global;
+
 // ── the layout spread ────────────────────────────────────────────────────
 //
 // These types cover a spread of sizes and alignments. The multi pool derives
@@ -127,6 +130,39 @@ fn debug_reports_directory_state() {
 }
 
 #[test]
+fn builder_debug_needs_no_allocator_debug_bound_and_omits_allocator_state() {
+    #[derive(Clone)]
+    struct AllocatorState(u64);
+
+    // SAFETY: this allocator never returns memory, so no pointer is later
+    // deallocated through it.
+    unsafe impl Allocator for AllocatorState {
+        fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, BackingAllocError> {
+            _ = self.0;
+            Err(BackingAllocError)
+        }
+
+        unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {
+            unreachable!("the allocator never returns an allocation")
+        }
+    }
+
+    let builder = MultiPool::builder()
+        .chunk_size(7)
+        .max_chunks(9)
+        .max_layouts(11)
+        .allocator(AllocatorState(123_456_789));
+
+    assert_eq!(
+        format!("{builder:?}"),
+        format!(
+            "{} {{ sizing: Slots(7), max_chunks: Some(9), max_layouts: Some(11), .. }}",
+            core::any::type_name_of_val(&builder)
+        )
+    );
+}
+
+#[test]
 fn aggregate_queries_sum_across_layouts() {
     let pool = MultiPool::builder().chunk_size(2).build();
     assert_eq!(pool.layouts(), 0);
@@ -198,6 +234,26 @@ fn per_layout_queries_report_an_unseen_layout_without_creating_one() {
     assert_eq!(pool.chunks_allocated_of::<u64>(), 1);
     assert_eq!(pool.capacity_of::<u64>(), u64::from(chunk_size));
     assert_eq!(pool.len_of::<u64>(), 1);
+}
+
+#[test]
+fn per_layout_queries_report_maximum_and_available_capacity() {
+    let pool = MultiPool::builder().chunk_size(2).max_chunks(2).build();
+
+    assert_eq!(pool.max_capacity_of::<u32>(), 4);
+    assert_eq!(pool.available_of::<u32>(), 0);
+    let borrowed = pool.alloc(1_u32);
+    assert_eq!(pool.available_of::<u32>(), 2);
+    let detached = pool.alloc_box(2_u32);
+    assert_eq!(pool.available_of::<u32>(), 1);
+    drop((borrowed, detached));
+}
+
+#[test]
+fn max_capacity_of_multiplies_effective_chunk_size_and_chunk_limit() {
+    let pool = MultiPool::builder().chunk_size(4).max_chunks(3).build();
+
+    assert_eq!(pool.max_capacity_of::<u64>(), 12);
 }
 
 // ── heterogeneous pooling ────────────────────────────────────────────────
@@ -390,9 +446,11 @@ fn alloc_reads_back_a_spread_of_layouts() {
 
 /// Every closure, uninitialized and pinned entry point serves the layout it is
 /// given, so that no method reaches its layout pool by a path of its own.
+/// `&GLOBAL` also verifies that pinned `MultiPool` constructors accept a
+/// distinct non-default `A: 'static` allocator type.
 #[test]
 fn closure_uninit_and_pinned_entry_points_serve_their_layout() {
-    let pool = MultiPool::new();
+    let pool = MultiPool::builder().allocator(&GLOBAL).build();
 
     assert_eq!(*pool.alloc_with(|| 1_u32), 1);
 
@@ -423,6 +481,17 @@ fn closure_uninit_and_pinned_entry_points_serve_their_layout() {
 
     // One layout served every one of them.
     assert_eq!(pool.layouts(), 1);
+}
+
+#[test]
+fn borrowed_allocator_supports_non_pinning_allocations() {
+    // Keep the allocator borrowed: only the pinning APIs should require A: 'static.
+    let allocator = Global;
+    let pool = MultiPool::builder().allocator(&allocator).build();
+
+    assert_eq!(*pool.alloc_box(1_u32), 1);
+    assert_eq!(*pool.alloc_arc(2_u32), 2);
+    assert_eq!(*pool.alloc_rc(3_u32), 3);
 }
 
 // ── coercion ─────────────────────────────────────────────────────────────
@@ -961,7 +1030,7 @@ struct DenyableGlobal;
 
 #[cfg(not(miri))]
 #[global_allocator]
-static GLOBAL: DenyableGlobal = DenyableGlobal;
+static DENYABLE_GLOBAL: DenyableGlobal = DenyableGlobal;
 
 // SAFETY: every request is forwarded to `System` unchanged, except while this
 // thread is refusing allocations, when a null pointer reports failure as the
@@ -1890,6 +1959,22 @@ fn a_pool_moved_to_another_thread_serves_allocations_there() {
 
     assert_eq!(*held, 123);
     assert_eq!(reported, (2, 2, 5));
+}
+
+#[test]
+fn routed_slot_dropped_on_worker_is_reused_on_owner_thread() {
+    // One chunk and one slot make address equality prove this is the same
+    // routed slot rather than another slot in the same pool.
+    let pool = MultiPool::builder().chunk_size(1).max_chunks(1).build();
+    let held = pool.alloc_arc(17_u64);
+    let address = from_ref::<u64>(&held) as usize;
+
+    thread::spawn(move || drop(held)).join().unwrap();
+
+    let reused = pool.try_alloc_arc(23_u64).unwrap();
+    assert_eq!(from_ref::<u64>(&reused) as usize, address);
+    assert_eq!(*reused, 23);
+    assert_eq!(pool.chunks_allocated_of::<u64>(), 1);
 }
 
 // ── statistics ───────────────────────────────────────────────────────────

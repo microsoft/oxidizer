@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Http Path Template Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/http_path_template/logo.png" alt="Http Path Template Logo" width="96">
 
 # Http Path Template
 
@@ -106,26 +106,26 @@ assert!(book.segments().eq([Segment::Rest]));
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_path_template">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbi6Iwi6yia9cb-_nab-IwSV0bii4s3u_Erlgbh-UNpgxvX8phZIGCcmh0dHBfcGF0aF90ZW1wbGF0ZWUwLjIuNQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbi6Iwi6yia9cb-_nab-IwSV0bii4s3u_Erlgbh-UNpgxvX8phZIGCcmh0dHBfcGF0aF90ZW1wbGF0ZWUwLjIuNg
  [__link0]: https://github.com/googleapis/googleapis/blob/master/google/api/http.proto
- [__link1]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=PathTemplate
- [__link10]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Grammar
- [__link11]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Grammar
- [__link12]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Grammar::with_segment_affixes
- [__link13]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment::Affix
- [__link14]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment
- [__link15]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment::Literal
- [__link16]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment::Variable
- [__link17]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment::Single
- [__link18]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment::Literal
- [__link19]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment::Variable
- [__link2]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment
- [__link20]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment::Rest
- [__link21]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=ParseError
- [__link3]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Variable
- [__link4]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=PathTemplate
+ [__link1]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=PathTemplate
+ [__link10]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Grammar
+ [__link11]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Grammar
+ [__link12]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Grammar::with_segment_affixes
+ [__link13]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment::Affix
+ [__link14]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment
+ [__link15]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment::Literal
+ [__link16]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment::Variable
+ [__link17]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment::Single
+ [__link18]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment::Literal
+ [__link19]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment::Variable
+ [__link2]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment
+ [__link20]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment::Rest
+ [__link21]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=ParseError
+ [__link3]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Variable
+ [__link4]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=PathTemplate
  [__link5]: https://github.com/googleapis/googleapis/blob/master/google/api/http.proto
- [__link6]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment::Single
- [__link7]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment::Rest
- [__link8]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=Segment::Variable
- [__link9]: https://docs.rs/http_path_template/0.2.5/http_path_template/?search=PathTemplate::parse
+ [__link6]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment::Single
+ [__link7]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment::Rest
+ [__link8]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=Segment::Variable
+ [__link9]: https://docs.rs/http_path_template/0.2.6/http_path_template/?search=PathTemplate::parse

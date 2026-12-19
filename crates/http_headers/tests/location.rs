@@ -204,15 +204,25 @@ fn simple_authority_boundaries_exclude_query_and_fragment_delimiters() {
 fn simple_authority_boundaries_cover_vector_edges_and_long_ports() {
     let long_port = if cfg!(miri) { "9".repeat(65) } else { "9".repeat(4097) };
     let lengths: &[usize] = if cfg!(miri) {
-        &[0, 1, 15, 16, 31, 32, 64]
+        &[0, 16, 32]
     } else {
         &[0, 1, 14, 15, 16, 17, 30, 31, 32, 33, 62, 63, 64, 65]
     };
+    let ports: &[Option<&str>] = if cfg!(miri) {
+        &[None, Some(long_port.as_str())]
+    } else {
+        &[None, Some(""), Some("000443"), Some(long_port.as_str())]
+    };
     for &length in lengths {
         let host = "h".repeat(length + 1);
-        for port in [None, Some(""), Some("000443"), Some(long_port.as_str())] {
+        for &port in ports {
             let port_wire = port.map_or_else(String::new, |port| format!(":{port}"));
-            for path in [String::new(), String::from("/"), format!("/{}", "p".repeat(length))] {
+            let paths = if cfg!(miri) {
+                vec![String::new(), format!("/{}", "p".repeat(length))]
+            } else {
+                vec![String::new(), String::from("/"), format!("/{}", "p".repeat(length))]
+            };
+            for path in paths {
                 let wire = format!("https://{host}{port_wire}{path}?next=//other:99/a#fragment://x:80/z");
                 assert!(http_headers_simd::as_simple_uri_reference(wire.as_bytes()).is_some());
                 let expected = Components {
@@ -639,6 +649,10 @@ fn validated_construction_checks_component_and_contextual_grammar() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe 108-case generic URI authority grammar matrix is covered natively; other Miri tests exercise Location authority parsing"
+)]
 fn authority_construction_preserves_full_generic_host_and_port_grammar() {
     for host in [
         "",
@@ -696,6 +710,10 @@ fn authority_construction_preserves_full_generic_host_and_port_grammar() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe 128-byte fluent_uri oracle sweep is covered natively; other Miri tests exercise Location component validation"
+)]
 fn component_validators_match_the_full_parser_without_delimiter_reinterpretation() {
     let candidates = (0_u8..=127)
         .map(|byte| char::from(byte).to_string())

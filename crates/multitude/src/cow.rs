@@ -1,21 +1,27 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Shared-arena borrowed-or-owned value. See [`LocalCow`](crate::LocalCow) for
+//! the local parallel family and `docs/IMPLEMENTATION.md` for parity work.
+
 use core::borrow::Borrow;
 use core::cmp::Ordering;
-use core::fmt;
+use core::fmt::{self, Debug, Display, Formatter};
 use core::hash::{Hash, Hasher};
 use core::ops::Deref;
 
 use allocator_api2::alloc::{Allocator, Global};
+#[cfg(any(test, feature = "serde"))]
+use serde::{Serialize, Serializer};
 
 use crate::{AllocError, Arena, Box, SmartPointerPointee};
 
 /// A value that is either borrowed or owned by an arena-backed [`Box`].
 ///
-/// Unlike [`alloc::borrow::Cow`], cloning or converting a borrowed value to
-/// owned storage requires an [`Arena`]. Use [`Cow::clone_in`],
-/// [`Cow::into_owned`], or [`Cow::to_mut`] to supply that arena explicitly.
+/// Unlike [`alloc::borrow::Cow`], copying owned storage requires an [`Arena`].
+/// [`Cow::clone_in`] and [`Cow::try_clone_in`] preserve the current variant and
+/// allocate only for owned data. Use [`Cow::into_owned`] or [`Cow::to_mut`] to
+/// promote borrowed data into arena-owned storage.
 ///
 /// ```
 /// use multitude::{Arena, Cow};
@@ -105,7 +111,7 @@ impl<T: Clone, A: Allocator + Clone> Cow<'_, T, A> {
         }
     }
 
-    /// Clones this value, using `arena` for owned storage.
+    /// Clones this value, preserving a borrow and copying owned data in `arena`.
     #[must_use]
     pub fn clone_in(&self, arena: &Arena<A>) -> Self {
         match self {
@@ -114,7 +120,7 @@ impl<T: Clone, A: Allocator + Clone> Cow<'_, T, A> {
         }
     }
 
-    /// Clones this value, using `arena` for owned storage.
+    /// Tries to clone this value without changing a borrow.
     ///
     /// # Errors
     ///
@@ -185,7 +191,7 @@ impl<A: Allocator + Clone> Cow<'_, str, A> {
         }
     }
 
-    /// Clones this string, using `arena` for owned storage.
+    /// Clones this string, preserving a borrow and copying owned data in `arena`.
     #[must_use]
     pub fn clone_in(&self, arena: &Arena<A>) -> Self {
         match self {
@@ -194,7 +200,7 @@ impl<A: Allocator + Clone> Cow<'_, str, A> {
         }
     }
 
-    /// Clones this string, using `arena` for owned storage.
+    /// Tries to clone this string without changing a borrow.
     ///
     /// # Errors
     ///
@@ -265,7 +271,7 @@ impl<T: Clone, A: Allocator + Clone> Cow<'_, [T], A> {
         }
     }
 
-    /// Clones this slice, using `arena` for owned storage.
+    /// Clones this slice, preserving a borrow and copying owned data in `arena`.
     #[must_use]
     pub fn clone_in(&self, arena: &Arena<A>) -> Self {
         match self {
@@ -274,7 +280,7 @@ impl<T: Clone, A: Allocator + Clone> Cow<'_, [T], A> {
         }
     }
 
-    /// Clones this slice, using `arena` for owned storage.
+    /// Tries to clone this slice without changing a borrow.
     ///
     /// # Errors
     ///
@@ -322,15 +328,15 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Borrow<T> for Cow<'_
     }
 }
 
-impl<T: ?Sized + SmartPointerPointee + fmt::Debug, A: Allocator + Clone> fmt::Debug for Cow<'_, T, A> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&**self, f)
+impl<T: ?Sized + SmartPointerPointee + Debug, A: Allocator + Clone> Debug for Cow<'_, T, A> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Debug::fmt(&**self, f)
     }
 }
 
-impl<T: ?Sized + SmartPointerPointee + fmt::Display, A: Allocator + Clone> fmt::Display for Cow<'_, T, A> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&**self, f)
+impl<T: ?Sized + SmartPointerPointee + Display, A: Allocator + Clone> Display for Cow<'_, T, A> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&**self, f)
     }
 }
 
@@ -361,8 +367,8 @@ impl<T: ?Sized + SmartPointerPointee + Hash, A: Allocator + Clone> Hash for Cow<
 }
 
 #[cfg(any(test, feature = "serde"))]
-impl<T: ?Sized + SmartPointerPointee + serde::Serialize, A: Allocator + Clone> serde::Serialize for Cow<'_, T, A> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+impl<T: ?Sized + SmartPointerPointee + Serialize, A: Allocator + Clone> Serialize for Cow<'_, T, A> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         (**self).serialize(serializer)
     }
 }

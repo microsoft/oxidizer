@@ -10,8 +10,6 @@ use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::ptr::{NonNull, drop_in_place};
 
-use crate::atomic::AtomicU32;
-
 /// Free-list end-of-chain sentinel; the highest valid slot index is therefore
 /// `u32::MAX - 1`.
 pub(crate) const FREE_END: u32 = u32::MAX;
@@ -85,24 +83,27 @@ mod refcount_overflow_tests {
     }
 }
 
-/// A single slot in a chunk: storage for one `T`, an atomic refcount that
-/// doubles as the free-list link when the slot is free, and the slot's
-/// immutable in-chunk index.
+/// A single slot in a chunk: storage for one `T`, a core-selected reference
+/// count that doubles as the free-list link when the slot is free, and the
+/// slot's immutable in-chunk index.
 #[repr(C)]
-pub(crate) struct SlotCell<T> {
+pub(crate) struct SlotCell<T, S> {
     /// The value. Initialized only while the slot is occupied.
     pub(crate) value: UnsafeCell<MaybeUninit<T>>,
-    /// Dual-role:
-    /// - Occupied: the reference count (`>= 1`) for a shared handle (`Arc`/`Rc`);
-    ///   `Box` and `Alloc` neither write nor read it, so their unique-owner
-    ///   paths leave the stale free-list value in place — `push_free`
-    ///   overwrites it on drop.
-    /// - Free: the next free *global* index, or [`FREE_END`].
+    /// State-dependent slot-link word.
     ///
-    /// `Arc` accesses this atomically; `Rc` accesses it non-atomically via
-    /// `AtomicU32::as_ptr()` (sound because `Rc` is `!Send`). The free-list
-    /// protocol always accesses it atomically.
-    pub(crate) refcount: AtomicU32,
+    /// While occupied, shared owners (`Arc`, `Rc`, and `LocalRc`) keep a count
+    /// of at least one. Unique-owner handles do not read or initialize this
+    /// word; they leave the stale free-list value until `push_free` replaces
+    /// it. While free, the word stores the next global free-list index or
+    /// [`FREE_END`].
+    ///
+    /// `S` selects storage, not access semantics. Atomic cores store
+    /// `AtomicU32`; their free-list and `Arc` paths use atomic operations.
+    /// `Rc` uses `AtomicU32`'s plain pointer in production because `Rc` cannot
+    /// cross threads, and uses relaxed atomics under Loom. Local cores store
+    /// `Cell<u32>`, and their `LocalRc` and free-list paths use `Cell` access.
+    pub(crate) refcount: S,
     /// Immutable in-chunk index (`0..N`), written once at chunk init. Drives the
     /// pointer-to-chunk-header recovery in [`crate::chunk`].
     pub(crate) index: u32,
@@ -111,7 +112,7 @@ pub(crate) struct SlotCell<T> {
 /// Value accessors centralizing the raw-pointer access into the slot's
 /// `UnsafeCell<MaybeUninit<T>>`, so every handle shares one audited `unsafe`
 /// body.
-impl<T> SlotCell<T> {
+impl<T, S> SlotCell<T, S> {
     /// Borrows the contained value.
     ///
     /// # Safety

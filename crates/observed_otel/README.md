@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Observed Otel Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/observed_otel/logo.png" alt="Observed Otel Logo" width="96">
 
 # Observed Otel
 
@@ -146,19 +146,19 @@ the pipeline’s own setting is used.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_otel">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbZBOGHIPCpYgbwkDvMqRSwgcbjMIhTQfNY1cb_oAS-K91MpthZIOCaG9ic2VydmVkZjAuMzIuMIJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS40gm1vYnNlcnZlZF9vdGVsZTAuMS4w
- [__link0]: https://docs.rs/observed/0.32.0/observed/?search=Sink
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbZBOGHIPCpYgbwkDvMqRSwgcbjMIhTQfNY1cb_oAS-K91MpthZIOCaG9ic2VydmVkZjAuMzIuMYJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS41gm1vYnNlcnZlZF9vdGVsZTAuMS4x
+ [__link0]: https://docs.rs/observed/0.32.1/observed/?search=Sink
  [__link1]: builder()
  [__link10]: metric()
  [__link11]: sampled()
  [__link12]: processor_builder()
- [__link13]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::EventSampler::should_sample
- [__link14]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::EventSamplingContext
- [__link2]: https://docs.rs/observed/0.32.0/observed/?search=Sink
- [__link3]: https://docs.rs/observed/0.32.0/observed/?search=Sink::composite
- [__link4]: https://docs.rs/observed_destination_core/0.29.4/observed_destination_core/?search=FlushableMetricsProvider
- [__link5]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=MetricEventProcessor::new
- [__link6]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::EventSampler
- [__link7]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=Builder::sampled
- [__link8]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=ProcessorBuilder
+ [__link13]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::EventSampler::should_sample
+ [__link14]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::EventSamplingContext
+ [__link2]: https://docs.rs/observed/0.32.1/observed/?search=Sink
+ [__link3]: https://docs.rs/observed/0.32.1/observed/?search=Sink::composite
+ [__link4]: https://docs.rs/observed_destination_core/0.29.5/observed_destination_core/?search=FlushableMetricsProvider
+ [__link5]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=MetricEventProcessor::new
+ [__link6]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::EventSampler
+ [__link7]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=Builder::sampled
+ [__link8]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=ProcessorBuilder
  [__link9]: log()

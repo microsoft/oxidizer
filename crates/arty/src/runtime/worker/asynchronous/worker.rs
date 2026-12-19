@@ -387,6 +387,9 @@ impl Worker {
             }
             match command {
                 SystemCommand::AccessIo { access } => {
+                    // External I/O access runs inside the worker panic boundary.
+                    // Returning a response after an options-provider panic would
+                    // continue the worker with partially initialized I/O state.
                     access.into_inner()(&state.context);
                 }
                 SystemCommand::RegisterHook { hook, source } => {
@@ -570,6 +573,71 @@ enum CycleAction {
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // These checks directly drive worker cycles, inject commands, and inspect private task state.
 mod tests {
+    #[cfg(not(miri))]
+    #[derive(Clone)]
+    struct ProbeContext {
+        runtime_id: seismograph::recorder::runtime::RuntimeId,
+        observed: Arc<std::sync::Mutex<Vec<Vec<seismograph::recorder::event::EventKind>>>>,
+    }
+
+    #[cfg(not(miri))]
+    impl ThreadAware for ProbeContext {
+        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+    }
+
+    #[cfg(not(miri))]
+    impl IoContext for ProbeContext {
+        type ContextOptions = Self;
+        type Driver = Self;
+
+        fn new(options: Self) -> Self {
+            options
+        }
+
+        fn driver(&mut self, options: DriverOptions) -> Result<Self, DriverError> {
+            if options.role() != DriverRole::Primary {
+                return Err(DriverError::from_message("monitoring probe requires primary driver role"));
+            }
+            Ok(self.clone())
+        }
+    }
+
+    #[cfg(not(miri))]
+    impl Driver for ProbeContext {
+        fn waker(&self) -> Waker {
+            Waker::noop().clone()
+        }
+
+        fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
+            self.observed.lock().unwrap().push(self.park_events());
+            Ok(())
+        }
+
+        fn shutdown(self) -> Result<(), DriverError> {
+            Ok(())
+        }
+    }
+
+    #[cfg(not(miri))]
+    impl ProbeContext {
+        fn park_events(&self) -> Vec<seismograph::recorder::event::EventKind> {
+            let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
+            seismograph::snapshot::decode(bytes.as_bytes())
+                .unwrap()
+                .events
+                .events
+                .into_iter()
+                .filter(|event| {
+                    matches!(
+                        event.kind,
+                        seismograph::recorder::event::EventKind::WorkerParked | seismograph::recorder::event::EventKind::WorkerUnparked
+                    ) && event.runtime().is_some_and(|payload| payload.runtime_id == self.runtime_id)
+                })
+                .map(|event| event.kind)
+                .collect()
+        }
+    }
+
     #[test]
     fn task_context_relocation_preserves_the_original_clock_storage_for_the_return_trip() {
         use std::sync::Arc as StdArc;
@@ -691,7 +759,7 @@ mod tests {
             ClockControl::new().into(),
             Arc::new(Signal::default()),
         );
-        let error = worker_context(&worker).io().try_context::<FailedContext>(&()).err().unwrap();
+        let error = worker_context(&worker).io().context::<FailedContext>(|| Ok(())).err().unwrap();
         assert!(error.to_string().contains("round2 driver construction failure"));
         let shutdown = worker_executor(&worker).shutdown();
         assert!(shutdown.is_triggered());
@@ -706,6 +774,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "seismograph snapshot encode/decode event-count assertion is covered natively; other Miri tests exercise scheduler relocation"
+    )]
     fn same_destination_scheduler_relocation_does_not_clone_a_replacement_blocking_binding() {
         use seismograph::recorder::EventBufferCapacity;
         use seismograph::recorder::event::{EventKind, ObjectId};
@@ -935,7 +1007,7 @@ mod tests {
     use std::thread;
 
     use arty_executor::{ShutdownCause, TaskCompletion, TaskPanicPayload, discard_task_panic_payload};
-    use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
+    use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
     #[cfg(not(miri))]
     use events_once::BoxedSender;
     use events_once::{Event, IntoValueError};
@@ -982,6 +1054,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "batch-size cap test spawns JOBS_PER_CYCLE + 1 tasks and is covered natively; other Miri tests exercise worker job draining"
+    )]
     fn a_worker_takes_at_most_one_batch_of_jobs_in_each_cycle() {
         let jobs = std::sync::Arc::new(JobQueue::default());
         let worker = worker_with_jobs(&jobs);
@@ -1667,56 +1743,6 @@ mod tests {
         use seismograph::recorder::{Configuration, Policy};
         use seismograph_runtime::Runtime;
 
-        #[derive(Clone)]
-        struct ProbeContext {
-            runtime_id: seismograph::recorder::runtime::RuntimeId,
-            observed: Arc<std::sync::Mutex<Vec<Vec<EventKind>>>>,
-        }
-
-        impl ThreadAware for ProbeContext {
-            fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-        }
-
-        impl IoContext for ProbeContext {
-            type ContextOptions = Self;
-            type Driver = Self;
-
-            fn new(options: Self) -> Self {
-                options
-            }
-
-            fn driver(&mut self, _options: DriverOptions) -> Result<Self, DriverError> {
-                Ok(self.clone())
-            }
-        }
-
-        impl Driver for ProbeContext {
-            fn waker(&self) -> Waker {
-                Waker::noop().clone()
-            }
-
-            fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
-                let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
-                let events = seismograph::snapshot::decode(bytes.as_bytes())
-                    .unwrap()
-                    .events
-                    .events
-                    .into_iter()
-                    .filter(|event| {
-                        matches!(event.kind, EventKind::WorkerParked | EventKind::WorkerUnparked)
-                            && event.runtime().is_some_and(|payload| payload.runtime_id == self.runtime_id)
-                    })
-                    .map(|event| event.kind)
-                    .collect();
-                self.observed.lock().unwrap().push(events);
-                Ok(())
-            }
-
-            fn shutdown(self) -> Result<(), DriverError> {
-                Ok(())
-            }
-        }
-
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
         seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
         let runtime = Runtime::builder("cycle-observation").build();
@@ -1750,10 +1776,14 @@ mod tests {
         assert!(polled.get());
 
         let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let _io = worker_context(&worker).io().context::<ProbeContext>(&ProbeContext {
-            runtime_id: runtime.id(),
-            observed: Arc::clone(&observed),
-        });
+        worker_context(&worker)
+            .io()
+            .context::<ProbeContext>({
+                let observed = Arc::clone(&observed);
+                let runtime_id = runtime.id();
+                move || Ok(ProbeContext { runtime_id, observed })
+            })
+            .unwrap();
         assert!(worker.execute_step().is_continue());
         for _ in 0..COMMANDS_PER_CYCLE {
             commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
@@ -2029,7 +2059,13 @@ mod tests {
             Arc::clone(&signal),
         );
         let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let _context = worker_context(&worker).io().context::<WaitRecordingContext>(&Arc::clone(&waits));
+        worker_context(&worker)
+            .io()
+            .context::<WaitRecordingContext>({
+                let waits = Arc::clone(&waits);
+                move || Ok(waits)
+            })
+            .unwrap();
         assert!(matches!(worker.prepare_cycle(), CycleAction::WaitForIo(None)));
 
         for _ in 0..=COMMANDS_PER_CYCLE {

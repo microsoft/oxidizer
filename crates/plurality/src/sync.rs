@@ -15,14 +15,13 @@ use core::ptr::{NonNull, addr_eq};
 use allocator_api2::alloc::{Allocator, Global};
 
 use crate::atomic::Ordering::{Acquire, Relaxed, Release};
-use crate::atomic::fence;
-use crate::coerce::{self, Coercion};
+use crate::atomic::{AtomicU32, fence};
 use crate::common::impl_handle_common_unsized;
-use crate::pool::{drop_and_free_val, refcount_ptr};
+use crate::pool::{AtomicCore, ErasedSlot, drop_and_free_val, refcount_ptr};
 use crate::slot::{SlotCell, check_refcount_overflow};
+use crate::{Coercion, coerce};
 
-/// A shared, atomically reference-counted handle to a value in a
-/// [`Pool`](crate::Pool).
+/// A shared, atomically reference-counted handle to a value in a [`Pool`](crate::Pool) or [`MultiPool`](crate::MultiPool).
 ///
 /// Derefs to `&T` (read-only — put a `Mutex`/`RefCell` inside `T` for interior
 /// mutability). Cloning bumps an atomic refcount; the value is dropped and the
@@ -42,7 +41,7 @@ pub struct Arc<T: ?Sized, A: Allocator = Global> {
     /// Pointer to the **value** (field 0 of its `SlotCell<T>`); a fat pointer for
     /// unsized `T`. The refcount is recovered from the value's size on the shared
     /// clone/drop paths.
-    slot: NonNull<T>,
+    slot: ErasedSlot<T, AtomicCore>,
     _marker: PhantomData<A>,
 }
 
@@ -59,10 +58,17 @@ impl<T: ?Sized + core::panic::RefUnwindSafe, A: Allocator + core::panic::RefUnwi
 
 impl<T, A: Allocator> Arc<T, A> {
     #[inline]
-    pub(crate) fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
+    /// Constructs an atomic shared claim from an occupied slot with count one.
+    ///
+    /// # Safety
+    /// The slot must be live and initialized, its atomic count must be one, and
+    /// its detached pool claim must transfer exactly once with allocator `A`.
+    pub(crate) unsafe fn from_slot(slot: NonNull<SlotCell<T, AtomicU32>>) -> Self {
         Self {
             // The value is field 0 of `SlotCell<T>`, so its address is the slot address.
-            slot: slot.cast::<T>(),
+            // SAFETY: `from_slot` transfers the pool's initial atomic slot
+            // count claim to this shared owner exactly once.
+            slot: unsafe { ErasedSlot::from_value(slot.cast::<T>()) },
             _marker: PhantomData,
         }
     }
@@ -89,33 +95,59 @@ impl<T, A: Allocator> Arc<T, A> {
     /// sharing the same slot; whichever handle drops last frees it.
     #[must_use]
     pub fn unsize<U: ?Sized>(this: Self, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Arc<U, A> {
-        let value = coerce::unsize(this.slot, coercion);
+        let value = coerce::unsize(this.slot.as_non_null(), coercion);
         // The returned handle inherits this handle's share of the slot.
         forget(this);
-        Arc::from_value(value)
+        // SAFETY: coercion preserves the occupied slot address, and `forget`
+        // transfers this handle's one slot and detached pool claim. The new
+        // handle preserves this handle's `A`.
+        unsafe { Arc::from_value(value) }
     }
 
     /// Erases a pinned sized owner while preserving its pinning guarantee.
     ///
-    /// The allocation stays fixed and no ordinary owner is exposed.
+    /// The allocation stays fixed and no ordinary owner is exposed. Erasing an
+    /// `Unpin` target can produce an unsized target, such as a trait object,
+    /// that no longer promises `Unpin`. The result must therefore satisfy the
+    /// pinning drop guarantee even if `Pin::new` wrapped the input.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     #[must_use]
-    pub fn unsize_pin<U: ?Sized>(this: Pin<Self>, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Pin<Arc<U, A>> {
-        // SAFETY: the ordinary owner exists only inside this method. `unsize`
-        // changes pointer metadata without moving or exposing the value, and
-        // the resulting owner is re-pinned before it can escape.
+    pub fn unsize_pin<U: ?Sized>(this: Pin<Self>, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Pin<Arc<U, A>>
+    where
+        A: 'static,
+    {
+        // SAFETY: `this` is already pinned, and `unsize` changes only pointer
+        // metadata without moving or exposing the value. If the owner is
+        // forgotten, its outstanding pool claim retains `PoolInner`, the
+        // stored allocator (or `MultiPool` layout clone), and the chunk,
+        // preventing teardown. The `Allocator` contract guarantees the
+        // still-allocated chunk remains valid. `A: 'static` separately excludes
+        // allocator types with shorter-lived borrows.
         unsafe {
             let owner = Pin::into_inner_unchecked(this);
             let erased = Self::unsize(owner, coercion);
-            Arc::into_pin_fresh(erased)
+            Pin::new_unchecked(erased)
         }
     }
 }
 
 impl<T: ?Sized, A: Allocator> Arc<T, A> {
+    /// Constructs an `Arc` claim from an occupied value pointer.
+    ///
+    /// # Safety
+    /// `value` must address a live, initialized occupied slot with the selected
+    /// pointer metadata. `A` must be the allocator type used by the originating
+    /// pool, including any lifetime carried by that type; a different `A` could
+    /// falsely grant cross-thread teardown or extend the allocator lifetime.
+    /// One live atomic slot count claim must transfer or be newly established,
+    /// and the detached pool claim must remain outstanding.
     #[inline]
-    pub(crate) fn from_value(value: NonNull<T>) -> Self {
+    unsafe fn from_value(value: NonNull<T>) -> Self {
         Self {
-            slot: value,
+            // SAFETY: the caller transfers a payload and an atomic slot claim
+            // from a pool that uses `AtomicCore`.
+            slot: unsafe { ErasedSlot::from_value(value) },
             _marker: PhantomData,
         }
     }
@@ -126,19 +158,23 @@ impl<T: ?Sized, A: Allocator> Arc<T, A> {
     /// No ordinary, unpinned alias to this allocation may exist. Existing
     /// aliases, if any, must already be pinned owners.
     #[inline]
-    pub(crate) unsafe fn into_pin_fresh(this: Self) -> Pin<Self> {
+    pub(crate) unsafe fn into_pin_fresh(this: Self) -> Pin<Self>
+    where
+        A: 'static,
+    {
         // SAFETY: the caller guarantees that no ordinary alias exists, and the
-        // owner retains the occupied slot at a stable address.
+        // owner retains the occupied slot at a stable address. If the owner is
+        // forgotten, its outstanding pool claim retains `PoolInner`, the
+        // stored allocator (or `MultiPool` layout clone), and the chunk,
+        // preventing teardown. The `Allocator` contract guarantees the
+        // still-allocated chunk remains valid. `A: 'static` separately excludes
+        // allocator types with shorter-lived borrows.
         unsafe { Pin::new_unchecked(this) }
     }
 
     /// Returns a mutable reference to the value if this `Arc` is the only handle
     /// to its slot, otherwise `None`. Mirrors [`alloc::sync::Arc::get_mut`].
     #[must_use]
-    #[expect(
-        clippy::unnecessary_lazy_evaluations,
-        reason = "the unsafe deref must stay lazy: materializing `&mut T` when the handle is not unique would alias existing shared references"
-    )]
     pub fn get_mut(this: &mut Self) -> Option<&mut T> {
         // SAFETY: the slot is occupied while this `Arc` is alive.
         let unique = unsafe { (*refcount_ptr(this.slot)).load(Acquire) == 1 };
@@ -156,9 +192,14 @@ impl<T: ?Sized, A: Allocator> Arc<T, A> {
 
 impl<T, A: Allocator> Arc<MaybeUninit<T>, A> {
     #[inline]
-    pub(crate) fn write_value(&mut self, value: T) {
-        // SAFETY: allocation APIs call this only for a freshly reserved,
-        // uniquely owned uninitialized slot.
+    /// Writes `value` into a uniquely owned uninitialized slot.
+    ///
+    /// # Safety
+    ///
+    /// The reference count must be one, and no clone or type-erased handle to
+    /// this allocation may exist.
+    pub(crate) unsafe fn write_value(&mut self, value: T) {
+        // SAFETY: the caller guarantees sole ownership for exclusive access.
         unsafe { self.slot.as_mut().write(value) };
     }
 
@@ -169,11 +210,14 @@ impl<T, A: Allocator> Arc<MaybeUninit<T>, A> {
     /// `Arc` clones to this slot exist, they must observe an initialized value.
     #[must_use]
     pub unsafe fn assume_init(self) -> Arc<T, A> {
-        let value = self.slot.cast::<T>();
+        let value = self.slot.as_non_null().cast::<T>();
         // Don't run the uninit arc's destructor; transfer the slot as-is
         // (the refcount is preserved unchanged).
         forget(self);
-        Arc::from_value(value)
+        // SAFETY: the caller initialized the value and `forget` transfers this
+        // handle's one slot and detached pool claim at the same address. `A` is
+        // preserved from the uninitialized owner.
+        unsafe { Arc::from_value(value) }
     }
 }
 
@@ -183,7 +227,9 @@ impl<T: ?Sized, A: Allocator> Clone for Arc<T, A> {
         // SAFETY: the slot is occupied while this `Arc` is alive.
         let old = unsafe { (*refcount_ptr(self.slot)).fetch_add(1, Relaxed) };
         check_refcount_overflow(old);
-        Self::from_value(self.slot)
+        // SAFETY: the increment established the additional slot claim
+        // represented by this clone.
+        unsafe { Self::from_value(self.slot.as_non_null()) }
     }
 }
 
@@ -192,7 +238,9 @@ impl<T: ?Sized, A: Allocator> Deref for Arc<T, A> {
 
     #[inline]
     fn deref(&self) -> &T {
-        // SAFETY: the slot is occupied for as long as this `Arc` is alive.
+        // SAFETY: this handle keeps the slot live and initialized for the
+        // borrow. Shared-handle API rules exclude a conflicting exclusive
+        // reference while this `&self` borrow exists.
         unsafe { self.slot.as_ref() }
     }
 }
@@ -207,7 +255,7 @@ impl<T: ?Sized, A: Allocator> Drop for Arc<T, A> {
         }
         fence(Acquire);
         // SAFETY: last reference — drop the value once, then return the slot.
-        unsafe { drop_and_free_val::<T>(self.slot) };
+        unsafe { drop_and_free_val(self.slot) };
     }
 }
 
@@ -227,3 +275,22 @@ fn arc_clone_dispatches_the_overflow_policy_with_the_actual_previous_count() {
     assert!(requested);
     assert_eq!(*value, 19);
 }
+
+/// Preserves the allocator lifetime requirement for pinned unsized `Arc` owners.
+///
+/// ```compile_fail
+/// use core::fmt::Debug;
+/// use core::pin::Pin;
+/// use allocator_api2::alloc::Global;
+/// use plurality::{Arc, Pool, coerce};
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// // `Pin::new` accepts the `Unpin` target without applying the allocator
+/// // lifetime requirement; `unsize_pin` is the failure under test.
+/// let pinned = Pin::new(pool.alloc_arc(1));
+/// let _: Pin<Arc<dyn Debug, _>> = Arc::unsize_pin(pinned, coerce!(dyn Debug));
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+struct ArcPinRequiresStaticAllocator;

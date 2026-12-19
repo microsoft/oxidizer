@@ -147,6 +147,10 @@ fn typed_encoding_entries_serialize_zero_one_and_fractional_weights() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe decimal equality/ordering/hashing matrix is covered natively; other Miri tests exercise Quality parsing"
+)]
 fn decimal_equality_ordering_and_hashing_are_exact() {
     let equal = [
         quality(b"0.5"),
@@ -610,6 +614,10 @@ fn streaming_projection_handles_many_members_and_late_quoted_parameters() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe multi-position invalid-member rejection matrix is covered natively; other Miri tests exercise negotiation list decoding"
+)]
 fn invalid_members_and_source_budgets_never_become_partial_typed_lists() {
     rejects_in_all_positions::<Accept>(b"text/html", b"*/plain", DecodeErrorKind::InvalidSyntax);
     rejects_in_all_positions::<Accept>(b"text/html", b"text/html;q=0.5;Q=0.4", DecodeErrorKind::InvalidSyntax);

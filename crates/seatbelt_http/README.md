@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Seatbelt Http Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seatbelt_http/logo.png" alt="Seatbelt Http Logo" width="96">
 
 # Seatbelt Http
 
@@ -48,12 +48,12 @@ type aliases and an extension trait:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seatbelt_http">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbTOk4e6Z0lGUbu-9zWu8YZcwbyVvoEicMTCUbJQkpemmNhqlhZIOCb2h0dHBfZXh0ZW5zaW9uc2YwLjE3LjCCaHNlYXRiZWx0ZjAuMTQuMIJtc2VhdGJlbHRfaHR0cGYwLjE1LjA
- [__link0]: https://crates.io/crates/seatbelt/0.14.0
- [__link1]: https://crates.io/crates/seatbelt/0.14.0
- [__link2]: https://docs.rs/http_extensions/0.17.0/http_extensions/?search=HttpRequest
- [__link3]: https://docs.rs/http_extensions/0.17.0/http_extensions/?search=Result
- [__link4]: https://docs.rs/seatbelt_http/0.15.0/seatbelt_http/?search=HttpRecovery
- [__link5]: https://docs.rs/seatbelt_http/0.15.0/seatbelt_http/?search=HttpClone
- [__link6]: https://docs.rs/seatbelt_http/0.15.0/seatbelt_http/type.HttpResilienceContext.html
- [__link7]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=ResilienceContext
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbTOk4e6Z0lGUbu-9zWu8YZcwbyVvoEicMTCUbJQkpemmNhqlhZIOCb2h0dHBfZXh0ZW5zaW9uc2YwLjE3LjGCaHNlYXRiZWx0ZjAuMTQuMYJtc2VhdGJlbHRfaHR0cGYwLjE1LjE
+ [__link0]: https://crates.io/crates/seatbelt/0.14.1
+ [__link1]: https://crates.io/crates/seatbelt/0.14.1
+ [__link2]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpRequest
+ [__link3]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=Result
+ [__link4]: https://docs.rs/seatbelt_http/0.15.1/seatbelt_http/?search=HttpRecovery
+ [__link5]: https://docs.rs/seatbelt_http/0.15.1/seatbelt_http/?search=HttpClone
+ [__link6]: https://docs.rs/seatbelt_http/0.15.1/seatbelt_http/type.HttpResilienceContext.html
+ [__link7]: https://docs.rs/seatbelt/0.14.1/seatbelt/?search=ResilienceContext

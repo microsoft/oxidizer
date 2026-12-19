@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Arty Io Core Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/arty_io_core/logo.png" alt="Arty Io Core Logo" width="96">
 
 # Arty Io Core
 
@@ -33,16 +33,11 @@ exposing them from its endpoint API.
 use std::task::Waker;
 
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
-use thread_aware_core::{Thread, ThreadAware};
 
 #[derive(Clone)]
 struct Context;
 
 struct ExampleDriver;
-
-impl ThreadAware for Context {
-    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-}
 
 impl IoContext for Context {
     type ContextOptions = ();
@@ -88,20 +83,17 @@ when another cycle is necessary.
 ## Runtime responsibilities
 
 The runtime registers each concrete context type once. When a worker first retrieves a context,
-the runtime clones it. The runtime then calls
-[`ThreadAware::relocate`][__link8] and
-[`IoContext::driver`][__link9]. The relocation destination and [`DriverOptions::thread`][__link10] identify the
-same worker. [`DriverOptions`][__link11] also contains the assigned role.
+the runtime clones it and calls [`IoContext::driver`][__link8]. [`DriverOptions::thread`][__link9] identifies
+that worker. [`DriverOptions`][__link10] also contains the assigned role.
 
 The runtime calls `driver` at most once per registration and async worker, not once per clone.
 Application operations require successful initialization. Implementations can reject duplicate
 driver creation. They can also reject operations on uninitialized contexts. Clones of
-initialized contexts remain usable without another driver call. Later relocation is optional
-under [`ThreadAware`][__link12].
+initialized contexts remain usable without another driver call.
 
 The runtime invokes secondaries before the primary. If there is no primary, the runtime waits
-for work itself. The owner waker in [`DriverOptions`][__link13] wakes the async worker.
-[`Driver::waker`][__link14] makes a waiting driver return promptly.
+for work itself. The owner waker in [`DriverOptions`][__link11] wakes the async worker.
+[`Driver::waker`][__link12] makes a waiting driver return promptly.
 
 A driver creation or cycle error is fatal. The runtime starts shutdown on every async worker.
 It calls `shutdown` on every driver that was created successfully, including the driver whose
@@ -111,8 +103,8 @@ must then reject new operations.
 ## Shutdown
 
 When an async worker shuts down, the runtime stops calling `execute_cycle`. It synchronously
-calls [`Driver::shutdown`][__link15] for every driver that the worker owns. Each driver rejects new
-operations. A returned [`DriverError`][__link16] does not stop the runtime from attempting to shut down
+calls [`Driver::shutdown`][__link13] for every driver that the worker owns. Each driver rejects new
+operations. A returned [`DriverError`][__link14] does not stop the runtime from attempting to shut down
 the remaining drivers.
 
 
@@ -121,21 +113,19 @@ the remaining drivers.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_io_core">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbYoL2Mp7MTlgbamkWuvzng3QbAUI01_5CIGkbQ9lrzDuMIDxhZIKCbGFydHlfaW9fY29yZWUwLjUuMYJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjU
- [__link0]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext
- [__link1]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver
- [__link10]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions::thread
- [__link11]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions
- [__link12]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
- [__link13]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions
- [__link14]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver::waker
- [__link15]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver::shutdown
- [__link16]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverError
- [__link2]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver::execute_cycle
- [__link3]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext::ContextOptions
- [__link4]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverRole::Primary
- [__link5]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions
- [__link6]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Cycle::max_wait
- [__link7]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverRole::Secondary
- [__link8]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware::relocate
- [__link9]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext::driver
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb-6x2tli5_1EbHa2d8ex6UDMbFAwWRUvvy2cbogFLdTx-l9JhZIGCbGFydHlfaW9fY29yZWUwLjYuMA
+ [__link0]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=IoContext
+ [__link1]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=Driver
+ [__link10]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverOptions
+ [__link11]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverOptions
+ [__link12]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=Driver::waker
+ [__link13]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=Driver::shutdown
+ [__link14]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverError
+ [__link2]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=Driver::execute_cycle
+ [__link3]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=IoContext::ContextOptions
+ [__link4]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverRole::Primary
+ [__link5]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverOptions
+ [__link6]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=Cycle::max_wait
+ [__link7]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverRole::Secondary
+ [__link8]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=IoContext::driver
+ [__link9]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverOptions::thread

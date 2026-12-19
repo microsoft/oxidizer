@@ -5,6 +5,7 @@
 
 #![cfg(feature = "rt")]
 #![cfg(feature = "macros")]
+#![cfg(not(miri))] // proc-macro expansion tests are pure safe code covered natively and under cargo careful; arty's runtime tests cover Miri.
 #![expect(clippy::panic, reason = "these tests inject task panics to test macro panic-policy wiring")]
 
 use arty::task::Context;

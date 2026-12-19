@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "allocation_hints"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "pin-project-lite",
 ]
@@ -168,7 +168,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "anyspawn"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "arty",
  "criterion",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "anyspawn_azure"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyspawn",
  "async-trait",
@@ -254,7 +254,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "arty"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "alloc_tracker",
  "arc-swap",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "arty_executor"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "alloc_tracker",
  "criterion",
@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "arty_io_core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "static_assertions",
  "thread_aware_core",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "arty_io_host"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "arty_io_core",
  "data_privacy",
@@ -337,14 +337,14 @@ dependencies = [
 
 [[package]]
 name = "arty_macros"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "arty_macros_impl",
 ]
 
 [[package]]
 name = "arty_macros_impl"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "darling",
  "insta",
@@ -356,8 +356,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "arty_mio"
+version = "0.2.0"
+dependencies = [
+ "arty",
+ "arty_io_core",
+ "criterion",
+ "data_privacy",
+ "libc",
+ "metabench",
+ "mio",
+ "observed",
+ "observed_testing",
+ "ohno 0.5.4",
+ "performables",
+ "static_assertions",
+ "thread_aware",
+]
+
+[[package]]
 name = "arty_tokio"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arty",
  "derive_more",
@@ -893,7 +912,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "bytesbuf"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "alloc_tracker",
  "benchmarking",
@@ -916,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "bytesbuf_io"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "bytesbuf",
  "future_assert",
@@ -930,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "cachet"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "alloc_tracker",
  "anyspawn",
@@ -964,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "cachet_memory"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "cachet_tier",
  "criterion",
@@ -978,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "cachet_service"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "cachet_tier",
  "layered",
@@ -987,7 +1006,7 @@ dependencies = [
 
 [[package]]
 name = "cachet_tier"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "dynosaur",
  "ohno 0.5.4",
@@ -1200,7 +1219,7 @@ dependencies = [
 
 [[package]]
 name = "compressors"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "bolero",
  "brotli",
@@ -1480,7 +1499,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "data_privacy"
-version = "0.13.4"
+version = "0.13.5"
 dependencies = [
  "data_privacy_core",
  "data_privacy_macros",
@@ -1496,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "data_privacy_core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "insta",
  "serde_core",
@@ -1505,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "data_privacy_macros"
-version = "0.13.4"
+version = "0.13.5"
 dependencies = [
  "data_privacy_macros_impl",
  "syn 3.0.9",
@@ -1513,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "data_privacy_macros_impl"
-version = "0.13.4"
+version = "0.13.5"
 dependencies = [
  "insta",
  "proc-macro2",
@@ -1700,15 +1719,16 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "enactor"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "arty",
  "benchmarking",
+ "bolero",
  "criterion",
- "flume",
  "futures",
  "ohno 0.5.4",
  "performables",
+ "static_assertions",
  "thread_aware",
  "tick",
 ]
@@ -1806,7 +1826,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fetch"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "alloc_tracker",
  "anyspawn",
@@ -1859,7 +1879,7 @@ dependencies = [
 
 [[package]]
 name = "fetch_azure"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "anyspawn",
  "anyspawn_azure",
@@ -1878,7 +1898,7 @@ dependencies = [
 
 [[package]]
 name = "fetch_hyper"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyspawn",
  "bytes",
@@ -1914,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "fetch_options"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "http",
  "insta",
@@ -1923,7 +1943,7 @@ dependencies = [
 
 [[package]]
 name = "fetch_tls"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "base64 0.23.1",
  "http",
@@ -1938,7 +1958,7 @@ dependencies = [
 
 [[package]]
 name = "fetch_winhttp"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "all_the_time",
  "alloc_tracker",
@@ -1961,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "fetch_winhttp_impl"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "bytes",
  "bytesbuf",
@@ -2042,17 +2062,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "flume"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
-dependencies = [
- "futures-core",
- "futures-sink",
- "spin",
-]
-
-[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2127,21 +2136,21 @@ checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
 name = "fundle"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "fundle_macros",
 ]
 
 [[package]]
 name = "fundle_macros"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "fundle_macros_impl",
 ]
 
 [[package]]
 name = "fundle_macros_impl"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "insta",
  "proc-macro2",
@@ -2152,7 +2161,7 @@ dependencies = [
 
 [[package]]
 name = "future_assert"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "futures"
@@ -2501,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "health_probe"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "futures",
@@ -2572,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "http_compression"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "bytesbuf",
  "compressors",
@@ -2591,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "http_extensions"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "alloc_tracker",
  "argh",
@@ -2625,7 +2634,7 @@ dependencies = [
 
 [[package]]
 name = "http_headers"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "alloc_tracker",
  "argh",
@@ -2655,7 +2664,7 @@ dependencies = [
 
 [[package]]
 name = "http_headers_simd"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bolero",
  "criterion",
@@ -2664,15 +2673,16 @@ dependencies = [
 
 [[package]]
 name = "http_path_template"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "criterion",
  "gungraun",
+ "metabench",
 ]
 
 [[package]]
 name = "http_telemetry"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytesbuf",
  "criterion",
@@ -2940,7 +2950,7 @@ dependencies = [
 
 [[package]]
 name = "internity"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "bolero",
  "criterion",
@@ -2964,7 +2974,7 @@ dependencies = [
 
 [[package]]
 name = "internity_macros"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "internity_macros_impl",
  "syn 3.0.9",
@@ -2972,7 +2982,7 @@ dependencies = [
 
 [[package]]
 name = "internity_macros_impl"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3163,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "layered"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "alloc_tracker",
  "benchmarking",
@@ -3380,7 +3390,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "metabench"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "alloc_tracker",
  "bolero",
@@ -3406,7 +3416,7 @@ dependencies = [
 
 [[package]]
 name = "metabench_macros"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "metabench_macros_impl",
  "tempfile",
@@ -3414,7 +3424,7 @@ dependencies = [
 
 [[package]]
 name = "metabench_macros_impl"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "bolero",
  "proc-macro-crate 3.5.0",
@@ -3536,14 +3546,14 @@ dependencies = [
 
 [[package]]
 name = "msvc_spectre_libs"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "msvc_spectre_libs_build",
 ]
 
 [[package]]
 name = "msvc_spectre_libs_build"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "cc",
  "ohno 0.5.4",
@@ -3557,7 +3567,7 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
 name = "multitude"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "alloc_tracker",
  "allocator-api2 0.2.21",
@@ -3578,13 +3588,14 @@ dependencies = [
  "ptr_meta",
  "serde",
  "serde_json",
+ "static_assertions",
  "widestring",
  "zerocopy",
 ]
 
 [[package]]
 name = "multitude_macros"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "multitude_macros_impl",
  "syn 3.0.9",
@@ -3592,7 +3603,7 @@ dependencies = [
 
 [[package]]
 name = "multitude_macros_impl"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "prettyplease 0.3.0",
  "proc-macro2",
@@ -3769,7 +3780,7 @@ dependencies = [
 
 [[package]]
 name = "observed"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "criterion",
  "data_privacy",
@@ -3790,7 +3801,7 @@ dependencies = [
 
 [[package]]
 name = "observed_arty"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloc_tracker",
  "arty",
@@ -3798,7 +3809,7 @@ dependencies = [
  "futures",
  "metabench",
  "observed",
- "ohno 0.5.6",
+ "ohno 0.5.7",
  "static_assertions",
  "testing_aids",
  "thread_aware",
@@ -3806,8 +3817,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "observed_delayed"
+version = "0.1.1"
+dependencies = [
+ "data_privacy",
+ "log",
+ "observed",
+ "observed_destination_core",
+ "observed_destination_file",
+ "observed_destination_memory",
+ "observed_destination_stdout",
+ "observed_otel",
+ "observed_testing",
+ "ohno 0.5.4",
+ "opentelemetry_sdk",
+ "performables",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thread_aware",
+ "tick",
+]
+
+[[package]]
 name = "observed_destination_core"
-version = "0.29.4"
+version = "0.29.5"
 dependencies = [
  "jiff",
  "log",
@@ -3820,7 +3854,7 @@ dependencies = [
 
 [[package]]
 name = "observed_destination_file"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bon",
  "fakeable",
@@ -3838,7 +3872,7 @@ dependencies = [
 
 [[package]]
 name = "observed_destination_memory"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bon",
  "derive_more",
@@ -3851,7 +3885,7 @@ dependencies = [
 
 [[package]]
 name = "observed_destination_stdout"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "bon",
  "derive_more",
@@ -3865,14 +3899,14 @@ dependencies = [
 
 [[package]]
 name = "observed_macros"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "observed_macros_impl",
 ]
 
 [[package]]
 name = "observed_macros_impl"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "criterion",
  "insta",
@@ -3886,7 +3920,7 @@ dependencies = [
 
 [[package]]
 name = "observed_otel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "criterion",
  "data_privacy",
@@ -3922,14 +3956,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "observed_tracing"
+version = "0.1.1"
+dependencies = [
+ "criterion",
+ "ctor",
+ "data_privacy",
+ "gungraun",
+ "log",
+ "metabench",
+ "observed",
+ "observed_delayed",
+ "observed_destination_memory",
+ "observed_otel",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "performables",
+ "smallvec",
+ "testing_aids",
+ "tick",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "observed_utils"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "arrayvec",
  "const-hex",
  "data_privacy",
  "observed",
  "opentelemetry",
+]
+
+[[package]]
+name = "offspring"
+version = "0.1.1"
+dependencies = [
+ "nix 0.32.0",
+ "ohno 0.5.4",
+ "process-wrap",
+ "tick",
 ]
 
 [[package]]
@@ -3944,11 +4012,11 @@ dependencies = [
 
 [[package]]
 name = "ohno"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "futures",
  "insta",
- "ohno_macros 0.5.6",
+ "ohno_macros 0.5.7",
  "regex",
  "testing_aids",
  "tokio",
@@ -3966,9 +4034,9 @@ dependencies = [
 
 [[package]]
 name = "ohno_macros"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
- "ohno_macros_impl 0.5.6",
+ "ohno_macros_impl 0.5.7",
  "proc-macro2",
  "syn 3.0.9",
 ]
@@ -3986,7 +4054,7 @@ dependencies = [
 
 [[package]]
 name = "ohno_macros_impl"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "insta",
  "proc-macro2",
@@ -4243,26 +4311,38 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "performables"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "alloc_tracker",
- "criterion",
+ "bolero",
  "derive_more",
  "futures-core",
  "futures-sink",
  "libc",
  "loom",
- "many_cpus",
- "metabench",
  "seismograph",
  "seismograph_protocol",
  "serde",
+ "serial_test",
  "static_assertions",
  "testing_aids",
  "thread_aware",
  "thread_aware_core",
  "tokio",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "performables_benches"
+version = "0.0.0"
+dependencies = [
+ "criterion",
+ "many_cpus",
+ "metabench",
+ "performables",
+ "seismograph",
+ "thread_aware",
+ "tokio",
 ]
 
 [[package]]
@@ -4307,9 +4387,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -4329,7 +4409,7 @@ dependencies = [
 
 [[package]]
 name = "plurality"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "alloc_tracker",
  "allocator-api2 0.4.0",
@@ -4508,8 +4588,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "process-wrap"
+version = "11.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a09c5e166b18572c1a5a18ba88b6626bb6c869fb63f1f20da7246b173e9e140"
+dependencies = [
+ "indexmap",
+ "nix 0.32.0",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "process_health"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arc-swap",
  "data_privacy",
@@ -4726,7 +4817,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rallocator"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "criterion",
  "libc",
@@ -4889,7 +4980,7 @@ dependencies = [
 
 [[package]]
 name = "recoverable"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "insta",
  "ohno 0.5.4",
@@ -4952,7 +5043,7 @@ checksum = "ba39f3699c378cd8970968dcbff9c43159ea4cfbd88d43c00b22f2ef10a435d2"
 
 [[package]]
 name = "rest_over_grpc"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "axum-core",
  "base64 0.23.1",
@@ -5061,7 +5152,7 @@ checksum = "afab94fb28594581f62d981211a9a4d53cc8130bbcbbb89a0440d9b8e81a7746"
 
 [[package]]
 name = "routerama"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "alloc_tracker",
  "argh",
@@ -5087,7 +5178,7 @@ dependencies = [
 
 [[package]]
 name = "routerama_build"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "criterion",
  "http_path_template",
@@ -5102,7 +5193,7 @@ dependencies = [
 
 [[package]]
 name = "routerama_macros"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "routerama_build",
 ]
@@ -5295,7 +5386,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "seatbelt"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "alloc_tracker",
  "benchmarking",
@@ -5326,7 +5417,7 @@ dependencies = [
 
 [[package]]
 name = "seatbelt_http"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "futures",
  "http",
@@ -5363,7 +5454,7 @@ dependencies = [
 
 [[package]]
 name = "seismograph"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "backtrace",
  "derive_more",
@@ -5382,7 +5473,7 @@ dependencies = [
 
 [[package]]
 name = "seismograph_cli"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "clap",
  "crossterm",
@@ -5401,14 +5492,14 @@ dependencies = [
 
 [[package]]
 name = "seismograph_io"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "seismograph",
 ]
 
 [[package]]
 name = "seismograph_model"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "criterion",
  "foldhash 0.2.0",
@@ -5424,7 +5515,7 @@ dependencies = [
 
 [[package]]
 name = "seismograph_protocol"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
@@ -5434,14 +5525,14 @@ dependencies = [
 
 [[package]]
 name = "seismograph_rallocator"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "seismograph",
 ]
 
 [[package]]
 name = "seismograph_runtime"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "postcard",
  "seismograph",
@@ -5678,15 +5769,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spin"
-version = "0.9.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
-dependencies = [
- "lock_api 0.4.14",
-]
-
-[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5841,7 +5923,7 @@ dependencies = [
 
 [[package]]
 name = "templated_uri"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "criterion",
  "data_privacy",
@@ -5858,14 +5940,14 @@ dependencies = [
 
 [[package]]
 name = "templated_uri_macros"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "templated_uri_macros_impl",
 ]
 
 [[package]]
 name = "templated_uri_macros_impl"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "chumsky",
  "darling",
@@ -5932,7 +6014,7 @@ dependencies = [
 
 [[package]]
 name = "thread_aware"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "futures",
  "thread_aware_core",
@@ -5952,14 +6034,14 @@ dependencies = [
 
 [[package]]
 name = "thread_aware_core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "static_assertions",
 ]
 
 [[package]]
 name = "thread_aware_macros"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "syn 3.0.9",
  "thread_aware_macros_impl",
@@ -5967,7 +6049,7 @@ dependencies = [
 
 [[package]]
 name = "thread_aware_macros_impl"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "insta",
  "proc-macro2",
@@ -5987,14 +6069,12 @@ dependencies = [
 
 [[package]]
 name = "tick"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "alloc_tracker",
- "criterion",
  "futures",
  "jiff",
  "libc",
- "metabench",
  "ohno 0.5.4",
  "performables",
  "pin-project-lite",
@@ -6003,6 +6083,15 @@ dependencies = [
  "thread_aware",
  "tokio",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "tick_benches"
+version = "0.0.0"
+dependencies = [
+ "criterion",
+ "metabench",
+ "tick",
 ]
 
 [[package]]
@@ -6478,7 +6567,7 @@ checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
 name = "uniflight"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "ahash",
  "async-once-cell",
@@ -6768,8 +6857,8 @@ version = "0.62.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
 dependencies = [
- "windows-implement",
- "windows-interface",
+ "windows-implement 0.60.2",
+ "windows-interface 0.59.3",
  "windows-link 0.2.1",
  "windows-result 0.4.1",
  "windows-strings 0.5.1",
@@ -6781,6 +6870,8 @@ version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27abecb0bac0f1602c4e0d0c885aca58e9a2a25d852135b96e4d0f9daf989aac"
 dependencies = [
+ "windows-implement 0.101.0",
+ "windows-interface 0.101.0",
  "windows-link 0.101.0",
  "windows-result 0.101.0",
  "windows-strings 0.101.0",
@@ -6794,7 +6885,7 @@ checksum = "e1d6f90251fe18a279739e78025bd6ddc52a7e22f921070ccdc67dde84c605cb"
 dependencies = [
  "windows-core 0.62.2",
  "windows-link 0.2.1",
- "windows-threading",
+ "windows-threading 0.2.1",
 ]
 
 [[package]]
@@ -6805,6 +6896,7 @@ checksum = "6c1de418ec955682054a08c9a2925719c76af9408397fd89fc7c2418bd3b2551"
 dependencies = [
  "windows-core 0.101.0",
  "windows-link 0.101.0",
+ "windows-threading 0.101.0",
 ]
 
 [[package]]
@@ -6819,10 +6911,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-implement"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33a7f9008fbe08b219a4d9b2db1ceff71b9ed7f0e02472a3bf2046a2b258f933"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "windows-interface"
 version = "0.59.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "windows-interface"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67d1b654cf5aa8120c8c796fe6c88f0e0407512c341e83ea7bb65b933b596474"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6956,6 +7070,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-threading"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e1e41d72a0564ebe2cbb9487ed918acfc71d541683b84816a424dc3c7939592"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]
