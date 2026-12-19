@@ -18,6 +18,7 @@ use std::time::Duration;
 use anyspawn::Spawner;
 use cachet::{Cache, CacheEntry, CacheTier, InsertOutcome, InsertPolicy, TimeToRefresh};
 use cachet_tier::MockCache;
+use testing_aids::TEST_TIMEOUT;
 use tick::Clock;
 
 #[cfg_attr(miri, ignore)]
@@ -527,13 +528,18 @@ async fn do_refresh_updates_primary_from_fallback() {
     let result = cache.get(&key).await.unwrap();
     assert!(result.is_some());
 
-    // Wait for background refresh to complete
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    // Primary should now have the refreshed value from fallback
-    let refreshed = primary_check.get(&key).await.unwrap();
-    assert!(refreshed.is_some());
-    assert_eq!(*refreshed.unwrap().value(), 99);
+    // Primary should now receive the refreshed value from fallback. Yield to the
+    // background task until it does; the timeout only bounds a failing run.
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            match primary_check.get(&key).await.unwrap() {
+                Some(entry) if *entry.value() == 99 => break,
+                _ => tokio::task::yield_now().await,
+            }
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[cfg_attr(miri, ignore)]
