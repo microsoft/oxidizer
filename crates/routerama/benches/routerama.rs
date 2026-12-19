@@ -27,7 +27,7 @@ use std::hint::black_box;
 use criterion::{BenchmarkId, Criterion};
 use gungraun::{Callgrind, CallgrindMetrics, LibraryBenchmarkConfig};
 use http_path_template::{Grammar, PathTemplate};
-use routerama::__rt::{RawResolver, Route};
+use routerama::__rt::{RawResolver, Route, RouteMatch as _};
 #[cfg(feature = "query")]
 use routerama::query::{FromQuery, ToQuery};
 use routerama::{HttpMethod, RouteTable};
@@ -905,6 +905,164 @@ fn mixed_static_capture_error(router: &MixedScenarioResolver) {
     let _ = black_box(router.resolve("GET", black_box("/numbers/not-a-number")));
 }
 
+fn build_dynamic_mixed_edges(affix_count: usize) -> RawResolver {
+    let mut routes = Vec::with_capacity(affix_count + 2);
+    routes.push(route("Literal", "/items/featured"));
+    routes.push(route("Wildcard", "/items/{id}"));
+    for index in 0..affix_count {
+        routes.push(route(format!("Affix{index:02}"), &format!("/items/pre{index:02}-{{id}}.png")));
+    }
+    let resolver = RawResolver::new(routes);
+    assert_eq!(resolver.resolve("GET", "/items/featured").expect("literal hit").name(), "Literal");
+    assert_eq!(resolver.resolve("GET", "/items/plain").expect("wildcard hit").name(), "Wildcard");
+    resolver
+}
+
+#[inline]
+fn dynamic_mixed_edges_literal(router: &RawResolver) {
+    black_box(router.resolve("GET", black_box("/items/featured")));
+}
+
+#[inline]
+fn dynamic_mixed_edges_wildcard(router: &RawResolver) {
+    black_box(router.resolve("GET", black_box("/items/plain")));
+}
+
+fn build_dynamic_overlapping_affixes() -> RawResolver {
+    let resolver = RawResolver::new([
+        route_with_method("PostA", "POST", "/items/a-{x}.png"),
+        route_with_method("PostAB", "POST", "/items/a-b-{x}.png"),
+        route_with_method("PostAC", "POST", "/items/a-{x}-c.png"),
+        route_with_method("GetFallback", "GET", "/items/{x}.png"),
+    ]);
+    assert_eq!(
+        resolver
+            .resolve("GET", "/items/a-b-c.png")
+            .expect("overlapping affix fallback hit")
+            .name(),
+        "GetFallback"
+    );
+    resolver
+}
+
+#[inline]
+fn dynamic_overlapping_affix_method_fallback(router: &RawResolver) {
+    black_box(router.resolve("GET", black_box("/items/a-b-c.png")));
+}
+
+const HYBRID_PATH_16: &str = "/dyn16/02/03/04/05/06/07/08/09/10/11/12/13/14/15/leaf";
+const HYBRID_PATH_17: &str = "/dyn17/02/03/04/05/06/07/08/09/10/11/12/13/14/15/16/leaf";
+
+#[::routerama::resolver]
+#[derive(Debug)]
+enum HybridNoVerbScenario {
+    #[route(GET, "/health")]
+    Health,
+    DynShallow {
+        name: String,
+    },
+    DynDeep16 {
+        tail: String,
+    },
+    DynDeep17 {
+        tail: String,
+    },
+}
+
+fn build_hybrid_no_verb() -> HybridNoVerbScenarioResolver {
+    let resolver = HybridNoVerbScenario::builder()
+        .add_dyn_shallow(HttpMethod::GET, "/dyn/{name}")
+        .add_dyn_deep16(HttpMethod::GET, "/dyn16/02/03/04/05/06/07/08/09/10/11/12/13/14/15/{tail}")
+        .add_dyn_deep17(HttpMethod::GET, "/dyn17/02/03/04/05/06/07/08/09/10/11/12/13/14/15/16/{tail}")
+        .build()
+        .expect("hybrid no-verb scenario builds");
+    assert!(matches!(resolver.resolve("GET", "/health"), Ok(HybridNoVerbScenario::Health)));
+    assert!(matches!(
+        resolver.resolve("GET", "/dyn/auth"),
+        Ok(HybridNoVerbScenario::DynShallow { .. })
+    ));
+    assert!(matches!(
+        resolver.resolve("GET", HYBRID_PATH_16),
+        Ok(HybridNoVerbScenario::DynDeep16 { .. })
+    ));
+    assert!(matches!(
+        resolver.resolve("GET", HYBRID_PATH_17),
+        Ok(HybridNoVerbScenario::DynDeep17 { .. })
+    ));
+    let _ = resolver.resolve("GET", "/missing/path").expect_err("missing path must not match");
+    assert!(resolver.match_route("GET", "/health").is_some());
+    assert!(resolver.match_route("GET", "/dyn/auth").is_some());
+    assert!(resolver.match_route("GET", HYBRID_PATH_16).is_some());
+    assert!(resolver.match_route("GET", HYBRID_PATH_17).is_some());
+    assert!(resolver.match_route("GET", "/missing/path").is_none());
+    resolver
+}
+
+#[::routerama::resolver]
+#[derive(Debug)]
+enum HybridWithVerbScenario {
+    #[route(GET, "/health")]
+    Health,
+    #[route(POST, "/items/{id}:archive")]
+    Archive {
+        id: String,
+    },
+    DynVerb {
+        name: String,
+    },
+    DynDeep17 {
+        tail: String,
+    },
+}
+
+fn build_hybrid_with_verb() -> HybridWithVerbScenarioResolver {
+    let resolver = HybridWithVerbScenario::builder()
+        .add_dyn_verb(HttpMethod::POST, "/dyn/{name}:run")
+        .add_dyn_deep17(HttpMethod::GET, "/dyn17/02/03/04/05/06/07/08/09/10/11/12/13/14/15/16/{tail}")
+        .build()
+        .expect("hybrid with-verb scenario builds");
+    assert!(matches!(
+        resolver.resolve("POST", "/items/42:archive"),
+        Ok(HybridWithVerbScenario::Archive { .. })
+    ));
+    assert!(matches!(
+        resolver.resolve("POST", "/dyn/auth:run"),
+        Ok(HybridWithVerbScenario::DynVerb { .. })
+    ));
+    assert!(matches!(
+        resolver.resolve("GET", HYBRID_PATH_17),
+        Ok(HybridWithVerbScenario::DynDeep17 { .. })
+    ));
+    let _ = resolver
+        .resolve("POST", "/missing/path:run")
+        .expect_err("missing verb path must not match");
+    assert!(resolver.match_route("POST", "/items/42:archive").is_some());
+    assert!(resolver.match_route("POST", "/dyn/auth:run").is_some());
+    assert!(resolver.match_route("GET", HYBRID_PATH_17).is_some());
+    assert!(resolver.match_route("POST", "/missing/path:run").is_none());
+    resolver
+}
+
+#[inline]
+fn hybrid_no_verb_resolve(router: &HybridNoVerbScenarioResolver, path: &str) {
+    let _ = black_box(router.resolve("GET", black_box(path)));
+}
+
+#[inline]
+fn hybrid_no_verb_match_route(router: &HybridNoVerbScenarioResolver, path: &str) {
+    let _ = black_box(router.match_route("GET", black_box(path)));
+}
+
+#[inline]
+fn hybrid_with_verb_resolve(router: &HybridWithVerbScenarioResolver, method: &str, path: &str) {
+    let _ = black_box(router.resolve(method, black_box(path)));
+}
+
+#[inline]
+fn hybrid_with_verb_match_route(router: &HybridWithVerbScenarioResolver, method: &str, path: &str) {
+    let _ = black_box(router.match_route(method, black_box(path)));
+}
+
 #[cfg(feature = "query")]
 mod query_support {
     use super::*;
@@ -1332,6 +1490,93 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         bencher.iter(|| mixed_static_capture_error(&mixed));
     });
     dispatch.finish();
+
+    let mixed_edges_0 = build_dynamic_mixed_edges(0);
+    let mixed_edges_4 = build_dynamic_mixed_edges(4);
+    let mixed_edges_16 = build_dynamic_mixed_edges(16);
+    let overlapping_affixes = build_dynamic_overlapping_affixes();
+    let mut mixed_edges = criterion.benchmark_group("routerama_dynamic/mixed_edges");
+    mixed_edges.bench_function(BenchmarkId::new("literal_0_affixes", "run"), |bencher| {
+        bencher.iter(|| dynamic_mixed_edges_literal(&mixed_edges_0));
+    });
+    mixed_edges.bench_function(BenchmarkId::new("literal_4_affixes", "run"), |bencher| {
+        bencher.iter(|| dynamic_mixed_edges_literal(&mixed_edges_4));
+    });
+    mixed_edges.bench_function(BenchmarkId::new("literal_16_affixes", "run"), |bencher| {
+        bencher.iter(|| dynamic_mixed_edges_literal(&mixed_edges_16));
+    });
+    mixed_edges.bench_function(BenchmarkId::new("wildcard_0_affixes", "run"), |bencher| {
+        bencher.iter(|| dynamic_mixed_edges_wildcard(&mixed_edges_0));
+    });
+    mixed_edges.bench_function(BenchmarkId::new("wildcard_4_affixes", "run"), |bencher| {
+        bencher.iter(|| dynamic_mixed_edges_wildcard(&mixed_edges_4));
+    });
+    mixed_edges.bench_function(BenchmarkId::new("wildcard_16_affixes", "run"), |bencher| {
+        bencher.iter(|| dynamic_mixed_edges_wildcard(&mixed_edges_16));
+    });
+    mixed_edges.bench_function(BenchmarkId::new("overlapping_affix_method_fallback", "run"), |bencher| {
+        bencher.iter(|| dynamic_overlapping_affix_method_fallback(&overlapping_affixes));
+    });
+    mixed_edges.finish();
+
+    let hybrid_no_verb = build_hybrid_no_verb();
+    let hybrid_with_verb = build_hybrid_with_verb();
+    let mut hybrid = criterion.benchmark_group("routerama_mixed/hybrid");
+    hybrid.bench_function(BenchmarkId::new("no_verb_resolve_static_hit", "run"), |bencher| {
+        bencher.iter(|| hybrid_no_verb_resolve(&hybrid_no_verb, "/health"));
+    });
+    hybrid.bench_function(BenchmarkId::new("no_verb_resolve_dynamic_shallow", "run"), |bencher| {
+        bencher.iter(|| hybrid_no_verb_resolve(&hybrid_no_verb, "/dyn/auth"));
+    });
+    hybrid.bench_function(BenchmarkId::new("no_verb_resolve_dynamic_16", "run"), |bencher| {
+        bencher.iter(|| hybrid_no_verb_resolve(&hybrid_no_verb, HYBRID_PATH_16));
+    });
+    hybrid.bench_function(BenchmarkId::new("no_verb_resolve_dynamic_17", "run"), |bencher| {
+        bencher.iter(|| hybrid_no_verb_resolve(&hybrid_no_verb, HYBRID_PATH_17));
+    });
+    hybrid.bench_function(BenchmarkId::new("no_verb_resolve_miss", "run"), |bencher| {
+        bencher.iter(|| hybrid_no_verb_resolve(&hybrid_no_verb, "/missing/path"));
+    });
+    hybrid.bench_function(BenchmarkId::new("no_verb_match_route_static_hit", "run"), |bencher| {
+        bencher.iter(|| hybrid_no_verb_match_route(&hybrid_no_verb, "/health"));
+    });
+    hybrid.bench_function(BenchmarkId::new("no_verb_match_route_dynamic_shallow", "run"), |bencher| {
+        bencher.iter(|| hybrid_no_verb_match_route(&hybrid_no_verb, "/dyn/auth"));
+    });
+    hybrid.bench_function(BenchmarkId::new("no_verb_match_route_dynamic_16", "run"), |bencher| {
+        bencher.iter(|| hybrid_no_verb_match_route(&hybrid_no_verb, HYBRID_PATH_16));
+    });
+    hybrid.bench_function(BenchmarkId::new("no_verb_match_route_dynamic_17", "run"), |bencher| {
+        bencher.iter(|| hybrid_no_verb_match_route(&hybrid_no_verb, HYBRID_PATH_17));
+    });
+    hybrid.bench_function(BenchmarkId::new("no_verb_match_route_miss", "run"), |bencher| {
+        bencher.iter(|| hybrid_no_verb_match_route(&hybrid_no_verb, "/missing/path"));
+    });
+    hybrid.bench_function(BenchmarkId::new("with_verb_resolve_static_hit", "run"), |bencher| {
+        bencher.iter(|| hybrid_with_verb_resolve(&hybrid_with_verb, "POST", "/items/42:archive"));
+    });
+    hybrid.bench_function(BenchmarkId::new("with_verb_resolve_dynamic_hit", "run"), |bencher| {
+        bencher.iter(|| hybrid_with_verb_resolve(&hybrid_with_verb, "POST", "/dyn/auth:run"));
+    });
+    hybrid.bench_function(BenchmarkId::new("with_verb_resolve_dynamic_17", "run"), |bencher| {
+        bencher.iter(|| hybrid_with_verb_resolve(&hybrid_with_verb, "GET", HYBRID_PATH_17));
+    });
+    hybrid.bench_function(BenchmarkId::new("with_verb_resolve_miss", "run"), |bencher| {
+        bencher.iter(|| hybrid_with_verb_resolve(&hybrid_with_verb, "POST", "/missing/path:run"));
+    });
+    hybrid.bench_function(BenchmarkId::new("with_verb_match_route_static_hit", "run"), |bencher| {
+        bencher.iter(|| hybrid_with_verb_match_route(&hybrid_with_verb, "POST", "/items/42:archive"));
+    });
+    hybrid.bench_function(BenchmarkId::new("with_verb_match_route_dynamic_hit", "run"), |bencher| {
+        bencher.iter(|| hybrid_with_verb_match_route(&hybrid_with_verb, "POST", "/dyn/auth:run"));
+    });
+    hybrid.bench_function(BenchmarkId::new("with_verb_match_route_dynamic_17", "run"), |bencher| {
+        bencher.iter(|| hybrid_with_verb_match_route(&hybrid_with_verb, "GET", HYBRID_PATH_17));
+    });
+    hybrid.bench_function(BenchmarkId::new("with_verb_match_route_miss", "run"), |bencher| {
+        bencher.iter(|| hybrid_with_verb_match_route(&hybrid_with_verb, "POST", "/missing/path:run"));
+    });
+    hybrid.finish();
 
     #[cfg(feature = "query")]
     query_criterion_benchmarks(criterion);
@@ -2009,6 +2254,249 @@ fn routerama_mixed_dispatch_static_capture_error(router: MixedScenarioResolver) 
     router
 }
 
+#[metabench::benchmark(ROUTERAMA_DYNAMIC_MIXED_EDGES_LITERAL_0, "routerama_dynamic/mixed_edges", "literal_0_affixes")]
+#[bench::run(build_dynamic_mixed_edges(0))]
+fn routerama_dynamic_mixed_edges_literal_0(router: RawResolver) -> RawResolver {
+    dynamic_mixed_edges_literal(&router);
+    router
+}
+
+#[metabench::benchmark(ROUTERAMA_DYNAMIC_MIXED_EDGES_LITERAL_4, "routerama_dynamic/mixed_edges", "literal_4_affixes")]
+#[bench::run(build_dynamic_mixed_edges(4))]
+fn routerama_dynamic_mixed_edges_literal_4(router: RawResolver) -> RawResolver {
+    dynamic_mixed_edges_literal(&router);
+    router
+}
+
+#[metabench::benchmark(ROUTERAMA_DYNAMIC_MIXED_EDGES_LITERAL_16, "routerama_dynamic/mixed_edges", "literal_16_affixes")]
+#[bench::run(build_dynamic_mixed_edges(16))]
+fn routerama_dynamic_mixed_edges_literal_16(router: RawResolver) -> RawResolver {
+    dynamic_mixed_edges_literal(&router);
+    router
+}
+
+#[metabench::benchmark(ROUTERAMA_DYNAMIC_MIXED_EDGES_WILDCARD_0, "routerama_dynamic/mixed_edges", "wildcard_0_affixes")]
+#[bench::run(build_dynamic_mixed_edges(0))]
+fn routerama_dynamic_mixed_edges_wildcard_0(router: RawResolver) -> RawResolver {
+    dynamic_mixed_edges_wildcard(&router);
+    router
+}
+
+#[metabench::benchmark(ROUTERAMA_DYNAMIC_MIXED_EDGES_WILDCARD_4, "routerama_dynamic/mixed_edges", "wildcard_4_affixes")]
+#[bench::run(build_dynamic_mixed_edges(4))]
+fn routerama_dynamic_mixed_edges_wildcard_4(router: RawResolver) -> RawResolver {
+    dynamic_mixed_edges_wildcard(&router);
+    router
+}
+
+#[metabench::benchmark(ROUTERAMA_DYNAMIC_MIXED_EDGES_WILDCARD_16, "routerama_dynamic/mixed_edges", "wildcard_16_affixes")]
+#[bench::run(build_dynamic_mixed_edges(16))]
+fn routerama_dynamic_mixed_edges_wildcard_16(router: RawResolver) -> RawResolver {
+    dynamic_mixed_edges_wildcard(&router);
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_DYNAMIC_MIXED_EDGES_OVERLAPPING_FALLBACK,
+    "routerama_dynamic/mixed_edges",
+    "overlapping_affix_method_fallback"
+)]
+#[bench::run(build_dynamic_overlapping_affixes())]
+fn routerama_dynamic_mixed_edges_overlapping_fallback(router: RawResolver) -> RawResolver {
+    dynamic_overlapping_affix_method_fallback(&router);
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_STATIC_HIT,
+    "routerama_mixed/hybrid",
+    "no_verb_resolve_static_hit"
+)]
+#[bench::run(build_hybrid_no_verb())]
+fn routerama_mixed_hybrid_no_verb_resolve_static_hit(router: HybridNoVerbScenarioResolver) -> HybridNoVerbScenarioResolver {
+    hybrid_no_verb_resolve(&router, "/health");
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_DYNAMIC_SHALLOW,
+    "routerama_mixed/hybrid",
+    "no_verb_resolve_dynamic_shallow"
+)]
+#[bench::run(build_hybrid_no_verb())]
+fn routerama_mixed_hybrid_no_verb_resolve_dynamic_shallow(router: HybridNoVerbScenarioResolver) -> HybridNoVerbScenarioResolver {
+    hybrid_no_verb_resolve(&router, "/dyn/auth");
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_DYNAMIC_16,
+    "routerama_mixed/hybrid",
+    "no_verb_resolve_dynamic_16"
+)]
+#[bench::run(build_hybrid_no_verb())]
+fn routerama_mixed_hybrid_no_verb_resolve_dynamic_16(router: HybridNoVerbScenarioResolver) -> HybridNoVerbScenarioResolver {
+    hybrid_no_verb_resolve(&router, HYBRID_PATH_16);
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_DYNAMIC_17,
+    "routerama_mixed/hybrid",
+    "no_verb_resolve_dynamic_17"
+)]
+#[bench::run(build_hybrid_no_verb())]
+fn routerama_mixed_hybrid_no_verb_resolve_dynamic_17(router: HybridNoVerbScenarioResolver) -> HybridNoVerbScenarioResolver {
+    hybrid_no_verb_resolve(&router, HYBRID_PATH_17);
+    router
+}
+
+#[metabench::benchmark(ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_MISS, "routerama_mixed/hybrid", "no_verb_resolve_miss")]
+#[bench::run(build_hybrid_no_verb())]
+fn routerama_mixed_hybrid_no_verb_resolve_miss(router: HybridNoVerbScenarioResolver) -> HybridNoVerbScenarioResolver {
+    hybrid_no_verb_resolve(&router, "/missing/path");
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_STATIC_HIT,
+    "routerama_mixed/hybrid",
+    "no_verb_match_route_static_hit"
+)]
+#[bench::run(build_hybrid_no_verb())]
+fn routerama_mixed_hybrid_no_verb_match_route_static_hit(router: HybridNoVerbScenarioResolver) -> HybridNoVerbScenarioResolver {
+    hybrid_no_verb_match_route(&router, "/health");
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_DYNAMIC_SHALLOW,
+    "routerama_mixed/hybrid",
+    "no_verb_match_route_dynamic_shallow"
+)]
+#[bench::run(build_hybrid_no_verb())]
+fn routerama_mixed_hybrid_no_verb_match_route_dynamic_shallow(router: HybridNoVerbScenarioResolver) -> HybridNoVerbScenarioResolver {
+    hybrid_no_verb_match_route(&router, "/dyn/auth");
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_DYNAMIC_16,
+    "routerama_mixed/hybrid",
+    "no_verb_match_route_dynamic_16"
+)]
+#[bench::run(build_hybrid_no_verb())]
+fn routerama_mixed_hybrid_no_verb_match_route_dynamic_16(router: HybridNoVerbScenarioResolver) -> HybridNoVerbScenarioResolver {
+    hybrid_no_verb_match_route(&router, HYBRID_PATH_16);
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_DYNAMIC_17,
+    "routerama_mixed/hybrid",
+    "no_verb_match_route_dynamic_17"
+)]
+#[bench::run(build_hybrid_no_verb())]
+fn routerama_mixed_hybrid_no_verb_match_route_dynamic_17(router: HybridNoVerbScenarioResolver) -> HybridNoVerbScenarioResolver {
+    hybrid_no_verb_match_route(&router, HYBRID_PATH_17);
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_MISS,
+    "routerama_mixed/hybrid",
+    "no_verb_match_route_miss"
+)]
+#[bench::run(build_hybrid_no_verb())]
+fn routerama_mixed_hybrid_no_verb_match_route_miss(router: HybridNoVerbScenarioResolver) -> HybridNoVerbScenarioResolver {
+    hybrid_no_verb_match_route(&router, "/missing/path");
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_STATIC_HIT,
+    "routerama_mixed/hybrid",
+    "with_verb_resolve_static_hit"
+)]
+#[bench::run(build_hybrid_with_verb())]
+fn routerama_mixed_hybrid_with_verb_resolve_static_hit(router: HybridWithVerbScenarioResolver) -> HybridWithVerbScenarioResolver {
+    hybrid_with_verb_resolve(&router, "POST", "/items/42:archive");
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_DYNAMIC_HIT,
+    "routerama_mixed/hybrid",
+    "with_verb_resolve_dynamic_hit"
+)]
+#[bench::run(build_hybrid_with_verb())]
+fn routerama_mixed_hybrid_with_verb_resolve_dynamic_hit(router: HybridWithVerbScenarioResolver) -> HybridWithVerbScenarioResolver {
+    hybrid_with_verb_resolve(&router, "POST", "/dyn/auth:run");
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_DYNAMIC_17,
+    "routerama_mixed/hybrid",
+    "with_verb_resolve_dynamic_17"
+)]
+#[bench::run(build_hybrid_with_verb())]
+fn routerama_mixed_hybrid_with_verb_resolve_dynamic_17(router: HybridWithVerbScenarioResolver) -> HybridWithVerbScenarioResolver {
+    hybrid_with_verb_resolve(&router, "GET", HYBRID_PATH_17);
+    router
+}
+
+#[metabench::benchmark(ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_MISS, "routerama_mixed/hybrid", "with_verb_resolve_miss")]
+#[bench::run(build_hybrid_with_verb())]
+fn routerama_mixed_hybrid_with_verb_resolve_miss(router: HybridWithVerbScenarioResolver) -> HybridWithVerbScenarioResolver {
+    hybrid_with_verb_resolve(&router, "POST", "/missing/path:run");
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_STATIC_HIT,
+    "routerama_mixed/hybrid",
+    "with_verb_match_route_static_hit"
+)]
+#[bench::run(build_hybrid_with_verb())]
+fn routerama_mixed_hybrid_with_verb_match_route_static_hit(router: HybridWithVerbScenarioResolver) -> HybridWithVerbScenarioResolver {
+    hybrid_with_verb_match_route(&router, "POST", "/items/42:archive");
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_DYNAMIC_HIT,
+    "routerama_mixed/hybrid",
+    "with_verb_match_route_dynamic_hit"
+)]
+#[bench::run(build_hybrid_with_verb())]
+fn routerama_mixed_hybrid_with_verb_match_route_dynamic_hit(router: HybridWithVerbScenarioResolver) -> HybridWithVerbScenarioResolver {
+    hybrid_with_verb_match_route(&router, "POST", "/dyn/auth:run");
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_DYNAMIC_17,
+    "routerama_mixed/hybrid",
+    "with_verb_match_route_dynamic_17"
+)]
+#[bench::run(build_hybrid_with_verb())]
+fn routerama_mixed_hybrid_with_verb_match_route_dynamic_17(router: HybridWithVerbScenarioResolver) -> HybridWithVerbScenarioResolver {
+    hybrid_with_verb_match_route(&router, "GET", HYBRID_PATH_17);
+    router
+}
+
+#[metabench::benchmark(
+    ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_MISS,
+    "routerama_mixed/hybrid",
+    "with_verb_match_route_miss"
+)]
+#[bench::run(build_hybrid_with_verb())]
+fn routerama_mixed_hybrid_with_verb_match_route_miss(router: HybridWithVerbScenarioResolver) -> HybridWithVerbScenarioResolver {
+    hybrid_with_verb_match_route(&router, "POST", "/missing/path:run");
+    router
+}
+
 #[cfg(feature = "query")]
 #[metabench::benchmark(ROUTERAMA_QUERY_PARSE_COMMON_ROUTERAMA, "routerama_query/parse_common", "routerama")]
 fn routerama_query_parse_common_routerama() {
@@ -2251,6 +2739,13 @@ metabench::main!(
                 ROUTERAMA_ROUTE_TABLE_DYNAMIC_MATCH_ROUTE_5_CAPTURES,
                 ROUTERAMA_ROUTE_TABLE_DYNAMIC_MATCH_ROUTE_16_SEGMENTS,
                 ROUTERAMA_ROUTE_TABLE_DYNAMIC_MATCH_ROUTE_17_SEGMENTS,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_LITERAL_0,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_LITERAL_4,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_LITERAL_16,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_WILDCARD_0,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_WILDCARD_4,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_WILDCARD_16,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_OVERLAPPING_FALLBACK,
             ],
             gungraun_config = callgrind_branch_cache_config(),
         },
@@ -2260,6 +2755,24 @@ metabench::main!(
                 ROUTERAMA_MIXED_DISPATCH_DYNAMIC_FALLBACK_HIT,
                 ROUTERAMA_MIXED_DISPATCH_COMPLETE_MISS,
                 ROUTERAMA_MIXED_DISPATCH_STATIC_CAPTURE_ERROR,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_STATIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_DYNAMIC_SHALLOW,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_DYNAMIC_16,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_DYNAMIC_17,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_MISS,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_STATIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_DYNAMIC_SHALLOW,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_DYNAMIC_16,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_DYNAMIC_17,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_MISS,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_STATIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_DYNAMIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_DYNAMIC_17,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_MISS,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_STATIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_DYNAMIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_DYNAMIC_17,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_MISS,
             ],
             gungraun_config = callgrind_branch_cache_config(),
         },
@@ -2376,6 +2889,13 @@ metabench::main!(
                 ROUTERAMA_ROUTE_TABLE_DYNAMIC_MATCH_ROUTE_5_CAPTURES,
                 ROUTERAMA_ROUTE_TABLE_DYNAMIC_MATCH_ROUTE_16_SEGMENTS,
                 ROUTERAMA_ROUTE_TABLE_DYNAMIC_MATCH_ROUTE_17_SEGMENTS,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_LITERAL_0,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_LITERAL_4,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_LITERAL_16,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_WILDCARD_0,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_WILDCARD_4,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_WILDCARD_16,
+                ROUTERAMA_DYNAMIC_MIXED_EDGES_OVERLAPPING_FALLBACK,
             ],
             gungraun_config = callgrind_branch_cache_config(),
         },
@@ -2385,6 +2905,24 @@ metabench::main!(
                 ROUTERAMA_MIXED_DISPATCH_DYNAMIC_FALLBACK_HIT,
                 ROUTERAMA_MIXED_DISPATCH_COMPLETE_MISS,
                 ROUTERAMA_MIXED_DISPATCH_STATIC_CAPTURE_ERROR,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_STATIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_DYNAMIC_SHALLOW,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_DYNAMIC_16,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_DYNAMIC_17,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_RESOLVE_MISS,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_STATIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_DYNAMIC_SHALLOW,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_DYNAMIC_16,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_DYNAMIC_17,
+                ROUTERAMA_MIXED_HYBRID_NO_VERB_MATCH_ROUTE_MISS,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_STATIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_DYNAMIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_DYNAMIC_17,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_RESOLVE_MISS,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_STATIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_DYNAMIC_HIT,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_DYNAMIC_17,
+                ROUTERAMA_MIXED_HYBRID_WITH_VERB_MATCH_ROUTE_MISS,
             ],
             gungraun_config = callgrind_branch_cache_config(),
         },

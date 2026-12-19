@@ -149,16 +149,16 @@ struct Output<T> {
     unsigned: usize,
 }
 
-struct RejectAfter {
+struct BudgetWriter {
     output: String,
-    remaining: usize,
+    remaining_bytes: usize,
 }
-impl Write for RejectAfter {
+impl Write for BudgetWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        if self.remaining == 0 {
+        if s.len() > self.remaining_bytes {
             return Err(fmt::Error);
         }
-        self.remaining -= 1;
+        self.remaining_bytes -= s.len();
         self.output.push_str(s);
         Ok(())
     }
@@ -197,15 +197,35 @@ fn query_streaming_encoding_and_failures() {
         error.to_string(),
         "query production failed: encoded output exceeds the configured length limit for parameter `unsigned`"
     );
-    for remaining in 0..21 {
-        let mut writer = RejectAfter {
-            output: String::new(),
-            remaining,
-        };
-        let error = output.write_query(&mut writer).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Output);
-        assert!(error.parameter().is_some());
+    // Inject writer failure at every byte budget across all four encoded fields
+    // ("value=a%2F%C3%A9+%2Bz", "&flag=false", "&signed=-17", "&unsigned=23")
+    // and assert exact field attribution regardless of how writes are chunked.
+    let field_ranges = [
+        (0..21, "value"),
+        (21..32, "flag"),
+        (32..43, "signed"),
+        (43..expected.len(), "unsigned"),
+    ];
+    for (range, field_name) in field_ranges {
+        for budget in range {
+            let mut writer = BudgetWriter {
+                output: String::new(),
+                remaining_bytes: budget,
+            };
+            let error = output.write_query(&mut writer).unwrap_err();
+            assert_eq!(
+                (error.kind(), error.parameter(), error.pair_offset()),
+                (ErrorKind::Output, Some(field_name), None),
+                "byte budget {budget} should fail while encoding `{field_name}`"
+            );
+        }
     }
+    let mut exact = BudgetWriter {
+        output: String::new(),
+        remaining_bytes: expected.len(),
+    };
+    output.write_query(&mut exact).unwrap();
+    assert_eq!(exact.output, expected);
 
     let error = Output {
         value: Fails,
@@ -313,18 +333,45 @@ struct Flattened {
     #[query(flatten)]
     right: Right,
 }
-#[derive(Debug, FromQuery)]
+#[derive(Debug, FromQuery, ToQuery)]
 struct Ambiguous {
     #[query(flatten)]
     first: Left,
     #[query(flatten)]
     second: Left,
 }
-#[derive(Debug, FromQuery)]
+#[derive(Debug, FromQuery, ToQuery)]
 struct DirectAmbiguous {
     left: u32,
     #[query(flatten)]
     nested: Left,
+}
+
+#[derive(Debug, PartialEq, Eq, FromQuery, ToQuery)]
+struct ChildWithAliasLeft {
+    #[query(alias = "left")]
+    nested: Option<u32>,
+}
+
+#[derive(Debug, PartialEq, Eq, FromQuery, ToQuery)]
+struct OuterCanonicalCollidesWithChildAlias {
+    #[query(alias = "root")]
+    left: u32,
+    #[query(flatten)]
+    child: ChildWithAliasLeft,
+}
+
+#[derive(Debug, PartialEq, Eq, FromQuery, ToQuery)]
+struct ChildCanonicalNested {
+    nested: Option<u32>,
+}
+
+#[derive(Debug, PartialEq, Eq, FromQuery, ToQuery)]
+struct OuterAliasCollidesWithChildCanonical {
+    #[query(alias = "nested")]
+    left: u32,
+    #[query(flatten)]
+    child: ChildCanonicalNested,
 }
 
 #[test]
@@ -352,16 +399,198 @@ fn flatten_dispatch_claims_and_ambiguity() {
     }
     let empty = Ambiguous::from_query("").unwrap();
     assert_eq!((empty.first.left, empty.second.left), (None, None));
+    assert_eq!(empty.to_query_string().unwrap_err().kind(), ErrorKind::AmbiguousParameter);
+
+    let via_alias = OuterCanonicalCollidesWithChildAlias::from_query("root=7").unwrap();
+    assert_eq!(
+        via_alias,
+        OuterCanonicalCollidesWithChildAlias {
+            left: 7,
+            child: ChildWithAliasLeft { nested: None },
+        }
+    );
+    let mut output = String::new();
+    let error = via_alias.write_query(&mut output).unwrap_err();
+    assert!(output.is_empty(), "ambiguous schema must fail before writing output: {output:?}");
+    assert_eq!(
+        (error.kind(), error.pair_offset(), error.parameter()),
+        (ErrorKind::AmbiguousParameter, None, Some("left"))
+    );
+
+    let reverse = OuterAliasCollidesWithChildCanonical {
+        left: 7,
+        child: ChildCanonicalNested { nested: None },
+    };
+    let error = reverse.to_query_string().unwrap_err();
+    assert_eq!(
+        (error.kind(), error.pair_offset(), error.parameter()),
+        (ErrorKind::AmbiguousParameter, None, Some("nested"))
+    );
+
     let direct = DirectAmbiguous {
         left: 7,
         nested: Left { left: None },
     };
-    assert_eq!((direct.left, direct.nested.left), (7, None));
+    let error = direct.to_query_string().unwrap_err();
+    assert_eq!(
+        (error.kind(), error.pair_offset(), error.parameter()),
+        (ErrorKind::AmbiguousParameter, None, Some("left"))
+    );
+
     let error = Flattened::from_query("root=value&right=bad").unwrap_err();
     assert_eq!(
         (error.kind(), error.pair_offset(), error.parameter()),
         (ErrorKind::InvalidValue, Some(11), Some("right"))
     );
+}
+
+#[test]
+fn to_query_ambiguity_check_ignores_shadowed_matches_macro() {
+    #[expect(
+        unused_macros,
+        reason = "Verifies generated ToQuery resolves ::core::matches! rather than caller-scope matches!"
+    )]
+    macro_rules! matches {
+        ($($tt:tt)*) => {
+            false
+        };
+    }
+
+    #[derive(ToQuery)]
+    struct ShadowedOuter {
+        #[query(alias = "nested")]
+        left: u32,
+        #[query(flatten)]
+        child: ChildCanonicalNested,
+    }
+
+    let value = ShadowedOuter {
+        left: 7,
+        child: ChildCanonicalNested { nested: None },
+    };
+    let error = value.to_query_string().unwrap_err();
+    assert_eq!(
+        (error.kind(), error.pair_offset(), error.parameter()),
+        (ErrorKind::AmbiguousParameter, None, Some("nested"))
+    );
+}
+
+#[test]
+fn from_query_preserves_self_in_field_types_and_bounds() {
+    trait Peer<T> {}
+
+    #[derive(Debug, PartialEq, Eq, FromQuery)]
+    struct TreeSelf {
+        #[query(rename = "child")]
+        children: Vec<Self>,
+    }
+
+    impl core::str::FromStr for TreeSelf {
+        type Err = core::convert::Infallible;
+
+        fn from_str(_: &str) -> Result<Self, Self::Err> {
+            Ok(Self { children: Vec::new() })
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq, FromQuery)]
+    #[expect(clippy::use_self, reason = "explicitly tests named self-reference alongside Vec<Self>")]
+    struct TreeNamed {
+        #[query(rename = "child")]
+        children: Vec<TreeNamed>,
+    }
+
+    impl core::str::FromStr for TreeNamed {
+        type Err = core::convert::Infallible;
+
+        fn from_str(_: &str) -> Result<Self, Self::Err> {
+            Ok(Self { children: Vec::new() })
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq, FromQuery)]
+    struct BoundedSelf<T>
+    where
+        T: Peer<Self>,
+    {
+        item: Option<T>,
+        #[query(rename = "child")]
+        children: Vec<Self>,
+    }
+
+    impl Peer<BoundedSelf<Self>> for u32 {}
+
+    impl<T> core::str::FromStr for BoundedSelf<T>
+    where
+        T: Peer<Self>,
+    {
+        type Err = core::convert::Infallible;
+
+        fn from_str(_: &str) -> Result<Self, Self::Err> {
+            Ok(Self {
+                item: None,
+                children: Vec::new(),
+            })
+        }
+    }
+
+    let from_self = TreeSelf::from_query("child=leaf").unwrap();
+    let from_named = TreeNamed::from_query("child=leaf").unwrap();
+    assert_eq!(from_self.children.len(), from_named.children.len());
+    assert_eq!(
+        from_self,
+        TreeSelf {
+            children: vec![TreeSelf { children: vec![] }]
+        }
+    );
+
+    let bounded = BoundedSelf::<u32>::from_query("item=5&child=leaf").unwrap();
+    assert_eq!(
+        bounded,
+        BoundedSelf {
+            item: Some(5),
+            children: vec![BoundedSelf {
+                item: None,
+                children: vec![],
+            }],
+        }
+    );
+}
+
+#[test]
+#[expect(
+    non_upper_case_globals,
+    non_camel_case_types,
+    clippy::builtin_type_shadow,
+    reason = "intentionally exercises colliding user generic parameter names"
+)]
+fn query_derives_respect_user_const_and_primitive_generic_names() {
+    #[derive(Debug, PartialEq, Eq, FromQuery, ToQuery)]
+    struct ConstKey<const key: usize> {
+        value: u32,
+    }
+
+    #[derive(Debug, PartialEq, Eq, FromQuery, ToQuery)]
+    struct ConstEncoder<const encoder: usize> {
+        value: u32,
+    }
+
+    #[derive(Debug, PartialEq, Eq, FromQuery, ToQuery)]
+    struct GenericU8<u8> {
+        value: u8,
+    }
+
+    let k = ConstKey::<4>::from_query("value=9").unwrap();
+    assert_eq!(k, ConstKey { value: 9 });
+    assert_eq!(k.to_query_string().unwrap(), "value=9");
+
+    let e = ConstEncoder::<8>::from_query("value=12").unwrap();
+    assert_eq!(e, ConstEncoder { value: 12 });
+    assert_eq!(e.to_query_string().unwrap(), "value=12");
+
+    let g = GenericU8::<String>::from_query("value=hello").unwrap();
+    assert_eq!(g, GenericU8 { value: "hello".into() });
+    assert_eq!(g.to_query_string().unwrap(), "value=hello");
 }
 
 #[test]
@@ -419,13 +648,20 @@ fn query_error_display_propagates_formatter_errors() {
     .to_query_string()
     .unwrap_err();
     for error in [parsing, production] {
-        for remaining in 0..4 {
-            let mut writer = RejectAfter {
+        let rendered = error.to_string();
+        for budget in 0..rendered.len() {
+            let mut writer = BudgetWriter {
                 output: String::new(),
-                remaining,
+                remaining_bytes: budget,
             };
             assert!(fmt::write(&mut writer, format_args!("{error}")).is_err());
         }
+        let mut exact = BudgetWriter {
+            output: String::new(),
+            remaining_bytes: rendered.len(),
+        };
+        fmt::write(&mut exact, format_args!("{error}")).unwrap();
+        assert_eq!(exact.output, rendered);
     }
 }
 

@@ -54,6 +54,12 @@ fn an_invalid_path_is_reported() {
 
 #[test]
 fn every_invalid_template_cause_is_retained() {
+    fn accept_send_sync<'a>(cause: &'a (dyn std::error::Error + Send + Sync + 'static)) -> &'a http_path_template::ParseError {
+        cause
+            .downcast_ref::<http_path_template::ParseError>()
+            .expect("invalid-template causes retain their concrete type")
+    }
+
     let error = Api::builder()
         .add_home(HttpMethod::GET, "/")
         .add_book(HttpMethod::GET, "/books/{")
@@ -61,17 +67,16 @@ fn every_invalid_template_cause_is_retained() {
         .build()
         .expect_err("both path templates are invalid");
 
-    let causes: Vec<&http_path_template::ParseError> = error
-        .causes()
-        .map(|cause| {
-            cause
-                .downcast_ref::<http_path_template::ParseError>()
-                .expect("invalid-template causes retain their concrete type")
-        })
-        .collect();
+    let causes: Vec<&http_path_template::ParseError> = error.causes().map(accept_send_sync).collect();
     assert_eq!(causes.len(), 2);
     assert!(causes[0].is_unbalanced_braces());
     assert!(causes[1].is_missing_leading_slash());
+
+    let first_source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<http_path_template::ParseError>())
+        .expect("Error::source retains the first cause");
+    assert!(first_source.is_unbalanced_braces());
 }
 
 #[test]

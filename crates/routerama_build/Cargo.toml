@@ -46,7 +46,9 @@ unicode-ident = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+gungraun = { workspace = true, features = ["default"] }
 insta = { workspace = true }
+metabench = { path = "../metabench" }
 prettyplease = { workspace = true }
 proc-macro-crate = { workspace = true }
 proc-macro2 = { workspace = true, features = ["span-locations"] }

@@ -16,13 +16,22 @@ use super::{EncodeFields, Encoder, Error, QueryLimits};
 /// use routerama::query::ToQuery;
 ///
 /// #[derive(ToQuery)]
-/// struct Paging {
-///     page: usize,
+/// #[query(rename_all = "camelCase")]
+/// struct Search<'q> {
+///     search_term: &'q str,
+///     #[query(rename = "tag")]
+///     tags: Vec<&'q str>,
 /// }
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let query = Paging { page: 3 }.to_query_string()?;
-/// assert_eq!(query, "page=3");
+/// let value = Search {
+///     search_term: "rust language",
+///     tags: vec!["fast", "safe"],
+/// };
+/// assert_eq!(
+///     value.to_query_string()?,
+///     "searchTerm=rust+language&tag=fast&tag=safe"
+/// );
 /// # Ok(())
 /// # }
 /// ```
@@ -44,6 +53,7 @@ pub trait ToQuery: EncodeFields {
     /// Returns an error when formatting, limits, or the destination writer
     /// reject output.
     fn write_query_with<W: fmt::Write>(&self, output: &mut W, limits: QueryLimits) -> Result<(), Error> {
+        self.check_ambiguity()?;
         let mut encoder = Encoder::new(output, limits);
         self.encode_fields(&mut encoder)
     }

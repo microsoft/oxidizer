@@ -29,7 +29,7 @@ pub(crate) enum BuildErrorEntry {
 }
 
 impl BuildErrorEntry {
-    pub(crate) fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    pub(crate) fn source(&self) -> Option<&(dyn core::error::Error + Send + Sync + 'static)> {
         match self {
             Self::InvalidTemplate { source, .. } => Some(source),
             Self::MissingRoute { .. } | Self::CaptureMismatch { .. } | Self::Conflict { .. } => None,
