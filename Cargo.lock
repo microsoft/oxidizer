@@ -193,6 +193,7 @@ dependencies = [
  "azure_core",
  "azure_identity",
  "futures",
+ "testing",
  "tick",
  "tokio",
 ]

@@ -193,16 +193,18 @@ mod tests {
                     .unwrap();
                 println!("READY {}", path.display());
                 std::io::stdout().flush().unwrap();
-                let mut accepted = 0;
-                // Keep the registry alive until the unauthorized peer has tried,
-                // then accept root's final acknowledgement before shutting down.
-                while accepted != 3 {
-                    let mut connection = listener.accept().unwrap();
-                    connection.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-                    assert_eq!(read_request(&mut connection).unwrap(), (1, Request::Hello));
-                    write_response(&mut connection, 1, &Response::Acknowledged).unwrap();
-                    accepted += 1;
-                }
+                testing::execute_or_terminate_process(|| {
+                    let mut accepted = 0;
+                    // Keep the registry alive until the unauthorized peer has tried,
+                    // then accept root's final acknowledgement before shutting down.
+                    while accepted != 3 {
+                        let mut connection = listener.accept().unwrap();
+                        connection.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                        assert_eq!(read_request(&mut connection).unwrap(), (1, Request::Hello));
+                        write_response(&mut connection, 1, &Response::Acknowledged).unwrap();
+                        accepted += 1;
+                    }
+                });
                 drop(listener);
                 io.remove_descriptor(&path).unwrap();
             }

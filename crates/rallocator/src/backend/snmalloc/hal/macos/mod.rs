@@ -3,7 +3,7 @@
 
 //! Darwin memory reservations, lazy page reclamation and public address waits.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 
 pub(crate) use crate::backend::macos_mutex::{Mutex, MutexGuard};
 
@@ -140,12 +140,11 @@ pub(crate) unsafe fn release(address: *mut u8, size: usize) {
     crate::backend::snmalloc::abort::require(unsafe { libc::munmap(address.cast(), size) } == 0);
 }
 
-pub(crate) fn wait(word: &AtomicU32, expected: u32) {
-    while word.load(Ordering::Acquire) == expected {
-        // SAFETY: The live, aligned atomic provides the four-byte wait word.
-        let result = unsafe { os_sync_wait_on_address(word.as_ptr().cast(), u64::from(expected), std::mem::size_of::<u32>(), 0) };
-        check_wait_result(result);
-    }
+/// Performs one Darwin address wait call.
+pub(super) fn wait_once(word: &AtomicU32, expected: u32) {
+    // SAFETY: The live, aligned atomic provides the four-byte wait word.
+    let result = unsafe { os_sync_wait_on_address(word.as_ptr().cast(), u64::from(expected), std::mem::size_of::<u32>(), 0) };
+    check_wait_result(result);
 }
 
 fn check_wait_result(result: libc::c_int) {
@@ -327,7 +326,7 @@ mod tests {
         // SAFETY: The aligned word remains live and differs from the expected
         // value, so the atomic compare-and-wait must return without blocking.
         assert!(unsafe { os_sync_wait_on_address(word.as_ptr().cast(), 0, 4, 0) } >= 0);
-        wait(&word, 0);
+        crate::backend::snmalloc::hal::wait(&word, 0);
         wake_one(word.as_ptr());
         for error in [libc::EINTR, libc::ENOMEM, libc::EFAULT] {
             check_wait_error(Some(error));

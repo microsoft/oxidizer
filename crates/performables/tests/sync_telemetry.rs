@@ -36,9 +36,9 @@ struct ScenarioWatchdog {
 }
 
 impl ScenarioWatchdog {
-    /// Starts the watchdog unless mutation testing needs hangs to remain observable.
+    /// Starts the watchdog unless mutation testing or Miri needs hangs to remain observable.
     fn start() -> Self {
-        if is_mutation_testing() {
+        if testing::watchdogs_disabled() {
             return Self {
                 sender: None,
                 watchdog: None,

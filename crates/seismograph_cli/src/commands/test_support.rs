@@ -47,6 +47,7 @@ pub(super) fn accept_bounded(listener: &Listener) -> Connection {
 }
 
 pub(super) fn accept_bounded_while(listener: &Listener, mut should_abort: impl FnMut() -> bool) -> Connection {
+    listener.set_nonblocking(true).unwrap();
     let deadline = if testing::watchdogs_disabled() {
         None
     } else {
