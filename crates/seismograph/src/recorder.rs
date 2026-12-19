@@ -972,16 +972,22 @@ pub fn current_thread_events() -> Result<Vec<Event>, crate::Error> {
 #[cfg(any(test, feature = "test-util"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
 pub fn all_thread_events() -> Result<Vec<Event>, crate::Error> {
-    Ok(inspect_all_thread_events()?.map_or_else(Vec::new, |events| events.events))
+    all_thread_events_until(wait_deadline())
 }
 
-/// Captures events without releasing retained rings from exited threads.
+/// Captures all events before the supplied recorder deadline.
 #[cfg(any(test, feature = "test-util"))]
-fn inspect_all_thread_events() -> Result<Option<Events>, crate::Error> {
-    let deadline = wait_deadline();
+fn all_thread_events_until(deadline: Instant) -> Result<Vec<Event>, crate::Error> {
+    Ok(inspect_all_thread_events_until(deadline)?.map_or_else(Vec::new, |events| events.events))
+}
+
+/// Captures events before the supplied deadline without releasing retained rings from exited threads.
+#[cfg(any(test, feature = "test-util"))]
+fn inspect_all_thread_events_until(deadline: Instant) -> Result<Option<Events>, crate::Error> {
     let _suppression = SuppressionGuard::enter();
     let _configuration = ConfigurationLock::acquire_until_or_error(deadline, "seismograph snapshot timed out waiting for configuration")?;
     let session = LAST_SESSION.load(Ordering::Acquire);
+    // #[gamma::skip(cond.always_false, reason = "without a configured session every recorder event set is empty, so scanning the process-lifetime recorder list produces the same contractual result")]
     if session == 0 {
         return Ok(None);
     }
@@ -2114,6 +2120,7 @@ fn copy_captured_addresses(frames: &mut [u64], addresses: [usize; MAX_STACK_FRAM
 #[cfg(test)]
 mod tests {
     use std::ptr::NonNull;
+    use std::sync::{Arc, Barrier};
 
     use super::{Policies as RecordingPolicies, Policy as RecordingPolicy, *};
     use crate::record;
@@ -2636,6 +2643,46 @@ mod tests {
         recorder.session.store(1, Ordering::Release);
         let events = try_snapshot_until(crate::snapshot::EventBufferDisposition::Retain, || io.instant()).unwrap();
         assert!(events.is_some());
+    }
+
+    #[test]
+    fn all_thread_events_propagates_configuration_timeout() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let _configuration = ConfigurationLock::acquire();
+        let error = all_thread_events_until(Instant::now()).unwrap_err().to_string();
+        assert!(error.contains("configuration"));
+        assert!(error.contains("timed out"));
+    }
+
+    #[test]
+    fn all_thread_events_is_empty_when_no_session_exists() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let _restore = RecorderPolicyRestore::capture();
+        let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
+        LAST_SESSION.store(0, Ordering::Release);
+        assert!(all_thread_events_until(io.instant()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn all_thread_events_includes_events_from_the_first_session() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let _restore = RecorderPolicyRestore::capture();
+        let owner = OwnedRecorder::new();
+        let recorder = owner.recorder;
+        let _head = RecorderHeadRestore::install(recorder);
+        let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
+        assert!(recorder.record(
+            1,
+            EventBufferCapacity::new(64),
+            &Record::object(EventKind::MutexAccess, ObjectId::new(23)),
+            None,
+            [0; MAX_STACK_FRAMES],
+            0,
+        ));
+        LAST_SESSION.store(1, Ordering::Release);
+        let events = all_thread_events_until(io.instant()).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].object_id(), Some(ObjectId::new(23)));
     }
 
     #[test]
@@ -3522,6 +3569,8 @@ mod tests {
 
     #[test]
     fn activity_read_cannot_cross_a_clear_session_boundary() {
+        static RESET_ATTEMPTED: AtomicBool = AtomicBool::new(false);
+
         let _test = TEST_LOCK.lock().unwrap();
         configure(timeout_configuration());
         clear_buffers().unwrap();
@@ -3529,11 +3578,48 @@ mod tests {
             Some(Record::object(EventKind::MutexAccess, ObjectId::new(1)))
         });
         let before = try_activity().unwrap();
+        let reader_ready = Arc::new(Barrier::new(2));
+        let reader_start = Arc::new(Barrier::new(2));
+        let reset_ready = Arc::new(Barrier::new(2));
+        let reset_start = Arc::new(Barrier::new(2));
+        let reader = std::thread::spawn({
+            let reader_ready = Arc::clone(&reader_ready);
+            let reader_start = Arc::clone(&reader_start);
+            move || {
+                reader_ready.wait();
+                reader_start.wait();
+                try_activity().unwrap()
+            }
+        });
+        RESET_ATTEMPTED.store(false, Ordering::Release);
+        let reset = std::thread::spawn({
+            let reset_ready = Arc::clone(&reset_ready);
+            let reset_start = Arc::clone(&reset_start);
+            move || {
+                reset_ready.wait();
+                reset_start.wait();
+                TEST_RECORDER_PAUSE.set(Some(TestRecorderPause {
+                    spin: || {
+                        RESET_ATTEMPTED.store(true, Ordering::Release);
+                        std::hint::spin_loop();
+                    },
+                    yield_now: || {
+                        RESET_ATTEMPTED.store(true, Ordering::Release);
+                        std::thread::yield_now();
+                    },
+                }));
+                clear_buffers()
+            }
+        });
+        // Both workers reach their start gates before either recorder deadline
+        // begins, so virtual time cannot expire a reader during thread creation.
+        reader_ready.wait();
+        reset_ready.wait();
         // SAFETY: this thread owns the process-lifetime recorder.
         let recorder = unsafe { &*local_recorder() };
         let ring = recorder.ring_lock();
-        let reader = std::thread::spawn(|| try_activity().unwrap());
         let mut reader_exited = false;
+        reader_start.wait();
         testing::execute_or_terminate_process(|| {
             loop {
                 if CONFIGURATION_LOCKED.load(Ordering::Acquire) {
@@ -3554,10 +3640,20 @@ mod tests {
         });
         if reader_exited {
             drop(ring);
+            reset_start.wait();
+            let _ = reset.join();
             reader.join().unwrap();
             panic!("activity reader returned without locking the recorder configuration");
         }
-        let reset = std::thread::spawn(clear_buffers);
+        reset_start.wait();
+        testing::execute_or_terminate_process(|| {
+            while !RESET_ATTEMPTED.load(Ordering::Acquire) && !reset.is_finished() {
+                std::thread::yield_now();
+            }
+        });
+        // Releasing the ring lets the reader complete its old-session snapshot.
+        // The reset has already contended on the configuration lock, so it
+        // cannot acquire that lock until the reader releases it.
         drop(ring);
         let observed = reader.join().unwrap();
         reset.join().unwrap().unwrap();
