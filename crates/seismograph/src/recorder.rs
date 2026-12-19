@@ -879,22 +879,10 @@ fn snapshot_from_recorders(session: u64, recorder: *mut ThreadRecorder) -> Optio
     snapshot_from_recorders_until(session, recorder, wait_deadline()).ok().flatten()
 }
 
-fn snapshot_from_recorders_until(session: u64, recorder: *mut ThreadRecorder, deadline: Instant) -> Result<Option<Events>, crate::Error> {
-    snapshot_from_recorders_until_with(session, recorder, deadline, ThreadRecorder::snapshot_until)
-}
-
-/// Captures all recorders without consuming any retained event ring.
-#[cfg(any(test, feature = "test-util"))]
-fn inspect_from_recorders_until(session: u64, recorder: *mut ThreadRecorder, deadline: Instant) -> Result<Option<Events>, crate::Error> {
-    snapshot_from_recorders_until_with(session, recorder, deadline, ThreadRecorder::inspect_until)
-}
-
-/// Captures recorder snapshots by using the supplied non-consuming or releasing path.
-fn snapshot_from_recorders_until_with(
+fn snapshot_from_recorders_until(
     session: u64,
     mut recorder: *mut ThreadRecorder,
     deadline: Instant,
-    snapshot_recorder: impl Fn(&ThreadRecorder, Instant) -> Option<ThreadSnapshot>,
 ) -> Result<Option<Events>, crate::Error> {
     if recorder.is_null() {
         return Ok(None);
@@ -908,7 +896,8 @@ fn snapshot_from_recorders_until_with(
         // SAFETY: published recorders are retained for process lifetime.
         let current = unsafe { &*recorder };
         if current.session.load(Ordering::Acquire) == session {
-            let thread = snapshot_recorder(current, deadline)
+            let thread = current
+                .snapshot_until(deadline)
                 .ok_or_else(|| crate::Error::new("seismograph snapshot timed out waiting for an event recorder"))?;
             snapshot.total_events = snapshot.total_events.saturating_add(thread.log.total_events);
             snapshot.lost_events = snapshot.lost_events.saturating_add(thread.log.lost_events);
@@ -960,38 +949,6 @@ pub fn thread_id() -> ThreadId {
 #[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
 pub fn current_thread_events() -> Result<Vec<Event>, crate::Error> {
     current_thread_events_until(wait_deadline())
-}
-
-/// Returns retained events from active and exited threads without encoding a snapshot.
-///
-/// The call retains every event ring for later observations.
-///
-/// # Errors
-///
-/// Returns an error if a recorder cannot be captured before the recorder deadline.
-#[cfg(any(test, feature = "test-util"))]
-#[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
-pub fn all_thread_events() -> Result<Vec<Event>, crate::Error> {
-    all_thread_events_until(wait_deadline())
-}
-
-/// Captures all events before the supplied recorder deadline.
-#[cfg(any(test, feature = "test-util"))]
-fn all_thread_events_until(deadline: Instant) -> Result<Vec<Event>, crate::Error> {
-    Ok(inspect_all_thread_events_until(deadline)?.map_or_else(Vec::new, |events| events.events))
-}
-
-/// Captures events before the supplied deadline without releasing retained rings from exited threads.
-#[cfg(any(test, feature = "test-util"))]
-fn inspect_all_thread_events_until(deadline: Instant) -> Result<Option<Events>, crate::Error> {
-    let _suppression = SuppressionGuard::enter();
-    let _configuration = ConfigurationLock::acquire_until_or_error(deadline, "seismograph snapshot timed out waiting for configuration")?;
-    let session = LAST_SESSION.load(Ordering::Acquire);
-    // #[gamma::skip(cond.always_false, reason = "without a configured session every recorder event set is empty, so scanning the process-lifetime recorder list produces the same contractual result")]
-    if session == 0 {
-        return Ok(None);
-    }
-    inspect_from_recorders_until(session, RECORDERS.load(Ordering::Acquire), deadline)
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -1178,17 +1135,11 @@ impl ThreadRecorder {
     }
 
     fn snapshot_until(&self, deadline: Instant) -> Option<ThreadSnapshot> {
-        self.snapshot_until_with(deadline, true)
+        self.snapshot_until_with(deadline)
     }
 
-    /// Captures this recorder without releasing a retained ring after inspection.
-    #[cfg(any(test, feature = "test-util"))]
-    fn inspect_until(&self, deadline: Instant) -> Option<ThreadSnapshot> {
-        self.snapshot_until_with(deadline, false)
-    }
-
-    /// Captures the recorder and optionally releases a retired ring after reading it.
-    fn snapshot_until_with(&self, deadline: Instant, release_retired: bool) -> Option<ThreadSnapshot> {
+    /// Captures the recorder and releases a retired ring after reading it.
+    fn snapshot_until_with(&self, deadline: Instant) -> Option<ThreadSnapshot> {
         let _ring = self.ring_lock_until(deadline)?;
         let total_events = self.write_index.load(Ordering::Acquire);
         let Some(ring) = self.ring() else {
@@ -1213,9 +1164,7 @@ impl ThreadRecorder {
             },
             events,
         };
-        if release_retired {
-            self.schedule_retired_snapshot_release(&RETIRED_RINGS);
-        }
+        self.schedule_retired_snapshot_release(&RETIRED_RINGS);
         Some(snapshot)
     }
 
@@ -2646,46 +2595,6 @@ mod tests {
     }
 
     #[test]
-    fn all_thread_events_propagates_configuration_timeout() {
-        let _test = TEST_LOCK.lock().unwrap();
-        let _configuration = ConfigurationLock::acquire();
-        let error = all_thread_events_until(Instant::now()).unwrap_err().to_string();
-        assert!(error.contains("configuration"));
-        assert!(error.contains("timed out"));
-    }
-
-    #[test]
-    fn all_thread_events_is_empty_when_no_session_exists() {
-        let _test = TEST_LOCK.lock().unwrap();
-        let _restore = RecorderPolicyRestore::capture();
-        let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
-        LAST_SESSION.store(0, Ordering::Release);
-        assert!(all_thread_events_until(io.instant()).unwrap().is_empty());
-    }
-
-    #[test]
-    fn all_thread_events_includes_events_from_the_first_session() {
-        let _test = TEST_LOCK.lock().unwrap();
-        let _restore = RecorderPolicyRestore::capture();
-        let owner = OwnedRecorder::new();
-        let recorder = owner.recorder;
-        let _head = RecorderHeadRestore::install(recorder);
-        let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
-        assert!(recorder.record(
-            1,
-            EventBufferCapacity::new(64),
-            &Record::object(EventKind::MutexAccess, ObjectId::new(23)),
-            None,
-            [0; MAX_STACK_FRAMES],
-            0,
-        ));
-        LAST_SESSION.store(1, Ordering::Release);
-        let events = all_thread_events_until(io.instant()).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].object_id(), Some(ObjectId::new(23)));
-    }
-
-    #[test]
     fn configuration_retires_the_active_epoch_without_a_clock() {
         let _test = TEST_LOCK.lock().unwrap();
         let _restore = RecorderPolicyRestore::capture();
@@ -3588,7 +3497,10 @@ mod tests {
             move || {
                 reader_ready.wait();
                 reader_start.wait();
-                try_activity().unwrap()
+                // A generous deadline makes this lock-ordering test independent of thread scheduling speed.
+                let _suppression = SuppressionGuard::enter();
+                let deadline = Instant::now().checked_add(Duration::from_hours(1)).unwrap();
+                read_activity_until(true, deadline).unwrap()
             }
         });
         RESET_ATTEMPTED.store(false, Ordering::Release);
@@ -3608,7 +3520,10 @@ mod tests {
                         std::thread::yield_now();
                     },
                 }));
-                clear_buffers()
+                // A generous deadline makes this lock-ordering test independent of thread scheduling speed.
+                let deadline = Instant::now().checked_add(Duration::from_hours(1)).unwrap();
+                let _suppression = SuppressionGuard::enter();
+                reset_event_buffers_until(crate::snapshot::EventBufferDisposition::Clear, false, wait_expired, deadline).map(|_| ())
             }
         });
         // Both workers reach their start gates before either recorder deadline
@@ -5204,41 +5119,6 @@ mod tests {
         assert_eq!(captured.events.len(), 1);
         assert!(released_bytes < retained_bytes);
         configure(Configuration::default());
-    }
-
-    #[test]
-    fn all_thread_events_preserves_retired_thread_events_across_inspections() {
-        let _test = TEST_LOCK.lock().unwrap();
-        let _restore = RecorderPolicyRestore::capture();
-        configure(
-            Configuration::new()
-                .arc_dereferences(Policy::enabled())
-                .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
-        );
-        let _initial = snapshot(crate::snapshot::EventBufferDisposition::Release);
-        std::thread::spawn(|| {
-            record(EventClass::ArcDereference, || {
-                Some(Record::object(EventKind::ArcDeref, ObjectId::new(3)))
-            });
-        })
-        .join()
-        .unwrap();
-
-        let observed_ids = || {
-            all_thread_events()
-                .unwrap()
-                .iter()
-                .filter_map(Event::object_id)
-                .map(ObjectId::get)
-                .collect::<Vec<_>>()
-        };
-        let first = observed_ids();
-        let second = observed_ids();
-
-        assert_eq!(first, vec![3]);
-        assert_eq!(second, first);
-        configure(Configuration::default());
-        let _cleanup = snapshot(crate::snapshot::EventBufferDisposition::Release);
     }
 
     #[test]

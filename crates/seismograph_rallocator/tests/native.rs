@@ -3,8 +3,6 @@
 
 //! Native codec bounds, provenance and publication-control regressions.
 
-#![cfg(not(miri))]
-// pure safe native codec bounds and provenance tests are covered natively and under cargo careful; seismograph_rallocator::lib covers Miri.
 #![expect(clippy::unwrap_used, reason = "Fixture construction must fail immediately")]
 
 use seismograph_rallocator::native::{
@@ -54,7 +52,7 @@ fn observation_sources_have_display_labels() {
 }
 
 #[test]
-fn inventory_validation_rejects_zero_ids_missing_observations_and_oversized_rows() {
+fn inventory_validation_rejects_zero_ids_and_missing_observations() {
     let mut snapshot = Snapshot {
         owner_count: 1,
         owners_complete: true,
@@ -73,7 +71,18 @@ fn inventory_validation_rejects_zero_ids_missing_observations_and_oversized_rows
         ..Observation::default()
     });
     assert_eq!(encoded_len(&snapshot).unwrap_err().kind(), ErrorKind::Malformed);
-    snapshot.owners = vec![Owner::default(); seismograph_rallocator::MAX_OWNERS + 1];
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "constructing 65,537 owners exceeds the Miri per-test budget; native coverage retains the maximum-plus-one validation boundary"
+)]
+fn inventory_validation_rejects_oversized_rows() {
+    let snapshot = Snapshot {
+        owners: vec![Owner::default(); seismograph_rallocator::MAX_OWNERS + 1],
+        ..Snapshot::default()
+    };
     assert_eq!(encoded_len(&snapshot).unwrap_err().kind(), ErrorKind::LengthOverflow);
 }
 
