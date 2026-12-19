@@ -82,36 +82,47 @@ use crate::discovery::Directory;
 use crate::monitor::{InstanceId, MonitorDescriptor, MonitorEndpoint, MonitorOwner};
 use crate::{Error, platform};
 
-#[cfg(test)]
-#[derive(Clone, Copy)]
-struct TestNativeSources {
-    entropy: fn(&mut [u8]) -> std_io::Result<()>,
-    directory: fn(&MonitorOwner) -> std_io::Result<platform::RegistryDirectory>,
-}
-
-#[cfg(test)]
-thread_local! {
-    static TEST_NATIVE_SOURCES: std::cell::Cell<Option<TestNativeSources>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg_attr(all(coverage_nightly, windows), coverage(off))] // Windows OS entropy is replaced by controlled sources in unit tests.
+#[cfg_attr(all(coverage_nightly, windows), coverage(off))] // Windows OS entropy depends on the native platform source.
 fn native_entropy(bytes: &mut [u8]) -> std_io::Result<()> {
-    #[cfg(test)]
-    if let Some(sources) = TEST_NATIVE_SOURCES.get() {
-        return (sources.entropy)(bytes);
-    }
     getrandom::fill(bytes).map_err(std_io::Error::other)
 }
 
+fn instance_id_with(fill: impl FnOnce(&mut [u8]) -> std_io::Result<()>) -> Result<InstanceId, Error> {
+    let mut bytes = [0; 16];
+    fill(&mut bytes).map_err(Error::Io)?;
+    Ok(InstanceId::from_bytes(bytes))
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn native_registry_directory(owner: &MonitorOwner, root: Option<&Path>) -> std_io::Result<platform::RegistryDirectory> {
-    #[cfg(test)]
-    if let Some(sources) = TEST_NATIVE_SOURCES.get() {
-        return (sources.directory)(owner);
-    }
+    native_registry_directory_with(owner, root, platform::current_directory)
+}
+
+fn native_registry_directory_with(
+    owner: &MonitorOwner,
+    root: Option<&Path>,
+    current: impl FnOnce(&MonitorOwner) -> std_io::Result<platform::RegistryDirectory>,
+) -> std_io::Result<platform::RegistryDirectory> {
     match root {
         Some(root) => platform::current_directory_in(root, owner),
-        None => platform::current_directory(owner),
+        None => current(owner),
     }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn native_registry_directories(root: Option<&Path>) -> std_io::Result<platform::DirectoryEntries> {
+    native_registry_directories_with(root, platform::current_owner, platform::registry_directories)
+}
+
+fn native_registry_directories_with(
+    root: Option<&Path>,
+    owner: impl FnOnce() -> std_io::Result<MonitorOwner>,
+    discover: impl FnOnce() -> std_io::Result<platform::DirectoryEntries>,
+) -> std_io::Result<platform::DirectoryEntries> {
+    if let Some(root) = root {
+        return platform::registry_directories_in(root, &owner()?);
+    }
+    discover()
 }
 
 /// Cloneable monitor I/O capability. Construction performs no registry setup.
@@ -131,6 +142,9 @@ enum Core {
     Mocked(mock::Runtime),
 }
 
+// The all-features configuration covers these native and mocked operations.
+// Suppress duplicate native counters when test-util is disabled.
+#[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl MonitorIo {
     /// Creates an I/O capability backed by the host operating system.
     #[must_use]
@@ -247,9 +261,7 @@ impl MonitorIo {
         match &self.core {
             Core::Native(_) => {
                 // #[gamma::skip(literal.int_increment, reason = "getrandom fills all sixteen bytes or returns an error before the instance ID is constructed")]
-                let mut bytes = [0; 16];
-                native_entropy(&mut bytes).map_err(Error::Io)?;
-                Ok(InstanceId::from_bytes(bytes))
+                instance_id_with(native_entropy)
             }
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => Ok(runtime.instance_id()),
@@ -428,11 +440,7 @@ impl MonitorIo {
     pub(crate) fn registry_directories(&self) -> std_io::Result<platform::DirectoryEntries> {
         self.checkpoint(IoOperation::DiscoverDirectories)?;
         match &self.core {
-            Core::Native(root) => match root {
-                // #[gamma::skip(try.propagate_to_unwrap, reason = "native adapter: current-process owner lookup cannot be forced to fail in tests without mocking; mocked registry_directories covers error propagation")]
-                Some(root) => platform::registry_directories_in(root, &platform::current_owner()?),
-                None => platform::registry_directories(),
-            },
+            Core::Native(root) => native_registry_directories(root.as_deref()),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => Ok(runtime.registry_directories()),
         }
@@ -583,6 +591,8 @@ pub(crate) enum DescriptorFile {
     Mocked(mock::DescriptorFile),
 }
 
+// The all-features configuration covers both descriptor-file backends.
+#[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Read for DescriptorFile {
     fn read(&mut self, buf: &mut [u8]) -> std_io::Result<usize> {
         match self {
@@ -593,6 +603,8 @@ impl Read for DescriptorFile {
     }
 }
 
+// The all-features configuration covers both descriptor-file backends.
+#[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Write for DescriptorFile {
     fn write(&mut self, buf: &[u8]) -> std_io::Result<usize> {
         match self {
@@ -664,41 +676,46 @@ mod tests {
     #[test]
     fn actual_native_io_preserves_entropy_bytes_and_registry_errors_before_constructing_owners_without_native_observation() {
         const BYTES: [u8; 16] = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59];
-        struct Reset(Option<TestNativeSources>);
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                TEST_NATIVE_SOURCES.set(self.0);
-            }
-        }
-        let reset = Reset(TEST_NATIVE_SOURCES.replace(Some(TestNativeSources {
-            entropy: |bytes| {
-                assert_eq!(bytes, &[0; 16]);
-                Err(std_io::Error::from_raw_os_error(5))
-            },
-            directory: |owner| {
-                assert_eq!(owner, &MonitorOwner::WindowsSid("in-memory-owner".into()));
-                Err(std_io::Error::from_raw_os_error(6))
-            },
-        })));
-        let native = MonitorIo::new_native();
-        let Error::Io(error) = native.instance_id().unwrap_err() else {
+        let Error::Io(error) = instance_id_with(|bytes| {
+            assert_eq!(bytes, &[0; 16]);
+            Err(std_io::Error::from_raw_os_error(5))
+        })
+        .unwrap_err() else {
             panic!("native entropy failures must remain I/O errors");
         };
         assert_eq!(error.raw_os_error(), Some(5));
-        let error = native
-            .current_directory(&MonitorOwner::WindowsSid("in-memory-owner".into()))
-            .unwrap_err();
+
+        let error = native_registry_directory_with(&MonitorOwner::WindowsSid("in-memory-owner".into()), None, |owner| {
+            assert_eq!(owner, &MonitorOwner::WindowsSid("in-memory-owner".into()));
+            Err(std_io::Error::from_raw_os_error(6))
+        })
+        .unwrap_err();
         assert_eq!(error.raw_os_error(), Some(6));
-        TEST_NATIVE_SOURCES.set(Some(TestNativeSources {
-            entropy: |bytes| {
+
+        let error = native_registry_directories_with(None, || unreachable!(), || Err(std_io::Error::from_raw_os_error(7))).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(7));
+
+        assert_eq!(
+            instance_id_with(|bytes| {
                 assert_eq!(bytes, &[0; 16]);
                 bytes.copy_from_slice(&BYTES);
                 Ok(())
-            },
-            ..TEST_NATIVE_SOURCES.get().unwrap()
-        }));
-        assert_eq!(native.instance_id().unwrap(), InstanceId::from_bytes(BYTES));
-        drop(reset);
+            })
+            .unwrap(),
+            InstanceId::from_bytes(BYTES)
+        );
+    }
+
+    #[test]
+    fn scoped_native_discovery_propagates_owner_lookup_errors() {
+        let error = native_registry_directories_with(
+            Some(Path::new("unused")),
+            || Err(std_io::Error::new(std_io::ErrorKind::PermissionDenied, "owner lookup failed")),
+            || unreachable!(),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), std_io::ErrorKind::PermissionDenied);
     }
 
     #[test]

@@ -10,6 +10,7 @@
 )]
 
 mod contract {
+    use metabench as renamed_metabench;
     use renamed_metabench::__private::criterion::Criterion;
 
     mod __metabench_native_COLLISION {}
@@ -39,6 +40,7 @@ mod contract {
 fn main() {}
 
 mod collector_names {
+    use metabench as renamed_metabench;
     use renamed_metabench::benchmark;
 
     #[benchmark(ALLOCATIONS, "collisions", "allocations")]

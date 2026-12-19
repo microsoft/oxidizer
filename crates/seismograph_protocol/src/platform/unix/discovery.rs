@@ -481,6 +481,23 @@ pub(crate) mod private_test_util {
         super::current_directory_in(runtime, temporary_root, owner)
     }
 
+    /// Selects an isolated fallback through the environment-selection path.
+    pub(crate) fn current_directory_without_runtime(owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+        super::current_directory_with(
+            |name| {
+                debug_assert_eq!(name, "XDG_RUNTIME_DIR");
+                None
+            },
+            |runtime, temporary| super::current_directory_in(runtime, temporary, owner),
+            |_path| {},
+        )
+    }
+
+    /// Creates an isolated fallback registry beneath the host temporary root.
+    pub(crate) fn fallback_directory(owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+        super::fallback_directory(owner)
+    }
+
     /// Creates a temporary registry directly beneath an explicit shared root.
     pub(crate) fn temporary_directory(root: &Path, owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
         super::temporary_directory(root, owner)

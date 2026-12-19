@@ -922,7 +922,6 @@ dependencies = [
  "alloc_tracker",
  "benchmarking",
  "bytes",
- "bytesbuf_testing",
  "criterion",
  "gungraun",
  "new_zealand",
@@ -3438,7 +3437,6 @@ dependencies = [
 name = "metabench_macros"
 version = "0.3.3"
 dependencies = [
- "metabench",
  "metabench_macros_impl",
 ]
 

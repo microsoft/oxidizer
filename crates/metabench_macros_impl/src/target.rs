@@ -387,9 +387,13 @@ fn expand_probe_group(group: &Group, metabench: &TokenStream2) -> TokenStream2 {
 
 /// Generates private native Gungraun groups and the target entry point.
 pub fn main(input: TokenStream2) -> Result<TokenStream2> {
+    main_with_resolver(input, metabench_path)
+}
+
+fn main_with_resolver(input: TokenStream2, resolve: impl FnOnce() -> Result<TokenStream2>) -> Result<TokenStream2> {
     reject_if_too_complex(&input)?;
     let target = parse2(input)?;
-    let metabench = metabench_path()?;
+    let metabench = resolve()?;
     Ok(expand_target(target, &metabench))
 }
 
@@ -398,7 +402,7 @@ pub fn main(input: TokenStream2) -> Result<TokenStream2> {
 mod tests {
     use quote::quote;
 
-    use super::{Target, expand_target};
+    use super::{Target, expand_target, main_with_resolver};
 
     #[test]
     fn multiple_native_group_registrations_preserve_each_exact_group_kind_and_benchmark_association() {
@@ -434,6 +438,15 @@ mod tests {
 
     fn compact(tokens: &proc_macro2::TokenStream) -> String {
         tokens.to_string().split_whitespace().collect()
+    }
+
+    #[test]
+    fn target_expansion_uses_resolved_dependency_name() {
+        let output = main_with_resolver(quote!(criterion = benches, benchmarks = [ONE]), || Ok(quote!(::renamed_metabench))).unwrap();
+        let output = compact(&output);
+
+        assert!(output.contains("::renamed_metabench::BenchmarkIdentity"));
+        assert!(!output.contains("::metabench"));
     }
 
     fn expand(input: proc_macro2::TokenStream) -> syn::Result<String> {
