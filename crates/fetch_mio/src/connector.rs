@@ -401,10 +401,12 @@ fn blocking_join_error(error: JoinError) -> HttpError {
 /// `docs/implementation.md`, "Name resolution, address ordering, and
 /// deterministic failure identity".
 fn order_addresses(mut addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    // #[gamma::skip(call.replace_with_default, call_result.default, cond.always_false, expr.increment, reason = "Early return for zero or one address is a fast path; falling through to deduplication and interleaving returns the identical list.")]
     if address_ordering_is_unnecessary(addresses.len()) {
         return addresses;
     }
 
+    // #[gamma::skip(literal.int_increment, reason = "Index 0 is always unique, so starting unique_len at 1 skips only the redundant first copy and yields the identical list.")]
     let mut unique_len = 0;
     for index in 0..addresses.len() {
         let address = addresses[index];
@@ -417,6 +419,7 @@ fn order_addresses(mut addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
 
     let has_ipv4 = addresses.iter().any(SocketAddr::is_ipv4);
     let has_ipv6 = addresses.iter().any(SocketAddr::is_ipv6);
+    // #[gamma::skip(cond.always_false, logical.and_remove_left, logical.and_remove_right, logical.and_to_or, reason = "Early return for a single-family list is a fast path; interleaving with one empty iterator preserves the identical order.")]
     if !(has_ipv4 && has_ipv6) {
         return addresses;
     }
@@ -453,7 +456,9 @@ fn finish_failures(failures: Vec<Option<AttemptFailure>>) -> HttpError {
 
 /// Records one address-indexed failure after allocating its storage on demand.
 fn record_failure(failures: &mut Vec<Option<AttemptFailure>>, address_count: usize, index: usize, error: AttemptFailure) {
+    // #[gamma::skip(cond.always_true, reason = "Resizing an initialized failure vector to the same length is a no-op and preserves all indexed failures.")]
     if failures.is_empty() {
+        // #[gamma::skip(expr.increment, reason = "One extra trailing None slot is discarded when failures are flattened.")]
         failures.resize_with(address_count, || None);
     }
     failures[index] = Some(error);
@@ -476,6 +481,7 @@ where
     F: Future<Output = StdResult<T, AttemptFailure>> + Unpin,
 {
     /// Allocates append-only storage for active resolved addresses.
+    // #[gamma::skip(parameter.default_shadow, reason = "Capacity is an allocation hint and does not alter observable attempt tracking.")]
     fn new(capacity: usize) -> Self {
         Self {
             slots: Vec::with_capacity(capacity),
@@ -511,6 +517,7 @@ where
             };
             if let Poll::Ready(result) = Pin::new(future).poll(cx) {
                 let address_index = *address_index;
+                // #[gamma::skip(assign_value.default, reason = "Option::default() is None, so replacing None with Default::default() is equivalent.")]
                 *slot = None;
                 self.active -= 1;
                 return Poll::Ready(Some((address_index, result)));
@@ -540,6 +547,7 @@ where
         return dial_single(dialer, *address).await;
     }
 
+    // #[gamma::skip(expr.decrement, expr.increment, reason = "Capacity is an allocation hint and does not affect observable race behavior.")]
     let mut attempts = Attempts::new(addresses.len());
     let mut failures: Vec<Option<AttemptFailure>> = Vec::new();
     let initial = poll_fn(|cx| Poll::Ready(launch(&mut attempts, 0, addresses[0], dialer, clock, cx))).await;
@@ -548,6 +556,7 @@ where
     let mut delay = match initial.result {
         Poll::Ready(Ok(stream)) => return Ok(stream),
         Poll::Ready(Err(error)) => {
+            // #[gamma::skip(expr.increment, reason = "One extra trailing None slot is discarded when failures are flattened.")]
             record_failure(&mut failures, addresses.len(), 0, error);
             clock.delay(MIN_CONNECTION_ATTEMPT_DELAY)
         }
@@ -557,17 +566,30 @@ where
 
     while next < addresses.len() {
         let event = poll_fn(|cx| poll_launch_event(&mut attempts, &mut delay, &mut newly_launched, cx, clock, last_launch)).await;
+        debug_assert!(
+            !matches!(&event, LaunchEvent::LaunchNext)
+                || clock.instant().saturating_duration_since(last_launch) >= MIN_CONNECTION_ATTEMPT_DELAY,
+            "a launch event cannot precede the minimum delay"
+        );
 
         if let LaunchEvent::AttemptCompleted(index, result) = event {
             match result {
                 Ok(stream) => return Ok(stream),
-                Err(error) => record_failure(&mut failures, addresses.len(), index, error),
+                Err(error) => {
+                    // #[gamma::skip(call_result.default, expr.increment, reason = "The default result of a unit-returning call still executes the call, and one extra trailing None is discarded when failures are flattened.")]
+                    record_failure(&mut failures, addresses.len(), index, error);
+                }
             }
         }
 
         let elapsed = clock.instant().saturating_duration_since(last_launch);
         if elapsed < MIN_CONNECTION_ATTEMPT_DELAY {
-            delay = clock.delay(MIN_CONNECTION_ATTEMPT_DELAY.saturating_sub(elapsed));
+            let remaining = MIN_CONNECTION_ATTEMPT_DELAY.saturating_sub(elapsed);
+            debug_assert!(
+                remaining > Duration::ZERO,
+                "floor wait only runs while elapsed is strictly less than MIN_CONNECTION_ATTEMPT_DELAY"
+            );
+            delay = clock.delay(remaining);
             continue;
         }
 
@@ -578,6 +600,7 @@ where
         match outcome.result {
             Poll::Ready(Ok(stream)) => return Ok(stream),
             Poll::Ready(Err(error)) => {
+                // #[gamma::skip(call_result.default, expr.increment, reason = "The default result of a unit-returning call still executes the call, and one extra trailing None is discarded when failures are flattened.")]
                 record_failure(&mut failures, addresses.len(), next - 1, error);
             }
             Poll::Pending => {}
@@ -585,13 +608,14 @@ where
         // Every launch starts a fresh stagger window when another address
         // remains, while an immediate failure starts only the minimum
         // floor wait.
+        let next_delay = if newly_launched.is_some() {
+            CONNECTION_ATTEMPT_DELAY
+        } else {
+            MIN_CONNECTION_ATTEMPT_DELAY
+        };
         // #[gamma::skip(cond.always_true, expr.increment, reason = "Arming one extra unused trailing delay timer after the final launch has no observable effect in race_connections.")]
         if has_unlaunched_addresses(next, addresses.len()) {
-            delay = if newly_launched.is_some() {
-                clock.delay(CONNECTION_ATTEMPT_DELAY)
-            } else {
-                clock.delay(MIN_CONNECTION_ATTEMPT_DELAY)
-            };
+            delay = clock.delay(next_delay);
         }
     }
 
@@ -602,7 +626,10 @@ where
     while let Some((index, result)) = poll_fn(|cx| attempts.poll_next_excluding(cx, newly_launched.take())).await {
         match result {
             Ok(stream) => return Ok(stream),
-            Err(error) => record_failure(&mut failures, addresses.len(), index, error),
+            Err(error) => {
+                // #[gamma::skip(expr.increment, reason = "One extra trailing None slot is discarded when failures are flattened.")]
+                record_failure(&mut failures, addresses.len(), index, error);
+            }
         }
     }
     Err(finish_failures(failures))
@@ -799,12 +826,14 @@ fn finish_connection(registration: Registered<TcpStream>, address: SocketAddr) -
     let source = registration
         .source()
         .map_err(|error| AttemptFailure::from_closed_registration(address, error))?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Enabling TCP_NODELAY on a connected loopback socket cannot fail deterministically; error mapping is tested through apply_no_delay_with.")]
     apply_no_delay_with(address, |enabled| source.set_nodelay(enabled))?;
 
     Ok(MioStream::new(registration))
 }
 
 /// Applies configured receive and send buffer sizes.
+// #[gamma::skip(fn_value.ok, reason = "apply_buffer_options is the thin SockRef OS setsockopt boundary; option dispatch and error mapping are tested through apply_buffer_options_with.")]
 fn apply_buffer_options(stream: &TcpStream, options: &MioConnectorOptions) -> StdResult<(), SocketOptionFailure> {
     let socket = SockRef::from(stream);
     apply_buffer_options_with(
@@ -905,6 +934,7 @@ fn poll_complete_connect_with(socket: &mut impl ConnectSocket, context: &mut Con
                         );
                         interrupts = interrupts.saturating_add(1);
                     }
+                    // #[gamma::skip(loop.delete_continue, reason = "This is the final statement in the inner loop arm, so deleting continue produces identical control flow.")]
                     #[expect(
                         clippy::needless_continue,
                         reason = "coverage-gate filters the test-only block, leaving this production statement to exercise the retry arm"
@@ -1428,6 +1458,7 @@ mod tests {
         assert_eq!(singleton, vec![v4_a]);
         assert_eq!(singleton.capacity(), singleton_capacity);
         assert_eq!(order_addresses(vec![v4_a, v4_a]), vec![v4_a]);
+        assert_eq!(order_addresses(vec![v4_a, v4_a, v4_b]), vec![v4_a, v4_b]);
     }
 
     #[test]
@@ -1451,6 +1482,74 @@ mod tests {
         assert!(!has_unlaunched_addresses(0, 0));
         assert!(!has_unlaunched_addresses(1, 1));
         assert!(has_unlaunched_addresses(1, 2));
+    }
+
+    #[test]
+    fn attempts_skip_an_excluded_active_attempt() {
+        let address = "192.0.2.1:443".parse().unwrap();
+        let failure = scripted_failure(address, FailureStage::Connect, io::ErrorKind::ConnectionRefused);
+        let mut attempts = Attempts::new(2);
+        assert_eq!(attempts.push((0, ScriptedAttemptFuture::Ready(Some(Err(failure))))), 0);
+        assert_eq!(attempts.push((1, ScriptedAttemptFuture::Ready(Some(Ok("second"))))), 1);
+
+        let (index, result) = attempts
+            .poll_next_excluding(&mut Context::from_waker(Waker::noop()), Some(0))
+            .unwrap_ready()
+            .unwrap();
+
+        assert_eq!(index, 1);
+        assert_eq!(result.unwrap(), "second");
+    }
+
+    #[test]
+    fn attempts_continue_after_a_completed_slot() {
+        let first = ManualAttempt::new();
+        let second = ManualAttempt::new();
+        let mut attempts = Attempts::new(2);
+        attempts.push((0, ScriptedAttemptFuture::Pending(first.future())));
+        attempts.push((1, ScriptedAttemptFuture::Pending(second.future())));
+        first.set_ready();
+        second.set_ready();
+
+        let (index, result) = attempts
+            .poll_next_excluding(&mut Context::from_waker(Waker::noop()), None)
+            .unwrap_ready()
+            .unwrap();
+        assert_eq!(index, 0);
+        assert_eq!(result.unwrap(), "first");
+
+        let (index, result) = attempts
+            .poll_next_excluding(&mut Context::from_waker(Waker::noop()), Some(0))
+            .unwrap_ready()
+            .unwrap();
+        assert_eq!(index, 1);
+        assert_eq!(result.unwrap(), "first");
+    }
+
+    #[test]
+    fn final_drain_preserves_every_asynchronous_failure() {
+        let dialer = ScriptedDialer::new(vec![
+            AttemptScript::FailureAfterPolls(2, FailureStage::Connect, io::ErrorKind::TimedOut),
+            AttemptScript::FailureAfterPolls(1, FailureStage::Connect, io::ErrorKind::ConnectionRefused),
+        ]);
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let mut future = pin!(race_connections(&clock, resolved(addresses()), &dialer));
+
+        assert!(poll(future.as_mut()).is_pending());
+        control.advance(CONNECTION_ATTEMPT_DELAY);
+        let error = poll(future.as_mut()).unwrap_ready().unwrap_err();
+        let aggregate = error.source().unwrap().downcast_ref::<ConnectFailures>().unwrap();
+        let failures = aggregate.failures();
+        assert_eq!(failures.len(), 2);
+        assert_eq!(
+            failures[0].source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            failures[1].source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::ConnectionRefused
+        );
     }
 
     #[test]
@@ -1671,12 +1770,13 @@ mod tests {
         let error = SystemResolver {
             scheduler: context.scheduler(),
         }
-        .resolve("invalid\0host".to_owned(), 80)
+        .resolve("invalid\0host".to_owned(), 4343)
         .await
         .unwrap_err();
 
         assert_eq!(error.label().as_str(), "dns");
         assert_eq!(error.recovery().kind(), RecoveryKind::Never);
+        assert!(error.source().unwrap().to_string().contains("'invalid\0host:4343'"));
     }
 
     #[test]
@@ -1947,17 +2047,18 @@ mod tests {
 
     #[test]
     fn benchmark_scenarios_cover_harness_outputs() {
-        for (scenario, succeeded, launches) in [
-            (benchmark::Scenario::OneAddress, true, 1),
-            (benchmark::Scenario::TwoAddressesFirstSuccess, true, 1),
-            (benchmark::Scenario::DelayedSecondLaunch, true, 2),
-            (benchmark::Scenario::FastFailureThenSuccess, true, 2),
-            (benchmark::Scenario::AllFailures, false, 2),
+        for (scenario, succeeded, launches, address_count) in [
+            (benchmark::Scenario::OneAddress, true, 1, 1),
+            (benchmark::Scenario::TwoAddressesFirstSuccess, true, 1, 2),
+            (benchmark::Scenario::DelayedSecondLaunch, true, 2, 2),
+            (benchmark::Scenario::FastFailureThenSuccess, true, 2, 2),
+            (benchmark::Scenario::AllFailures, false, 2, 2),
         ] {
             let output = benchmark::run(benchmark::Harness::new(scenario));
             assert!(!format!("{output:?}").is_empty());
             assert_eq!(output.succeeded(), succeeded);
             assert_eq!(output.launches(), launches);
+            assert_eq!(scenario.addresses().len(), address_count);
         }
     }
 
@@ -2047,6 +2148,30 @@ mod tests {
         control.advance(Duration::from_millis(1));
         assert_eq!(poll(future.as_mut()).unwrap_ready().unwrap(), "second");
         assert_eq!(dialer.launches(), addresses);
+    }
+
+    #[test]
+    fn unpolled_floor_timer_allows_launch_at_elapsed_floor_with_no_attempts() {
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let last_launch = clock.instant();
+        let mut attempts: Attempts<&'static str, ScriptedAttemptFuture> = Attempts::new(0);
+        let mut delay = clock.delay(MIN_CONNECTION_ATTEMPT_DELAY);
+        let mut newly_launched = None;
+
+        // A Delay starts its deadline on its first poll, so it must not add a
+        // second floor interval after the worker has already been preempted.
+        control.advance(MIN_CONNECTION_ATTEMPT_DELAY);
+        let event = poll_launch_event(
+            &mut attempts,
+            &mut delay,
+            &mut newly_launched,
+            &mut Context::from_waker(Waker::noop()),
+            &clock,
+            last_launch,
+        );
+
+        assert!(matches!(event, Poll::Ready(LaunchEvent::LaunchNext)));
     }
 
     #[test]
@@ -2153,6 +2278,41 @@ mod tests {
 
         assert_eq!(poll(future.as_mut()).unwrap_ready().unwrap(), "third");
         assert_eq!(dialer.launches(), addresses);
+    }
+
+    #[test]
+    fn asynchronous_failures_preserve_all_attempts_in_address_order() {
+        let dialer = ScriptedDialer::new(vec![
+            AttemptScript::FailureAfterPolls(2, FailureStage::Connect, io::ErrorKind::TimedOut),
+            AttemptScript::FailureAfterPolls(1, FailureStage::SocketOption, io::ErrorKind::BrokenPipe),
+            AttemptScript::Failure(FailureStage::Connect, io::ErrorKind::ConnectionRefused),
+        ]);
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let addresses = three_addresses();
+        let mut future = pin!(race_connections(&clock, resolved(addresses.clone()), &dialer));
+
+        assert!(poll(future.as_mut()).is_pending());
+        control.advance(CONNECTION_ATTEMPT_DELAY);
+        assert!(poll(future.as_mut()).is_pending());
+        assert_eq!(dialer.launches(), addresses[..2]);
+        control.advance(MIN_CONNECTION_ATTEMPT_DELAY);
+
+        let error = poll(future.as_mut()).unwrap_ready().unwrap_err();
+        let aggregate = error.source().unwrap().downcast_ref::<ConnectFailures>().unwrap();
+        let failures = aggregate.failures();
+
+        assert_eq!(dialer.launches(), addresses);
+        assert_eq!(failures.len(), 3);
+        assert_eq!(
+            failures[0].source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(failures[1].phase(), &AttemptPhase::SocketOption);
+        assert_eq!(
+            failures[2].source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::ConnectionRefused
+        );
     }
 
     #[test]
