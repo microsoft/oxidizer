@@ -34,6 +34,8 @@ mod yielding;
 
 pub use io::*;
 pub use macro_expansion::*;
+#[doc(hidden)]
+pub use macros::assert_error_message_impl;
 pub use metrics::*;
 pub use yielding::*;
 

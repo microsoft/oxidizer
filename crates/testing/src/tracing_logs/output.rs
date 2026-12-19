@@ -94,8 +94,36 @@ fn write_to_stdout_and_file_initialized(file_name: &str, mutation_testing: bool,
 
     assert_initialized_with(initializer);
     enable_stdout(&STDOUT_ENABLED, mutation_testing);
+    start_log_file_scope_at(Path::new(&log_file(file_name)))
+}
 
-    start_log_file_scope(file_name)
+/// Enables stdout logging and file logging at an explicit path.
+///
+/// The parent directory must already exist. This form exists for tests and tools
+/// that own an isolated temporary directory instead of the workspace log directory.
+///
+/// # Panics
+///
+/// Panics if initialization has not completed, another file scope is active, or
+/// the file cannot be created.
+pub fn write_to_stdout_and_file_at(path: &Path) -> FileGuard {
+    write_to_stdout_and_file_at_mode(path, is_mutation_testing())
+}
+
+fn write_to_stdout_and_file_at_mode(path: &Path, mutation_testing: bool) -> FileGuard {
+    write_to_stdout_and_file_at_initialized(path, mutation_testing, &INITIALIZER)
+}
+
+fn write_to_stdout_and_file_at_initialized(path: &Path, mutation_testing: bool, initializer: &Once) -> FileGuard {
+    if mutation_testing {
+        // Suppress diagnostic output, but leave the initialized formatter enabled.
+        return FileGuard::fake();
+    }
+
+    assert_initialized_with(initializer);
+    enable_stdout(&STDOUT_ENABLED, mutation_testing);
+
+    start_log_file_scope_at(path)
 }
 
 /// Looks upward in the filesystem from the current directory until it finds a directory with a
@@ -138,7 +166,11 @@ fn ensure_logs_directory(workspace_dir: &str, exists: impl FnOnce(&Path) -> bool
 /// Returns the path to a specified log file within the directory where logs are written and ensures that this directory exists.
 #[must_use]
 pub fn log_file(file_name: &str) -> String {
-    format!("{}/{}", logs_directory(), file_name)
+    log_file_in(&logs_directory(), file_name)
+}
+
+fn log_file_in(logs_dir: &str, file_name: &str) -> String {
+    format!("{logs_dir}/{file_name}")
 }
 
 /// Installs the process-global `tracing` subscriber, if not already installed,
@@ -524,43 +556,59 @@ static FILE_ENABLED: AtomicBool = AtomicBool::new(false);
 #[derive(Debug)]
 #[must_use]
 pub struct FileGuard {
-    // Under mutation testing, we pretend to log but do not actually do so, to speed up the tests.
+    scope: Option<FileScopeGuard<'static, File>>,
     fake: bool,
 }
 
 impl FileGuard {
-    const fn new() -> Self {
-        Self { fake: false }
+    fn new(scope: FileScopeGuard<'static, File>) -> Self {
+        Self {
+            scope: Some(scope),
+            fake: false,
+        }
     }
 
     const fn fake() -> Self {
-        Self { fake: true }
+        Self { scope: None, fake: true }
     }
 }
 
 impl Drop for FileGuard {
     fn drop(&mut self) {
-        if self.fake {
-            return;
-        }
+        debug_assert_eq!(self.fake, self.scope.is_none());
+    }
+}
 
-        // Clear the slot under the lock, then assert *after* releasing it so a failed
-        // assertion never panics with the lock held and thus never poisons `LOG_FILE`.
+#[derive(Debug)]
+struct FileScopeGuard<'a, W> {
+    slot: &'a Mutex<Option<W>>,
+    enabled: &'a AtomicBool,
+}
+
+impl<W> Drop for FileScopeGuard<'_, W> {
+    fn drop(&mut self) {
         let was_active = {
-            let mut log_file = LOG_FILE.lock().expect(LOG_FILE_NEVER_POISONED);
-            let occupied = log_file.is_some();
-            *log_file = None;
-            FILE_ENABLED.store(false, Ordering::Release);
+            let mut slot = self.slot.lock().expect(LOG_FILE_NEVER_POISONED);
+            let occupied = slot.is_some();
+            *slot = None;
+            self.enabled.store(false, Ordering::Release);
             occupied
         };
-
         assert!(was_active, "a log file scope ended without an active log file");
     }
 }
 
-fn start_log_file_scope(file_name: &str) -> FileGuard {
-    let path = log_file(file_name);
+fn start_log_file_scope_at(path: &Path) -> FileGuard {
+    let scope = start_file_scope_with(&LOG_FILE, &FILE_ENABLED, || File::create(path)).unwrap();
+    FileGuard::new(scope)
+}
 
+/// Publishes an injected writer while enforcing the single-active-scope contract.
+fn start_file_scope_with<'a, W>(
+    slot: &'a Mutex<Option<W>>,
+    enabled: &'a AtomicBool,
+    create: impl FnOnce() -> io::Result<W>,
+) -> io::Result<FileScopeGuard<'a, W>> {
     // Check occupancy and, only if the slot is vacant, create the file and install it -
     // all under a single lock so the check and install are atomic (a second concurrent
     // scope observes the first's file and creates nothing, rather than both truncating and
@@ -570,14 +618,14 @@ fn start_log_file_scope(file_name: &str) -> FileGuard {
     // assertion is deferred until after the lock is released, so neither an I/O failure nor
     // a failed assertion can ever panic while the lock is held and thus poison `LOG_FILE`.
     let (already_active, create_result) = {
-        let mut log_file = LOG_FILE.lock().expect(LOG_FILE_NEVER_POISONED);
-        if log_file.is_some() {
+        let mut slot = slot.lock().expect(LOG_FILE_NEVER_POISONED);
+        if slot.is_some() {
             (true, None)
         } else {
-            match File::create(path) {
-                Ok(file) => {
-                    *log_file = Some(file);
-                    FILE_ENABLED.store(true, Ordering::Release);
+            match create() {
+                Ok(writer) => {
+                    *slot = Some(writer);
+                    enabled.store(true, Ordering::Release);
                     // #[gamma::skip(option.some_to_none, reason = "After successful file creation, unwrapping Some(Ok(())) is a no-op; None skips only that no-op.")]
                     (false, Some(Ok(())))
                 }
@@ -591,10 +639,10 @@ fn start_log_file_scope(file_name: &str) -> FileGuard {
     );
     // Surface any `File::create` failure now that the lock is released.
     if let Some(result) = create_result {
-        result.unwrap();
+        result?;
     }
 
-    FileGuard::new()
+    Ok(FileScopeGuard { slot, enabled })
 }
 
 #[derive(Debug)]
@@ -659,6 +707,14 @@ impl Drop for RestoreStdout {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rooted_log_file_name_preserves_the_logs_directory_prefix() {
+        assert_eq!(
+            super::log_file_in("/workspace/test-logs", "/report.log"),
+            "/workspace/test-logs//report.log"
+        );
+    }
+
     #[test]
     #[serial_test::serial]
     fn public_stdout_switch_obeys_both_injected_modes_even_in_a_mutation_runner() {
@@ -817,17 +873,14 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    #[cfg_attr(
-        miri,
-        ignore = "native tests cover workspace discovery; controlled directory fixtures retain Miri coverage"
-    )]
-    fn workspace_and_log_paths_use_the_actual_workspace_root() {
-        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let root = manifest.parent().unwrap().parent().unwrap();
-        assert_eq!(std::path::Path::new(&workspace_directory()), root);
-        assert_eq!(std::path::Path::new(&logs_directory()), root.join("test-logs"));
+    fn synthetic_workspace_and_log_paths_compose_without_host_state() {
+        let root = std::path::PathBuf::from("synthetic-workspace");
+        let nested = root.join("member").join("nested");
+        let workspace = find_workspace_directory(nested, |path| path == root.join("Cargo.lock"));
+        let logs = ensure_logs_directory(&workspace, |_| true, |_| panic!("an existing logs directory is not recreated"));
+        assert_eq!(std::path::Path::new(&logs), root.join("test-logs"));
         assert_eq!(
-            std::path::Path::new(&log_file("round2.log")),
+            std::path::Path::new(&log_file_in(&logs, "round2.log")),
             root.join("test-logs").join("round2.log")
         );
     }
@@ -879,60 +932,53 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    #[cfg_attr(miri, ignore = "native tests cover file scopes; in-memory buffer ownership retains Miri coverage")]
-    fn file_scope_preserves_active_output_and_detaches_all_published_state() {
-        assert!(!file_active());
-        let filename = format!("owned_output_{}.log", std::process::id());
-        let path = log_file(&filename);
-        let (normal_stdout, rejected, bytes, was_detached, active, enabled) = {
-            let _stdout = RestoreStdout::new(false);
-            let guard = write_to_stdout_and_file_mode(&filename, false);
-            let normal_stdout = STDOUT_ENABLED.load(Ordering::Acquire);
-            assert!(file_active());
-            LOG_FILE.lock().unwrap().as_mut().unwrap().write_all(b"retained").unwrap();
-            let duplicate = std::panic::catch_unwind(|| start_log_file_scope(&filename));
-            let rejected = duplicate.is_err();
-            if let Ok(duplicate) = duplicate {
-                std::mem::forget(duplicate);
-            }
-            let bytes = fs::read(&path).unwrap();
-            drop(guard);
-            let detached = LOG_FILE.lock().unwrap().take();
-            let was_detached = detached.is_none();
-            drop(detached);
-            let active = file_active();
-            let enabled = FILE_ENABLED.swap(false, Ordering::AcqRel);
-            (normal_stdout, rejected, bytes, was_detached, active, enabled)
-        };
-        fs::remove_file(path).unwrap();
-        let (mutation_stdout, fake) = {
-            let _stdout = RestoreStdout::new(false);
-            let suppressed = write_to_stdout_and_file_mode(&filename, true);
-            let mutation_stdout = STDOUT_ENABLED.load(Ordering::Acquire);
-            let fake = suppressed.fake;
-            drop(suppressed);
-            (mutation_stdout, fake)
-        };
+    fn file_scope_rejects_duplicates_and_detaches_injected_published_state() {
+        let slot = Mutex::new(None);
+        let enabled = AtomicBool::new(false);
+        let creations = std::cell::Cell::new(0);
+        let _stdout = RestoreStdout::new(false);
+        enable_stdout(&STDOUT_ENABLED, false);
+        let guard = start_file_scope_with(&slot, &enabled, || {
+            creations.set(creations.get() + 1);
+            Ok(Vec::<u8>::new())
+        })
+        .unwrap();
+
+        assert!(enabled.load(Ordering::Acquire));
+        slot.lock().unwrap().as_mut().unwrap().extend_from_slice(b"retained");
+        let duplicate = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            start_file_scope_with(&slot, &enabled, || {
+                creations.set(creations.get() + 1);
+                Ok(b"replacement".to_vec())
+            })
+        }));
+        let rejected = duplicate.is_err();
+        assert_eq!(slot.lock().unwrap().as_deref(), Some(b"retained".as_slice()));
+        drop(guard);
+
         assert!(rejected);
-        assert_eq!(bytes, b"retained");
-        assert!(was_detached);
-        assert!(!active);
-        assert!(!enabled);
-        assert!(normal_stdout);
-        assert!(!mutation_stdout);
-        assert!(fake);
-        assert!(LOG_FILE.lock().unwrap().is_none());
+        assert_eq!(creations.get(), 1);
+        assert!(slot.lock().unwrap().is_none());
+        assert!(!enabled.load(Ordering::Acquire));
+        assert!(STDOUT_ENABLED.load(Ordering::Acquire));
+
+        let initializer = Once::new();
+        let _stdout = RestoreStdout::new(false);
+        let suppressed = write_to_stdout_and_file_at_initialized(std::path::Path::new("must_not_be_created.log"), true, &initializer);
+        assert!(suppressed.fake);
+        assert!(!STDOUT_ENABLED.load(Ordering::Acquire));
+        assert!(!initializer.is_completed());
     }
 
     #[test]
     #[serial_test::serial]
-    #[should_panic(expected = "called `Result::unwrap()` on an `Err` value")]
-    #[cfg_attr(miri, ignore = "native tests cover file creation errors; buffer output retains Miri coverage")]
-    fn file_creation_error_is_reported_before_returning_a_guard() {
-        let missing = std::path::PathBuf::from(format!("missing_parent_{}", std::process::id())).join("output.log");
-        let missing = missing.to_str().unwrap();
-        assert!(!std::path::Path::new(&log_file(missing)).parent().unwrap().exists());
-        let _guard = start_log_file_scope(missing);
+    fn file_creation_error_is_reported_without_publishing_a_guard() {
+        let slot = Mutex::new(None);
+        let enabled = AtomicBool::new(false);
+        let result = start_file_scope_with(&slot, &enabled, || Err::<Vec<u8>, _>(io::Error::other("owned creation failure")));
+        assert_eq!(result.unwrap_err().to_string(), "owned creation failure");
+        assert!(slot.lock().unwrap().is_none());
+        assert!(!enabled.load(Ordering::Acquire));
     }
 
     #[test]

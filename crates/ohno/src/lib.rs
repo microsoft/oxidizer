@@ -477,9 +477,6 @@ mod error_ext;
 mod error_label;
 mod source;
 
-#[cfg(any(feature = "test-util", test))]
-pub mod test_util;
-
 pub use core::OhnoCore;
 
 #[cfg(any(test, feature = "app-err"))]

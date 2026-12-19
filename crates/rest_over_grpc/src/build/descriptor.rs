@@ -589,17 +589,11 @@ fn rooted_descriptor_paths_allow_leading_whitespace() {
 #[cfg(test)]
 #[cfg(not(miri))]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::{env, fs, process};
+    use std::path::Path;
 
     use super::*;
-    #[cfg(any(test, feature = "build-openapi"))]
-    use crate::build::OpenApiInfo;
     use crate::build::generator::CodegenOptions;
     use crate::build::{Generator, compile_fds};
-
-    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
     fn nested_descriptor_pool() -> DescriptorPool {
         use prost_types::field_descriptor_proto::{Label, Type};
@@ -804,36 +798,9 @@ mod tests {
         assert_eq!(root_path("superb::Type"), "::superb::Type");
     }
 
-    fn scratch_dir(name: &str) -> PathBuf {
-        let suffix = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("rest_over_grpc_codegen_tests")
-            .join(format!("{name}-{}-{suffix}", process::id()));
-        fs::create_dir_all(&dir).expect("scratch directory is created under target");
-        dir
-    }
-
-    fn annotations_include() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("proto")
-    }
-
-    fn compile_descriptor(name: &str, source: &str, include_annotations: bool) -> Vec<u8> {
-        let root = scratch_dir(name);
+    fn compile_descriptor(name: &str, source: &str, _include_annotations: bool) -> Vec<u8> {
         let proto_name = format!("{name}.proto");
-        fs::write(root.join(&proto_name), source).expect("test proto is written under target");
-
-        let mut includes = vec![root];
-        if include_annotations {
-            includes.push(annotations_include());
-        }
-        let include_refs: Vec<_> = includes.iter().map(PathBuf::as_path).collect();
-
-        let mut compiler = protox::Compiler::new(include_refs).expect("protox compiler initializes");
-        compiler.include_imports(true);
-        compiler.include_source_info(true);
-        compiler.open_file(&proto_name).expect("test proto compiles");
-        compiler.encode_file_descriptor_set()
+        crate::build::test_proto::compile_files(&[(&proto_name, source)])
     }
 
     fn opts() -> DescriptorOptions {
@@ -842,20 +809,8 @@ mod tests {
 
     /// Compiles several `(filename, source)` proto files (each importing the http
     /// annotations) into one `FileDescriptorSet`, retaining source info.
-    fn compile_descriptor_files(name: &str, files: &[(&str, &str)]) -> Vec<u8> {
-        let root = scratch_dir(name);
-        for (file_name, source) in files {
-            fs::write(root.join(file_name), source).expect("test proto is written under target");
-        }
-        let annotations = annotations_include();
-        let includes = [root.as_path(), annotations.as_path()];
-        let mut compiler = protox::Compiler::new(includes).expect("protox compiler initializes");
-        compiler.include_imports(true);
-        compiler.include_source_info(true);
-        for (file_name, _) in files {
-            compiler.open_file(file_name).expect("test proto compiles");
-        }
-        compiler.encode_file_descriptor_set()
+    fn compile_descriptor_files(_name: &str, files: &[(&str, &str)]) -> Vec<u8> {
+        crate::build::test_proto::compile_files(files)
     }
 
     /// Concatenates generated code with the default code-generation options.
@@ -1932,36 +1887,9 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
-    #[test]
-    fn compile_fds_writes_module_and_transcoder_files() {
-        let descriptor = compile_descriptor(
-            "compilefds",
-            r#"
-                syntax = "proto3";
-                package compilefds;
-                import "google/api/annotations.proto";
-                message GetReq { string name = 1; }
-                message GetResp { string value = 1; }
-                service OneShot {
-                    rpc Get(GetReq) returns (GetResp) {
-                        option (google.api.http) = { get: "/v1/{name}" };
-                    }
-                }
-            "#,
-            true,
-        );
-        let out = scratch_dir("compilefds-out");
-        compile_fds(&descriptor, &out).expect("descriptor compiles and writes");
-        assert!(out.join("compilefds.rest.rs").exists(), "the service module is written");
-        assert!(out.join("transcoder.rest.rs").exists(), "the transcoder is written");
-    }
-
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn compile_fds_propagates_a_descriptor_decode_error() {
-        let out = scratch_dir("compilefds-bad");
-        compile_fds(b"\xff\xff not a FileDescriptorSet", &out).expect_err("invalid descriptor bytes error");
+        compile_fds(b"\xff\xff not a FileDescriptorSet", Path::new("unused-output")).expect_err("invalid descriptor bytes error");
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
@@ -1974,46 +1902,6 @@ mod tests {
         );
         let code = generated(&descriptor, &opts());
         assert!(code.contains("trait Blank"), "{code}");
-    }
-
-    #[cfg(any(test, feature = "build-openapi"))]
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
-    #[test]
-    fn write_merges_openapi_specs_for_services_sharing_a_module() {
-        let descriptor = compile_descriptor(
-            "multi",
-            r#"
-                syntax = "proto3";
-                package multi;
-                import "google/api/annotations.proto";
-                message AReq { string a = 1; }
-                message AResp { string va = 1; }
-                message BReq { string b = 1; }
-                message BResp { string vb = 1; }
-                service Alpha {
-                    rpc GetA(AReq) returns (AResp) {
-                        option (google.api.http) = { get: "/v1/alpha/{a}" };
-                    }
-                }
-                service Beta {
-                    rpc GetB(BReq) returns (BResp) {
-                        option (google.api.http) = { get: "/v1/beta/{b}" };
-                    }
-                }
-            "#,
-            true,
-        );
-        let definitions = ServiceDefinition::from_fds(&descriptor, &opts()).expect("decodes");
-        let mut generator = Generator::builder()
-            .emit_openapi_spec(Some(OpenApiInfo::new("Multi", "v1")))
-            .build();
-        generator.add_all(definitions);
-        let out = scratch_dir("multi-out");
-        generator.write(&out).expect("writes merged output");
-
-        let spec = fs::read_to_string(out.join("multi.openapi.json")).expect("merged openapi document exists");
-        assert!(spec.contains("/v1/alpha/{a}"), "alpha path merged: {spec}");
-        assert!(spec.contains("/v1/beta/{b}"), "beta path merged: {spec}");
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.

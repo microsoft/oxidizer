@@ -3,11 +3,9 @@
 
 //! Test to demonstrate the correct source behavior for display override
 
-#![cfg(feature = "test-util")]
-
 use std::error::Error;
 
-use ohno::{Error, OhnoCore, assert_error_message};
+use ohno::{Error, OhnoCore};
 
 #[derive(Error)]
 #[display("Custom message")]
@@ -51,5 +49,5 @@ fn test_source_behavior() {
     assert!(display2.contains("Custom message"));
     assert!(display2.contains("caused by: file.txt"));
 
-    assert_error_message!(error3, "Custom message");
+    testing::assert_error_message!(error3, "Custom message");
 }

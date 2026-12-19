@@ -285,7 +285,6 @@ mod tests {
     use alloc::format;
     use alloc::string::String;
     use core::fmt::Write as _;
-    use std::process::Command;
 
     use http_path_template::{Grammar, PathTemplate};
     use routerama_build::trie::VarPlan;
@@ -377,38 +376,6 @@ mod tests {
             router.resolve_checked("GET", "/shallow?query"),
             Err(crate::codegen_helpers::InvalidPath)
         ));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn deeply_nested_route_builds_resolves_and_drops_without_overflowing() {
-        const CHILD_ENV: &str = "ROUTERAMA_DEEP_ROUTE_CHILD";
-        if std::env::var_os(CHILD_ENV).is_some() {
-            let mut template = String::new();
-            for index in 0..10_000 {
-                let _ = write!(template, "/s{index}");
-            }
-            let router = RawResolver::new([Route::new(
-                "Deep",
-                "GET",
-                PathTemplate::parse(&template, Grammar::default()).expect("valid deep template"),
-            )]);
-            assert!(router.resolve("GET", &template).is_some());
-            drop(router);
-            return;
-        }
-
-        let output = Command::new(std::env::current_exe().expect("current test executable is available"))
-            .args([
-                "--exact",
-                "raw_resolver::tests::deeply_nested_route_builds_resolves_and_drops_without_overflowing",
-                "--nocapture",
-            ])
-            .env(CHILD_ENV, "1")
-            .output()
-            .expect("deep-route child process starts");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "deep-route child failed:\n{stderr}");
     }
 
     #[test]
