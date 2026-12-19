@@ -137,8 +137,7 @@ pub struct Decompress;
 /// ```
 /// # #[cfg(feature = "gzip")]
 /// # {
-/// use bytesbuf::BytesView;
-/// use bytesbuf::mem::GlobalPool;
+/// use bytesbuf::{BytesBuf, BytesView};
 /// use compressors::core::{Compress, Compression};
 /// use compressors::{Resources, gzip};
 ///
@@ -149,11 +148,10 @@ pub struct Decompress;
 ///     compressors::compress(input, compression)
 /// }
 ///
-/// let memory = GlobalPool::new();
-/// let resources = Resources::new(memory.clone());
+/// let resources = Resources::new();
 /// let compressed = compress(
 ///     gzip::Compressor::new(&resources),
-///     BytesView::copied_from_slice(b"format agnostic", &memory),
+///     BytesBuf::from_slice(b"format agnostic").into_view(),
 /// )?;
 ///
 /// assert_eq!(compressed.range(0..2).to_vec(), vec![0x1f, 0x8b]);

@@ -7,12 +7,10 @@
 
 use std::cell::Cell;
 use std::pin::Pin;
-use std::sync::LazyLock;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::{BytesBuf, BytesView};
 use futures::executor::block_on;
 use futures::{FutureExt, stream};
 use http_body::Body;
@@ -22,11 +20,9 @@ use http_extensions::{HttpBodyBuilder, HttpBodyOptions, HttpError};
 use ohno::{ErrorExt, Labeled};
 use tick::ClockControl;
 
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
-
 #[test]
 fn maps_buffered_and_streaming_content() {
-    let builder = HttpBodyBuilder::new(MEMORY.clone(), &tick::Clock::new_frozen());
+    let builder = HttpBodyBuilder::new(&tick::Clock::new_frozen());
 
     let buffered = builder
         .text("buffered")
@@ -36,14 +32,14 @@ fn maps_buffered_and_streaming_content() {
             };
             Ok(Content::Bytes(BytesView::from_views([
                 bytes,
-                BytesView::copied_from_slice(b" output", &builder),
+                BytesBuf::from_slice(b" output").into_view(),
             ])))
         })
         .unwrap();
     assert_eq!(block_on(buffered.into_text()).unwrap(), "buffered output");
 
     let selected_streaming = Cell::new(false);
-    let source = builder.stream(stream::iter([Ok(BytesView::copied_from_slice(b"streaming", &builder))]));
+    let source = builder.stream(stream::iter([Ok(BytesBuf::from_slice(b"streaming").into_view())]));
     let streaming = source
         .map(|content| {
             let Content::Streaming(inner) = content else {
@@ -60,7 +56,7 @@ fn maps_buffered_and_streaming_content() {
 
 #[test]
 fn propagates_callback_and_consumed_body_errors() {
-    let builder = HttpBodyBuilder::new(MEMORY.clone(), &tick::Clock::new_frozen());
+    let builder = HttpBodyBuilder::new(&tick::Clock::new_frozen());
     let error = builder
         .text("source")
         .map(|_| Err(HttpError::validation("map failed")))
@@ -85,16 +81,16 @@ fn propagates_callback_and_consumed_body_errors() {
 
 #[test]
 fn preserves_the_buffer_limit_for_streaming_output() {
-    let builder = HttpBodyBuilder::new(MEMORY.clone(), &tick::Clock::new_frozen()).with_options(HttpBodyOptions::new().buffer_limit(3));
+    let builder = HttpBodyBuilder::new(&tick::Clock::new_frozen()).with_options(HttpBodyOptions::new().buffer_limit(3));
     let transformed = builder
         .text("abc")
         .map(|content| {
             let Content::Bytes(_) = content else {
                 panic!("text content must be buffered");
             };
-            Ok(Content::Streaming(StreamingBody::new(Full::new(BytesView::copied_from_slice(
-                b"four", &builder,
-            )))))
+            Ok(Content::Streaming(StreamingBody::new(Full::new(
+                BytesBuf::from_slice(b"four").into_view(),
+            ))))
         })
         .unwrap();
 
@@ -106,7 +102,7 @@ fn preserves_the_buffer_limit_for_streaming_output() {
 fn preserves_the_active_timeout_and_clock() {
     let control = ClockControl::new();
     let timeout = Duration::from_millis(100);
-    let builder = HttpBodyBuilder::new(MEMORY.clone(), &control.to_clock());
+    let builder = HttpBodyBuilder::new(&control.to_clock());
     let mut source = builder
         .with_options(HttpBodyOptions::new().timeout(timeout))
         .stream(stream::pending());

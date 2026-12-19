@@ -90,8 +90,7 @@ fn capitalize(word: &str) -> String {
     let mut characters = word.chars();
     characters
         .next()
-        .map(|first| first.to_ascii_uppercase().to_string() + characters.as_str())
-        .unwrap_or_default()
+        .map_or_default(|first| first.to_ascii_uppercase().to_string() + characters.as_str())
 }
 
 #[derive(Default)]

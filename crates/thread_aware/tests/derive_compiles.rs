@@ -532,7 +532,9 @@ fn caller_constants_do_not_collide_with_generated_bindings() {
         ConstCapture::Tuple(..) => unreachable!(),
     }
 
-    assert_eq!(_v0 + _v1, 1, "the colliding constants are untouched");
+    #[expect(clippy::used_underscore_items, reason = "verifies colliding _v0/_v1 constants remain untouched")]
+    let sum = _v0 + _v1;
+    assert_eq!(sum, 1, "the colliding constants are untouched");
 }
 
 #[test]

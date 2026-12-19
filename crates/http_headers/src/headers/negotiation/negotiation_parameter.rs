@@ -56,7 +56,6 @@ impl<'a> NegotiationParameterValue<'a> {
     ///
     /// Quoted-pair backslashes are removed. Each new iterator traverses the
     /// value again; the parameter name and value boundaries are retained.
-    #[must_use]
     pub fn decoded_bytes(self) -> impl FusedIterator<Item = u8> + 'a {
         let mut bytes = self.contents.iter().copied();
         iter::from_fn(move || Self::next_decoded(&mut bytes, self.quoted)).fuse()

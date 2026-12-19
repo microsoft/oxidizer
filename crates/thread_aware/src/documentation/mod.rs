@@ -3,7 +3,7 @@
 
 //! A guide to authoring thread-aware types.
 //!
-//! The crate-level docs explain *what* [`ThreadAware`](crate::ThreadAware) is and the relocation
+//! The crate-level docs explain *what* [`ThreadAware`] is and the relocation
 //! contract it expresses. This guide is the companion *how-to*: how to make your own types
 //! thread-aware correctly, which implementation to reach for, how to test the result, and the
 //! mistakes that compile cleanly yet quietly do nothing.
@@ -25,7 +25,7 @@
 //!
 //! ## Prefer the derive
 //!
-//! In almost all cases, implement [`ThreadAware`](crate::ThreadAware) with
+//! In almost all cases, implement [`ThreadAware`] with
 //! [the derive macro](derive@crate::ThreadAware). It
 //! generates a [`relocate`](crate::ThreadAware::relocate) that forwards the notification to every
 //! field, which is exactly what a compound type owes its parts:
@@ -76,7 +76,7 @@
 //! whose impl is a harmless no-op. Forwarding is free and stays correct if the field later gains
 //! affinity-bearing state; `skip` removes that safety net, so revisit each `skip` whenever the
 //! field type changes. When you instead want a non-`ThreadAware` value to read as explicitly inert
-//! in the type, wrap it in [`Unaware`](crate::Unaware) rather than skipping.
+//! in the type, wrap it in [`Unaware`] rather than skipping.
 //!
 //! ## What the generated bounds mean
 //!
@@ -147,7 +147,7 @@
 //! | Shared state that should differ per worker | [`performables::arc::Arc<T, PerThread>`](https://docs.rs/performables/latest/performables/arc/struct.Arc.html) | Gives each worker its own `T`. |
 //! | Shared state that is the same everywhere | [`performables::arc::Arc<T, PerProcess>`](https://docs.rs/performables/latest/performables/arc/struct.Arc.html) | Behaves as a vanilla `Arc`. |
 //!
-//! [`Unaware`](crate::Unaware) wraps a value
+//! [`Unaware`] wraps a value
 //! and satisfies `ThreadAware` without reacting to
 //! relocation - use it for inert, foreign, or allocation-free values that legitimately do not care
 //! which worker they are on. Wrapping a type that *does* implement the trait is discouraged: it
@@ -161,7 +161,7 @@
 //!
 //! ## Nominally thread-aware, actually shared-locked
 //!
-//! The giveaway is a hand-written [`ThreadAware`](crate::ThreadAware) impl whose
+//! The giveaway is a hand-written [`ThreadAware`] impl whose
 //! [`relocate`](crate::ThreadAware::relocate) does nothing, on a type that keeps process-wide
 //! shared state behind a lock. It looks thread-aware to the type system, but the state every worker
 //! touches is still one shared hot-path lock.
@@ -188,7 +188,7 @@
 //!
 //! Pick one fix:
 //!
-//! * Derive [`ThreadAware`](crate::ThreadAware) and let a partitioned strategy materialize an
+//! * Derive [`ThreadAware`] and let a partitioned strategy materialize an
 //!   instance during `relocate`:
 //!   [`performables::arc::Arc<T, PerThread>`](https://docs.rs/performables/latest/performables/arc/struct.Arc.html)
 //!   for one instance per worker, or
@@ -244,10 +244,10 @@
 //!
 //! ## Reviewer checklist
 //!
-//! Apply this to every manual [`ThreadAware`](crate::ThreadAware) impl and every
+//! Apply this to every manual [`ThreadAware`] impl and every
 //! `#[thread_aware(skip)]`:
 //!
-//! * Is [`ThreadAware`](crate::ThreadAware) derived where possible?
+//! * Is [`ThreadAware`] derived where possible?
 //! * If the impl is manual, does `relocate` forward to fields, re-home per-thread or per-NUMA
 //!   state, or rebuild locality caches?
 //! * If `relocate` is empty, does the type hold no shared interior mutability?
@@ -316,7 +316,7 @@
 //! ```
 //!
 //! The example runs its own assertions, so removing the `relocate` call or changing either count
-//! makes it fail. Building [`Thread`](crate::Thread) coordinates this way needs the `std` feature;
+//! makes it fail. Building [`Thread`] coordinates this way needs the `std` feature;
 //! for a real test suite the `test-utils` feature's
 //! [`Relocator`](https://docs.rs/thread_aware/latest/thread_aware/struct.Relocator.html) (which
 //! implies `std`) drives relocations without hand-built coordinates.

@@ -3,10 +3,11 @@
 
 //! Builder methods for serialization of cache Key and Value.
 
+use std::alloc::Allocator;
 use std::hash::Hash;
 
 use bytesbuf::BytesView;
-use bytesbuf::mem::OpaqueMemory;
+use bytesbuf::alloc::BufferAllocator;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -20,36 +21,42 @@ where
     V: Clone + Send + Sync + 'static,
     CT: CacheTier<K, V> + Send + Sync + 'static,
 {
-    /// Applies a serialization boundary that converts keys and values to [`BytesView`](bytesbuf::BytesView).
-    ///
-    /// Subsequent `.fallback()` tiers must work with `BytesView` keys and values.
-    /// Pass a [`bytesbuf::mem::GlobalPool`] directly or wrap a custom provider in [`OpaqueMemory`].
+    /// Applies a serialization boundary that converts keys and values to [`BytesView`](bytesbuf::BytesView)
+    /// using the global allocator.
     ///
     /// # Examples
     ///
     /// ```no_run
-    /// use bytesbuf::mem::GlobalPool;
     /// use cachet::Cache;
     /// use tick::Clock;
     ///
     /// let clock = Clock::new_tokio();
-    /// let memory = GlobalPool::new();
     /// let remote = Cache::builder::<bytesbuf::BytesView, bytesbuf::BytesView>(clock.clone()).memory();
     ///
     /// let cache = Cache::builder::<String, String>(clock)
     ///     .memory()
-    ///     .serialize(memory)
+    ///     .serialize()
     ///     .fallback(remote)
     ///     .build();
     /// ```
     #[must_use]
-    pub fn serialize(self, memory: impl Into<OpaqueMemory>) -> TransformBuilder<K, V, BytesView, BytesView, Self>
+    pub fn serialize(self) -> TransformBuilder<K, V, BytesView, BytesView, Self>
     where
         K: Serialize,
         V: Serialize + DeserializeOwned,
     {
-        let memory = memory.into();
-        self.transform(PostcardEncoder::new(memory.clone()), PostcardCodec::new(memory))
+        self.serialize_in(BufferAllocator::global())
+    }
+
+    /// Applies a serialization boundary that allocates serialized buffers from `allocator`.
+    #[must_use]
+    pub fn serialize_in<A: Allocator + Send + Sync + 'static>(self, allocator: A) -> TransformBuilder<K, V, BytesView, BytesView, Self>
+    where
+        K: Serialize,
+        V: Serialize + DeserializeOwned,
+    {
+        let alloc = BufferAllocator::new(allocator);
+        self.transform(PostcardEncoder::new(alloc.clone()), PostcardCodec::new(alloc))
     }
 }
 
@@ -60,16 +67,24 @@ where
     PB: CacheTierBuilder<K, V>,
     FB: CacheTierBuilder<K, V>,
 {
-    /// Applies a serialization boundary on a fallback builder.
-    ///
-    /// Pass a [`bytesbuf::mem::GlobalPool`] directly or wrap a custom provider in [`OpaqueMemory`].
+    /// Applies a serialization boundary on a fallback builder using the global allocator.
     #[must_use]
-    pub fn serialize(self, memory: impl Into<OpaqueMemory>) -> TransformBuilder<K, V, BytesView, BytesView, Self>
+    pub fn serialize(self) -> TransformBuilder<K, V, BytesView, BytesView, Self>
     where
         K: Serialize,
         V: Serialize + DeserializeOwned,
     {
-        let memory = memory.into();
-        self.transform(PostcardEncoder::new(memory.clone()), PostcardCodec::new(memory))
+        self.serialize_in(BufferAllocator::global())
+    }
+
+    /// Applies a serialization boundary on a fallback builder allocating from `allocator`.
+    #[must_use]
+    pub fn serialize_in<A: Allocator + Send + Sync + 'static>(self, allocator: A) -> TransformBuilder<K, V, BytesView, BytesView, Self>
+    where
+        K: Serialize,
+        V: Serialize + DeserializeOwned,
+    {
+        let alloc = BufferAllocator::new(allocator);
+        self.transform(PostcardEncoder::new(alloc.clone()), PostcardCodec::new(alloc))
     }
 }

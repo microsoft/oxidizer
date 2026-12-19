@@ -1,11 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::alloc::Allocator;
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
 
-use bytesbuf::mem::testing::TransparentMemory;
-use bytesbuf::mem::{HasMemory, Memory, MemoryShared};
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::Read;
 
@@ -42,33 +41,25 @@ impl FakeRead {
     }
 }
 
-impl Memory for FakeRead {
-    fn reserve(&self, min_bytes: usize) -> BytesBuf {
-        TransparentMemory::new().reserve(min_bytes)
-    }
-}
-
-impl HasMemory for FakeRead {
-    fn memory(&self) -> impl MemoryShared {
-        TransparentMemory::new()
-    }
-}
-
 impl Read for FakeRead {
     type Error = Infallible;
 
-    async fn read_at_most_into(&mut self, len: usize, mut into: BytesBuf) -> Result<(usize, BytesBuf), Self::Error> {
+    fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        len: usize,
+        mut into: BytesBuf<A>,
+    ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Self::Error>> {
         let count = len.min(self.contents.len()).min(self.max_read_size);
         into.put_bytes(self.contents.range(..count));
         self.contents.advance(count);
-        Ok((count, into))
+        std::future::ready(Ok((count, into)))
     }
 
-    async fn read_more_into(&mut self, into: BytesBuf) -> Result<(usize, BytesBuf), Self::Error> {
-        self.read_at_most_into(100, into).await
-    }
-
-    async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
+    async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
         Ok(self.read_at_most_into(100, BytesBuf::new()).await?.1)
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, into: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
+        self.read_at_most_into(100, into).await
     }
 }

@@ -23,8 +23,6 @@ allowed_external_types = [
     "bytes::buf::buf_impl::Buf",
     "bytes::buf::uninit_slice::UninitSlice",
     "bytes::buf::buf_mut::BufMut",
-    "thread_aware_core::thread::Thread",
-    "thread_aware_core::thread_aware::ThreadAware",
     "seismograph_io::*",
 ]
 
@@ -33,60 +31,33 @@ all-features = true
 
 [features]
 default = ["std"]
-# Enables the global memory pool, standard I/O adapters, and metrics. Disable for `#![no_std]`
-# environments; the crate still requires `alloc`.
-std = [
-    "dep:nm",
-    "dep:performables",
-    "dep:plurality",
-    "thread_aware/std",
-    "bytes?/std",
-]
 # Interoperability with the `bytes` crate.
-bytes-compat = ["dep:bytes"]
-seismograph = ["std", "dep:seismograph_io"]
+bytes = ["dep:bytes"]
+seismograph = ["dep:seismograph_io", "std"]
+# Enables standard I/O adapters (`std::io::Read`, `BufRead`, `Write`) and metrics.
+# Disable for `#![no_std]` environments; the crate still requires `alloc`.
+std = ["bytes?/std", "dep:nm"]
 test-util = ["std"]
 
 [dependencies]
 bytes = { workspace = true, optional = true }
 nm = { workspace = true, optional = true }
-performables = { workspace = true, default-features = false, optional = true }
-plurality = { workspace = true, optional = true }
 seismograph_io = { workspace = true, optional = true }
 smallvec = { workspace = true, features = ["const_new", "union"] }
-thread_aware = { workspace = true, default-features = false, features = ["derive"] }
 
 [dev-dependencies]
 alloc_tracker = { workspace = true }
 benchmarking = { path = "../benchmarking" }
 bytes = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
-new_zealand = { workspace = true }
 nm = { workspace = true }
-performables = { path = "../performables", default-features = false }
-plurality = { workspace = true, features = ["std"] }
-seismograph = { path = "../seismograph" }
 seismograph_io = { path = "../seismograph_io" }
 static_assertions = { workspace = true }
-testing_aids = { path = "../testing_aids" }
-thread_aware = { path = "../thread_aware", default-features = false, features = ["std", "test-utils"] }
 
 # Gungraun (Callgrind) requires Valgrind, which is Linux-only. Gating the dependency on Linux keeps
 # it out of Windows and macOS resolution so `cargo-machete`/`cargo-udeps` do not flag it as unused.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gungraun = { workspace = true, features = ["default"] }
-libc = { workspace = true }
-
-[target.'cfg(target_os = "windows")'.dev-dependencies]
-# `windows-sys` enables no Win32 modules by default; each module used must be listed.
-windows-sys = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_System_SystemInformation",
-] }
-
-[[test]]
-name = "memory_providers"
-required-features = ["test-util", "std"]
 
 [[test]]
 name = "buffers"
@@ -94,23 +65,19 @@ required-features = ["std"]
 
 [[test]]
 name = "conversions"
-required-features = ["bytes-compat"]
+required-features = ["bytes"]
 
 [[test]]
 name = "buffer_metrics"
-required-features = ["std", "bytes-compat"]
+required-features = ["std", "bytes"]
 
 [[test]]
 name = "segmented_views"
-required-features = ["seismograph", "test-util", "bytes-compat"]
+required-features = ["seismograph", "bytes"]
 
 [[test]]
 name = "buffer_boundaries"
-required-features = ["test-util", "bytes-compat"]
-
-[[test]]
-name = "memory"
-required-features = ["std"]
+required-features = ["bytes"]
 
 [[test]]
 name = "views"
@@ -119,35 +86,25 @@ required-features = ["std"]
 [[bench]]
 name = "buf"
 harness = false
-required-features = ["test-util"]
+required-features = ["std"]
 
 [[bench]]
 name = "bytesbuf_vs_bytes"
-harness = false
-required-features = ["test-util"]
-
-[[bench]]
-name = "global_pool"
 harness = false
 required-features = ["std"]
 
 [[bench]]
 name = "view"
 harness = false
-required-features = ["test-util"]
+required-features = ["std"]
 
 [[bench]]
 name = "view_cg"
 harness = false
-required-features = ["test-util"]
+required-features = ["std"]
 
 [[bench]]
 name = "buf_cg"
-harness = false
-required-features = ["test-util"]
-
-[[bench]]
-name = "global_pool_cg"
 harness = false
 required-features = ["std"]
 
@@ -156,27 +113,7 @@ name = "bb_basic"
 required-features = ["std"]
 
 [[example]]
-name = "bb_has_memory_global"
-required-features = ["std"]
-
-[[example]]
-name = "bb_has_memory_forwarding"
-required-features = ["test-util"]
-
-[[example]]
-name = "bb_has_memory_optimizing"
-required-features = ["test-util"]
-
-[[example]]
-name = "bb_optimal_path"
-required-features = ["std"]
-
-[[example]]
 name = "bb_reuse"
-required-features = ["std"]
-
-[[example]]
-name = "bb_slice_count_metric"
 required-features = ["std"]
 
 [[example]]
@@ -184,8 +121,12 @@ name = "bb_slice_by_slice_write"
 required-features = ["std"]
 
 [[example]]
+name = "bb_slice_count_metric"
+required-features = ["std"]
+
+[[example]]
 name = "bb_static_data"
-required-features = ["test-util"]
+required-features = ["std"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

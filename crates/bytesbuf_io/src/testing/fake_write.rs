@@ -3,52 +3,46 @@
 
 use std::convert::Infallible;
 
-use bytesbuf::mem::testing::TransparentMemory;
-use bytesbuf::mem::{HasMemory, Memory, MemoryShared, OpaqueMemory};
 use bytesbuf::{BytesBuf, BytesView};
 
 use crate::Write;
 
 /// A [`Write`] that collects all written data into itself.
 ///
-/// This is for test and example purposes only and is not optimized for performance.
-#[derive(Debug)]
+/// Intended for tests and examples.
+#[derive(Debug, Default)]
 pub struct FakeWrite {
     contents: BytesBuf,
-
-    memory: OpaqueMemory,
 }
 
 impl FakeWrite {
     /// Starts building a new `FakeWrite`.
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "FakeWriteBuilder is a unit struct whose Default value is FakeWriteBuilder.")]
     pub fn builder() -> FakeWriteBuilder {
-        FakeWriteBuilder {
-            memory: OpaqueMemory::new(TransparentMemory::new()),
-        }
+        FakeWriteBuilder
     }
 
-    /// Creates a new `FakeWrite` with the default configuration.
+    /// Creates a new `FakeWrite`.
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "FakeWrite::new delegates directly to Self::default().")]
     pub fn new() -> Self {
-        Self::builder().build()
+        Self::default()
     }
 
-    /// Consumes the instance and returns a [`BytesView`] with the contents that were written to it.
+    /// Consumes this writer and returns all bytes written to it.
     #[must_use]
-    pub fn into_contents(mut self) -> BytesView {
-        self.contents.consume_all()
+    pub fn into_contents(self) -> BytesView {
+        self.contents.into_view()
     }
 
-    /// References the contents written into the stream so far.
-    ///
-    /// The contents are stored in a `BytesBuf` which may be inspected by the caller.
+    /// References the contents written so far.
     #[must_use]
     pub fn contents(&self) -> &BytesBuf {
         &self.contents
     }
 
-    /// Writes the provided byte sequence to the stream.
+    /// Writes `data` into the internal buffer.
     ///
     /// # Errors
     ///
@@ -62,43 +56,9 @@ impl FakeWrite {
         self.contents.put_bytes(data);
         Ok(())
     }
-
-    /// Returns the memory provider that was configured in the builder.
-    #[must_use]
-    pub fn memory(&self) -> impl MemoryShared {
-        self.memory.clone()
-    }
-
-    /// Reserves at least `min_bytes` bytes of memory capacity.
-    ///
-    /// Returns an empty [`BytesBuf`] that can be used to fill the reserved memory with data.
-    ///
-    /// The memory provider may provide more memory than requested.
-    ///
-    /// The memory reservation request will always be fulfilled, obtaining more memory from the
-    /// operating system if necessary.
-    ///
-    /// # Zero-sized reservations
-    ///
-    /// Reserving zero bytes of memory is a valid operation and will return a [`BytesBuf`]
-    /// with zero or more bytes of capacity.
-    ///
-    /// # Panics
-    ///
-    /// May panic if the operating system runs out of memory.
-    #[must_use]
-    pub fn reserve(&self, min_bytes: usize) -> BytesBuf {
-        self.memory.reserve(min_bytes)
-    }
 }
 
-impl Default for FakeWrite {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg_attr(coverage_nightly, coverage(off))] // Trivial forwarder.
+#[cfg_attr(coverage_nightly, coverage(off))]
 impl Write for FakeWrite {
     type Error = Infallible;
 
@@ -107,45 +67,16 @@ impl Write for FakeWrite {
     }
 }
 
-#[cfg_attr(coverage_nightly, coverage(off))] // Trivial forwarder.
-impl Memory for FakeWrite {
-    fn reserve(&self, min_bytes: usize) -> BytesBuf {
-        self.reserve(min_bytes)
-    }
-}
-
-#[cfg_attr(coverage_nightly, coverage(off))] // Trivial forwarder.
-impl HasMemory for FakeWrite {
-    fn memory(&self) -> impl MemoryShared {
-        self.memory()
-    }
-}
-
-/// Creates an instance of [`FakeWrite`].
-///
-/// Access through [`FakeWrite::builder()`][FakeWrite::builder].
-#[derive(Debug)]
-pub struct FakeWriteBuilder {
-    memory: OpaqueMemory,
-}
+/// Builder for [`FakeWrite`].
+#[derive(Debug, Default)]
+pub struct FakeWriteBuilder;
 
 impl FakeWriteBuilder {
-    /// The memory provider to use in memory-related stream operations.
-    ///
-    /// Pass a [`bytesbuf::mem::GlobalPool`] directly or wrap a custom provider in [`OpaqueMemory`].
-    /// Optional. Defaults to using the Rust global allocator.
+    /// Builds the [`FakeWrite`].
     #[must_use]
-    pub fn memory(mut self, memory: impl Into<OpaqueMemory>) -> Self {
-        self.memory = memory.into();
-        self
-    }
-
-    /// Builds the `FakeWrite` with the provided configuration.
-    #[must_use]
+    #[expect(clippy::unused_self, reason = "builder API symmetry")]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "FakeWrite::new() equals FakeWrite::default().")]
     pub fn build(self) -> FakeWrite {
-        FakeWrite {
-            contents: BytesBuf::new(),
-            memory: self.memory,
-        }
+        FakeWrite::new()
     }
 }

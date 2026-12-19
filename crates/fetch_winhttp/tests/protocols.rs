@@ -11,7 +11,7 @@
 use std::error::Error;
 
 use bytes::Bytes;
-use bytesbuf::BytesView;
+use bytesbuf::BytesBuf;
 use fetch_winhttp::WinHttpTlsConfig;
 use fetch_winhttp_impl::testing::{Http3Server, ResponsePlan, TestServer, client, collect_frames};
 use http::{HeaderMap, HeaderValue, Version};
@@ -23,8 +23,8 @@ fn unknown_length_upload_is_streamed_before_the_response() {
     let server = TestServer::http([ResponsePlan::ok("stream received")]);
     let test_client = client(&[Version::HTTP_11], WinHttpTlsConfig::default(), Clock::new_frozen());
     let chunks = [
-        Ok(BytesView::copied_from_slice(b"streamed ", &test_client.body_builder)),
-        Ok(BytesView::copied_from_slice(b"request", &test_client.body_builder)),
+        Ok(BytesBuf::from_slice(b"streamed ").into_view()),
+        Ok(BytesBuf::from_slice(b"request").into_view()),
     ];
     let body = test_client.body_builder.stream(futures::stream::iter(chunks));
 
@@ -106,8 +106,8 @@ fn http2_streams_unknown_length_uploads_and_preserves_response_trailers() {
         Clock::new_frozen(),
     );
     let body = test_client.body_builder.stream(futures::stream::iter([
-        Ok(BytesView::copied_from_slice(b"streamed ", &test_client.body_builder)),
-        Ok(BytesView::copied_from_slice(b"request", &test_client.body_builder)),
+        Ok(BytesBuf::from_slice(b"streamed ").into_view()),
+        Ok(BytesBuf::from_slice(b"request").into_view()),
     ]));
 
     let response = futures::executor::block_on(test_client.client.post(server.url("/stream")).body(body).fetch()).unwrap();
@@ -136,8 +136,8 @@ fn http3_streams_an_unknown_length_request_and_reports_the_protocol() {
         Clock::new_frozen(),
     );
     let body = test_client.body_builder.stream(futures::stream::iter([
-        Ok(BytesView::copied_from_slice(b"streamed ", &test_client.body_builder)),
-        Ok(BytesView::copied_from_slice(b"request", &test_client.body_builder)),
+        Ok(BytesBuf::from_slice(b"streamed ").into_view()),
+        Ok(BytesBuf::from_slice(b"request").into_view()),
     ]));
 
     let response = futures::executor::block_on(test_client.client.post(server.url("/stream")).body(body).fetch()).unwrap();

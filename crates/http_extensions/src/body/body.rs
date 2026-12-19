@@ -24,7 +24,6 @@ use crate::{HttpError, Result};
 ///
 /// Match both variants to map buffered bytes and streaming frames.
 #[must_use]
-#[expect(clippy::large_enum_variant, reason = "keeps buffered bytes inline without an extra allocation")]
 #[derive(derive_more::Debug)]
 pub enum Content {
     /// Buffered bytes. An empty body supplies an empty view.
@@ -694,11 +693,12 @@ impl Body for HttpBody {
     }
 }
 
-#[derive(derive_more::Debug)]
-#[expect(
+#[allow(
+    clippy::allow_attributes,
     clippy::large_enum_variant,
-    reason = "BytesView stores spans inline; boxing it would allocate every buffered body"
+    reason = "BytesView is 208 B by default and 224 B with bytesbuf/seismograph; keeping it inline avoids per-body boxing"
 )]
+#[derive(derive_more::Debug)]
 #[pin_project(project = BodyInnerProj)]
 pub(super) enum Kind {
     #[debug("Bytes")]
@@ -748,6 +748,7 @@ mod tests {
     use std::task::Waker;
 
     use bytes::Bytes;
+    use bytesbuf::BytesBuf;
     use futures::executor::block_on;
     use http_body_util::StreamBody;
     use ohno::{ErrorExt, Labeled};
@@ -887,8 +888,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_success() {
-        let memory = crate::testing::MEMORY.clone();
-        let data = BytesView::copied_from_slice(b"test data", &memory);
+        let data = BytesBuf::from_slice(b"test data").into_view();
         let stream = futures::stream::iter(vec![Ok(data)]);
 
         let result = block_on(collect_with_limit(stream, Some(100))).unwrap();
@@ -897,9 +897,8 @@ mod tests {
 
     #[test]
     fn collect_with_limit_exceeds() {
-        let memory = crate::testing::MEMORY.clone();
-        let data1 = BytesView::copied_from_slice(b"test data 1", &memory);
-        let data2 = BytesView::copied_from_slice(b"test data 2", &memory);
+        let data1 = BytesBuf::from_slice(b"test data 1").into_view();
+        let data2 = BytesBuf::from_slice(b"test data 2").into_view();
         let stream = futures::stream::iter(vec![Ok(data1), Ok(data2)]);
 
         let result = block_on(collect_with_limit(stream, Some(5)));
@@ -912,10 +911,8 @@ mod tests {
 
     #[test]
     fn collect_with_limit_stream_error() {
-        let memory = crate::testing::MEMORY.clone();
-
         let error_stream = futures::stream::iter(vec![
-            Ok(BytesView::copied_from_slice(b"valid data", &memory)),
+            Ok(BytesBuf::from_slice(b"valid data").into_view()),
             Err(HttpError::validation("stream error")),
         ]);
 
@@ -928,8 +925,7 @@ mod tests {
 
     #[test]
     fn collect_with_custom_limit() {
-        let memory = crate::testing::MEMORY.clone();
-        let data = BytesView::copied_from_slice(&[0u8; 1000], &memory);
+        let data = BytesBuf::from_slice(&[0u8; 1000]).into_view();
         let stream = futures::stream::iter(vec![Ok(data)]);
 
         let result = block_on(collect_with_limit(stream, Some(1024))).unwrap();
@@ -949,8 +945,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_default() {
-        let memory = crate::testing::MEMORY.clone();
-        let data = BytesView::copied_from_slice(b"test", &memory);
+        let data = BytesBuf::from_slice(b"test").into_view();
         let stream = futures::stream::iter(vec![Ok(data)]);
 
         let result = block_on(collect_with_limit(stream, None));
@@ -1023,8 +1018,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_at_boundary() {
-        let memory = crate::testing::MEMORY.clone();
-        let data = BytesView::copied_from_slice(&[0u8; 100], &memory);
+        let data = BytesBuf::from_slice(&[0u8; 100]).into_view();
         let stream = futures::stream::iter(vec![Ok(data)]);
 
         let result = block_on(collect_with_limit(stream, Some(100)));
@@ -1033,8 +1027,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_exceeds_boundary() {
-        let memory = crate::testing::MEMORY.clone();
-        let data = BytesView::copied_from_slice(&[0u8; 101], &memory);
+        let data = BytesBuf::from_slice(&[0u8; 101]).into_view();
         let stream = futures::stream::iter(vec![Ok(data)]);
 
         let result = block_on(collect_with_limit(stream, Some(100)));

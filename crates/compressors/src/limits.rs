@@ -426,6 +426,9 @@ mod tests {
         assert_eq!(ratio_only.resolve(ALL_BOUNDS).output_len, Some(DEFAULT_MAX_OUTPUT_LEN));
         assert_eq!(ratio_only.resolve(ALL_BOUNDS).streams, Some(DEFAULT_MAX_STREAMS));
         assert_eq!(ratio_only.resolve(ALL_BOUNDS).ratio, Some(7), "the caller's own bound survives");
+
+        let with_ratio_fallback = DecompressorLimits::new().with_fallbacks(DecompressorLimits::new().max_ratio(ratio(11)));
+        assert_eq!(with_ratio_fallback.resolve(ALL_BOUNDS).ratio, Some(11));
     }
 
     #[test]

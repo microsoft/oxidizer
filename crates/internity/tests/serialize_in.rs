@@ -207,17 +207,7 @@ fn wide_tuples_round_trip_through_arity_sixteen() {
     assert_eq!(json, expected);
 
     let (restored, back): (LocalLexicon, WideTuples) = from_json(expected);
-    let nine = [
-        back.nine.0,
-        back.nine.1,
-        back.nine.2,
-        back.nine.3,
-        back.nine.4,
-        back.nine.5,
-        back.nine.6,
-        back.nine.7,
-        back.nine.8,
-    ];
+    let nine: [_; 9] = back.nine.into();
     assert_eq!(
         nine.map(|sym| restored.resolve(sym)),
         ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"]

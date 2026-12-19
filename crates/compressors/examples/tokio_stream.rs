@@ -9,8 +9,7 @@
 use std::env;
 use std::time::Duration;
 
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::{CompressionStream, Resources, gzip};
 use tick::{Clock, ClockControl, Timer};
 use tokio::sync::mpsc;
@@ -34,7 +33,7 @@ fn body(clock: Clock, resources: Resources) -> impl Stream<Item = Result<BytesVi
             let _tick = arrivals.next().await;
 
             let line = format!("{{\"event\":{event},\"message\":\"a log line\"}}\n");
-            let chunk = BytesView::copied_from_slice(line.as_bytes(), resources.memory());
+            let chunk = BytesBuf::from_slice_in(line.as_bytes(), resources.allocator().clone()).into_view();
 
             if sender.send(Ok(chunk)).await.is_err() {
                 break;
@@ -48,7 +47,7 @@ fn body(clock: Clock, resources: Resources) -> impl Stream<Item = Result<BytesVi
 #[tokio::main]
 async fn main() -> Result<(), compressors::Error> {
     // Arriving chunks and both engines use this provider and its shared engine pool.
-    let resources = Resources::new(GlobalPool::new());
+    let resources = Resources::new();
 
     // Anvil runs this example as an automated test. An auto-advancing clock avoids two seconds of
     // wall time and removes a dependency on runtime scheduling.

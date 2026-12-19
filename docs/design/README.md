@@ -205,6 +205,13 @@ mutation requirement for no_std-only code.
 
 Mutation testing uses Cargo Gamma through the generated Anvil recipes.
 Anvil provisions Cargo Gamma 0.9.2 (temporarily overridden from Anvil's default until Anvil pins this version or newer).
+
+`anvil-external-types` is temporarily overridden in `.anvil/checks.just` to skip
+execution while the workspace targets Rust 1.100: `cargo-check-external-types`
+0.5.0 hardcodes `rustdoc-types` 0.57 (`nightly-2026-06-22` / `rustc 1.98.0-nightly`),
+which cannot compile a `rust-version = "1.100"` workspace, while `nightly-2026-10-31`
+emits rustdoc JSON format 61. Remove this override once `cargo-check-external-types`
+supports `rustdoc-types` 0.61+ and Cargo Anvil updates `rust_nightly_external_types`.
 `gamma.toml` holds the shared repository configuration.
 It enables all features, selects the `mutants` Cargo profile, and requires the lockfile.
 Gamma selects unit and integration test targets itself.

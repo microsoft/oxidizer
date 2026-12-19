@@ -5,8 +5,7 @@
 
 use std::sync::LazyLock;
 
-use bytesbuf::mem::GlobalPool;
 use compressors::Resources;
 
 /// Supplies the one general-purpose resource set used by the unit-test binary.
-pub(crate) static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
+pub(crate) static RESOURCES: LazyLock<Resources> = LazyLock::new(Resources::new);

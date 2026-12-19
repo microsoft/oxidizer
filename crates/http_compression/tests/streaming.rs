@@ -10,8 +10,7 @@ use std::pin::Pin;
 use std::sync::LazyLock;
 use std::task::{Context, Poll};
 
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::Resources;
 use compressors::format::Format;
 use futures::Stream as _;
@@ -28,7 +27,7 @@ use seatbelt::RecoveryInfo;
 
 const FORMATS: &[Format] = &[Format::Gzip, Format::Brotli, Format::Zstd, Format::Zlib];
 
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
+static RESOURCES: LazyLock<Resources> = LazyLock::new(Resources::new);
 
 struct ChannelBody(UnboundedReceiver<Result<Frame<BytesView>>>);
 
@@ -66,7 +65,7 @@ async fn streaming_response(format: Format) -> (UnboundedSender<Result<Frame<Byt
 }
 
 fn data(bytes: &[u8]) -> Frame<BytesView> {
-    Frame::data(BytesView::copied_from_slice(bytes, &HttpBodyBuilder::new_fake()))
+    Frame::data(BytesBuf::from_slice(bytes).into_view())
 }
 
 fn receive_burst(mut body: Pin<&mut HttpBody>, expected: &[u8]) {

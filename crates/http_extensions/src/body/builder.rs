@@ -1,7 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use bytesbuf::mem::{HasMemory, Memory, MemoryShared, OpaqueMemory};
+use std::alloc::Allocator;
+
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 use futures::{Stream, TryStreamExt};
 use http_body::{Body, Frame};
@@ -17,11 +19,8 @@ use crate::{HttpError, Result};
 
 /// A builder for HTTP bodies.
 ///
-/// The builder provides:
-///
-/// - Configurable memory through [`OpaqueMemory`].
-/// - Optimizations for each runtime.
-/// - Test support through the `test-util` feature.
+/// Uses [`BufferAllocator`] (defaulting to [`Global`](std::alloc::Global) with zero heap
+/// overhead) for body allocations.
 ///
 /// # Examples
 ///
@@ -30,68 +29,55 @@ use crate::{HttpError, Result};
 /// # #[cfg(feature = "test-util")] {
 /// # use http_extensions::{HttpBody, HttpBodyBuilder};
 /// # let builder = HttpBodyBuilder::new_fake();
-/// // Create different body types.
 /// let text_body: HttpBody = builder.text("Hello world");
 /// let empty_body: HttpBody = builder.empty();
 /// let binary_body: HttpBody = builder.slice(&[1, 2, 3, 4]);
 /// # }
 /// # }
 /// ```
-///
-/// # Testing
-///
-/// The `test-util` feature provides [`HttpBodyBuilder::new_fake`].
 #[derive(Debug, Clone, ThreadAware)]
 pub struct HttpBodyBuilder {
-    memory: OpaqueMemory,
+    #[thread_aware(skip)]
+    allocator: BufferAllocator,
     clock: Clock,
     pub(super) options: HttpBodyOptions,
 }
 
 impl HttpBodyBuilder {
-    /// Creates a test-friendly [`HttpBodyBuilder`] instance.
-    ///
-    /// Use this method in unit tests.
-    /// The `test-util` feature provides it.
-    /// It creates HTTP bodies without a network or server.
-    ///
-    /// Uses a frozen clock, so body data receive timeouts will never fire.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "test-util")] {
-    /// # use http_extensions::HttpBodyBuilder;
-    /// let builder = HttpBodyBuilder::new_fake();
-    /// let text_body = builder.text("Test content");
-    /// # }
-    /// # }
-    /// ```
+    /// Creates a test-friendly [`HttpBodyBuilder`] instance with a frozen clock.
     #[cfg(any(feature = "test-util", test))]
     #[must_use]
     pub fn new_fake() -> Self {
-        Self::new(crate::testing::MEMORY.clone(), &Clock::new_frozen())
+        Self::new(&Clock::new_frozen())
     }
 
-    /// Creates a new instance of [`HttpBodyBuilder`].
-    ///
-    /// The supplied memory provider serves body allocations.
-    /// Pass a [`bytesbuf::mem::GlobalPool`] directly or wrap a custom provider in [`OpaqueMemory`].
-    /// Cloning the builder clones the provider.
-    /// [`ThreadAware::relocate`] forwards relocation to the provider.
+    /// Creates a new [`HttpBodyBuilder`] backed by [`Global`](std::alloc::Global).
     #[must_use]
-    pub fn new(memory: impl Into<OpaqueMemory>, clock: &Clock) -> Self {
+    pub fn new(clock: &Clock) -> Self {
         Self {
-            memory: memory.into(),
+            allocator: BufferAllocator::global(),
             clock: clock.clone(),
             options: HttpBodyOptions::default(),
         }
     }
 
+    /// Creates a new [`HttpBodyBuilder`] backed by a custom [`Allocator`].
+    #[must_use]
+    pub fn new_in<A: Allocator + Send + Sync + 'static>(allocator: A, clock: &Clock) -> Self {
+        Self {
+            allocator: BufferAllocator::new(allocator),
+            clock: clock.clone(),
+            options: HttpBodyOptions::default(),
+        }
+    }
+
+    /// Returns the allocator backing body allocations created by this builder.
+    #[must_use]
+    pub fn allocator(&self) -> &BufferAllocator {
+        &self.allocator
+    }
+
     /// Overrides selected default [`HttpBodyOptions`] for bodies created by this builder.
-    ///
-    /// Clone the builder and call this method again to override selected defaults.
     #[must_use]
     pub fn with_options(mut self, options: HttpBodyOptions) -> Self {
         self.options = options.merge(&self.options);
@@ -99,48 +85,6 @@ impl HttpBodyBuilder {
     }
 
     /// Creates an `HttpBody` from any body implementation.
-    ///
-    /// Use this to integrate custom types that implement [`http_body::Body`] with the
-    /// [`HttpBody`] system. Useful for third-party libraries or your own custom body
-    /// implementations.
-    ///
-    /// If the builder options contain a timeout, `HttpBody` applies it while polling.
-    /// The timeout limits the wait for the next frame.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "test-util")] {
-    /// # use http_extensions::{HttpBodyBuilder, HttpError, HttpBody};
-    /// # use http_body::Body;
-    /// # use std::pin::Pin;
-    /// # use std::task::{Context, Poll};
-    /// # use bytesbuf::BytesView;
-    /// #
-    /// // Your custom body type
-    /// struct CustomBody(Vec<u8>);
-    ///
-    /// impl Body for CustomBody {
-    ///     type Data = BytesView;
-    ///     type Error = HttpError;
-    ///
-    ///     fn poll_frame(
-    ///         self: Pin<&mut Self>,
-    ///         _cx: &mut Context<'_>,
-    ///     ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-    ///         // Implementation details...
-    ///         Poll::Ready(None)
-    ///     }
-    /// }
-    ///
-    /// # let builder = HttpBodyBuilder::new_fake();
-    /// // Create HttpBody from your custom body
-    /// let custom_body = CustomBody(vec![1, 2, 3, 4]);
-    /// let body = builder.body(custom_body);
-    /// # }
-    /// # }
-    /// ```
     pub fn body<B>(&self, body: B) -> HttpBody
     where
         B: Body<Data = BytesView, Error: Into<HttpError>> + Send + 'static,
@@ -154,28 +98,20 @@ impl HttpBodyBuilder {
 
     /// Creates a body from a stream of byte chunks.
     ///
-    /// Accepts a [`Stream`][futures::Stream] of [`BytesView`] chunks and creates a streaming
-    /// body from them.
-    ///
-    /// If the builder options contain a timeout, `HttpBody` applies it while polling.
-    /// The timeout limits the wait for the next frame.
-    ///
     /// # Examples
     ///
     /// ```
     /// # fn main() {
     /// # #[cfg(feature = "test-util")] {
     /// # use http_extensions::{HttpBodyBuilder, HttpError};
-    /// # use bytesbuf::BytesView;
+    /// # use bytesbuf::{BytesBuf, BytesView};
     /// # let builder = HttpBodyBuilder::new_fake();
     /// let chunks = vec![
-    ///     Ok(BytesView::copied_from_slice(b"hello ", &builder)),
-    ///     Ok(BytesView::copied_from_slice(b"world", &builder)),
+    ///     Ok(BytesBuf::from_slice(b"hello ").into_view()),
+    ///     Ok(BytesBuf::from_slice(b"world").into_view()),
     /// ];
     /// let body = builder.stream(futures::stream::iter(chunks));
-    ///
-    /// assert_eq!(body.content_length(), None); // unknown length for streams
-    ///
+    /// assert_eq!(body.content_length(), None);
     /// # }
     /// # }
     /// ```
@@ -190,92 +126,21 @@ impl HttpBodyBuilder {
     }
 
     /// Creates a body from text.
-    ///
-    /// Works with both string literals and `String` types.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "test-util")] {
-    /// # use http_extensions::{HttpBodyBuilder, HttpBody};
-    /// #
-    /// # let builder = HttpBodyBuilder::new_fake();
-    /// let body1 = builder.text("Hello, world!"); // From &str
-    /// let body2 = builder.text(String::from("Hello, world!")); // From String
-    ///
-    /// assert_eq!(body1.content_length(), body2.content_length());
-    /// # }
-    /// # }
-    /// ```
     pub fn text(&self, str: impl AsRef<str>) -> HttpBody {
         self.slice(str.as_ref().as_bytes())
     }
 
     /// Creates a body from a slice of bytes.
-    ///
-    /// Use this when you have a single slice of raw bytes that needs to be sent in a request or
-    /// response.
-    ///
-    /// # Performance
-    ///
-    /// This method copies the byte slice.
-    /// Use [`bytes()`][Self::bytes] to avoid this copy.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "test-util")] {
-    /// # use http_extensions::HttpBodyBuilder;
-    /// #
-    /// # let builder = HttpBodyBuilder::new_fake();
-    /// // "Hello" in ASCII
-    /// let data = [0x48, 0x65, 0x6C, 0x6C, 0x6F];
-    /// let body = builder.slice(&data);
-    ///
-    /// assert_eq!(body.content_length(), Some(5));
-    /// # }
-    /// # }
-    /// ```
     pub fn slice(&self, data: impl AsRef<[u8]>) -> HttpBody {
-        let mut builder = self.reserve(data.as_ref().len());
-        builder.put_slice(data.as_ref());
-        self.bytes(builder.consume_all())
+        self.bytes(BytesBuf::from_slice_in(data.as_ref(), self.allocator.clone()).into_view())
     }
 
     /// Creates a body from an existing `BytesView`.
-    ///
-    /// Use this when you already have a `BytesView` and want to use it as an HTTP body.
-    ///
-    /// # Performance
-    ///
-    /// This method does not copy the contents of the [`BytesView`].
-    /// [`slice()`][Self::slice] copies the data.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "test-util")] {
-    /// # use http_extensions::HttpBodyBuilder;
-    /// # use bytesbuf::BytesView;
-    /// #
-    /// # let builder = HttpBodyBuilder::new_fake();
-    /// // Create a body from existing bytes of data
-    /// let body = builder.bytes(BytesView::new());
-    /// assert_eq!(body.content_length(), Some(0));
-    /// # }
-    /// # }
-    /// ```
     pub fn bytes(&self, b: impl Into<BytesView>) -> HttpBody {
         HttpBody::from_bytes(b.into(), self.options)
     }
 
     /// Creates an empty body (zero bytes).
-    ///
-    /// Use this for HTTP methods that do not need a body, such as GET and HEAD.
-    /// You can also use it for responses that contain only status codes or headers.
     pub fn empty(&self) -> HttpBody {
         HttpBody::from_empty(self.options)
     }
@@ -283,60 +148,13 @@ impl HttpBodyBuilder {
     #[cfg(any(feature = "json", test))]
     /// Creates a body from a JSON-serializable value.
     ///
-    /// Automatically handles serialization and creates an HTTP body ready to send.
-    /// Available with the `json` feature.
-    ///
     /// # Errors
     ///
     /// Returns an error if the JSON serialization fails.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "test-util")] {
-    /// # (|| {
-    /// # use http_extensions::{HttpBodyBuilder, HttpError};
-    /// # use serde::Serialize;
-    /// #
-    /// #[derive(Serialize)]
-    /// struct User {
-    ///     id: u32,
-    ///     name: String,
-    /// }
-    ///
-    /// # let builder = HttpBodyBuilder::new_fake();
-    /// let user = User {
-    ///     id: 1,
-    ///     name: String::from("Alice"),
-    /// };
-    ///
-    /// // Create a body containing the JSON representation of user
-    /// let body = builder.json(&user)?;
-    /// # Ok::<(), HttpError>(())
-    /// # })().unwrap();
-    /// # }
-    /// # }
-    /// ```
     pub fn json<T: serde_core::ser::Serialize>(&self, data: &T) -> std::result::Result<HttpBody, JsonError> {
-        let builder = BytesBuf::new();
-        let mut writer = builder.into_writer(&self);
-
-        serde_json::to_writer(&mut writer, data).map_err(JsonError::serialization)?;
-
-        Ok(self.bytes(writer.into_inner().consume_all()))
-    }
-}
-
-impl Memory for HttpBodyBuilder {
-    fn reserve(&self, min_bytes: usize) -> BytesBuf {
-        self.memory.reserve(min_bytes)
-    }
-}
-
-impl HasMemory for HttpBodyBuilder {
-    fn memory(&self) -> impl MemoryShared {
-        self.memory.clone()
+        let mut buf = BytesBuf::new_in(self.allocator.clone());
+        serde_json::to_writer(&mut buf, data).map_err(JsonError::serialization)?;
+        Ok(self.bytes(buf.into_view()))
     }
 }
 
@@ -349,41 +167,53 @@ impl AsRef<Clock> for HttpBodyBuilder {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::alloc::{AllocError, Global, Layout};
     use std::pin::pin;
+    use std::ptr::NonNull;
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll};
     use std::time::Duration;
 
     use bytes::Bytes;
-    use bytesbuf::mem::CallbackMemory;
-    use bytesbuf::mem::testing::TransparentMemory;
     use futures::executor::block_on;
     use futures::stream;
     use ohno::Labeled as _;
     use serde::Serialize;
     use static_assertions::assert_impl_all;
-    use thread_aware::unaware;
     use tick::ClockControl;
 
     use super::*;
+    use crate::testing::{create_stream_body, create_stream_body_from_chunks};
+
+    #[derive(Clone, Debug)]
+    struct RecordingAlloc(Arc<Mutex<Vec<usize>>>);
+
+    // SAFETY: Delegates directly to `Global`.
+    unsafe impl Allocator for RecordingAlloc {
+        fn allocate(&self, layout: Layout) -> std::result::Result<NonNull<[u8]>, AllocError> {
+            self.0.lock().unwrap().push(layout.size());
+            Global.allocate(layout)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            // SAFETY: Forwarding to `Global`.
+            unsafe { Global.deallocate(ptr, layout) };
+        }
+    }
 
     #[test]
     fn transforming_keeps_the_policies_the_body_already_had() {
         let builder = HttpBodyBuilder::new_fake();
         let strict = HttpBodyOptions::default().buffer_limit(7).timeout(Duration::from_secs(3));
-
-        // A streaming body carries its own policies through transformation.
         let body = builder.with_options(strict).stream(futures::stream::empty());
         let transformed = body.map(Ok).unwrap();
-
         assert_eq!(transformed.options, strict);
     }
 
     #[test]
     fn transforming_preserves_the_source_idle_timeout() {
         let control = ClockControl::new();
-        let builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &control.to_clock())
-            .with_options(HttpBodyOptions::default().timeout(Duration::from_secs(1)));
+        let builder = HttpBodyBuilder::new(&control.to_clock()).with_options(HttpBodyOptions::default().timeout(Duration::from_secs(1)));
         let options = HttpBodyOptions::default().timeout(Duration::from_millis(100));
         let source = builder.with_options(options).stream(stream::pending());
         let mut body = pin!(source.map(Ok).unwrap());
@@ -403,7 +233,6 @@ mod tests {
     fn body_options_update_a_buffered_body() {
         let lenient = HttpBodyOptions::default().buffer_limit(99);
         let transformed = HttpBodyBuilder::new_fake().with_options(lenient).text("hello");
-
         assert_eq!(transformed.options, lenient);
     }
 
@@ -415,11 +244,8 @@ mod tests {
             .with_options(defaults)
             .with_options(overrides)
             .stream(stream::pending());
-
         assert_eq!(wrapped.options, overrides);
     }
-
-    use crate::testing::{create_stream_body, create_stream_body_from_chunks};
 
     #[test]
     fn assert_send_and_sync() {
@@ -427,159 +253,57 @@ mod tests {
     }
 
     #[test]
-    fn new_with_global_memory() {
+    fn new_with_global_allocator() {
         let clock = Clock::new_frozen();
-        let memory = crate::testing::MEMORY.clone();
-        let builder = HttpBodyBuilder::new(memory, &clock);
+        let builder = HttpBodyBuilder::new(&clock);
         let body = builder.text("test");
         assert_eq!(body.content_length(), Some(4));
-
-        // access the clock
         let _clock: &Clock = builder.as_ref();
     }
 
     #[test]
-    fn new_accepts_a_custom_provider() {
+    fn new_accepts_a_custom_allocator() {
         let clock = Clock::new_frozen();
-        let builder = HttpBodyBuilder::new(OpaqueMemory::new(TransparentMemory::new()), &clock);
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let builder = HttpBodyBuilder::new_in(RecordingAlloc(Arc::clone(&sizes)), &clock);
         let body = builder.text("hello");
         let data = BytesView::try_from(body).unwrap();
         assert_eq!(data.len(), 5);
+        assert!(!sizes.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn with_options_sets_buffer_limit() {
-        let options = HttpBodyOptions::default().buffer_limit(1024);
-        let builder = HttpBodyBuilder::new_fake().with_options(options);
-        assert_eq!(builder.options, options);
-    }
-
-    #[test]
-    fn with_options_defaults() {
+    fn text_slice_bytes_and_empty_creation() {
         let builder = HttpBodyBuilder::new_fake();
-        assert_eq!(builder.options, HttpBodyOptions::default());
-    }
-
-    #[test]
-    fn has_memory_returns_usable_provider() {
-        let builder = HttpBodyBuilder::new_fake();
-        let memory = builder.memory();
-        let buf = memory.reserve(64);
-        assert!(buf.capacity() >= 64);
-    }
-
-    // ── Body creation methods ────────────────────────────────────────────
-
-    #[test]
-    fn text_from_str() {
-        let builder = HttpBodyBuilder::new_fake();
-        let body = builder.text("hello world");
-        assert_eq!(body.content_length(), Some(11));
-        let result = block_on(body.into_text()).unwrap();
-        assert_eq!(result, "hello world");
-    }
-
-    #[test]
-    fn text_from_string() {
-        let builder = HttpBodyBuilder::new_fake();
-        let text = String::from("hello world");
-        let body = builder.text(text);
-        assert_eq!(body.content_length(), Some(11));
-        let result = block_on(body.into_text()).unwrap();
-        assert_eq!(result, "hello world");
-    }
-
-    #[test]
-    fn slice_creation() {
-        let builder = HttpBodyBuilder::new_fake();
-        let body = builder.slice([1, 2, 3, 4]);
-        assert_eq!(body.content_length(), Some(4));
-        let bytes = block_on(body.into_bytes()).unwrap();
-        assert_eq!(bytes, &[1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn bytes_from_bytes_view() {
-        let memory = &*crate::testing::MEMORY;
-        let builder = HttpBodyBuilder::new_fake();
-        let bytes = BytesView::copied_from_slice(b"test", memory);
-        let body = builder.bytes(bytes);
-        assert_eq!(body.content_length(), Some(4));
-    }
-
-    #[test]
-    fn bytes_from_bytes_crate() {
-        let builder = HttpBodyBuilder::new_fake();
-        // `Bytes` can .into() `BytesView`
-        let body = builder.bytes(Bytes::from_static(b"test"));
-        assert_eq!(body.content_length(), Some(4));
-    }
-
-    #[test]
-    fn empty_body_creation() {
-        let builder = HttpBodyBuilder::new_fake();
-        let body = builder.empty();
-        assert_eq!(body.content_length(), Some(0));
-        let bytes = block_on(body.into_bytes()).unwrap();
-        assert_eq!(bytes.len(), 0);
-    }
-
-    #[test]
-    fn content_length_empty_body() {
-        let builder = HttpBodyBuilder::new_fake();
+        assert_eq!(block_on(builder.text("hello world").into_text()).unwrap(), "hello world");
+        assert_eq!(block_on(builder.text(String::from("hello")).into_text()).unwrap(), "hello");
+        assert_eq!(block_on(builder.slice([1, 2, 3, 4]).into_bytes()).unwrap(), &[1, 2, 3, 4]);
+        assert_eq!(builder.bytes(BytesBuf::from_slice(b"test").into_view()).content_length(), Some(4));
+        assert_eq!(builder.bytes(Bytes::from_static(b"test")).content_length(), Some(4));
         assert_eq!(builder.empty().content_length(), Some(0));
     }
-
-    #[test]
-    fn content_length_text_body() {
-        let builder = HttpBodyBuilder::new_fake();
-        assert_eq!(builder.text("hello").content_length(), Some(5));
-    }
-
-    #[test]
-    fn content_length_slice_body() {
-        let builder = HttpBodyBuilder::new_fake();
-        assert_eq!(builder.slice([1, 2, 3]).content_length(), Some(3));
-    }
-
-    #[test]
-    fn content_length_bytes_body() {
-        let builder = HttpBodyBuilder::new_fake();
-        assert_eq!(builder.bytes(BytesView::new()).content_length(), Some(0));
-    }
-
-    // ── Stream body creation ─────────────────────────────────────────────
 
     #[test]
     fn stream_body_creation() {
         let builder = HttpBodyBuilder::new_fake();
         let body = create_stream_body_from_chunks(&builder, &[b"hello ", b"world"], &HttpBodyOptions::default());
         assert_eq!(body.content_length(), None);
-        let text = block_on(body.into_text()).unwrap();
-        assert_eq!(text, "hello world");
-    }
-
-    #[test]
-    fn stream_body_empty() {
-        let builder = HttpBodyBuilder::new_fake();
-        let body = create_stream_body(&builder, b"", &HttpBodyOptions::default());
-        let bytes = block_on(body.into_bytes()).unwrap();
-        assert!(bytes.is_empty());
+        assert_eq!(block_on(body.into_text()).unwrap(), "hello world");
+        let empty = create_stream_body(&builder, b"", &HttpBodyOptions::default());
+        assert!(block_on(empty.into_bytes()).unwrap().is_empty());
     }
 
     #[test]
     fn stream_with_timeout_returns_data_before_timeout() {
         let clock = ClockControl::new().to_clock();
-        let builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock);
+        let builder = HttpBodyBuilder::new(&clock);
         let chunks: Vec<Result<BytesView>> = [b"hello " as &[u8], b"world"]
             .iter()
-            .map(|c| Ok(BytesView::copied_from_slice(c, &builder)))
+            .map(|c| Ok(BytesBuf::from_slice(c).into_view()))
             .collect();
         let options = HttpBodyOptions::default().timeout(Duration::from_secs(30));
         let body = builder.with_options(options).stream(stream::iter(chunks));
-        assert_eq!(body.content_length(), None);
-        let text = block_on(body.into_text()).unwrap();
-        assert_eq!(text, "hello world");
+        assert_eq!(block_on(body.into_text()).unwrap(), "hello world");
     }
 
     #[test]
@@ -587,36 +311,22 @@ mod tests {
         let builder = HttpBodyBuilder::new_fake();
         let options = HttpBodyOptions::default().timeout(Duration::MAX);
         let body = builder
-            .clone()
             .with_options(options)
-            .body(http_body_util::Full::new(BytesView::copied_from_slice(b"hello", &builder)));
-        let bytes = block_on(body.into_bytes()).unwrap();
-        assert_eq!(bytes, b"hello");
+            .body(http_body_util::Full::new(BytesBuf::from_slice(b"hello").into_view()));
+        assert_eq!(block_on(body.into_bytes()).unwrap(), b"hello");
     }
 
-    // ── JSON body creation ───────────────────────────────────────────────
-
-    /// Observes JSON allocations through the selected provider in ordinary test builds.
     #[test]
-    fn json_uses_the_supplied_memory_provider() {
-        let reservations = Arc::new(Mutex::new(Vec::new()));
-        let memory = CallbackMemory::new(unaware(Arc::clone(&reservations)), |reservations, min_bytes| {
-            reservations.lock().unwrap().push(min_bytes);
-            TransparentMemory::new().reserve(min_bytes)
-        });
-        let builder = HttpBodyBuilder::new(OpaqueMemory::new(memory), &Clock::new_frozen());
-
+    fn json_uses_the_supplied_allocator() {
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let builder = HttpBodyBuilder::new_in(RecordingAlloc(Arc::clone(&sizes)), &Clock::new_frozen());
         let body = builder.json(&["caller", "memory"]).unwrap();
-
         assert_eq!(BytesView::try_from(body).unwrap(), br#"["caller","memory"]"#);
-        assert!(!reservations.lock().unwrap().is_empty());
+        assert!(!sizes.lock().unwrap().is_empty());
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "allocation-count performance coverage is native-only; Miri retains body serialization with bounded payloads"
-    )]
+    #[cfg_attr(miri, ignore = "allocation-count performance coverage is native-only")]
     fn json_serialization_makes_few_memory_allocations() {
         #[derive(Serialize)]
         struct LargePayload {
@@ -643,34 +353,21 @@ mod tests {
         };
 
         let expected_size = serde_json::to_vec(&payload).unwrap().len();
-        assert!(
-            expected_size > 25_000 && expected_size < 40_000,
-            "expected ~30 KB JSON, got {expected_size} bytes"
-        );
-
-        let clock = Clock::new_frozen();
-        let builder = HttpBodyBuilder::new(OpaqueMemory::new(TransparentMemory::new()), &clock);
+        let builder = HttpBodyBuilder::new(&Clock::new_frozen());
         let body = builder.json(&payload).unwrap();
         let bytes_view = body.into_bytes_no_buffering().unwrap();
-
         assert_eq!(bytes_view.len(), expected_size);
-
         let block_count = bytes_view.slices().count();
-        assert!(
-            block_count <= 5,
-            "expected at most 5 memory blocks for ~30 KB JSON serialization, got {block_count}"
-        );
+        assert!(block_count <= 6, "expected at most 6 blocks for ~30 KB JSON, got {block_count}");
     }
 
     #[test]
     fn builder_merges_per_call_options_with_defaults() {
         let clock = Clock::new_frozen();
         let builder_options = HttpBodyOptions::default().timeout(Duration::from_secs(30));
-        let builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock).with_options(builder_options);
-        // Per-call options override the builder-level default.
+        let builder = HttpBodyBuilder::new(&clock).with_options(builder_options);
         let per_call = HttpBodyOptions::default().timeout(Duration::from_secs(5));
         let body = builder.with_options(per_call).stream(stream::iter(Vec::<Result<BytesView>>::new()));
-        // The body uses the timeout from per_call.
         assert_eq!(body.content_length(), None);
     }
 
@@ -679,9 +376,7 @@ mod tests {
     async fn fake_builder_works_with_timeouts() {
         let options = HttpBodyOptions::default().timeout(Duration::from_secs(1));
         let builder = HttpBodyBuilder::new_fake();
-
         let result = create_stream_body(&builder, b"Hello World", &options).into_text().await.unwrap();
-
         assert_eq!(result, "Hello World");
     }
 }

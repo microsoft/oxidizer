@@ -6,43 +6,23 @@
 //! Compression needs a memory provider for output and a pool for reusable engine state.
 //! [`Resources`] stores shared handles to both.
 
-use bytesbuf::mem::{MemoryShared, OpaqueMemory};
+use std::alloc::Allocator;
+
+use bytesbuf::alloc::BufferAllocator;
 use thread_aware::{Thread, ThreadAware};
 
 use crate::pool::Pool;
 
-/// The memory and engine state a compressor or decompressor draws on.
-///
-/// A builder describes engine behavior. `Resources` supplies memory and reusable engine state.
-/// Keep one value per application or per subsystem with separate memory accounting. Clones share
-/// the same memory provider and engine pool.
-///
-/// Applications construct this type with [`new`][Self::new] and supply their memory provider.
-///
-/// # Recycling
-///
-/// Building a compressor allocates and initializes engine state. For a small message, this setup
-/// costs about as much as compression. Recycling keeps this state between messages. Recycling is
-/// enabled by default. [`with_pool_capacity(0)`][Resources::with_pool_capacity] disables it.
-///
-/// The public contract does not specify which engines are recycled.
-///
-/// # Relocation
-///
-/// [`ThreadAware`] lets a runtime report movement between threads. `Resources` relocates the memory
-/// provider. A NUMA-aware or per-thread provider can then use memory near the destination thread.
-/// The engine pool stays shared because idle engine state has no thread affinity.
+/// The allocator and engine state a compressor or decompressor draws on.
 ///
 /// # Examples
 ///
 /// ```
 /// # #[cfg(feature = "gzip")]
 /// # {
-/// use bytesbuf::mem::GlobalPool;
 /// use compressors::{Resources, gzip};
 ///
-/// // The application owns the provider and passes it to the library.
-/// let resources = Resources::new(GlobalPool::new());
+/// let resources = Resources::new();
 ///
 /// let compressed = gzip::compress(b"hello", &resources)?;
 /// assert_eq!(
@@ -54,32 +34,36 @@ use crate::pool::Pool;
 /// ```
 #[derive(Clone, Debug)]
 pub struct Resources {
-    memory: OpaqueMemory,
+    allocator: BufferAllocator,
     pool: Pool,
 }
 
+impl Default for Resources {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Resources {
-    /// Draws output buffers from `memory` and enables engine-state recycling.
-    ///
-    /// Clones of the returned resources share their engine pool.
+    /// Creates resources using the global allocator and enabling engine-state recycling.
     #[must_use]
-    pub fn new(memory: impl MemoryShared) -> Self {
+    pub fn new() -> Self {
         Self {
-            memory: OpaqueMemory::new(memory),
+            allocator: BufferAllocator::global(),
+            pool: Pool::new(),
+        }
+    }
+
+    /// Creates resources drawing output buffers from `allocator` with engine-state recycling.
+    #[must_use]
+    pub fn new_in<A: Allocator + Send + Sync + 'static>(allocator: A) -> Self {
+        Self {
+            allocator: BufferAllocator::new(allocator),
             pool: Pool::new(),
         }
     }
 
     /// Sets how many idle engines are kept per interchangeable group, where zero stops recycling.
-    ///
-    /// What counts as a group depends on the engine. The deflate family's compressors are keyed by
-    /// container and level because a reset preserves both. Zstd contexts have no key because any
-    /// idle context can serve any level after reset. Therefore, the ceiling on retained engines is
-    /// this capacity times the number of groups a workload actually reaches, not this capacity
-    /// alone.
-    ///
-    /// The capacity bounds retained idle engines, not active engines. A larger burst builds
-    /// additional engines and drops them after use.
     #[must_use]
     pub fn with_pool_capacity(mut self, capacity: usize) -> Self {
         self.pool = match capacity {
@@ -89,13 +73,10 @@ impl Resources {
         self
     }
 
-    /// The memory provider output buffers are drawn from.
-    ///
-    /// Also the provider to build input with, so that a message is allocated out of the same memory
-    /// it is compressed into.
+    /// The allocator output buffers are drawn from.
     #[must_use]
-    pub fn memory(&self) -> &OpaqueMemory {
-        &self.memory
+    pub fn allocator(&self) -> &BufferAllocator {
+        &self.allocator
     }
 
     /// The engines a compressor or decompressor built from these resources checks out of, and back into.
@@ -108,54 +89,45 @@ impl Resources {
     }
 }
 
-/// Relocates the memory provider but keeps the shared engine pool.
+/// Preserves `ThreadAware` compatibility; both `BufferAllocator` and the shared engine pool
+/// are thread-agnostic.
 impl ThreadAware for Resources {
-    fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
-        // A NUMA-aware or per-thread provider can use memory near the destination thread.
-        self.memory.relocate(source, destination);
-
-        // Every clone shares one pool. Idle engine state has no thread affinity, so relocation does
-        // not move or drain the pool.
-    }
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::MEMORY;
 
     #[test]
     fn recycling_is_on_by_default_and_its_capacity_is_adjustable() {
-        let recycling = Resources::new(MEMORY.clone());
+        let recycling = Resources::new();
         assert!(recycling.pool().capacity() > 0, "recycling must be the default");
 
-        let plain = Resources::new(MEMORY.clone()).with_pool_capacity(0);
+        let plain = Resources::new().with_pool_capacity(0);
         assert_eq!(plain.pool().capacity(), 0, "a capacity of zero must stop recycling");
 
         assert_eq!(
-            Resources::new(MEMORY.clone()).with_pool_capacity(4).pool().capacity(),
+            Resources::new().with_pool_capacity(4).pool().capacity(),
             4,
             "the capacity must be honored"
         );
-    }
 
-    #[test]
-    fn relocating_moves_the_memory_provider_and_leaves_the_pool_alone() {
-        use thread_aware::Relocator;
+        let mut default_resources = Resources::default();
+        assert!(default_resources.allocator().is_global());
+        let _ = thread_aware::Relocator::between_threads().relocate(&mut default_resources);
 
-        use crate::testing::counting_memory;
-
-        let (memory, activity) = counting_memory();
-        let mut resources = Resources::new(memory).with_pool_capacity(4);
-
-        _ = Relocator::between_threads().relocate(&mut resources);
-
-        assert_eq!(activity.relocations(), 1, "the memory provider must be told where it now runs");
+        let hint = std::num::NonZeroUsize::new(16_384).unwrap();
+        let hinted = Resources::new_in(BufferAllocator::with_preferred_block_size(std::alloc::Global, hint));
+        assert_eq!(crate::CompressorBuilder::new().resolved_chunk_size(&hinted), hint);
+        assert_eq!(crate::DecompressorBuilder::new().resolved_chunk_size(&hinted), hint);
+        let explicit = std::num::NonZeroUsize::new(4096).unwrap();
         assert_eq!(
-            resources.pool().capacity(),
-            4,
-            "relocation must not disturb the pool, whose whole purpose is to outlive a move"
+            crate::CompressorBuilder::new()
+                .output_chunk_size(explicit)
+                .resolved_chunk_size(&hinted),
+            explicit
         );
     }
 }

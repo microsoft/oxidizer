@@ -65,7 +65,7 @@ impl CacheEventHandler for AccumulatingHandler {
     }
 
     fn on_operation_complete(&self, event: &CacheOperationEvent<'_>) {
-        let tiers = self.pending.remove(&event.request_id).map(|(_, v)| v).unwrap_or_default();
+        let tiers = self.pending.remove(&event.request_id).map_or_default(|(_, v)| v);
 
         // --- Build the summary line ---
         // A TVS consumer would pack these into a bitfield here.

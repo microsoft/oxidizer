@@ -3,37 +3,30 @@
 
 //! Showcases how you can easily and cheaply reuse `BytesView` in part or whole.
 
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::{BytesBuf, BytesView};
 
 fn main() {
-    // The global memory pool in real-world code would be provided by the application framework.
-    let memory = GlobalPool::new();
-
-    let hello_world = BytesView::copied_from_slice(b"Hello, world!", &memory);
+    let hello_world = BytesBuf::from_slice(b"Hello, world!").into_view();
 
     inspect_bytes(&hello_world);
 
-    // Splitting up a view into sub-views is a cheap zero-copy operation.
     let hello = hello_world.range(0..5);
     let world = hello_world.range(7..12);
 
     inspect_bytes(&hello);
     inspect_bytes(&world);
 
-    // You can glue the parts back together if you wish. Again, this is a cheap zero-copy operation.
     let hello_world_reconstructed = BytesView::from_views([hello, world]);
 
     inspect_bytes(&hello_world_reconstructed);
 
-    // You can also append a BytesView into a BytesBuf. This is also a cheap zero-copy operation.
-    let mut buf = memory.reserve(1024);
+    let mut buf = BytesBuf::with_capacity(1024);
 
-    buf.put_slice(b"The quick brown fox says \"".as_slice());
+    buf.put_slice(b"The quick brown fox says \"");
     buf.put_bytes(hello_world_reconstructed);
-    buf.put_slice(b"\" and jumps over the lazy dog.".as_slice());
+    buf.put_slice(b"\" and jumps over the lazy dog.");
 
-    let fox_story = buf.consume_all();
+    let fox_story = buf.into_view();
 
     inspect_bytes(&fox_story);
 }

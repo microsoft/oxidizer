@@ -37,6 +37,7 @@ impl Runtime {
     }
 
     /// Returns a reference to the wrapped [`Spawner`].
+    #[must_use]
     pub const fn spawner(&self) -> &Spawner {
         &self.spawner
     }

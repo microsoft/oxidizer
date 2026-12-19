@@ -11,7 +11,7 @@
 #![cfg(windows)]
 
 use bytes::Bytes;
-use bytesbuf::BytesView;
+use bytesbuf::BytesBuf;
 use fetch::HttpError;
 use fetch_winhttp::WinHttpTlsConfig;
 use fetch_winhttp_impl::testing::{ResponsePlan, TestServer, client};
@@ -193,7 +193,7 @@ fn request_trailers_fail_explicitly() {
     let request_server = TestServer::http([]);
     let test_client = client(&[Version::HTTP_11], WinHttpTlsConfig::default(), Clock::new_frozen());
     let request_body = StreamBody::new(futures::stream::iter([
-        Ok::<_, HttpError>(Frame::data(BytesView::copied_from_slice(b"data", &test_client.body_builder))),
+        Ok::<_, HttpError>(Frame::data(BytesBuf::from_slice(b"data").into_view())),
         Ok(Frame::trailers(HeaderMap::from_iter([(
             "x-request-trailer".parse().unwrap(),
             HeaderValue::from_static("value"),
@@ -257,11 +257,11 @@ fn compression_redirects_and_cookies_follow_transport_policy() {
     assert_eq!(zstd.headers().get(CONTENT_ENCODING).unwrap(), "zstd");
     assert_eq!(
         futures::executor::block_on(brotli.into_body().into_bytes()).unwrap(),
-        BytesView::copied_from_slice(b"opaque brotli", &test_client.body_builder)
+        BytesBuf::from_slice(b"opaque brotli").into_view()
     );
     assert_eq!(
         futures::executor::block_on(zstd.into_body().into_bytes()).unwrap(),
-        BytesView::copied_from_slice(b"opaque zstd", &test_client.body_builder)
+        BytesBuf::from_slice(b"opaque zstd").into_view()
     );
     assert_eq!(redirect.status(), StatusCode::FOUND);
     assert_eq!(redirect.headers().get(LOCATION).unwrap(), redirect_target.as_str());

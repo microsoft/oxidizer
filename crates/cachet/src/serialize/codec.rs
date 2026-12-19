@@ -8,9 +8,8 @@
 //! compression, encryption, and network I/O without additional copies.
 
 use std::borrow::Cow;
-use std::io::Write;
 
-use bytesbuf::mem::OpaqueMemory;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -21,60 +20,44 @@ use crate::{Codec, Encoder, Error};
 const FORMAT_VERSION: u8 = 1;
 
 /// An encoder that serializes values to [`BytesView`] using postcard (one-directional).
-///
-/// Implements `Encoder<T, BytesView>` for any `T: Serialize + Send + Sync`.
-///
-/// For bidirectional serialization/deserialization, use [`PostcardCodec`].
 #[derive(Debug, Clone)]
 pub(crate) struct PostcardEncoder {
-    memory: OpaqueMemory,
+    allocator: BufferAllocator,
 }
 
 impl PostcardEncoder {
-    /// Creates a new encoder with a shared memory provider.
     #[must_use]
-    pub(crate) fn new(memory: OpaqueMemory) -> Self {
-        Self { memory }
+    pub(crate) fn new(allocator: BufferAllocator) -> Self {
+        Self { allocator }
     }
 }
 
 impl<T: Serialize + Send + Sync> Encoder<T, BytesView> for PostcardEncoder {
     fn encode(&self, value: &T) -> Result<BytesView, Error> {
-        encode(value, &self.memory)
+        encode(value, &self.allocator)
     }
 }
 
 /// A bidirectional codec that serializes and deserializes values using postcard.
-///
-/// Implements `Codec<T, BytesView>` for any `T: Serialize + DeserializeOwned + Send + Sync`.
-///
-/// Serialization writes directly into caller-supplied memory via [`BytesBufWriter`](bytesbuf::BytesBufWriter),
-/// producing a [`BytesView`] with no intermediate heap allocation.
 #[derive(Debug, Clone)]
 pub(crate) struct PostcardCodec {
-    memory: OpaqueMemory,
+    allocator: BufferAllocator,
 }
 
 impl PostcardCodec {
-    /// Creates a new codec with a shared memory provider.
     #[must_use]
-    pub(crate) fn new(memory: OpaqueMemory) -> Self {
-        Self { memory }
+    pub(crate) fn new(allocator: BufferAllocator) -> Self {
+        Self { allocator }
     }
 }
 
 impl<T: Serialize + Send + Sync> Encoder<T, BytesView> for PostcardCodec {
     fn encode(&self, value: &T) -> Result<BytesView, Error> {
-        encode(value, &self.memory)
+        encode(value, &self.allocator)
     }
 }
 
 impl<T: Serialize + DeserializeOwned + Send + Sync> Codec<T, BytesView> for PostcardCodec {
-    /// Decodes a stored value back to the original type.
-    ///
-    /// Returns `DecodeOutcome::Value(v)` on success, or
-    /// `DecodeOutcome::SoftFailure(reason)` if the stored data is undecodable
-    /// and should be treated as a cache miss.
     fn decode(&self, value: BytesView) -> Result<DecodeOutcome<T>, Error> {
         let bytes = to_contiguous(&value);
         let Some((version, payload)) = bytes.split_first() else {
@@ -92,33 +75,28 @@ impl<T: Serialize + DeserializeOwned + Send + Sync> Codec<T, BytesView> for Post
     }
 }
 
-fn encode<T: Serialize + Send + Sync>(value: &T, memory: &OpaqueMemory) -> Result<BytesView, Error> {
-    let mut writer = BytesBuf::new().into_writer(memory);
-    // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "BytesBufWriter::write reserves capacity and returns Ok(buf.len()); this one-byte write_all cannot return an error or WriteZero. Reservation failures panic or abort instead of returning io::Error.")]
-    writer.write_all(&[FORMAT_VERSION]).map_err(Error::from_source)?;
-    postcard::to_io(value, &mut writer).map_err(Error::from_source)?;
-    Ok(writer.into_inner().peek())
+fn encode<T: Serialize + Send + Sync>(value: &T, allocator: &BufferAllocator) -> Result<BytesView, Error> {
+    let mut buf = BytesBuf::new_in(allocator.clone());
+    buf.put_byte(FORMAT_VERSION);
+    postcard::to_io(value, &mut buf).map_err(Error::from_source)?;
+    Ok(buf.into_view())
 }
 
-/// Returns a contiguous byte slice from a [`BytesView`]. Zero-copy for single-span
-/// views (the common case), collects into a Vec only for multi-span views.
 fn to_contiguous(view: &BytesView) -> Cow<'_, [u8]> {
     let first = view.first_slice();
     if first.len() == view.len() {
         Cow::Borrowed(first)
     } else {
         let mut buf = Vec::with_capacity(view.len());
-        for (slice, _) in view.slices() {
+        for slice in view.slices() {
             buf.extend_from_slice(slice);
         }
         Cow::Owned(buf)
     }
 }
 
-// Exact decode failure reasons and borrowed backing are not exposed by Cache.
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     #[test]
@@ -131,8 +109,16 @@ mod tests {
     }
 
     #[test]
+    fn multi_span_decode_input_flattens_into_owned() {
+        let view = BytesView::from_views([BytesView::from_static(b"ab"), BytesView::from_static(b"cd")]);
+        let contiguous = to_contiguous(&view);
+        assert!(matches!(contiguous, Cow::Owned(_)));
+        assert_eq!(contiguous.as_ref(), b"abcd");
+    }
+
+    #[test]
     fn decode_empty_payload_returns_soft_failure() {
-        let codec = PostcardCodec::new(crate::testing::MEMORY.clone().into());
+        let codec = PostcardCodec::new(BufferAllocator::global());
         let empty = BytesView::from(Vec::<u8>::new());
         let result: Result<DecodeOutcome<String>, Error> = codec.decode(empty);
         assert!(matches!(result.unwrap(), DecodeOutcome::SoftFailure("empty payload")));
@@ -140,7 +126,7 @@ mod tests {
 
     #[test]
     fn decode_wrong_format_version_returns_soft_failure() {
-        let codec = PostcardCodec::new(crate::testing::MEMORY.clone().into());
+        let codec = PostcardCodec::new(BufferAllocator::global());
         let mut data = vec![0xFF];
         data.extend_from_slice(&postcard::to_allocvec(&"hello".to_string()).unwrap());
         let view = BytesView::from(data);
@@ -150,7 +136,7 @@ mod tests {
 
     #[test]
     fn decode_corrupt_payload_returns_soft_failure() {
-        let codec = PostcardCodec::new(crate::testing::MEMORY.clone().into());
+        let codec = PostcardCodec::new(BufferAllocator::global());
         let data = vec![FORMAT_VERSION, 0xFF, 0xFE, 0xFD];
         let view = BytesView::from(data);
         let result: Result<DecodeOutcome<String>, Error> = codec.decode(view);

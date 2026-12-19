@@ -4,26 +4,21 @@
 //! Serialization contracts through public APIs.
 
 #![cfg(test)]
-use std::sync::LazyLock;
-
-use bytesbuf::mem::GlobalPool;
 
 testing_aids::init_tracing!();
 
 #[cfg(feature = "serialize")]
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
-
-#[cfg(feature = "serialize")]
 mod serialization {
+    use std::alloc::{AllocError, Allocator, Global, Layout};
+    use std::ptr::NonNull;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use bytesbuf::BytesView;
-    use bytesbuf::mem::{CallbackMemory, OpaqueMemory};
+    use bytesbuf::alloc::BufferAllocator;
     use cachet::{Cache, CacheEntry, CacheOp, CacheTier, Error};
     use cachet_tier::MockCache;
     use serde::{Deserialize, Serialize};
-    use thread_aware::unaware;
     use tick::Clock;
 
     #[derive(Clone, Deserialize)]
@@ -35,16 +30,28 @@ mod serialization {
         }
     }
 
-    fn counting_memory() -> (OpaqueMemory, Arc<AtomicUsize>) {
-        let reservations = Arc::new(AtomicUsize::new(0));
-        let provider = CallbackMemory::new(unaware(Arc::clone(&reservations)), |counter, min_bytes| {
-            counter.fetch_add(1, Ordering::SeqCst);
-            crate::MEMORY.reserve(min_bytes)
-        });
-        (OpaqueMemory::new(provider), reservations)
+    #[derive(Clone, Debug)]
+    struct CountingAllocator(Arc<AtomicUsize>);
+
+    // SAFETY: Delegates directly to `Global`.
+    unsafe impl Allocator for CountingAllocator {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Global.allocate(layout)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            // SAFETY: Forwarding to `Global`.
+            unsafe { Global.deallocate(ptr, layout) };
+        }
     }
 
-    fn encode<T>(value: T, memory: OpaqueMemory) -> Result<BytesView, Error>
+    fn counting_allocator() -> (BufferAllocator, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        (BufferAllocator::new(CountingAllocator(Arc::clone(&count))), count)
+    }
+
+    fn encode<T>(value: T, alloc: BufferAllocator) -> Result<BytesView, Error>
     where
         T: Clone + Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
     {
@@ -53,7 +60,7 @@ mod serialization {
             let storage = MockCache::<BytesView, BytesView>::new();
             let cache = Cache::builder::<u32, T>(clock.clone())
                 .storage(MockCache::new())
-                .serialize(memory)
+                .serialize_in(alloc)
                 .fallback(Cache::builder(clock).storage(storage.clone()))
                 .build();
             cache.insert(1, CacheEntry::new(value)).await?;
@@ -74,7 +81,7 @@ mod serialization {
             storage.insert(BytesView::from(key), CacheEntry::new(value)).await.unwrap();
             let cache = Cache::builder::<u32, String>(clock.clone())
                 .storage(MockCache::new())
-                .serialize(crate::MEMORY.clone())
+                .serialize()
                 .fallback(Cache::builder(clock).storage(storage))
                 .build();
             cache.get(&1).await.unwrap().unwrap().into_value()
@@ -83,13 +90,13 @@ mod serialization {
 
     #[test]
     fn encode_serialization_failure_returns_err() {
-        encode(FailSerialize, crate::MEMORY.clone().into()).unwrap_err();
+        encode(FailSerialize, BufferAllocator::global()).unwrap_err();
     }
 
     #[test]
     fn encode_decode_roundtrip() {
         let original = "hello, world!".to_string();
-        let encoded = encode(original.clone(), crate::MEMORY.clone().into()).unwrap();
+        let encoded = encode(original.clone(), BufferAllocator::global()).unwrap();
         assert_eq!(decode(encoded), original);
     }
 
@@ -99,7 +106,7 @@ mod serialization {
         let storage = MockCache::<BytesView, BytesView>::new();
         let cache = Cache::builder::<u32, u32>(clock.clone())
             .storage(MockCache::new())
-            .serialize(crate::MEMORY.clone())
+            .serialize()
             .fallback(Cache::builder(clock).storage(storage.clone()))
             .build();
         assert!(futures::executor::block_on(cache.get(&42)).unwrap().is_none());
@@ -112,40 +119,40 @@ mod serialization {
     }
 
     #[test]
-    fn encoder_uses_supplied_memory_provider() {
-        let (memory, reservations) = counting_memory();
+    fn encoder_uses_supplied_allocator() {
+        let (alloc, count) = counting_allocator();
         let clock = Clock::new_frozen();
         let cache = Cache::builder::<u32, u32>(clock.clone())
             .storage(MockCache::new())
-            .serialize(memory)
+            .serialize_in(alloc)
             .fallback(Cache::builder(clock).storage(MockCache::<BytesView, BytesView>::new()))
             .build();
         assert!(futures::executor::block_on(cache.get(&42)).unwrap().is_none());
-        assert!(reservations.load(Ordering::SeqCst) > 0);
+        assert!(count.load(Ordering::SeqCst) > 0);
     }
 
     #[test]
-    fn codec_uses_supplied_memory_provider() {
-        let (memory, reservations) = counting_memory();
+    fn codec_uses_supplied_allocator() {
+        let (alloc, count) = counting_allocator();
         let clock = Clock::new_frozen();
         let cache = Cache::builder::<u32, u32>(clock.clone())
             .storage(MockCache::new())
-            .serialize(memory)
+            .serialize_in(alloc)
             .fallback(Cache::builder(clock).storage(MockCache::<BytesView, BytesView>::new()))
             .build();
         assert!(futures::executor::block_on(cache.get(&1)).unwrap().is_none());
-        let key_reservations = reservations.load(Ordering::SeqCst);
+        let key_allocs = count.load(Ordering::SeqCst);
         futures::executor::block_on(cache.insert(1, CacheEntry::new(42))).unwrap();
         assert!(
-            reservations.load(Ordering::SeqCst) > key_reservations.saturating_mul(2),
-            "value encoding must reserve memory in addition to the two key encodings"
+            count.load(Ordering::SeqCst) > key_allocs.saturating_mul(2),
+            "value encoding must allocate in addition to the two key encodings"
         );
     }
 
     #[test]
     fn decode_multi_span_view() {
         let original = "multi-span test".to_string();
-        let bytes = encode(original.clone(), crate::MEMORY.clone().into()).unwrap().to_vec();
+        let bytes = encode(original.clone(), BufferAllocator::global()).unwrap().to_vec();
         let mid = bytes.len() / 2;
         let mut first_half = BytesView::from(bytes[..mid].to_vec());
         first_half.append(BytesView::from(bytes[mid..].to_vec()));

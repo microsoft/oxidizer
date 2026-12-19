@@ -10,7 +10,7 @@
 //! These APIs require the `tokio` feature and at least one TLS backend: `rustls` or `native-tls`.
 
 use anyspawn::Spawner;
-use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+use bytesbuf::alloc::BufferAllocator;
 use fetch_hyper::HyperTransportBuilder;
 use fetch_options::{SocketOptions, TransportOptions};
 use fetch_tls::{TlsBackend, TlsBackendBuilder};
@@ -41,38 +41,40 @@ use connector_calls::HttpConnector;
 
 /// Dependencies for HTTP operations on Tokio.
 ///
-/// It contains the clock, the memory provider and the `observed` sink.
-///
-/// Set `memory` to select the provider for HTTP body allocations.
-/// Cloning dependencies clones that provider, and relocation forwards to it.
+/// It contains the clock, the allocator and the `observed` sink.
 #[derive(Debug, Clone, ThreadAware)]
 #[fundle::deps]
 pub struct TokioDeps {
     /// Clock for timing operations and timeouts.
     pub clock: Clock,
-    /// Memory provider for HTTP body allocations.
-    pub memory: OpaqueMemory,
+    /// Allocator for HTTP body allocations.
+    #[thread_aware(skip)]
+    pub allocator: BufferAllocator,
     /// Sink for `observed` telemetry.
     pub sink: Sink,
 }
 
 impl TokioDeps {
-    /// Creates dependencies with an application-owned clock, memory provider and sink.
+    /// Creates dependencies with an application-owned clock and sink using the global allocator.
     #[must_use]
-    pub fn new(clock: &Clock, memory: impl Into<OpaqueMemory>, sink: Sink) -> Self {
+    pub fn new(clock: &Clock, sink: Sink) -> Self {
+        Self::new_in(clock, BufferAllocator::global(), sink)
+    }
+
+    /// Creates dependencies with an application-owned clock, allocator and sink.
+    #[must_use]
+    pub fn new_in(clock: &Clock, allocator: impl Into<BufferAllocator>, sink: Sink) -> Self {
         Self {
-            memory: memory.into(),
+            allocator: allocator.into(),
             clock: clock.clone(),
             sink,
         }
     }
 
-    /// Creates demo dependencies with the given clock and sink and a new global pool.
-    ///
-    /// Production services should use [`new`][Self::new] with an application-owned provider.
+    /// Creates demo dependencies with the given clock and sink and the global allocator.
     #[must_use]
     pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
-        Self::new(clock, GlobalPool::new(), sink)
+        Self::new(clock, sink)
     }
 }
 
@@ -159,11 +161,7 @@ impl HttpClient {
     /// # fn build() -> fetch::HttpClientBuilder {
     /// // An application passes its own sink. `Sink::noop()` drops every event.
     /// HttpClient::builder_tokio_with_options(
-    ///     TokioDeps::new(
-    ///         &tick::Clock::new_tokio(),
-    ///         bytesbuf::mem::GlobalPool::new(),
-    ///         Sink::noop(),
-    ///     ),
+    ///     TokioDeps::new(&tick::Clock::new_tokio(), Sink::noop()),
     ///     TokioTransportOptions::default().socket(SocketOptions::default().no_delay(true)),
     /// )
     /// # }
@@ -206,7 +204,7 @@ fn create_tokio_builder(
     factory: impl Fn(CustomContext<TokioDeps>) -> TransportHandler + Send + Sync + 'static,
 ) -> HttpClientBuilder {
     let clock = deps.clock.clone();
-    let memory = deps.memory.clone();
+    let allocator = deps.allocator.clone();
     let sink = deps.sink.clone();
 
     HttpClient::builder_custom_internal(
@@ -216,7 +214,7 @@ fn create_tokio_builder(
         Isolation::Shared,
         CustomDeps {
             clock,
-            memory,
+            allocator,
             sink,
             extras: deps,
         },
@@ -379,14 +377,17 @@ fn with_native_tls_default(builder: TlsBackendBuilder) -> TlsBackendBuilder {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::alloc::{AllocError, Allocator, Global, Layout};
+    use std::ptr::NonNull;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
 
-    use bytesbuf::mem::{CallbackMemory, GlobalPool, HasMemory as _, Memory as _, OpaqueMemory};
+    use bytesbuf::BytesBuf;
+    use bytesbuf::alloc::BufferAllocator;
     use http::StatusCode;
     use http_extensions::FakeHandler;
     use observed::{Sink, SinkId};
-    use thread_aware::{Relocator, unaware};
+    use thread_aware::Relocator;
     use tick::{Clock, ClockControl};
 
     use super::{HttpConnector, SocketOptions, TokioConnector, widen_socket_buffer_size};
@@ -488,22 +489,35 @@ mod tests {
 
     /// Observes client allocations through the Tokio dependency conversion in ordinary test builds.
     #[test]
-    fn tokio_dependencies_preserve_caller_selected_memory() {
-        let reservations = Arc::new(Mutex::new(Vec::new()));
-        let memory = CallbackMemory::new(unaware(Arc::clone(&reservations)), |reservations, min_bytes| {
-            reservations.lock().unwrap().push(min_bytes);
-            GlobalPool::new().reserve(min_bytes)
-        });
+    fn tokio_dependencies_preserve_caller_selected_allocator() {
+        #[derive(Clone, Debug)]
+        struct CountingAlloc(Arc<Mutex<Vec<usize>>>);
+
+        // SAFETY: delegates directly to Global.
+        unsafe impl Allocator for CountingAlloc {
+            fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                self.0.lock().unwrap().push(layout.size());
+                Global.allocate(layout)
+            }
+
+            unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                // SAFETY: forwarded to Global with identical ptr/layout.
+                unsafe { Global.deallocate(ptr, layout) }
+            }
+        }
+
+        let allocations = Arc::new(Mutex::new(Vec::new()));
+        let alloc = BufferAllocator::new(CountingAlloc(Arc::clone(&allocations)));
         let client = create_tokio_builder(
             TokioDeps {
                 clock: Clock::new_frozen(),
-                memory: OpaqueMemory::new(memory),
+                allocator: alloc,
                 sink: Sink::noop(),
             },
             |cx| {
                 // Exercise both factory inputs without initializing TLS or opening sockets.
-                assert!(cx.body_builder.reserve(17).capacity() >= 17);
-                assert!(cx.extras.memory.reserve(19).capacity() >= 19);
+                assert!(BytesBuf::with_capacity_in(17, cx.body_builder.allocator().clone()).capacity() >= 17);
+                assert!(BytesBuf::with_capacity_in(19, cx.extras.allocator).capacity() >= 19);
                 TransportHandler::new(FakeHandler::from_fn(|_| HttpResponseBuilder::new_fake().build()))
             },
         )
@@ -511,11 +525,11 @@ mod tests {
         .build();
         let cloned = client.clone();
 
-        // Different ordinary requests distinguish the access paths, not pool boundaries.
-        assert!(client.reserve(29).capacity() >= 29);
-        assert!(client.memory().reserve(31).capacity() >= 31);
-        assert!(cloned.reserve(37).capacity() >= 37);
-        assert_eq!(*reservations.lock().unwrap(), [17, 19, 29, 31, 37]);
+        let builder: &http_extensions::HttpBodyBuilder = client.as_ref();
+        assert!(BytesBuf::with_capacity_in(29, builder.allocator().clone()).capacity() >= 29);
+        let cloned_builder: &http_extensions::HttpBodyBuilder = cloned.as_ref();
+        assert!(BytesBuf::with_capacity_in(37, cloned_builder.allocator().clone()).capacity() >= 37);
+        assert_eq!(allocations.lock().unwrap().len(), 4);
     }
 
     #[test]

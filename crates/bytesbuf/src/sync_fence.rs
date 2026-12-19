@@ -85,10 +85,7 @@ mod tests {
     use core::sync::atomic::Ordering;
 
     use super::trace::Trace;
-    use crate::BytesView;
-    use crate::mem::BlockSize;
-    #[cfg(any(test, feature = "std"))]
-    use crate::mem::GlobalPool;
+    use crate::{BytesBuf, BytesView};
 
     #[test]
     fn relaxed_fence_is_rejected() {
@@ -96,44 +93,28 @@ mod tests {
     }
 
     #[test]
-    fn vec_and_bytes_last_owners_acquire_only_after_the_nonfinal_release() {
+    fn fence_records_ordering_only_while_trace_is_active() {
+        super::fence(Ordering::Acquire);
+        let trace = Trace::start();
+        super::fence(Ordering::Acquire);
+        assert_eq!(trace.events(), vec![Ordering::Acquire]);
+    }
+
+    #[test]
+    fn cloned_views_acquire_only_on_non_unique_final_drop() {
         for view in [
             BytesView::from(std::vec![11, 23, 37]),
+            BytesBuf::from_slice(b"retained").into_view(),
             BytesView::from(bytes::Bytes::from(std::vec![41, 53, 67])),
         ] {
             let other = view.clone();
             let trace = Trace::start();
+            // First drop decrements 2 -> 1 (no Acquire fence needed).
             drop(other);
             assert!(trace.events().is_empty());
+            // Second drop sees rc == 1 via Acquire load fast path (no extra fence needed).
             drop(view);
-            assert_eq!(trace.events(), [Ordering::Acquire]);
+            assert!(trace.events().is_empty());
         }
-    }
-
-    #[cfg(any(test, feature = "std"))]
-    #[test]
-    fn pool_blocks_acquire_only_on_final_release() {
-        static POOL: std::sync::OnceLock<GlobalPool> = std::sync::OnceLock::new();
-
-        let pool = POOL.get_or_init(GlobalPool::new);
-        let view = BytesView::copied_from_slice(b"retained", &pool);
-        let other = view.clone();
-        let trace = Trace::start();
-        drop(other);
-        assert!(trace.events().is_empty());
-        drop(view);
-        assert_eq!(trace.events(), [Ordering::Acquire]);
-    }
-
-    #[test]
-    fn test_blocks_acquire_only_on_final_release() {
-        let block = crate::mem::testing::std_alloc_block::allocate(core::num::NonZero::<BlockSize>::new(17).unwrap());
-        let builder = block.into_span_builder();
-        let other = builder.block().clone();
-        let trace = Trace::start();
-        drop(other);
-        assert!(trace.events().is_empty());
-        drop(builder);
-        assert_eq!(trace.events(), [Ordering::Acquire]);
     }
 }
