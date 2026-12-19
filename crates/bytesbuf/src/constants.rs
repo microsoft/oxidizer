@@ -31,3 +31,32 @@ pub(crate) const ERR_POISONED_LOCK: &str =
 /// package from Oxidizer, we probably need to make this part of the public API.
 #[doc(hidden)]
 pub const MAX_INLINE_SPANS: usize = 8;
+
+/// Chooses the next block length without exceeding the configured block limit.
+pub(crate) fn split_block_length(remaining: usize, max_block_size: usize) -> usize {
+    remaining.min(max_block_size)
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod tests {
+    use super::split_block_length;
+    use crate::mem::BlockSize;
+
+    #[test]
+    fn split_block_length_handles_synthetic_very_large_lengths() {
+        let maximum = BlockSize::MAX as usize;
+        let cases = [
+            Some(0),
+            Some(maximum - 1),
+            Some(maximum),
+            maximum.checked_add(1),
+            maximum.checked_add(1000),
+            maximum.checked_mul(2),
+        ];
+
+        for remaining in cases.into_iter().flatten() {
+            assert_eq!(split_block_length(remaining, maximum), remaining.min(maximum));
+        }
+    }
+}

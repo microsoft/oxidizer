@@ -2,9 +2,8 @@
 // Licensed under the MIT License.
 
 #![expect(missing_docs, reason = "Test code")]
-#![cfg(feature = "test-util")]
 
-use ohno::{EnrichableExt, Error, ErrorExt, OhnoCore, assert_error_message};
+use ohno::{EnrichableExt, Error, ErrorExt, OhnoCore};
 
 #[derive(Error)]
 #[display("Failed to read config with path: {path}")]
@@ -20,7 +19,7 @@ fn test_display_error_override_with_empty_core() {
         inner_error: OhnoCore::default(),
     };
 
-    assert_error_message!(error, "Failed to read config with path: /etc/config.toml");
+    testing::assert_error_message!(error, "Failed to read config with path: /etc/config.toml");
     assert_eq!(error.message(), "Failed to read config with path: /etc/config.toml");
 }
 
@@ -31,7 +30,7 @@ fn test_display_error_override_with_field() {
         inner_error: OhnoCore::from("file not found"),
     };
 
-    assert_error_message!(
+    testing::assert_error_message!(
         error,
         "Failed to read config with path: /etc/config.toml\ncaused by: file not found"
     );
@@ -72,7 +71,7 @@ fn test_display_error_override_static_empty() {
         inner_error: OhnoCore::default(),
     };
 
-    assert_error_message!(error, "Static error message");
+    testing::assert_error_message!(error, "Static error message");
     assert_eq!(error.message(), "Static error message");
 }
 
@@ -82,7 +81,7 @@ fn test_display_error_override_static() {
         inner_error: OhnoCore::from("underlying error"),
     };
 
-    assert_error_message!(error, "Static error message\ncaused by: underlying error");
+    testing::assert_error_message!(error, "Static error message\ncaused by: underlying error");
     assert_eq!(error.message(), "Static error message\ncaused by: underlying error");
 }
 
@@ -102,7 +101,7 @@ fn test_display_error_override_multiple_fields() {
         inner_error: OhnoCore::from("not found"),
     };
 
-    assert_error_message!(error, "Multiple fields: test - 404\ncaused by: not found");
+    testing::assert_error_message!(error, "Multiple fields: test - 404\ncaused by: not found");
     assert_eq!(error.message(), "Multiple fields: test - 404\ncaused by: not found");
 }
 
@@ -118,7 +117,7 @@ fn test_struct_display_with_subfield() {
     }
 
     let error = InvalidData::new(Data(123, 456));
-    assert_error_message!(error, "Invalid data: 123 - 456");
+    testing::assert_error_message!(error, "Invalid data: 123 - 456");
 }
 
 #[test]
@@ -131,7 +130,7 @@ fn test_tuple_display_with_subfield() {
     struct InvalidData(Data);
 
     let error = InvalidData::new(Data(789, 444));
-    assert_error_message!(error, "Invalid data: 789 - 444");
+    testing::assert_error_message!(error, "Invalid data: 789 - 444");
 }
 
 #[test]
@@ -141,7 +140,7 @@ fn test_tuple_index_literal_root() {
     struct InvalidData(u32, i32);
 
     let error = InvalidData::new(789u32, -444i32);
-    assert_error_message!(error, "Invalid data: 789 - 444");
+    testing::assert_error_message!(error, "Invalid data: 789 - 444");
 }
 
 #[test]
@@ -158,7 +157,7 @@ fn test_mixed_display_syntax() {
     }
 
     let error = MixedDisplayError::new("test_operation".to_string(), Code(500, "Internal Server Error".to_string()));
-    assert_error_message!(error, "Operation 'test_operation' failed with code 500");
+    testing::assert_error_message!(error, "Operation 'test_operation' failed with code 500");
 }
 
 #[test]
@@ -179,7 +178,7 @@ fn test_named_subfields() {
         code: 404,
         message: "Not Found".to_string(),
     });
-    assert_error_message!(error, "Operation failed with code 404 and message 'Not Found'");
+    testing::assert_error_message!(error, "Operation failed with code 404 and message 'Not Found'");
 }
 
 #[test]
@@ -208,7 +207,7 @@ fn test_deep_subfields() {
     println!("Error {}, {}:{} - {} => {}", t.0.0.0.message(), t.0.0.0.m, t.0.0.1, t.0.1, t.1);
 
     let error = TestError::new(t);
-    assert_error_message!(error, "Error Struct, Struct:Level0 - Level1 => Level2");
+    testing::assert_error_message!(error, "Error Struct, Struct:Level0 - Level1 => Level2");
 }
 
 #[test]
@@ -223,7 +222,7 @@ fn test_raw_identifier_field() {
     }
 
     let error = TestError::new("timeout".to_string());
-    assert_error_message!(error, "timeout at 7");
+    testing::assert_error_message!(error, "timeout at 7");
 }
 
 #[test]
@@ -240,7 +239,7 @@ fn test_documented_fields_stay_referenceable() {
     }
 
     let error = TestError::new("/etc/hosts".to_string(), 13_u32);
-    assert_error_message!(error, "/etc/hosts failed with 13");
+    testing::assert_error_message!(error, "/etc/hosts failed with 13");
 }
 
 /// A count whose `Mul` differs by receiver, so a rendered value says which one ran.
@@ -278,7 +277,7 @@ fn test_binary_argument_applies_to_the_field_value() {
 
     // 0 is what the reference-side `Mul` returns, so it reports the operator having been applied
     // around the borrow rather than under it
-    assert_error_message!(error, "42");
+    testing::assert_error_message!(error, "42");
 }
 
 #[test]
@@ -292,7 +291,7 @@ fn test_cast_argument_applies_to_the_field_value() {
     }
 
     let error = TestError::new(7_u32);
-    assert_error_message!(error, "7");
+    testing::assert_error_message!(error, "7");
 }
 
 /// A positional argument may call a method of `self`, which is what the diagnostic for an
@@ -317,5 +316,5 @@ fn test_display_argument_calls_a_method_of_self() {
         inner: OhnoCore::default(),
     };
 
-    assert_error_message!(error, "code 7");
+    testing::assert_error_message!(error, "code 7");
 }

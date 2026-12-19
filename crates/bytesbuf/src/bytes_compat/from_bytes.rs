@@ -11,6 +11,7 @@ use core::sync::atomic::{self, AtomicUsize};
 use bytes::Bytes;
 use smallvec::SmallVec;
 
+use crate::constants::split_block_length;
 use crate::mem::{Block, BlockRef, BlockRefDynamic, BlockRefVTable, BlockSize};
 use crate::{BytesView, MAX_INLINE_SPANS, Span};
 
@@ -19,47 +20,58 @@ impl From<Bytes> for BytesView {
     ///
     /// This operation is always zero-copy, though does cost a small dynamic allocation.
     fn from(value: Bytes) -> Self {
-        // A Bytes instance may contain any number of bytes, same as a BytesView. However, each
-        // block of memory inside BytesView is limited to BlockSize::MAX, which is a smaller size.
-        // Therefore, we may need to chop up the Bytes into smaller slices, so each slice fits in
-        // a BlockSize. This iterator does the job.
-        let bytes_blocks = BytesBlockIterator::new(value);
-
-        let blocks = bytes_blocks.map(|bytes| {
-            // SAFETY: We must treat the provided memory capacity as immutable. We do, only using
-            // it to create a `BytesView` over the immutable data that already exists within.
-            // Note that this requirement also extends down the stack - no code that runs in this
-            // function is allowed to create an exclusive reference over the data of the `Bytes`,
-            // even if that exclusive reference is not used for writes (Miri will tell you if you
-            // did it wrong).
-            unsafe { non_empty_bytes_to_immutable_block(bytes) }
-        });
-
-        let spans = blocks.map(|block| {
-            let mut span_builder = block.into_span_builder();
-
-            #[expect(clippy::cast_possible_truncation, reason = "a span can never be larger than BlockSize")]
-            let len = NonZero::new(span_builder.remaining_capacity() as BlockSize).expect("splitting Bytes cannot yield zero-sized chunks");
-
-            // SAFETY: We know that the data is already initialized; we simply declare this to the
-            // SpanBuilder and get it to emit a completed Span from all its contents.
-            unsafe {
-                span_builder.advance(len.get() as usize);
-            }
-
-            span_builder.consume(len)
-        });
-
-        // NB! We cannot use `BytesBuf::from_blocks` because it is not guaranteed to use the
-        // blocks in the same order as they are provided. Instead, we directly construct the inner
-        // span array in the BytesView, which lets us avoid any temporary allocations and resizing.
-        let mut spans_reversed: SmallVec<[Span; MAX_INLINE_SPANS]> = spans.collect();
-
-        // Not ideal but 99.999% of the case this is a 1-element array, so it does not matter.
-        spans_reversed.reverse();
-
-        Self::from_spans_reversed(spans_reversed)
+        // #[gamma::skip(expr.decrement, reason = "internal block-size cap of BlockSize::MAX - 1 produces an observably identical result; exercising > BlockSize::MAX requires >4 GiB allocation")]
+        from_bytes_with_max_block_size(value, BlockSize::MAX as usize)
     }
+}
+
+/// Converts `Bytes` through the production path with a controlled block limit.
+fn from_bytes_with_max_block_size(value: Bytes, max_block_size: usize) -> BytesView {
+    debug_assert!(
+        max_block_size <= BlockSize::MAX as usize,
+        "max_block_size must not exceed BlockSize::MAX"
+    );
+
+    // A Bytes instance may contain any number of bytes, same as a BytesView. However, each
+    // block of memory inside BytesView is limited to BlockSize::MAX, which is a smaller size.
+    // Therefore, we may need to chop up the Bytes into smaller slices, so each slice fits in
+    // a BlockSize. This iterator does the job.
+    let bytes_blocks = BytesBlockIterator::new(value, max_block_size);
+
+    let blocks = bytes_blocks.map(|bytes| {
+        // SAFETY: We must treat the provided memory capacity as immutable. We do, only using
+        // it to create a `BytesView` over the immutable data that already exists within.
+        // Note that this requirement also extends down the stack - no code that runs in this
+        // function is allowed to create an exclusive reference over the data of the `Bytes`,
+        // even if that exclusive reference is not used for writes (Miri will tell you if you
+        // did it wrong).
+        unsafe { non_empty_bytes_to_immutable_block(bytes) }
+    });
+
+    let spans = blocks.map(|block| {
+        let mut span_builder = block.into_span_builder();
+
+        #[expect(clippy::cast_possible_truncation, reason = "a span can never be larger than BlockSize")]
+        let len = NonZero::new(span_builder.remaining_capacity() as BlockSize).expect("splitting Bytes cannot yield zero-sized chunks");
+
+        // SAFETY: We know that the data is already initialized; we simply declare this to the
+        // SpanBuilder and get it to emit a completed Span from all its contents.
+        unsafe {
+            span_builder.advance(len.get() as usize);
+        }
+
+        span_builder.consume(len)
+    });
+
+    // NB! We cannot use `BytesBuf::from_blocks` because it is not guaranteed to use the
+    // blocks in the same order as they are provided. Instead, we directly construct the inner
+    // span array in the BytesView, which lets us avoid any temporary allocations and resizing.
+    let mut spans_reversed: SmallVec<[Span; MAX_INLINE_SPANS]> = spans.collect();
+
+    // Not ideal but 99.999% of the case this is a 1-element array, so it does not matter.
+    spans_reversed.reverse();
+
+    BytesView::from_spans_reversed(spans_reversed)
 }
 
 /// An implementation of `BlockRef` that reuses immutable memory of an owned `Bytes` instance.
@@ -161,11 +173,15 @@ const BLOCK_REF_FNS: BlockRefVTable<BytesBlock> = BlockRefVTable::from_trait();
 /// Returns pieces of a `Bytes` no greater than `BlockSize::MAX` in length.
 struct BytesBlockIterator {
     remaining: Bytes,
+    max_block_size: usize,
 }
 
 impl BytesBlockIterator {
-    const fn new(bytes: Bytes) -> Self {
-        Self { remaining: bytes }
+    const fn new(bytes: Bytes, max_block_size: usize) -> Self {
+        Self {
+            remaining: bytes,
+            max_block_size,
+        }
     }
 }
 
@@ -177,7 +193,7 @@ impl Iterator for BytesBlockIterator {
             return None;
         }
 
-        let bytes_to_take = self.remaining.len().min(BlockSize::MAX as usize);
+        let bytes_to_take = split_block_length(self.remaining.len(), self.max_block_size);
         let take = self.remaining.slice(0..bytes_to_take);
         let keep = self.remaining.slice(bytes_to_take..);
 
@@ -186,29 +202,26 @@ impl Iterator for BytesBlockIterator {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let blocks_remaining = bytes_block_count(self.remaining.len());
+        let blocks_remaining = bytes_block_count(self.remaining.len(), self.max_block_size);
         (blocks_remaining, Some(blocks_remaining))
     }
 }
 
-fn bytes_block_count(remaining: usize) -> usize {
-    remaining.div_ceil(BlockSize::MAX as usize)
+fn bytes_block_count(remaining: usize, max_block_size: usize) -> usize {
+    remaining.div_ceil(max_block_size)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    // These cases inspect the size hint of the private block iterator.
-    use bytes::{BufMut, BytesMut};
-
     use super::*;
 
     #[test]
     fn bytes_block_count_is_exact_at_the_maximum_block_boundary() {
         let maximum = BlockSize::MAX as usize;
-        assert_eq!(bytes_block_count(0), 0);
-        assert_eq!(bytes_block_count(maximum - 1), 1);
-        assert_eq!(bytes_block_count(maximum), 1);
+        assert_eq!(bytes_block_count(0, maximum), 0);
+        assert_eq!(bytes_block_count(maximum - 1, maximum), 1);
+        assert_eq!(bytes_block_count(maximum, maximum), 1);
         for (bytes, expected) in [
             maximum.checked_add(1).map(|bytes| (bytes, 2)),
             maximum.checked_mul(2).map(|bytes| (bytes, 2)),
@@ -220,7 +233,7 @@ mod tests {
         .into_iter()
         .flatten()
         {
-            assert_eq!(bytes_block_count(bytes), expected);
+            assert_eq!(bytes_block_count(bytes, maximum), expected);
         }
     }
 
@@ -236,7 +249,7 @@ mod tests {
         // SAFETY: The original dynamic reference still owns the state.
         assert_eq!(unsafe { state.as_ref() }.ref_count.load(atomic::Ordering::Relaxed), 1);
         <BytesBlock as BlockRefDynamic>::drop(state);
-        let mut iterator = BytesBlockIterator::new(Bytes::from_static(b"abc"));
+        let mut iterator = BytesBlockIterator::new(Bytes::from_static(b"abc"), BlockSize::MAX as usize);
         assert_eq!(iterator.size_hint(), (1, Some(1)));
         assert_eq!(iterator.next().unwrap().as_ref(), b"abc");
         assert_eq!(iterator.size_hint(), (0, Some(0)));
@@ -245,53 +258,13 @@ mod tests {
     }
 
     #[test]
-    fn test_bytes_block_iterator_size_hint_single_block() {
-        let bytes = Bytes::from_static(b"Hello, world!");
-        let iterator = BytesBlockIterator::new(bytes);
+    fn bytes_conversion_preserves_order_across_small_blocks() {
+        let view = from_bytes_with_max_block_size(Bytes::from_static(b"abcdefghij"), 3);
+        let lengths: Vec<_> = view.slices().map(|(slice, _)| slice.len()).collect();
+        let reconstructed: Vec<_> = view.slices().flat_map(|(slice, _)| slice.iter()).copied().collect();
 
-        let (min, max) = iterator.size_hint();
-        assert_eq!(min, 1);
-        assert_eq!(max, Some(1));
-    }
-
-    #[test]
-    fn test_bytes_block_iterator_size_hint_multiple_blocks() {
-        let mut bytes = BytesMut::new();
-
-        // Create a bytes instance that requires exactly 2 blocks
-        let size = (BlockSize::MAX as usize) + 1000;
-        bytes.put_bytes(0, size);
-        let bytes = bytes.freeze();
-
-        let iterator = BytesBlockIterator::new(bytes);
-
-        let (min, max) = iterator.size_hint();
-        assert_eq!(min, 2);
-        assert_eq!(max, Some(2));
-    }
-
-    #[test]
-    fn test_bytes_block_iterator_size_hint_empty() {
-        let bytes = Bytes::new();
-        let iterator = BytesBlockIterator::new(bytes);
-
-        let (min, max) = iterator.size_hint();
-        assert_eq!(min, 0);
-        assert_eq!(max, Some(0));
-    }
-
-    #[test]
-    fn test_bytes_block_iterator_size_hint_exact_block_size() {
-        let mut bytes = BytesMut::new();
-
-        // Create a bytes instance that is exactly one block size
-        bytes.put_bytes(0, BlockSize::MAX as usize);
-        let bytes = bytes.freeze();
-
-        let iterator = BytesBlockIterator::new(bytes);
-
-        let (min, max) = iterator.size_hint();
-        assert_eq!(min, 1);
-        assert_eq!(max, Some(1));
+        assert_eq!(lengths, [3, 3, 3, 1]);
+        assert_eq!(reconstructed, b"abcdefghij");
+        assert_eq!(view.len(), reconstructed.len());
     }
 }

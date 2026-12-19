@@ -35,6 +35,10 @@ pub(crate) fn fallback_directory(owner: &MonitorOwner) -> io::Result<RegistryDir
     temporary_directory(Path::new(TEMPORARY_ROOT), owner)
 }
 
+pub(crate) fn current_directory_in_root(root: &Path, owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+    runtime_directory(root, owner)
+}
+
 fn runtime_location(environment: impl FnOnce(&str) -> Option<OsString>) -> Option<PathBuf> {
     environment("XDG_RUNTIME_DIR").map(PathBuf::from)
 }
@@ -164,6 +168,8 @@ fn runtime_directory(runtime: &Path, owner: &MonitorOwner) -> io::Result<Registr
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "the shared platform API covers fallible Windows discovery")]
+#[cfg_attr(coverage_nightly, coverage(off))]
+// Isolated tests exercise registry_directories_with without scanning host roots.
 pub(crate) fn registry_directories() -> io::Result<DirectoryEntries> {
     Ok(registry_directories_with(
         |name| std::env::var_os(name),
@@ -178,6 +184,17 @@ pub(crate) fn registry_directories() -> io::Result<DirectoryEntries> {
             )
         },
     ))
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the shared scoped-registry API matches the fallible host discovery API"
+)]
+pub(crate) fn scoped_registry_directories(root: &Path, owner: &MonitorOwner) -> io::Result<DirectoryEntries> {
+    Ok(vec![Ok(DirectoryEntry {
+        path: root.join("seismograph"),
+        owner: owner.clone(),
+    })])
 }
 
 struct DiscoveryRoots<'a> {
@@ -385,12 +402,142 @@ fn socket_directory(mut line: &str) -> Option<&Path> {
     (name == "seismograph" || temporary_name(name)).then_some(directory)
 }
 
+/// Gives native integration tests controlled access to Unix discovery operations.
+#[cfg(any(test, feature = "private-test-util"))]
+pub(crate) mod private_test_util {
+    use super::*;
+
+    /// Stores the observable output of a native directory scan.
+    #[derive(Debug, Default)]
+    pub(crate) struct Scan {
+        directories: BTreeMap<PathBuf, MonitorOwner>,
+        errors: DirectoryEntries,
+    }
+
+    impl Scan {
+        /// Adds one native path when its owner permits the caller to discover it.
+        pub(crate) fn add_directory(&mut self, path: PathBuf, caller: u32) {
+            super::add_directory(path, caller, &mut self.directories, &mut self.errors);
+        }
+
+        /// Returns the directories and diagnostics accumulated by the scan.
+        pub(crate) fn into_parts(self) -> (BTreeMap<PathBuf, MonitorOwner>, Vec<io::Error>) {
+            (
+                self.directories,
+                self.errors
+                    .into_iter()
+                    .map(|entry| entry.expect_err("native scan records diagnostics as errors"))
+                    .collect(),
+            )
+        }
+
+        /// Scans the conventional per-user runtime roots.
+        pub(crate) fn runtime_users(&mut self, root: &Path, caller: u32) {
+            scan_runtime_users(root, caller, &mut self.directories, &mut self.errors);
+        }
+
+        /// Scans private registries beneath a shared temporary root.
+        pub(crate) fn temporary(&mut self, root: &Path, caller: u32) {
+            scan_temporary(root, caller, &mut self.directories, &mut self.errors);
+        }
+
+        #[cfg(target_os = "linux")]
+        /// Scans a fixture representing the Linux Unix socket table.
+        pub(crate) fn socket_table(&mut self, table: &Path, caller: u32) {
+            scan_socket_table(table, caller, &mut self.directories, &mut self.errors);
+        }
+    }
+
+    /// Runs complete discovery with fixture roots instead of host roots.
+    pub(crate) fn registries(
+        caller: u32,
+        runtime: Option<&Path>,
+        runtime_users: &Path,
+        temporary: &Path,
+        #[cfg(target_os = "linux")] socket_table: &Path,
+    ) -> Vec<io::Result<(PathBuf, MonitorOwner)>> {
+        registry_directories_in(
+            caller,
+            runtime,
+            runtime_users,
+            temporary,
+            #[cfg(target_os = "linux")]
+            socket_table,
+        )
+        .into_iter()
+        .map(|entry| entry.map(|entry| (entry.path, entry.owner)))
+        .collect()
+    }
+
+    /// Verifies host-root selection without scanning host filesystem state.
+    pub(crate) fn select_registry_roots(runtime: Option<&Path>) {
+        let entries = super::registry_directories_with(
+            |name| {
+                debug_assert_eq!(name, "XDG_RUNTIME_DIR");
+                runtime.map(Path::as_os_str).map(ToOwned::to_owned)
+            },
+            |roots| {
+                assert_eq!(roots.runtime, runtime);
+                assert_eq!(roots.runtime_users, Path::new("/run/user"));
+                assert_eq!(roots.temporary, Path::new(TEMPORARY_ROOT));
+                #[cfg(target_os = "linux")]
+                assert_eq!(roots.socket_table, Path::new("/proc/net/unix"));
+                Vec::new()
+            },
+        );
+        assert!(entries.is_empty());
+    }
+
+    /// Creates or opens a runtime registry beneath the supplied fixture root.
+    pub(crate) fn runtime_directory(runtime: &Path, owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+        super::runtime_directory(runtime, owner)
+    }
+
+    /// Selects a fixture runtime registry or an isolated temporary fallback.
+    pub(crate) fn current_directory_in(
+        runtime: Option<&Path>,
+        temporary_root: &Path,
+        owner: &MonitorOwner,
+    ) -> io::Result<RegistryDirectory> {
+        super::current_directory_in(runtime, temporary_root, owner)
+    }
+
+    /// Selects an isolated fallback through the environment-selection path.
+    pub(crate) fn current_directory_without_runtime(owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+        super::current_directory_with(
+            |name| {
+                debug_assert_eq!(name, "XDG_RUNTIME_DIR");
+                None
+            },
+            |runtime, temporary| super::current_directory_in(runtime, temporary, owner),
+            |_path| {},
+        )
+    }
+
+    /// Creates an isolated fallback registry beneath the host temporary root.
+    pub(crate) fn fallback_directory(owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+        super::fallback_directory(owner)
+    }
+
+    /// Creates a temporary registry directly beneath an explicit shared root.
+    pub(crate) fn temporary_directory(root: &Path, owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+        super::temporary_directory(root, owner)
+    }
+
+    /// Creates a temporary registry through custom native effects.
+    pub(crate) fn temporary_directory_with(
+        root: &Path,
+        owner: &MonitorOwner,
+        root_metadata: impl FnOnce(&Path) -> io::Result<(u32, u32)>,
+        create: impl FnOnce(&Path, u32) -> io::Result<tempfile::TempDir>,
+    ) -> io::Result<RegistryDirectory> {
+        super::temporary_directory_with(root, owner, root_metadata, create)
+    }
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::os::unix::ffi::OsStringExt as _;
-
-    use super::super::current_owner;
     use super::*;
 
     #[test]
@@ -410,54 +557,6 @@ mod tests {
             },
         );
         assert_eq!(entries.into_iter().next().unwrap().unwrap_err().kind(), io::ErrorKind::NotFound);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native registry enumeration and ownership are exercised natively")]
-    fn native_discovery_finds_a_live_temporary_registry_for_the_current_user() {
-        let owner = current_owner().unwrap();
-        let directory = fallback_directory(&owner).unwrap();
-        assert!(
-            registry_directories()
-                .unwrap()
-                .into_iter()
-                .filter_map(Result::ok)
-                .any(|entry| entry.path == directory.path && entry.owner == owner)
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native registry creation uses file ownership and permissions")]
-    fn current_directory_reports_only_the_temporary_fallback() {
-        let owner = current_owner().unwrap();
-        let runtime = tempfile::tempdir_in("/tmp").unwrap();
-        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        for use_runtime in [true, false] {
-            let mut reported = None;
-            let directory = current_directory_with(
-                |name| {
-                    assert_eq!(name, "XDG_RUNTIME_DIR");
-                    use_runtime.then(|| runtime.path().as_os_str().to_owned())
-                },
-                |login, temporary| {
-                    assert_eq!(login, use_runtime.then_some(runtime.path()));
-                    assert_eq!(temporary, Path::new("/tmp"));
-                    current_directory_in(login, temporary, &owner)
-                },
-                |path| reported = Some(path.to_owned()),
-            )
-            .unwrap();
-            if use_runtime {
-                assert_eq!(directory.path, runtime.path().join("seismograph"));
-                assert_eq!(reported, None);
-            } else {
-                assert_eq!(reported.as_ref(), Some(&directory.path));
-            }
-            let (path, guard) = crate::io::DirectoryGuard::current(directory);
-            assert_eq!(guard.is_native_persistent(), use_runtime);
-            drop(guard);
-            assert_eq!(path.exists(), use_runtime);
-        }
     }
 
     #[test]
@@ -531,254 +630,6 @@ mod tests {
         let error = current_directory_in(None, Path::new("/tmp"), &MonitorOwner::WindowsSid("S-1-5-18".into())).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(error.to_string(), "Unix registry requires a Unix user ID");
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    #[cfg_attr(miri, ignore = "native socket-table files are exercised natively")]
-    fn native_socket_table_open_and_read_errors_are_reported() {
-        let temporary = tempfile::tempdir().unwrap();
-        let mut paths = BTreeMap::new();
-        let mut errors = Vec::new();
-        scan_socket_table(&temporary.path().join("missing"), 0, &mut paths, &mut errors);
-        let invalid = temporary.path().join("invalid");
-        fs::write(&invalid, b"\xff\n").unwrap();
-        scan_socket_table(&invalid, 0, &mut paths, &mut errors);
-        assert_eq!(
-            errors.into_iter().map(|entry| entry.unwrap_err().kind()).collect::<Vec<_>>(),
-            [io::ErrorKind::NotFound, io::ErrorKind::InvalidData]
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native directory enumeration and ownership are exercised natively")]
-    fn runtime_and_temporary_scans_keep_valid_users_and_report_broken_roots() {
-        let temporary = tempfile::tempdir_in("/tmp").unwrap();
-        let root = temporary.path().join("runtime");
-        let uid = temporary.path().metadata().unwrap().uid();
-        let registry = root.join(uid.to_string()).join("seismograph");
-        fs::create_dir_all(&registry).unwrap();
-        fs::create_dir_all(root.join("unrelated").join("seismograph")).unwrap();
-        let mut paths = BTreeMap::new();
-        let mut errors = Vec::new();
-        scan_runtime_users(&root, uid, &mut paths, &mut errors);
-        assert_eq!(paths, BTreeMap::from([(registry.clone(), MonitorOwner::UnixUser(uid))]));
-        assert!(errors.is_empty());
-        paths.clear();
-        scan_runtime_users(&root, 0, &mut paths, &mut errors);
-        assert!(paths.contains_key(&registry));
-        paths.clear();
-        let foreign = uid.wrapping_add(1);
-        scan_runtime_users(&root, foreign, &mut paths, &mut errors);
-        assert!(paths.is_empty());
-        add_directory(registry, uid.wrapping_add(1), &mut paths, &mut errors);
-        assert!(paths.is_empty());
-        add_directory(root.join("missing"), uid, &mut paths, &mut errors);
-        assert!(errors.is_empty());
-
-        let private = temporary.path().join(format!("seismograph-{uid}-fixture"));
-        fs::create_dir(&private).unwrap();
-        fs::create_dir(temporary.path().join("seismograph-no-user-fixture")).unwrap();
-        fs::create_dir(temporary.path().join(format!("seismograph-{uid}-"))).unwrap();
-        fs::write(temporary.path().join(format!("seismograph-{uid}-not-a-directory")), []).unwrap();
-        scan_temporary(temporary.path(), uid, &mut paths, &mut errors);
-        assert_eq!(paths, BTreeMap::from([(private, MonitorOwner::UnixUser(uid))]));
-        assert!(errors.is_empty());
-        paths.clear();
-        scan_temporary(temporary.path(), foreign, &mut paths, &mut errors);
-        assert!(paths.is_empty());
-        scan_runtime_users(&root.join("missing"), uid, &mut paths, &mut errors);
-        assert!(errors.is_empty());
-
-        let file = temporary.path().join("file");
-        fs::write(&file, []).unwrap();
-        scan_runtime_users(&file, uid, &mut paths, &mut errors);
-        scan_temporary(&file, uid, &mut paths, &mut errors);
-        add_directory(file.join("child"), uid, &mut paths, &mut errors);
-        assert_eq!(errors.len(), 3);
-        assert!(
-            errors
-                .into_iter()
-                .all(|entry| entry.unwrap_err().kind() == io::ErrorKind::NotADirectory)
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native registry enumeration and ownership are exercised natively")]
-    fn discovery_combines_runtime_and_temporary_registries_with_scan_errors() {
-        let fixture = tempfile::tempdir().unwrap();
-        let uid = fixture.path().metadata().unwrap().uid();
-        let runtime = fixture.path().join("xdg-runtime");
-        let runtime_users = fixture.path().join("runtime-users");
-        let temporary = fixture.path().join("temporary");
-        let explicit = runtime.join("seismograph");
-        let conventional = runtime_users.join(uid.to_string()).join("seismograph");
-        let fallback = temporary.join(format!("seismograph-{uid}-fixture"));
-
-        for path in [&explicit, &conventional, &fallback] {
-            fs::create_dir_all(path).unwrap();
-        }
-        let fallback = fs::canonicalize(fallback).unwrap();
-        let unrelated = runtime_users.join(uid.wrapping_add(1).to_string());
-        fs::write(&unrelated, []).unwrap();
-
-        #[cfg(target_os = "linux")]
-        let (socket_table, socket_registry) = {
-            let socket_table = fixture.path().join("socket-table");
-            let socket_registry = fixture.path().join("custom").join("seismograph");
-            fs::create_dir_all(&socket_registry).unwrap();
-            let line = format!(
-                "0000: 2 0 10000 1 01 1234 {}/42-01010101010101010101010101010101.sock\n",
-                socket_registry.display()
-            );
-            let mut rows = b"\xff\n".to_vec();
-            rows.extend_from_slice(line.as_bytes());
-            fs::write(&socket_table, rows).unwrap();
-            (socket_table, socket_registry)
-        };
-
-        for (caller, runtime_root) in [(uid, Some(runtime.as_path())), (0, Some(runtime.as_path())), (uid, None)] {
-            let entries = registry_directories_in(
-                caller,
-                runtime_root,
-                &runtime_users,
-                &temporary,
-                #[cfg(target_os = "linux")]
-                &socket_table,
-            );
-            let (directories, errors): (Vec<_>, Vec<_>) = entries.into_iter().partition(Result::is_ok);
-            let directories = directories
-                .into_iter()
-                .map(|entry| {
-                    let entry = entry.unwrap();
-                    (entry.path, entry.owner)
-                })
-                .collect::<BTreeMap<_, _>>();
-            let mut expected = BTreeMap::from([
-                (conventional.clone(), MonitorOwner::UnixUser(uid)),
-                (fallback.clone(), MonitorOwner::UnixUser(uid)),
-                #[cfg(target_os = "linux")]
-                (socket_registry.clone(), MonitorOwner::UnixUser(uid)),
-            ]);
-            if runtime_root.is_some() {
-                expected.insert(explicit.clone(), MonitorOwner::UnixUser(uid));
-            }
-            assert_eq!(directories, expected);
-            let mut expected_errors = Vec::new();
-            if caller == 0 {
-                expected_errors.push(io::ErrorKind::NotADirectory);
-            }
-            #[cfg(target_os = "linux")]
-            expected_errors.push(io::ErrorKind::InvalidData);
-            assert_eq!(
-                errors.into_iter().map(|error| error.unwrap_err().kind()).collect::<Vec<_>>(),
-                expected_errors
-            );
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let mut paths = BTreeMap::new();
-            let mut errors = Vec::new();
-            scan_socket_table(&socket_table, uid.wrapping_add(1), &mut paths, &mut errors);
-            assert!(paths.is_empty());
-            assert_eq!(errors.len(), 1);
-            assert_eq!(errors[0].as_ref().unwrap_err().kind(), io::ErrorKind::InvalidData);
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native permissions are exercised by native tests")]
-    fn runtime_registry_is_created_without_root_and_unsafe_parents_are_not_used() {
-        let runtime = tempfile::tempdir().unwrap();
-        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let owner = current_owner().unwrap();
-        let directory = current_directory_in(Some(runtime.path()), Path::new("/tmp"), &owner).unwrap();
-        assert_eq!(directory.path, runtime.path().join("seismograph"));
-        assert!(directory.temporary.is_none());
-        assert_eq!(directory.file.metadata().unwrap().mode() & 0o777, 0o700);
-        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o777)).unwrap();
-        let fallback = current_directory_in(Some(runtime.path()), Path::new("/tmp"), &owner).unwrap();
-        assert!(fallback.temporary.is_some());
-        assert_ne!(fallback.path, directory.path);
-        assert_eq!(runtime.path().metadata().unwrap().mode() & 0o777, 0o777);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native temporary files are exercised by native tests")]
-    fn missing_runtime_gets_distinct_private_temporary_registries() {
-        let owner = current_owner().unwrap();
-        let first = current_directory_in(None, Path::new("/tmp"), &owner).unwrap();
-        let second = current_directory_in(Some(Path::new("relative")), Path::new("/tmp"), &owner).unwrap();
-        assert_ne!(first.path, second.path);
-        assert_eq!(first.file.metadata().unwrap().mode() & 0o777, 0o700);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native temporary files and socket path limits")]
-    fn unusable_runtime_paths_fall_back_without_weakening_permissions() {
-        let parent = tempfile::tempdir().unwrap();
-        let runtime = parent.path().join("long-runtime-name-".repeat(8));
-        fs::create_dir(&runtime).unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-        let owner = current_owner().unwrap();
-        let directory = current_directory_in(Some(&runtime), Path::new("/tmp"), &owner).unwrap();
-        assert!(directory.temporary.is_some());
-        let endpoint = MonitorEndpoint::for_instance(&directory.path, &owner, std::process::id(), InstanceId::from_bytes([0; 16]));
-        std::os::unix::net::SocketAddr::from_pathname(endpoint.path()).unwrap();
-        assert_eq!(runtime.metadata().unwrap().mode() & 0o777, 0o700);
-        assert!(!runtime.join("seismograph").exists());
-
-        let runtime = parent.path().join(std::ffi::OsString::from_vec(b"runtime-\xff".to_vec()));
-        fs::create_dir(&runtime).unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-        let error = runtime_directory(&runtime, &owner).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        assert_eq!(error.to_string(), "runtime directory cannot be represented in a monitor descriptor");
-        let directory = current_directory_in(Some(&runtime), Path::new("/tmp"), &owner).unwrap();
-        assert!(directory.temporary.is_some());
-        assert!(!runtime.join("seismograph").exists());
-        assert_eq!(runtime.metadata().unwrap().mode() & 0o777, 0o700);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native temporary directory ownership")]
-    fn untrusted_temporary_roots_are_rejected() {
-        let temporary = tempfile::tempdir().unwrap();
-        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        let error = current_directory_in(None, temporary.path(), &current_owner().unwrap()).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(error.to_string(), "shared temporary directory must be root-owned and sticky");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native fallback resolves directory paths and ownership")]
-    fn temporary_registry_reports_setup_errors_without_using_the_directory() {
-        let fixture = tempfile::tempdir().unwrap();
-        let owner = current_owner().unwrap();
-        let root = fixture.path();
-        let error = temporary_directory(&root.join("missing"), &owner).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
-        let file = tempfile::NamedTempFile::new_in(root).unwrap();
-        let error = temporary_directory(file.path(), &owner).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
-        let error = temporary_directory_with(
-            root,
-            &owner,
-            |_| Err(io::ErrorKind::PermissionDenied.into()),
-            |_, _| panic!("unavailable root metadata must stop directory creation"),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        let error = temporary_directory_with(root, &owner, |_| Ok((0, 0o1777)), |_, _| Err(io::ErrorKind::StorageFull.into())).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
-        let error = temporary_directory_with(
-            root,
-            &MonitorOwner::UnixUser(!0),
-            |_| Ok((0, 0o1777)),
-            |root, _| tempfile::tempdir_in(root),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

@@ -21,6 +21,7 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph
 features = ["test-util"]
 
 [features]
+private-test-util = []
 test-util = []
 
 [dependencies]
@@ -64,10 +65,18 @@ required-features = ["test-util"]
 
 [[test]]
 name = "monitor_io"
-required-features = ["test-util"]
+required-features = ["private-test-util", "test-util"]
 
 [[test]]
 name = "unix_authorization"
+required-features = ["test-util"]
+
+[[test]]
+name = "unix_native_security"
+required-features = ["private-test-util", "test-util"]
+
+[[test]]
+name = "windows_native_security"
 required-features = ["test-util"]
 
 # >>> anvil-managed: anvil-lints

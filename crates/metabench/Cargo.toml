@@ -75,6 +75,11 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 [dev-dependencies]
 bolero = { workspace = true, features = ["std"] }
 
+[[test]]
+name = "metabench_probe_protocol"
+path = "tests/probe_protocol.rs"
+harness = false
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true
