@@ -35,7 +35,6 @@ layered = { workspace = true }
 
 [dev-dependencies]
 futures = { workspace = true, features = ["async-await", "executor"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

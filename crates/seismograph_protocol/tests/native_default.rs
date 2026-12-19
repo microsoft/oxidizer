@@ -37,6 +37,10 @@ impl Drop for PublishedDescriptor<'_> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "invokes std::env::current_exe() (readlink / GetModuleFileNameW), which Miri isolation does not support"
+)]
 fn native_io_constructs_without_test_utilities() {
     let io = MonitorIo::new_native();
     assert_eq!(io.process_id(), std::process::id());
