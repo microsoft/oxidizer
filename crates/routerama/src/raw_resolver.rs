@@ -105,6 +105,14 @@ impl<T> RawResolver<T> {
         self.any_verb
     }
 
+    /// Returns the maximum segment depth of registered dynamic routes.
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub const fn max_segments(&self) -> usize {
+        self.max_segments
+    }
+
     /// Enables verb splitting when another route source requires it.
     pub fn force_verb_split(&mut self, force: bool) {
         self.any_verb = self.any_verb || force;
@@ -128,10 +136,12 @@ impl<T> RawResolver<T> {
     /// the request method verbatim. [`HttpMethod`](crate::HttpMethod) may be
     /// passed directly, as it implements [`AsRef<str>`].
     ///
-    /// Resolution is linear in the request-path length and does not use
-    /// request-dependent recursion. Scratch storage is bounded by the lesser of
-    /// the request segment count and configured route depth; deep paths or many
-    /// captures may allocate.
+    /// Resolution does not use request-dependent recursion. Segment-offset
+    /// scratch storage is bounded by the lesser of the request segment count
+    /// and configured route depth, while the pending-action stack is bounded by
+    /// the number of matching overlapping branches (such as multiple matching
+    /// intra-segment affixes at a segment) along the traversal; deep paths,
+    /// wide overlapping route sets, or many captures may allocate.
     #[inline]
     pub fn resolve<'p, P>(&'p self, method: impl AsRef<str>, path: &'p P) -> Option<RawMatch<'p, T>>
     where
@@ -216,6 +226,46 @@ impl<T> RawResolver<T> {
         Ok(self.finish_scanned(method, verb, &path, finish))
     }
 
+    #[inline]
+    #[doc(hidden)]
+    /// Resolves using an already-validated [`ScannedPath`], falling back to a
+    /// heap scan only when the dynamic trie requires more segment offsets than
+    /// the caller captured.
+    pub fn resolve_with_scanned<'r, 'p, R>(
+        &'r self,
+        method: &str,
+        verb: Option<&str>,
+        path: &ScannedPath<'p, '_>,
+        finish: impl for<'s> FnOnce(&'r Leaf, &'r T, &ScannedPath<'p, 's>) -> R,
+    ) -> Option<R> {
+        // #[gamma::skip(iter.min_to_max, reason = "The heap fallback rescans into the identical min(count,max_segments) exposed prefix before the same finish callback; this bound only avoids a heap rescan")]
+        let needed = path.count().min(self.max_segments);
+        // #[gamma::skip(cond.always_false, relational.ge_to_gt, reason = "The heap fallback rescans into the identical min(count,max_segments) exposed prefix before the same finish callback; this guard only avoids a heap rescan")]
+        if path.capacity() >= needed {
+            return self.finish_scanned(method, verb, path, finish);
+        }
+        self.resolve_with_heap_offsets(method, path.body(), verb, path.count(), finish)
+    }
+
+    #[inline]
+    #[must_use]
+    #[doc(hidden)]
+    /// Matches a route table entry using an already-validated [`ScannedPath`].
+    pub fn match_route_with_scanned<'p>(&self, method: &str, verb: Option<&str>, path: &ScannedPath<'p, '_>) -> Option<RouteHit<'_, 'p>> {
+        self.resolve_with_scanned(method, verb, path, |leaf, _, path| {
+            let record = &self.routes[leaf.route_index];
+            let mut captures = capture_values(leaf.vars.len());
+            for plan in &leaf.vars {
+                captures.push(materialize(plan, path));
+            }
+            RouteHit {
+                template: &record.template,
+                names: &record.parameters,
+                captures,
+            }
+        })
+    }
+
     fn resolve_with_heap_offsets<'r, 'p, R>(
         &'r self,
         method: &str,
@@ -285,7 +335,6 @@ mod tests {
     use alloc::format;
     use alloc::string::String;
     use core::fmt::Write as _;
-    use std::process::Command;
 
     use http_path_template::{Grammar, PathTemplate};
     use routerama_build::trie::VarPlan;
@@ -382,33 +431,17 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn deeply_nested_route_builds_resolves_and_drops_without_overflowing() {
-        const CHILD_ENV: &str = "ROUTERAMA_DEEP_ROUTE_CHILD";
-        if std::env::var_os(CHILD_ENV).is_some() {
-            let mut template = String::new();
-            for index in 0..10_000 {
-                let _ = write!(template, "/s{index}");
-            }
-            let router = RawResolver::new([Route::new(
-                "Deep",
-                "GET",
-                PathTemplate::parse(&template, Grammar::default()).expect("valid deep template"),
-            )]);
-            assert!(router.resolve("GET", &template).is_some());
-            drop(router);
-            return;
+        let mut template = String::new();
+        for index in 0..10_000 {
+            let _ = write!(template, "/s{index}");
         }
-
-        let output = Command::new(std::env::current_exe().expect("current test executable is available"))
-            .args([
-                "--exact",
-                "raw_resolver::tests::deeply_nested_route_builds_resolves_and_drops_without_overflowing",
-                "--nocapture",
-            ])
-            .env(CHILD_ENV, "1")
-            .output()
-            .expect("deep-route child process starts");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "deep-route child failed:\n{stderr}");
+        let router = RawResolver::new([Route::new(
+            "Deep",
+            "GET",
+            PathTemplate::parse(&template, Grammar::default()).expect("valid deep template"),
+        )]);
+        assert!(router.resolve("GET", &template).is_some());
+        drop(router);
     }
 
     #[test]

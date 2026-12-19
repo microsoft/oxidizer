@@ -5,9 +5,12 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
 use http_path_template::{Grammar, PathTemplate};
 use routerama::__rt::{DynBuilder, RawResolver, Route};
-use routerama::{HttpMethod, RouteTable};
+use routerama::{HttpMethod, RouteTable, RouteTemplate};
 
 /// Builds a resolver from `(method, template)` pairs.
 fn table(routes: &[(&str, &str)]) -> RawResolver {
@@ -63,6 +66,33 @@ fn template_displays_template_text() {
     assert_eq!(
         resolver.match_route("GET", "/books/rust").unwrap().template().to_string(),
         "/books/{book}"
+    );
+}
+
+#[test]
+fn route_template_keys_collections_by_template_text() {
+    let static_books = RouteTemplate::Static("/books/{book}");
+    let shared_books = RouteTemplate::Shared(Arc::from("/books/{book}"));
+    let shared_authors = RouteTemplate::Shared(Arc::from("/authors/{author}"));
+
+    assert_eq!(static_books, shared_books);
+    assert_ne!(static_books, shared_authors);
+    assert!(shared_authors < static_books);
+
+    let mut hash_map = HashMap::new();
+    hash_map.insert(static_books.clone(), "books");
+    assert_eq!(hash_map.get(&shared_books), Some(&"books"));
+    assert_eq!(hash_map.get("/books/{book}"), Some(&"books"));
+    assert_eq!(hash_map.get(&shared_authors), None);
+
+    let mut btree_map = BTreeMap::new();
+    btree_map.insert(static_books, 1);
+    btree_map.insert(shared_authors, 2);
+    assert_eq!(btree_map.get(&shared_books), Some(&1));
+    assert_eq!(btree_map.get("/authors/{author}"), Some(&2));
+    assert_eq!(
+        btree_map.keys().map(RouteTemplate::as_str).collect::<Vec<_>>(),
+        ["/authors/{author}", "/books/{book}"]
     );
 }
 

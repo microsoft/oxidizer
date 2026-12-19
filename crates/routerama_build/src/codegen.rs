@@ -19,7 +19,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use http_path_template::PathTemplate;
+use http_path_template::{PathTemplate, Segment};
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::quote;
 
@@ -29,106 +29,226 @@ use crate::trie::{
     is_valid_variant,
 };
 
-/// Generates a route enum and its resolver implementation.
-pub(crate) fn generate(routes: &[Route], route_type: &str, public: bool, full_api: bool, runtime: &TokenStream) -> TokenStream {
-    let visibility = if public {
-        quote! { pub }
-    } else {
-        quote! {}
-    };
-    let (route_enum, route_type_error) = if is_valid_variant(route_type) {
-        (Ident::new(route_type, Span::call_site()), None)
-    } else {
-        let message = format!("generated route type name `{route_type}` is not a valid Rust identifier");
-        (
-            Ident::new("__InvalidRouteramaRouteType", Span::call_site()),
-            Some(quote! { ::core::compile_error!(#message); }),
-        )
-    };
+/// Shared static route analysis (parsed templates, trie, and summary flags)
+/// reused across typed resolver and `RouteTable` emission within a single
+/// `#[resolver]` expansion.
+pub(crate) struct PreparedRoutes<'a> {
+    routes: &'a [Route],
+    templates: Vec<PathTemplate<'a>>,
+    trie: Trie,
+    has_captures: bool,
+}
 
-    let templates: Vec<PathTemplate<'_>> = routes.iter().map(Route::template).collect();
-    let trie = build_trie_with_templates(routes, &templates);
-    let scan_and_match = emit_scan_and_match(&trie, runtime, &|leaf: &Leaf| emit_return(leaf, &route_enum));
+impl<'a> PreparedRoutes<'a> {
+    pub(crate) fn new(routes: &'a [Route]) -> Self {
+        let templates: Vec<PathTemplate<'a>> = routes.iter().map(Route::template).collect();
+        let trie = build_trie_with_templates(routes, &templates);
+        let has_captures = templates.iter().any(|template| {
+            template
+                .segments()
+                .iter()
+                .any(|segment| matches!(segment, Segment::Variable(_) | Segment::Affix { .. }))
+        });
+        Self {
+            routes,
+            templates,
+            trie,
+            has_captures,
+        }
+    }
 
-    let conflicts = conflicts(&trie.root);
-    let conflict_errors = conflicts.iter().map(|message| quote! { ::core::compile_error!(#message); });
+    pub(crate) const fn any_verb(&self) -> bool {
+        self.trie.any_verb
+    }
 
-    let (variants, variant_errors) = collect_variants(routes, &templates);
-    let route_generic = variants.iter().any(|variant| !variant.fields.is_empty());
-    let checked_resolve_body = quote! {
-        let method: &str = ::core::convert::AsRef::<str>::as_ref(&method);
-        let path: &'p str = ::core::convert::AsRef::<str>::as_ref(path);
-        #(#conflict_errors)*
-        #scan_and_match
-    };
+    pub(crate) const fn has_captures(&self) -> bool {
+        self.has_captures
+    }
 
-    let enum_lt = if route_generic {
-        quote! { <'p> }
-    } else {
-        quote! {}
-    };
-    let enum_def = emit_enum_def(&visibility, &route_enum, &variants, &enum_lt, full_api);
-    let resolver_and_match = emit_resolver_and_match(
-        &route_enum,
-        &variants,
-        runtime,
-        &visibility,
-        route_generic,
-        &checked_resolve_body,
-        full_api,
-    );
+    pub(crate) const fn max_segments(&self) -> usize {
+        self.trie.max_segments
+    }
 
-    quote! {
-        #route_type_error
-        #(#variant_errors)*
+    pub(crate) fn generate_resolver(&self, route_type: &str, public: bool, full_api: bool, runtime: &TokenStream) -> TokenStream {
+        let visibility = if public {
+            quote! { pub }
+        } else {
+            quote! {}
+        };
+        let (route_enum, route_type_error) = if is_valid_variant(route_type) {
+            (Ident::new(route_type, Span::call_site()), None)
+        } else {
+            let message = format!("generated route type name `{route_type}` is not a valid Rust identifier");
+            (
+                Ident::new("__InvalidRouteramaRouteType", Span::call_site()),
+                Some(quote! { ::core::compile_error!(#message); }),
+            )
+        };
 
-        #enum_def
+        let scan_and_match = emit_scan_and_match(&self.trie, runtime, &|leaf: &Leaf| emit_return(leaf, &route_enum));
 
-        #resolver_and_match
+        let conflicts = conflicts(&self.trie.root);
+        let conflict_errors = conflicts.iter().map(|message| quote! { ::core::compile_error!(#message); });
+
+        let (variants, variant_errors) = collect_variants(self.routes, &self.templates);
+        let route_generic = variants.iter().any(|variant| !variant.fields.is_empty());
+        let checked_resolve_body = quote! {
+            let method: &str = ::core::convert::AsRef::<str>::as_ref(&method);
+            let path: &'p str = ::core::convert::AsRef::<str>::as_ref(path);
+            #(#conflict_errors)*
+            #scan_and_match
+        };
+
+        let enum_lt = if route_generic {
+            quote! { <'p> }
+        } else {
+            quote! {}
+        };
+        let enum_def = emit_enum_def(&visibility, &route_enum, &variants, &enum_lt, full_api);
+        let resolver_and_match = emit_resolver_and_match(
+            &route_enum,
+            &variants,
+            runtime,
+            &visibility,
+            route_generic,
+            &checked_resolve_body,
+            full_api,
+        );
+
+        quote! {
+            #route_type_error
+            #(#variant_errors)*
+
+            #enum_def
+
+            #resolver_and_match
+        }
+    }
+
+    pub(crate) fn generate_route_table(&self, runtime: &TokenStream) -> TokenStream {
+        let scan_and_match = emit_scan_and_match(&self.trie, runtime, &|leaf: &Leaf| {
+            let template = &self.templates[leaf.route_index];
+            let text = template.to_string();
+            let names = capture_field_names(template.segments()).into_iter().map(|name| name.join("."));
+            let captures = leaf.vars.iter().map(var_slice_expr);
+            quote! {
+                return ::core::option::Option::Some(#runtime::route_hit(
+                    const { &#runtime::RouteTemplate::Static(#text) },
+                    const { &[#(#runtime::Cow::Borrowed(#names)),*] },
+                    &[#(#captures),*],
+                ));
+            }
+        });
+        quote! {
+            #[allow(
+                clippy::all,
+                clippy::pedantic,
+                clippy::nursery,
+                clippy::restriction,
+                dead_code,
+                unused,
+                missing_docs,
+                reason = "code generated by routerama_build"
+            )]
+            fn __match_route<'p>(
+                method: &str,
+                path: &'p str,
+            ) -> ::core::result::Result<::core::option::Option<#runtime::RouteHit<'static, 'p>>, #runtime::InvalidPath> {
+                #scan_and_match
+            }
+        }
+    }
+
+    pub(crate) fn generate_scanned(&self, route_type: &str, runtime: &TokenStream) -> TokenStream {
+        let route_enum = Ident::new(route_type, Span::call_site());
+        let match_tree = emit_node(&self.trie.root, 0, self.trie.any_verb, &|leaf: &Leaf| {
+            emit_return(leaf, &route_enum)
+        });
+
+        let conflicts = conflicts(&self.trie.root);
+        let conflict_errors = conflicts.iter().map(|message| quote! { ::core::compile_error!(#message); });
+
+        let (variants, variant_errors) = collect_variants(self.routes, &self.templates);
+        let route_generic = variants.iter().any(|variant| !variant.fields.is_empty());
+        let enum_lt = if route_generic {
+            quote! { <'p> }
+        } else {
+            quote! {}
+        };
+        let route_ty = quote! { #route_enum #enum_lt };
+        let enum_def = emit_enum_def(&quote! {}, &route_enum, &variants, &enum_lt, false);
+
+        quote! {
+            #(#variant_errors)*
+
+            #enum_def
+
+            #[allow(
+                clippy::all,
+                clippy::pedantic,
+                clippy::nursery,
+                clippy::restriction,
+                dead_code,
+                unused,
+                missing_docs,
+                reason = "code generated by routerama_build"
+            )]
+            #[inline]
+            fn __resolve_static_raw<'p>(
+                method: &str,
+                __verb: ::core::option::Option<&str>,
+                __path: &#runtime::ScannedPath<'p, '_>,
+            ) -> ::core::option::Option<#route_ty> {
+                #(#conflict_errors)*
+                let __count = __path.count();
+                #match_tree
+                ::core::option::Option::None
+            }
+        }
+    }
+
+    pub(crate) fn generate_route_table_scanned(&self, runtime: &TokenStream) -> TokenStream {
+        let match_tree = emit_node(&self.trie.root, 0, self.trie.any_verb, &|leaf: &Leaf| {
+            let template = &self.templates[leaf.route_index];
+            let text = template.to_string();
+            let names = capture_field_names(template.segments()).into_iter().map(|name| name.join("."));
+            let captures = leaf.vars.iter().map(var_slice_expr);
+            quote! {
+                return ::core::option::Option::Some(#runtime::route_hit(
+                    const { &#runtime::RouteTemplate::Static(#text) },
+                    const { &[#(#runtime::Cow::Borrowed(#names)),*] },
+                    &[#(#captures),*],
+                ));
+            }
+        });
+        quote! {
+            #[allow(
+                clippy::all,
+                clippy::pedantic,
+                clippy::nursery,
+                clippy::restriction,
+                dead_code,
+                unused,
+                missing_docs,
+                reason = "code generated by routerama_build"
+            )]
+            #[inline]
+            fn __match_route_scanned<'p>(
+                method: &str,
+                __verb: ::core::option::Option<&str>,
+                __path: &#runtime::ScannedPath<'p, '_>,
+            ) -> ::core::option::Option<#runtime::RouteHit<'static, 'p>> {
+                let __count = __path.count();
+                #match_tree
+                ::core::option::Option::None
+            }
+        }
     }
 }
 
-/// Generates the route table of `routes` for the `#[resolver]` macro.
-///
-/// The output is the function `__match_route(method, path)`. It matches a
-/// request to a route and returns a `RouteHit` with the template and the
-/// parameter names of the route. It walks the same trie as the output of
-/// [`generate`], so it picks the same route. It emits no diagnostics, because
-/// [`generate`] emits them.
-pub(crate) fn generate_route_table(routes: &[Route], runtime: &TokenStream) -> TokenStream {
-    let templates: Vec<PathTemplate<'_>> = routes.iter().map(Route::template).collect();
-    let trie = build_trie_with_templates(routes, &templates);
-    let scan_and_match = emit_scan_and_match(&trie, runtime, &|leaf: &Leaf| {
-        let template = &templates[leaf.route_index];
-        let text = template.to_string();
-        let names = capture_field_names(template.segments()).into_iter().map(|name| name.join("."));
-        let captures = leaf.vars.iter().map(var_slice_expr);
-        quote! {
-            return ::core::option::Option::Some(#runtime::route_hit(
-                const { &#runtime::RouteTemplate::Static(#text) },
-                const { &[#(#runtime::Cow::Borrowed(#names)),*] },
-                &[#(#captures),*],
-            ));
-        }
-    });
-    quote! {
-        #[allow(
-            clippy::all,
-            clippy::pedantic,
-            clippy::nursery,
-            clippy::restriction,
-            dead_code,
-            unused,
-            missing_docs,
-            reason = "code generated by routerama_build"
-        )]
-        fn __match_route<'p>(
-            method: &str,
-            path: &'p str,
-        ) -> ::core::result::Result<::core::option::Option<#runtime::RouteHit<'static, 'p>>, #runtime::InvalidPath> {
-            #scan_and_match
-        }
-    }
+/// Generates a route enum and its resolver implementation.
+pub(crate) fn generate(routes: &[Route], route_type: &str, public: bool, full_api: bool, runtime: &TokenStream) -> TokenStream {
+    PreparedRoutes::new(routes).generate_resolver(route_type, public, full_api, runtime)
 }
 
 /// Emits the code that scans `path` and walks the trie: it splits off the
@@ -171,10 +291,15 @@ fn emit_resolver_and_match(
     } else {
         quote! { #route_enum }
     };
-    let (impl_generics, fn_generics) = if route_generic {
-        (quote! { <'p> }, quote! { <__P> })
+    let path_param = if route_enum == "__P" {
+        Ident::new("__Path", Span::call_site())
     } else {
-        (quote! {}, quote! { <'p, __P> })
+        Ident::new("__P", Span::call_site())
+    };
+    let (impl_generics, fn_generics) = if route_generic {
+        (quote! { <'p> }, quote! { <#path_param> })
+    } else {
+        (quote! {}, quote! { <'p, #path_param> })
     };
     let name_arms = variants.iter().map(|variant| {
         let ident = &variant.ident;
@@ -248,7 +373,7 @@ fn emit_resolver_and_match(
             }
         }
     });
-    let resolve_methods = emit_resolve_methods(visibility, &fn_generics, &route_ty, runtime, resolve_body);
+    let resolve_methods = emit_resolve_methods(visibility, &fn_generics, &path_param, &route_ty, runtime, resolve_body);
     quote! {
         #allow
         impl #impl_generics #route_ty {
@@ -262,6 +387,7 @@ fn emit_resolver_and_match(
 fn emit_resolve_methods(
     visibility: &TokenStream,
     fn_generics: &TokenStream,
+    path_param: &Ident,
     route_ty: &TokenStream,
     runtime: &TokenStream,
     resolve_body: &TokenStream,
@@ -274,10 +400,10 @@ fn emit_resolve_methods(
         #[inline]
         #visibility fn resolve #fn_generics (
             method: impl ::core::convert::AsRef<str>,
-            path: &'p __P,
+            path: &'p #path_param,
         ) -> ::core::option::Option<#route_ty>
         where
-            __P: ::core::convert::AsRef<str> + ?::core::marker::Sized,
+            #path_param: ::core::convert::AsRef<str> + ?::core::marker::Sized,
         {
             Self::__resolve_checked(method, path).ok().flatten()
         }
@@ -286,10 +412,10 @@ fn emit_resolve_methods(
         #[inline]
         pub(crate) fn __resolve_checked #fn_generics (
             method: impl ::core::convert::AsRef<str>,
-            path: &'p __P,
+            path: &'p #path_param,
         ) -> ::core::result::Result<::core::option::Option<#route_ty>, #runtime::InvalidPath>
         where
-            __P: ::core::convert::AsRef<str> + ?::core::marker::Sized,
+            #path_param: ::core::convert::AsRef<str> + ?::core::marker::Sized,
         {
             #resolve_body
         }
@@ -413,7 +539,7 @@ fn collect_variants_impl<const INDEXED: bool>(routes: &[Route], templates: &[Pat
                 route.name()
             );
             errors.push(quote! { ::core::compile_error!(#message); });
-        } else if route.name() == "resolve" {
+        } else if matches!(route.name(), "resolve" | "__resolve_checked") {
             let message = format!("route name `{}` collides with a generated method; rename the route", route.name());
             errors.push(quote! { ::core::compile_error!(#message); });
         }
@@ -1436,5 +1562,41 @@ mod tests {
         let rev = code.find("starts_with(b\"rev-\")").expect("rev- guard present");
         let ver = code.find("starts_with(b\"v\")").expect("v guard present");
         assert!(rev < ver, "more specific affix is tried first: {code}");
+    }
+
+    #[test]
+    fn generate_route_table_joins_dotted_capture_names() {
+        let routes = [Route::new(
+            "GetShelf",
+            "GET",
+            PathTemplate::parse("/v1/shelves/{shelf.id}", Grammar::default()).unwrap(),
+        )];
+        let prepared = PreparedRoutes::new(&routes);
+        let code = prepared.generate_route_table(&quote!(::routerama::codegen_helpers)).to_string();
+        assert!(code.contains("\"shelf.id\""), "dotted capture name must be joined with `.`: {code}");
+    }
+
+    #[test]
+    fn generate_scanned_adds_lifetime_only_when_any_variant_captures() {
+        let runtime = quote!(::routerama::codegen_helpers);
+
+        let no_captures = [Route::new(
+            "Health",
+            "GET",
+            PathTemplate::parse("/health", Grammar::default()).unwrap(),
+        )];
+        let bare = PreparedRoutes::new(&no_captures).generate_scanned("Raw", &runtime).to_string();
+        assert!(bare.contains("enum Raw {"), "capture-free scanned enum must not take `'p`: {bare}");
+        assert!(!bare.contains("enum Raw < 'p >"), "{bare}");
+
+        let mixed = [
+            Route::new("Health", "GET", PathTemplate::parse("/health", Grammar::default()).unwrap()),
+            Route::new("GetBook", "GET", PathTemplate::parse("/books/{book}", Grammar::default()).unwrap()),
+        ];
+        let generic = PreparedRoutes::new(&mixed).generate_scanned("Raw", &runtime).to_string();
+        assert!(
+            generic.contains("enum Raw < 'p >"),
+            "scanned enum with any capturing variant must take `'p`: {generic}"
+        );
     }
 }

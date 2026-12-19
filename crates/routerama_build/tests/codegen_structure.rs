@@ -74,6 +74,25 @@ fn dynamic_raw_identifiers_retain_exact_owned_and_parsed_capture_keys() {
     }
 }
 
+fn resolver_resolve_tail(file: &syn::File) -> Option<String> {
+    let implementation = file.items.iter().find_map(|item| match item {
+        syn::Item::Impl(item)
+            if item
+                .trait_
+                .as_ref()
+                .is_some_and(|(path, _)| path.segments.last().is_some_and(|segment| segment.ident == "Resolver")) =>
+        {
+            Some(item)
+        }
+        _ => None,
+    })?;
+    let tail = implementation.items.iter().find_map(|item| match item {
+        syn::ImplItem::Fn(item) if item.sig.ident == "resolve" => item.block.stmts.last(),
+        _ => None,
+    })?;
+    Some(quote!(#tail).to_string().split_whitespace().collect())
+}
+
 #[test]
 fn resolver_topologies_emit_only_the_required_static_dynamic_and_fallback_functions() {
     for (item, expected_static, expected_dynamic, expected_raw, expected_fallback) in [
@@ -127,44 +146,27 @@ fn resolver_topologies_emit_only_the_required_static_dynamic_and_fallback_functi
         let file = syn::parse2::<syn::File>(output.clone()).unwrap();
         let compact = output.to_string().split_whitespace().collect::<String>();
         assert!(!compact.contains("compile_error"), "{compact}");
-        assert_eq!(compact.contains("fn__static_resolve"), expected_static, "{compact}");
-        assert_eq!(compact.contains("fn__dynamic_resolve"), expected_dynamic, "{compact}");
+        if expected_fallback {
+            assert!(compact.contains("fn__resolve_static_raw"), "{compact}");
+            assert!(compact.contains("fn__dynamic_resolve_scanned"), "{compact}");
+            assert!(!compact.contains("fn__static_resolve"), "{compact}");
+            assert!(
+                compact.contains("__dynamic_resolve_scanned(__state,__method,__verb,__path,__scanned)"),
+                "{compact}"
+            );
+        } else {
+            assert_eq!(compact.contains("fn__static_resolve"), expected_static, "{compact}");
+            assert_eq!(compact.contains("fn__dynamic_resolve"), expected_dynamic, "{compact}");
+            assert!(!compact.contains("fn__resolve_static_raw"), "{compact}");
+        }
         assert_eq!(compact.contains("fn__convert_static"), expected_raw, "{compact}");
-        assert_eq!(
-            compact.contains("match__static_resolve(__method,__path)"),
-            expected_fallback,
-            "{compact}"
-        );
         if expected_raw {
             assert!(
                 compact.contains("\"ready\""),
                 "the actual ready route must reach static generation: {compact}"
             );
         }
-        let implementation = file
-            .items
-            .iter()
-            .find_map(|item| match item {
-                syn::Item::Impl(item)
-                    if item
-                        .trait_
-                        .as_ref()
-                        .is_some_and(|(path, _)| path.segments.last().unwrap().ident == "Resolver") =>
-                {
-                    Some(item)
-                }
-                _ => None,
-            })
-            .unwrap();
-        let tail = implementation
-            .items
-            .iter()
-            .find_map(|item| match item {
-                syn::ImplItem::Fn(item) if item.sig.ident == "resolve" => item.block.stmts.last(),
-                _ => None,
-            })
-            .unwrap();
-        let tail = quote!(#tail).to_string().split_whitespace().collect::<String>();
+        let tail = resolver_resolve_tail(&file).unwrap();
         if !expected_fallback {
             assert_eq!(
                 tail,

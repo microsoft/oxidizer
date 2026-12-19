@@ -26,6 +26,20 @@ pub struct ScannedPath<'p, 's> {
 }
 
 impl<'p> ScannedPath<'p, '_> {
+    /// Returns the scanned path body.
+    #[must_use]
+    #[inline]
+    pub const fn body(&self) -> &'p str {
+        self.body
+    }
+
+    /// Returns the number of segment offsets captured by this scan.
+    #[must_use]
+    #[inline]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
     /// Returns the total number of path segments.
     #[must_use]
     #[inline]

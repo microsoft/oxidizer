@@ -22,16 +22,17 @@ impl RouteResolver {
     ///
     /// # Errors
     ///
-    /// Returns `routerama::ResolveError` when no route matches or a
-    /// matched route's capture cannot be decoded or converted.
+    /// Returns `routerama::ResolveError` when the path contains a query
+    /// (`?`) or fragment (`#`) delimiter, no route matches, or a matched
+    /// route's capture cannot be decoded or converted.
     #[inline]
-    fn resolve<'p, P>(
+    fn resolve<'p, __Path>(
         &self,
         __method: impl ::core::convert::AsRef<str>,
-        __path: &'p P,
+        __path: &'p __Path,
     ) -> ::core::result::Result<Route, ::routerama::ResolveError<'p>>
     where
-        P: ::core::convert::AsRef<str> + ?Sized,
+        __Path: ::core::convert::AsRef<str> + ?Sized,
     {
         ::routerama::Resolver::resolve(self, __method, __path)
     }
@@ -40,13 +41,13 @@ impl RouteResolver {
 impl ::routerama::Resolver for RouteResolver {
     type Route<'p> = Route;
     #[inline]
-    fn resolve<'p, P>(
+    fn resolve<'p, __Path>(
         &self,
         __method: impl ::core::convert::AsRef<str>,
-        __path: &'p P,
+        __path: &'p __Path,
     ) -> ::core::result::Result<Route, ::routerama::ResolveError<'p>>
     where
-        P: ::core::convert::AsRef<str> + ?Sized,
+        __Path: ::core::convert::AsRef<str> + ?Sized,
     {
         let __state = &self.__state;
         let __method = __method.as_ref();
