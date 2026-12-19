@@ -1435,10 +1435,18 @@ mod tests {
         (io, control, client, server)
     }
 
-    fn advance_after_wait(control: &seismograph_protocol::io::MonitorIoControl, duration: Duration) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+    fn advance_after_wait(control: &seismograph_protocol::io::MonitorIoControl, duration: Duration, is_finished: impl Fn() -> bool) {
+        // Wait until the mocked transport records its single expected timeout wait,
+        // then advance the mocked clock exactly once so regressions that lengthen
+        // deadlines cannot silently pass.
         while !control.operations().contains(&seismograph_protocol::io::IoOperation::Wait) {
-            assert!(Instant::now() < deadline, "mocked I/O did not enter its expected wait");
+            if is_finished() {
+                // The worker can finish immediately after recording the operation.
+                if control.operations().contains(&seismograph_protocol::io::IoOperation::Wait) {
+                    break;
+                }
+                panic!("worker exited before recording expected wait");
+            }
             thread::yield_now();
         }
         control.advance_time(duration);
@@ -1868,7 +1876,7 @@ mod tests {
                     ReadTimeout::Idle,
                 )
             });
-            advance_after_wait(&control, Duration::from_millis(1));
+            advance_after_wait(&control, Duration::from_millis(1), || worker.is_finished());
             worker.join().unwrap()
         });
         assert!(matches!(result, Err(ClientError::Stopped)));
@@ -1917,7 +1925,7 @@ mod tests {
                     ReadTimeout::Idle,
                 )
             });
-            advance_after_wait(&control, Duration::from_millis(1));
+            advance_after_wait(&control, Duration::from_millis(1), || worker.is_finished());
             worker.join().unwrap()
         });
         assert!(matches!(result, Err(ClientError::IdleTimedOut)));
@@ -1953,6 +1961,8 @@ mod tests {
     fn partial_handshake_frame_timeout_closes_connection() {
         let descriptor = test_descriptor();
         let (io, control, mut client, server) = controlled_connected_pair();
+        // Queue the partial frame before spawning so the worker waits for the remainder.
+        client.write_all(b"SGMP").unwrap();
         let worker = thread::spawn(move || {
             handle_client_with_timeouts(
                 &io,
@@ -1964,8 +1974,7 @@ mod tests {
             )
         });
 
-        client.write_all(b"SGMP").unwrap();
-        advance_after_wait(&control, Duration::from_millis(50));
+        advance_after_wait(&control, Duration::from_millis(50), || worker.is_finished());
         let result = worker.join().unwrap();
         assert_eq!(
             (
@@ -1982,6 +1991,13 @@ mod tests {
         let descriptor = test_descriptor();
 
         let (io, control, mut client, server) = controlled_connected_pair();
+        // Queue the complete handshake before spawning so no handshake wait is recorded.
+        seismograph_protocol::write_request(&mut client, 1, &Request::Hello).unwrap();
+        let flushes_before_worker = control
+            .operations()
+            .iter()
+            .filter(|operation| **operation == seismograph_protocol::io::IoOperation::Flush)
+            .count();
         let worker = thread::spawn(move || {
             handle_client_with_timeouts(
                 &io,
@@ -1993,9 +2009,32 @@ mod tests {
             )
         });
 
-        seismograph_protocol::write_request(&mut client, 1, &Request::Hello).unwrap();
+        // Consume the response only after it is queued, so the client cannot
+        // add a wait that would be mistaken for the idle-timeout wait.
+        while control
+            .operations()
+            .iter()
+            .filter(|operation| **operation == seismograph_protocol::io::IoOperation::Flush)
+            .count()
+            == flushes_before_worker
+        {
+            if worker.is_finished() {
+                // The worker can finish immediately after recording the flush.
+                if control
+                    .operations()
+                    .iter()
+                    .filter(|operation| **operation == seismograph_protocol::io::IoOperation::Flush)
+                    .count()
+                    > flushes_before_worker
+                {
+                    break;
+                }
+                panic!("worker exited before flushing response");
+            }
+            thread::yield_now();
+        }
         let hello = seismograph_protocol::read_response(&mut client).unwrap();
-        advance_after_wait(&control, Duration::from_millis(50));
+        advance_after_wait(&control, Duration::from_millis(50), || worker.is_finished());
         let result = worker.join().unwrap();
         assert_eq!(
             (
