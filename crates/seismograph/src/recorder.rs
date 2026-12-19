@@ -1338,13 +1338,22 @@ struct RetiredRings {
     allocated_bytes: usize,
 }
 
+/// Locks one retired-ring table whose accounting remains valid after panic.
+///
+/// Table updates restore the byte total before calling recorder cleanup that can
+/// panic, so recovering the existing guard data preserves the accounting invariant.
+fn lock_retired_rings(retired: &Mutex<RetiredRings>) -> std::sync::MutexGuard<'_, RetiredRings> {
+    retired.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn retired_rings() -> std::sync::MutexGuard<'static, RetiredRings> {
-    RETIRED_RINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    lock_retired_rings(&RETIRED_RINGS)
 }
 
 fn register_retired_ring(recorder: &'static ThreadRecorder, ring_bytes: usize) {
     // #[gamma::skip(call_result.default, tag = "equivalent", reason = "register_retired_ring_with_budget returns unit.")]
     register_retired_ring_with_budget(
+        &RETIRED_RINGS,
         recorder,
         ring_bytes,
         // #[gamma::skip(expr.decrement, expr.increment, tag = "equivalent", reason = "Every ring_bytes is a multiple of size_of::<Slot>() * MIN_EVENT_CAPACITY_PER_THREAD, so adjusting RETIRED_RING_BUDGET_BYTES by 1 cannot change eviction.")]
@@ -1352,18 +1361,23 @@ fn register_retired_ring(recorder: &'static ThreadRecorder, ring_bytes: usize) {
     );
 }
 
-fn register_retired_ring_with_budget(recorder: &'static ThreadRecorder, ring_bytes: usize, budget: usize) {
+fn register_retired_ring_with_budget(
+    retired_table: &Mutex<RetiredRings>,
+    recorder: &'static ThreadRecorder,
+    ring_bytes: usize,
+    budget: usize,
+) {
     // #[gamma::skip(expr.increment, reason = "when ring_bytes exceeds the budget, both ring_bytes and every allocated total are multiples of size_of::<Slot> times the minimum capacity 64; adding one to the limit cannot admit another ring or overflow for a valid capacity")]
     let limit = budget.max(ring_bytes);
     {
-        let mut retired = retired_rings();
+        let mut retired = lock_retired_rings(retired_table);
         retired.rings.push_back((recorder, ring_bytes));
         retired.allocated_bytes = retired.allocated_bytes.saturating_add(ring_bytes);
     }
 
     loop {
         let evicted = {
-            let mut retired = retired_rings();
+            let mut retired = lock_retired_rings(retired_table);
             if retired.allocated_bytes <= limit {
                 None
             } else {
@@ -2038,10 +2052,26 @@ fn copy_captured_addresses(frames: &mut [u64], addresses: [usize; MAX_STACK_FRAM
 #[cfg(test)]
 mod tests {
     use std::ptr::NonNull;
+    use std::sync::Arc;
 
     use super::{Policies as RecordingPolicies, Policy as RecordingPolicy, *};
     use crate::record;
     use crate::recorder::event::EventTimestamp;
+
+    /// Verifies one recorder's global retirement entry and the table's accounting invariant.
+    fn assert_retired_ring_bytes(recorder: &ThreadRecorder, expected: Option<usize>) {
+        let retired = retired_rings();
+        let actual = retired
+            .rings
+            .iter()
+            .find(|(candidate, _)| ptr::eq(*candidate, recorder))
+            .map(|(_, bytes)| *bytes);
+        assert_eq!(actual, expected);
+        assert_eq!(
+            retired.allocated_bytes,
+            retired.rings.iter().map(|(_, bytes)| *bytes).sum::<usize>()
+        );
+    }
 
     #[cfg(any(test, feature = "test-util"))]
     #[test]
@@ -2865,26 +2895,25 @@ mod tests {
         let _test = TEST_LOCK.lock().unwrap();
         let owner = OwnedRecorder::new();
         let recorder = owner.recorder;
-        let saved = {
-            let mut retired = retired_rings();
-            std::mem::replace(
-                &mut *retired,
-                RetiredRings {
-                    rings: VecDeque::new(),
-                    allocated_bytes: 0,
-                },
-            )
-        };
+        let retired_table = Mutex::new(RetiredRings {
+            rings: VecDeque::new(),
+            allocated_bytes: 0,
+        });
         let budget = 2 * std::mem::size_of::<Slot>();
         let bytes = budget + std::mem::size_of::<Slot>();
-        register_retired_ring_with_budget(recorder, bytes, budget);
-        assert_eq!(retired_rings().allocated_bytes, bytes);
-        assert_eq!(retired_rings().rings.len(), 1);
+
+        register_retired_ring_with_budget(&retired_table, recorder, bytes, budget);
+        {
+            let retired = lock_retired_rings(&retired_table);
+            assert_eq!(retired.rings.len(), 1);
+            assert_eq!(retired.allocated_bytes, bytes);
+        }
         assert!(!recorder.release_on_unlock.load(Ordering::Relaxed));
+
+        register_retired_ring(recorder, bytes);
+        assert_retired_ring_bytes(recorder, Some(bytes));
         recorder.release_ring_locked();
-        assert_eq!(retired_rings().allocated_bytes, 0);
-        assert!(retired_rings().rings.is_empty());
-        *retired_rings() = saved;
+        assert_retired_ring_bytes(recorder, None);
     }
 
     #[test]
@@ -2892,83 +2921,59 @@ mod tests {
         let _test = TEST_LOCK.lock().unwrap();
         let first_owner = OwnedRecorder::new();
         let second_owner = OwnedRecorder::new();
-        let saved = {
-            let mut retired = retired_rings();
-            std::mem::replace(
-                &mut *retired,
-                RetiredRings {
-                    rings: VecDeque::new(),
-                    allocated_bytes: 0,
-                },
-            )
-        };
+        let retired_table = Mutex::new(RetiredRings {
+            rings: VecDeque::new(),
+            allocated_bytes: 0,
+        });
         let ring_bytes = MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>();
         let budget = 2 * ring_bytes;
 
-        register_retired_ring_with_budget(first_owner.recorder, ring_bytes, budget);
-        register_retired_ring_with_budget(second_owner.recorder, ring_bytes, budget);
+        register_retired_ring_with_budget(&retired_table, first_owner.recorder, ring_bytes, budget);
+        register_retired_ring_with_budget(&retired_table, second_owner.recorder, ring_bytes, budget);
 
-        let retired = retired_rings();
+        let retired = lock_retired_rings(&retired_table);
         assert_eq!(retired.rings.len(), 2);
         assert_eq!(retired.allocated_bytes, 2 * ring_bytes);
         drop(retired);
 
         first_owner.recorder.release_ring_locked();
         second_owner.recorder.release_ring_locked();
-        *retired_rings() = saved;
     }
 
     #[test]
     fn retirement_registers_only_live_ring_bytes() {
         let _test = TEST_LOCK.lock().unwrap();
-        let saved = {
-            let mut retired = retired_rings();
-            std::mem::replace(
-                &mut *retired,
-                RetiredRings {
-                    rings: VecDeque::new(),
-                    allocated_bytes: 0,
-                },
-            )
-        };
         let empty_owner = OwnedRecorder::new();
         let empty = empty_owner.recorder;
         empty.retire();
         assert!(empty.retired.load(Ordering::Acquire));
-        assert!(retired_rings().rings.is_empty());
-        assert_eq!(retired_rings().allocated_bytes, 0);
+        assert_retired_ring_bytes(empty, None);
         let owner = OwnedRecorder::new();
         let recorder = owner.recorder;
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         assert!(recorder.begin_session_until(13, EventBufferCapacity::new(64), io.instant()));
         recorder.retire();
         assert!(recorder.retired.load(Ordering::Acquire));
-        assert_eq!(retired_rings().allocated_bytes, 64 * std::mem::size_of::<Slot>());
-        assert_eq!(retired_rings().rings.len(), 1);
+        assert_retired_ring_bytes(recorder, Some(64 * std::mem::size_of::<Slot>()));
         recorder.schedule_retired_snapshot_release();
         assert!(recorder.release_on_unlock.load(Ordering::Acquire));
-        assert_eq!(retired_rings().allocated_bytes, 0);
-        assert!(retired_rings().rings.is_empty());
+        assert_retired_ring_bytes(recorder, None);
         assert!(
             recorder.ring().is_some(),
             "accounting must be removed before the held snapshot reader releases storage"
         );
         recorder.release_on_unlock.store(false, Ordering::Release);
         register_retired_ring(recorder, 64 * std::mem::size_of::<Slot>());
+        assert_retired_ring_bytes(recorder, Some(64 * std::mem::size_of::<Slot>()));
         recorder.release_retired_ring_with(|current| {
             assert!(ptr::eq(current, recorder));
             assert!(current.release_on_unlock.load(Ordering::Acquire));
-            assert_eq!(retired_rings().allocated_bytes, 0);
-            assert!(
-                retired_rings().rings.is_empty(),
-                "eviction must remove accounting before attempting a possibly contended ring lock"
-            );
+            assert_retired_ring_bytes(recorder, None);
             None
         });
         assert!(recorder.ring().is_some());
         recorder.release_ring_locked();
-        assert!(retired_rings().rings.is_empty());
-        *retired_rings() = saved;
+        assert_retired_ring_bytes(recorder, None);
     }
 
     #[test]
@@ -3371,23 +3376,35 @@ mod tests {
         let _test = TEST_LOCK.lock().unwrap();
         configure(timeout_configuration());
         clear_buffers().unwrap();
+        let retired_table = Arc::new(Mutex::new(RetiredRings {
+            rings: VecDeque::new(),
+            allocated_bytes: 0,
+        }));
         let emit_classes = || {
-            std::thread::spawn(|| {
-                for (class, kind) in ACTIVITY_CLASSES {
-                    record(class, || Some(Record::object(kind, ObjectId::new(1))));
+            std::thread::spawn({
+                let retired_table = Arc::clone(&retired_table);
+                move || {
+                    for (class, kind) in ACTIVITY_CLASSES {
+                        record(class, || Some(Record::object(kind, ObjectId::new(1))));
+                    }
+                    let recorder = try_local_recorder().unwrap();
+                    // SAFETY: the local recorder is published for the process lifetime
+                    // and this thread remains its only writer while the test retires it.
+                    let recorder = unsafe { &*recorder };
+                    recorder.retired.store(true, Ordering::Release);
+                    let ring_bytes = recorder
+                        .ring_capacity
+                        .load(Ordering::Acquire)
+                        .saturating_mul(std::mem::size_of::<Slot>());
+                    register_retired_ring_with_budget(
+                        &retired_table,
+                        recorder,
+                        ring_bytes,
+                        MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>(),
+                    );
+                    LOCAL_RECORDER.with(|local| local.recorder.set(ptr::null()));
+                    recorder.thread_id
                 }
-                let recorder = try_local_recorder().unwrap();
-                // SAFETY: the local recorder is published for the process lifetime
-                // and this thread remains its only writer while the test retires it.
-                let recorder = unsafe { &*recorder };
-                recorder.retired.store(true, Ordering::Release);
-                let ring_bytes = recorder
-                    .ring_capacity
-                    .load(Ordering::Acquire)
-                    .saturating_mul(std::mem::size_of::<Slot>());
-                register_retired_ring_with_budget(recorder, ring_bytes, MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>());
-                LOCAL_RECORDER.with(|local| local.recorder.set(ptr::null()));
-                recorder.thread_id
             })
             .join()
             .unwrap()
@@ -5054,29 +5071,45 @@ mod tests {
                 .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
         );
         let _initial = snapshot(crate::snapshot::EventBufferDisposition::Release);
+        let retired_table = Arc::new(Mutex::new(RetiredRings {
+            rings: VecDeque::new(),
+            allocated_bytes: 0,
+        }));
 
-        for object_id in [1, 2] {
-            std::thread::spawn(move || {
-                record(EventClass::ArcDereference, || {
-                    Some(Record::object(EventKind::ArcDeref, ObjectId::new(object_id)))
-                });
-                let recorder = try_local_recorder().unwrap();
-                // SAFETY: the local recorder is published for the process lifetime
-                // and this thread remains its only writer while the test retires it.
-                let recorder = unsafe { &*recorder };
-                recorder.retired.store(true, Ordering::Release);
-                let ring_bytes = recorder
-                    .ring_capacity
-                    .load(Ordering::Acquire)
-                    .saturating_mul(std::mem::size_of::<Slot>());
-                register_retired_ring_with_budget(recorder, ring_bytes, MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>());
-                LOCAL_RECORDER.with(|local| local.recorder.set(ptr::null()));
+        let recorders = [1, 2].map(|object_id| {
+            std::thread::spawn({
+                let retired_table = Arc::clone(&retired_table);
+                move || {
+                    record(EventClass::ArcDereference, || {
+                        Some(Record::object(EventKind::ArcDeref, ObjectId::new(object_id)))
+                    });
+                    let recorder = try_local_recorder().unwrap();
+                    // SAFETY: the local recorder is published for the process lifetime
+                    // and this thread remains its only writer while the test retires it.
+                    let recorder = unsafe { &*recorder };
+                    recorder.retired.store(true, Ordering::Release);
+                    let ring_bytes = recorder
+                        .ring_capacity
+                        .load(Ordering::Acquire)
+                        .saturating_mul(std::mem::size_of::<Slot>());
+                    register_retired_ring_with_budget(
+                        &retired_table,
+                        recorder,
+                        ring_bytes,
+                        MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>(),
+                    );
+                    LOCAL_RECORDER.with(|local| local.recorder.set(ptr::null()));
+                    recorder
+                }
             })
             .join()
-            .unwrap();
-        }
+            .unwrap()
+        });
 
-        assert!(retired_rings().allocated_bytes <= RETIRED_RING_BUDGET_BYTES);
+        assert_eq!(
+            lock_retired_rings(&retired_table).allocated_bytes,
+            MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>()
+        );
         let captured = snapshot(crate::snapshot::EventBufferDisposition::Retain).unwrap();
         assert_eq!(
             captured
@@ -5087,7 +5120,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![2]
         );
-        assert_eq!(retired_rings().allocated_bytes, 0);
+        for recorder in recorders {
+            assert!(recorder.ring().is_none());
+        }
         configure(Configuration::default());
     }
 
