@@ -2891,32 +2891,22 @@ mod tests {
     #[test]
     fn retired_budget_retains_multiple_rings_within_budget() {
         let _test = TEST_LOCK.lock().unwrap();
+        let retired_table = Mutex::new(RetiredRings::empty());
         let first_owner = OwnedRecorder::new();
         let second_owner = OwnedRecorder::new();
-        let saved = {
-            let mut retired = retired_rings();
-            std::mem::replace(
-                &mut *retired,
-                RetiredRings {
-                    rings: VecDeque::new(),
-                    allocated_bytes: 0,
-                },
-            )
-        };
         let ring_bytes = MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>();
         let budget = 2 * ring_bytes;
 
-        register_retired_ring_with_budget(first_owner.recorder, ring_bytes, budget);
-        register_retired_ring_with_budget(second_owner.recorder, ring_bytes, budget);
+        register_retired_ring_with_budget(&retired_table, first_owner.recorder, ring_bytes, budget);
+        register_retired_ring_with_budget(&retired_table, second_owner.recorder, ring_bytes, budget);
 
-        let retired = retired_rings();
+        let retired = lock_retired_rings(&retired_table);
         assert_eq!(retired.rings.len(), 2);
         assert_eq!(retired.allocated_bytes, 2 * ring_bytes);
         drop(retired);
 
-        first_owner.recorder.release_ring_locked();
-        second_owner.recorder.release_ring_locked();
-        *retired_rings() = saved;
+        first_owner.recorder.release_ring_locked(&retired_table);
+        second_owner.recorder.release_ring_locked(&retired_table);
     }
 
     #[test]
@@ -3361,28 +3351,32 @@ mod tests {
         let _test = TEST_LOCK.lock().unwrap();
         configure(timeout_configuration());
         clear_buffers().unwrap();
+        let retired_table = Arc::new(Mutex::new(RetiredRings::empty()));
         let emit_classes = || {
-            std::thread::spawn(|| {
-                for (class, kind) in ACTIVITY_CLASSES {
-                    record(class, || Some(Record::object(kind, ObjectId::new(1))));
+            std::thread::spawn({
+                let retired_table = Arc::clone(&retired_table);
+                move || {
+                    for (class, kind) in ACTIVITY_CLASSES {
+                        record(class, || Some(Record::object(kind, ObjectId::new(1))));
+                    }
+                    let recorder = try_local_recorder().unwrap();
+                    // SAFETY: the local recorder is published for the process lifetime
+                    // and this thread remains its only writer while the test retires it.
+                    let recorder = unsafe { &*recorder };
+                    recorder.retired.store(true, Ordering::Release);
+                    let ring_bytes = recorder
+                        .ring_capacity
+                        .load(Ordering::Acquire)
+                        .saturating_mul(std::mem::size_of::<Slot>());
+                    register_retired_ring_with_budget(
+                        &retired_table,
+                        recorder,
+                        ring_bytes,
+                        MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>(),
+                    );
+                    LOCAL_RECORDER.with(|local| local.recorder.set(ptr::null()));
+                    recorder.thread_id
                 }
-                let recorder = try_local_recorder().unwrap();
-                // SAFETY: the local recorder is published for the process lifetime
-                // and this thread remains its only writer while the test retires it.
-                let recorder = unsafe { &*recorder };
-                recorder.retired.store(true, Ordering::Release);
-                let ring_bytes = recorder
-                    .ring_capacity
-                    .load(Ordering::Acquire)
-                    .saturating_mul(std::mem::size_of::<Slot>());
-                register_retired_ring_with_budget(
-                    &RETIRED_RINGS,
-                    recorder,
-                    ring_bytes,
-                    MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>(),
-                );
-                LOCAL_RECORDER.with(|local| local.recorder.set(ptr::null()));
-                recorder.thread_id
             })
             .join()
             .unwrap()
@@ -5049,34 +5043,42 @@ mod tests {
                 .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
         );
         let _initial = snapshot(crate::snapshot::EventBufferDisposition::Release);
+        let retired_table = Arc::new(Mutex::new(RetiredRings::empty()));
 
-        for object_id in [1, 2] {
-            std::thread::spawn(move || {
-                record(EventClass::ArcDereference, || {
-                    Some(Record::object(EventKind::ArcDeref, ObjectId::new(object_id)))
-                });
-                let recorder = try_local_recorder().unwrap();
-                // SAFETY: the local recorder is published for the process lifetime
-                // and this thread remains its only writer while the test retires it.
-                let recorder = unsafe { &*recorder };
-                recorder.retired.store(true, Ordering::Release);
-                let ring_bytes = recorder
-                    .ring_capacity
-                    .load(Ordering::Acquire)
-                    .saturating_mul(std::mem::size_of::<Slot>());
-                register_retired_ring_with_budget(
-                    &RETIRED_RINGS,
-                    recorder,
-                    ring_bytes,
-                    MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>(),
-                );
-                LOCAL_RECORDER.with(|local| local.recorder.set(ptr::null()));
+        let recorders = [1, 2].map(|object_id| {
+            std::thread::spawn({
+                let retired_table = Arc::clone(&retired_table);
+                move || {
+                    record(EventClass::ArcDereference, || {
+                        Some(Record::object(EventKind::ArcDeref, ObjectId::new(object_id)))
+                    });
+                    let recorder = try_local_recorder().unwrap();
+                    // SAFETY: the local recorder is published for the process lifetime
+                    // and this thread remains its only writer while the test retires it.
+                    let recorder = unsafe { &*recorder };
+                    recorder.retired.store(true, Ordering::Release);
+                    let ring_bytes = recorder
+                        .ring_capacity
+                        .load(Ordering::Acquire)
+                        .saturating_mul(std::mem::size_of::<Slot>());
+                    register_retired_ring_with_budget(
+                        &retired_table,
+                        recorder,
+                        ring_bytes,
+                        MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>(),
+                    );
+                    LOCAL_RECORDER.with(|local| local.recorder.set(ptr::null()));
+                    recorder
+                }
             })
             .join()
-            .unwrap();
-        }
+            .unwrap()
+        });
 
-        assert!(retired_rings().allocated_bytes <= RETIRED_RING_BUDGET_BYTES);
+        assert_eq!(
+            lock_retired_rings(&retired_table).allocated_bytes,
+            MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>()
+        );
         let captured = snapshot(crate::snapshot::EventBufferDisposition::Retain).unwrap();
         assert_eq!(
             captured
@@ -5087,7 +5089,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![2]
         );
-        assert_eq!(retired_rings().allocated_bytes, 0);
+        for recorder in recorders {
+            assert!(recorder.ring().is_none());
+        }
         configure(Configuration::default());
     }
 
