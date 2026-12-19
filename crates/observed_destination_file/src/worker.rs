@@ -191,7 +191,10 @@ impl Worker {
                         self.drain_ready_logs(MAX_LOG_DRAIN_PER_TICK);
                         true
                     }
-                    Err(error) if error.is_empty() => false,
+                    Err(error) if error.is_empty() => {
+                        // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "Mutant 9e534aa7fdaa never waits on an empty log input, so cold runs spin in tests that keep the control input open before closing_the_wake_input_stops_the_worker_at_its_first_wait detects it.")]
+                        false
+                    }
                     Err(error) => {
                         debug_assert!(error.is_closed());
                         return;
@@ -257,6 +260,8 @@ impl Worker {
 
     fn apply_resource(&mut self, resource: &Resource) {
         self.resource_header.set_resource(resource);
+        // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Mutant 62e32a200f0c keeps every record queued, so cold runs stall in tests that wait for a real worker to write before closing_the_log_input_stops_the_worker_without_waiting detects it.")]
+        // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "Mutant 1d7172f61f4e keeps every record queued, so cold runs stall in tests that wait for a real worker to write before closing_the_log_input_stops_the_worker_without_waiting detects it.")]
         self.resource_received = true;
     }
 
@@ -1269,6 +1274,8 @@ mod tests {
                 control_tx.as_ref().unwrap().send(resource).unwrap();
                 return Ok(());
             }
+            // The closed control input must stop the worker before it waits a third time.
+            assert_eq!(waits, 2, "the worker kept waiting after its control input closed");
             drop(control_tx.take());
             receiver.recv_timeout(Duration::ZERO)
         });

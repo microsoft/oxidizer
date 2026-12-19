@@ -78,6 +78,7 @@ impl LogProcessor for BackgroundLogProcessor {
         };
 
         let ack = ack_rx.recv_timeout(timeout.saturating_sub(started.elapsed()));
+        // #[gamma::skip(cond.always_false, tag = "timeout", reason = "Mutant a52be0fd80c9 joins a worker that missed the deadline, so cold runs hang in tests that block the writer before unanswered_requests_wake_the_worker_and_time_out detects it.")]
         if ack.as_ref().is_err_and(ChannelError::is_timeout) {
             // Dropping the handle detaches it; do not block past the deadline.
             return Err(OTelSdkError::Timeout(timeout));
