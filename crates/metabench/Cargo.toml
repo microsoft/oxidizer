@@ -80,6 +80,11 @@ name = "metabench_probe_protocol"
 path = "tests/probe_protocol.rs"
 harness = false
 
+[[test]]
+name = "metabench_worker_log_capture"
+path = "tests/worker_log_capture.rs"
+harness = false
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

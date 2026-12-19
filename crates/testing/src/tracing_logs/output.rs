@@ -170,7 +170,7 @@ pub fn log_file(file_name: &str) -> String {
 }
 
 fn log_file_in(logs_dir: &str, file_name: &str) -> String {
-    Path::new(logs_dir).join(file_name).to_string_lossy().into_owned()
+    format!("{logs_dir}/{file_name}")
 }
 
 /// Installs the process-global `tracing` subscriber, if not already installed,
@@ -707,6 +707,14 @@ impl Drop for RestoreStdout {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rooted_log_file_name_preserves_the_logs_directory_prefix() {
+        assert_eq!(
+            super::log_file_in("/workspace/test-logs", "/report.log"),
+            "/workspace/test-logs//report.log"
+        );
+    }
+
     #[test]
     #[serial_test::serial]
     fn public_stdout_switch_obeys_both_injected_modes_even_in_a_mutation_runner() {
