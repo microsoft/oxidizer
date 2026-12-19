@@ -106,6 +106,10 @@ name = "memory"
 required-features = ["std"]
 
 [[test]]
+name = "buffers_and_views"
+path = "tests/buffers_and_views/main.rs"
+
+[[test]]
 name = "std_buffers_and_views"
 path = "tests/std_buffers_and_views/main.rs"
 required-features = ["std"]

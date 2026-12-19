@@ -4,7 +4,7 @@
 //! Direct same-pool blocking joins must be rejected instead of starving their pool.
 #![cfg(not(miri))]
 
-mod panic_support;
+arty_testing::define_panic_support!();
 
 use std::cell::RefCell;
 use std::future::Future as _;

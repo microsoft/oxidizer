@@ -4,7 +4,7 @@
 //! Public async and blocking task monitoring contracts.
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
-mod support;
+arty_testing::define_support!();
 
 use std::collections::{BTreeMap, HashSet};
 use std::pin::Pin;

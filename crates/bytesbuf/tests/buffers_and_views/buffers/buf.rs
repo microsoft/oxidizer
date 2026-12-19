@@ -34,7 +34,6 @@ fn write_copy_of_slice(dst: &mut [MaybeUninit<u8>], src: &[u8]) {
 // Compile time test
 fn _can_use_in_dyn_traits(mem: &dyn Memory) {
     let _ = mem.reserve(123);
-    let _ = BytesBuf::new().into_writer(mem);
 }
 
 #[test]
@@ -698,9 +697,9 @@ fn vectored_write_abort() {
 
 #[test]
 fn from_view() {
-    let memory = &*crate::MEMORY;
+    let memory = TestMemory::new();
 
-    let view1 = BytesView::copied_from_slice(b"bla bla bla", memory);
+    let view1 = BytesView::copied_from_slice(b"bla bla bla", &memory);
 
     let mut buf: BytesBuf = view1.clone().into();
 
