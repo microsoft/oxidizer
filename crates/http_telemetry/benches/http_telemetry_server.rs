@@ -35,6 +35,9 @@ use tick::SimpleClock;
 const GROUP: &str = "http_telemetry_server/request";
 const CASE: &str = "get";
 
+/// A `Forwarded` header with `proto` between other parameters, as a gateway sends it.
+const FORWARDED_VALUE: &str = "for=192.0.2.60;proto=https;by=203.0.113.43";
+
 /// A sink with one processor that reads every field of each event whose name `interested`
 /// accepts.
 fn filtered_sink(interested: fn(&str) -> bool) -> Sink {
@@ -291,6 +294,14 @@ fn enriched_three_sinks<S: Borrow<(Telemetry<Responding>, Transfer)>>(
     Box::new(responding_stack(filtered_sink(|name| name == ACTIVE))),
     common::get_to("ftp://example.com/books/1")
 )]
+#[bench::forwarded(
+    Box::new(responding_stack(filtered_sink(|name| name == ACTIVE))),
+    common::with_scheme_sources("/books/1", Some(FORWARDED_VALUE), None, None)
+)]
+#[bench::x_forwarded_proto(
+    Box::new(responding_stack(filtered_sink(|name| name == ACTIVE))),
+    common::with_scheme_sources("/books/1", None, Some("https"), None)
+)]
 #[bench::purge(Box::new(responding_stack(filtered_sink(|name| name == ACTIVE))), common::purge())]
 fn active_requests_only<S: Borrow<Telemetry<Responding>>>(stack: S, request: HttpRequest) -> (Result<HttpResponse, HttpError>, S) {
     (send(stack.borrow(), request), stack)
@@ -503,6 +514,18 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         group.bench_function(BenchmarkId::new(ACTIVE_REQUESTS_ONLY.benchmark_name(), case), |bencher| {
             bencher.iter_batched(
                 || common::get_to(uri),
+                |request| active_requests_only(&stack, request).0,
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    for (case, forwarded, x_forwarded_proto) in [
+        ("forwarded", Some(FORWARDED_VALUE), None),
+        ("x_forwarded_proto", None, Some("https")),
+    ] {
+        group.bench_function(BenchmarkId::new(ACTIVE_REQUESTS_ONLY.benchmark_name(), case), |bencher| {
+            bencher.iter_batched(
+                || common::with_scheme_sources("/books/1", forwarded, x_forwarded_proto, None),
                 |request| active_requests_only(&stack, request).0,
                 BatchSize::SmallInput,
             );

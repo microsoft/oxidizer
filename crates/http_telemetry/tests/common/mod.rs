@@ -22,10 +22,12 @@ use std::time::Duration;
 use bytesbuf::BytesView;
 use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
 use data_privacy::{DataClass, RedactionEngine, Sensitive};
-use http::header::{CONTENT_TYPE, RETRY_AFTER};
+use http::header::{CONTENT_TYPE, FORWARDED, RETRY_AFTER};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri, Version};
 use http_body::{Body, Frame, SizeHint};
-use http_extensions::{HttpBody, HttpBodyBuilder, HttpError, HttpRequest, HttpRequestBuilder, HttpResponse, RequestHandler};
+use http_extensions::{
+    ConnectionScheme, HttpBody, HttpBodyBuilder, HttpError, HttpRequest, HttpRequestBuilder, HttpResponse, RequestHandler,
+};
 use http_telemetry::{Client, Server, Telemetry, TelemetryLayer};
 use layered::{Execute, Service};
 use observed::metadata::{EventDescription, FieldDescriptor, InstrumentKind};
@@ -572,6 +574,32 @@ pub(crate) fn get_book() -> HttpRequest {
 
 /// The header that the header tests and benchmarks log for each request.
 pub(crate) const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
+
+/// The header in which a gateway passes on the scheme of the original client request, if it does not use `Forwarded`.
+const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+
+/// A `GET` request over HTTP/1.1 to `uri`, with the `Forwarded` header `forwarded` and the `X-Forwarded-Proto` header
+/// `x_forwarded_proto` if they are `Some`, and with `connection` in its extensions if it is `Some`.
+pub(crate) fn with_scheme_sources(
+    uri: &'static str,
+    forwarded: Option<&'static str>,
+    x_forwarded_proto: Option<&'static str>,
+    connection: Option<ConnectionScheme>,
+) -> HttpRequest {
+    let mut request = get_to(uri);
+    if let Some(forwarded) = forwarded {
+        request.headers_mut().insert(FORWARDED, HeaderValue::from_static(forwarded));
+    }
+    if let Some(x_forwarded_proto) = x_forwarded_proto {
+        request
+            .headers_mut()
+            .insert(X_FORWARDED_PROTO, HeaderValue::from_static(x_forwarded_proto));
+    }
+    if let Some(connection) = connection {
+        request.extensions_mut().insert(connection);
+    }
+    request
+}
 
 /// A request for `http://example.com/books/1` with the header `x-request-id`, and with `retry_after` as the header
 /// `retry-after`. [`Echoing`] copies both headers to the response.
