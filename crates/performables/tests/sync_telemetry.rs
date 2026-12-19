@@ -6,9 +6,10 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc as StdArc, Mutex as StdMutex, MutexGuard};
+use std::sync::{Arc as StdArc, Mutex as StdMutex, MutexGuard, mpsc};
 use std::task::{Context, Wake, Waker};
-use std::time::{Duration, Instant};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use performables::arc::{Arc, PerThread};
 use performables::sync::once::OnceLock;
@@ -23,17 +24,54 @@ type RwLock<T> = lock::RwLock<T, performables::sync::Async>;
 type Barrier = barrier::Barrier<performables::sync::Async>;
 type Condvar = condition::Condvar<performables::sync::Async>;
 
-#[cfg(miri)]
-const TEST_DEADLINE: Duration = Duration::from_secs(120);
-#[cfg(not(miri))]
-const TEST_DEADLINE: Duration = Duration::from_secs(2);
-#[cfg(miri)]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(10);
-#[cfg(not(miri))]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(1);
+// This last-chance watchdog is deliberately generous so only a genuinely stuck scenario
+// aborts. Mutation testing disables it so a mutation that hangs is measured as a timeout.
+const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Serializes recorder use within this integration-test executable.
 static RECORDING: StdMutex<()> = StdMutex::new(());
+
+/// Aborts a stuck scenario before any worker can survive recorder restoration.
+struct ScenarioWatchdog {
+    sender: Option<mpsc::Sender<()>>,
+    watchdog: Option<JoinHandle<()>>,
+}
+
+impl ScenarioWatchdog {
+    /// Starts the watchdog unless mutation testing needs hangs to remain observable.
+    fn start() -> Self {
+        if is_mutation_testing() {
+            return Self {
+                sender: None,
+                watchdog: None,
+            };
+        }
+
+        let (sender, receiver) = mpsc::channel::<()>();
+        let watchdog = std::thread::spawn(move || {
+            if receiver.recv_timeout(WATCHDOG_TIMEOUT) == Err(mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("telemetry test scenario exceeded its last-chance watchdog timeout");
+                std::process::abort();
+            }
+        });
+
+        Self {
+            sender: Some(sender),
+            watchdog: Some(watchdog),
+        }
+    }
+}
+
+impl Drop for ScenarioWatchdog {
+    fn drop(&mut self) {
+        if let Some(sender) = self.sender.take() {
+            _ = sender.send(());
+        }
+        if let Some(watchdog) = self.watchdog.take() {
+            _ = watchdog.join();
+        }
+    }
+}
 
 /// Restores recorder configuration before releasing exclusive test access.
 ///
@@ -65,8 +103,12 @@ impl<T> WorkerGuard<T> {
         Self(Some(worker))
     }
 
-    fn take(&mut self) -> std::thread::JoinHandle<T> {
-        self.0.take().expect("worker is joined at most once")
+    fn join(&mut self) -> T {
+        self.0
+            .take()
+            .expect("worker is joined at most once")
+            .join()
+            .expect("worker panic should fail the test with its captured backtrace")
     }
 }
 
@@ -122,29 +164,17 @@ fn waker(counter: &StdArc<WakeCounter>) -> Waker {
     Waker::from(StdArc::clone(counter))
 }
 
-#[expect(clippy::unwrap_used, reason = "a thread panic should fail the test with its captured backtrace")]
-fn join_with_timeout<T>(worker: &mut WorkerGuard<T>) -> T {
-    let thread = worker.0.as_ref().unwrap();
-    if !is_mutation_testing() {
-        let deadline = Instant::now() + TEST_DEADLINE.max(Duration::from_secs(10));
-        while !thread.is_finished() {
-            assert!(Instant::now() < deadline, "thread did not finish within the bounded test deadline");
-            std::thread::sleep(THREAD_POLL_INTERVAL);
-        }
-    }
-    worker.take().join().unwrap()
-}
-
 #[test]
 #[cfg_attr(miri, ignore)]
 #[expect(clippy::too_many_lines, reason = "one scenario verifies all telemetry-enabled primitives")]
 fn ownership_and_lock_operations_emit_runtime_telemetry() {
+    let _watchdog = ScenarioWatchdog::start();
     let _recording = RecordingGuard::start();
     let value = Arc::new(7_u64);
     let arc_id = recorder::ObjectId::from_ptr(Arc::as_ptr(&value).cast::<()>());
     let other_thread = Arc::clone(&value);
     let mut worker = WorkerGuard::new(std::thread::spawn(move || std::hint::black_box(*other_thread)));
-    join_with_timeout(&mut worker);
+    worker.join();
     std::hint::black_box(*value);
     let dropped = Arc::new(8_u64);
     let dropped_id = recorder::ObjectId::from_ptr(Arc::as_ptr(&dropped).cast::<()>());
@@ -184,7 +214,7 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
     let mut release_barrier = BarrierReleaseGuard::new(&barrier);
     let barrier_result = barrier.wait();
     release_barrier.disarm();
-    let other_barrier_result = join_with_timeout(&mut barrier_thread);
+    let other_barrier_result = barrier_thread.join();
     assert_ne!(barrier_result.is_leader(), other_barrier_result.is_leader());
 
     let condition = Condvar::new();
@@ -209,7 +239,7 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
         setter_once.set(19).unwrap();
     }));
     assert_eq!(waiting_once.wait(), &19);
-    join_with_timeout(&mut once_setter);
+    once_setter.join();
 
     let (channel_sender, channel_receiver) = performables::sync::channel::unbounded::<usize>();
     assert!(channel_receiver.try_recv().unwrap_err().is_empty());
