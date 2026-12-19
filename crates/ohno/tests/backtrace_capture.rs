@@ -23,6 +23,7 @@ fn ohno_core_reports_and_formats_its_native_capture_state() {
         .arg("ohno_core_reports_and_formats_its_native_capture_state")
         .env(CHILD, "1")
         .env("RUST_BACKTRACE", "1")
+        .env("RUST_LIB_BACKTRACE", "1")
         .status()
         .unwrap();
     assert!(status.success());

@@ -449,6 +449,40 @@ mod tests {
         assert!(!output.contains("::metabench"));
     }
 
+    #[test]
+    fn fully_configured_main_with_resolver_uses_only_the_resolved_dependency_name() {
+        let output = main_with_resolver(
+            quote! {
+                criterion = {
+                    factory = criterion_factory,
+                    benchmarks = criterion_benchmarks,
+                    unit = "ns",
+                },
+                gungraun = {
+                    config = gungraun_config();
+                    setup = suite_setup();
+                    teardown = suite_teardown();
+                },
+                groups = {
+                    WORKLOADS {
+                        benchmarks = [ONE],
+                        gungraun_config = group_config,
+                        gungraun_setup = group_setup(),
+                        gungraun_teardown = group_teardown(),
+                    },
+                },
+                allocator = custom_allocator,
+            },
+            || Ok(quote!(::renamed_metabench)),
+        )
+        .unwrap();
+        let output = compact(&output);
+
+        assert!(output.contains("::renamed_metabench::BenchmarkIdentity"));
+        assert!(output.contains("::renamed_metabench::__metabench_main!"));
+        assert!(!output.contains("::metabench"));
+    }
+
     fn expand(input: proc_macro2::TokenStream) -> syn::Result<String> {
         syn::parse2::<Target>(input).map(|target| compact(&expand_target(target, &quote!(::metabench))))
     }
