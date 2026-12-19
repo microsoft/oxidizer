@@ -361,7 +361,7 @@ mod tests {
 
     use super::*;
     use crate::HyperTransportBuilder;
-    use crate::testing::{FakeConnector, FakeStream, TestError};
+    use crate::testing::{DuplexIo, FakeConnector, FakeStream, TestError};
     use crate::tls::connector::TlsConnector;
 
     struct ErrorIo(bool);
@@ -578,35 +578,6 @@ mod tests {
         }
     }
 
-    /// In-memory stream handed to the connector under test; `TokioIo<DuplexStream>` lacks `Connection`.
-    struct DuplexIo(TokioIo<DuplexStream>);
-
-    impl hyper::rt::Read for DuplexIo {
-        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: ReadBufCursor<'_>) -> Poll<std::io::Result<()>> {
-            Pin::new(&mut self.0).poll_read(cx, buf)
-        }
-    }
-
-    impl Write for DuplexIo {
-        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
-            Pin::new(&mut self.0).poll_write(cx, buf)
-        }
-
-        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Pin::new(&mut self.0).poll_flush(cx)
-        }
-
-        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Pin::new(&mut self.0).poll_shutdown(cx)
-        }
-    }
-
-    impl Connection for DuplexIo {
-        fn connected(&self) -> Connected {
-            Connected::new()
-        }
-    }
-
     /// Connects exactly once to an in-process peer and records the requested destination.
     #[derive(Clone)]
     struct DuplexConnector {
@@ -632,7 +603,7 @@ mod tests {
         async fn execute(&self, input: BaseUri) -> Self::Out {
             *self.destination.lock().unwrap() = Some(input);
             let client = self.client.lock().unwrap().take().unwrap();
-            Ok(DuplexIo(TokioIo::new(client)))
+            Ok(DuplexIo::new(client))
         }
     }
 

@@ -343,47 +343,13 @@ mod tests {
         }
     }
 
-    struct ScriptedH2Io(hyper_util::rt::TokioIo<tokio::io::DuplexStream>);
-
-    impl hyper::rt::Read for ScriptedH2Io {
-        fn poll_read(
-            self: std::pin::Pin<&mut Self>,
-            cx: &mut std::task::Context<'_>,
-            buf: hyper::rt::ReadBufCursor<'_>,
-        ) -> std::task::Poll<std::io::Result<()>> {
-            std::pin::Pin::new(&mut self.get_mut().0).poll_read(cx, buf)
-        }
-    }
-
-    impl hyper::rt::Write for ScriptedH2Io {
-        fn poll_write(
-            self: std::pin::Pin<&mut Self>,
-            cx: &mut std::task::Context<'_>,
-            buf: &[u8],
-        ) -> std::task::Poll<std::io::Result<usize>> {
-            std::pin::Pin::new(&mut self.get_mut().0).poll_write(cx, buf)
-        }
-        fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
-            std::pin::Pin::new(&mut self.get_mut().0).poll_flush(cx)
-        }
-        fn poll_shutdown(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
-            std::pin::Pin::new(&mut self.get_mut().0).poll_shutdown(cx)
-        }
-    }
-
-    impl hyper_util::client::legacy::connect::Connection for ScriptedH2Io {
-        fn connected(&self) -> hyper_util::client::legacy::connect::Connected {
-            hyper_util::client::legacy::connect::Connected::new()
-        }
-    }
-
     #[derive(Clone)]
     struct ScriptedH2Connector(std::sync::Arc<std::sync::Mutex<Option<tokio::io::DuplexStream>>>);
 
     impl tower::Service<http::Uri> for ScriptedH2Connector {
-        type Response = ScriptedH2Io;
+        type Response = crate::testing::DuplexIo;
         type Error = std::io::Error;
-        type Future = std::future::Ready<std::result::Result<ScriptedH2Io, std::io::Error>>;
+        type Future = std::future::Ready<std::result::Result<crate::testing::DuplexIo, std::io::Error>>;
 
         fn poll_ready(&mut self, _cx: &mut std::task::Context<'_>) -> std::task::Poll<std::result::Result<(), Self::Error>> {
             std::task::Poll::Ready(Ok(()))
@@ -391,7 +357,7 @@ mod tests {
 
         fn call(&mut self, _request: http::Uri) -> Self::Future {
             let io = self.0.lock().unwrap().take().unwrap();
-            std::future::ready(Ok(ScriptedH2Io(hyper_util::rt::TokioIo::new(io))))
+            std::future::ready(Ok(crate::testing::DuplexIo::new(io)))
         }
     }
 
