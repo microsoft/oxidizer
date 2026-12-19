@@ -11,6 +11,7 @@
     reason = "compile-contract fixtures intentionally expose generated names and wrapper shapes"
 )]
 
+use metabench as renamed_metabench;
 use renamed_metabench::__private::gungraun::LibraryBenchmarkConfig;
 use renamed_metabench::{BenchmarkIdentity, benchmark};
 

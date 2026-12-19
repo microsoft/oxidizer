@@ -178,7 +178,7 @@ impl MonitorDescriptor {
         let mut file = io
             .create_descriptor(path, &self.owner)
             .map_err(|source| registry_error(path, source))?;
-        let result = file.write_all(&bytes);
+        let result = file.write_all(&bytes).and_then(|()| file.flush());
         drop(file);
         result.map_err(|source| io.cleanup_descriptor(path, registry_error(path, source)))
     }

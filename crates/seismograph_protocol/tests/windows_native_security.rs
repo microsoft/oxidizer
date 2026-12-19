@@ -3,7 +3,7 @@
 
 //! Native Windows registry ACL and reparse-point security.
 
-#![cfg(all(windows, feature = "test-util", not(miri)))]
+#![cfg(all(windows, feature = "test-util"))]
 #![expect(clippy::unwrap_used, reason = "native integration fixtures panic with test setup diagnostics")]
 
 use std::fs;
@@ -23,6 +23,7 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 
 #[test]
+#[cfg_attr(miri, ignore = "native registry ACL calls use Windows FFI")]
 fn scoped_native_registry_uses_production_acl_creation_and_exact_discovery() {
     let temporary = tempfile::tempdir().unwrap();
     let io = MonitorIo::new_native_in(temporary.path().to_owned());
@@ -31,15 +32,18 @@ fn scoped_native_registry_uses_production_acl_creation_and_exact_discovery() {
     assert!(directory.path().starts_with(temporary.path()));
     assert_eq!(directory.owner(), &owner);
     Directory::open(&io, directory.path(), &owner).unwrap();
+    io.wait(std::time::Duration::ZERO);
     let discovered = seismograph_protocol::discovery::directories(&io)
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].path(), directory.path());
+    assert_eq!(directory.descriptors().unwrap().count(), 0);
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native junction fixture uses Windows FFI")]
 fn native_directory_open_rejects_a_junction_in_the_path() {
     let temporary = tempfile::tempdir().unwrap();
     let target = temporary.path().join("target");
@@ -59,6 +63,7 @@ fn native_directory_open_rejects_a_junction_in_the_path() {
     let descriptor_path = directory.path().join(descriptor.file_name());
     descriptor.write_file(&io, &descriptor_path).unwrap();
     assert_eq!(MonitorDescriptor::read_file(&io, &descriptor_path).unwrap(), descriptor);
+    io.remove_descriptor(&descriptor_path).unwrap();
 
     let redirect = temporary.path().join("redirect");
     junction(&redirect, &target);
