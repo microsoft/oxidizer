@@ -23,7 +23,7 @@ const ARRIVAL_PERIOD: Duration = Duration::from_millis(1);
 ///
 /// The caller supplies the clock and can use simulated time. Input views and engines use the same
 /// caller-owned [`Resources`].
-fn body(clock: Clock, _resources: Resources) -> impl Stream<Item = Result<BytesView, std::io::Error>> {
+fn body(clock: Clock, resources: Resources) -> impl Stream<Item = Result<BytesView, std::io::Error>> {
     let (sender, receiver) = mpsc::channel(4);
 
     tokio::spawn(async move {
@@ -33,7 +33,7 @@ fn body(clock: Clock, _resources: Resources) -> impl Stream<Item = Result<BytesV
             let _tick = arrivals.next().await;
 
             let line = format!("{{\"event\":{event},\"message\":\"a log line\"}}\n");
-            let chunk = BytesBuf::from_slice(line.as_bytes()).into_view();
+            let chunk = BytesBuf::from_slice_in(line.as_bytes(), resources.allocator().clone()).into_view();
 
             if sender.send(Ok(chunk)).await.is_err() {
                 break;
