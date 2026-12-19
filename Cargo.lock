@@ -4352,7 +4352,6 @@ dependencies = [
  "seismograph",
  "seismograph_protocol",
  "serde",
- "serial_test",
  "static_assertions",
  "testing",
  "thread_aware",
@@ -5111,6 +5110,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "syn 3.0.9",
+ "tempfile",
  "tokio",
  "tower-service",
 ]

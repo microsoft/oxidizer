@@ -5,12 +5,12 @@
 
 #![expect(clippy::unwrap_used, reason = "test helpers surface setup and snapshot failures")]
 
-use std::sync::mpsc;
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use performables::sync as mode;
 use performables::sync::barrier::Barrier;
-use performables::sync::channel::{bounded, oneshot, watch};
+use performables::sync::channel::{Receiver, bounded, oneshot, watch};
 use performables::sync::condition::Condvar;
 use seismograph::recorder::event::{Event, EventKind, ObjectId};
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
@@ -19,9 +19,73 @@ use testing::is_mutation_testing;
 
 const DEADLINE: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 5 });
 
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: Mutex<()> = Mutex::new(());
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// The worker finishes and all snapshots complete while the mutex stays held.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl RecordingGuard {
+    fn start() -> Self {
+        let guard = Self {
+            _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        };
+        seismograph::recorder(
+            Configuration::default()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(256)),
+        );
+        guard
+    }
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
+}
+
 fn events() -> Vec<Event> {
     let encoded = seismograph::snapshot(SnapshotOptions::default()).unwrap();
     decode(encoded.as_bytes()).unwrap().events.events
+}
+
+/// Joins a worker before the recorder guard drops, including during unwind.
+struct WorkerGuard<T>(Option<std::thread::JoinHandle<T>>);
+
+impl<T> WorkerGuard<T> {
+    fn new(worker: std::thread::JoinHandle<T>) -> Self {
+        Self(Some(worker))
+    }
+
+    fn is_finished(&self) -> bool {
+        self.0.as_ref().unwrap().is_finished()
+    }
+
+    fn join(&mut self) -> T {
+        self.0.take().unwrap().join().unwrap()
+    }
+}
+
+impl<T> Drop for WorkerGuard<T> {
+    fn drop(&mut self) {
+        if let Some(worker) = self.0.take() {
+            _ = worker.join();
+        }
+    }
+}
+
+/// Frees a queue slot before a blocking-send worker is joined during unwind.
+struct ReleaseQueueOnDrop<'a, T>(&'a Receiver<T>);
+
+impl<T> Drop for ReleaseQueueOnDrop<'_, T> {
+    fn drop(&mut self) {
+        _ = self.0.try_recv();
+    }
 }
 
 fn ready_events() {
@@ -93,10 +157,11 @@ fn blocking_send_contention() {
     sender.send(7).unwrap();
     let (started_tx, started_rx) = mpsc::channel();
     let (finished_tx, finished_rx) = mpsc::channel();
-    let worker = std::thread::spawn(move || {
+    let mut worker = WorkerGuard::new(std::thread::spawn(move || {
         started_tx.send(seismograph::recorder::thread_id()).unwrap();
         finished_tx.send(sender.send(11)).unwrap();
-    });
+    }));
+    let _release = ReleaseQueueOnDrop(&receiver);
     let thread_id = if is_mutation_testing() {
         started_rx.recv().unwrap()
     } else {
@@ -123,7 +188,7 @@ fn blocking_send_contention() {
         finished_rx.recv_timeout(DEADLINE).unwrap()
     };
     assert_eq!(result, Ok(()));
-    worker.join().unwrap();
+    worker.join();
     assert_eq!(receiver.recv(), Ok(11));
     assert_eq!(
         events()
@@ -136,12 +201,7 @@ fn blocking_send_contention() {
 
 #[test]
 fn ready_operations_and_blocking_handoffs_preserve_events() {
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(256)),
-    );
+    let _recording = RecordingGuard::start();
     ready_events();
     blocking_send_contention();
-    seismograph::recorder(Configuration::default());
 }
