@@ -3,7 +3,7 @@
 
 //! App module tests.
 
-#[cfg(all(feature = "test-util", feature = "app-err"))]
+#[cfg(feature = "app-err")]
 mod app {
     mod app_err;
     mod bail;

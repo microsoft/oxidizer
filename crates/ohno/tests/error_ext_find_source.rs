@@ -3,9 +3,7 @@
 
 //! Tests for `ErrorExt::find_source` method
 
-#![cfg(feature = "test-util")]
-
-use ohno::{ErrorExt, assert_error_message};
+use ohno::ErrorExt;
 
 #[ohno::error]
 struct RootCauseError;
@@ -59,7 +57,7 @@ fn test_find_source_returns_first_match() {
     let top_error = TopLevelError::caused_by(second_root);
 
     let found = top_error.find_source::<RootCauseError>().unwrap();
-    assert_error_message!(found, "RootCauseError");
+    testing::assert_error_message!(found, "RootCauseError");
 }
 
 #[test]

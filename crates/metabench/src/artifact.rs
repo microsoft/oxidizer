@@ -28,7 +28,7 @@ use crate::identity::BenchmarkIdentity;
 use crate::report::{Metric, MetricDirection, NativeResult};
 
 const MAX_ARTIFACT_DIRECTORY_DEPTH: usize = 64;
-const MAX_ARTIFACT_JSON_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_ARTIFACT_JSON_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ARTIFACT_DIRECTORIES: usize = 4_096;
 const MAX_ARTIFACT_FILES: usize = 10_000;
 const RETAINED_RUN_DIRECTORIES: usize = 20;
@@ -162,7 +162,7 @@ impl ArtifactDirectory {
         create(root, environment("CRITERION_HOME"), environment("GUNGRAUN_HOME"))
     }
 
-    fn create_with_homes(root: &Path, criterion_home: Option<OsString>, gungraun_home: Option<OsString>) -> Result<Self, Error> {
+    pub(crate) fn create_with_homes(root: &Path, criterion_home: Option<OsString>, gungraun_home: Option<OsString>) -> Result<Self, Error> {
         let (run, criterion, gungraun, active_locks) = prepare_artifact_run(
             root,
             criterion_home,
@@ -181,7 +181,7 @@ impl ArtifactDirectory {
         })
     }
 
-    fn create_private_run(path: &Path) -> Result<(), Error> {
+    pub(crate) fn create_private_run(path: &Path) -> Result<(), Error> {
         #[cfg(test)]
         if let Some(sources) = TEST_ARTIFACT_SOURCES.get() {
             return (sources.create)(path);
@@ -1049,7 +1049,7 @@ fn snake_case(value: &str) -> String {
     output
 }
 
-fn find_artifact_files(root: &Path, predicate: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>, Error> {
+pub(crate) fn find_artifact_files(root: &Path, predicate: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>, Error> {
     #[cfg(test)]
     if let Some(sources) = TEST_ARTIFACT_SOURCES.get() {
         let mut paths: Vec<_> = (sources.find)(root)?.into_iter().filter(|path| predicate(path)).collect();
@@ -1324,14 +1324,15 @@ struct RegularFileRequest {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct RegularMetadata {
+pub(crate) struct RegularMetadata {
     regular: bool,
-    length: u64,
+    pub(crate) length: u64,
     #[cfg(windows)]
     attributes: u32,
 }
 
-enum RegularFile {
+#[derive(Debug)]
+pub(crate) enum RegularFile {
     Native(File),
     #[cfg(test)]
     Memory(io::Cursor<Vec<u8>>),
@@ -1348,7 +1349,7 @@ impl io::Read for RegularFile {
 }
 
 impl RegularFile {
-    fn metadata(&self) -> io::Result<RegularMetadata> {
+    pub(crate) fn metadata(&self) -> io::Result<RegularMetadata> {
         match self {
             Self::Native(file) => file.metadata().map(|metadata| RegularMetadata {
                 regular: metadata.is_file(),
@@ -1416,7 +1417,7 @@ fn read_regular_file_with<R>(
 }
 
 /// Admits the same regular-file handle later consumed by the bounded reader.
-fn open_regular_file(path: &Path) -> Result<RegularFile, Error> {
+pub(crate) fn open_regular_file(path: &Path) -> Result<RegularFile, Error> {
     open_regular_file_with(
         path,
         |path, request| {
@@ -1526,7 +1527,7 @@ fn reject_windows_reparse_point(path: &Path, attributes: u32) -> Result<(), Erro
     Ok(())
 }
 
-fn read_bounded_file(file: RegularFile, path: &Path, limit: u64, format: &str) -> Result<Vec<u8>, Error> {
+pub(crate) fn read_bounded_file(file: RegularFile, path: &Path, limit: u64, format: &str) -> Result<Vec<u8>, Error> {
     read_bounded_file_with(file, path, limit, format, |file| file.metadata().map(|metadata| metadata.length))
 }
 
@@ -1550,7 +1551,7 @@ fn read_bounded_file_with<R: io::Read>(
     read_bounded_stream(file, path, limit, format)
 }
 
-fn read_bounded_stream(reader: impl io::Read, path: &Path, limit: u64, format: &str) -> Result<Vec<u8>, Error> {
+pub(crate) fn read_bounded_stream(reader: impl io::Read, path: &Path, limit: u64, format: &str) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     reader
         .take(limit.saturating_add(1))
@@ -1802,6 +1803,22 @@ mod tests {
                     vec!["open", "metadata", "drop"]
                 }
             );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn json_admission_rejects_reparse_attributes_without_symlink_privileges() {
+        let path = Path::new("artifact.json");
+        for attributes in [0, 0x80, 0x1000] {
+            reject_windows_reparse_point(path, attributes).unwrap();
+        }
+        for attributes in [0x400, 0x480, 0x1400] {
+            assert!(matches!(
+                reject_windows_reparse_point(path, attributes),
+                Err(Error::ArtifactFormat { path: failed, message })
+                    if failed == path && message == "artifact must not be a reparse point"
+            ));
         }
     }
 

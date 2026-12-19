@@ -2,11 +2,10 @@
 // Licensed under the MIT License.
 
 #![expect(missing_docs, reason = "Test code")]
-#![cfg(feature = "test-util")]
 
 use std::error::Error;
 
-use ohno::{ErrorExt, assert_error_message};
+use ohno::ErrorExt;
 
 #[ohno::error]
 pub struct TestError;
@@ -22,7 +21,7 @@ fn test() {
         error_from_str(&s)
     };
 
-    assert_error_message!(error, "test");
+    testing::assert_error_message!(error, "test");
     assert_eq!(error.message(), "test");
     assert!(error.source().is_none());
 

@@ -77,7 +77,7 @@ required-features = ["private-test-util", "test-util"]
 
 [[test]]
 name = "windows_native_security"
-required-features = ["test-util"]
+required-features = ["private-test-util", "test-util"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

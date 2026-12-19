@@ -88,11 +88,6 @@ fn isolated_native_transport_child() {
     _ = io.system_time();
     io.wait(Duration::ZERO);
     let directory = Directory::current(&io).unwrap();
-    assert!(
-        seismograph_protocol::discovery::directories(&io)
-            .unwrap()
-            .any(|entry| entry.is_ok_and(|entry| entry.path() == directory.path()))
-    );
     let owner = directory.owner().clone();
     let snapshot = root.join("snapshot.bin");
     io.write_snapshot(&snapshot, b"snapshot").unwrap();

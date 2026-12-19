@@ -2,9 +2,8 @@
 // Licensed under the MIT License.
 
 #![expect(missing_docs, reason = "Test code")]
-#![cfg(feature = "test-util")]
 
-use ohno::{Error, OhnoCore, assert_error_message};
+use ohno::{Error, OhnoCore};
 
 #[test]
 fn test_from_attribute_single_type() {
@@ -19,7 +18,7 @@ fn test_from_attribute_single_type() {
     let my_err: MyError = io_err.into();
 
     // Verify the error field is set correctly
-    assert_error_message!(my_err, "test error");
+    testing::assert_error_message!(my_err, "test error");
 
     // Verify other fields are defaulted
     assert_eq!(my_err.code, 0);
@@ -38,14 +37,14 @@ fn test_from_attribute_multiple_types() {
     // Test From<std::io::Error>
     let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "io error");
     let multi_err: MultiError = io_err.into();
-    assert_error_message!(multi_err, "io error");
+    testing::assert_error_message!(multi_err, "io error");
     assert_eq!(multi_err.optional_field, None);
     assert_eq!(multi_err.count, 0);
 
     // Test From<std::fmt::Error>
     let fmt_err = std::fmt::Error;
     let multi_err: MultiError = fmt_err.into();
-    assert_error_message!(multi_err, "an error occurred when formatting an argument");
+    testing::assert_error_message!(multi_err, "an error occurred when formatting an argument");
     assert_eq!(multi_err.optional_field, None);
     assert_eq!(multi_err.count, 0);
 }
@@ -64,7 +63,7 @@ fn test_from_attribute_complex_fields() {
     let io_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "access denied");
     let complex_err: ComplexError = io_err.into();
 
-    assert_error_message!(complex_err, "access denied");
+    testing::assert_error_message!(complex_err, "access denied");
     assert!(complex_err.data.is_empty());
     assert!(!complex_err.flags);
     assert!(complex_err.info.is_none());
@@ -83,7 +82,7 @@ fn test_from_attribute_with_custom_error_field() {
     let io_err = std::io::Error::new(std::io::ErrorKind::TimedOut, "timeout");
     let custom_err: CustomFieldError = io_err.into();
 
-    assert_error_message!(custom_err, "timeout");
+    testing::assert_error_message!(custom_err, "timeout");
     assert!(custom_err.metadata.is_empty());
 }
 #[test]
@@ -110,7 +109,7 @@ fn test_from_attribute_generic_source_type() {
     let pair_err = PairError(7u32, true);
     let generic_err: GenericSourceError = pair_err.into();
 
-    assert_error_message!(generic_err, "pair error 7 and true");
+    testing::assert_error_message!(generic_err, "pair error 7 and true");
     assert!(generic_err.note.is_empty());
 }
 

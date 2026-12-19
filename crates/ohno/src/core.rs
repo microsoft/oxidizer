@@ -133,6 +133,24 @@ impl OhnoCore {
     ///
     /// This function returns a `fmt::Error` if writing to the formatter fails.
     pub fn format_error(&self, f: &mut fmt::Formatter<'_>, default_message: &str, override_message: Option<Cow<'_, str>>) -> fmt::Result {
+        self.format_error_with_backtrace(
+            f,
+            default_message,
+            override_message,
+            &self.data.backtrace.status(),
+            self.data.backtrace.as_backtrace(),
+        )
+    }
+
+    /// Formats the error with a supplied backtrace capture state and payload.
+    fn format_error_with_backtrace(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        default_message: &str,
+        override_message: Option<Cow<'_, str>>,
+        backtrace_status: &BacktraceStatus,
+        backtrace_payload: &(impl fmt::Display + ?Sized),
+    ) -> fmt::Result {
         let m = MessageFormatter {
             core: self,
             default_message,
@@ -145,9 +163,7 @@ impl OhnoCore {
             write!(f, "\n> {ctx}")?;
         }
 
-        write_captured_backtrace(f, &self.data.backtrace.status(), |output| {
-            write!(output, "{}", self.data.backtrace.as_backtrace())
-        })?;
+        write_captured_backtrace(f, backtrace_status, backtrace_payload)?;
 
         Ok(())
     }
@@ -254,22 +270,25 @@ mod tests {
 
     #[test]
     fn test_format_error() {
-        let error = OhnoCore::from("test error");
+        let error = OhnoCore::without_backtrace("test error");
         let result = error.to_string();
         assert!(result.contains("test error"));
     }
 
     #[test]
-    fn format_error_propagates_backtrace_write_failure() {
-        use std::backtrace::Backtrace as StdBacktrace;
+    fn format_error_formats_an_injected_captured_backtrace_and_propagates_write_failure() {
         use std::fmt::Write as _;
 
-        /// Formats an error through `OhnoCore::format_error` for a custom sink.
-        struct ErrorDisplay<'a>(&'a OhnoCore);
+        /// Formats a core with a controlled synthetic backtrace payload.
+        struct ErrorDisplay<'a> {
+            core: &'a OhnoCore,
+            status: BacktraceStatus,
+            payload: &'a str,
+        }
 
         impl fmt::Display for ErrorDisplay<'_> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.format_error(f, "", None)
+                self.core.format_error_with_backtrace(f, "", None, &self.status, self.payload)
             }
         }
 
@@ -282,20 +301,60 @@ mod tests {
             }
         }
 
-        let mut error = OhnoCore::from("test error");
-        error.data.backtrace = Backtrace::from_backtrace(StdBacktrace::force_capture());
-
         let mut rendered = String::new();
-        write!(&mut rendered, "{}", ErrorDisplay(&error)).unwrap();
-        let result = write!(&mut BacktraceFailingSink, "{}", ErrorDisplay(&error));
+        let error = OhnoCore::without_backtrace("test error");
+        let display = ErrorDisplay {
+            core: &error,
+            status: BacktraceStatus::Captured,
+            payload: "synthetic payload",
+        };
+        write!(&mut rendered, "{display}").unwrap();
+        let result = write!(&mut BacktraceFailingSink, "{display}");
 
-        if error.has_backtrace() {
-            assert!(rendered.starts_with("test error\n\nBacktrace:\n"));
-            assert!(rendered.len() > "test error\n\nBacktrace:\n".len());
-            assert_eq!(result, Err(fmt::Error));
-        } else {
-            assert_eq!(rendered, "test error");
-            assert_eq!(result, Ok(()));
+        assert_eq!(rendered, "test error\n\nBacktrace:\nsynthetic payload");
+        assert_eq!(result, Err(fmt::Error));
+    }
+
+    #[test]
+    fn format_error_omits_an_injected_unavailable_backtrace() {
+        use std::fmt::Write as _;
+
+        /// Formats a core with a controlled synthetic capture status.
+        struct ErrorDisplay<'a> {
+            core: &'a OhnoCore,
+            status: BacktraceStatus,
+        }
+
+        impl fmt::Display for ErrorDisplay<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.core
+                    .format_error_with_backtrace(f, "", None, &self.status, &UnavailablePayload)
+            }
+        }
+
+        /// Fails only if backtrace output reaches the sink.
+        struct BacktraceFailingSink;
+
+        impl fmt::Write for BacktraceFailingSink {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                if s.contains("Backtrace") { Err(fmt::Error) } else { Ok(()) }
+            }
+        }
+
+        /// Panics if an unavailable backtrace tries to format its payload.
+        struct UnavailablePayload;
+
+        impl fmt::Display for UnavailablePayload {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                panic!("unavailable backtraces must not format a payload")
+            }
+        }
+
+        let error = OhnoCore::from("test error");
+        for status in [BacktraceStatus::Disabled, BacktraceStatus::Unsupported] {
+            let display = ErrorDisplay { core: &error, status };
+            assert_eq!(format!("{display}"), "test error");
+            assert_eq!(write!(&mut BacktraceFailingSink, "{display}"), Ok(()));
         }
     }
 
