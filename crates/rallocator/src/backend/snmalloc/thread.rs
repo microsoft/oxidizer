@@ -207,6 +207,18 @@ fn inventory_with_buffer(
     };
     let mut rows = buffer(capacity)?;
     let pool = lock_pool();
+    let (total, complete) = inventory_from_pool(&pool, &mut budget, round, captured_nanos, &mut rows);
+    Ok((rows, total, complete))
+}
+
+/// Collects inventory from one locked or exclusively owned endpoint pool.
+fn inventory_from_pool(
+    pool: &Pool,
+    budget: &mut usize,
+    round: u64,
+    captured_nanos: u64,
+    rows: &mut crate::backend::snmalloc::observation::OwnerBuffer,
+) -> (u64, bool) {
     let total = pool.count as u64;
     let mut address = pool.all;
     while address != 0 && !rows.full() {
@@ -220,7 +232,7 @@ fn inventory_with_buffer(
         } else {
             // SAFETY: An even generation denotes a returned owner; holding the
             // pool lock prevents acquisition or any mutation of its core.
-            let mut state = unsafe { (&*owner.core_ptr()).observe(&mut budget) };
+            let mut state = unsafe { (&*owner.core_ptr()).observe(budget) };
             state.generation = generation;
             state.round = round;
             state.captured_nanos = captured_nanos;
@@ -236,7 +248,7 @@ fn inventory_with_buffer(
         // SAFETY: Inventory linkage is immutable after registration and pool-protected.
         address = unsafe { owner.observation().next() };
     }
-    Ok((rows, total, address == 0))
+    (total, address == 0)
 }
 
 /// # Safety
@@ -353,18 +365,20 @@ pub(crate) fn allocate_request(request: Request) -> *mut u8 {
 }
 
 pub(crate) fn allocate_zeroed(layout: Layout) -> *mut u8 {
+    allocate_zeroed_with(layout, |request| with_owner(std::ptr::null_mut(), |owner| owner.allocate(request)))
+}
+
+fn allocate_zeroed_with(layout: Layout, allocate: impl FnOnce(Request) -> *mut u8) -> *mut u8 {
     let Some(request) = Request::new(layout) else {
         return std::ptr::null_mut();
     };
-    with_owner(std::ptr::null_mut(), |owner| {
-        let ptr = owner.allocate(request);
-        if !ptr.is_null() {
-            // SAFETY: The core grants the entire class-size allocation.
-            // DefaultConts<YesZero> zeros round_size, not merely requested bytes.
-            unsafe { ptr.write_bytes(0, request.size()) };
-        }
-        ptr
-    })
+    let ptr = allocate(request);
+    if !ptr.is_null() {
+        // SAFETY: The allocator contract grants the entire class-size allocation.
+        // DefaultConts<YesZero> zeros round_size, not merely requested bytes.
+        unsafe { ptr.write_bytes(0, request.size()) };
+    }
+    ptr
 }
 
 /// # Safety
@@ -647,34 +661,29 @@ mod tests {
 
     #[test]
     fn zeroed_allocation_clears_a_reused_range_when_decommit_fails() {
-        // The unusually large alignment keeps this reusable reservation
-        // distinct from ranges used by concurrently running allocator tests.
         let layout = Layout::from_size_align(4 << 20, 1 << 26).unwrap();
-        let dirty = allocate(layout);
+        let request = Request::new(layout).unwrap();
+        let mut backend = crate::backend::snmalloc::ranges::OwnedBackend::new();
+        let dirty = backend.allocate(request.size()) as *mut u8;
         if dirty.is_null() {
             std::alloc::handle_alloc_error(layout);
         } else {
             // SAFETY: This checked, live allocation owns every byte in the layout.
             unsafe { dirty.write_bytes(0x5a, layout.size()) };
         }
-        crate::backend::snmalloc::hal::fail_next(crate::backend::snmalloc::hal::Failure::Decommit);
-        // SAFETY: The initialized allocation is uniquely owned and retired once.
-        unsafe { deallocate(dirty) };
-        let retained = allocate(layout);
+        // SAFETY: The owned backend supplied this live range, and this test retires it once.
+        unsafe { backend.deallocate(dirty.addr(), request.size(), |_, _| false) };
+        let retained = backend.allocate(request.size()) as *mut u8;
         if retained.is_null() {
             std::alloc::handle_alloc_error(layout);
         }
         assert_eq!(retained, dirty);
-        // SAFETY: The allocation is live again. Its first cache line may have
-        // been used for intrusive return linkage; the remaining bytes are ours.
-        let start = unsafe { retained.add(64) };
-        // SAFETY: This live range covers exactly the payload after that line.
-        let payload = unsafe { std::slice::from_raw_parts(start, layout.size() - 64) };
+        // SAFETY: The exact range is live again after its failed discard.
+        let payload = unsafe { std::slice::from_raw_parts(retained, layout.size()) };
         assert!(payload.iter().all(|&byte| byte == 0x5a));
-        crate::backend::snmalloc::hal::fail_next(crate::backend::snmalloc::hal::Failure::Decommit);
-        // SAFETY: No payload access remains when this live range is retired.
-        unsafe { deallocate(retained) };
-        let cleared = allocate_zeroed(layout);
+        // SAFETY: No payload access remains when this owned range is retired.
+        unsafe { backend.deallocate(retained.addr(), request.size(), |_, _| false) };
+        let cleared = allocate_zeroed_with(layout, |_| backend.allocate(request.size()) as *mut u8);
         if cleared.is_null() {
             std::alloc::handle_alloc_error(layout);
         }
@@ -683,8 +692,9 @@ mod tests {
         // the complete layout even though both discard operations failed.
         let payload = unsafe { std::slice::from_raw_parts(cleared, layout.size()) };
         assert!(payload.iter().all(|&byte| byte == 0));
-        // SAFETY: This test owns the cleared range and retires it exactly once.
-        unsafe { deallocate(cleared) };
+        // SAFETY: This test-owned backend supplied the cleared range and retires it once.
+        unsafe { backend.deallocate(cleared.addr(), request.size(), |_, _| false) };
+        backend.release();
     }
 
     #[test]
@@ -712,30 +722,7 @@ mod tests {
         }
         let mut rows = crate::backend::snmalloc::observation::OwnerBuffer::new(inventory_capacity(pool.count)).unwrap();
         let mut budget = 1;
-        let total = pool.count as u64;
-        let mut address = pool.all;
-        let mut complete = true;
-        while address != 0 && !rows.full() {
-            // SAFETY: This owned pool contains persistent, inactive owners.
-            let owner = unsafe { &*(address as *const Owner) };
-            // SAFETY: The owned pool excludes all owner access during capture.
-            let generation = unsafe { owner.observation().generation() };
-            // SAFETY: The owned owner is inactive and its core is exclusively test-owned.
-            let mut state = unsafe { (&*owner.core_ptr()).observe(&mut budget) };
-            state.generation = generation;
-            state.round = 1;
-            state.captured_nanos = 1;
-            rows.push(&seismograph_rallocator::native::Owner {
-                id: address as u64,
-                generation,
-                leased: false,
-                source: seismograph_rallocator::native::ObservationSource::IdleInspection,
-                observation: Some(state),
-            });
-            // SAFETY: Registration linkage is immutable for this owned pool.
-            address = unsafe { owner.observation().next() };
-            complete = address == 0;
-        }
+        let (total, complete) = inventory_from_pool(&pool, &mut budget, 1, 1, &mut rows);
         assert_eq!(total, 2);
         assert!(complete);
         let observations = rows.as_slice().iter().map(|owner| owner.observation.unwrap()).collect::<Vec<_>>();

@@ -14,7 +14,9 @@ use std::path::Path;
 use seismograph_protocol::Error;
 use seismograph_protocol::discovery::Directory;
 use seismograph_protocol::io::MonitorIo;
-use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor, MonitorEndpoint};
+use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor, MonitorEndpoint, MonitorOwner};
+use seismograph_protocol::testing::internal::windows;
+use seismograph_protocol::transport::{Connection, Listener};
 use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -40,6 +42,70 @@ fn scoped_native_registry_uses_production_acl_creation_and_exact_discovery() {
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].path(), directory.path());
     assert_eq!(directory.descriptors().unwrap().count(), 0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native token and named-pipe access checks use Windows FFI")]
+fn pipe_and_directory_reject_a_token_without_the_allowed_identities() {
+    let temporary = tempfile::tempdir().unwrap();
+    let io = MonitorIo::new_native_in(temporary.path().to_owned());
+    let owner = io.current_owner().unwrap();
+    let directory = Directory::current(&io).unwrap();
+    let instance_id = InstanceId::from_bytes([1; 16]);
+    let descriptor = MonitorDescriptor {
+        name: "windows-restricted-token".into(),
+        instance: None,
+        endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, io.process_id(), instance_id),
+        owner: owner.clone(),
+        process_id: io.process_id(),
+        instance_id,
+    };
+    let _listener = Listener::bind(&io, &descriptor).unwrap();
+    let _restricted = windows::impersonate_without_allowed_identities(&owner).unwrap();
+    assert_eq!(
+        Connection::connect(&io, &descriptor, std::time::Duration::from_secs(1))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        windows::open_directory(directory.path(), &owner).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native registry ACL calls use Windows FFI")]
+fn unsafe_registry_permissions_and_owner_types_are_rejected() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("monitor");
+    let owner = MonitorIo::new_native_in(temporary.path().to_owned()).current_owner().unwrap();
+    windows::create_untrusted_directory(&path, &owner).unwrap();
+    assert_eq!(
+        windows::open_directory(&path, &owner).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+
+    let ordinary = temporary.path().join("ordinary");
+    windows::create_directory(&ordinary, &owner).unwrap();
+    assert_eq!(
+        windows::open_directory(&ordinary, &MonitorOwner::UnixUser(1001))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native registry ACL inheritance uses Windows FFI")]
+fn safe_inherited_user_permissions_do_not_require_reprovisioning() {
+    let temporary = tempfile::tempdir().unwrap();
+    let owner = MonitorIo::new_native_in(temporary.path().to_owned()).current_owner().unwrap();
+    let parent = temporary.path().join("application");
+    windows::create_directory(&parent, &owner).unwrap();
+    let child = parent.join("monitor");
+    fs::create_dir(&child).unwrap();
+    windows::open_directory(&child, &owner).unwrap();
 }
 
 #[test]

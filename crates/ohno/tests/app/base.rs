@@ -3,7 +3,7 @@
 
 //! Tests for `AppError` methods.
 
-use ohno::{AppError, EnrichableExt, assert_error_message};
+use ohno::{AppError, EnrichableExt};
 
 #[test]
 fn source_none() {
@@ -52,7 +52,7 @@ fn debug_equal_to_display() {
 fn as_std_error_ref() {
     let app_err = AppError::new("an error occurred");
     let std_err: &dyn std::error::Error = app_err.as_ref();
-    assert_error_message!(std_err, "an error occurred");
+    testing::assert_error_message!(std_err, "an error occurred");
 }
 
 #[test]
