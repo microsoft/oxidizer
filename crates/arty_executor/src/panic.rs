@@ -7,6 +7,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 /// A panic captured while executing or disposing an executor task.
 pub type TaskPanicPayload = Box<dyn Any + Send + 'static>;
 
+/// Aborts the process after consecutive payload destructor panics exhaust the retry limit.
+#[cold]
+#[cfg_attr(coverage_nightly, coverage(off))] // Immediately aborts the process, so in-process coverage cannot observe it.
+fn abort_after_disposal_limit(panic: TaskPanicPayload) -> ! {
+    // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "Immediately followed by std::process::abort(), which terminates the process without unwinding or running Drop on panic.")]
+    std::mem::forget(panic);
+    std::process::abort()
+}
+
 /// Drops a captured task panic without allowing its destructor to unwind.
 ///
 /// Cancellation and result delivery sometimes discard a panic payload. A payload
@@ -14,17 +23,13 @@ pub type TaskPanicPayload = Box<dyn Any + Send + 'static>;
 /// payload. It aborts the process after a limited number of consecutive destructor
 /// panics. The limit prevents an endless replacement chain during executor cleanup.
 pub fn discard_task_panic_payload(panic: TaskPanicPayload) {
-    discard_task_panic_payload_with(panic, |panic| {
-        // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "Immediately followed by std::process::abort(), which terminates the process without unwinding or running Drop on panic.")]
-        std::mem::forget(panic);
-        std::process::abort()
-    });
+    discard_task_panic_payload_with(panic, abort_after_disposal_limit);
 }
 
 /// The largest consecutive panic-payload replacement chain the executor can dispose.
 const MAX_DISPOSAL_ATTEMPTS: usize = 32;
 
-fn discard_task_panic_payload_with(mut panic: TaskPanicPayload, abort: impl FnOnce(TaskPanicPayload)) {
+fn discard_task_panic_payload_with<AbortResult>(mut panic: TaskPanicPayload, abort: impl FnOnce(TaskPanicPayload) -> AbortResult) {
     for _ in 0..MAX_DISPOSAL_ATTEMPTS {
         match catch_unwind(AssertUnwindSafe(|| drop(panic))) {
             Ok(()) => return,
