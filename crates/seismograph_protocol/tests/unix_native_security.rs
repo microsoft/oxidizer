@@ -3,7 +3,7 @@
 
 //! Native Unix registry, descriptor, and socket security.
 
-#![cfg(all(unix, feature = "test-util", not(miri)))]
+#![cfg(all(unix, feature = "test-util"))]
 
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};

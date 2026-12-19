@@ -223,7 +223,6 @@ mod refresh_paths {
         run_refresh(primary, fallback, InsertPolicy::always(), 1);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn do_refresh_already_in_flight_returns_early() {
         let fallback = MockCache::new();

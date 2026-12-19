@@ -85,6 +85,8 @@ Native tests and `cargo careful` retain every original input.
 
 The `rest_over_grpc` descriptor-building integration tests check safe build-time
 code generation. They run natively and under `cargo careful`, not Miri.
+Its `resolver_rejects_unknown_imports` test is also excluded because it checks
+pure-Rust `GoogleFileResolver` validation and has no unsafe implementation path.
 
 A crate does not become dispensable merely because its own source forbids
 `unsafe`. Consumer tests remain under Miri when they provide a distinct route
@@ -123,15 +125,20 @@ The following package-level exclusions are intentional:
 
 - Code-generation and benchmark orchestration packages are covered through
   generated code in consuming crates or by native process-level tests.
+  `metabench_macros` is excluded because its consumer fixtures install benchmark
+  global allocators whose Windows teardown does not have a Miri-safe path.
 - `cachet` and `ohno` contain no runtime `unsafe` code. Their behavioral suites
   run natively and under `cargo careful`; their dependencies retain their own
   Miri coverage.
 - `seismograph_cli` and `seismograph_runtime` are safe integration layers over
   `seismograph`. The unsafe recorder and snapshot implementations remain in the
   Miri-selected `seismograph` package.
-- `rest_over_grpc` keeps its runtime transcoding tests under Miri, but omits
-  build-time descriptor and code-generation unit tests. The build half is safe
-  Rust and remains covered by native tests and `cargo careful`.
+- `rest_over_grpc` keeps its runtime transcoding tests and fast pure build-time
+  unit tests under Miri, including path, decode-error, accessor, resolver,
+  binding, and token checks. It ignores slow in-memory `protox::Compiler`,
+  OpenAPI schema generation, and code-generation tests per test. Those
+  build-time tests are safe Rust and remain covered by native tests and
+  `cargo careful`.
 - `rallocator` provides Rust snmalloc and mimalloc backends for Windows x64/ARM64 MSVC, Linux
   x64/AArch64 with 4-KiB kernel pages, and macOS 14.4+ on x64/native ARM64
   with 4/16-KiB pages respectively. Darwin reclamation is lazy.

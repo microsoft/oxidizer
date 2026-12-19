@@ -74,10 +74,21 @@ fn piece_by_piece() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)] // Miri runtime scales with memory access size, so this takes forever.
 fn large_content_survives_trip() {
-    const SIZE_10MB: usize = 10 * 1024 * 1024;
+    const SIZE_10MB: usize = if cfg!(miri) { 65_536 + 257 } else { 10 * 1024 * 1024 };
 
+    #[cfg(miri)]
+    let pattern = {
+        // Bulk initialization keeps the interpreted setup bounded. Sentinels
+        // check the bytes on both sides of the physical block boundary and tail.
+        let mut pattern = vec![0x5a_u8; SIZE_10MB];
+        pattern[0] = 0x11;
+        pattern[65_535] = 0x22;
+        pattern[65_536] = 0x33;
+        pattern[SIZE_10MB - 1] = 0x44;
+        pattern
+    };
+    #[cfg(not(miri))]
     let pattern = testing::repeating_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
 
     let memory = GlobalPool::new();
@@ -94,12 +105,29 @@ fn large_content_survives_trip() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)] // Miri runtime scales with memory access size, so this takes forever.
 fn two_large_views_different_patterns() {
-    const SIZE_10MB: usize = 10 * 1024 * 1024;
+    const SIZE_10MB: usize = if cfg!(miri) { 65_536 + 257 } else { 10 * 1024 * 1024 };
 
+    #[cfg(miri)]
+    let (pattern1, pattern2) = {
+        // Distinct bulk patterns and sentinels prove that simultaneous views
+        // remain independent across the physical block boundary.
+        let mut first = vec![0x3c_u8; SIZE_10MB];
+        let mut second = vec![0xc3_u8; SIZE_10MB];
+        first[0] = 0x01;
+        first[65_535] = 0x02;
+        first[65_536] = 0x03;
+        first[SIZE_10MB - 1] = 0x04;
+        second[0] = 0xf1;
+        second[65_535] = 0xf2;
+        second[65_536] = 0xf3;
+        second[SIZE_10MB - 1] = 0xf4;
+        (first, second)
+    };
+    #[cfg(not(miri))]
     let pattern1 = testing::repeating_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
 
+    #[cfg(not(miri))]
     let pattern2 = testing::repeating_reverse_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
 
     let memory = GlobalPool::new();

@@ -378,9 +378,10 @@ mod fetch_and_promote_tests {
     /// permanently stuck in the `in_flight` set. Without an RAII guard, the
     /// `finish_refresh` call is skipped on panic, blocking all future refreshes
     /// for that key.
-    // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
-    // feature unification (tokio `net`), which is unsupported under Miri.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        all(miri, windows),
+        ignore = "Tokio runtime initialization opens Windows IOCP; native and cargo careful runs cover panic cleanup for spawned refresh tasks"
+    )]
     #[tokio::test]
     async fn panic_in_refresh_does_not_leave_key_stuck_in_flight() {
         let primary = MockCache::<String, i32>::new();

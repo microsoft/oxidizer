@@ -723,7 +723,7 @@ fn block_on_is_rejected_inside_a_job_of_a_third_party_pool() {
         Runtime::builder()
             .monitor(MonitorPolicy::disabled())
             .thread_pool(WithBlocking {
-                workers: ThreadPool::new(),
+                workers: ThreadPool::new().async_workers(0),
                 execute: BlockingTask::run,
             })
             .build()
@@ -1085,7 +1085,7 @@ impl Drop for ForwardWhenDropped {
 fn a_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
     let runtime = Runtime::builder()
         .thread_pool(ForwardWhenDropped {
-            blocking: ThreadPool::new(),
+            blocking: ThreadPool::new().async_workers(0),
             jobs: Mutex::new(Vec::new()),
         })
         .build()
@@ -1101,14 +1101,14 @@ fn a_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "the unmonitored variant covers this cancellation under Miri; the native and cargo careful suites run this test"
+    ignore = "Miri cannot call the platform security and path APIs used by the monitor; native and cargo careful cover monitored forwarding"
 )]
 fn a_monitored_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
     // With monitoring, the job carries the context of the forwarding pool to the `ThreadPool`.
     let runtime = Runtime::builder()
         .monitor(MonitorPolicy::enabled())
         .thread_pool(ForwardWhenDropped {
-            blocking: ThreadPool::new(),
+            blocking: ThreadPool::new().async_workers(0),
             jobs: Mutex::new(Vec::new()),
         })
         .build()
@@ -1297,7 +1297,11 @@ fn a_thread_pool_pins_each_async_worker_and_the_worker_records_its_memory_region
     assert_eq!(attached_node, numa_node(0));
 }
 
-#[cfg(all(target_os = "linux", not(miri)))]
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    miri,
+    ignore = "processor-affinity queries require native Linux OS integration; native Linux tests and cargo careful cover blocking-thread pinning"
+)]
 #[test]
 fn blocking_threads_do_not_inherit_the_affinity_of_a_pinned_worker() {
     use many_cpus::SystemHardware;

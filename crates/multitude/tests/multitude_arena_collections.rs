@@ -376,22 +376,29 @@ fn oversized_failures_return_errors_without_initialization() {
 
 #[test]
 fn utf16_lossy_growth_errors_include_odd_trailing_unit() {
-    let invalid = [0xd800_u16; 400];
+    // The compact input still spans initial capacity and replacement growth.
+    let unit_count = if cfg!(miri) { 40 } else { 400 };
+    let invalid = std::vec![0xd800_u16; unit_count];
     for family in 0..5 {
         let arena = Arena::builder().byte_budget(512).with_capacity(512).build();
+        // A 512-byte chunk with 400 filler bytes leaves enough room for the
+        // initial reservation and valid prefix. The odd trailing unit then
+        // needs replacement growth that does not fit in the remainder.
+        #[cfg(miri)]
+        let _filler = arena.alloc_slice_copy(std::vec![0_u8; 400]);
         let result = match family {
-            0 => arena.try_alloc_string_from_utf16_lossy(invalid),
-            1 => arena.try_alloc_string_from_utf16le_lossy(invalid.into_iter().flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
-            2 => arena.try_alloc_string_from_utf16be_lossy(invalid.into_iter().flat_map(u16::to_be_bytes).collect::<Vec<_>>()),
+            0 => arena.try_alloc_string_from_utf16_lossy(&invalid),
+            1 => arena.try_alloc_string_from_utf16le_lossy(invalid.iter().copied().flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
+            2 => arena.try_alloc_string_from_utf16be_lossy(invalid.iter().copied().flat_map(u16::to_be_bytes).collect::<Vec<_>>()),
             3 => arena.try_alloc_string_from_utf16le_lossy(
-                [0x0041_u16; 400]
+                std::vec![0x0041_u16; unit_count]
                     .into_iter()
                     .flat_map(u16::to_le_bytes)
                     .chain([0xff])
                     .collect::<Vec<_>>(),
             ),
             _ => arena.try_alloc_string_from_utf16be_lossy(
-                [0x0041_u16; 400]
+                std::vec![0x0041_u16; unit_count]
                     .into_iter()
                     .flat_map(u16::to_be_bytes)
                     .chain([0xff])
@@ -522,8 +529,19 @@ fn allocator_failures_do_not_panic_or_run_initializers() {
     expect_error(arena.try_alloc_slice_copy([7_u8; 9000]));
     expect_error(arena.try_alloc_slice_clone([7_u8; 9000]));
     expect_error(arena.try_alloc_str_box("a".repeat(9000)));
-    let expansion_arena = Arena::new_in(common::FailingAllocator::new(1));
-    expect_error(expansion_arena.try_alloc_string_from_utf8_lossy([0xff; 5000]));
+    #[cfg(not(miri))]
+    {
+        let expansion_arena = Arena::new_in(common::FailingAllocator::new(1));
+        expect_error(expansion_arena.try_alloc_string_from_utf8_lossy([0xff; 5000]));
+    }
+    #[cfg(miri)]
+    {
+        let expansion_arena = Arena::builder_in(common::FailingAllocator::new(1)).with_capacity(512).build();
+        // The filler leaves room for the input reservation. Invalid bytes then
+        // need their larger replacement encoding and require a failed refill.
+        let _filler = expansion_arena.alloc_slice_copy([0_u8; 400]);
+        expect_error(expansion_arena.try_alloc_string_from_utf8_lossy([0xff; 40]));
+    }
 }
 
 #[test]
@@ -542,11 +560,36 @@ fn all_slice_paths_keep_values_lengths_and_ownership() {
         } else {
             Arena::new_in(tracker.clone())
         };
+        #[cfg(not(miri))]
         let expected: Vec<u32> = (0..len).map(|index| u32::try_from(index * 7 + 3).unwrap()).collect();
-        assert_eq!(&*arena.alloc_slice_copy(&expected), &expected);
-        assert_eq!(&*arena.alloc_slice_clone(&expected), &expected);
-        assert_eq!(&*arena.alloc_slice_fill_with(len, |index| expected[index]), &expected);
-        assert_eq!(&*arena.alloc_slice_fill_iter(expected.iter().copied()), &expected);
+        #[cfg(miri)]
+        let expected = {
+            // Repeated storage avoids constructing and decoding a second long
+            // sequence while sentinels still identify every copied region.
+            let mut expected = std::vec![17_u32; len];
+            if len > 0 {
+                expected[0] = 3;
+            }
+            if len > 1 {
+                expected[len / 2] = 29;
+                expected[len - 1] = 31;
+            }
+            expected
+        };
+        let assert_values = |actual: &[u32]| {
+            assert_eq!(actual.len(), len);
+            if cfg!(miri) && len > 64 {
+                assert_eq!(actual[0], expected[0]);
+                assert_eq!(actual[len / 2], expected[len / 2]);
+                assert_eq!(actual[len - 1], expected[len - 1]);
+            } else {
+                assert_eq!(actual, expected);
+            }
+        };
+        assert_values(&arena.alloc_slice_copy(&expected));
+        assert_values(&arena.alloc_slice_clone(&expected));
+        assert_values(&arena.alloc_slice_fill_with(len, |index| expected[index]));
+        assert_values(&arena.alloc_slice_fill_iter(expected.iter().copied()));
         let boxed = arena.alloc_slice_copy_box(&expected);
         let arc = arena.alloc_slice_copy_arc(&expected);
         let rc = arena.alloc_slice_copy_rc(&expected);
@@ -568,8 +611,7 @@ fn all_slice_paths_keep_values_lengths_and_ownership() {
             &*iter_arc,
             &*iter_rc,
         ] {
-            assert_eq!(actual.len(), len);
-            assert_eq!(actual, expected);
+            assert_values(actual);
         }
     }
     assert_eq!(tracker.live_chunks(), 0);
@@ -641,9 +683,16 @@ fn zeroed_and_uninitialized_storage() {
         }
         for slots in [&*refs, &*boxed, &*arc, &*rc] {
             assert_eq!(slots.len(), len);
-            for slot in slots {
-                // SAFETY: all slots were zero-filled; zero is a valid u64.
-                assert_eq!(unsafe { slot.assume_init() }, 0);
+            if cfg!(miri) && len > 64 {
+                for index in [0, len / 2, len - 1] {
+                    // SAFETY: all slots were zero-filled; zero is a valid u64.
+                    assert_eq!(unsafe { slots[index].assume_init() }, 0);
+                }
+            } else {
+                for slot in slots {
+                    // SAFETY: all slots were zero-filled; zero is a valid u64.
+                    assert_eq!(unsafe { slot.assume_init() }, 0);
+                }
             }
         }
     }
@@ -926,7 +975,32 @@ fn dst_metadata_layouts_and_lifetimes() {
         } else {
             Arena::new_in(tracker.clone())
         };
+        #[cfg(not(miri))]
         let source: Vec<u64> = (0..len).map(|index| u64::try_from(index + 17).unwrap()).collect();
+        #[cfg(miri)]
+        let source = {
+            // Bulk initialization avoids a redundant source-building loop;
+            // sentinels cover each raw-copy region.
+            let mut source = std::vec![23_u64; len];
+            if len > 0 {
+                source[0] = 17;
+            }
+            if len > 1 {
+                source[len / 2] = 29;
+                source[len - 1] = 31;
+            }
+            source
+        };
+        let assert_values = |actual: &[u64]| {
+            assert_eq!(actual.len(), len);
+            if cfg!(miri) && len > 3 {
+                assert_eq!(actual[0], source[0]);
+                assert_eq!(actual[len / 2], source[len / 2]);
+                assert_eq!(actual[len - 1], source[len - 1]);
+            } else {
+                assert_eq!(actual, source);
+            }
+        };
         let layout = Layout::array::<u64>(len).unwrap();
         let initialize = |ptr: *mut [u64]| {
             // SAFETY: each caller below supplies the exact slice layout and metadata.
@@ -946,9 +1020,9 @@ fn dst_metadata_layouts_and_lifetimes() {
         let scalar = unsafe { arena.alloc_dst_box::<u64>(Layout::new::<u64>(), (), initialize_scalar) };
         drop(arena);
         assert_eq!(*scalar, 913);
-        assert_eq!(&*boxed, source);
-        assert_eq!(&*rc, source);
-        assert_eq!(&*arc, source);
+        assert_values(&boxed);
+        assert_values(&rc);
+        assert_values(&arc);
     }
     assert_eq!(tracker.live_chunks(), 0);
     assert_eq!(tracker.live_bytes(), 0);

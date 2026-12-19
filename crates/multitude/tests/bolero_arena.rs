@@ -3,9 +3,8 @@
 
 //! Lifecycle and panic-safety property tests.
 //!
-//! Miri excludes this binary because Bolero corpus replay requires filesystem
-//! access; dedicated tests cover the underlying unsafe paths under Miri.
-#![cfg(not(miri))]
+//! Fixed scripts cover the unsafe lifecycle paths under Miri, while native
+//! Bolero campaigns retain corpus replay.
 
 use multitude_testing as common;
 
@@ -622,6 +621,10 @@ mod bolero_lifecycle {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns and fixed lifecycle scripts cover this target"
+    )]
     fn lifecycle_invariants() {
         bolero::check!().with_type::<Vec<Op>>().for_each(|ops: &Vec<Op>| {
             run_ops(ops);
@@ -631,6 +634,10 @@ mod bolero_lifecycle {
     /// LIFO drop pattern: rewrite every `idx` to 0 so drops always pop
     /// the head, exercising stack-discipline ordering.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns and fixed LIFO scripts cover this target"
+    )]
     fn lifecycle_invariants_lifo_drops() {
         bolero::check!().with_type::<Vec<Op>>().for_each(|ops: &Vec<Op>| {
             let normalized: Vec<Op> = ops
@@ -666,6 +673,10 @@ mod bolero_lifecycle {
     /// Inject `Op::Reset` between every operation to stress the
     /// eviction + cache-pop interleavings.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns and fixed reset scripts cover this target"
+    )]
     fn lifecycle_invariants_interleaved_reset() {
         bolero::check!().with_type::<Vec<Op>>().for_each(|ops: &Vec<Op>| {
             let mut interleaved = Vec::with_capacity(ops.len() * 2);
@@ -675,6 +686,47 @@ mod bolero_lifecycle {
             }
             run_ops(&interleaved);
         });
+    }
+
+    #[test]
+    fn fixed_lifecycle_invariants_run_under_miri() {
+        run_ops(&[
+            Op::AllocBox(1),
+            Op::AllocArc(2),
+            Op::CloneArc { idx: 0 },
+            Op::DropBox { idx: 0 },
+            Op::DropArc { idx: 0 },
+            Op::AllocZstBox,
+            Op::AllocAlignedArc,
+            Op::BuildVecBox { count: 3, payload: 9 },
+            Op::BuildStringBox { len: 8 },
+        ]);
+    }
+
+    #[test]
+    fn fixed_lifo_drops_run_under_miri() {
+        run_ops(&[
+            Op::AllocBox(1),
+            Op::AllocBox(2),
+            Op::DropBox { idx: 0 },
+            Op::DropBox { idx: 0 },
+            Op::AllocArc(3),
+            Op::CloneArc { idx: 0 },
+            Op::DropArc { idx: 0 },
+            Op::DropArc { idx: 0 },
+        ]);
+    }
+
+    #[test]
+    fn fixed_interleaved_reset_run_under_miri() {
+        run_ops(&[
+            Op::AllocBox(1),
+            Op::Reset,
+            Op::AllocArc(2),
+            Op::Reset,
+            Op::DropArc { idx: 0 },
+            Op::BuildVecArc { count: 2, payload: 4 },
+        ]);
     }
 }
 
@@ -697,6 +749,10 @@ mod bolero_budget {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns cover this target"
+    )]
     fn bounded_budget_exhaustion_and_recovery() {
         bolero::check!().with_type::<Vec<BudgetOp>>().for_each(|ops: &Vec<BudgetOp>| {
             let mut arena = Arena::builder().max_normal_alloc(4096).byte_budget(24 * 1024).build();
@@ -735,6 +791,10 @@ mod bolero_budget {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns cover this target"
+    )]
     fn bounded_local_budget_exhaustion_and_recovery() {
         bolero::check!().with_type::<Vec<BudgetOp>>().for_each(|ops: &Vec<BudgetOp>| {
             let mut arena = LocalArena::builder().max_normal_alloc(4096).byte_budget(24 * 1024).build();
@@ -903,6 +963,10 @@ mod bolero_allocator_resize {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns cover this target"
+    )]
     fn generated_interleaved_resizes_preserve_allocations() {
         bolero::check!().with_type::<Vec<ResizeOp>>().for_each(|ops: &Vec<ResizeOp>| {
             run_resize_ops(&Arena::new(), ops);
@@ -1039,6 +1103,10 @@ mod bolero_vector_edits {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns cover this target"
+    )]
     fn generated_drain_and_splice_match_std_vec() {
         bolero::check!().with_type::<Vec<EditOp>>().for_each(|ops: &Vec<EditOp>| {
             run_edits!(Arena::new(), ops);
@@ -1233,9 +1301,32 @@ mod bolero_panic_safety {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns and fixed panic scripts cover this target"
+    )]
     fn panic_safety_invariants() {
         bolero::check!().with_type::<Vec<Op>>().for_each(|ops: &Vec<Op>| {
             run_ops(ops);
         });
+    }
+
+    #[test]
+    fn fixed_panic_safety_invariants_run_under_miri() {
+        run_ops(&[
+            Op::FillWithPanic {
+                len: 4,
+                panic_at: 2,
+                payload: 1,
+            },
+            Op::CloneSlicePanic {
+                len: 4,
+                panic_at: 2,
+                payload: 2,
+            },
+            Op::FillWithOk { len: 3, payload: 3 },
+            Op::AllocBox(4),
+            Op::Reset,
+        ]);
     }
 }

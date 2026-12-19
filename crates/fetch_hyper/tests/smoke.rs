@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyspawn::Spawner;
 use bytes::Bytes;
 use fetch_hyper::HyperTransportBuilder;
-use fetch_options::{RequestFilter, TransportOptions};
+use fetch_options::{PoolIndex, RequestFilter, TransportOptions};
 use fetch_tls::TlsBackend;
 use http::{Method, StatusCode, Version};
 use http_extensions::{HttpBodyBuilder, HttpRequestBuilder, Result};
@@ -58,6 +58,23 @@ fn options(versions: &[Version]) -> TransportOptions {
     options
 }
 
+#[test]
+fn builder_debug_is_nonempty() {
+    let builder = HyperTransportBuilder::new(
+        TokioConnector,
+        Spawner::new_tokio(None),
+        test_clock(),
+        HttpBodyBuilder::new_fake(),
+        options(&[]),
+        Sink::noop(),
+    )
+    .pool_index(PoolIndex::new(1));
+
+    let rendered = format!("{builder:?}");
+
+    assert!(!rendered.is_empty());
+}
+
 async fn serve(body: impl Into<Bytes>) -> MockServer {
     serve_with(ResponseTemplate::new(200).set_body_bytes(body.into().to_vec())).await
 }
@@ -74,7 +91,10 @@ async fn serve_with(response: impl wiremock::Respond + 'static) -> MockServer {
     mock_server
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[tokio::test]
 async fn real_http_request_succeeds() {
     let handler = HyperTransportBuilder::new(
@@ -101,7 +121,10 @@ async fn real_http_request_succeeds() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[tokio::test]
 async fn https_only_filter_rejects_http_request() {
     // No explicit `request_filter` override: defaults to `RequestFilter::Https`.
@@ -131,7 +154,10 @@ async fn https_only_filter_rejects_http_request() {
     assert!(error.message().contains("https required but URI was not https"));
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[tokio::test]
 async fn http2_only_rejected_when_server_negotiates_http1() {
     // Wiremock speaks plain HTTP/1.1. The client advertises only HTTP/2 and
@@ -169,7 +195,10 @@ async fn http2_only_rejected_when_server_negotiates_http1() {
     );
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[tokio::test]
 async fn http2_only_with_single_supported_version_uses_prior_knowledge() {
     // A single supported version of HTTP/2 triggers
@@ -203,7 +232,10 @@ async fn http2_only_with_single_supported_version_uses_prior_knowledge() {
     assert_eq!(response.version(), Version::HTTP_2);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[tokio::test]
 async fn single_http1_version_does_not_enable_http2_only() {
     // Builder sees a single supported version of HTTP/1.1. Since the version
@@ -235,7 +267,10 @@ async fn single_http1_version_does_not_enable_http2_only() {
     assert_eq!(response.version(), Version::HTTP_11);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[tokio::test]
 async fn zero_lifetime_poisons_connection_after_request() {
     // ConnectionLifetime::Fixed(ZERO) makes every connection expired by the

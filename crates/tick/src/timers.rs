@@ -203,7 +203,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native tests cover allocation counts; timer boundaries retain direct Miri coverage"
+        ignore = "native global allocation counting is unavailable under Miri; native and cargo careful retain counts while timer boundaries run under Miri"
     )]
     fn future_only_timer_advance_does_not_allocate_split_storage() {
         let now = crate::ClockControl::new().to_clock().instant();

@@ -140,7 +140,7 @@ impl LateWorkers {
     }
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use seismograph_protocol::io::{IoOperation, MonitorIo};

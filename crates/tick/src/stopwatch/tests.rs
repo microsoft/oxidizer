@@ -35,8 +35,15 @@ fn coarse_stopwatch_tracks_running_state() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "coarse stopwatch restart depends on real-time Instant::now() or OS clock advancement"
+)]
 fn coarse_start_and_restart_preserve_lifecycle_invariants() {
-    let existing = crate::coarse_time::Timestamp::for_test(Duration::MAX);
+    // The sentinel is far beyond any plausible system uptime on direct-duration
+    // Windows/Linux backends, but is small enough to add to Instant::now() without
+    // overflowing on macOS/Miri.
+    let existing = crate::coarse_time::Timestamp::for_test(Duration::from_secs(u64::from(u32::MAX)));
     let mut stopwatch = Stopwatch {
         source: StopwatchSource::Coarse {
             started_at: Some(existing),

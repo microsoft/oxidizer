@@ -3,7 +3,7 @@
 
 //! Public native monitor handshake, capture, and shutdown behavior.
 
-#![cfg(all(feature = "test-util", not(miri)))]
+#![cfg(feature = "test-util")]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
 
@@ -21,6 +21,10 @@ use seismograph_protocol::transport::Connection;
 use seismograph_protocol::{read_response, write_request};
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "native filesystem registry discovery and local IPC require kernel resources; native and cargo careful retain monitor transport coverage"
+)]
 fn ordinary_native_startup_initializes_and_discovers_its_own_registry() {
     #[cfg(unix)]
     let temporary = {
@@ -78,6 +82,10 @@ fn ordinary_native_startup_initializes_and_discovers_its_own_registry() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "native endpoint publication and local IPC require kernel filesystem and pipe/socket resources; native and cargo careful retain monitor transport coverage"
+)]
 fn monitor_publishes_a_native_endpoint_and_returns_unchanged_snapshot_data() {
     let monitor = Monitor::builder().isolated().name("worker").instance("one").start().unwrap();
     let descriptor = monitor.descriptor();
@@ -131,6 +139,10 @@ fn monitor_publishes_a_native_endpoint_and_returns_unchanged_snapshot_data() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the stalled native handshake requires kernel socket or pipe cancellation; native and cargo careful retain monitor shutdown coverage"
+)]
 fn dropping_a_monitor_cancels_a_client_stalled_mid_handshake() {
     let monitor = Monitor::builder().isolated().name("worker").start().unwrap();
     let mut connection = Connection::connect(

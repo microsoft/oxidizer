@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use seismograph::recorder::event::EventKind;
-use seismograph::recorder::{Configuration, Policy};
+use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use seismograph::snapshot::SnapshotOptions;
 use seismograph_runtime::snapshot::RuntimeState;
 
@@ -13,15 +13,24 @@ struct RecorderGuard;
 
 impl RecorderGuard {
     fn new() -> Self {
-        seismograph::recorder(Configuration::default());
+        seismograph::recorder(recorder_configuration());
         Self
     }
 }
 
 impl Drop for RecorderGuard {
     fn drop(&mut self) {
-        seismograph::recorder(Configuration::default());
+        seismograph::recorder(recorder_configuration());
     }
+}
+
+fn recorder_configuration() -> Configuration {
+    Configuration::default().event_capacity_per_thread(if cfg!(miri) {
+        // Sixty-four entries retain every lifecycle transition in these tests.
+        EventBufferCapacity::new(64)
+    } else {
+        EventBufferCapacity::default()
+    })
 }
 
 fn runtime(name: &str) -> Runtime {
@@ -34,11 +43,8 @@ fn runtime(name: &str) -> Runtime {
 }
 
 fn events(runtime: seismograph::recorder::runtime::RuntimeId) -> Vec<seismograph::recorder::event::Event> {
-    let bytes = seismograph::snapshot(SnapshotOptions::default()).unwrap();
-    seismograph::snapshot::decode(bytes.as_bytes())
+    seismograph::recorder::all_thread_events()
         .unwrap()
-        .events
-        .events
         .into_iter()
         .filter(|event| event.runtime().is_some_and(|payload| payload.runtime_id == runtime))
         .collect()
@@ -92,7 +98,7 @@ fn disabled_monitoring_registers_no_runtime() {
 fn newly_recorded_async_tasks_emit_the_complete_lifecycle() {
     let _monitoring = super::TEST_LOCK.lock().unwrap();
     let _recording = RecorderGuard::new();
-    seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+    seismograph::recorder(recorder_configuration().runtime_tasks(Policy::enabled()));
     let runtime = runtime("complete-lifecycle");
     let runtime_id = runtime.monitoring().id();
 
@@ -114,7 +120,7 @@ fn newly_recorded_async_tasks_emit_the_complete_lifecycle() {
 fn blocking_tasks_use_the_execution_worker_for_terminal_events() {
     let _monitoring = super::TEST_LOCK.lock().unwrap();
     let _recording = RecorderGuard::new();
-    seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+    seismograph::recorder(recorder_configuration().runtime_tasks(Policy::enabled()));
     let runtime = runtime("blocking-lifecycle");
     let runtime_id = runtime.monitoring().id();
 

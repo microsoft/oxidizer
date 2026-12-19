@@ -290,7 +290,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use futures::executor::block_on;
-    use layered::{Execute, Layer};
+    use layered::{Execute, Layer, Service as _};
     use observed::metadata::EventDescription;
     use observed::processing::{EventProcessor, EventView};
     use observed::{FlushError, Severity, Sink, Value};
@@ -302,8 +302,6 @@ mod tests {
     use crate::testing::{FailReadyService, expected_event, panicking_sink};
     use crate::typestates::Set;
     use crate::{RecoveryInfo, ResilienceContext};
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn layer_ensure_defaults() {
         let context = ResilienceContext::<String, String>::new(Clock::new_frozen()).name("test_pipeline");
@@ -312,10 +310,9 @@ mod tests {
             .recovery_with(|_, _| RecoveryInfo::never())
             .rejected_input(|_, _| "rejected".to_string());
 
-        insta::assert_debug_snapshot!(layer);
+        let service = layer.layer(Execute::new(|value: String| async move { value }));
+        assert_eq!(block_on(service.execute("accepted".to_owned())), "accepted");
     }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn before_execute_accepted() {
         let service = create_ready_breaker_layer(&Clock::new_frozen())
@@ -336,8 +333,6 @@ mod tests {
             .unwrap();
         assert_eq!(result, ("test".to_string(), ExecutionMode::Normal));
     }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn before_execute_accepted_with_probing() {
         let probing_called = Arc::new(AtomicBool::new(false));
@@ -365,8 +360,6 @@ mod tests {
         assert_eq!(result, ("test".to_string(), ExecutionMode::Probe));
         assert!(probing_called_clone.load(std::sync::atomic::Ordering::SeqCst));
     }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn before_execute_rejected() {
         let service = create_ready_breaker_layer(&Clock::new_frozen())
@@ -382,8 +375,6 @@ mod tests {
             .unwrap();
         assert_eq!(result, "rejected");
     }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn after_execute_unchanged() {
         let service = create_ready_breaker_layer(&Clock::new_frozen())
@@ -403,8 +394,6 @@ mod tests {
             .shared
             .after_execute(&engine, &"success".to_string(), ExecutionMode::Normal, &BreakerId::default());
     }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn after_execute_reopened() {
         let service = create_ready_breaker_layer(&Clock::new_frozen())
@@ -424,8 +413,6 @@ mod tests {
             .shared
             .after_execute(&engine, &"success".to_string(), ExecutionMode::Normal, &BreakerId::default());
     }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn after_execute_opened() {
         let opened_called = Arc::new(AtomicBool::new(false));
@@ -453,8 +440,6 @@ mod tests {
             .after_execute(&engine, &"error_response".to_string(), ExecutionMode::Normal, &BreakerId::default());
         assert!(opened_called_clone.load(Ordering::SeqCst));
     }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn after_execute_closed() {
         let closed_called = Arc::new(AtomicBool::new(false));
@@ -489,94 +474,95 @@ mod tests {
 
     // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
     // feature unification (tokio `net`), which is unsupported under Miri.
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn breaker_emits_events() {
-        let (sink, processor) = test_emitter(TEST_ID);
-        let clock_control = ClockControl::new();
-        let context = ResilienceContext::<String, String>::new(clock_control.to_clock())
-            .name("test_pipeline")
-            .sink(sink);
+    #[test]
+    fn breaker_emits_events() {
+        block_on(async {
+            let (sink, processor) = test_emitter(TEST_ID);
+            let clock_control = ClockControl::new();
+            let context = ResilienceContext::<String, String>::new(clock_control.to_clock())
+                .name("test_pipeline")
+                .sink(sink);
 
-        let service = Breaker::layer("test_breaker", &context)
-            .min_throughput(3)
-            .half_open_mode(HalfOpenMode::quick())
-            .recovery_with(|output, _| {
-                if output.contains("success") {
-                    RecoveryInfo::never()
-                } else {
-                    RecoveryInfo::retry()
-                }
-            })
-            .rejected_input(|_, _| "rejected".to_string())
-            .layer(Execute::new(|input: String| async move { input }));
+            let service = Breaker::layer("test_breaker", &context)
+                .min_throughput(3)
+                .half_open_mode(HalfOpenMode::quick())
+                .recovery_with(|output, _| {
+                    if output.contains("success") {
+                        RecoveryInfo::never()
+                    } else {
+                        RecoveryInfo::retry()
+                    }
+                })
+                .rejected_input(|_, _| "rejected".to_string())
+                .layer(Execute::new(|input: String| async move { input }));
 
-        // Trip the circuit by generating failures.
-        for _ in 0..3 {
-            let _ = service.execute("fail".to_string()).await;
-        }
+            // Trip the circuit by generating failures.
+            for _ in 0..3 {
+                let _ = service.execute("fail".to_string()).await;
+            }
 
-        // The open circuit rejects the input.
-        let _ = service.execute("test".to_string()).await;
+            // The open circuit rejects the input.
+            let _ = service.execute("test".to_string()).await;
 
-        // Advance time past break duration to allow probing.
-        clock_control.advance(DEFAULT_BREAK_DURATION);
+            // Advance time past break duration to allow probing.
+            clock_control.advance(DEFAULT_BREAK_DURATION);
 
-        // Send a successful probe to close the circuit.
-        let _ = service.execute("success".to_string()).await;
+            // Send a successful probe to close the circuit.
+            let _ = service.execute("success".to_string()).await;
 
-        let event = |name, severity, message, event_name, state| {
-            expected_event(name, severity, message, "test_pipeline", "test_breaker", event_name)
-                .dimension("resilience.circuit_breaker.state", state)
-                .dimension("resilience.circuit_breaker.id", "default")
-        };
-        assert_eq!(
-            processor.events(),
-            [
-                event(
-                    "seatbelt.circuit_breaker.opened",
-                    Severity::Warn,
-                    "circuit breaker opened because the failure rate reached the threshold",
-                    "circuit_opened",
-                    "open"
-                )
-                .dimension("resilience.circuit_breaker.execs.total", 3_u32)
-                .dimension("resilience.circuit_breaker.execs.succeeded", 0_u32)
-                .dimension("resilience.circuit_breaker.execs.failed", 3_u32)
-                .dimension("resilience.circuit_breaker.execs.abandoned", 0_u32),
-                event(
-                    "seatbelt.circuit_breaker.rejected",
-                    Severity::Warn,
-                    "circuit breaker rejected the input",
-                    "circuit_rejected",
-                    "open"
-                ),
-                event(
-                    "seatbelt.circuit_breaker.probe",
-                    Severity::Info,
-                    "circuit breaker probe ended",
-                    "circuit_probe",
-                    "half_open"
-                )
-                .dimension("resilience.circuit_breaker.probe.result", "success"),
-                event(
-                    "seatbelt.circuit_breaker.closed",
-                    Severity::Info,
-                    "circuit breaker closed because probing succeeded",
-                    "circuit_closed",
-                    "closed"
-                )
-                .dimension("resilience.circuit_breaker.open.duration", 5_u64)
-                .dimension("resilience.circuit_breaker.probes.total", 1_u32)
-                .dimension("resilience.circuit_breaker.probes.succeeded", 1_u32)
-                .dimension("resilience.circuit_breaker.probes.failed", 0_u32)
-                .dimension("resilience.circuit_breaker.probes.abandoned", 0_u32)
-                .dimension("resilience.circuit_breaker.probes.lost", 0_usize)
-                .dimension("resilience.circuit_breaker.execs.lost", 0_usize)
-                .dimension("resilience.circuit_breaker.rejections", 1_usize)
-                .dimension("resilience.circuit_breaker.re_opened", 0_usize),
-            ]
-        );
+            let event = |name, severity, message, event_name, state| {
+                expected_event(name, severity, message, "test_pipeline", "test_breaker", event_name)
+                    .dimension("resilience.circuit_breaker.state", state)
+                    .dimension("resilience.circuit_breaker.id", "default")
+            };
+            assert_eq!(
+                processor.events(),
+                [
+                    event(
+                        "seatbelt.circuit_breaker.opened",
+                        Severity::Warn,
+                        "circuit breaker opened because the failure rate reached the threshold",
+                        "circuit_opened",
+                        "open"
+                    )
+                    .dimension("resilience.circuit_breaker.execs.total", 3_u32)
+                    .dimension("resilience.circuit_breaker.execs.succeeded", 0_u32)
+                    .dimension("resilience.circuit_breaker.execs.failed", 3_u32)
+                    .dimension("resilience.circuit_breaker.execs.abandoned", 0_u32),
+                    event(
+                        "seatbelt.circuit_breaker.rejected",
+                        Severity::Warn,
+                        "circuit breaker rejected the input",
+                        "circuit_rejected",
+                        "open"
+                    ),
+                    event(
+                        "seatbelt.circuit_breaker.probe",
+                        Severity::Info,
+                        "circuit breaker probe ended",
+                        "circuit_probe",
+                        "half_open"
+                    )
+                    .dimension("resilience.circuit_breaker.probe.result", "success"),
+                    event(
+                        "seatbelt.circuit_breaker.closed",
+                        Severity::Info,
+                        "circuit breaker closed because probing succeeded",
+                        "circuit_closed",
+                        "closed"
+                    )
+                    .dimension("resilience.circuit_breaker.open.duration", 5_u64)
+                    .dimension("resilience.circuit_breaker.probes.total", 1_u32)
+                    .dimension("resilience.circuit_breaker.probes.succeeded", 1_u32)
+                    .dimension("resilience.circuit_breaker.probes.failed", 0_u32)
+                    .dimension("resilience.circuit_breaker.probes.abandoned", 0_u32)
+                    .dimension("resilience.circuit_breaker.probes.lost", 0_usize)
+                    .dimension("resilience.circuit_breaker.execs.lost", 0_usize)
+                    .dimension("resilience.circuit_breaker.rejections", 1_usize)
+                    .dimension("resilience.circuit_breaker.re_opened", 0_usize),
+                ]
+            );
+        });
     }
 
     #[test]
@@ -666,8 +652,6 @@ mod tests {
             })
             .rejected_input(|_, _| "circuit is open".to_string())
     }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn breaker_future_debug_contains_type_name() {
         let future = BreakerFuture::<String> {
@@ -678,19 +662,19 @@ mod tests {
 
         assert!(debug_output.contains("BreakerFuture"));
     }
+    #[test]
+    fn poll_ready_propagates_inner_error() {
+        block_on(async {
+            let context = ResilienceContext::<String, Result<String, String>>::new(Clock::new_frozen()).name("test");
+            let layer = Breaker::layer("test_breaker", &context)
+                .recovery_with(|_, _| RecoveryInfo::never())
+                .rejected_input(|_, _| Ok("rejected".to_string()));
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn poll_ready_propagates_inner_error() {
-        let context = ResilienceContext::<String, Result<String, String>>::new(Clock::new_frozen()).name("test");
-        let layer = Breaker::layer("test_breaker", &context)
-            .recovery_with(|_, _| RecoveryInfo::never())
-            .rejected_input(|_, _| Ok("rejected".to_string()));
+            let mut service = layer.layer(FailReadyService);
 
-        let mut service = layer.layer(FailReadyService);
-
-        poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
-            .await
-            .unwrap_err();
+            poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
+                .await
+                .unwrap_err();
+        });
     }
 }

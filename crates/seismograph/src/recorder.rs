@@ -45,7 +45,7 @@ use thread::{ThreadId, ThreadLog};
 #[cfg(not(miri))]
 const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = 65_536;
 #[cfg(miri)]
-const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = 128;
+const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = 64;
 const MIN_EVENT_CAPACITY_PER_THREAD: usize = 64;
 const MAX_EVENT_CAPACITY_PER_THREAD: usize = 1_048_576;
 const INVALID_EVENT_BUFFER_CAPACITY: &str = "event buffer capacity must be a power of two between 64 and 1048576";
@@ -882,10 +882,22 @@ fn snapshot_from_recorders(session: u64, recorder: *mut ThreadRecorder) -> Optio
     snapshot_from_recorders_until(session, recorder, wait_deadline()).ok().flatten()
 }
 
-fn snapshot_from_recorders_until(
+fn snapshot_from_recorders_until(session: u64, recorder: *mut ThreadRecorder, deadline: Instant) -> Result<Option<Events>, crate::Error> {
+    snapshot_from_recorders_until_with(session, recorder, deadline, ThreadRecorder::snapshot_until)
+}
+
+/// Captures all recorders without consuming any retained event ring.
+#[cfg(any(test, feature = "test-util"))]
+fn inspect_from_recorders_until(session: u64, recorder: *mut ThreadRecorder, deadline: Instant) -> Result<Option<Events>, crate::Error> {
+    snapshot_from_recorders_until_with(session, recorder, deadline, ThreadRecorder::inspect_until)
+}
+
+/// Captures recorder snapshots by using the supplied non-consuming or releasing path.
+fn snapshot_from_recorders_until_with(
     session: u64,
     mut recorder: *mut ThreadRecorder,
     deadline: Instant,
+    snapshot_recorder: impl Fn(&ThreadRecorder, Instant) -> Option<ThreadSnapshot>,
 ) -> Result<Option<Events>, crate::Error> {
     if recorder.is_null() {
         return Ok(None);
@@ -899,8 +911,7 @@ fn snapshot_from_recorders_until(
         // SAFETY: published recorders are retained for process lifetime.
         let current = unsafe { &*recorder };
         if current.session.load(Ordering::Acquire) == session {
-            let thread = current
-                .snapshot_until(deadline)
+            let thread = snapshot_recorder(current, deadline)
                 .ok_or_else(|| crate::Error::new("seismograph snapshot timed out waiting for an event recorder"))?;
             snapshot.total_events = snapshot.total_events.saturating_add(thread.log.total_events);
             snapshot.lost_events = snapshot.lost_events.saturating_add(thread.log.lost_events);
@@ -952,6 +963,38 @@ pub fn thread_id() -> ThreadId {
 #[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
 pub fn current_thread_events() -> Result<Vec<Event>, crate::Error> {
     current_thread_events_until(wait_deadline())
+}
+
+/// Returns retained events from active and exited threads without encoding a snapshot.
+///
+/// The call retains every event ring for later observations.
+///
+/// # Errors
+///
+/// Returns an error if a recorder cannot be captured before the recorder deadline.
+#[cfg(any(test, feature = "test-util"))]
+#[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
+pub fn all_thread_events() -> Result<Vec<Event>, crate::Error> {
+    all_thread_events_until(wait_deadline())
+}
+
+/// Captures all events before the supplied recorder deadline.
+#[cfg(any(test, feature = "test-util"))]
+fn all_thread_events_until(deadline: Instant) -> Result<Vec<Event>, crate::Error> {
+    Ok(inspect_all_thread_events_until(deadline)?.map_or_else(Vec::new, |events| events.events))
+}
+
+/// Captures events before the supplied deadline without releasing retained rings from exited threads.
+#[cfg(any(test, feature = "test-util"))]
+fn inspect_all_thread_events_until(deadline: Instant) -> Result<Option<Events>, crate::Error> {
+    let _suppression = SuppressionGuard::enter();
+    let _configuration = ConfigurationLock::acquire_until_or_error(deadline, "seismograph snapshot timed out waiting for configuration")?;
+    let session = LAST_SESSION.load(Ordering::Acquire);
+    // #[gamma::skip(cond.always_false, reason = "without a configured session every recorder event set is empty, so scanning the process-lifetime recorder list produces the same contractual result")]
+    if session == 0 {
+        return Ok(None);
+    }
+    inspect_from_recorders_until(session, RECORDERS.load(Ordering::Acquire), deadline)
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -1138,6 +1181,17 @@ impl ThreadRecorder {
     }
 
     fn snapshot_until(&self, deadline: Instant) -> Option<ThreadSnapshot> {
+        self.snapshot_until_with(deadline, true)
+    }
+
+    /// Captures this recorder without releasing a retained ring after inspection.
+    #[cfg(any(test, feature = "test-util"))]
+    fn inspect_until(&self, deadline: Instant) -> Option<ThreadSnapshot> {
+        self.snapshot_until_with(deadline, false)
+    }
+
+    /// Captures the recorder and optionally releases a retired ring after reading it.
+    fn snapshot_until_with(&self, deadline: Instant, release_retired: bool) -> Option<ThreadSnapshot> {
         let _ring = self.ring_lock_until(deadline)?;
         let total_events = self.write_index.load(Ordering::Acquire);
         let Some(ring) = self.ring() else {
@@ -1162,7 +1216,9 @@ impl ThreadRecorder {
             },
             events,
         };
-        self.schedule_retired_snapshot_release();
+        if release_retired {
+            self.schedule_retired_snapshot_release();
+        }
         Some(snapshot)
     }
 
@@ -1990,7 +2046,7 @@ fn capture_platform_stack(frames: &mut [u64]) -> usize {
     })
 }
 
-#[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), any(not(miri), test)))]
 const UNIX_STACK_SKIP: usize = 4;
 
 #[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
@@ -2003,7 +2059,7 @@ fn capture_platform_stack(frames: &mut [u64]) -> usize {
     copy_unix_stack_frames(frames, &addresses, count)
 }
 
-#[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), any(not(miri), test)))]
 fn copy_unix_stack_frames(frames: &mut [u64], addresses: &[usize; MAX_STACK_FRAMES + UNIX_STACK_SKIP], count: libc::c_int) -> usize {
     let count = usize::try_from(count).unwrap_or_default();
     let retained = count.saturating_sub(UNIX_STACK_SKIP).min(frames.len());
@@ -2016,7 +2072,7 @@ fn copy_unix_stack_frames(frames: &mut [u64], addresses: &[usize; MAX_STACK_FRAM
 #[cfg(any(miri, not(any(target_os = "windows", target_os = "linux", target_os = "macos"))))]
 use self::capture_unsupported_stack as capture_platform_stack;
 
-#[cfg(all(target_os = "windows", not(miri)))]
+#[cfg(all(target_os = "windows", any(not(miri), test)))]
 fn capture_windows_stack_with(frames: &mut [u64], capture: impl FnOnce(u32, u32, &mut [usize; MAX_STACK_FRAMES]) -> usize) -> usize {
     // #[gamma::skip(literal.int_increment, reason = "RtlCaptureStackBackTrace overwrites every address in its returned count and copy_captured_addresses never reads the unreported suffix")]
     let mut addresses = [0usize; MAX_STACK_FRAMES];
@@ -2036,12 +2092,12 @@ fn capture_unsupported_stack(frames: &mut [u64]) -> usize {
     0
 }
 
-#[cfg(all(target_os = "windows", not(miri)))]
+#[cfg(all(target_os = "windows", any(not(miri), test)))]
 fn windows_stack_capture_parameters(capacity: usize) -> (u32, u32) {
     (4, u32::try_from(capacity).expect("the fixed frame buffer fits in u32"))
 }
 
-#[cfg(all(target_os = "windows", not(miri)))]
+#[cfg(all(target_os = "windows", any(not(miri), test)))]
 fn copy_captured_addresses(frames: &mut [u64], addresses: [usize; MAX_STACK_FRAMES], count: usize) -> usize {
     for (destination, address) in frames.iter_mut().zip(addresses).take(count) {
         *destination = address as u64;
@@ -2052,7 +2108,7 @@ fn copy_captured_addresses(frames: &mut [u64], addresses: [usize; MAX_STACK_FRAM
 #[cfg(test)]
 mod tests {
     use std::ptr::NonNull;
-    use std::sync::Arc;
+    use std::sync::{Arc, Barrier};
 
     use super::{Policies as RecordingPolicies, Policy as RecordingPolicy, *};
     use crate::record;
@@ -2302,7 +2358,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(target_os = "windows", not(miri)))]
+    #[cfg(target_os = "windows")]
     fn windows_stack_capture_forwards_exact_skip_capacity_and_reported_count_without_native_capture() {
         for count in [0, 1, MAX_STACK_FRAMES] {
             let mut frames = [u64::MAX; MAX_STACK_FRAMES];
@@ -2322,7 +2378,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn unix_stack_capture_discards_internal_frames_and_respects_the_destination() {
         let addresses = std::array::from_fn(|index| 20 + index);
         for (count, expected_count, expected) in [(-1, 0, [0, 0]), (3, 0, [0, 0]), (5, 1, [24, 0]), (7, 2, [24, 25])] {
@@ -2443,7 +2499,7 @@ mod tests {
         assert_eq!(captured_addresses(frames, 2), [Address::new(17), Address::new(23)]);
     }
 
-    #[cfg(all(target_os = "windows", not(miri)))]
+    #[cfg(target_os = "windows")]
     #[test]
     fn windows_stack_arguments_and_copy_count_are_exact_without_unwinding() {
         let mut addresses = [99; MAX_STACK_FRAMES];
@@ -2590,6 +2646,46 @@ mod tests {
         recorder.session.store(1, Ordering::Release);
         let events = try_snapshot_until(crate::snapshot::EventBufferDisposition::Retain, || io.instant()).unwrap();
         assert!(events.is_some());
+    }
+
+    #[test]
+    fn all_thread_events_propagates_configuration_timeout() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let _configuration = ConfigurationLock::acquire();
+        let error = all_thread_events_until(Instant::now()).unwrap_err().to_string();
+        assert!(error.contains("configuration"));
+        assert!(error.contains("timed out"));
+    }
+
+    #[test]
+    fn all_thread_events_is_empty_when_no_session_exists() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let _restore = RecorderPolicyRestore::capture();
+        let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
+        LAST_SESSION.store(0, Ordering::Release);
+        assert!(all_thread_events_until(io.instant()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn all_thread_events_includes_events_from_the_first_session() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let _restore = RecorderPolicyRestore::capture();
+        let owner = OwnedRecorder::new();
+        let recorder = owner.recorder;
+        let _head = RecorderHeadRestore::install(recorder);
+        let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
+        assert!(recorder.record(
+            1,
+            EventBufferCapacity::new(64),
+            &Record::object(EventKind::MutexAccess, ObjectId::new(23)),
+            None,
+            [0; MAX_STACK_FRAMES],
+            0,
+        ));
+        LAST_SESSION.store(1, Ordering::Release);
+        let events = all_thread_events_until(io.instant()).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].object_id(), Some(ObjectId::new(23)));
     }
 
     #[test]
@@ -3498,6 +3594,8 @@ mod tests {
 
     #[test]
     fn activity_read_cannot_cross_a_clear_session_boundary() {
+        static RESET_ATTEMPTED: AtomicBool = AtomicBool::new(false);
+
         let _test = TEST_LOCK.lock().unwrap();
         configure(timeout_configuration());
         clear_buffers().unwrap();
@@ -3505,16 +3603,61 @@ mod tests {
             Some(Record::object(EventKind::MutexAccess, ObjectId::new(1)))
         });
         let before = try_activity().unwrap();
+        let reader_ready = Arc::new(Barrier::new(2));
+        let reader_start = Arc::new(Barrier::new(2));
+        let reset_ready = Arc::new(Barrier::new(2));
+        let reset_start = Arc::new(Barrier::new(2));
+        let reader = std::thread::spawn({
+            let reader_ready = Arc::clone(&reader_ready);
+            let reader_start = Arc::clone(&reader_start);
+            move || {
+                reader_ready.wait();
+                reader_start.wait();
+                try_activity().unwrap()
+            }
+        });
+        RESET_ATTEMPTED.store(false, Ordering::Release);
+        let reset = std::thread::spawn({
+            let reset_ready = Arc::clone(&reset_ready);
+            let reset_start = Arc::clone(&reset_start);
+            move || {
+                reset_ready.wait();
+                reset_start.wait();
+                TEST_RECORDER_PAUSE.set(Some(TestRecorderPause {
+                    spin: || {
+                        RESET_ATTEMPTED.store(true, Ordering::Release);
+                        std::hint::spin_loop();
+                    },
+                    yield_now: || {
+                        RESET_ATTEMPTED.store(true, Ordering::Release);
+                        std::thread::yield_now();
+                    },
+                }));
+                clear_buffers()
+            }
+        });
+        // Both workers reach their start gates before either recorder deadline
+        // begins, so virtual time cannot expire a reader during thread creation.
+        reader_ready.wait();
+        reset_ready.wait();
         // SAFETY: this thread owns the process-lifetime recorder.
         let recorder = unsafe { &*local_recorder() };
         let ring = recorder.ring_lock();
-        let reader = std::thread::spawn(|| try_activity().unwrap());
+        reader_start.wait();
         testing::execute_or_terminate_process(|| {
-            while !CONFIGURATION_LOCKED.load(Ordering::Acquire) {
+            while !CONFIGURATION_LOCKED.load(Ordering::Acquire) && !reader.is_finished() {
                 std::thread::yield_now();
             }
         });
-        let reset = std::thread::spawn(clear_buffers);
+        reset_start.wait();
+        testing::execute_or_terminate_process(|| {
+            while !RESET_ATTEMPTED.load(Ordering::Acquire) && !reset.is_finished() {
+                std::thread::yield_now();
+            }
+        });
+        // Releasing the ring lets the reader complete its old-session snapshot.
+        // The reset has already contended on the configuration lock, so it
+        // cannot acquire that lock until the reader releases it.
         drop(ring);
         let observed = reader.join().unwrap();
         reset.join().unwrap().unwrap();
@@ -3835,7 +3978,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "monitor"))]
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn monitor_reports_busy_statistics_and_recovers_on_the_same_connection() {
         use seismograph_protocol::message::{Request, Response};
@@ -3863,7 +4005,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "monitor"))]
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn monitor_rejects_configuration_changes_while_locked_without_changing_policies() {
         use seismograph_protocol::message::{RecordingConfiguration, Request, Response};
@@ -4185,7 +4326,10 @@ mod tests {
         configure(Configuration::default());
     }
 
-    #[cfg(not(miri))]
+    #[cfg_attr(
+        miri,
+        ignore = "native platform stack capture supplies the real frames; native and cargo careful retain this backtrace override check"
+    )]
     #[test]
     fn runtime_events_can_override_global_backtrace_capture() {
         let _test = TEST_LOCK.lock().unwrap();
@@ -4253,7 +4397,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "statistical sampling stress test requires native execution")]
     fn object_sampling_selects_approximately_one_in_x_objects() {
         let sampling = EventSampling::one_in(100).unwrap();
         let population = if cfg!(miri) { 4_096 } else { 65_536 };
@@ -4893,7 +5036,11 @@ mod tests {
         configure(Configuration::default());
     }
 
-    #[cfg(all(any(target_os = "windows", target_os = "linux", target_os = "macos"), not(miri)))]
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    #[cfg_attr(
+        miri,
+        ignore = "native platform stack-capture APIs supply real frames; native and cargo careful retain the integration check"
+    )]
     #[test]
     fn stack_capture_returns_real_frames_within_the_fixed_capacity() {
         let (frames, count) = capture_stack();
@@ -5060,6 +5207,41 @@ mod tests {
         assert_eq!(captured.events.len(), 1);
         assert!(released_bytes < retained_bytes);
         configure(Configuration::default());
+    }
+
+    #[test]
+    fn all_thread_events_preserves_retired_thread_events_across_inspections() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let _restore = RecorderPolicyRestore::capture();
+        configure(
+            Configuration::new()
+                .arc_dereferences(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
+        );
+        let _initial = snapshot(crate::snapshot::EventBufferDisposition::Release);
+        std::thread::spawn(|| {
+            record(EventClass::ArcDereference, || {
+                Some(Record::object(EventKind::ArcDeref, ObjectId::new(3)))
+            });
+        })
+        .join()
+        .unwrap();
+
+        let observed_ids = || {
+            all_thread_events()
+                .unwrap()
+                .iter()
+                .filter_map(Event::object_id)
+                .map(ObjectId::get)
+                .collect::<Vec<_>>()
+        };
+        let first = observed_ids();
+        let second = observed_ids();
+
+        assert_eq!(first, vec![3]);
+        assert_eq!(second, first);
+        configure(Configuration::default());
+        let _cleanup = snapshot(crate::snapshot::EventBufferDisposition::Release);
     }
 
     #[test]
