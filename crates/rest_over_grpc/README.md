@@ -153,10 +153,30 @@ mod rest {
 4. Implement the generated `tonic` server trait as usual, then wrap that
    implementation in the generated transcoder:
 
-```rust
-let service = rest_over_grpc::serving::RestService::new(LibraryApi)
+```text
+#[derive(Clone)]
+struct LibraryService;
+
+#[tonic::async_trait]
+impl library::library_server::Library for LibraryService {
+    async fn get_shelf(
+        &self,
+        request: tonic::Request<library::GetShelfRequest>,
+    ) -> Result<tonic::Response<library::Shelf>, tonic::Status> {
+        let shelf = request.into_inner().shelf;
+        Ok(tonic::Response::new(library::Shelf {
+            name: format!("shelves/{shelf}"),
+        }))
+    }
+}
+
+let bridge = library::__rest_over_grpc_bridge_Library::LibraryRestBridge::with_guard(
+    LibraryService,
+    authorize_rest_metadata,
+);
+let transcoder = rest::Transcoder::new(bridge);
+let service = rest_over_grpc::serving::RestService::new(transcoder)
     .with_max_body_bytes(1 << 20);
-let _ = service;
 ```
 
 `authorize_rest_metadata` is an application-provided guard that checks the
@@ -215,7 +235,7 @@ as an Axum fallback service.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_grpc">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbaduliE5XWvAbuZ_SUunyXUQb_BfKhaA2MMkbWAeuUfQwgLFhZIGCbnJlc3Rfb3Zlcl9ncnBjZTAuMy41
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbkcSxduyIYrobfbkrXRjqUEYb-6yJ4WVp8-YbOdC3Em_Khm9hZIGCbnJlc3Rfb3Zlcl9ncnBjZTAuMy41
  [__link0]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=handling::Status
  [__link1]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html#method.new
  [__link10]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=transcoding::Transcode::try_transcode

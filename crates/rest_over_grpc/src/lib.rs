@@ -147,28 +147,30 @@
 //! 4. Implement the generated `tonic` server trait as usual, then wrap that
 //!    implementation in the generated transcoder:
 //!
-//! ```
-//! # fn main() {
-//! # #[cfg(feature = "tower")] {
-//! # use rest_over_grpc::transcoding::{HttpResponse, Transcode, TranscodeResponse};
-//! # #[derive(Clone)]
-//! # struct LibraryApi;
-//! # impl Transcode for LibraryApi {
-//! #     fn try_transcode(
-//! #         &self,
-//! #         _method: &str,
-//! #         _target: &str,
-//! #         _headers: http::HeaderMap,
-//! #         _body: &[u8],
-//! #     ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
-//! #         async { Some(HttpResponse::ok_json(br#"{"name":"shelves/1"}"#.to_vec()).into()) }
-//! #     }
-//! # }
-//! let service = rest_over_grpc::serving::RestService::new(LibraryApi)
+//! ```text
+//! #[derive(Clone)]
+//! struct LibraryService;
+//!
+//! #[tonic::async_trait]
+//! impl library::library_server::Library for LibraryService {
+//!     async fn get_shelf(
+//!         &self,
+//!         request: tonic::Request<library::GetShelfRequest>,
+//!     ) -> Result<tonic::Response<library::Shelf>, tonic::Status> {
+//!         let shelf = request.into_inner().shelf;
+//!         Ok(tonic::Response::new(library::Shelf {
+//!             name: format!("shelves/{shelf}"),
+//!         }))
+//!     }
+//! }
+//!
+//! let bridge = library::__rest_over_grpc_bridge_Library::LibraryRestBridge::with_guard(
+//!     LibraryService,
+//!     authorize_rest_metadata,
+//! );
+//! let transcoder = rest::Transcoder::new(bridge);
+//! let service = rest_over_grpc::serving::RestService::new(transcoder)
 //!     .with_max_body_bytes(1 << 20);
-//! let _ = service;
-//! # }
-//! # }
 //! ```
 //!
 //! `authorize_rest_metadata` is an application-provided guard that checks the

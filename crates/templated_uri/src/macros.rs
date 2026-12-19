@@ -100,17 +100,20 @@ pub use templated_uri_macros::Raw;
 ///
 /// ```
 /// # use templated_uri::{Escape, EscapedString, templated};
+/// # use data_privacy::{classified, taxonomy};
+/// # #[taxonomy(org_id_taxonomy)]
+/// # enum OrgIdTaxonomy {
+/// #     /// Organizationally identifiable information.
+/// #     Oii,
+/// # }
+/// #[classified(OrgIdTaxonomy::Oii)]
 /// #[derive(Escape)]
 /// struct OrgId(EscapedString);
-/// # impl std::fmt::Display for OrgId {
-/// #     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-/// #         self.0.fmt(formatter)
-/// #     }
-/// # }
 ///
-/// #[templated(template = "/{org_id}/product/{product_id}", unredacted)]
+/// #[templated(template = "/{org_id}/product/{product_id}")]
 /// struct ProductPath {
-///     org_id: OrgId,             // Will be redacted
+///     org_id: OrgId, // Will be redacted
+///     #[unredacted]
 ///     product_id: EscapedString, // Will NOT be redacted
 /// }
 /// ```
