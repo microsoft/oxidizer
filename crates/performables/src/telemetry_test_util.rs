@@ -120,7 +120,8 @@ impl Drop for CaptureGuard {
 
 /// Observes an event on a test thread only when that thread has an active capture.
 pub(crate) fn observe(kind: SeismographEventKind, object: ObjectId, location: Option<&'static Location<'static>>) {
-    let capture = ACTIVE_CAPTURE.with(|active| active.borrow().clone());
+    // Late thread-local destructors can emit telemetry after ACTIVE_CAPTURE is destroyed.
+    let capture = ACTIVE_CAPTURE.try_with(|active| active.borrow().clone()).ok().flatten();
     if let Some(capture) = capture {
         capture
             .lock()
@@ -134,7 +135,8 @@ fn activate(events: Events) -> Option<Events> {
 }
 
 fn restore(previous: Option<Events>) {
-    ACTIVE_CAPTURE.with(|active| {
+    // Late thread-local destructors can emit telemetry after ACTIVE_CAPTURE is destroyed.
+    let _ = ACTIVE_CAPTURE.try_with(|active| {
         *active.borrow_mut() = previous;
     });
 }
