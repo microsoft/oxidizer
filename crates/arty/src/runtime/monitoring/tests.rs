@@ -51,7 +51,8 @@ fn events(runtime: seismograph::recorder::runtime::RuntimeId) -> Vec<seismograph
 }
 
 fn runtimes() -> Vec<seismograph_runtime::snapshot::Runtime> {
-    let decoded = seismograph::snapshot::capture(SnapshotOptions::default()).unwrap();
+    let bytes = seismograph::snapshot(SnapshotOptions::default()).unwrap();
+    let decoded = seismograph::snapshot::decode(bytes.as_bytes()).unwrap();
     let source = decoded
         .sources
         .iter()
