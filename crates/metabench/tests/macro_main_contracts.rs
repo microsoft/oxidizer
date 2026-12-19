@@ -6,6 +6,7 @@
 #![allow(dead_code, reason = "the fixture type-checks every target form without executing them")]
 
 mod contract {
+    use metabench as renamed_metabench;
     use renamed_metabench::__private::criterion::Criterion;
     use renamed_metabench::__private::gungraun::LibraryBenchmarkConfig;
 

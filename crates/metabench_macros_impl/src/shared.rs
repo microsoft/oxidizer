@@ -7,15 +7,19 @@ use quote::{format_ident, quote};
 use syn::{Error, Expr, ExprPath, Ident, Result};
 
 pub(super) fn metabench_path() -> Result<TokenStream> {
-    proc_macro_crate::crate_name("metabench")
-        .map(|found| match found {
-            FoundCrate::Itself => quote!(::metabench),
-            FoundCrate::Name(name) => {
-                let name = format_ident!("{name}");
-                quote!(::#name)
-            }
-        })
-        .map_err(|error| Error::new(Span::call_site(), error))
+    resolve_metabench_path(proc_macro_crate::crate_name("metabench"))
+}
+
+/// Converts Cargo crate discovery into the absolute path used by macro output.
+fn resolve_metabench_path(found: std::result::Result<FoundCrate, proc_macro_crate::Error>) -> Result<TokenStream> {
+    match found {
+        Ok(FoundCrate::Itself) => Ok(quote!(::metabench)),
+        Ok(FoundCrate::Name(name)) => {
+            let name = format_ident!("{name}");
+            Ok(quote!(::#name))
+        }
+        Err(error) => Err(Error::new(Span::call_site(), error)),
+    }
 }
 
 pub(super) fn parse_ident_value(value: &Expr, field: &str) -> Result<Ident> {
@@ -145,7 +149,32 @@ mod tests {
     use proc_macro2::TokenStream;
     use quote::quote;
 
-    use super::{MAX_FIELD_TOKENS, MAX_GROUP_DEPTH, native_ident, parse_ident_value, reject_if_too_complex, support_ident};
+    use super::{
+        MAX_FIELD_TOKENS, MAX_GROUP_DEPTH, native_ident, parse_ident_value, reject_if_too_complex, resolve_metabench_path, support_ident,
+    };
+
+    #[test]
+    fn metabench_path_uses_main_crate_name_for_itself() {
+        let path = resolve_metabench_path(Ok(proc_macro_crate::FoundCrate::Itself)).unwrap();
+
+        assert_eq!(path.to_string(), quote!(::metabench).to_string());
+    }
+
+    #[test]
+    fn metabench_path_uses_cargo_dependency_name() {
+        let path = resolve_metabench_path(Ok(proc_macro_crate::FoundCrate::Name("renamed_metabench".to_owned()))).unwrap();
+
+        assert_eq!(path.to_string(), quote!(::renamed_metabench).to_string());
+    }
+
+    #[test]
+    fn metabench_path_preserves_crate_discovery_error() {
+        let error = proc_macro_crate::Error::CargoManifestDirNotSet;
+        let expected = error.to_string();
+        let actual = resolve_metabench_path(Err(error)).unwrap_err();
+
+        assert_eq!(actual.to_string(), expected);
+    }
 
     #[test]
     fn complexity_exact_depth_and_separator_budgets() {

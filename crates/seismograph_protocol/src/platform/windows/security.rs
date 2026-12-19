@@ -2109,6 +2109,14 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "calls ConvertStringSecurityDescriptorToSecurityDescriptorW via Windows FFI")]
+    fn malformed_sddl_reports_an_error() {
+        let Err(_) = Attributes::from_sddl("not-sddl") else {
+            panic!("malformed SDDL must fail to construct security attributes");
+        };
+    }
+
+    #[test]
     fn directory_header_fields_fit_before_the_smallest_nonempty_name() {
         let name = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
         let length = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileNameLength);

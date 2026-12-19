@@ -30,6 +30,8 @@ enum ListenerInner {
     Mocked(crate::io::mock::Listener),
 }
 
+// The all-features configuration covers both listener backends.
+#[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Listener {
     /// Binds a new endpoint owned by the current user.
     ///
@@ -122,6 +124,8 @@ enum ConnectionInner {
     Mocked(crate::io::mock::Connection),
 }
 
+// The all-features configuration covers both connection backends.
+#[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Connection {
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn bytes_read(&self) -> usize {
@@ -274,6 +278,8 @@ impl Connection {
     }
 }
 
+// The all-features configuration covers both connection read backends.
+#[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Read for Connection {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.io.checkpoint(IoOperation::Read)?;
@@ -290,6 +296,8 @@ impl Read for Connection {
     }
 }
 
+// The all-features configuration covers both connection write backends.
+#[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Write for Connection {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.io.checkpoint(IoOperation::Write)?;

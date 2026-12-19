@@ -442,7 +442,7 @@ mod tests {
     use quote::{ToTokens, quote};
     use syn::{Expr, GenericArgument, Item, ItemFn, Stmt};
 
-    use super::{BenchmarkArguments, adapter_signature, expand_benchmark, partition_attributes};
+    use super::{BenchmarkArguments, adapter_signature, benchmark_with_resolver, expand_benchmark, partition_attributes};
 
     #[test]
     fn item_parse_errors_follow_successful_dependency_resolution() {
@@ -464,6 +464,22 @@ mod tests {
 
     fn compact(tokens: &proc_macro2::TokenStream) -> String {
         tokens.to_string().split_whitespace().collect()
+    }
+
+    #[test]
+    fn benchmark_expansion_uses_resolved_dependency_name() {
+        let output = benchmark_with_resolver(
+            quote!(IDENTITY, GROUP, "name"),
+            quote!(
+                fn workload() {}
+            ),
+            || Ok(quote!(::renamed_metabench)),
+        )
+        .unwrap();
+        let output = compact(&output);
+
+        assert!(output.contains("::renamed_metabench::BenchmarkIdentity"));
+        assert!(!output.contains("::metabench"));
     }
 
     fn expand(arguments: proc_macro2::TokenStream, function: proc_macro2::TokenStream) -> syn::Result<String> {

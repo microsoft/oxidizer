@@ -35,6 +35,7 @@ enum KnownFolder {
 }
 
 impl Drop for KnownFolder {
+    #[cfg_attr(coverage_nightly, coverage(off))]
     fn drop(&mut self) {
         match self {
             Self::Native(pointer) => {
@@ -134,6 +135,7 @@ fn registry_path(base: &Path) -> PathBuf {
     base.join("Seismograph").join("monitor")
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) fn current_directory(owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
     finish_current_directory(
         prepare_current_directory(owner, local_app_data, create_directory, open_directory),

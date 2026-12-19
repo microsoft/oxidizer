@@ -105,12 +105,7 @@ fn secure_directory(file: &File, uid: u32) -> io::Result<()> {
 }
 
 fn open_relative(directory: &File, path: &Path, flags: libc::c_int) -> io::Result<File> {
-    let name = CString::new(
-        path.file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "descriptor needs a file name"))?
-            .as_bytes(),
-    )
-    .map_err(|_error| io::Error::new(io::ErrorKind::InvalidInput, "descriptor file name contains a null byte"))?;
+    let name = descriptor_file_name(path)?;
     // SAFETY: directory is open, name is terminated, and the flags include exclusive
     // creation or no-follow reading. The resulting descriptor transfers to File.
     let fd = unsafe {
@@ -125,6 +120,13 @@ fn open_relative(directory: &File, path: &Path, flags: libc::c_int) -> io::Resul
         // SAFETY: openat returned a fresh owned descriptor.
         unsafe { File::from_raw_fd(fd) }
     })
+}
+
+fn descriptor_file_name(path: &Path) -> io::Result<CString> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "descriptor needs a file name"))?;
+    CString::new(name.as_bytes()).map_err(|_error| io::Error::new(io::ErrorKind::InvalidInput, "descriptor file name contains a null byte"))
 }
 
 fn own_descriptor<T>(fd: RawFd, last_error: impl FnOnce() -> io::Error, own: impl FnOnce(RawFd) -> T) -> io::Result<T> {
@@ -720,6 +722,7 @@ fn denied(message: &'static str) -> io::Error {
 
 /// Gives native integration tests controlled access to Unix socket operations.
 #[cfg(any(test, feature = "private-test-util"))]
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod private_test_util {
     use super::*;
 
@@ -793,6 +796,29 @@ pub(crate) mod private_test_util {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_creation_rejects_non_unix_owners_before_native_io() {
+        let error = create_directory(Path::new("unused"), &MonitorOwner::WindowsSid("S-1-5-18".into())).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn descriptor_paths_require_a_file_name_without_null_bytes() {
+        let error = descriptor_file_name(Path::new("/")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+
+        let error = descriptor_file_name(Path::new("/monitor\0")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn descriptor_paths_require_a_parent_directory() {
+        let error = descriptor_parent(Path::new("/")).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
 
     #[test]
     fn private_modes_reject_every_group_or_other_permission() {

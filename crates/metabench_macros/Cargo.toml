@@ -45,9 +45,6 @@ proc-macro = true
 [dependencies]
 metabench_macros_impl = { workspace = true }
 
-[dev-dependencies]
-renamed_metabench = { package = "metabench", path = "../metabench" }
-
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

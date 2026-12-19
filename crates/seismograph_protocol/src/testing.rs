@@ -331,6 +331,24 @@ pub mod internal {
             discovery::current_directory_in(runtime, temporary_root, owner).map(|directory| NativeRegistryDirectory { directory })
         }
 
+        /// Selects an isolated fallback through the environment-selection path.
+        ///
+        /// # Errors
+        ///
+        /// Returns native validation or creation failures.
+        pub fn current_directory_without_runtime(owner: &MonitorOwner) -> io::Result<NativeRegistryDirectory> {
+            discovery::current_directory_without_runtime(owner).map(|directory| NativeRegistryDirectory { directory })
+        }
+
+        /// Creates an isolated fallback registry beneath the host temporary root.
+        ///
+        /// # Errors
+        ///
+        /// Returns native root validation or creation failures.
+        pub fn fallback_directory(owner: &MonitorOwner) -> io::Result<NativeRegistryDirectory> {
+            discovery::fallback_directory(owner).map(|directory| NativeRegistryDirectory { directory })
+        }
+
         /// Creates a temporary registry beneath an explicit shared root.
         ///
         /// # Errors

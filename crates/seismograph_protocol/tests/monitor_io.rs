@@ -109,12 +109,18 @@ mod tests {
         }
         let io = MonitorIo::new_native_in(temporary.path().to_owned());
 
+        assert_eq!(io.current_exe().unwrap(), std::env::current_exe().unwrap());
         assert!(io.system_time() >= UNIX_EPOCH);
         let snapshot = temporary.path().join("snapshot.bin");
         io.write_snapshot(&snapshot, b"snapshot").unwrap();
         assert_eq!(fs::read(&snapshot).unwrap(), b"snapshot");
 
         let (directory, descriptor) = descriptor(&io);
+        let direct_path = directory.path().join(descriptor.file_name());
+        descriptor.write_file(&io, &direct_path).unwrap();
+        assert_eq!(MonitorDescriptor::read_file(&io, &direct_path).unwrap(), descriptor);
+        io.remove_descriptor(&direct_path).unwrap();
+
         let path = io.publish_descriptor(&directory, &descriptor).unwrap();
         assert_eq!(MonitorDescriptor::read_file(&io, &path).unwrap(), descriptor);
 

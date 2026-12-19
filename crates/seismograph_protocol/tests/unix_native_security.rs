@@ -22,6 +22,7 @@ use seismograph_protocol::testing::internal::unix;
 use seismograph_protocol::transport::{Connection, Listener};
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn scoped_native_registry_uses_secure_creation_and_exact_discovery() {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -44,6 +45,7 @@ fn scoped_native_registry_uses_secure_creation_and_exact_discovery() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_registry_and_socket_permissions_are_private() {
     let directory = seismograph_protocol::testing::Directory::new();
     assert_eq!(fs::metadata(directory.path()).unwrap().permissions().mode() & 0o777, 0o700);
@@ -55,6 +57,7 @@ fn native_registry_and_socket_permissions_are_private() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_listener_nonblocking_mode_round_trips() {
     let directory = seismograph_protocol::testing::Directory::new();
     let listener = Listener::bind(&MonitorIo::new_native(), &directory.descriptor()).unwrap();
@@ -64,6 +67,7 @@ fn native_listener_nonblocking_mode_round_trips() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_descriptor_redirection_and_permissions_are_rejected() {
     let directory = seismograph_protocol::testing::Directory::new();
     let io = MonitorIo::new_native();
@@ -108,6 +112,7 @@ fn native_descriptor_redirection_and_permissions_are_rejected() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_directory_open_rejects_symlinks_and_regular_files() {
     let directory = seismograph_protocol::testing::Directory::new();
     let owner = directory.descriptor().owner;
@@ -135,6 +140,7 @@ fn native_directory_open_rejects_symlinks_and_regular_files() {
 
 #[test]
 #[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_directory_securing_sets_private_permissions_and_reports_bad_descriptors() {
     use std::os::unix::fs::OpenOptionsExt as _;
 
@@ -162,6 +168,7 @@ fn native_directory_securing_sets_private_permissions_and_reports_bad_descriptor
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_inputs_and_server_identity_are_checked_before_use() {
     let directory = seismograph_protocol::testing::Directory::new();
     let descriptor = directory.descriptor();
@@ -240,6 +247,7 @@ fn native_inputs_and_server_identity_are_checked_before_use() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_connection_wait_returns_when_a_socket_is_ready() {
     let (ready, _peer) = UnixStream::pair().unwrap();
     unix::wait_connected(&ready, Instant::now() + Duration::from_secs(1)).unwrap();
@@ -250,6 +258,7 @@ fn native_connection_wait_returns_when_a_socket_is_ready() {
 
 #[test]
 #[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn saturated_native_backlog_waits_without_busy_spinning() {
     let temporary = tempfile::tempdir_in("/tmp").unwrap();
     let path = temporary.path().join("saturated.sock");
@@ -269,6 +278,7 @@ fn saturated_native_backlog_waits_without_busy_spinning() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_connecting_socket_and_listener_permissions_are_private() {
     let socket = unix::connecting_socket().unwrap();
     // SAFETY: the fresh socket owns a live descriptor and these fcntl queries take no pointer.
@@ -289,6 +299,7 @@ fn native_connecting_socket_and_listener_permissions_are_private() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn dropping_native_listener_preserves_a_replacement_socket() {
     let directory = seismograph_protocol::testing::Directory::new();
     let descriptor = directory.descriptor();
@@ -306,6 +317,7 @@ fn dropping_native_listener_preserves_a_replacement_socket() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn dropping_native_listener_preserves_socket_when_parent_is_replaced() {
     let fixture_root = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
@@ -338,6 +350,7 @@ fn dropping_native_listener_preserves_socket_when_parent_is_replaced() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_descriptor_and_socket_setup_preserve_bad_path_causes() {
     let directory = seismograph_protocol::testing::Directory::new();
     let descriptor = directory.descriptor();
@@ -374,6 +387,7 @@ fn native_descriptor_and_socket_setup_preserve_bad_path_causes() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_listener_bind_propagates_identity_and_permission_failures() {
     let directory = seismograph_protocol::testing::Directory::new();
     let descriptor = directory.descriptor();
@@ -388,6 +402,7 @@ fn native_listener_bind_propagates_identity_and_permission_failures() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_directory_open_rejects_redirection_and_descriptor_inheritance() {
     let directory = seismograph_protocol::testing::Directory::new();
     let owner = directory.descriptor().owner;
@@ -413,6 +428,7 @@ fn native_directory_open_rejects_redirection_and_descriptor_inheritance() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_descriptors_reject_wrong_parent_permissions() {
     let directory = seismograph_protocol::testing::Directory::new();
     let descriptor = directory.descriptor();
@@ -427,6 +443,7 @@ fn native_descriptors_reject_wrong_parent_permissions() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_runtime_and_temporary_directories_keep_security_boundaries() {
     let owner = MonitorIo::new_native().current_owner().unwrap();
     let runtime = tempfile::tempdir_in("/tmp").unwrap();
@@ -457,6 +474,7 @@ fn native_runtime_and_temporary_directories_keep_security_boundaries() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn missing_runtime_gets_distinct_private_temporary_registries() {
     let owner = MonitorIo::new_native().current_owner().unwrap();
     let first = unix::current_directory(None, Path::new("/tmp"), &owner).unwrap();
@@ -467,6 +485,27 @@ fn missing_runtime_gets_distinct_private_temporary_registries() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
+fn fallback_registry_paths_are_temporary_and_self_cleaning() {
+    let owner = MonitorIo::new_native().current_owner().unwrap();
+
+    let direct = unix::fallback_directory(&owner).unwrap();
+    let direct_path = direct.path().to_owned();
+    assert!(direct.is_temporary());
+    assert!(direct_path.exists());
+    drop(direct);
+    assert!(!direct_path.exists());
+
+    let selected = unix::current_directory_without_runtime(&owner).unwrap();
+    let selected_path = selected.path().to_owned();
+    assert!(selected.is_temporary());
+    assert!(selected_path.exists());
+    drop(selected);
+    assert!(!selected_path.exists());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn unusable_runtime_paths_fall_back_without_weakening_permissions() {
     let parent = tempfile::tempdir_in("/tmp").unwrap();
     let runtime = parent.path().join("long-runtime-name-".repeat(8));
@@ -491,6 +530,7 @@ fn unusable_runtime_paths_fall_back_without_weakening_permissions() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_discovery_rejects_untrusted_temporary_roots() {
     let temporary = tempfile::tempdir_in("/tmp").unwrap();
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o755)).unwrap();
@@ -500,6 +540,7 @@ fn native_discovery_rejects_untrusted_temporary_roots() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn temporary_registry_reports_setup_errors_without_using_the_directory() {
     let fixture = tempfile::tempdir_in("/tmp").unwrap();
     let owner = MonitorIo::new_native().current_owner().unwrap();
@@ -532,6 +573,7 @@ fn temporary_registry_reports_setup_errors_without_using_the_directory() {
 
 #[test]
 #[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn native_socket_table_open_and_read_errors_are_reported() {
     let temporary = tempfile::tempdir_in("/tmp").unwrap();
     let mut scan = unix::NativeDiscovery::default();
@@ -547,6 +589,7 @@ fn native_socket_table_open_and_read_errors_are_reported() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn runtime_and_temporary_scans_keep_valid_users_and_report_broken_roots() {
     let temporary = tempfile::tempdir_in("/tmp").unwrap();
     let root = temporary.path().join("runtime");
@@ -608,6 +651,7 @@ fn runtime_and_temporary_scans_keep_valid_users_and_report_broken_roots() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
 fn discovery_combines_fixture_roots_and_preserves_scan_errors() {
     let fixture = tempfile::tempdir_in("/tmp").unwrap();
     let owner = MonitorIo::new_native().current_owner().unwrap();
