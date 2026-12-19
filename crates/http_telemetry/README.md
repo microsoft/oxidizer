@@ -210,9 +210,9 @@ comes then. Methods that read a whole body, such as
 The middleware copies the bytes of a streamed body into room that it allocates from a
 [`BytesBuf`][__link26] when the first bytes arrive.
 The room holds the whole size limit, so a length that the other side declares does not decide how
-much memory the middleware uses. The middleware gives the room back when it drops the buffer. The
-pool keeps the memory that it hands out until the process ends, so it holds room for as many
-bodies as were once logged at the same time.
+much memory the middleware uses. The middleware releases the memory back to the global allocator
+when it drops the buffer; the global allocator’s retention policy determines when memory returns
+to the operating system.
 
 ### When the server middleware emits no event
 
@@ -356,7 +356,7 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbMJU1hJJxSx0bY_SDc3gBSmgbSnIl4_GbYFgbMnVBznVVZyBhZIeCaGJ5dGVzYnVmZjAuMTYuMYNpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMYJuaHR0cF90ZWxlbWV0cnllMC4zLjGCZ2xheWVyZWRmMC4zLjEygmhvYnNlcnZlZGYwLjMyLjGCbXRlbXBsYXRlZF91cmllMC44LjE
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbM7laMPsyI08bCRYctyLhUZQbprbxfu47ROYbhIRijCBbQAphZIeCaGJ5dGVzYnVmZjAuMTYuMYNpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMYJuaHR0cF90ZWxlbWV0cnllMC4zLjGCZ2xheWVyZWRmMC4zLjEygmhvYnNlcnZlZGYwLjMyLjGCbXRlbXBsYXRlZF91cmllMC44LjE
  [__link0]: https://crates.io/crates/observed/0.32.1
  [__link1]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes

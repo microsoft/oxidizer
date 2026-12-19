@@ -953,15 +953,10 @@ dependencies = [
  "bytes",
  "criterion",
  "gungraun",
- "libc",
- "new_zealand",
  "nm",
- "seismograph",
  "seismograph_io",
  "smallvec",
  "static_assertions",
- "testing_aids",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1004,7 +999,6 @@ dependencies = [
  "serde",
  "serial_test",
  "testing_aids",
- "thread_aware",
  "tick",
  "tokio",
  "tracing",

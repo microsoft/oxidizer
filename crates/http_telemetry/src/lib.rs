@@ -207,9 +207,9 @@
 //! The middleware copies the bytes of a streamed body into room that it allocates from a
 //! [`BytesBuf`](bytesbuf::BytesBuf) when the first bytes arrive.
 //! The room holds the whole size limit, so a length that the other side declares does not decide how
-//! much memory the middleware uses. The middleware gives the room back when it drops the buffer. The
-//! pool keeps the memory that it hands out until the process ends, so it holds room for as many
-//! bodies as were once logged at the same time.
+//! much memory the middleware uses. The middleware releases the memory back to the global allocator
+//! when it drops the buffer; the global allocator's retention policy determines when memory returns
+//! to the operating system.
 //!
 //! ## When the server middleware emits no event
 //!

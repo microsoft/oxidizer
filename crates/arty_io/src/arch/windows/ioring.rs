@@ -741,45 +741,10 @@ impl IoRingEngine {
         offset: u64,
         guard: MemoryGuard,
     ) -> io::Result<IoRingOpFuture> {
-        let op = IoRingOpState::acquire(guard);
-        let user_data = op.as_ptr().expose_provenance();
-        let handle_ref = IoRingHandleRef {
-            kind: IORING_REF_RAW,
-            handle: IoRingHandleRefUnion { handle },
-        };
-        let submit_res = {
-            let mut ring_guard = self.ring.lock();
-            if ring_guard.closed {
-                Err(io::Error::new(io::ErrorKind::BrokenPipe, "IoRing driver is shut down"))
-            } else {
-                // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE.
-                let build_hr = unsafe { (ring_guard.fns.build_read_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, user_data, 0) };
-                if build_hr < 0 {
-                    Err(io::Error::from_raw_os_error(build_hr))
-                } else {
-                    let mut submitted: u32 = 0;
-                    // SAFETY: Non-blocking `SubmitIoRing(0, 0)` submits SQE without blocking the worker thread.
-                    let sub_hr = unsafe { (ring_guard.fns.submit_io_ring)(ring_guard.ring, 0, 0, &raw mut submitted) };
-                    if sub_hr < 0 && submitted == 0 {
-                        Err(io::Error::from_raw_os_error(sub_hr))
-                    } else {
-                        ring_guard.in_flight.insert(user_data);
-                        Ok(())
-                    }
-                }
-            }
-        };
-        if let Err(e) = submit_res {
-            // SAFETY: Submission never entered the kernel; we are sole owner of `op`.
-            unsafe {
-                IoRingOpState::recycle_sole_owner(op);
-            }
-            return Err(e);
-        }
-        Ok(IoRingOpFuture {
-            op: Some(op),
-            engine: Arc::clone(self),
-            file_handle: handle.expose_provenance(),
+        self.submit_op(handle, guard, |ring_guard, handle_ref, user_data| {
+            // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE
+            // or `CloseIoRing` tears down the ring.
+            unsafe { (ring_guard.fns.build_read_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, user_data, 0) }
         })
     }
 
@@ -791,6 +756,27 @@ impl IoRingEngine {
         offset: u64,
         guard: MemoryGuard,
     ) -> io::Result<IoRingOpFuture> {
+        self.submit_op(handle, guard, |ring_guard, handle_ref, user_data| {
+            // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE
+            // or `CloseIoRing` tears down the ring.
+            unsafe { (ring_guard.fns.build_write_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, 0, user_data, 0) }
+        })
+    }
+
+    fn submit_op(
+        self: &Arc<Self>,
+        handle: HANDLE,
+        guard: MemoryGuard,
+        build_sqe: impl FnOnce(&RingGuard, IoRingHandleRef, usize) -> HResult,
+    ) -> io::Result<IoRingOpFuture> {
+        enum SubmitError {
+            /// SQE was never added to the ring; caller is sole owner of `op`.
+            NotQueued(io::Error),
+            /// SQE was queued on the ring before `SubmitIoRing` failed; the ring still
+            /// holds its reference in `in_flight` until a later completion or ring close.
+            Queued(io::Error),
+        }
+
         let op = IoRingOpState::acquire(guard);
         let user_data = op.as_ptr().expose_provenance();
         let handle_ref = IoRingHandleRef {
@@ -800,38 +786,52 @@ impl IoRingEngine {
         let submit_res = {
             let mut ring_guard = self.ring.lock();
             if ring_guard.closed {
-                Err(io::Error::new(io::ErrorKind::BrokenPipe, "IoRing driver is shut down"))
+                Err(SubmitError::NotQueued(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "IoRing driver is shut down",
+                )))
             } else {
-                // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE.
-                let build_hr =
-                    unsafe { (ring_guard.fns.build_write_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, 0, user_data, 0) };
+                let build_hr = build_sqe(&ring_guard, handle_ref, user_data);
                 if build_hr < 0 {
-                    Err(io::Error::from_raw_os_error(build_hr))
+                    Err(SubmitError::NotQueued(io::Error::from_raw_os_error(build_hr)))
                 } else {
+                    // Once `build_sqe` succeeds, the ring's submission queue references `op`
+                    // and its `MemoryGuard`, so record `user_data` in `in_flight` unconditionally
+                    // even if `SubmitIoRing` returns an error with `submitted == 0`.
+                    ring_guard.in_flight.insert(user_data);
                     let mut submitted: u32 = 0;
                     // SAFETY: Non-blocking `SubmitIoRing(0, 0)` submits SQE without blocking the worker thread.
                     let sub_hr = unsafe { (ring_guard.fns.submit_io_ring)(ring_guard.ring, 0, 0, &raw mut submitted) };
                     if sub_hr < 0 && submitted == 0 {
-                        Err(io::Error::from_raw_os_error(sub_hr))
+                        Err(SubmitError::Queued(io::Error::from_raw_os_error(sub_hr)))
                     } else {
-                        ring_guard.in_flight.insert(user_data);
                         Ok(())
                     }
                 }
             }
         };
-        if let Err(e) = submit_res {
-            // SAFETY: Submission never entered the kernel; we are sole owner of `op`.
-            unsafe {
-                IoRingOpState::recycle_sole_owner(op);
+        match submit_res {
+            Ok(()) => Ok(IoRingOpFuture {
+                op: Some(op),
+                engine: Arc::clone(self),
+                file_handle: handle.expose_provenance(),
+            }),
+            Err(SubmitError::NotQueued(e)) => {
+                // SAFETY: Submission never entered the ring; we are sole owner of `op`.
+                unsafe {
+                    IoRingOpState::recycle_sole_owner(op);
+                }
+                Err(e)
             }
-            return Err(e);
+            Err(SubmitError::Queued(e)) => {
+                // SAFETY: Release only the caller's ref; the ring keeps its ref and `MemoryGuard`
+                // tracked in `in_flight` until completion or `CloseIoRing`.
+                unsafe {
+                    IoRingOpState::release(op);
+                }
+                Err(e)
+            }
         }
-        Ok(IoRingOpFuture {
-            op: Some(op),
-            engine: Arc::clone(self),
-            file_handle: handle.expose_provenance(),
-        })
     }
 
     fn buffer_ref(&self, ptr: *const u8, len: usize) -> IoRingBufferRef {

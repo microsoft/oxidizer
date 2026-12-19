@@ -296,28 +296,56 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn recv_pool_acquire_buf_async_wakes_on_cross_thread_drop() {
+        use std::future::Future;
+        use std::sync::atomic::AtomicBool;
+        use std::task::{Context, Poll, Wake, Waker};
+
+        struct FlagWake(AtomicBool);
+
+        impl Wake for FlagWake {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
         let pool = PinnedSlabPool::new(4096, 8).unwrap();
         let recv = RecvPool::new(pool);
         let mut held: Vec<_> = (0..8).map(|_| recv.try_acquire_buf().unwrap()).collect();
         assert!(recv.try_acquire_buf().is_none());
 
         let one = held.pop().unwrap();
-        let waiter = std::thread::spawn(move || futures::executor::block_on(recv.acquire_buf_async()));
+        let wake_flag = Arc::new(FlagWake(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&wake_flag));
+        let mut cx = Context::from_waker(&waker);
 
-        // Let waiter park on `acquire_buf_async`, then drop `one` on a separate live thread.
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Deterministically poll to `Pending` first so the waker is registered before release.
+        let mut fut = std::pin::pin!(recv.acquire_buf_async());
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert!(!wake_flag.0.load(Ordering::Acquire));
+
+        // Drop `one` on a separate live thread and synchronize after drop while it stays alive.
+        let release_done = Arc::new(std::sync::Barrier::new(2));
         let keep_alive = Arc::new(std::sync::Barrier::new(2));
-        let bar = Arc::clone(&keep_alive);
-        let dropper = std::thread::spawn(move || {
+        let release_done_clone = Arc::clone(&release_done);
+        let keep_alive_clone = Arc::clone(&keep_alive);
+        let worker = std::thread::spawn(move || {
             drop(one);
-            bar.wait();
+            release_done_clone.wait();
+            keep_alive_clone.wait();
         });
 
-        let acquired = waiter.join().unwrap();
+        release_done.wait();
+        assert!(
+            wake_flag.0.load(Ordering::Acquire),
+            "returning slot on another live thread must wake the registered waker"
+        );
+        let Poll::Ready(acquired) = fut.as_mut().poll(&mut cx) else {
+            panic!("acquire_buf_async must succeed immediately after wakeup");
+        };
         assert_eq!(acquired.remaining_capacity(), 4096);
         drop(acquired);
         drop(held);
         keep_alive.wait();
-        dropper.join().unwrap();
+        worker.join().unwrap();
     }
 }
