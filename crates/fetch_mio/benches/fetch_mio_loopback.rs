@@ -1,0 +1,427 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Measures connector and stream operations over loopback TCP.
+
+#![allow(
+    missing_docs,
+    reason = "benchmark measurement executables with harness = false are driven by metabench::main!, not exported library APIs"
+)]
+#![expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "unexpected fixture or I/O outcomes invalidate the benchmark, so stop rather than report a timing"
+)]
+
+use std::borrow::BorrowMut;
+use std::future::poll_fn;
+use std::hint::black_box;
+use std::io::{self, IoSlice, Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::num::NonZeroUsize;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{JoinHandle, spawn};
+use std::time::{Duration, Instant};
+
+use arty::runtime::{Runtime, ThreadPool};
+use arty_mio::{MioContext, MioOptions};
+use criterion::{BenchmarkId, Criterion, Throughput};
+use fetch_mio::{MioConnector, MioConnectorOptions, MioStream};
+use hyper::rt::{Read as _, ReadBuf, Write as _};
+use layered::Service as _;
+use templated_uri::BaseUri;
+
+/// Names the connection benchmark group.
+const CONNECT_GROUP: &str = "fetch_mio_loopback/connect";
+/// Names the roundtrip benchmark group.
+const ROUNDTRIP_GROUP: &str = "fetch_mio_loopback/roundtrip";
+/// Names the vectored-write benchmark group.
+const VECTORED_GROUP: &str = "fetch_mio_loopback/write_vectored";
+/// Supplies a stable low comparison point for small transfers.
+const LOW_PAYLOAD: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+/// Completes the stable low/high pair by selecting a bulk transfer.
+const HIGH_PAYLOAD: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
+/// Selects the slice count for vectored writes.
+const VECTORED_SLICE_COUNT: usize = 4;
+
+/// Defines the parameterized transfer cases.
+const TRANSFER_CASES: [(&str, NonZeroUsize); 2] = [("low", LOW_PAYLOAD), ("high", HIGH_PAYLOAD)];
+
+/// Retains fixtures for repeated loopback connections.
+struct ConnectState {
+    /// Owns the connector's worker.
+    runtime: LoopbackRuntime,
+    /// Opens measured connections.
+    connector: MioConnector,
+    /// Supplies the numeric endpoint.
+    uri: BaseUri,
+    /// Accepts peer sockets.
+    peer: Option<AcceptPeer>,
+}
+
+impl ConnectState {
+    fn new() -> Self {
+        let (peer, uri) = AcceptPeer::new();
+        let runtime = LoopbackRuntime::new();
+        let connector = runtime.connector();
+        Self {
+            runtime,
+            connector,
+            uri,
+            peer: Some(peer),
+        }
+    }
+
+    fn connect(&self, uri: BaseUri) -> MioStream {
+        self.runtime.connect(&self.connector, uri)
+    }
+}
+
+impl Drop for ConnectState {
+    fn drop(&mut self) {
+        self.peer.take();
+    }
+}
+
+/// Retains a stream and reusable transfer fixtures.
+struct TransferState {
+    /// Drives the worker that owns the stream.
+    runtime: Option<LoopbackRuntime>,
+    /// Carries measured transfers.
+    stream: Option<MioStream>,
+    /// Holds the outbound payload.
+    payload: Box<[u8]>,
+    /// Holds received bytes for reuse.
+    received: Box<[u8]>,
+    /// Echoes payloads on the peer.
+    peer: Option<EchoPeer>,
+}
+
+impl TransferState {
+    fn new(payload_size: NonZeroUsize) -> Self {
+        let runtime = LoopbackRuntime::new();
+        let connector = runtime.connector();
+        let (peer, stream) = EchoPeer::new(payload_size, &runtime, &connector);
+        Self {
+            runtime: Some(runtime),
+            stream: Some(stream),
+            payload: vec![0xA5; payload_size.get()].into_boxed_slice(),
+            received: vec![0; payload_size.get()].into_boxed_slice(),
+            peer: Some(peer),
+        }
+    }
+
+    /// Runs one complete transfer.
+    fn roundtrip(&mut self) -> usize {
+        let runtime = self.runtime.as_ref().unwrap();
+        let stream = self.stream.as_mut().unwrap();
+        let payload = self.payload.as_ref();
+        let received = self.received.as_mut();
+        runtime
+            .runtime
+            .scheduler()
+            .block_on(async move |_| {
+                write_all(stream, payload).await;
+                read_all(stream, received).await;
+                received.len()
+            })
+            .unwrap()
+    }
+}
+
+impl Drop for TransferState {
+    fn drop(&mut self) {
+        // Close the client before joining so the blocking echo peer receives EOF.
+        self.stream.take();
+        if let Some(peer) = self.peer.take() {
+            peer.join();
+        }
+        self.runtime.take();
+    }
+}
+
+#[metabench::benchmark(NUMERIC_LOOPBACK, CONNECT_GROUP, "numeric_loopback")]
+#[bench::state(Box::new(ConnectState::new()))]
+fn numeric_loopback(state: Box<ConnectState>) -> (MioStream, Box<ConnectState>) {
+    let uri = state.uri.clone();
+    let stream = state.connect(uri);
+    (stream, state)
+}
+
+#[metabench::benchmark(ROUNDTRIP, ROUNDTRIP_GROUP, "roundtrip")]
+#[bench::low(Box::new(TransferState::new(LOW_PAYLOAD)))]
+#[bench::high(Box::new(TransferState::new(HIGH_PAYLOAD)))]
+fn roundtrip<S: BorrowMut<TransferState>>(mut state: S) -> (usize, S) {
+    (state.borrow_mut().roundtrip(), state)
+}
+
+/// Times repeated numeric connections.
+fn time_connect(state: &ConnectState, iterations: u64) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    for _ in 0..iterations {
+        let uri = state.uri.clone();
+        let start = Instant::now();
+        let stream = state.connect(uri);
+        elapsed += start.elapsed();
+        black_box(&stream);
+        drop(stream);
+    }
+    elapsed
+}
+
+/// Times repeated scalar round trips.
+fn time_roundtrip(state: &mut TransferState, iterations: u64) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    for _ in 0..iterations {
+        let start = Instant::now();
+        let length = state.roundtrip();
+        elapsed += start.elapsed();
+        black_box(length);
+    }
+    elapsed
+}
+
+/// Times vectored writes without timing echo reads.
+fn time_write_vectored(state: &mut TransferState, iterations: u64) -> Duration {
+    let runtime = state.runtime.as_ref().unwrap();
+    let stream = state.stream.as_mut().unwrap();
+    let payload = state.payload.as_ref();
+    let received = state.received.as_mut();
+    runtime
+        .runtime
+        .scheduler()
+        .block_on(async move |_| {
+            let mut elapsed = Duration::ZERO;
+            for _ in 0..iterations {
+                let start = Instant::now();
+                write_vectored_all(stream, payload).await;
+                elapsed += start.elapsed();
+                read_all(stream, received).await;
+                black_box(&received[..payload.len()]);
+            }
+            elapsed
+        })
+        .unwrap()
+}
+
+fn criterion_benchmarks(criterion: &mut Criterion) {
+    let mut connect = criterion.benchmark_group(CONNECT_GROUP);
+    let state = ConnectState::new();
+    connect.bench_function(BenchmarkId::new(NUMERIC_LOOPBACK.benchmark_name(), "state"), |bencher| {
+        bencher.iter_custom(|iterations| time_connect(black_box(&state), iterations));
+    });
+    drop(state);
+    connect.finish();
+
+    let mut roundtrip = criterion.benchmark_group(ROUNDTRIP_GROUP);
+    for (case, size) in TRANSFER_CASES {
+        roundtrip.throughput(Throughput::Bytes(size.get() as u64));
+        let mut state = TransferState::new(size);
+        roundtrip.bench_function(BenchmarkId::new(ROUNDTRIP.benchmark_name(), case), |bencher| {
+            bencher.iter_custom(|iterations| time_roundtrip(black_box(&mut state), iterations));
+        });
+        drop(state);
+    }
+    roundtrip.finish();
+
+    let mut vectored = criterion.benchmark_group(VECTORED_GROUP);
+    for (case, size) in TRANSFER_CASES {
+        vectored.throughput(Throughput::Bytes(size.get() as u64));
+        let mut state = TransferState::new(size);
+        vectored.bench_function(BenchmarkId::new("vectored_write_only", case), |bencher| {
+            bencher.iter_custom(|iterations| time_write_vectored(black_box(&mut state), iterations));
+        });
+        drop(state);
+    }
+    vectored.finish();
+}
+
+metabench::main!(criterion = criterion_benchmarks, benchmarks = [NUMERIC_LOOPBACK, ROUNDTRIP],);
+
+/// Accepts loopback connections until fixture teardown.
+struct AcceptPeer {
+    /// Signals teardown without publishing associated state.
+    stop: Arc<AtomicBool>,
+    /// Identifies the listener used to wake the blocked accept.
+    address: SocketAddr,
+    /// Joins the accept thread.
+    thread: Option<JoinHandle<()>>,
+}
+
+impl AcceptPeer {
+    fn new() -> (Self, BaseUri) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            // The flag only signals teardown, so it has no
+                            // associated state that requires ordering.
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            drop(stream);
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) => panic!("loopback accept peer failed: {error}"),
+                    }
+                }
+            }
+        });
+        let uri = format!("http://{address}/").parse().unwrap();
+        (
+            Self {
+                stop,
+                address,
+                thread: Some(thread),
+            },
+            uri,
+        )
+    }
+}
+
+impl Drop for AcceptPeer {
+    fn drop(&mut self) {
+        // The flag only signals teardown, so it has no associated state that
+        // requires ordering. The connection wakes the blocking accept call.
+        self.stop.store(true, Ordering::Relaxed);
+        match TcpStream::connect(self.address) {
+            Ok(_) => {}
+            // The peer may already have exited after accepting a queued client
+            // and observing the stop flag, which drops the listener.
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {}
+            Err(error) => panic!("failed to wake loopback accept peer: {error}"),
+        }
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+/// Echoes fixed-size loopback payloads.
+struct EchoPeer {
+    /// Joins the echo thread.
+    thread: Option<JoinHandle<()>>,
+}
+
+impl EchoPeer {
+    fn new(payload_size: NonZeroUsize, runtime: &LoopbackRuntime, connector: &MioConnector) -> (Self, MioStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let uri = format!("http://{address}/").parse().unwrap();
+        let client = runtime.connect(connector, uri);
+        let mut stream = listener.accept().unwrap().0;
+        let thread = spawn(move || {
+            let mut buffer = vec![0; payload_size.get()];
+            loop {
+                match stream.read_exact(&mut buffer) {
+                    Ok(()) => stream.write_all(&buffer).unwrap(),
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return,
+                    Err(error) => panic!("loopback echo peer failed to read: {error}"),
+                }
+            }
+        });
+        (Self { thread: Some(thread) }, client)
+    }
+
+    fn join(mut self) {
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+impl Drop for EchoPeer {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// Keeps loopback registrations on one Arty worker.
+struct LoopbackRuntime {
+    /// Owns the Mio worker.
+    runtime: Runtime,
+}
+
+impl LoopbackRuntime {
+    fn new() -> Self {
+        // One worker makes every repeated operation use the same registration driver.
+        let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
+        Self { runtime }
+    }
+
+    fn connector(&self) -> MioConnector {
+        self.runtime
+            .scheduler()
+            .block_on(async |context| {
+                MioConnector::new(
+                    context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap(),
+                    context.scheduler().clone(),
+                    context.clock().clone(),
+                    MioConnectorOptions::default(),
+                )
+            })
+            .unwrap()
+    }
+
+    /// Connects through the measured Arty runtime.
+    fn connect(&self, connector: &MioConnector, uri: BaseUri) -> MioStream {
+        self.runtime
+            .scheduler()
+            .block_on(async move |_| connector.execute(uri).await)
+            .unwrap()
+            .unwrap()
+    }
+}
+
+/// Writes a complete payload through the scalar path.
+async fn write_all(stream: &mut MioStream, payload: &[u8]) {
+    let mut written = 0;
+    while written < payload.len() {
+        let length = poll_fn(|context| Pin::new(&mut *stream).poll_write(context, &payload[written..]))
+            .await
+            .unwrap();
+        assert_ne!(length, 0, "the loopback stream must not accept an empty write");
+        written += length;
+    }
+}
+
+/// Writes a complete payload through the vectored path.
+async fn write_vectored_all(stream: &mut MioStream, payload: &[u8]) {
+    let slice_size = payload.len() / VECTORED_SLICE_COUNT;
+    let mut buffers: [IoSlice<'_>; VECTORED_SLICE_COUNT] = [
+        IoSlice::new(&payload[..slice_size]),
+        IoSlice::new(&payload[slice_size..slice_size * 2]),
+        IoSlice::new(&payload[slice_size * 2..slice_size * 3]),
+        IoSlice::new(&payload[slice_size * 3..]),
+    ];
+    let mut buffers = buffers.as_mut_slice();
+    while !buffers.is_empty() {
+        let length = poll_fn(|context| Pin::new(&mut *stream).poll_write_vectored(context, &*buffers))
+            .await
+            .unwrap();
+        assert_ne!(length, 0, "the loopback stream must not accept an empty vectored write");
+        IoSlice::advance_slices(&mut buffers, length);
+    }
+}
+
+/// Reads one complete echoed payload.
+async fn read_all(stream: &mut MioStream, destination: &mut [u8]) {
+    let mut read = 0;
+    while read < destination.len() {
+        let length = poll_fn(|context| {
+            let mut buffer = ReadBuf::new(&mut destination[read..]);
+            Pin::new(&mut *stream)
+                .poll_read(context, buffer.unfilled())
+                .map(|result| result.map(|()| buffer.filled().len()))
+        })
+        .await
+        .unwrap();
+        assert_ne!(length, 0, "the loopback peer must not close before echo completion");
+        read += length;
+    }
+}
