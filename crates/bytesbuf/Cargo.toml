@@ -76,14 +76,6 @@ thread_aware = { path = "../thread_aware", default-features = false, features = 
 # it out of Windows and macOS resolution so `cargo-machete`/`cargo-udeps` do not flag it as unused.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gungraun = { workspace = true, features = ["default"] }
-libc = { workspace = true }
-
-[target.'cfg(target_os = "windows")'.dev-dependencies]
-# `windows-sys` enables no Win32 modules by default; each module used must be listed.
-windows-sys = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_System_SystemInformation",
-] }
 
 [[test]]
 name = "memory_providers"
