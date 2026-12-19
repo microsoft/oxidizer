@@ -105,12 +105,13 @@ fn failing_stack(layer: &TelemetryLayer<Client>, handler: Failing, warm_up: Http
     stack
 }
 
-/// A client layer with the three fields that `fetch` adds to tell which client sent a request.
+/// A client layer with the four fields that `fetch` adds to tell which client sent a request.
 fn client_attributes_layer() -> TelemetryLayer<Client> {
     Telemetry::client(passthrough_sink())
         .dimension("http.client.name", "books")
         .dimension("fetch.runtime", "tokio")
         .dimension("fetch.transport", "hyper")
+        .dimension("fetch.io", "tokio")
 }
 
 /// The client middleware with the request header `x-request-id` and the response header `retry-after`, both with

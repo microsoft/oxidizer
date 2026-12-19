@@ -3,7 +3,7 @@
 
 [package]
 name = "fetch"
-description = "HTTP client with resilience, observability, and Tokio runtime support."
+description = "HTTP client with resilience, observability, and multiple runtime integrations."
 version = "0.23.1"
 readme = "README.md"
 keywords = ["http", "client", "async", "resilience", "observability"]
@@ -23,6 +23,9 @@ allowed_external_types = [
     "bytesbuf::mem::has_memory::HasMemory",
     "bytesbuf::mem::memory::Memory",
     "bytesbuf::mem::memory_shared::MemoryShared",
+    "arty::io::handle::Io",
+    "arty::task::context::Context",
+    "arty::task::scheduler::Scheduler",
     "fetch_options::*",
     "fetch_tls::*",
     "http::*",
@@ -54,6 +57,17 @@ no-run = ["fetch_mtls", "fetch_native_tls_mtls"]
 
 [features]
 default = []
+arty = [
+    "dep:anyspawn",
+    "anyspawn/arty",
+    "dep:arty",
+    "dep:arty_mio",
+    "dep:fetch_hyper",
+    "dep:fetch_mio",
+    # The aws-lc-rs crypto provider is used by the bundled Arty transport when
+    # both `arty` and `rustls` are enabled.
+    "rustls?/aws-lc-rs",
+]
 tls = ["rustls"]
 rustls = [
     "dep:rustls",
@@ -86,21 +100,23 @@ tokio = [
     "hyper-util/http1",
     "hyper-util/http2",
     "tick/tokio",
-    # The aws-lc-rs crypto provider is only pulled in when both `tokio` and
-    # `rustls` are enabled, because it is exclusively used by the Tokio
-    # transport's rustls backend (`tokio::build_tls_backend`).
+    # The aws-lc-rs crypto provider is pulled in when both `tokio` and
+    # `rustls` are enabled for the bundled Tokio transport.
     "rustls?/aws-lc-rs",
 ]
 
 [dependencies]
 # internal
 anyspawn = { workspace = true, optional = true }
+arty = { workspace = true, features = ["rt"], optional = true }
+arty_mio = { workspace = true, optional = true }
 compressors = { workspace = true, optional = true }
 http_compression = { workspace = true, optional = true }
 
 # external
 bytesbuf = { workspace = true, features = ["std"] }
 fetch_hyper = { workspace = true, optional = true }
+fetch_mio = { workspace = true, optional = true }
 fetch_options = { workspace = true }
 fetch_tls = { workspace = true }
 fundle = { workspace = true }
@@ -140,8 +156,10 @@ tower-service = { workspace = true, optional = true }
 # external
 alloc_tracker = { workspace = true }
 # internal
-anyspawn = { path = "../anyspawn", features = ["tokio"] }
+anyspawn = { path = "../anyspawn", features = ["arty", "tokio"] }
 argh = { workspace = true }
+arty = { path = "../arty", features = ["macros", "rt", "test-util"] }
+arty_mio = { path = "../arty_mio" }
 benchmarking = { path = "../benchmarking" }
 bytes = { workspace = true }
 compressors = { path = "../compressors", features = [
@@ -156,6 +174,7 @@ ctor = { workspace = true, features = ["proc_macro"] }
 data_privacy = { path = "../data_privacy" }
 fastrand = { workspace = true }
 fetch_hyper = { path = "../fetch_hyper", features = ["rustls", "native-tls"] }
+fetch_mio = { path = "../fetch_mio" }
 fetch_tls = { path = "../fetch_tls", features = ["rustls", "native-tls"] }
 future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["executor", "std"] }
@@ -166,6 +185,7 @@ insta = { workspace = true }
 native-tls = { workspace = true, features = ["alpn"] }
 observed_testing = { path = "../observed_testing" }
 ohno = { workspace = true, features = ["test-util", "app-err"] }
+rcgen = { workspace = true, features = ["aws_lc_rs"] }
 rustls = { workspace = true, features = [
     "tls12",
     "std",
@@ -209,6 +229,10 @@ required-features = ["test-util"]
 [[example]]
 name = "fetch_tokio"
 required-features = ["tokio", "rustls"]
+
+[[example]]
+name = "fetch_arty"
+required-features = ["arty", "rustls"]
 
 [[example]]
 name = "fetch_native_tls"
@@ -291,6 +315,14 @@ required-features = ["test-util", "json"]
 [[test]]
 name = "requests"
 required-features = ["tokio", "rustls", "test-util", "json"]
+
+[[test]]
+name = "fetch_arty_integration"
+required-features = ["arty", "rustls"]
+
+[[test]]
+name = "fetch_arty_native_tls"
+required-features = ["arty", "native-tls"]
 
 [[test]]
 name = "connection_telemetry"

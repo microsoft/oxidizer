@@ -1,13 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Custom transport-handler entry points for [`HttpClient`].
+//! Build an [`HttpClient`] around a custom transport.
 //!
-//! A transport handler is the final request-pipeline handler. It performs I/O. This module contains
-//! the types for a custom transport. The bundled Tokio transport and test fakes use the same types.
+//! The transport handler performs the I/O for each request after the other pipeline handlers run.
+//! Bundled transports, test fakes, and custom transports use the same integration types.
 //!
-//! [`create_builder`][crate::custom::create_builder] returns an [`HttpClientBuilder`]. Configure
-//! the pipeline before you call [`HttpClientBuilder::build`].
+//! [`create_builder`] returns an [`HttpClientBuilder`] for configuring the pipeline before calling
+//! [`HttpClientBuilder::build`].
 
 use std::borrow::Cow;
 use std::fmt::Debug;
@@ -34,10 +34,23 @@ pub enum Isolation {
     Shared,
 }
 
+/// Names the runtime, transport, and I/O subsystem in client telemetry.
+///
+/// Use short, stable values because telemetry backends group request events by these labels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TelemetryLabels {
+    /// Async runtime name emitted as `fetch.runtime`.
+    pub runtime: Cow<'static, str>,
+    /// Transport name emitted as `fetch.transport`.
+    pub transport: Cow<'static, str>,
+    /// I/O subsystem name emitted as `fetch.io`.
+    pub io: Cow<'static, str>,
+}
+
 /// Runtime-agnostic dependencies required by a custom-transport [`HttpClient`].
 ///
-/// The caller supplies a [`Clock`], such as `Clock::new_tokio()` or a controlled test clock. This
-/// type does not select a runtime.
+/// The caller supplies a [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html), such as
+/// `Clock::new_tokio()` or a controlled test clock. These dependencies do not select a runtime.
 ///
 /// `Extras` defaults to `()`. It passes thread-aware dependencies to
 /// [`CustomContext::extras`], such as a connection pool, credential provider, or runtime handle.
@@ -81,6 +94,8 @@ pub struct CustomContext<Extras = ()> {
     pub runtime: Cow<'static, str>,
     /// Transport name of the client: the `fetch.transport` field of its events.
     pub transport: Cow<'static, str>,
+    /// I/O subsystem name of the client: the `fetch.io` field of its events.
+    pub io: Cow<'static, str>,
     /// Name of the client: the `http.client.name` field of its events.
     pub client_name: Cow<'static, str>,
     /// Index of the connection-pool slot that this handler serves.
@@ -96,17 +111,15 @@ pub struct CustomContext<Extras = ()> {
 
     /// TLS configuration declared on the client.
     ///
-    /// A custom HTTPS transport can use the certificate, `ALPN`, and backend preferences. The
-    /// bundled Tokio transport uses them to build its TLS connector. An HTTP-only transport can
-    /// ignore them.
+    /// A custom HTTPS transport is responsible for applying these certificate, ALPN, and backend
+    /// preferences. An HTTP-only transport can ignore them.
     pub tls: TlsOptions,
 }
 
 /// Creates a builder for an HTTP client backed by a custom transport handler.
 ///
-/// `runtime` and `transport` identify the client in telemetry. They are the `fetch.runtime` and
-/// `fetch.transport` fields of every request event. Use short, stable identifiers, such as
-/// `runtime = "tokio"` and `transport = "http3_experimental"`.
+/// `labels` identifies the client in telemetry through the `fetch.runtime`, `fetch.transport`, and
+/// `fetch.io` fields of every request event. Use short, stable identifiers.
 ///
 /// The client calls `factory` when it needs a handler for a pool slot. The factory receives the
 /// slot [`CustomContext`] and returns the transport [`RequestHandler`]. The builder adds resilience,
@@ -127,7 +140,7 @@ pub struct CustomContext<Extras = ()> {
 /// # Examples
 ///
 /// ```
-/// # use fetch::custom::{create_builder, CustomContext, CustomDeps, Isolation};
+/// # use fetch::custom::{create_builder, CustomContext, CustomDeps, Isolation, TelemetryLabels};
 /// # use fetch::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, HttpResponseBuilder};
 /// # use http::StatusCode;
 /// # use layered::Service;
@@ -148,8 +161,11 @@ pub struct CustomContext<Extras = ()> {
 ///
 /// # async fn example(deps: CustomDeps) -> Result<(), HttpError> {
 /// let client = create_builder(
-///     "my-runtime",
-///     "my-transport",
+///     TelemetryLabels {
+///         runtime: "my-runtime".into(),
+///         transport: "my-transport".into(),
+///         io: "my-io".into(),
+///     },
 ///     |ctx: CustomContext| MyTransportHandler {
 ///         body_builder: ctx.body_builder,
 ///     },
@@ -165,8 +181,7 @@ pub struct CustomContext<Extras = ()> {
 /// # }
 /// ```
 pub fn create_builder<F, R, Extras>(
-    runtime: impl Into<Cow<'static, str>>,
-    transport: impl Into<Cow<'static, str>>,
+    labels: TelemetryLabels,
     factory: F,
     isolation: Isolation,
     deps: impl Into<CustomDeps<Extras>>,
@@ -177,24 +192,16 @@ where
     Extras: ThreadAware + Send + Sync + Clone + 'static,
 {
     // Erase the handler type once, then use the path shared with bundled transports.
-    HttpClient::builder_custom_internal(
-        runtime,
-        transport,
-        move |cx| TransportHandler::new(factory(cx)),
-        isolation,
-        deps.into(),
-    )
+    HttpClient::builder_custom_internal(labels, move |cx| TransportHandler::new(factory(cx)), isolation, deps.into())
 }
 
 impl HttpClient {
-    /// In-crate variant of [`create_builder`] for the bundled Tokio transport.
+    /// Shared implementation used by the bundled Tokio and Arty transports.
     ///
-    /// The factory returns an erased [`TransportHandler`]. This avoids another boxing step when a
-    /// transport can return several handler types. [`CustomContext`] always contains `tls`. A
-    /// factory can use or ignore it.
+    /// The transport factory receives a complete [`CustomContext`], including TLS options, and
+    /// returns a type-erased [`TransportHandler`].
     pub(crate) fn builder_custom_internal<F, Extras>(
-        runtime: impl Into<Cow<'static, str>>,
-        transport: impl Into<Cow<'static, str>>,
+        labels: TelemetryLabels,
         factory: F,
         isolation: Isolation,
         deps: CustomDeps<Extras>,
@@ -205,14 +212,16 @@ impl HttpClient {
     {
         // Share the factory across threads. Copy `extras` into each new `CustomContext`.
         let factory = unaware(Arc::new(factory));
-        let runtime_name = runtime.into();
-        let transport_name = transport.into();
+        let runtime_name = labels.runtime;
+        let transport_name = labels.transport;
+        let io_name = labels.io;
         // `new_with_data` takes a function pointer, which cannot capture the names, so they go in its data.
-        let names = unaware((runtime_name.clone(), transport_name.clone()));
+        let names = unaware((runtime_name.clone(), transport_name.clone(), io_name.clone()));
 
         let transport = Transport {
             runtime_name,
             name: transport_name,
+            io_name,
             clock: deps.clock.clone(),
             memory: deps.memory.clone(),
             sink: deps.sink.clone(),
@@ -220,13 +229,14 @@ impl HttpClient {
             inner: Arc::new_with_data((deps, factory, names), |(deps, factory, names)| {
                 let transport: Box<dyn Fn(ClientOptions, PoolIndex) -> TransportHandler + Send + Sync> =
                     Box::new(move |options, pool_index| {
-                        let (runtime_name, transport_name) = &*names;
+                        let (runtime_name, transport_name, io_name) = &*names;
                         let context = CustomContext {
                             body_builder: create_body_builder(&deps.memory, &deps.clock, &options),
                             clock: deps.clock.clone(),
                             sink: deps.sink.clone(),
                             runtime: runtime_name.clone(),
                             transport: transport_name.clone(),
+                            io: io_name.clone(),
                             client_name: options.client_name,
                             pool_index,
                             extras: deps.extras.clone(),
@@ -251,6 +261,8 @@ pub(crate) struct Transport {
     runtime_name: Cow<'static, str>,
     #[thread_aware(skip)]
     name: Cow<'static, str>,
+    #[thread_aware(skip)]
+    io_name: Cow<'static, str>,
     inner: Arc<TransportFn, PerThread>,
     clock: Clock,
     memory: OpaqueMemory,
@@ -269,6 +281,10 @@ impl Transport {
 
     pub(crate) fn name(&self) -> &Cow<'static, str> {
         &self.name
+    }
+
+    pub(crate) fn io(&self) -> &Cow<'static, str> {
+        &self.io_name
     }
 
     pub(crate) fn clock(&self) -> &Clock {
@@ -293,6 +309,7 @@ impl Debug for Transport {
         f.debug_struct(std::any::type_name::<Self>())
             .field("runtime", &self.runtime_name)
             .field("transport", &self.name)
+            .field("io", &self.io_name)
             .finish_non_exhaustive()
     }
 }
@@ -313,7 +330,7 @@ mod tests {
     use thread_aware::unaware;
     use tick::ClockControl;
 
-    use super::{CustomContext, CustomDeps, Isolation, create_builder};
+    use super::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
     use crate::HttpResponseBuilder;
     use crate::pipeline::Pipeline;
 
@@ -334,7 +351,7 @@ mod tests {
     #[tokio::test]
     async fn create_builder_serves_requests_through_custom_pipeline() {
         // Select the minimal pipeline through the builder before sending a request.
-        let client = create_builder("test-runtime", "test", ok_factory, Isolation::Shared, custom_deps())
+        let client = create_builder(test_labels(), ok_factory, Isolation::Shared, custom_deps())
             .insecure_allow_http()
             .minimal_pipeline()
             .build();
@@ -349,7 +366,7 @@ mod tests {
     #[tokio::test]
     async fn isolated_runtime_uses_per_thread_handler() {
         // An isolated transport also serves requests in a single-thread runtime.
-        let client = create_builder("test-runtime", "test", ok_factory, Isolation::Isolated, custom_deps())
+        let client = create_builder(test_labels(), ok_factory, Isolation::Isolated, custom_deps())
             .insecure_allow_http()
             .build();
 
@@ -370,8 +387,7 @@ mod tests {
         };
 
         let client = create_builder(
-            "test-runtime",
-            "test",
+            test_labels(),
             |ctx: CustomContext<thread_aware::Unaware<Arc<AtomicUsize>>>| {
                 // Reading extras proves that the factory received the value.
                 ctx.extras.fetch_add(1, Ordering::Relaxed);
@@ -393,8 +409,18 @@ mod tests {
     #[test]
     fn transport_has_type_name_debug_representation() {
         // Transport contains closures without Debug, so its Debug output uses the type name.
-        let builder = create_builder("test-runtime", "test", ok_factory, Isolation::Shared, custom_deps());
+        let builder = create_builder(test_labels(), ok_factory, Isolation::Shared, custom_deps());
 
-        assert!(format!("{builder:?}").contains("Transport"));
+        let debug = format!("{builder:?}");
+        assert!(debug.contains("Transport"));
+    }
+
+    /// Supplies fixed telemetry labels for custom-transport unit tests.
+    fn test_labels() -> TelemetryLabels {
+        TelemetryLabels {
+            runtime: "test-runtime".into(),
+            transport: "test".into(),
+            io: "test-io".into(),
+        }
     }
 }

@@ -145,6 +145,7 @@ where
             url_full: &base_uri,
             runtime: client_attributes.map(|attributes| attributes.runtime.clone()),
             transport: client_attributes.map(|attributes| attributes.transport.clone()),
+            io: client_attributes.map(|attributes| attributes.io.clone()),
             client_name: client_attributes.map(|attributes| attributes.client_name.clone()),
         }
     );
@@ -166,6 +167,7 @@ where
                     setup_duration_secs,
                     runtime: client_attributes.map(|attributes| attributes.runtime.clone()),
                     transport: client_attributes.map(|attributes| attributes.transport.clone()),
+                    io: client_attributes.map(|attributes| attributes.io.clone()),
                     client_name: client_attributes.map(|attributes| attributes.client_name.clone()),
                 }
             );
@@ -195,6 +197,7 @@ where
             setup_duration_secs,
             runtime: client_attributes.map(|attributes| attributes.runtime.clone()),
             transport: client_attributes.map(|attributes| attributes.transport.clone()),
+            io: client_attributes.map(|attributes| attributes.io.clone()),
             client_name: client_attributes.map(|attributes| attributes.client_name.clone()),
         }
     );
@@ -247,6 +250,7 @@ impl Drop for ConnectionSetupGuard<'_> {
                 setup_duration_secs: self.stopwatch.elapsed().as_secs_f64(),
                 runtime: self.client_attributes.map(|attributes| attributes.runtime.clone()),
                 transport: self.client_attributes.map(|attributes| attributes.transport.clone()),
+                io: self.client_attributes.map(|attributes| attributes.io.clone()),
                 client_name: self.client_attributes.map(|attributes| attributes.client_name.clone()),
             }
         );
@@ -350,6 +354,7 @@ mod tests {
                     .body("connecting to a remote endpoint")
                     .dimension("fetch.runtime", "tokio")
                     .dimension("fetch.transport", "hyper")
+                    .dimension("fetch.io", "test-io")
                     .dimension("http.client.name", "books")
                     .dimension("server.address", "example.com")
                     .dimension("server.port", 80_u16)
@@ -359,6 +364,7 @@ mod tests {
                     .body("connected to server")
                     .dimension("fetch.runtime", "tokio")
                     .dimension("fetch.transport", "hyper")
+                    .dimension("fetch.io", "test-io")
                     .dimension("http.client.connection.setup.duration", 0.0)
                     .dimension("http.client.name", "books")
                     .dimension("network.protocol.version", "1")
@@ -387,6 +393,7 @@ mod tests {
                     .body("connecting to a remote endpoint")
                     .dimension("fetch.runtime", "tokio")
                     .dimension("fetch.transport", "hyper")
+                    .dimension("fetch.io", "test-io")
                     .dimension("http.client.name", "books")
                     .dimension("server.address", "example.com")
                     .dimension("server.port", 8443_u16)
@@ -398,6 +405,7 @@ mod tests {
                     .dimension("exception.message", "connection refused")
                     .dimension("fetch.runtime", "tokio")
                     .dimension("fetch.transport", "hyper")
+                    .dimension("fetch.io", "test-io")
                     .dimension("http.client.connection.setup.duration", 0.0)
                     .dimension("http.client.name", "books")
                     .dimension("server.address", "example.com")

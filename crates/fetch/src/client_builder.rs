@@ -25,14 +25,30 @@ use crate::{BaseUri, RequestHandler};
 ///
 /// Each configuration method returns `self` for method chaining.
 ///
-/// The default standard pipeline includes resilience, logging, and metrics. Use
+/// The standard pipeline includes resilience, logging, and metrics. Use
 /// [`minimal_pipeline`](Self::minimal_pipeline) or [`custom_pipeline`](Self::custom_pipeline) to
 /// replace it.
 ///
 /// # Construction
 ///
-/// Use `HttpClient::builder_tokio` for the bundled transport. Use
-/// [`custom::create_builder`][crate::custom::create_builder] for a custom transport.
+/// Create a builder in one of these ways:
+#[cfg_attr(
+    any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))),
+    doc = "- **Bundled Tokio transport:** Use [`HttpClient::builder_tokio`](crate::HttpClient::builder_tokio)."
+)]
+#[cfg_attr(
+    not(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))),
+    doc = "- **Bundled Tokio transport:** Use `HttpClient::builder_tokio` after enabling `tokio` and `rustls` or `native-tls`; `tls` aliases `rustls`."
+)]
+#[cfg_attr(
+    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
+    doc = "- **Bundled Arty transport:** Use [`HttpClient::builder_arty`](crate::HttpClient::builder_arty)."
+)]
+#[cfg_attr(
+    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
+    doc = "- **Bundled Arty transport:** Use `HttpClient::builder_arty` after enabling `arty` and `rustls` or `native-tls`; `tls` aliases `rustls`."
+)]
+/// - **Custom transport:** Use [`custom::create_builder`](crate::custom::create_builder).
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct HttpClientBuilder {
@@ -69,24 +85,23 @@ impl HttpClientBuilder {
         self
     }
 
-    /// Allows insecure HTTP connections.
+    /// Allows unencrypted (plaintext) HTTP connections.
     ///
-    /// The client permits only HTTPS by default. This method disables the HTTPS-only scheme
-    /// filter. The bundled Tokio transport still rejects schemes other than HTTP and HTTPS. A
-    /// custom transport must reject every scheme that it does not support.
+    /// The client permits only HTTPS by default. This method also permits HTTP. Bundled transports
+    /// reject other URI schemes. A custom transport must reject schemes it does not support.
     ///
     /// # Security
     ///
-    /// Do not send sensitive data over HTTP. HTTP connections are not encrypted.
+    /// Do not send sensitive data over HTTP because HTTP connections are unencrypted.
     pub fn insecure_allow_http(mut self) -> Self {
         self.options.transport.request_filter = RequestFilter::HttpAndHttps;
         self
     }
 
-    /// Sets the connection timeout duration.
+    /// Sets the connection timeout.
     ///
-    /// Passes this timeout to the transport. The bundled Tokio transport applies it to name
-    /// resolution and connection attempts. A custom transport must apply it. The default is 30
+    /// Bundled transports use one timeout budget for name resolution, TCP connection attempts, and
+    /// the TLS handshake for HTTPS. A custom transport must enforce it. The default timeout is 30
     /// seconds.
     pub const fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.options.transport.connect_timeout = timeout;
@@ -109,7 +124,7 @@ impl HttpClientBuilder {
     /// [`HttpBody::into_buffered`](crate::HttpBody::into_buffered) and the idle timeout between
     /// body frames.
     /// Bundled transports use these options through their configured
-    /// [`HttpBodyBuilder`](http_extensions::HttpBodyBuilder).
+    /// [`HttpBodyBuilder`](https://docs.rs/http_extensions/latest/http_extensions/struct.HttpBodyBuilder.html).
     /// A custom transport receives the configured builder in
     /// [`CustomContext::body_builder`](crate::custom::CustomContext::body_builder).
     /// A response body built independently keeps its own options.
@@ -314,7 +329,7 @@ impl HttpClientBuilder {
 
     /// Sets the base URI for the client.
     ///
-    /// This setting overrides an endpoint in the request [`Uri`](templated_uri::Uri):
+    /// This setting overrides an endpoint in the request [`Uri`](crate::Uri):
     ///
     /// - If this method sets a [`BaseUri`], the client ignores the request [`BaseUri`].
     /// - Otherwise, the client uses the request [`BaseUri`].
@@ -426,7 +441,12 @@ impl HttpClientBuilder {
 
     /// Builds the configured [`HttpClient`](crate::HttpClient).
     ///
-    /// The returned client uses every setting on this builder.
+    /// The returned client applies every setting configured on this builder.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the transport factory cannot construct its request pipeline, or if a bundled
+    /// transport cannot initialize its runtime, network I/O, or TLS configuration.
     #[must_use]
     pub fn build(self) -> crate::HttpClient {
         let clock = self.transport.clock().clone();

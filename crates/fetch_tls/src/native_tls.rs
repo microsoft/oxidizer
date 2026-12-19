@@ -65,10 +65,10 @@ impl NativeTlsOptions {
                 .map(|i| {
                     builder.identity(i);
                 })
-                .map_err(BackendError::caused_by)?;
+                .map_err(BackendError::other)?;
         }
 
-        let connector = builder.build().map_err(BackendError::caused_by)?;
+        let connector = builder.build().map_err(BackendError::other)?;
         Ok((connector, self.server_name_overrides))
     }
 }
