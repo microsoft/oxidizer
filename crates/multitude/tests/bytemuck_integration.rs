@@ -6,12 +6,11 @@
 #![cfg(feature = "bytemuck")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-mod common;
-
 use std::thread;
 
 use bytemuck::Zeroable;
 use multitude::Arena;
+use multitude_testing as common;
 
 #[derive(Debug, Clone, Copy, PartialEq, Zeroable)]
 #[repr(C)]

@@ -5,7 +5,7 @@
 
 #![cfg(loom)]
 
-mod common;
+use multitude_testing as common;
 
 mod loom_arc {
     #![allow(clippy::std_instead_of_core, reason = "loom + std interop in tests")]

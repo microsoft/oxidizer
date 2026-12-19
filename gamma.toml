@@ -6,10 +6,17 @@ exclude-files = [
     # Shared test fixtures are not production behavior.
     "crates/fetch_winhttp_impl/src/testing/**",
     "crates/fakeable_test/**",
+    "crates/arty_testing/**",
+    "crates/bytesbuf_testing/**",
+    "crates/fundle_macros_impl_testing/**",
+    "crates/http_headers_simd_testing/**",
+    "crates/multitude_testing/**",
     "crates/observed_testing/**",
+    "crates/performables_testing/**",
+    "crates/plurality_testing/**",
     "crates/rest_over_grpc_examples/**",
     "crates/rest_over_grpc_tests/**",
-    "crates/testing_aids/**",
+    "crates/testing/**",
     # Keep the existing package exclusions.
     "crates/http_headers/**",
     "crates/http_headers_simd/**",

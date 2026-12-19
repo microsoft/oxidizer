@@ -40,7 +40,7 @@ future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["executor"] }
 futures-core = { workspace = true }
 new_zealand = { workspace = true }
-testing_aids = { path = "../testing_aids" }
+testing = { path = "../testing" }
 
 [[test]]
 name = "fake_read"
@@ -69,6 +69,10 @@ required-features = ["test-util"]
 [[test]]
 name = "stream_reads"
 required-features = ["futures-stream"]
+
+[[test]]
+name = "stream_reads_fake"
+required-features = ["futures-stream", "test-util"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

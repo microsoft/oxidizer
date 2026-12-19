@@ -19,8 +19,6 @@
     reason = "focused integration-test fixtures use compact checked setup"
 )]
 
-mod common;
-
 use core::alloc::Layout;
 use core::cell::{Cell, RefCell};
 use core::mem::ManuallyDrop;
@@ -30,6 +28,7 @@ use std::rc::Rc;
 
 use allocator_api2::alloc::{Allocator, Global};
 use multitude::LocalArena;
+use multitude_testing as common;
 
 use crate::common::{FailingAllocator, TrackingAllocator};
 

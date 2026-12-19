@@ -179,7 +179,7 @@ dependencies = [
  "observed_testing",
  "ohno 0.5.4",
  "static_assertions",
- "testing_aids",
+ "testing",
  "thread_aware",
  "tokio",
 ]
@@ -262,6 +262,7 @@ dependencies = [
  "arty_io_core",
  "arty_io_host",
  "arty_macros",
+ "arty_testing",
  "bolero",
  "criterion",
  "derive_more",
@@ -285,7 +286,7 @@ dependencies = [
  "smallvec",
  "static_assertions",
  "tempfile",
- "testing_aids",
+ "testing",
  "thread_aware",
  "thread_aware_core",
  "tick",
@@ -352,7 +353,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
- "testing_aids",
+ "testing",
 ]
 
 [[package]]
@@ -375,6 +376,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "arty_testing"
+version = "0.0.0"
+
+[[package]]
 name = "arty_tokio"
 version = "0.5.0"
 dependencies = [
@@ -382,7 +387,7 @@ dependencies = [
  "derive_more",
  "performables",
  "static_assertions",
- "testing_aids",
+ "testing",
  "thread_aware",
  "tokio",
 ]
@@ -917,9 +922,9 @@ dependencies = [
  "alloc_tracker",
  "benchmarking",
  "bytes",
+ "bytesbuf_testing",
  "criterion",
  "gungraun",
- "libc",
  "new_zealand",
  "nm",
  "performables",
@@ -928,9 +933,8 @@ dependencies = [
  "seismograph_io",
  "smallvec",
  "static_assertions",
- "testing_aids",
+ "testing",
  "thread_aware",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -943,8 +947,16 @@ dependencies = [
  "futures-core",
  "new_zealand",
  "ohno 0.5.4",
- "testing_aids",
+ "testing",
  "trait-variant",
+]
+
+[[package]]
+name = "bytesbuf_testing"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -972,7 +984,7 @@ dependencies = [
  "seismograph",
  "serde",
  "serial_test",
- "testing_aids",
+ "testing",
  "thread_aware",
  "tick",
  "tokio",
@@ -1538,7 +1550,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
- "testing_aids",
+ "testing",
 ]
 
 [[package]]
@@ -1794,7 +1806,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
- "testing_aids",
+ "testing",
 ]
 
 [[package]]
@@ -1866,7 +1878,7 @@ dependencies = [
  "static_assertions",
  "tempfile",
  "templated_uri",
- "testing_aids",
+ "testing",
  "thread_aware",
  "tick",
  "tokio",
@@ -2152,12 +2164,17 @@ dependencies = [
 name = "fundle_macros_impl"
 version = "0.4.4"
 dependencies = [
+ "fundle_macros_impl_testing",
  "insta",
  "proc-macro2",
  "quote",
  "syn 3.0.9",
- "testing_aids",
+ "testing",
 ]
+
+[[package]]
+name = "fundle_macros_impl_testing"
+version = "0.0.0"
 
 [[package]]
 name = "future_assert"
@@ -2668,8 +2685,13 @@ version = "0.1.5"
 dependencies = [
  "bolero",
  "criterion",
+ "http_headers_simd_testing",
  "metabench",
 ]
+
+[[package]]
+name = "http_headers_simd_testing"
+version = "0.0.0"
 
 [[package]]
 name = "http_path_template"
@@ -3585,6 +3607,7 @@ dependencies = [
  "metabench",
  "mimalloc",
  "multitude_macros",
+ "multitude_testing",
  "ptr_meta",
  "serde",
  "serde_json",
@@ -3609,6 +3632,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "multitude_testing"
+version = "0.0.0"
+dependencies = [
+ "allocator-api2 0.4.0",
 ]
 
 [[package]]
@@ -3811,7 +3841,7 @@ dependencies = [
  "observed",
  "ohno 0.5.7",
  "static_assertions",
- "testing_aids",
+ "testing",
  "thread_aware",
  "tick",
 ]
@@ -3915,7 +3945,7 @@ dependencies = [
  "quote",
  "smallvec",
  "syn 3.0.9",
- "testing_aids",
+ "testing",
 ]
 
 [[package]]
@@ -3936,7 +3966,7 @@ dependencies = [
  "rustc-hash",
  "smallvec",
  "tempfile",
- "testing_aids",
+ "testing",
  "thread_local",
  "tick",
 ]
@@ -3971,7 +4001,7 @@ dependencies = [
  "opentelemetry_sdk",
  "performables",
  "smallvec",
- "testing_aids",
+ "testing",
  "tick",
  "tracing",
  "tracing-subscriber",
@@ -4016,7 +4046,7 @@ dependencies = [
  "insta",
  "ohno_macros 0.5.7",
  "regex",
- "testing_aids",
+ "testing",
  "tokio",
  "typeid",
 ]
@@ -4058,7 +4088,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
- "testing_aids",
+ "testing",
 ]
 
 [[package]]
@@ -4318,12 +4348,13 @@ dependencies = [
  "futures-sink",
  "libc",
  "loom",
+ "performables_testing",
  "seismograph",
  "seismograph_protocol",
  "serde",
  "serial_test",
  "static_assertions",
- "testing_aids",
+ "testing",
  "thread_aware",
  "thread_aware_core",
  "tokio",
@@ -4341,6 +4372,14 @@ dependencies = [
  "seismograph",
  "thread_aware",
  "tokio",
+]
+
+[[package]]
+name = "performables_testing"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "testing",
 ]
 
 [[package]]
@@ -4420,11 +4459,16 @@ dependencies = [
  "mimalloc",
  "object-pool",
  "opool",
+ "plurality_testing",
  "sharded-slab",
  "slab",
  "slotmap",
  "static_assertions",
 ]
+
+[[package]]
+name = "plurality_testing"
+version = "0.0.0"
 
 [[package]]
 name = "portable-atomic"
@@ -4609,7 +4653,7 @@ dependencies = [
  "observed_testing",
  "performables",
  "static_assertions",
- "testing_aids",
+ "testing",
  "thread_aware",
  "tick",
 ]
@@ -4983,7 +5027,7 @@ dependencies = [
  "insta",
  "ohno 0.5.4",
  "static_assertions",
- "testing_aids",
+ "testing",
 ]
 
 [[package]]
@@ -5075,6 +5119,7 @@ dependencies = [
 name = "rest_over_grpc_examples"
 version = "0.0.0"
 dependencies = [
+ "arty",
  "axum",
  "bytes",
  "futures",
@@ -5974,7 +6019,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
 
 [[package]]
-name = "testing_aids"
+name = "testing"
 version = "0.0.0"
 dependencies = [
  "ctor",
@@ -6053,7 +6098,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
- "testing_aids",
+ "testing",
 ]
 
 [[package]]
@@ -6077,7 +6122,7 @@ dependencies = [
  "performables",
  "pin-project-lite",
  "static_assertions",
- "testing_aids",
+ "testing",
  "thread_aware",
  "tokio",
  "windows-sys 0.101.0",

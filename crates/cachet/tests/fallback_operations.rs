@@ -5,16 +5,29 @@
 
 #![cfg(test)]
 
-testing_aids::init_tracing!();
-
-mod support;
+testing::init_tracing!();
 
 mod fallback {
+    use std::sync::Mutex;
     use std::time::Duration;
 
-    use cachet::{Cache, CacheEntry, CacheTier, InsertPolicy};
+    use cachet::{Cache, CacheEntry, CacheEventHandler, CacheOperationEvent, CacheTier, CacheTierEvent, InsertPolicy};
     use cachet_tier::MockCache;
+    use futures::channel::oneshot;
     use tick::Clock;
+
+    /// Signals the test when a background refresh finishes.
+    struct Completion(Mutex<Option<oneshot::Sender<()>>>);
+
+    impl CacheEventHandler for Completion {
+        fn on_tier_event(&self, _: &CacheTierEvent<'_>) {}
+
+        fn on_operation_complete(&self, event: &CacheOperationEvent<'_>) {
+            if event.operation == "cache.refresh" {
+                self.0.lock().unwrap().take().unwrap().send(()).unwrap();
+            }
+        }
+    }
 
     fn make_fallback_cache() -> Cache<String, i32> {
         let clock = Clock::new_frozen();
@@ -257,7 +270,7 @@ mod fallback {
 
         let fc = Cache::builder(clock.clone())
             .storage(primary_mock)
-            .event_handler(crate::support::Completion(std::sync::Mutex::new(Some(sender))))
+            .event_handler(Completion(Mutex::new(Some(sender))))
             .fallback(Cache::builder(clock).storage(fallback_mock))
             .time_to_refresh(refresh)
             .build();

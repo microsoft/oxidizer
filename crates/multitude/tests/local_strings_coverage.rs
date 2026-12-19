@@ -3,7 +3,7 @@
 
 //! Public API coverage for local arena-backed strings.
 
-mod common;
+use multitude_testing as common;
 
 mod utf8 {
     use core::borrow::{Borrow, BorrowMut};

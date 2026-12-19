@@ -15,7 +15,7 @@ use performables::sync::condition::Condvar;
 use seismograph::recorder::event::{Event, EventKind, ObjectId};
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use seismograph::snapshot::{SnapshotOptions, decode};
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 
 const DEADLINE: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 5 });
 

@@ -12,7 +12,7 @@ mod write_ext {
 
     use bytesbuf::BytesView;
     use bytesbuf_io::WriteExt;
-    use testing_aids::async_test;
+    use testing::async_test;
 
     use crate::write_fixture::FakeWrite;
 

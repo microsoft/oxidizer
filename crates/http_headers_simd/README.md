@@ -25,7 +25,7 @@ are not enabled at compile time. SSE2 is guaranteed on x86-64 and requires
 compile-time support on x86. `AArch64` NEON availability follows compile-time
 target features. Unavailable accelerated paths fall back to scalar code.
 
-The `benchmarking` and `test-util` features expose unstable repository
+The `private-test-util` feature exposes unstable repository
 instrumentation only.
 
 

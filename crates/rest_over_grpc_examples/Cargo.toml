@@ -37,8 +37,11 @@ ignored = [
 min-lines-percent = 0
 
 [dependencies]
+bytes = { workspace = true }
 futures-util = { workspace = true, features = ["std"] }
 http = { workspace = true, features = ["std"] }
+http-body = { workspace = true }
+http-body-util = { workspace = true }
 prost = { workspace = true, features = ["std", "derive"] }
 rest_over_grpc = { workspace = true, features = ["tower", "axum"] }
 serde = { workspace = true, features = ["std", "derive"] }
@@ -54,11 +57,9 @@ rest_over_grpc = { workspace = true, features = ["build-openapi"] }
 tonic-prost-build = { workspace = true }
 
 [dev-dependencies]
+arty = { path = "../arty", features = ["macros"] }
 axum = { workspace = true }
-bytes = { workspace = true }
 futures = { workspace = true, features = ["std", "executor"] }
-http-body = { workspace = true }
-http-body-util = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
 tower = { workspace = true, features = ["util"] }
 tower-service = { workspace = true }

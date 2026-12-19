@@ -10,7 +10,7 @@ use benchmarking::{time_sample, time_sample_with_inputs};
 use bytesbuf::BytesView;
 use bytesbuf::mem::GlobalPool;
 use criterion::{Criterion, criterion_group, criterion_main};
-use testing_aids::repeating_incrementing_bytes;
+use testing::repeating_incrementing_bytes;
 
 criterion_group!(benches, entrypoint);
 criterion_main!(benches);

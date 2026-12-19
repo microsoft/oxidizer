@@ -60,6 +60,7 @@ thread_aware = { workspace = true, default-features = false, features = ["derive
 alloc_tracker = { workspace = true }
 benchmarking = { path = "../benchmarking" }
 bytes = { workspace = true, features = ["std"] }
+bytesbuf_testing = { path = "../bytesbuf_testing" }
 criterion = { workspace = true }
 new_zealand = { workspace = true }
 nm = { workspace = true }
@@ -68,33 +69,25 @@ plurality = { workspace = true, features = ["std"] }
 seismograph = { path = "../seismograph" }
 seismograph_io = { path = "../seismograph_io" }
 static_assertions = { workspace = true }
-testing_aids = { path = "../testing_aids" }
+testing = { path = "../testing" }
 thread_aware = { path = "../thread_aware", default-features = false, features = ["std", "test-utils"] }
 
 # Gungraun (Callgrind) requires Valgrind, which is Linux-only. Gating the dependency on Linux keeps
 # it out of Windows and macOS resolution so `cargo-machete`/`cargo-udeps` do not flag it as unused.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gungraun = { workspace = true, features = ["default"] }
-libc = { workspace = true }
-
-[target.'cfg(target_os = "windows")'.dev-dependencies]
-# `windows-sys` enables no Win32 modules by default; each module used must be listed.
-windows-sys = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_System_SystemInformation",
-] }
 
 [[test]]
 name = "memory_providers"
 required-features = ["test-util", "std"]
 
 [[test]]
-name = "buffers"
-required-features = ["std"]
-
-[[test]]
 name = "conversions"
 required-features = ["bytes-compat"]
+
+[[test]]
+name = "conversions_std"
+required-features = ["bytes-compat", "std"]
 
 [[test]]
 name = "buffer_metrics"
@@ -113,8 +106,17 @@ name = "memory"
 required-features = ["std"]
 
 [[test]]
-name = "views"
+name = "buffers_and_views"
+path = "tests/buffers_and_views/main.rs"
+
+[[test]]
+name = "std_buffers_and_views"
+path = "tests/std_buffers_and_views/main.rs"
 required-features = ["std"]
+
+[[test]]
+name = "std_buffers_and_views_seismograph"
+required-features = ["std", "seismograph"]
 
 [[bench]]
 name = "buf"

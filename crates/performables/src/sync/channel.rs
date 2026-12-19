@@ -2187,7 +2187,7 @@ impl<T> Drop for WatchChanged<'_, T> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn test_channel_deadline() -> Option<std::time::Instant> {
-    (!testing_aids::is_mutation_testing()).then(|| std::time::Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 2 }))
+    (!testing::is_mutation_testing()).then(|| std::time::Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 2 }))
 }
 
 #[cfg(test)]
@@ -2756,8 +2756,7 @@ mod tests {
     }
 
     fn wait_for_waiter<T>(has_waiters: impl Fn() -> bool, worker: &std::thread::JoinHandle<T>) {
-        let deadline =
-            (!testing_aids::is_mutation_testing()).then(|| Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 2 }));
+        let deadline = (!testing::is_mutation_testing()).then(|| Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 2 }));
         while !has_waiters() {
             assert!(!worker.is_finished(), "the blocking operation must await its counterpart");
             if let Some(deadline) = deadline {

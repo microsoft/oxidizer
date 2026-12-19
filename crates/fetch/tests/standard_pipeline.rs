@@ -419,4 +419,4 @@ async fn hedging_does_not_clone_unsafe_methods() {
     assert_eq!(calls.get(), 1, "an unsafe method must not start a hedge");
 }
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
