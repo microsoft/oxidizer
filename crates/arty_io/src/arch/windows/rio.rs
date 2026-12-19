@@ -453,25 +453,27 @@ impl RioTcpWriteHalf {
     }
 }
 
-pub(crate) struct RioConcurrentReader {
-    inner: Arc<RioSocketInner>,
-    target_in_flight: usize,
-    pending: VecDeque<(BytesBuf, NonNull<RioOpState>)>,
-    eof: bool,
-}
+struct QueuedRioOp(Option<NonNull<RioOpState>>);
 
-// SAFETY: `RioOpState` is synchronized via atomic `state` + `refs`; `BytesBuf` and `Arc<RioSocketInner>` are `Send`.
-unsafe impl Send for RioConcurrentReader {}
+// SAFETY: `RioOpState` is synchronized via atomic `state` + `refs`.
+unsafe impl Send for QueuedRioOp {}
 
-impl Drop for RioConcurrentReader {
+impl Drop for QueuedRioOp {
     fn drop(&mut self) {
-        for (_buf, op) in self.pending.drain(..) {
+        if let Some(op) = self.0.take() {
             // SAFETY: Each queued entry holds one caller ref; kernel retains its ref + `MemoryGuard` until completion.
             unsafe {
                 RioOpState::release(op);
             }
         }
     }
+}
+
+pub(crate) struct RioConcurrentReader {
+    inner: Arc<RioSocketInner>,
+    target_in_flight: usize,
+    pending: VecDeque<(BytesBuf, QueuedRioOp)>,
+    eof: bool,
 }
 
 impl std::fmt::Debug for RioConcurrentReader {
@@ -557,7 +559,7 @@ impl RioConcurrentReader {
                 break;
             }
             submitted_count += 1;
-            self.pending.push_back((buf, op));
+            self.pending.push_back((buf, QueuedRioOp(Some(op))));
         }
         // Recycle any remaining prepared ops after an early submission error.
         for (_, (_, _, op)) in iter {
@@ -586,11 +588,10 @@ impl RioConcurrentReader {
             return Ok(BytesBuf::new());
         }
         self.refill()?;
-        let (mut buf, op) = if let Some(entry) = self.pending.pop_front() {
-            entry
-        } else {
+        if self.pending.is_empty() {
             // All RX slots were temporarily held by downstream consumers; await a slot release
-            // instead of failing the stream with transient `WouldBlock`.
+            // instead of failing the stream with transient `WouldBlock`, then enqueue the
+            // posted receive so canceling this future never discards in-flight stream bytes.
             let mut buf = self.inner.recv_pool.acquire_buf_async().await;
             let (ptr, cap) = {
                 let unfilled = buf.first_unfilled_slice();
@@ -621,17 +622,22 @@ impl RioConcurrentReader {
                 self.inner.rio.end_op();
                 return Err(err);
             }
-            (buf, op)
-        };
-        let n = RioBorrowOpFuture::new(op, &self.inner.rio).await? as usize;
+            self.pending.push_back((buf, QueuedRioOp(Some(op))));
+        }
+        // Poll the front entry IN PLACE so canceling or dropping this future leaves the
+        // in-flight `RIOReceive` and its buffer intact at the head of `self.pending`.
+        let res = std::future::poll_fn(|cx| {
+            let front = self.pending.front_mut().expect("pending ensured non-empty above");
+            super::poll_rio_op_slot(&mut front.1.0, &self.inner.rio, cx)
+        })
+        .await;
+        // Remove the front entry immediately after completion (Ok or Err) so a consumed
+        // operation is never polled again.
+        let (mut buf, _) = self.pending.pop_front().expect("front checked Some above");
+        let n = res? as usize;
         if n == 0 {
             self.eof = true;
-            for (_b, pending_op) in self.pending.drain(..) {
-                // SAFETY: Releasing caller ref on abandoned queued receives after EOF.
-                unsafe {
-                    RioOpState::release(pending_op);
-                }
-            }
+            self.pending.clear();
             return Ok(BytesBuf::new());
         }
         // SAFETY: Kernel initialized `n` bytes in `buf`.

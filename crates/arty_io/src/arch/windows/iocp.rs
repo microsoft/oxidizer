@@ -425,14 +425,23 @@ impl IocpConcurrentReader {
     }
 
     pub(crate) async fn read_next(&mut self) -> io::Result<BytesBuf> {
-        self.refill();
-        let Some((mut buf, fut)) = self.pending.pop_front() else {
+        if self.eof {
             return Ok(BytesBuf::new());
+        }
+        self.refill();
+        if self.pending.is_empty() {
+            return Ok(BytesBuf::new());
+        }
+        // Poll the front entry IN PLACE so canceling or dropping this future leaves the
+        // in-flight `WSARecv` and its buffer intact at the head of `self.pending`.
+        let res = {
+            let front = self.pending.front_mut().expect("pending ensured non-empty above");
+            (&mut front.1).await
         };
-        let n = match fut.try_into_ready() {
-            Ok(res) => res? as usize,
-            Err(pending) => pending.await? as usize,
-        };
+        // Remove the front entry immediately after completion (Ok or Err) so a consumed
+        // future is never polled again.
+        let (mut buf, _) = self.pending.pop_front().expect("front checked Some above");
+        let n = res? as usize;
         if n == 0 {
             self.eof = true;
             self.pending.clear();

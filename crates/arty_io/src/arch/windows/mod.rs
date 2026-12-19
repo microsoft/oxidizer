@@ -1824,7 +1824,7 @@ impl RioOpState {
 }
 
 #[inline]
-fn poll_rio_op_slot(slot: &mut Option<NonNull<RioOpState>>, rio: &RioEngine, cx: &mut Context<'_>) -> Poll<io::Result<u32>> {
+pub(crate) fn poll_rio_op_slot(slot: &mut Option<NonNull<RioOpState>>, rio: &RioEngine, cx: &mut Context<'_>) -> Poll<io::Result<u32>> {
     let op_ptr = slot.expect("RIO future must not be polled after completion");
     // SAFETY: `slot` holds one ref keeping `op_ptr` valid.
     let op = unsafe { &*op_ptr.as_ptr() };

@@ -808,6 +808,116 @@ fn rio_udp_canceled_acquire_buf_does_not_leak_addr_slots() {
         .unwrap();
 }
 
+#[test]
+fn concurrent_reader_read_cancellation_preserves_stream_bytes_across_backends() {
+    let backends: &[NetBackend] = &[
+        NetBackend::Readiness,
+        #[cfg(windows)]
+        NetBackend::Iocp,
+        #[cfg(windows)]
+        NetBackend::Rio,
+        #[cfg(target_os = "linux")]
+        NetBackend::Auto,
+    ];
+
+    for &backend in backends {
+        let runtime = Runtime::builder().build().unwrap();
+        runtime
+            .scheduler()
+            .block_on(move |cx| async move {
+                configure(&cx, IoConfig::new().net(backend)).unwrap();
+
+                let mut listener = TcpListener::bind(&cx, localhost_any()).unwrap();
+                let addr = listener.local_addr().unwrap();
+
+                let server = cx.scheduler().spawn(move |_| async move {
+                    let (s, _) = listener.accept().await.unwrap();
+                    s
+                });
+
+                let client = TcpStream::connect(&cx, addr).await.unwrap();
+                let mut server_stream = server.await.unwrap();
+                let (mut reader, _writer) = client.into_concurrent_reader(4);
+
+                // Poll `read()` to `Pending` and drop it multiple times before the peer sends.
+                for _ in 0..3 {
+                    let mut fut = std::pin::pin!(reader.read());
+                    let mut tcx = std::task::Context::from_waker(std::task::Waker::noop());
+                    assert!(fut.as_mut().poll(&mut tcx).is_pending(), "backend={backend:?}");
+                }
+
+                // Peer sends first payload; the next `read()` must receive all bytes without skipping.
+                server_stream.write(BytesView::from_static(b"first-chunk-")).await.unwrap();
+                server_stream.write(BytesView::from_static(b"second-chunk")).await.unwrap();
+                server_stream.shutdown().await.unwrap();
+
+                let mut received = Vec::new();
+                loop {
+                    let buf = reader.read().await.unwrap();
+                    if buf.is_empty() {
+                        break;
+                    }
+                    received.extend_from_slice(&buf.into_view().to_vec());
+                }
+                assert_eq!(received, b"first-chunk-second-chunk", "backend={backend:?}");
+            })
+            .unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn rio_concurrent_reader_fallback_cancellation_preserves_stream_bytes() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            configure(&cx, IoConfig::new().net(NetBackend::Rio).rx_slab_pool(4096, 1)).unwrap();
+
+            let mut listener = TcpListener::bind(&cx, localhost_any()).unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            let server = cx.scheduler().spawn(move |_| async move {
+                let (s, _) = listener.accept().await.unwrap();
+                s
+            });
+
+            let client = TcpStream::connect(&cx, addr).await.unwrap();
+            let mut server_stream = server.await.unwrap();
+            let (mut reader, _writer) = client.into_concurrent_reader(1);
+
+            // First read consumes the sole RX slab slot; retain it so `pending` is empty.
+            server_stream.write(BytesView::from_static(b"part1:")).await.unwrap();
+            let held = reader.read().await.unwrap();
+            assert_eq!(held.peek().to_vec(), b"part1:");
+
+            // Start a second read while the pool is empty, then release `held` so the
+            // fallback path acquires the slot, posts `RIOReceive`, and returns `Pending`.
+            // Dropping the future here must keep that fallback receive queued.
+            {
+                let mut fut = std::pin::pin!(reader.read());
+                let mut tcx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(fut.as_mut().poll(&mut tcx).is_pending());
+                drop(held);
+                assert!(fut.as_mut().poll(&mut tcx).is_pending());
+            }
+
+            server_stream.write(BytesView::from_static(b"part2-preserved")).await.unwrap();
+            server_stream.shutdown().await.unwrap();
+
+            let mut tail = Vec::new();
+            loop {
+                let buf = reader.read().await.unwrap();
+                if buf.is_empty() {
+                    break;
+                }
+                tail.extend_from_slice(&buf.into_view().to_vec());
+            }
+            assert_eq!(tail, b"part2-preserved");
+        })
+        .unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_file_open_rejects_interior_nul_without_truncating_prefix() {

@@ -1553,10 +1553,19 @@ impl UringConcurrentReader {
                 break;
             }
         }
-        let Some(mut item) = self.pending.pop_front() else {
+        if self.pending.is_empty() {
             return Ok(BytesBuf::new());
+        }
+        // Poll the front entry IN PLACE so canceling or dropping this future leaves the
+        // in-flight `IORING_OP_RECV` and its buffer intact at the head of `self.pending`.
+        let res = {
+            let front = self.pending.front_mut().expect("pending ensured non-empty above");
+            (&mut front.fut).await
         };
-        let (n, _) = item.fut.await?;
+        // Remove the front entry immediately after completion (Ok or Err) so a consumed
+        // future is never polled again.
+        let mut item = self.pending.pop_front().expect("front checked Some above");
+        let (n, _) = res?;
         let n_usize = n as usize;
         if n_usize == 0 {
             self.eof = true;
