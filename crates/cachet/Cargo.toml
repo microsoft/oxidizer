@@ -173,7 +173,7 @@ name = "serialize"
 required-features = ["serialize"]
 
 [[test]]
-name = "telemetry"
+name = "telemetry_logs"
 required-features = ["logs"]
 
 [[test]]
