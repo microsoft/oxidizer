@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::slice;
+
 use super::*;
 use crate::Location;
 use crate::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
@@ -415,6 +417,48 @@ fn snapshot_preparation_preserves_duration_sources_and_failures() {
     )
     .unwrap_err();
     assert_eq!(error.to_string(), "recording refused");
+}
+
+#[test]
+fn capture_preserves_recorded_events_clock_and_source_data() {
+    let recorded = object_event(1, 17, &[]);
+    let source = SourceSnapshot::new(SourceId::new(23), "source", 1).data([29, 31]);
+    let decoded = capture_with(
+        SnapshotOptions::new().event_buffers(EventBufferDisposition::Clear),
+        |disposition| {
+            assert_eq!(disposition, EventBufferDisposition::Clear);
+            Ok(Some(Events {
+                events: vec![recorded.clone()],
+                ..Events::default()
+            }))
+        },
+        |context| {
+            assert_eq!(context.events().clock, EventClock::CURRENT);
+            assert_eq!(context.events().events.as_slice(), slice::from_ref(&recorded));
+            Ok(vec![source.clone()])
+        },
+    )
+    .unwrap();
+    assert_eq!(decoded.events.clock, EventClock::CURRENT);
+    assert_eq!(decoded.events.events, [recorded]);
+    assert_eq!(decoded.sources, [source]);
+}
+
+#[test]
+fn capture_propagates_recorder_errors() {
+    let error = capture_with(
+        SnapshotOptions::default(),
+        |_| Err(Error::new("recording refused")),
+        |_| panic!("failed recorder capture must not invoke sources"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("recording refused"));
+}
+
+#[test]
+fn capture_propagates_source_errors() {
+    let error = capture_with(SnapshotOptions::default(), |_| Ok(None), |_| Err(Error::new("source refused"))).unwrap_err();
+    assert!(error.to_string().contains("source refused"));
 }
 
 #[test]

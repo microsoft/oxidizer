@@ -414,10 +414,20 @@ pub(crate) fn snapshot(options: SnapshotOptions) -> Result<Snapshot, Error> {
 #[cfg(any(test, feature = "test-util"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
 pub fn capture(options: SnapshotOptions) -> Result<DecodedSnapshot, Error> {
+    capture_with(options, recorder::try_snapshot, capture_sources)
+}
+
+/// Captures recorder events and source data with injected capture operations.
+#[cfg(any(test, feature = "test-util"))]
+fn capture_with(
+    options: SnapshotOptions,
+    recording: impl FnOnce(EventBufferDisposition) -> Result<Option<Events>, Error>,
+    sources: impl FnOnce(SnapshotContext<'_>) -> Result<Vec<SourceSnapshot>, Error>,
+) -> Result<DecodedSnapshot, Error> {
     let _suppression = SuppressionGuard::enter();
-    let mut events = recorder::try_snapshot(options.event_buffers)?.unwrap_or_default();
+    let mut events = recording(options.event_buffers)?.unwrap_or_default();
     events.clock = EventClock::CURRENT;
-    let sources = capture_sources(SnapshotContext { events: &events })?;
+    let sources = sources(SnapshotContext { events: &events })?;
     Ok(DecodedSnapshot {
         events,
         sources,
