@@ -23,7 +23,7 @@ use tick::SimpleClock;
 
 use crate::ExitStatus;
 use crate::capture::CaptureSink;
-use crate::contained::{ContainedProcess, Container, LeaderExit};
+use crate::contained::{ContainedProcess, Container, Killed, LeaderExit};
 use crate::env::EnvVar;
 use crate::platform::{Pipe, Platform, Process, SpawnRequest, Stream};
 
@@ -247,9 +247,11 @@ impl Container for NativeContainer {
         }
     }
 
-    // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real process tree can be killed.")]
-    fn kill(&mut self) -> io::Result<()> {
-        self.child.start_kill().or_else(tree_is_gone)
+    fn kill(&mut self) -> io::Result<Killed> {
+        match self.child.start_kill() {
+            Ok(()) => Ok(Killed::Sent),
+            Err(error) => tree_is_gone(error),
+        }
     }
 
     // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real child can be reaped.")]
@@ -277,14 +279,15 @@ impl NativeContainer {
     }
 }
 
-/// Treats a kill of a process group that no longer exists as a success.
+/// Treats a kill of a process group that no longer exists as a success that
+/// reached no process.
 ///
 /// After the leader is reaped on Unix, `killpg` fails with `ESRCH` when no
 /// member of the group is left. Every other error is real.
-fn tree_is_gone(error: io::Error) -> io::Result<()> {
+fn tree_is_gone(error: io::Error) -> io::Result<Killed> {
     #[cfg(unix)]
     if error.raw_os_error() == Some(nix::libc::ESRCH) {
-        return Ok(());
+        return Ok(Killed::TreeGone);
     }
     Err(error)
 }
@@ -319,6 +322,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn tree_is_gone_accepts_empty_group() {
-        tree_is_gone(io::Error::from_raw_os_error(nix::libc::ESRCH)).unwrap();
+        assert_eq!(
+            tree_is_gone(io::Error::from_raw_os_error(nix::libc::ESRCH)).unwrap(),
+            Killed::TreeGone
+        );
     }
 }

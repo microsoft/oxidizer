@@ -23,6 +23,20 @@ pub(crate) struct LeaderExit {
     pub(crate) reaped: bool,
 }
 
+/// The outcome of a successful kill of the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Killed {
+    /// The kill reached the tree.
+    Sent,
+    /// No process was left in the tree. The main child may still run if it
+    /// left the tree, so this does not mean that it can be reaped at once.
+    #[cfg_attr(
+        all(not(unix), not(test)),
+        expect(dead_code, reason = "only Unix sees a process group with no member")
+    )]
+    TreeGone,
+}
+
 /// The operating system operations on one process tree container.
 pub(crate) trait Container: Send {
     /// Starts to write `bytes` to the piped stdin, then closes it.
@@ -37,9 +51,8 @@ pub(crate) trait Container: Send {
     /// Asks every process in the tree to exit.
     fn stop(&mut self) -> io::Result<()>;
 
-    /// Starts to kill every process in the tree. A tree with no process left
-    /// is not an error.
-    fn kill(&mut self) -> io::Result<()>;
+    /// Starts to kill every process in the tree.
+    fn kill(&mut self) -> io::Result<Killed>;
 
     /// Waits for the main child and reaps it.
     fn reap(&mut self) -> io::Result<()>;
@@ -50,7 +63,8 @@ pub(crate) trait Container: Send {
 /// The main child is the leader. `try_wait` reports the exit of the leader
 /// only, not of the whole tree. On Unix, the leader stays not reaped while it
 /// can, so that its process group ID cannot be reused before the final kill.
-/// After the leader is reaped, no signal goes to the container.
+/// After the leader is reaped, no signal goes to the container, except the one
+/// kill right after a poll that reaped it.
 pub(crate) struct ContainedProcess<C: Container> {
     container: C,
     leader: Option<ExitStatus>,
@@ -86,13 +100,14 @@ impl<C: Container> Process for ContainedProcess<C> {
         if self.leader.is_none()
             && let Some(exit) = self.container.poll_leader()?
         {
+            self.leader = Some(exit.status);
             if exit.reaped {
                 self.reaped = true;
                 // The group ID is free from here, so kill the rest of the
-                // tree now, while the window is shortest.
+                // tree now, while the window is shortest. The status is kept
+                // first, so that a failed kill is never sent again.
                 self.container.kill()?;
             }
-            self.leader = Some(exit.status);
         }
         Ok(self.leader)
     }
@@ -119,8 +134,10 @@ impl<C: Container> Process for ContainedProcess<C> {
 impl<C: Container> Drop for ContainedProcess<C> {
     fn drop(&mut self) {
         // The leader is not reaped here, so the container still identifies
-        // this tree and the kill cannot reach an unrelated process.
-        if !self.reaped && self.container.kill().is_ok() {
+        // this tree and the kill cannot reach an unrelated process. A tree
+        // with no process left can still have a running main child that left
+        // it, and the reap would wait for that child.
+        if !self.reaped && matches!(self.container.kill(), Ok(Killed::Sent)) {
             let _ignored = self.reap();
         }
     }
@@ -153,7 +170,7 @@ mod tests {
         calls: Arc<Mutex<Vec<Call>>>,
         polls: VecDeque<io::Result<Option<LeaderExit>>>,
         stops: VecDeque<io::Result<()>>,
-        kills: VecDeque<io::Result<()>>,
+        kills: VecDeque<io::Result<Killed>>,
         reaps: VecDeque<io::Result<()>>,
         io: VecDeque<io::Result<()>>,
     }
@@ -186,9 +203,9 @@ mod tests {
             self.stops.pop_front().unwrap_or(Ok(()))
         }
 
-        fn kill(&mut self) -> io::Result<()> {
+        fn kill(&mut self) -> io::Result<Killed> {
             self.record(Call::Kill);
-            self.kills.pop_front().unwrap_or(Ok(()))
+            self.kills.pop_front().unwrap_or(Ok(Killed::Sent))
         }
 
         fn reap(&mut self) -> io::Result<()> {
@@ -357,18 +374,46 @@ mod tests {
     }
 
     #[test]
-    fn poll_that_reaps_returns_kill_error() {
+    fn poll_that_reaps_returns_kill_error_and_never_kills_again() {
         let (mut process, log) = process(Scripted {
-            polls: VecDeque::from([Ok(EXITED_AND_REAPED), Ok(EXITED_AND_REAPED)]),
+            polls: VecDeque::from([Ok(EXITED_AND_REAPED)]),
             kills: VecDeque::from([Err(failure())]),
             ..Scripted::default()
         });
 
         assert_eq!(process.try_wait().unwrap_err().to_string(), "scripted failure");
         assert_eq!(process.try_wait().unwrap(), Some(STATUS));
+        process.kill().unwrap();
         drop(process);
 
-        assert_eq!(calls(&log), [Call::Poll, Call::Kill, Call::Poll, Call::Kill]);
+        assert_eq!(calls(&log), [Call::Poll, Call::Kill]);
+    }
+
+    #[test]
+    fn kill_of_gone_tree_after_exit_reaps() {
+        let (mut process, log) = process(Scripted {
+            polls: VecDeque::from([Ok(EXITED)]),
+            kills: VecDeque::from([Ok(Killed::TreeGone)]),
+            ..Scripted::default()
+        });
+
+        assert_eq!(process.try_wait().unwrap(), Some(STATUS));
+        process.kill().unwrap();
+        drop(process);
+
+        assert_eq!(calls(&log), [Call::Poll, Call::Kill, Call::Reap]);
+    }
+
+    #[test]
+    fn drop_skips_reap_when_tree_is_gone() {
+        let (process, log) = process(Scripted {
+            kills: VecDeque::from([Ok(Killed::TreeGone)]),
+            ..Scripted::default()
+        });
+
+        drop(process);
+
+        assert_eq!(calls(&log), [Call::Kill]);
     }
 
     #[test]
