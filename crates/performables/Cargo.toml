@@ -71,7 +71,6 @@ performables_testing = { path = "../performables_testing" }
 seismograph = { path = "../seismograph", features = ["test-util"] }
 seismograph_protocol = { path = "../seismograph_protocol" }
 serde = { workspace = true, features = ["std"] }
-serial_test = { workspace = true }
 static_assertions = { workspace = true }
 testing = { path = "../testing" }
 thread_aware = { path = "../thread_aware", default-features = false, features = ["test-utils"] }
@@ -140,7 +139,6 @@ required-features = ["seismograph"]
 
 [[test]]
 name = "channel"
-required-features = ["seismograph"]
 
 [[test]]
 name = "channel_futures_sink"
@@ -172,7 +170,15 @@ required-features = ["serde"]
 
 [[test]]
 name = "sync"
-required-features = ["serde", "seismograph"]
+required-features = ["serde"]
+
+[[test]]
+name = "channel_telemetry"
+required-features = ["seismograph"]
+
+[[test]]
+name = "sync_telemetry"
+required-features = ["seismograph"]
 
 [[test]]
 name = "semaphore_telemetry"

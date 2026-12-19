@@ -382,25 +382,19 @@ mod tests {
     fn native_timeout_result_controls_access_telemetry_without_parking() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::telemetry_test_util::enable_recording();
+        let capture = crate::telemetry_test_util::EventCapture::new();
         let condition = super::Condvar::default();
         let mutex = super::mutex::Mutex::new(47);
         for timed_out in [false, true] {
             let guard = mutex.lock();
-            let before_wait = crate::telemetry_test_util::recorded_test_events(RecordedKind::CondvarContention);
-            let before_access = crate::telemetry_test_util::recorded_test_events(RecordedKind::CondvarAccess);
+            let before_wait = capture.count(RecordedKind::CondvarContention);
+            let before_access = capture.count(RecordedKind::CondvarAccess);
             let (guard, outcome) = condition.wait_timeout_with(guard, |raw| (raw, timed_out));
             assert_eq!(*guard, 47);
             assert_eq!(outcome.timed_out(), timed_out);
             drop(guard);
-            assert_eq!(
-                crate::telemetry_test_util::recorded_test_events(RecordedKind::CondvarContention),
-                before_wait + 1
-            );
-            assert_eq!(
-                crate::telemetry_test_util::recorded_test_events(RecordedKind::CondvarAccess),
-                before_access + usize::from(!timed_out)
-            );
+            assert_eq!(capture.count(RecordedKind::CondvarContention), before_wait + 1);
+            assert_eq!(capture.count(RecordedKind::CondvarAccess), before_access + usize::from(!timed_out));
         }
     }
 

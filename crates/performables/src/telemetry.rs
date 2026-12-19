@@ -64,6 +64,9 @@ pub(crate) fn record_at(kind: EventKind, object: *const (), location: &'static s
     seismograph::record(kind.class(), move || {
         Some(Record::object(kind.seismograph_kind(), ObjectId::from_ptr(object)).location(location))
     });
+    // Unit tests observe events locally without changing `seismograph::record` behavior.
+    #[cfg(test)]
+    crate::telemetry_test_util::observe(kind.seismograph_kind(), ObjectId::from_ptr(object), Some(location));
 
     #[cfg(not(any(test, feature = "seismograph")))]
     let _ = (kind, object, location);
@@ -75,6 +78,9 @@ pub(crate) fn record_without_location(kind: EventKind, object: *const ()) {
     seismograph::record(kind.class(), move || {
         Some(Record::object(kind.seismograph_kind(), ObjectId::from_ptr(object)))
     });
+    // Unit tests observe events locally without changing `seismograph::record` behavior.
+    #[cfg(test)]
+    crate::telemetry_test_util::observe(kind.seismograph_kind(), ObjectId::from_ptr(object), None);
 
     #[cfg(not(any(test, feature = "seismograph")))]
     let _ = (kind, object);
