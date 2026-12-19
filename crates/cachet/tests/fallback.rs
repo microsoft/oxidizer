@@ -14,7 +14,6 @@
 testing::init_tracing!();
 
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
 use std::time::Duration;
 
 use anyspawn::Spawner;
@@ -545,60 +544,56 @@ async fn fallback_builder_time_to_refresh_does_not_panic() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn do_refresh_updates_primary_from_fallback() {
-    // Verifies do_refresh actually fetches from fallback and promotes to primary
-    let control = tick::ClockControl::new();
-    let clock = control.to_clock();
-    let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
-    fallback_storage.insert("key".to_string(), CacheEntry::new(99)).await.unwrap();
+#[test]
+fn do_refresh_updates_primary_from_fallback() {
+    testing::execute_or_terminate_process(|| {
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+            // Verifies do_refresh actually fetches from fallback and promotes to primary
+            let control = tick::ClockControl::new();
+            let clock = control.to_clock();
+            let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+            fallback_storage.insert("key".to_string(), CacheEntry::new(99)).await.unwrap();
 
-    let primary_storage = ObservedPrimary::new(MockCache::new());
-    let primary_check = primary_storage.clone();
+            let primary_storage = ObservedPrimary::new(MockCache::new());
+            let primary_check = primary_storage.clone();
 
-    // Insert a stale entry directly into primary with cached_at set so TTR check triggers.
-    // Must set cached_at because CacheWrapper checks value.cached_at() for refresh eligibility.
-    let mut stale_entry = CacheEntry::new(42);
-    stale_entry.ensure_cached_at(clock.system_time());
-    primary_storage.insert("key".to_string(), stale_entry).await.unwrap();
-    let promoted = primary_storage.observe_next_insert();
+            // Insert a stale entry directly into primary with cached_at set so TTR check triggers.
+            // Must set cached_at because CacheWrapper checks value.cached_at() for refresh eligibility.
+            let mut stale_entry = CacheEntry::new(42);
+            stale_entry.ensure_cached_at(clock.system_time());
+            primary_storage.insert("key".to_string(), stale_entry).await.unwrap();
+            let mut promoted = primary_storage.observe_next_insert();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
-    let ttr = TimeToRefresh::new(Duration::from_nanos(1), Spawner::new_tokio(None));
+            let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+            let ttr = TimeToRefresh::new(Duration::from_nanos(1), Spawner::new_tokio(None));
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .time_to_refresh(ttr)
-        .build();
+            let cache = Cache::builder::<String, i32>(clock)
+                .storage(primary_storage)
+                .fallback(fallback)
+                .time_to_refresh(ttr)
+                .build();
 
-    let key = "key".to_string();
+            let key = "key".to_string();
 
-    // Advance the clock so the ttr duration elapses
-    control.advance(Duration::from_millis(5));
+            // Advance the clock so the ttr duration elapses
+            control.advance(Duration::from_millis(5));
 
-    // get triggers background refresh (primary has stale 42, fallback has fresh 99)
-    let result = cache.get(&key).await.unwrap();
-    assert!(result.is_some());
+            // get triggers background refresh (primary has stale 42, fallback has fresh 99)
+            let result = cache.get(&key).await.unwrap();
+            assert!(result.is_some());
 
-    let mut promoted = std::pin::pin!(promoted);
-    let mut observed = false;
-    // A bounded set of yields lets the single background refresh run without
-    // retaining an unbounded wait if promotion stops dispatching.
-    for _ in 0..100 {
-        tokio::task::yield_now().await;
-        if let Poll::Ready(result) = futures::poll!(promoted.as_mut()) {
-            result.unwrap();
-            observed = true;
-            break;
-        }
-    }
-    assert!(observed, "the refresh task must promote the fallback value");
+            let handle = tokio::runtime::Handle::current();
+            while handle.metrics().num_alive_tasks() > 0 {
+                tokio::task::yield_now().await;
+            }
+            promoted.try_recv().unwrap();
 
-    // Primary should now have the refreshed value from fallback
-    let refreshed = primary_check.get(&key).await.unwrap();
-    assert!(refreshed.is_some());
-    assert_eq!(*refreshed.unwrap().value(), 99);
+            // Primary should now have the refreshed value from fallback
+            let refreshed = primary_check.get(&key).await.unwrap();
+            assert!(refreshed.is_some());
+            assert_eq!(*refreshed.unwrap().value(), 99);
+        });
+    });
 }
 
 #[cfg_attr(miri, ignore)]

@@ -75,10 +75,12 @@ fn controlled_timer_callback_submission_wakes_bound_worker() {
     let worker_thread = testing::recv_with_watchdog(&registration).unwrap();
     let control_thread = thread::current().id();
 
-    control.advance(CONTROLLED_TIMER_STEP);
-
-    let observed_threads = testing::recv_with_watchdog(&completion);
-    runtime.stop().unwrap();
+    let observed_threads = testing::execute_or_terminate_process(move || {
+        control.advance(CONTROLLED_TIMER_STEP);
+        let observed_threads = testing::recv_with_watchdog(&completion);
+        runtime.stop().unwrap();
+        observed_threads
+    });
 
     assert_eq!(
         observed_threads.expect("the controlled timer callback submission must wake its bound worker"),

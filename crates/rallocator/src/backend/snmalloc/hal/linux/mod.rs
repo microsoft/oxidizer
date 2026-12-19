@@ -3,7 +3,7 @@
 
 //! Linux virtual memory and allocation-free process-private `futex` waits.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 
 pub(crate) const PAGE: usize = 4096;
 // Preserve the v4 backend's reservation/refill policy across operating systems.
@@ -100,21 +100,20 @@ pub(crate) unsafe fn release(address: *mut u8, size: usize) {
     crate::backend::snmalloc::abort::require(unsafe { libc::munmap(address.cast(), size) } == 0);
 }
 
-pub(crate) fn wait(word: &AtomicU32, expected: u32) {
-    while word.load(Ordering::Acquire) == expected {
-        // SAFETY: AtomicU32 provides the aligned four-byte futex word, which
-        // stays live until this wait returns.
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_futex,
-                word.as_ptr(),
-                libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
-                expected,
-                std::ptr::null::<libc::timespec>(),
-            )
-        };
-        check_wait_result(result);
-    }
+/// Performs one Linux futex wait call.
+pub(super) fn wait_once(word: &AtomicU32, expected: u32) {
+    // SAFETY: AtomicU32 provides the aligned four-byte futex word, which
+    // stays live until this wait returns.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            word.as_ptr(),
+            libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+            expected,
+            std::ptr::null::<libc::timespec>(),
+        )
+    };
+    check_wait_result(result);
 }
 
 /// Wakes one waiter without reading the possibly departed stack node in Rust.
@@ -191,7 +190,7 @@ mod tests {
         assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EAGAIN));
         super::check_wait_result(result);
         super::check_wait_result(0);
-        super::wait(&word, 0);
+        crate::backend::snmalloc::hal::wait(&word, 0);
     }
 
     #[test]

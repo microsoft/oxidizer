@@ -10,12 +10,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Waker};
+use std::time::Duration;
 
 use anyspawn::Spawner;
 use anyspawn_azure::Runtime;
 use azure_core::async_runtime::AsyncRuntime;
-use azure_core::time::Duration;
+use azure_core::time::Duration as AzureDuration;
 use tick::{Clock, ClockControl};
 struct AbortDrop(mpsc::Sender<()>);
 
@@ -91,38 +92,46 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
     );
 }
 
-#[tokio::test]
-async fn runtime_abort_resolves_without_waiting() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
-    let (dropped, task_dropped) = mpsc::channel();
-    let guard = AbortDrop(dropped);
-    let mut task = runtime.spawn(Box::pin(async move {
-        let _guard = guard;
-        std::future::pending::<()>().await;
-    }));
-    let wake = Waker::noop();
+#[test]
+fn runtime_abort_resolves_without_waiting() {
+    testing::execute_or_terminate_process(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+                let (dropped, task_dropped) = mpsc::channel();
+                let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+                let guard = AbortDrop(dropped);
+                let mut task = runtime.spawn(Box::pin(async move {
+                    let _guard = guard;
+                    started_tx.send(()).unwrap();
+                    std::future::pending::<()>().await;
+                }));
 
-    assert!(task.as_mut().poll(&mut Context::from_waker(wake)).is_pending());
-    task.abort();
-    let mut observed_drop = false;
-    // This covers the bounded executor turns needed to observe one task cancellation.
-    for _ in 0..16 {
-        tokio::task::yield_now().await;
-        if task_dropped.try_recv().is_ok() {
-            observed_drop = true;
-            break;
-        }
-    }
-
-    assert!(observed_drop, "aborting must drop the pending task");
-    assert!(matches!(task.as_mut().poll(&mut Context::from_waker(wake)), Poll::Ready(Ok(()))));
+                started_rx.await.unwrap();
+                task.abort();
+                // Under paused Tokio time, the runtime drains all runnable tasks (including the
+                // aborted task) before auto-advancing the simulated clock. If `abort()` failed to
+                // wake the task (e.g., under mutation testing), the runtime becomes idle and
+                // immediately advances simulated time so the test fails deterministically without
+                // real-time waiting or hanging.
+                let outcome = tokio::time::timeout(Duration::from_secs(1), &mut task)
+                    .await
+                    .expect("aborted task should complete before simulated time advances");
+                outcome.unwrap();
+                task_dropped.try_recv().expect("aborted task should have dropped its guard");
+            });
+    });
 }
 
 #[tokio::test]
 async fn runtime_sleep_completes_when_the_clock_advances() {
     let control = ClockControl::new();
     let runtime = Runtime::new(Spawner::new_tokio(None), control.to_clock());
-    let mut sleep = runtime.sleep(Duration::milliseconds(1));
+    let mut sleep = runtime.sleep(AzureDuration::milliseconds(1));
     let waker = Waker::noop();
 
     assert!(sleep.as_mut().poll(&mut Context::from_waker(waker)).is_pending());
