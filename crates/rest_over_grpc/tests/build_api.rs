@@ -22,6 +22,9 @@ use rest_over_grpc::build::generate_router;
 use rest_over_grpc::build::{Binding, Generator, HttpRule, ResponseBody, ServiceDefinition};
 use routerama::HttpMethod;
 
+#[path = "support/protos.rs"]
+mod protos;
+
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
 struct ScratchDir(PathBuf);
@@ -67,16 +70,41 @@ impl Drop for ScratchDir {
 }
 
 #[test]
-fn scratch_directories_are_fresh_and_cleaned_up() {
-    let old_path = {
-        let old = ScratchDir::new("owned");
-        std::fs::write(old.join("stale.rest.rs"), "stale").unwrap();
-        let fresh = ScratchDir::new("owned");
-        assert_ne!(old.0, fresh.0);
-        assert!(!fresh.join("stale.rest.rs").exists());
-        old.0.clone()
-    };
-    assert!(!old_path.exists());
+fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
+    let services = [
+        ("a", "Library", "library_0_"),
+        ("b", "Library", "library_1"),
+        ("c", "Library_0", "library_0"),
+        ("t", "T", "t"),
+        ("g", "G", "g"),
+    ];
+    let mut generator = Generator::new();
+    for (module, name, _) in services {
+        let mapping = rule("KeywordService", HttpMethod::GET, &format!("/{module}/{{state}}")).path_field_enum("state", "super :: State");
+        let mut service = ServiceDefinition::new(name, None);
+        service
+            .set_module_name(module)
+            .add_method(mapping, "self :: Input", "self :: Input", None);
+        generator.add(service);
+    }
+    let (dispatcher, outputs) = generator.generate().unwrap();
+    let dispatcher = prettyplease::unparse(&syn::parse2(dispatcher).unwrap());
+    assert_eq!(outputs.len(), services.len());
+    let compact: String = dispatcher.split_whitespace().collect();
+    let enum_paths: Vec<_> = compact
+        .split("::parse_path_enum_value(")
+        .skip(1)
+        .map(|call| call.split_once(',').unwrap().1.split_once(')').unwrap().0.trim_end_matches(','))
+        .collect();
+    assert_eq!(enum_paths, vec!["super::State::from_str_name"; services.len()]);
+    for (index, ((module, name, field), output)) in services.into_iter().zip(outputs).enumerate() {
+        assert!(dispatcher.contains(&format!("{field}: T{index},")), "{field}");
+        assert!(compact.contains(&format!("self.{field}.")), "{field}");
+        assert!(dispatcher.contains(&format!("{module}::Input")));
+        let bridge = prettyplease::unparse(&syn::parse2(output.tonic_bridge().unwrap().clone()).unwrap());
+        assert!(bridge.contains("super::Input"));
+        assert!(bridge.contains(&format!("super::{name} for {name}RestBridge")), "{name}");
+    }
 }
 
 fn rule(rpc: &str, method: HttpMethod, pattern: &str) -> HttpRule {
@@ -108,6 +136,18 @@ fn generator_renders_and_inspects_services() {
     assert!(library.service_trait().to_string().contains("get_shelf"));
     assert!(library.tonic_bridge().is_some());
     assert!(library.service_trait().to_string().contains("pub trait Library"));
+}
+
+#[test]
+fn generator_rejects_invalid_service_identifiers_and_escapes_keywords() {
+    for name in ["", "Bad-Name", "Name ", "r#type", "__"] {
+        let error = Generator::new().add(ServiceDefinition::new(name, None)).generate().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains(&format!("service name `{name}`")), "{error}");
+    }
+    let (transcoder, output) = Generator::new().add(ServiceDefinition::new("type", None)).generate().unwrap();
+    assert!(output[0].service_trait().to_string().contains("trait r#type"));
+    assert!(transcoder.to_string().contains("r#type :: r#type"));
 }
 
 #[test]
@@ -196,15 +236,7 @@ mod descriptor {
     /// Compiles an inline proto (with the vendored `google.api` annotations) into
     /// an encoded `FileDescriptorSet`, mirroring what a `build.rs` produces.
     fn descriptor_set(source: &str) -> Vec<u8> {
-        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let scratch = super::ScratchDir::new("descriptor");
-        std::fs::write(scratch.join("api.proto"), source).expect("write proto");
-
-        let annotations = manifest.join("tests").join("proto");
-        let mut compiler = protox::Compiler::new([scratch.0.as_path(), annotations.as_path()]).expect("compiler");
-        compiler.include_imports(true);
-        compiler.open_file("api.proto").expect("proto compiles");
-        compiler.encode_file_descriptor_set()
+        super::protos::compile_files(&[("api.proto", source)], true)
     }
 
     const PROTO: &str = r#"
@@ -240,6 +272,26 @@ mod descriptor {
         compile_fds(&descriptor, &out).expect("compiles and writes");
         let written = std::fs::read_to_string(out.join("api.rest.rs")).expect("output file exists");
         assert!(written.contains("trait ThingService"));
+    }
+
+    #[test]
+    fn decode_error_retains_the_descriptor_pool_cause() {
+        let error = ServiceDefinition::from_fds([0xff], &DescriptorOptions::new()).unwrap_err();
+        assert!(error.is_decode());
+        let source = std::error::Error::source(&error).unwrap();
+        assert!(source.is::<prost_reflect::DescriptorError>());
+        assert_eq!(error.to_string(), format!("failed to decode the descriptor set: {source}"));
+    }
+
+    #[test]
+    fn compile_fds_rejects_a_package_named_like_the_dispatcher_before_writing() {
+        let descriptor = descriptor_set(&PROTO.replace("package api;", "package transcoder;"));
+        let dir = super::ScratchDir::new("dispatcher_conflict");
+        let error = compile_fds(&descriptor, &dir).unwrap_err();
+        let source = std::error::Error::source(&error).unwrap().downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("transcoder.rest.rs"), "{error}");
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
     }
 
     #[test]

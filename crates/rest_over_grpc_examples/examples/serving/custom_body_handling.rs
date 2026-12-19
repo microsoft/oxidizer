@@ -3,11 +3,11 @@
 
 //! Custom request-body handling by calling the generated `transcode` directly.
 //!
-//! The `serve_http` / `RestService` adapters keep body handling simple: they
-//! buffer the whole body (with only an optional `RestService::with_max_body_bytes`
-//! size cap) and return an `http::Response<RestBody>` carrying just a status and
-//! content type. When you need an HTTP-level check before transcoding (like
-//! a `415`), a custom over-limit response body, or a cross-cutting response
+//! The `serve_http` / `RestService` adapters buffer request bodies up to
+//! `DEFAULT_MAX_BODY_BYTES` (1 MiB) by default. They enforce the limit as
+//! chunks arrive and preserve handler response headers. When you need an
+//! HTTP-level check before transcoding (like a `415`), a custom over-limit
+//! response body, or a cross-cutting response
 //! header, own the body step yourself: read the bytes under your own policy,
 //! call the generated `transcode` with them, then build your own response.
 //!
@@ -22,7 +22,7 @@
 //! ```
 
 use bytes::Bytes;
-use http::header::CONTENT_TYPE;
+use http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE};
 use http::{HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use rest_over_grpc::transcoding::{Transcode, TranscodeResponse};
@@ -34,7 +34,7 @@ const MAX_BODY: usize = 1024;
 /// Marker for a body that exceeds [`MAX_BODY`].
 struct TooLarge;
 
-async fn handle(library: &Transcoder<InMemoryLibrary>, request: Request<Full<Bytes>>) -> Response<Vec<u8>> {
+pub(crate) async fn handle(library: &Transcoder<InMemoryLibrary>, request: Request<Full<Bytes>>) -> Response<Vec<u8>> {
     let (parts, body) = request.into_parts();
 
     let expects_body = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
@@ -52,12 +52,11 @@ async fn handle(library: &Transcoder<InMemoryLibrary>, request: Request<Full<Byt
         return json(StatusCode::INTERNAL_SERVER_ERROR, br#"{"error":"unexpected streaming response"}"#);
     };
 
-    Response::builder()
-        .status(response.status())
-        .header(CONTENT_TYPE, response.content_type().clone())
-        .header("access-control-allow-origin", "*")
-        .body(response.into_body())
-        .expect("response builds")
+    let mut response = response.into_http();
+    response
+        .headers_mut()
+        .insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    response
 }
 
 /// Collects a body, failing if it exceeds `max`.
@@ -75,9 +74,10 @@ async fn read_capped(body: Full<Bytes>, max: usize) -> Result<Bytes, TooLarge> {
 }
 
 fn is_json(value: Option<&HeaderValue>) -> bool {
-    value
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("application/json"))
+    value.and_then(|value| value.to_str().ok()).is_some_and(|value| {
+        let media_type = value.split_once(';').map_or(value, |(media_type, _)| media_type);
+        media_type.trim().eq_ignore_ascii_case("application/json")
+    })
 }
 
 fn json(status: StatusCode, body: &[u8]) -> Response<Vec<u8>> {

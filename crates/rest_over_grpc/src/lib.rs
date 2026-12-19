@@ -28,10 +28,10 @@
 //!
 //! Pick the integration that fits your stack:
 //!
-//! - `tower`: wrap a generated transcoder with [`RestService::new`](serving::RestService::new) to get a [`tower_service::Service`].
-//! - `layered`: the same [`RestService`](serving::RestService) also implements [`layered::Service`].
-//! - `axum`: the `tower`-based [`RestService`](serving::RestService) mounts directly in `axum`; with the `axum` feature, the neutral response types also implement [`IntoResponse`](https://docs.rs/axum-core/latest/axum_core/response/trait.IntoResponse.html).
-//! - direct HTTP: call [`serve_http`](serving::serve_http) or [`serve_http_fn`](serving::serve_http_fn) yourself.
+//! - `tower`: wrap a generated transcoder with [`RestService::new`][service] to get a [`tower_service::Service`][tower].
+//! - `layered`: the same [`RestService`][service] also implements [`layered::Service`][layered].
+//! - `axum`: the `tower`-based [`RestService`][service] mounts directly in `axum`; with the `axum` feature, the neutral response types also implement [`IntoResponse`](https://docs.rs/axum-core/latest/axum_core/response/trait.IntoResponse.html).
+//! - direct HTTP: call [`serve_http`][serve] or [`serve_http_fn`][serve-fn] yourself.
 //! - custom transport: disable `serving` and call [`transcode`](transcoding::Transcode::transcode) / [`try_transcode`](transcoding::Transcode::try_transcode) with `(method, target, headers, body)`.
 //!
 //! ## Transcoding
@@ -54,7 +54,7 @@
 //! The generated `<Service>` trait has one method per RPC, each taking the
 //! decoded request plus a mutable [`Context`](handling::Context).
 //!
-//! - `tonic`: the [`build`] module emits a guarded bridge so a `tonic`
+//! - `tonic`: the [`build`][codegen] module emits a guarded bridge so a `tonic`
 //!   implementation can serve REST with an explicit authorization policy.
 //! - direct implementation: implement the generated trait yourself.
 //! - other gRPC stacks: write a small bridge that forwards into the generated
@@ -176,8 +176,8 @@
 //! guarantees the same authorization, use the deliberately named
 //! `LibraryRestBridge::externally_authenticated` constructor on the namespaced bridge instead.
 //! The tonic bridge is emitted by default; call
-//! [`Generator::builder`](build::Generator::builder) with
-//! [`emit_tonic_bridge(false)`](build::GeneratorBuilder::emit_tonic_bridge) when
+//! [`Generator::builder`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/struct.Generator.html#method.builder) with
+//! [`emit_tonic_bridge(false)`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/struct.GeneratorBuilder.html#method.emit_tonic_bridge) when
 //! implementing the generated REST trait directly. See the [complete build
 //! script], [generated includes], and [tonic handler] for versions that compile.
 //!
@@ -199,7 +199,7 @@
 //!
 //! The crate supports unary and server-streaming RPCs only. Client-streaming
 //! and bidirectional RPCs have no `google.api.http` mapping and are rejected by
-//! [`build`].
+//! [`build`][codegen].
 //!
 //! Requests are buffered and parsed as JSON, so there is no incremental request
 //! body path and binary payloads must fit JSON-friendly encoding.
@@ -215,18 +215,24 @@
 //!
 //! # Cargo features
 //!
-//! - `serving` (default): [`serve_http`](serving::serve_http), [`serve_http_fn`](serving::serve_http_fn), and [`RestBody`](serving::RestBody).
-//! - `tower`: [`RestService`](serving::RestService) as a [`tower_service::Service`].
-//! - `layered`: [`RestService`](serving::RestService) as a [`layered::Service`].
+//! - `serving` (default): [`serve_http`][serve], [`serve_http_fn`][serve-fn], and [`RestBody`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestBody.html).
+//! - `tower`: [`RestService`][service] as a [`tower_service::Service`][tower].
+//! - `layered`: [`RestService`][service] as a [`layered::Service`][layered].
 //! - `axum`: `IntoResponse` for [`HttpResponse`](transcoding::HttpResponse), [`StreamingResponse`](transcoding::StreamingResponse), and [`TranscodeResponse`](transcoding::TranscodeResponse).
 //! - `build`: the build-time code generator module.
 //! - `build-openapi`: `build` plus OpenAPI 3.1 document generation.
 //!
 //! `tower` and `layered` imply `serving`. The `axum` feature only adds
-//! `IntoResponse`; enable `tower` as well to mount [`RestService`](serving::RestService)
+//! `IntoResponse`; enable `tower` as well to mount [`RestService`][service]
 //! as an Axum fallback service.
 //!
 //! [example index]: https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_grpc_examples#examples
+//! [codegen]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/
+//! [service]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
+//! [serve]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http.html
+//! [serve-fn]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http_fn.html
+//! [tower]: https://docs.rs/tower-service/latest/tower_service/trait.Service.html
+//! [layered]: https://docs.rs/layered/latest/layered/trait.Service.html
 //! [`generate_service.rs`]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc/examples/generate_service.rs
 
 mod code;
@@ -271,6 +277,10 @@ pub mod transcoding {
     //! query parameters. Other query parameters use proto3 JSON field names and
     //! may be dotted for nested messages. Repeated keys decode into repeated
     //! fields; supplying a repeated key for a scalar is an invalid request.
+    //! Descriptor-based registrations match a field's proto name and custom
+    //! JSON name when merging query and body values. Within a protobuf map
+    //! key, encode a literal dot as `%2E` (for example, `labels.example%2Ecom`).
+    //! Use an unescaped dot after a map key to select a field of its value.
     //!
     //! Query names and values are strictly percent-decoded, with `+` interpreted
     //! as a space. Normal path captures decode all valid escapes; reserved
@@ -302,7 +312,7 @@ pub mod transcoding {
     //!
     //! Request JSON is buffered. HTTP adapters default to a 1 MiB incremental
     //! limit and reject oversized bodies with `413 Payload Too Large`. Use
-    //! [`RestService::with_max_body_bytes`](crate::serving::RestService::with_max_body_bytes)
+    //! [`RestService::with_max_body_bytes`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html#method.with_max_body_bytes)
     //! or the direct helpers' `*_with_max_body_bytes` variants to override it.
     #[doc(inline)]
     pub use crate::http_response::HttpResponse;
@@ -352,8 +362,8 @@ pub mod codegen_helpers {
     pub use crate::path::{QueryPairs, parse_query, split_query};
     pub use crate::stream::{Stream, StreamEncoding, encode_frames, map_stream_status};
     pub use crate::transcode::{
-        RequestBodyKind, ResponseBodyKind, RestParse, TranscodeError, decode_request, encode_response, parse_path_enum_value,
-        parse_path_field, parse_reserved_path_enum_value, parse_reserved_path_field,
+        RequestBodyKind, ResponseBodyKind, RestParse, TranscodeError, decode_request, decode_request_with_fields, encode_response,
+        parse_path_enum_value, parse_path_field, parse_reserved_path_enum_value, parse_reserved_path_field,
     };
 
     /// Wraps opaque `grpc-status-details-bin` bytes in a labeled JSON value.

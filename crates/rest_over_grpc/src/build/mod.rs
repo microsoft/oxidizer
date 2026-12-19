@@ -50,6 +50,9 @@ mod route;
 mod service_definition;
 mod service_method;
 
+#[cfg(all(test, not(miri)))]
+#[path = "../../tests/support/protos.rs"]
+mod protos;
 #[doc(inline)]
 pub use binding::Binding;
 #[doc(inline)]
@@ -72,6 +75,8 @@ pub use http_rule::HttpRule;
 #[cfg_attr(docsrs, doc(cfg(feature = "build-openapi")))]
 #[doc(inline)]
 pub use openapi::OpenApiInfo;
+#[cfg(all(test, not(miri)))]
+use protos::compile_files;
 #[doc(inline)]
 pub use request_body::RequestBody;
 #[doc(inline)]

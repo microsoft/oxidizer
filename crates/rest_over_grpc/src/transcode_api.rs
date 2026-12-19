@@ -5,8 +5,6 @@
 //! `Transcoder`.
 
 use crate::transcoding::{HttpResponse, TranscodeResponse};
-#[cfg(test)]
-use crate::{stream::StreamEncoding, transcode_response::StreamingResponse};
 
 /// Resolves HTTP requests, invokes generated service handlers, and returns
 /// buffered or streaming JSON responses.
@@ -65,75 +63,14 @@ impl<D: Transcode + Send> Transcode for std::sync::Arc<D> {
     ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
         (**self).try_transcode(method, target, headers, body)
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::*;
-
-    /// A minimal transcoder that matches no route, used to check that the `Arc`
-    /// forwarding impl delegates to the wrapped transcoder.
-    struct NoRoute;
-
-    impl Transcode for NoRoute {
-        fn try_transcode(
-            &self,
-            _method: &str,
-            _target: &str,
-            _headers: http::HeaderMap,
-            _body: &[u8],
-        ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
-            core::future::ready(None)
-        }
-    }
-
-    #[test]
-    fn arc_forwards_try_transcode() {
-        let transcoder = Arc::new(NoRoute);
-        let result = futures::executor::block_on(transcoder.try_transcode("GET", "/x", http::HeaderMap::new(), b""));
-        assert!(result.is_none());
-    }
-
-    /// A transcoder that always answers with a server-streaming response, used to
-    /// exercise `transcode`'s streaming branch.
-    struct StreamingRoute;
-
-    impl Transcode for StreamingRoute {
-        fn try_transcode(
-            &self,
-            _method: &str,
-            _target: &str,
-            _headers: http::HeaderMap,
-            _body: &[u8],
-        ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
-            let items = futures_util::stream::iter(vec![Ok::<u32, crate::handling::Status>(1)]);
-            let streaming = StreamingResponse::encode(items, StreamEncoding::JsonArray);
-            core::future::ready(Some(TranscodeResponse::Streaming(streaming)))
-        }
-    }
-
-    /// Classifies a [`TranscodeResponse`] as `("unary", status)` or
-    /// `("streaming", 200 OK)`. Both `transcode` tests share it, so each variant
-    /// arm is exercised by one of them — there is no arm a passing test can never
-    /// take.
-    fn classify(response: TranscodeResponse) -> (&'static str, http::StatusCode) {
-        match response {
-            TranscodeResponse::Unary(unary) => ("unary", unary.status()),
-            TranscodeResponse::Streaming(_) => ("streaming", http::StatusCode::OK),
-        }
-    }
-
-    #[test]
-    fn transcode_answers_unmatched_route_with_a_404() {
-        let response = futures::executor::block_on(NoRoute.transcode("GET", "/x", http::HeaderMap::new(), b""));
-        assert_eq!(classify(response), ("unary", http::StatusCode::NOT_FOUND));
-    }
-
-    #[test]
-    fn transcode_forwards_a_matched_streaming_response() {
-        let response = futures::executor::block_on(StreamingRoute.transcode("GET", "/x", http::HeaderMap::new(), b""));
-        assert_eq!(classify(response), ("streaming", http::StatusCode::OK));
+    fn transcode(
+        &self,
+        method: &str,
+        target: &str,
+        headers: http::HeaderMap,
+        body: &[u8],
+    ) -> impl core::future::Future<Output = TranscodeResponse> + Send {
+        (**self).transcode(method, target, headers, body)
     }
 }

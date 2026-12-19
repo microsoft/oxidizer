@@ -20,6 +20,31 @@ Describe 'Get-RepositoryCheckSelection' {
         $selection.InternityNoStdSerde | Should -BeFalse
         $selection.FeatureRegressionPackages | Should -BeNullOrEmpty
         $selection.MetabenchNativeContracts | Should -BeFalse
+        $selection.RestOverGrpcPerformance | Should -BeFalse
+    }
+
+    It 'selects REST performance only for benchmark inputs on Linux' -ForEach @(
+        @{ Path = 'crates/rest_over_grpc/src/transcode/overlay.rs' }
+        @{ Path = 'crates/rest_over_grpc_tests/benches/rog_workloads.rs' }
+        @{ Path = 'crates/routerama_macros/src/lib.rs' }
+        @{ Path = 'crates/metabench/src/lib.rs' }
+        @{ Path = 'crates/http_path_template/src/lib.rs' }
+        @{ Path = 'scripts/compare-rest-over-grpc.ps1' }
+        @{ Path = '.github/workflows/rest-over-grpc-performance.yml' }
+        @{ Path = '.cargo/config.toml' }
+    ) {
+        $linux = Get-RepositoryCheckSelection -OsFamily linux -AffectedSelection '' -ChangedPath @($Path)
+        $windows = Get-RepositoryCheckSelection -OsFamily windows -AffectedSelection '' -ChangedPath @($Path)
+        $linux.RestOverGrpcPerformance | Should -BeTrue
+        $windows.RestOverGrpcPerformance | Should -BeFalse
+    }
+
+    It 'skips REST performance for unrelated scripts even with workspace-wide impact' {
+        $selection = Get-RepositoryCheckSelection -OsFamily linux -AffectedSelection 'rest_over_grpc_tests@0.0.0' `
+            -ChangedPath @('scripts/release-packages.ps1')
+        $outputPath = Join-Path $TestDrive 'performance.txt'
+        Write-RepositoryCheckSelection -Selection $selection -OutputPath $outputPath
+        Get-Content -LiteralPath $outputPath | Should -Contain 'rest_over_grpc_performance=false'
     }
 
     It 'selects the release-script runners for release test inputs' {

@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use super::http_rule::EnumTypePath;
 use super::route::Route;
 
 /// A single REST RPC registered on a [`ServiceDefinition`](crate::build::ServiceDefinition).
@@ -12,8 +13,18 @@ pub(crate) struct ServiceMethod {
     routes: Vec<Route>,
     server_streaming: bool,
     doc: Option<String>,
-    enum_fields: Vec<(Vec<String>, String)>,
+    enum_fields: Vec<(Vec<String>, EnumTypePath)>,
     response_body_defaults: Vec<Option<String>>,
+    pub(super) query_fields: Option<QueryFields>,
+}
+
+/// JSON aliases, message transitions and enum names that look like floats.
+/// A missing field name matches a single dynamic map key.
+#[derive(Debug, Default, Clone)]
+pub(super) struct QueryFields {
+    pub(super) aliases: Vec<(usize, String, String)>,
+    pub(super) messages: Vec<(usize, Option<String>, usize, bool)>,
+    pub(super) values: Vec<(usize, Option<String>, String, i32)>,
 }
 
 impl ServiceMethod {
@@ -38,7 +49,7 @@ impl ServiceMethod {
         routes: Vec<Route>,
         server_streaming: bool,
         doc: Option<String>,
-        enum_fields: Vec<(Vec<String>, String)>,
+        enum_fields: Vec<(Vec<String>, EnumTypePath)>,
         response_body_defaults: Vec<Option<String>>,
     ) -> Self {
         Self {
@@ -50,6 +61,7 @@ impl ServiceMethod {
             doc,
             enum_fields,
             response_body_defaults,
+            query_fields: None,
         }
     }
 
@@ -85,7 +97,7 @@ impl ServiceMethod {
 
     /// The enum-typed path variables (dotted field path, generated Rust enum
     /// type) this method binds.
-    pub(crate) fn enum_fields(&self) -> &[(Vec<String>, String)] {
+    pub(crate) fn enum_fields(&self) -> &[(Vec<String>, EnumTypePath)] {
         &self.enum_fields
     }
 

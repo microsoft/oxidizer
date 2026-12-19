@@ -5,6 +5,10 @@
 
 #![cfg(not(miri))] // the tokio runtime is unsupported under Miri.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
+
 use futures_util::{Stream, StreamExt as _, stream};
 use rest_over_grpc::codegen_helpers::{StreamEncoding, encode_frames, map_stream_status};
 use rest_over_grpc::handling::{Code, ResponseStream, Status};
@@ -214,6 +218,38 @@ fn bridge_future_is_send() {
     fn assert_send<T: Send>(_: &T) {}
     let service = FakeService { ok: true };
     assert_send(&bridge_call(&service, 1));
+}
+
+#[tokio::test]
+async fn custom_frames_stop_polling_after_the_first_error() {
+    for use_parts in [false, true] {
+        let error = Status::internal("disconnected").with_detail(serde_json::json!({"frame": 2}));
+        let mut source = [Ok(b"a\n".to_vec()), Err(error.clone()), Ok(b"b\n".to_vec())].into_iter();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&polls);
+        let frames = stream::poll_fn(move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Poll::Ready(source.next())
+        });
+        let response = StreamingResponse::new(http::HeaderValue::from_static("application/x-ndjson"), frames);
+        let mut frames = if use_parts {
+            response.into_parts().2
+        } else {
+            response.into_frames()
+        };
+
+        assert_eq!(frames.next().await, Some(Ok(b"a\n".to_vec())));
+        assert_eq!(frames.next().await, Some(Err(error)));
+        assert!(frames.next().await.is_none());
+        assert_eq!(polls.load(Ordering::Relaxed), 2);
+    }
+}
+
+#[tokio::test]
+async fn custom_frames_pass_through_unchanged_until_eof() {
+    let frames = [Ok(b"a\n".to_vec()), Ok(b"b\n".to_vec())];
+    let response = StreamingResponse::new(http::HeaderValue::from_static("application/x-ndjson"), stream::iter(frames.clone()));
+    assert_eq!(response.into_frames().collect::<Vec<_>>().await, frames);
 }
 
 #[tokio::test]

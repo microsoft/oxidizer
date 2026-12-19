@@ -19,6 +19,8 @@ mod rest_parse;
 pub use error::TranscodeError;
 use field_deserializer::FieldDeserializer;
 use field_serializer::{FieldSerError, FieldSerializer};
+#[cfg(any(test, feature = "build"))]
+pub(crate) use overlay::is_special_float_name;
 #[doc(inline)]
 pub use request_body_kind::RequestBodyKind;
 #[doc(inline)]
@@ -38,6 +40,12 @@ use crate::path::{MAX_QUERY_BYTES, MAX_QUERY_KEY_BYTES, MAX_QUERY_PAIRS};
 /// **path** variables are *not* handled here — the generated transcoder pokes
 /// them straight into `T`'s fields afterwards (see [`parse_path_field`]), since
 /// they take highest precedence.
+///
+/// When matching query and body keys, `foo_bar` and `fooBar` refer to the
+/// same field. For manually defined requests, ensure that the names and
+/// aliases of distinct fields in each message remain distinct after this
+/// conversion. Use the same spelling in both sources for custom JSON names
+/// that do not follow this convention.
 ///
 /// Query-parameter values are percent-decoded before binding (treating `+` as a
 /// space); body JSON is used as-is. Every call, including calls that supply raw
@@ -72,12 +80,50 @@ use crate::path::{MAX_QUERY_BYTES, MAX_QUERY_KEY_BYTES, MAX_QUERY_PAIRS};
 /// # Ok::<(), rest_over_grpc::codegen_helpers::TranscodeError>(())
 /// ```
 pub fn decode_request<T: DeserializeOwned>(query: &[(&str, &str)], body: &[u8], body_kind: RequestBodyKind) -> Result<T, TranscodeError> {
+    decode(query, body, body_kind, overlay::NO_FIELDS)
+}
+
+/// Decodes a request with generated lookups for nested fields and enum names.
+///
+/// Starting at message zero, `json_name` maps exact proto names to their JSON
+/// names and leaves other keys unchanged. `child` returns the next message ID
+/// and whether its keys are literal map keys.
+///
+/// # Errors
+///
+/// Returns the same errors as [`decode_request`].
+pub fn decode_request_with_fields<T: DeserializeOwned>(
+    query: &[(&str, &str)],
+    body: &[u8],
+    body_kind: RequestBodyKind,
+    json_name: fn(usize, &str) -> &str,
+    child: fn(usize, &str) -> Option<(usize, bool)>,
+    enum_number: fn(usize, &str, &str) -> Option<i32>,
+) -> Result<T, TranscodeError> {
+    decode(
+        query,
+        body,
+        body_kind,
+        overlay::QueryLookup {
+            json_name: Some(json_name),
+            child,
+            enum_number,
+        },
+    )
+}
+
+fn decode<T: DeserializeOwned>(
+    query: &[(&str, &str)],
+    body: &[u8],
+    body_kind: RequestBodyKind,
+    lookup: overlay::QueryLookup,
+) -> Result<T, TranscodeError> {
     validate_query_budget(query)?;
     if let Some(result) = try_decode_fast(&body_kind, query, body) {
         return result;
     }
 
-    if let Some(result) = overlay::try_decode_overlay(&body_kind, query, body) {
+    if let Some(result) = overlay::try_decode_overlay(&body_kind, query, body, lookup) {
         return result;
     }
 
@@ -133,8 +179,9 @@ fn try_decode_fast<T: DeserializeOwned>(
 ///
 /// # Errors
 ///
-/// Returns a [`TranscodeError`] if `message` fails to serialize, or if
-/// `kind` selects a field that the serialized message does not contain.
+/// Returns a [`TranscodeError`] if serialization fails or a non-struct
+/// representation (such as a map) lacks the selected field. For a struct,
+/// an omitted field instead emits the configured JSON default.
 ///
 /// # Examples
 ///
@@ -165,6 +212,13 @@ fn try_decode_fast<T: DeserializeOwned>(
 ///     },
 /// )?;
 /// assert_eq!(title, br#""The Rust Book""#);
+///
+/// let rating = ResponseBodyKind::Field {
+///     name: "rating",
+///     default: "0",
+/// };
+/// assert_eq!(encode_response(&book, rating)?, b"0");
+/// assert!(encode_response(&serde_json::json!({}), rating).is_err());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn encode_response<T: Serialize>(message: &T, kind: ResponseBodyKind) -> Result<Vec<u8>, TranscodeError> {

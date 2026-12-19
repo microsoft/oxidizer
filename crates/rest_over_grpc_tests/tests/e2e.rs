@@ -198,11 +198,50 @@ async fn typed_query_fields_flow_through_generated_pbjson_messages() {
 }
 
 #[tokio::test]
+async fn enum_names_that_look_like_floats_are_field_specific() {
+    let transcoder = Transcoder::new(InMemoryLibrary);
+    for (raw, name) in [("INF", "INF"), ("%4eAN", "NAN"), ("3", "INF"), ("4", "NAN")] {
+        let target = format!("/v1/shelves:search?g%65nre={raw}&threshold=1.5");
+        let response = unary(transcoder.transcode("GET", &target, HeaderMap::new(), b"").await);
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            serde_json::from_slice::<Value>(response.body()).unwrap(),
+            serde_json::json!({"genre":name,"threshold":1.5})
+        );
+    }
+}
+
+#[tokio::test]
+async fn enum_lookup_consumes_one_literal_key_for_each_map() {
+    let target = concat!(
+        "/v1/shelves:search?genres.bookId=INF&genres.book_id=NAN&",
+        "entries.first.genre=INF&entries.other+key.genre=NAN&entries.first.enabled=true"
+    );
+    let response = unary(
+        Transcoder::new(InMemoryLibrary)
+            .transcode("GET", target, HeaderMap::new(), b"")
+            .await,
+    );
+    assert_eq!(response.status(), 200, "{}", String::from_utf8_lossy(response.body()));
+    assert_eq!(
+        body(&response),
+        serde_json::json!({
+            "genres": {"bookId":"INF", "book_id":"NAN"},
+            "entries": {"first":{"genre":"INF","enabled":true}, "other key":{"genre":"NAN"}}
+        })
+    );
+}
+
+#[tokio::test]
 async fn malformed_query_encoding_and_noncanonical_float_are_rejected() {
     for target in [
         "/v1/shelves:search?numeric_text=%FF",
         "/v1/shelves:search?numeric%zztext=x",
+        "/v1/shelves:search?genre=inf",
+        "/v1/shelves:search?genre=NaN",
         "/v1/shelves:search?threshold=inf",
+        "/v1/shelves:search?threshold=INF",
+        "/v1/shelves:search?threshold=NAN",
         "/v1/shelves:search?include_archived=true&include_archived=false",
     ] {
         let resp = unary(

@@ -13,7 +13,10 @@
     reason = "metabench emits Gungraun entry points"
 )]
 
+use std::borrow::Borrow;
+use std::collections::BTreeMap;
 use std::hint::black_box;
+use std::sync::LazyLock;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use futures::StreamExt as _;
@@ -25,6 +28,114 @@ use serde_json::Value;
 
 const OVERLAY: &str = "rog_workloads/overlay";
 const FRAMING: &str = "rog_workloads/framing";
+
+static KEYS: LazyLock<Vec<(String, String)>> = LazyLock::new(|| (0..128).map(|i| (format!("k{i}"), format!("options.k{i}"))).collect());
+
+struct TypedInput {
+    shape: &'static str,
+    query: Vec<(&'static str, &'static str)>,
+    body: Vec<u8>,
+}
+
+fn typed_input(shape: &'static str, width: usize) -> TypedInput {
+    let mut query = Vec::with_capacity(width);
+    let mut fields = BTreeMap::new();
+    for (key, dotted) in &KEYS[..width] {
+        match shape {
+            "flat" => query.push((key.as_str(), "42")),
+            "escaped" => query.push((key.as_str(), "%34%32")),
+            "boolean" => query.push((key.as_str(), "true")),
+            "dotted" => query.push((dotted.as_str(), "42")),
+            "overlap" | "nested" => {
+                fields.insert(key, 0);
+                query.push((if shape == "nested" { dotted } else { key }.as_str(), "42"));
+            }
+            "list" => query.extend([(key.as_str(), "42"), (key.as_str(), "43")]),
+            _ => panic!("unknown typed fixture"),
+        }
+    }
+    let body = match shape {
+        "overlap" => serde_json::to_vec(&fields).unwrap(),
+        "nested" => serde_json::to_vec(&serde_json::json!({"options": fields})).unwrap(),
+        _ => Vec::new(),
+    };
+    TypedInput { shape, query, body }
+}
+
+fn typed<T: serde::de::DeserializeOwned>(input: &TypedInput) -> T {
+    decode_request(black_box(&input.query), black_box(&input.body), RequestBodyKind::Whole).unwrap()
+}
+
+enum WidthResult {
+    Boolean(BTreeMap<String, bool>),
+    List(BTreeMap<String, Vec<u32>>),
+    Nested(BTreeMap<String, BTreeMap<String, u32>>),
+    Flat(BTreeMap<String, u32>),
+}
+
+fn verified_typed(input: TypedInput) -> impl Borrow<TypedInput> {
+    let expected = input.query.len();
+    let (result, input) = decode_width(Box::new(input));
+    match result {
+        WidthResult::Boolean(map) => {
+            assert_eq!(map.len(), expected);
+            assert!(map.values().all(|v| *v));
+        }
+        WidthResult::List(map) => {
+            assert_eq!(map.len() * 2, expected);
+            assert!(map.values().all(|v| v == &[42, 43]));
+        }
+        WidthResult::Nested(map) => verify_numbers(&map["options"], expected),
+        WidthResult::Flat(map) => verify_numbers(&map, expected),
+    }
+    input
+}
+
+fn verify_numbers(map: &BTreeMap<String, u32>, expected: usize) {
+    assert_eq!(map.len(), expected);
+    for (key, _) in &KEYS[..expected] {
+        assert_eq!(map[key], 42);
+    }
+}
+
+#[metabench::benchmark(WIDTH, OVERLAY, "width", gungraun_setup = verified_typed)]
+#[bench::flat_1(typed_input("flat", 1))]
+#[bench::flat_8(typed_input("flat", 8))]
+#[bench::flat_9(typed_input("flat", 9))]
+#[bench::flat_64(typed_input("flat", 64))]
+#[bench::flat_128(typed_input("flat", 128))]
+#[bench::boolean_1(typed_input("boolean", 1))]
+#[bench::boolean_8(typed_input("boolean", 8))]
+#[bench::boolean_9(typed_input("boolean", 9))]
+#[bench::boolean_64(typed_input("boolean", 64))]
+#[bench::boolean_128(typed_input("boolean", 128))]
+#[bench::dotted_1(typed_input("dotted", 1))]
+#[bench::dotted_8(typed_input("dotted", 8))]
+#[bench::dotted_9(typed_input("dotted", 9))]
+#[bench::dotted_64(typed_input("dotted", 64))]
+#[bench::dotted_128(typed_input("dotted", 128))]
+#[bench::nested_1(typed_input("nested", 1))]
+#[bench::nested_8(typed_input("nested", 8))]
+#[bench::nested_9(typed_input("nested", 9))]
+#[bench::nested_64(typed_input("nested", 64))]
+#[bench::nested_128(typed_input("nested", 128))]
+#[bench::overlap_1(typed_input("overlap", 1))]
+#[bench::overlap_8(typed_input("overlap", 8))]
+#[bench::overlap_9(typed_input("overlap", 9))]
+#[bench::overlap_64(typed_input("overlap", 64))]
+#[bench::overlap_128(typed_input("overlap", 128))]
+#[bench::escaped_8(typed_input("escaped", 8))]
+#[bench::list_8(typed_input("list", 8))]
+fn decode_width<S: Borrow<TypedInput>>(owner: S) -> (WidthResult, S) {
+    let input = owner.borrow();
+    let result = match input.shape {
+        "boolean" => WidthResult::Boolean(typed(input)),
+        "list" => WidthResult::List(typed(input)),
+        "dotted" | "nested" => WidthResult::Nested(typed(input)),
+        _ => WidthResult::Flat(typed(input)),
+    };
+    (black_box(result), owner)
+}
 
 struct OverlayInput {
     body: &'static [u8],
@@ -128,6 +239,15 @@ fn encode(input: FrameInput) -> Vec<u8> {
     black_box(frames.concat())
 }
 
+#[metabench::benchmark(FIRST, FRAMING, "first", gungraun_setup = verified_frame)]
+#[bench::json(frame_input(StreamEncoding::JsonArray, 1, 16, false))]
+#[bench::ndjson(frame_input(StreamEncoding::NdJson, 1, 16, false))]
+#[bench::sse(frame_input(StreamEncoding::Sse, 1, 16, false))]
+fn first_frame(input: FrameInput) -> Vec<u8> {
+    let frames = encode_frames(futures::stream::iter(input.items), black_box(input.encoding));
+    black_box(block_on(std::pin::pin!(frames).next()).unwrap().unwrap())
+}
+
 fn verified_overlay(input: OverlayInput) -> OverlayInput {
     verify();
     input
@@ -176,6 +296,19 @@ fn criterion_benchmarks(c: &mut Criterion) {
     overlay.bench_function(BenchmarkId::new(REPEATED.benchmark_name(), "repeated"), |b| {
         b.iter_batched(repeated_input, decode_repeated, BatchSize::SmallInput);
     });
+    for shape in ["flat", "boolean", "dotted", "nested", "overlap", "escaped", "list"] {
+        let widths: &[usize] = if matches!(shape, "list" | "escaped") {
+            &[8]
+        } else {
+            &[1, 8, 9, 64, 128]
+        };
+        for &width in widths {
+            verified_typed(typed_input(shape, width));
+            overlay.bench_function(BenchmarkId::new(WIDTH.benchmark_name(), format!("{shape}_{width}")), |b| {
+                b.iter_batched(|| typed_input(shape, width), decode_width, BatchSize::SmallInput);
+            });
+        }
+    }
     overlay.finish();
     let mut framing = c.benchmark_group(FRAMES.group_name());
     for (name, encoding) in [
@@ -183,6 +316,10 @@ fn criterion_benchmarks(c: &mut Criterion) {
         ("ndjson", StreamEncoding::NdJson),
         ("sse", StreamEncoding::Sse),
     ] {
+        framing.throughput(Throughput::Elements(1));
+        framing.bench_function(BenchmarkId::new(FIRST.benchmark_name(), name), |b| {
+            b.iter_batched(|| frame_input(encoding, 1, 16, false), first_frame, BatchSize::SmallInput);
+        });
         for (shape, count, size, spike) in [
             ("small_1", 1, 16, false),
             ("medium_128", 128, 256, false),
@@ -198,4 +335,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     framing.finish();
 }
 
-metabench::main!(criterion = criterion_benchmarks, benchmarks = [DECODE, REPEATED, FRAMES]);
+metabench::main!(
+    criterion = criterion_benchmarks,
+    benchmarks = [DECODE, REPEATED, WIDTH, FRAMES, FIRST]
+);

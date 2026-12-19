@@ -24,8 +24,8 @@ use http::{HeaderMap, HeaderValue};
 use http_body::Frame;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Full, StreamBody};
-use rest_over_grpc::serving::serve_http;
-use rest_over_grpc::transcoding::{Transcode as _, TranscodeResponse};
+use rest_over_grpc::serving::{serve_http, serve_http_fn};
+use rest_over_grpc::transcoding::{HttpResponse, Transcode as _, TranscodeResponse};
 use rest_over_grpc_tests::custom::{InMemoryLibrary, Transcoder};
 
 const REQUEST: &str = "rog_transcode/request";
@@ -85,6 +85,32 @@ struct AdapterInput {
     request: http::Request<UnsyncBoxBody<Bytes, Infallible>>,
 }
 
+type Upload = http::Request<UnsyncBoxBody<Bytes, Infallible>>;
+
+fn upload(bytes: usize, count: usize) -> Upload {
+    let payload = Bytes::from(vec![b'x'; bytes]);
+    let frames: Vec<_> = (0..count)
+        .map(|i| Ok(Frame::data(payload.slice(i * bytes / count..(i + 1) * bytes / count))))
+        .collect();
+    http::Request::new(StreamBody::new(futures::stream::iter(frames)).boxed_unsync())
+}
+
+#[metabench::benchmark(UPLOAD, ADAPTER, "upload")]
+#[bench::empty(upload(0, 1))]
+#[bench::kib_1(upload(1024, 1))]
+#[bench::kib_2(upload(1024, 2))]
+#[bench::kib_64(upload(1024, 64))]
+#[bench::mib_1(upload(1 << 20, 1))]
+#[bench::mib_2(upload(1 << 20, 2))]
+#[bench::mib_64(upload(1 << 20, 64))]
+fn receive(request: Upload) -> http::StatusCode {
+    block_on(serve_http_fn(black_box(request), |_, _, _, body| {
+        black_box(body);
+        std::future::ready(HttpResponse::ok_json(Vec::new()))
+    }))
+    .status()
+}
+
 fn adapter_input(case: &str) -> AdapterInput {
     let (method, path, body, accept, split) = match case {
         "one_frame" => (
@@ -137,6 +163,8 @@ fn adapter_input(case: &str) -> AdapterInput {
 #[bench::multi_frame(adapter_input("multi_frame"))]
 #[bench::matched_get(adapter_input("matched_get"))]
 #[bench::unmatched(adapter_input("unmatched"))]
+#[bench::matched_query_64(adapter_input("matched_query_64"))]
+#[bench::unmatched_query_64(adapter_input("unmatched_query_64"))]
 #[bench::stream_json(adapter_input("stream_json"))]
 #[bench::stream_ndjson(adapter_input("stream_ndjson"))]
 #[bench::stream_sse(adapter_input("stream_sse"))]
@@ -255,6 +283,7 @@ fn verify() {
 fn criterion_benchmarks(c: &mut Criterion) {
     verify();
     let mut unary = c.benchmark_group(UNARY.group_name());
+    unary.throughput(Throughput::Elements(1));
     for (case, method, path, body) in [
         ("path", "GET", "/v1/shelves/history", b"".as_slice()),
         ("body", "POST", "/v1/shelves", br#"{"name":"ignored","theme":"sci-fi"}"#.as_slice()),
@@ -273,7 +302,6 @@ fn criterion_benchmarks(c: &mut Criterion) {
         ),
         ("miss", "GET", "/v1/nope", b"".as_slice()),
     ] {
-        unary.throughput(Throughput::Bytes(body.len().max(1) as u64));
         unary.bench_function(BenchmarkId::new(UNARY.benchmark_name(), case), |b| {
             b.iter_batched(|| input(method, path, body, None), transcode_unary, BatchSize::SmallInput);
         });
@@ -319,7 +347,21 @@ fn criterion_benchmarks(c: &mut Criterion) {
             b.iter_batched(|| adapter_input(case), serve, BatchSize::SmallInput);
         });
     }
+    for (case, bytes, count) in [
+        ("empty", 0, 1),
+        ("kib_1", 1024, 1),
+        ("kib_2", 1024, 2),
+        ("kib_64", 1024, 64),
+        ("mib_1", 1 << 20, 1),
+        ("mib_2", 1 << 20, 2),
+        ("mib_64", 1 << 20, 64),
+    ] {
+        assert_eq!(receive(upload(bytes, count)), http::StatusCode::OK);
+        adapter.bench_function(BenchmarkId::new(UPLOAD.benchmark_name(), case), |b| {
+            b.iter_batched(|| upload(bytes, count), receive, BatchSize::PerIteration);
+        });
+    }
     adapter.finish();
 }
 
-metabench::main!(criterion = criterion_benchmarks, benchmarks = [UNARY, STREAMED, SERVED]);
+metabench::main!(criterion = criterion_benchmarks, benchmarks = [UNARY, STREAMED, SERVED, UPLOAD]);

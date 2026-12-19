@@ -24,6 +24,9 @@
 //! reached with `super::` hops and the intervening package modules, matching the
 //! layout `prost`/`pbjson` produce.
 
+use std::collections::VecDeque;
+
+use foldhash::{HashMap, HashMapExt};
 use http_path_template::{Grammar, PathTemplate};
 use prost_reflect::{
     DescriptorPool, DynamicMessage, ExtensionDescriptor, FieldDescriptor, Kind, MessageDescriptor, MethodDescriptor, ServiceDescriptor,
@@ -38,6 +41,8 @@ use super::http_rule::HttpRule;
 use super::request_body::RequestBody;
 use super::response_body::ResponseBody;
 use super::service_definition::{ServiceDefinition, prost_snake_identifier, prost_type_identifier};
+use super::service_method::QueryFields;
+use crate::transcode::is_special_float_name;
 
 /// Decodes every annotated service in `descriptor_set` into a
 /// [`ServiceDefinition`], its `module` set to the service's proto package (or
@@ -53,13 +58,13 @@ use super::service_definition::{ServiceDefinition, prost_snake_identifier, prost
 /// Returns a [`DescriptorError`] if the descriptor bytes cannot be decoded, a
 /// method's annotation is malformed, an annotated method is client-streaming or
 /// bidirectional (which cannot be transcoded), a path template fails to parse,
-/// a path variable does not target a supported request field, or a `body` /
+/// request field names conflict, a path variable does not target a supported field, or a `body` /
 /// `response_body` names a field the request / response message does not have.
 pub(crate) fn definitions_from_descriptor(
     descriptor_set: &[u8],
     options: &DescriptorOptions,
 ) -> Result<Vec<ServiceDefinition>, DescriptorError> {
-    let pool = DescriptorPool::decode(descriptor_set).map_err(|e| DescriptorError::decode(&e.to_string()))?;
+    let pool = DescriptorPool::decode(descriptor_set).map_err(DescriptorError::decode)?;
     let http_ext = pool.get_extension_by_name("google.api.http");
     let prefixes = options.packages();
 
@@ -91,6 +96,7 @@ pub(crate) fn definitions_from_descriptor(
                 return Err(DescriptorError::streaming(method.full_name()));
             }
 
+            let query_fields = validate_query_fields(method.full_name(), &input)?;
             let request_type = relative_type_path(input.full_name(), &package, options.extern_paths());
             let response_type = relative_type_path(output.full_name(), &package, options.extern_paths());
             let doc = method_leading_comment(&method);
@@ -101,7 +107,7 @@ pub(crate) fn definitions_from_descriptor(
             // from their Rust type by `parse_path_field`.
             for path in rule.path_variable_field_paths() {
                 if let Some(enum_type) = enum_field_rust_type(&input, &path, &package, options.extern_paths()) {
-                    rule = rule.path_field_enum(path.join("."), enum_type);
+                    rule.add_descriptor_enum(path, enum_type);
                 }
             }
 
@@ -117,6 +123,11 @@ pub(crate) fn definitions_from_descriptor(
             } else {
                 definition.add_method(rule, request_type, response_type, doc);
             }
+            definition
+                .methods
+                .last_mut()
+                .expect("both registration paths append a method")
+                .query_fields = Some(query_fields);
             has_methods = true;
         }
 
@@ -128,6 +139,70 @@ pub(crate) fn definitions_from_descriptor(
     }
 
     Ok(definitions)
+}
+
+/// Check field names and collect map and enum metadata in one walk. Message IDs let
+/// recursive and shared child types reuse the same mappings.
+fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFields, DescriptorError> {
+    let mut table = QueryFields::default();
+    let mut messages = VecDeque::from([input.clone()]);
+    let mut ids = HashMap::from_iter([(input.full_name().to_owned(), 0)]);
+    while let Some(message) = messages.pop_front() {
+        let id = ids[message.full_name()];
+        let mut fields = HashMap::new();
+        for field in message.fields() {
+            if field.json_name().contains('.') {
+                return Err(DescriptorError::request_field_conflict(
+                    rpc,
+                    format!(
+                        "JSON name `{}` of field `{}` contains the query path separator `.`",
+                        field.json_name(),
+                        field.full_name()
+                    ),
+                ));
+            }
+            let names = std::iter::once(field.name()).chain((field.name() != field.json_name()).then(|| field.json_name()));
+            for name in names.clone() {
+                if let Some(previous) = fields.insert(name.to_owned(), field.name().to_owned()) {
+                    return Err(DescriptorError::request_field_conflict(
+                        rpc,
+                        format!(
+                            "fields `{previous}` and `{}` on request message `{}` both accept `{name}`",
+                            field.name(),
+                            message.full_name()
+                        ),
+                    ));
+                }
+            }
+            if field.name() != field.json_name() {
+                table.aliases.push((id, field.name().to_owned(), field.json_name().to_owned()));
+            }
+            // A synthetic map entry consumes one arbitrary key. Its key field
+            // is always scalar, so only the value can contribute transitions.
+            let names = names.map(|name| (!message.is_map_entry()).then(|| name.to_owned()));
+            match field.kind() {
+                Kind::Message(child) if !field.is_list() => {
+                    let next_id = ids.len();
+                    let child_id = *ids.entry(child.full_name().to_owned()).or_insert_with(|| {
+                        messages.push_back(child);
+                        next_id
+                    });
+                    table.messages.extend(names.map(|name| (id, name, child_id, field.is_map())));
+                }
+                Kind::Enum(enumeration) => {
+                    for value in enumeration.values() {
+                        if is_special_float_name(value.name()) {
+                            table
+                                .values
+                                .extend(names.clone().map(|name| (id, name, value.name().to_owned(), value.number())));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(table)
 }
 
 /// Returns `true` if `service`'s fully-qualified proto name is covered by one of
@@ -589,17 +664,13 @@ fn rooted_descriptor_paths_allow_leading_whitespace() {
 #[cfg(test)]
 #[cfg(not(miri))]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::{env, fs, process};
+    use std::fs;
 
     use super::*;
     #[cfg(any(test, feature = "build-openapi"))]
     use crate::build::OpenApiInfo;
     use crate::build::generator::CodegenOptions;
-    use crate::build::{Generator, compile_fds};
-
-    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+    use crate::build::{Generator, compile_fds, compile_files};
 
     fn nested_descriptor_pool() -> DescriptorPool {
         use prost_types::field_descriptor_proto::{Label, Type};
@@ -804,58 +875,150 @@ mod tests {
         assert_eq!(root_path("superb::Type"), "::superb::Type");
     }
 
-    fn scratch_dir(name: &str) -> PathBuf {
-        let suffix = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("rest_over_grpc_codegen_tests")
-            .join(format!("{name}-{}-{suffix}", process::id()));
-        fs::create_dir_all(&dir).expect("scratch directory is created under target");
-        dir
-    }
-
-    fn annotations_include() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("proto")
+    fn scratch_dir(name: &str) -> tempfile::TempDir {
+        tempfile::Builder::new().prefix(name).tempdir().unwrap()
     }
 
     fn compile_descriptor(name: &str, source: &str, include_annotations: bool) -> Vec<u8> {
-        let root = scratch_dir(name);
-        let proto_name = format!("{name}.proto");
-        fs::write(root.join(&proto_name), source).expect("test proto is written under target");
-
-        let mut includes = vec![root];
-        if include_annotations {
-            includes.push(annotations_include());
-        }
-        let include_refs: Vec<_> = includes.iter().map(PathBuf::as_path).collect();
-
-        let mut compiler = protox::Compiler::new(include_refs).expect("protox compiler initializes");
-        compiler.include_imports(true);
-        compiler.include_source_info(true);
-        compiler.open_file(&proto_name).expect("test proto compiles");
-        compiler.encode_file_descriptor_set()
+        compile_files(&[(&format!("{name}.proto"), source)], include_annotations)
     }
 
     fn opts() -> DescriptorOptions {
         DescriptorOptions::new()
     }
 
-    /// Compiles several `(filename, source)` proto files (each importing the http
-    /// annotations) into one `FileDescriptorSet`, retaining source info.
-    fn compile_descriptor_files(name: &str, files: &[(&str, &str)]) -> Vec<u8> {
-        let root = scratch_dir(name);
-        for (file_name, source) in files {
-            fs::write(root.join(file_name), source).expect("test proto is written under target");
+    #[test]
+    fn map_values_are_checked_for_conflicting_request_names() {
+        let descriptor = compile_descriptor(
+            "map_conflict",
+            r#"
+            syntax = "proto3";
+            import "google/api/annotations.proto";
+            message Entry { string book_id = 1; string other = 2 [json_name = "book_id"]; }
+            message Request { map<string, string> labels = 1; map<string, Entry> entries = 2; }
+            service Books { rpc Get(Request) returns (Request) { option (google.api.http) = { get: "/books" }; } }
+        "#,
+            true,
+        );
+        let error = ServiceDefinition::from_fds(descriptor, &opts()).unwrap_err();
+        assert!(error.is_request_field_conflict());
+        assert_eq!(
+            error.to_string(),
+            "RPC `Books.Get` has conflicting request fields: fields `book_id` and `other` on request message `Entry` both accept `book_id`"
+        );
+    }
+
+    #[test]
+    fn enum_lookup_follows_recursive_message_aliases_and_map_values_but_not_lists() {
+        for (nested, expected) in [("", false), ("Node child_node = 2;", true)] {
+            let source = format!(
+                r#"
+                syntax = "proto3";
+                import "google/api/annotations.proto";
+                enum Choice {{ DEFAULT = 0; INF = 1; NaN = 2; INFINITY = 3; }}
+                message Node {{ Choice nested = 1; Node next = 2; }}
+                message Request {{
+                    Choice genre = 1 [json_name = "genre name"];
+                    {nested}
+                    map<string, Node> entries = 3;
+                    repeated Node items = 4;
+                    map<string, string> labels = 5;
+                }}
+                service Books {{ rpc Get(Request) returns (Request) {{ option (google.api.http) = {{ get: "/books" }}; }} }}
+            "#
+            );
+            let descriptor = compile_descriptor("choices", &source, true);
+            let services = ServiceDefinition::from_fds(&descriptor, &opts()).unwrap();
+            let table = services[0].methods[0].query_fields.as_ref().unwrap();
+            assert_eq!(
+                table.messages,
+                if expected {
+                    vec![
+                        (0, Some("child_node".into()), 1, false),
+                        (0, Some("childNode".into()), 1, false),
+                        (0, Some("entries".into()), 2, true),
+                        (0, Some("labels".into()), 3, true),
+                        (1, Some("next".into()), 1, false),
+                        (2, None, 1, false),
+                    ]
+                } else {
+                    vec![
+                        (0, Some("entries".into()), 1, true),
+                        (0, Some("labels".into()), 2, true),
+                        (1, None, 3, false),
+                        (3, Some("next".into()), 3, false),
+                    ]
+                }
+            );
+            let mut aliases = vec![(0, "genre".to_owned(), "genre name".to_owned())];
+            if expected {
+                aliases.push((0, "child_node".to_owned(), "childNode".to_owned()));
+            }
+            assert_eq!(table.aliases, aliases);
+            let code = generated(&descriptor, &opts());
+            assert!(code.contains(r#"(0usize , "genre") => "genre name""#), "{code}");
+            for (name, number) in [("INF", "1"), ("NaN", "2"), ("INFINITY", "3")] {
+                for field in ["genre", "genre name"] {
+                    assert!(
+                        code.contains(&format!(
+                            "(0usize , \"{field}\" , \"{name}\") => :: core :: option :: Option :: Some ({number}i32)"
+                        )),
+                        "{code}"
+                    );
+                }
+            }
+            assert!(!code.contains("\"DEFAULT\""));
+            assert_eq!(code.contains("\"childNode\""), expected);
         }
-        let annotations = annotations_include();
-        let includes = [root.as_path(), annotations.as_path()];
-        let mut compiler = protox::Compiler::new(includes).expect("protox compiler initializes");
-        compiler.include_imports(true);
-        compiler.include_source_info(true);
-        for (file_name, _) in files {
-            compiler.open_file(file_name).expect("test proto compiles");
+    }
+
+    #[test]
+    fn flat_enum_lookup_does_not_walk_message_paths() {
+        let descriptor = compile_descriptor(
+            "flat",
+            r#"
+            syntax = "proto3";
+            import "google/api/annotations.proto";
+            enum Choice { DEFAULT = 0; NAN = 1; }
+            message Request { Choice genre = 1; }
+            service Books { rpc Get(Request) returns (Request) { option (google.api.http) = { get: "/books" }; } }
+        "#,
+            true,
+        );
+        let code = generated(&descriptor, &opts());
+        assert!(code.contains("(0usize , \"genre\" , \"NAN\")"), "{code}");
+        assert!(!code.contains("match (message , field)"));
+        let ordinary = generated(&valid_descriptor(), &opts());
+        assert!(!ordinary.contains("match (message , field , value)"));
+        assert!(!ordinary.contains("match (message , field)"));
+    }
+
+    #[test]
+    fn nested_lookup_is_generated_for_maps_aliases_or_ambiguous_enums() {
+        for (field, needs_lookup) in [
+            ("map<string, string> labels = 1", true),
+            ("Choice genre = 1", true),
+            (r#"string book_id = 1 [json_name = "record_key"]"#, true),
+            ("string book_id = 1", true),
+            ("string title = 1", false),
+        ] {
+            let source = format!(
+                r#"
+                syntax = "proto3";
+                import "google/api/annotations.proto";
+                enum Choice {{ DEFAULT = 0; NAN = 1; }}
+                message Entry {{ {field}; }}
+                message Request {{ Entry entry = 1; }}
+                service Books {{ rpc Get(Request) returns (Request) {{ option (google.api.http) = {{ get: "/books" }}; }} }}
+            "#
+            );
+            let code = generated(&compile_descriptor("nested_lookup", &source, true), &opts());
+            assert_eq!(
+                code.contains(r#"(0usize , "entry") => :: core :: option :: Option :: Some ((1usize , false))"#),
+                needs_lookup,
+                "{field}: {code}"
+            );
         }
-        compiler.encode_file_descriptor_set()
     }
 
     /// Concatenates generated code with the default code-generation options.
@@ -1091,7 +1254,7 @@ mod tests {
                 "#,
             ),
         ];
-        let descriptor = compile_descriptor_files("cross_pkg", files);
+        let descriptor = compile_files(files, true);
         let defs = definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect("valid annotations");
         let mut generator = Generator::new();
         generator.add_all(defs);
@@ -1131,7 +1294,7 @@ mod tests {
                 }
             "#,
         );
-        let descriptor = compile_descriptor_files("multi_file_docs", &[one, two]);
+        let descriptor = compile_files(&[one, two], true);
         let definitions = definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect("valid annotations");
 
         let doc_of = |trait_name: &str| {
@@ -1952,9 +2115,22 @@ mod tests {
             true,
         );
         let out = scratch_dir("compilefds-out");
-        compile_fds(&descriptor, &out).expect("descriptor compiles and writes");
-        assert!(out.join("compilefds.rest.rs").exists(), "the service module is written");
-        assert!(out.join("transcoder.rest.rs").exists(), "the transcoder is written");
+        compile_fds(&descriptor, &out).unwrap();
+        let parse = |name| syn::parse_file(&fs::read_to_string(out.path().join(name)).unwrap()).unwrap();
+        let service = parse("compilefds.rest.rs");
+        let dispatcher = parse("transcoder.rest.rs");
+        assert!(
+            service
+                .items
+                .iter()
+                .any(|item| matches!(item, syn::Item::Trait(t) if t.ident == "OneShot"))
+        );
+        assert!(
+            dispatcher
+                .items
+                .iter()
+                .any(|item| matches!(item, syn::Item::Struct(s) if s.ident == "Transcoder"))
+        );
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
@@ -2011,7 +2187,7 @@ mod tests {
         let out = scratch_dir("multi-out");
         generator.write(&out).expect("writes merged output");
 
-        let spec = fs::read_to_string(out.join("multi.openapi.json")).expect("merged openapi document exists");
+        let spec = fs::read_to_string(out.path().join("multi.openapi.json")).unwrap();
         assert!(spec.contains("/v1/alpha/{a}"), "alpha path merged: {spec}");
         assert!(spec.contains("/v1/beta/{b}"), "beta path merged: {spec}");
     }

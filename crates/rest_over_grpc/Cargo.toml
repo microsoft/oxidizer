@@ -73,6 +73,7 @@ axum = ["dep:axum-core"]
 # annotations from compiled descriptors (`ServiceDefinition::from_fds` /
 # `compile_fds`), which is how services are almost always generated.
 build = [
+    "dep:foldhash",
     "dep:heck",
     "dep:http_path_template",
     "dep:proc-macro2",
@@ -90,6 +91,7 @@ private-test-util = ["build"]
 axum-core = { workspace = true, optional = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
+foldhash = { workspace = true, features = ["std"], optional = true }
 futures-core = { workspace = true }
 futures-util = { workspace = true, features = ["std"] }
 heck = { workspace = true, optional = true }
@@ -110,6 +112,7 @@ tower-service = { workspace = true, optional = true }
 
 [dev-dependencies]
 axum-core = { workspace = true }
+foldhash = { workspace = true, features = ["std"] }
 futures = { workspace = true, features = ["std", "executor"] }
 heck = { workspace = true }
 http-body = { workspace = true }
@@ -126,6 +129,7 @@ routerama_build = { path = "../routerama_build", features = ["codegen"] }
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std", "raw_value"] }
 syn = { workspace = true, features = ["full", "parsing"] }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
 tower-service = { workspace = true }
 

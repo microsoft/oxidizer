@@ -11,6 +11,13 @@ use super::request_body::RequestBody;
 use super::response_body::ResponseBody;
 use super::route::Route;
 
+/// The module in which a path variable's Rust enum type is named.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum EnumTypePath {
+    Service(String),
+    Transcoder(String),
+}
+
 #[test]
 fn path_fields_split_dots_and_deduplicate_across_affix_bindings() {
     let template = |path| PathTemplate::parse(path, http_path_template::Grammar::default().with_segment_affixes()).unwrap();
@@ -55,7 +62,7 @@ pub struct HttpRule {
     response_body: ResponseBody,
     response_body_default: Option<String>,
     additional_bindings: Vec<Binding>,
-    enum_path_fields: Vec<(Vec<String>, String)>,
+    enum_path_fields: Vec<(Vec<String>, EnumTypePath)>,
 }
 
 impl HttpRule {
@@ -194,8 +201,12 @@ impl HttpRule {
     #[must_use]
     pub fn path_field_enum(mut self, field_path: impl AsRef<str>, enum_type: impl Into<String>) -> Self {
         let path = field_path.as_ref().split('.').map(str::to_owned).collect();
-        self.enum_path_fields.push((path, enum_type.into()));
+        self.enum_path_fields.push((path, EnumTypePath::Transcoder(enum_type.into())));
         self
+    }
+
+    pub(crate) fn add_descriptor_enum(&mut self, field_path: Vec<String>, enum_type: String) {
+        self.enum_path_fields.push((field_path, EnumTypePath::Service(enum_type)));
     }
 
     /// The name of the gRPC method this rule binds.
@@ -205,8 +216,8 @@ impl HttpRule {
     }
 
     /// The enum path-field declarations (dotted field path, generated enum Rust
-    /// type) registered via [`path_field_enum`](Self::path_field_enum).
-    pub(crate) fn enum_path_fields(&self) -> &[(Vec<String>, String)] {
+    /// type) registered manually or decoded from a descriptor.
+    pub(crate) fn enum_path_fields(&self) -> &[(Vec<String>, EnumTypePath)] {
         &self.enum_path_fields
     }
 

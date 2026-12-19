@@ -36,8 +36,12 @@ pub struct DescriptorError {
 
 #[derive(Debug)]
 enum DescriptorErrorKind {
-    Decode(String),
+    Decode(prost_reflect::DescriptorError),
     Malformed {
+        rpc: String,
+        detail: String,
+    },
+    RequestFieldConflict {
         rpc: String,
         detail: String,
     },
@@ -69,14 +73,21 @@ impl DescriptorError {
         }
     }
 
-    pub(crate) fn decode(detail: &str) -> Self {
-        Self::new(DescriptorErrorKind::Decode(detail.to_owned()))
+    pub(crate) fn decode(source: prost_reflect::DescriptorError) -> Self {
+        Self::new(DescriptorErrorKind::Decode(source))
     }
 
     pub(crate) fn malformed(rpc: &str, detail: &str) -> Self {
         Self::new(DescriptorErrorKind::Malformed {
             rpc: rpc.to_owned(),
             detail: detail.to_owned(),
+        })
+    }
+
+    pub(crate) fn request_field_conflict(rpc: &str, detail: String) -> Self {
+        Self::new(DescriptorErrorKind::RequestFieldConflict {
+            rpc: rpc.to_owned(),
+            detail,
         })
     }
 
@@ -121,6 +132,12 @@ impl DescriptorError {
         matches!(self.kind, DescriptorErrorKind::Malformed { .. })
     }
 
+    /// Whether a request field name conflicts with another field or the query path separator.
+    #[must_use]
+    pub fn is_request_field_conflict(&self) -> bool {
+        matches!(self.kind, DescriptorErrorKind::RequestFieldConflict { .. })
+    }
+
     /// Whether an RPC's `google.api.http` annotation carried no URL pattern.
     #[must_use]
     pub fn is_missing_pattern(&self) -> bool {
@@ -157,11 +174,14 @@ impl DescriptorError {
 impl fmt::Display for DescriptorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
-            DescriptorErrorKind::Decode(detail) => {
-                write!(f, "failed to decode the descriptor set: {detail}")
+            DescriptorErrorKind::Decode(source) => {
+                write!(f, "failed to decode the descriptor set: {source}")
             }
             DescriptorErrorKind::Malformed { rpc, detail } => {
                 write!(f, "RPC `{rpc}` has a malformed http annotation: {detail}")
+            }
+            DescriptorErrorKind::RequestFieldConflict { rpc, detail } => {
+                write!(f, "RPC `{rpc}` has conflicting request fields: {detail}")
             }
             DescriptorErrorKind::NoPattern { rpc } => {
                 write!(f, "RPC `{rpc}` http annotation has no URL pattern")
@@ -191,6 +211,7 @@ impl fmt::Display for DescriptorError {
 impl Error for DescriptorError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match &self.kind {
+            DescriptorErrorKind::Decode(source) => Some(source),
             DescriptorErrorKind::Template { source, .. } => Some(source),
             DescriptorErrorKind::Io(source) => Some(source),
             _ => None,
@@ -208,17 +229,19 @@ mod tests {
     fn predicates_match_only_their_own_kind() {
         let template_source = PathTemplate::parse("no-leading-slash", Grammar::default()).expect_err("invalid template");
         let errors = [
-            DescriptorError::decode("bad bytes"),
+            DescriptorError::decode(prost_reflect::DescriptorPool::decode(&[0xff][..]).unwrap_err()),
             DescriptorError::malformed("Rpc", "detail"),
+            DescriptorError::request_field_conflict("Rpc", "detail".into()),
             DescriptorError::no_pattern("Rpc"),
             DescriptorError::streaming("pkg.Svc.Rpc"),
             DescriptorError::template("Rpc", "bad", template_source),
             DescriptorError::unknown_field("Rpc", "body", "field", "pkg.Msg"),
             DescriptorError::io(io::Error::other("disk full")),
         ];
-        let predicates: [fn(&DescriptorError) -> bool; 7] = [
+        let predicates: [fn(&DescriptorError) -> bool; 8] = [
             DescriptorError::is_decode,
             DescriptorError::is_malformed,
+            DescriptorError::is_request_field_conflict,
             DescriptorError::is_missing_pattern,
             DescriptorError::is_streaming,
             DescriptorError::is_invalid_template,
