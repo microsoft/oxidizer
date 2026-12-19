@@ -3,7 +3,7 @@
 
 //! Tests for `IntoAppError` trait implementations.
 
-use ohno::{AppError, IntoAppError, assert_error_message};
+use ohno::{AppError, IntoAppError};
 
 #[test]
 fn result_into_app_err() {
@@ -13,7 +13,7 @@ fn result_into_app_err() {
 
     let (result, call_line) = parse_number("xyz");
     let err = result.unwrap_err();
-    assert_error_message!(err, "invalid digit found in string");
+    testing::assert_error_message!(err, "invalid digit found in string");
     let msg = err.to_string();
     let expected_location = format!("{}:{}", file!(), call_line);
     let lines = msg.lines().collect::<Vec<_>>();
@@ -30,7 +30,7 @@ fn result_into_app_err_with() {
 
     let (result, call_line) = parse_with_context("abc");
     let err = result.unwrap_err();
-    assert_error_message!(err, "invalid digit found in string");
+    testing::assert_error_message!(err, "invalid digit found in string");
     let msg = err.to_string();
     let expected_location = format!("{}:{}", file!(), call_line);
     assert!(msg.contains("failed to parse: abc"), "{msg}");
@@ -44,7 +44,7 @@ fn option_into_app_err() {
     }
 
     let err = make_error().unwrap_err();
-    assert_error_message!(err, "value not found");
+    testing::assert_error_message!(err, "value not found");
     assert!(err.source().is_none());
 }
 
@@ -55,7 +55,7 @@ fn option_into_app_err_with() {
     }
 
     let err = with_context().unwrap_err();
-    assert_error_message!(err, "nothing found");
+    testing::assert_error_message!(err, "nothing found");
     assert!(err.source().is_none());
 }
 

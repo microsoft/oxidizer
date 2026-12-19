@@ -3,11 +3,9 @@
 
 //! Test for the constructor methods in derive(Error) macro
 
-#![cfg(feature = "test-util")]
-
 use std::io;
 
-use ohno::{Error, OhnoCore, assert_error_message};
+use ohno::{Error, OhnoCore};
 
 #[derive(Error)]
 struct SimpleError {
@@ -33,7 +31,7 @@ struct CustomError {
 fn test_simple_error_constructors() {
     // Test new method
     let error = SimpleError::new();
-    assert_error_message!(error, "SimpleError");
+    testing::assert_error_message!(error, "SimpleError");
 
     // Test caused_by method
     let error = SimpleError::caused_by("test error");
@@ -45,7 +43,7 @@ fn test_config_error_constructors() {
     // Test new method
     let error = ConfigError::new("/etc/config");
     assert_eq!(error.path, "/etc/config");
-    assert_error_message!(error, "ConfigError");
+    testing::assert_error_message!(error, "ConfigError");
 }
 
 #[test]

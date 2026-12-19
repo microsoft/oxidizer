@@ -2,11 +2,10 @@
 // Licensed under the MIT License.
 
 #![expect(missing_docs, reason = "Test code")]
-#![cfg(feature = "test-util")]
 
 use std::io;
 
-use ohno::{EnrichableExt, OhnoCore, assert_error_message};
+use ohno::{EnrichableExt, OhnoCore};
 
 // Test helper error type for various tests
 #[derive(Debug)]
@@ -153,13 +152,13 @@ fn error_source_is_accessible() {
     assert_eq!(inner_with_source.to_string(), "outer");
 
     let core = OhnoCore::from(inner_with_source);
-    assert_error_message!(core, "outer");
+    testing::assert_error_message!(core, "outer");
 
     let source = core.source().unwrap();
-    assert_error_message!(source, "outer");
+    testing::assert_error_message!(source, "outer");
 
     let source = source.source().unwrap();
-    assert_error_message!(source, "inner");
+    testing::assert_error_message!(source, "inner");
 }
 
 #[test]

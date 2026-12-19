@@ -3,7 +3,7 @@
 
 //! Tests for bail! macro for early returns.
 
-use ohno::{AppError, assert_error_message, bail};
+use ohno::{AppError, bail};
 
 #[test]
 fn bail_with_string() {
@@ -12,7 +12,7 @@ fn bail_with_string() {
     }
 
     let err = fail().unwrap_err();
-    assert_error_message!(err, "operation failed");
+    testing::assert_error_message!(err, "operation failed");
     assert!(err.source().is_none());
 }
 
@@ -26,7 +26,7 @@ fn bail_with_format() {
     }
 
     let err = validate_age(-5).unwrap_err();
-    assert_error_message!(err, "age cannot be negative: -5");
+    testing::assert_error_message!(err, "age cannot be negative: -5");
     assert!(err.source().is_none());
 }
 
@@ -40,7 +40,7 @@ fn bail_with_interpolation() {
     }
 
     let err = validate_age(-5).unwrap_err();
-    assert_error_message!(err, "age cannot be negative: -5");
+    testing::assert_error_message!(err, "age cannot be negative: -5");
     assert!(err.source().is_none());
 }
 
@@ -52,7 +52,7 @@ fn bail_with_error_ident() {
     }
 
     let err = fail().unwrap_err();
-    assert_error_message!(err, "config.toml");
+    testing::assert_error_message!(err, "config.toml");
 
     let io_err = err.source().unwrap().downcast_ref::<std::io::Error>().unwrap();
     assert_eq!(io_err.kind(), std::io::ErrorKind::NotFound);
@@ -65,7 +65,7 @@ fn bail_with_expr() {
     }
 
     let err = fail().unwrap_err();
-    assert_error_message!(err, "test error");
+    testing::assert_error_message!(err, "test error");
 
     let io_err = err.source().unwrap().downcast_ref::<std::io::Error>().unwrap();
     assert_eq!(io_err.kind(), std::io::ErrorKind::Other);

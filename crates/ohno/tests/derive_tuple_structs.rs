@@ -3,11 +3,9 @@
 
 //! Test for derive Error support on tuple structs
 
-#![cfg(feature = "test-util")]
-
 use std::error::Error as StdError;
 
-use ohno::{Error, OhnoCore, assert_error_message};
+use ohno::{Error, OhnoCore};
 
 #[derive(Error)]
 struct SimpleTupleError(#[error] OhnoCore);
@@ -92,11 +90,11 @@ fn test_tuple_error_from_implementations() {
     // Test From<std::io::Error>
     let io_error = io::Error::new(io::ErrorKind::NotFound, "file not found");
     let error: TupleErrorWithFrom = io_error.into();
-    assert_error_message!(error, "file not found");
+    testing::assert_error_message!(error, "file not found");
 
     // Test From<std::fmt::Error>
     let fmt_error = std::fmt::Error;
     let error: TupleErrorWithFrom = fmt_error.into();
     println!("Error: {error}");
-    assert_error_message!(error, "an error occurred when formatting an argument");
+    testing::assert_error_message!(error, "an error occurred when formatting an argument");
 }
