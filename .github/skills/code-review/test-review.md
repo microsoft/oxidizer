@@ -18,7 +18,7 @@ Use these rules to expose test support:
 
 - A public API crate exposes a non-default `test-util` feature only for customer-facing fakes that help users test their own code. The crate must not expand its API only to support its own integration tests.
 - A separate `publish = false` crate such as `foo_testing` hosts shared internal integration-test helpers that do not depend on the public crate under test. Add that crate only as a dev-dependency. Its whole API is private test-only API, so it does not need a feature gate.
-- A private implementation crate hosts shared internal fixtures that depend on the public crate under test. Gate those fixtures behind `private-test-util` to avoid a dependency cycle.
+- A private implementation crate hosts shared internal fixtures needed by the public facade's tests. The fixtures use implementation-owned types directly; they do not depend on the public facade. Expose them behind `private-test-util`, and let the facade's tests enable that feature on the implementation crate through a dev-dependency. This avoids a dependency cycle.
 - A private API crate can expose shared internal helpers as `pub` items behind a non-default `private-test-util` feature. A dedicated `publish = false` testing-only crate can expose those helpers directly.
 - Unit-test mocks stay in `#[cfg(test)]` in every crate.
 
@@ -130,6 +130,8 @@ For real filesystem behavior, give each integration test its own temporary direc
 
 Inject owned state where possible. Process-global state is permitted only when a design document explicitly accepts the limitation. In an approved case, every same-process reader and writer must hold mutual exclusion from setup through cleanup. Restore the original state before releasing the lock whether the test succeeds or fails.
 
+Deterministic infrastructure with a process-lifetime scope, such as the global tracing subscriber required by `docs/tracing-tests.md`, is an exception to the per-test lock-and-restore rule when repository policy explicitly requires one shared initialization. When a test binary uses process-global capture helpers, every test in that binary must be serialized, for example with `#[serial]`, not only the tests that emit into the sink. Thread-local capture can remain local to its test.
+
 Atomics, save-and-restore without mutual exclusion, and partial locks do not provide isolation. Thread-local state works only when all observed work stays on that thread.
 
 Tests must produce the same result under `cargo test` and `cargo nextest`. They must not rely on runner-specific process isolation or execution order. When process isolation is mandatory, place the tests in separate integration test binaries.
@@ -218,7 +220,7 @@ Apply these rules:
 
 - A public API crate exposes a non-default `test-util` feature only for customer-facing fakes. These fakes help users test their own code. Do not expand this crate's public API only to support its own integration tests.
 - A separate `publish = false` crate such as `foo_testing` hosts shared internal integration-test helpers that do not depend on the public crate under test. Add that crate only as a dev-dependency. Its whole API is private test-only API, so it does not need a feature gate.
-- A private implementation crate hosts shared internal fixtures that depend on the public crate under test. Expose those fixtures as `pub` items behind a non-default `private-test-util` feature. This avoids a dependency cycle.
+- A private implementation crate hosts shared internal fixtures needed by the public facade's tests. The fixtures use implementation-owned types directly; they do not depend on the public facade. Expose them as `pub` items behind a non-default `private-test-util` feature, and let the facade's tests enable that feature on the implementation crate through a dev-dependency. This avoids a dependency cycle.
 - A private API crate can expose shared internal test helpers as `pub` items behind a non-default `private-test-util` feature. Its `pub` items are still private API.
 - A dedicated `publish = false` testing-only crate such as `foo_testing` can expose its test helpers directly without a feature gate.
 - Unit-test mocks stay in `#[cfg(test)]` in every crate.
@@ -241,13 +243,13 @@ Markers: `.elapsed()`, `timeout`, large iteration counts, `loom::model`.
 
 ### Miri
 
-Miri tests must finish within 10 seconds. Reduce workloads with `cfg(miri)` before considering a skip. Use a reasoned `#[cfg_attr(miri, ignore = "...")]` only as a last resort when a test truly requires a large dataset or an unsupported dependency.
+Miri tests must finish within 10 seconds. Reduce workloads with `cfg(miri)` before considering an exclusion. Prefer a reasoned `#[cfg_attr(miri, ignore = "...")]` for an individual scenario. This includes a pure-safe scenario that only duplicates retained safe coverage and has no Miri-specific value, as well as a scenario that requires a large dataset or an unsupported dependency. Name the retained coverage in the reason.
 
-Keep the scope on one test. Do not exclude a whole module. Preserve a small invariant-focused Miri case when possible.
+Use a reasoned `cfg(not(miri))` exclusion for an entire pure-safe module or integration target only when it duplicates coverage retained by other selected Miri tests. The reason must identify the retained tests and the relevant unsafe path. Preserve a small invariant-focused Miri case when possible.
 
 Hand-rolled synchronization requires multithreaded tests under Miri. It also requires many-seeds Miri coverage in a scheduled run.
 
-Markers: `cfg(not(miri))` on whole modules, `cfg_attr(miri, ignore)` without a reason, `stress`, large iteration counts.
+Markers: `cfg(not(miri))` without a retained-coverage reason, `cfg_attr(miri, ignore)` without a reason, `stress`, large iteration counts.
 
 ### Flaky test fixes
 
