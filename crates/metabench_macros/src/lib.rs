@@ -72,10 +72,8 @@ use proc_macro::TokenStream;
 /// Use the generated identity to register the same group and benchmark names
 /// with Criterion:
 ///
-/// ```
-/// # mod example {
-/// # use renamed_metabench as metabench;
-/// # use metabench::__private::criterion::Criterion;
+/// ```ignore
+/// use criterion::Criterion;
 ///
 /// const GROUP_NAME: &str = "checksum";
 ///
@@ -94,7 +92,6 @@ use proc_macro::TokenStream;
 ///     });
 ///     group.finish();
 /// }
-/// # }
 /// ```
 ///
 /// # Gungraun options
@@ -118,10 +115,8 @@ use proc_macro::TokenStream;
 /// `teardown` options. Conditional case declarations inside `cfg_attr` are
 /// supported.
 ///
-/// ```
-/// # mod example {
-/// # use renamed_metabench as metabench;
-/// # use metabench::__private::gungraun::LibraryBenchmarkConfig;
+/// ```ignore
+/// use gungraun::LibraryBenchmarkConfig;
 ///
 /// fn prepare(size: usize) -> Vec<u8> {
 ///     vec![1; size]
@@ -139,17 +134,14 @@ use proc_macro::TokenStream;
 /// fn rolling_checksum(bytes: Vec<u8>) -> u64 {
 ///     bytes.iter().map(|byte| u64::from(*byte)).sum()
 /// }
-/// # }
 /// ```
 ///
 /// For parameterized benchmarks, use the same text for a Criterion parameter
 /// ID and the corresponding Gungraun case ID. Metabench then reports both
 /// results under one logical case:
 ///
-/// ```
-/// # mod example {
-/// # use renamed_metabench as metabench;
-/// # use metabench::__private::criterion::{BenchmarkId, Criterion};
+/// ```ignore
+/// use criterion::{BenchmarkId, Criterion};
 ///
 /// #[metabench::benchmark(PARSE, "parser", "parse")]
 /// #[bench::short("hello")]
@@ -169,7 +161,6 @@ use proc_macro::TokenStream;
 ///     }
 ///     group.finish();
 /// }
-/// # }
 /// ```
 ///
 /// # Function contract
@@ -193,6 +184,9 @@ use proc_macro::TokenStream;
 /// the existing native case arguments and setup/teardown hooks. They do not
 /// execute Criterion callbacks or infer their inputs. This also supports
 /// benchmark functions declared with `const fn`.
+// The examples above use `ignore` because `metabench_macros` cannot dev-depend
+// on `metabench` without creating a dependency cycle; runnable doctests and
+// macro integration tests live in `crates/metabench`.
 #[proc_macro_attribute]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub fn benchmark(arguments: TokenStream, item: TokenStream) -> TokenStream {
@@ -321,35 +315,12 @@ pub fn benchmark(arguments: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// # Example
 ///
-/// ```
-/// # mod example {
-/// # use renamed_metabench as metabench;
-/// # use metabench::__private::gungraun::LibraryBenchmarkConfig;
-/// # use std::alloc::System;
-///
-/// fn configured_criterion() -> metabench::__private::criterion::Criterion {
-///     metabench::__private::criterion::Criterion::default()
-/// }
-///
-/// fn criterion_benchmarks(_criterion: &mut metabench::__private::criterion::Criterion) {}
-/// fn suite_config() -> LibraryBenchmarkConfig { LibraryBenchmarkConfig::default() }
-/// fn prepare_suite() {}
-/// fn clean_up_suite() {}
-/// fn parser_config() -> LibraryBenchmarkConfig { LibraryBenchmarkConfig::default() }
-/// fn prepare_parsers() {}
-/// fn clean_up_parsers() {}
-///
-/// #[metabench::benchmark(PARSE, "parser", "parse")]
-/// fn parse() {}
-///
-/// #[metabench::benchmark(PARSE_PREFIX, "parser", "parse_prefix")]
-/// fn parse_prefix() {}
-///
+/// ```ignore
 /// metabench::main!(
 ///     criterion = {
 ///         factory = configured_criterion,
 ///         benchmarks = criterion_benchmarks,
-///         unit = "ns",
+///         unit = "cycles",
 ///     },
 ///     gungraun = {
 ///         config = suite_config();
@@ -366,10 +337,12 @@ pub fn benchmark(arguments: TokenStream, item: TokenStream) -> TokenStream {
 ///             gungraun_teardown = clean_up_parsers(),
 ///         },
 ///     },
-///     allocator = System,
+///     allocator = MyAllocator,
 /// );
-/// # }
 /// ```
+// The example above uses `ignore` because `metabench_macros` cannot dev-depend
+// on `metabench` without creating a dependency cycle; runnable doctests and
+// macro integration tests live in `crates/metabench`.
 #[proc_macro]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub fn main(input: TokenStream) -> TokenStream {
