@@ -169,13 +169,15 @@ fn field_name_views_keep_validation_and_materialization_separate() {
     assert_eq!(name.to_string(), "X-Foo");
     assert_eq!(format!("{name:?}"), "FieldNameView(\"X-Foo\")");
     for invalid in ["", "bad name", "name:", "naïve", "x\n"] {
-        assert_eq!(FieldNameView::new(invalid).unwrap_err(), InvalidFieldName);
+        let error: InvalidFieldName = FieldNameView::new(invalid).unwrap_err();
+        assert_eq!(error.to_string(), "invalid HTTP field name");
     }
     if !cfg!(miri) {
         let long = "x".repeat(65_536);
         let name = FieldNameView::new(&long).unwrap();
         assert_eq!(name.as_str(), long);
-        assert_eq!(name.try_to_field_name().unwrap_err(), InvalidFieldName);
+        let error: InvalidFieldName = name.try_to_field_name().unwrap_err();
+        assert_eq!(error.to_string(), "invalid HTTP field name");
         let value = VaryOwned::try_from(long.as_str()).unwrap();
         assert_eq!(value.entries().next().unwrap().field_name().unwrap(), name);
     }

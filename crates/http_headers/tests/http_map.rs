@@ -292,3 +292,128 @@ fn validated_map_uses_optimized_token_list_decoders() {
     map.insert(http::header::ALLOW, HeaderValue::from_static("GET, bad token"));
     Allow::owned(&map).expect_err("a token-list member cannot contain a space");
 }
+
+#[test]
+fn custom_http_header_name_with_quote_does_not_panic_in_map_adapter() {
+    static QUOTE_NAME: std::sync::LazyLock<FieldName> =
+        std::sync::LazyLock::new(|| FieldName::from(http::HeaderName::from_lowercase(b"x\"y").unwrap()));
+    let quote_name: &'static FieldName = &QUOTE_NAME;
+    let mut map = HeaderMap::new();
+    map.set_values(quote_name, EncodedValues::single(FieldValue::from_static("ok")))
+        .unwrap();
+    assert_eq!(map.lines(quote_name).unwrap().len(), 1);
+    assert_eq!(map.lines(quote_name).unwrap().repeated().next().unwrap().as_bytes(), b"ok");
+    map.set_encoded(quote_name, FieldValueRef::new(b"updated")).unwrap();
+    assert_eq!(map.lines(quote_name).unwrap().repeated().next().unwrap().as_bytes(), b"updated");
+    map.remove_values(quote_name);
+    assert!(map.lines(quote_name).is_none());
+}
+
+#[test]
+fn sensitivity_and_redacted_debug_are_preserved_across_headers() {
+    let mut sensitive = HeaderValue::from_static("bytes");
+    sensitive.set_sensitive(true);
+    let mut map = HeaderMap::new();
+    map.insert(http::header::ACCEPT_RANGES, sensitive);
+    let view = http_headers::headers::AcceptRanges::view(&map).unwrap().unwrap();
+    let owned = http_headers::headers::AcceptRanges::owned(&map).unwrap().unwrap();
+    let mut out = HeaderMap::new();
+    view.insert_into(&mut out).unwrap();
+    assert!(out[http::header::ACCEPT_RANGES].is_sensitive());
+    let mut out_owned = HeaderMap::new();
+    http_headers::headers::AcceptRanges::insert(&mut out_owned, owned).unwrap();
+    assert!(out_owned[http::header::ACCEPT_RANGES].is_sensitive());
+
+    let mut cc = HeaderValue::from_static("private, no-store");
+    cc.set_sensitive(true);
+    map.insert(http::header::CACHE_CONTROL, cc);
+    let cc_owned = http_headers::headers::CacheControl::owned(&map).unwrap().unwrap();
+    let mut cc_out = HeaderMap::new();
+    http_headers::headers::CacheControl::insert(&mut cc_out, cc_owned).unwrap();
+    assert!(cc_out[http::header::CACHE_CONTROL].is_sensitive());
+
+    let mut method = HeaderValue::from_static("POST");
+    method.set_sensitive(true);
+    map.insert(http::header::ACCESS_CONTROL_REQUEST_METHOD, method);
+    let m_view = http_headers::headers::AccessControlRequestMethod::view(&map).unwrap().unwrap();
+    let m_owned = http_headers::headers::AccessControlRequestMethod::owned(&map).unwrap().unwrap();
+    assert!(format!("{m_view:?}").contains("redacted: true"));
+    assert!(!format!("{m_view:?}").contains("POST"));
+    assert!(format!("{m_owned:?}").contains("redacted: true"));
+    assert!(!format!("{m_owned:?}").contains("POST"));
+    let mut m_out = HeaderMap::new();
+    http_headers::headers::AccessControlRequestMethod::insert(&mut m_out, m_owned).unwrap();
+    assert!(m_out[http::header::ACCESS_CONTROL_REQUEST_METHOD].is_sensitive());
+
+    let mut if_match = HeaderValue::from_static("*");
+    if_match.set_sensitive(true);
+    map.insert(http::header::IF_MATCH, if_match);
+    let im_view = http_headers::headers::IfMatch::view(&map).unwrap().unwrap();
+    let mut im_out = HeaderMap::new();
+    im_view.insert_into(&mut im_out).unwrap();
+    assert!(im_out[http::header::IF_MATCH].is_sensitive());
+
+    let mut if_range = HeaderValue::from_static("\"secret-etag\"");
+    if_range.set_sensitive(true);
+    map.insert(http::header::IF_RANGE, if_range);
+    let if_range_view = http_headers::headers::IfRange::view(&map).unwrap().unwrap();
+    let if_range_owned = http_headers::headers::IfRange::owned(&map).unwrap().unwrap();
+    assert!(!format!("{if_range_view:?}").contains("secret-etag"));
+    assert!(!format!("{if_range_owned:?}").contains("secret-etag"));
+
+    let mut range = HeaderValue::from_static("secret-unit=0-1");
+    range.set_sensitive(true);
+    map.insert(http::header::RANGE, range);
+    let r_view = http_headers::headers::Range::view(&map).unwrap().unwrap();
+    let r_owned = http_headers::headers::Range::owned(&map).unwrap().unwrap();
+    assert!(!format!("{r_view:?}").contains("secret-unit"));
+    assert!(!format!("{r_owned:?}").contains("secret-unit"));
+
+    let mut cr = HeaderValue::from_static("secret-unit 0-1/2");
+    cr.set_sensitive(true);
+    map.insert(http::header::CONTENT_RANGE, cr);
+    let content_range_view = http_headers::headers::ContentRange::view(&map).unwrap().unwrap();
+    let content_range_owned = http_headers::headers::ContentRange::owned(&map).unwrap().unwrap();
+    assert!(!format!("{content_range_view:?}").contains("secret-unit"));
+    assert!(!format!("{content_range_owned:?}").contains("secret-unit"));
+
+    let mut acao = HeaderValue::from_static("https://secret.example");
+    acao.set_sensitive(true);
+    map.insert(http::header::ACCESS_CONTROL_ALLOW_ORIGIN, acao);
+    let acao_view = http_headers::headers::AccessControlAllowOrigin::view(&map).unwrap().unwrap();
+    let acao_owned = http_headers::headers::AccessControlAllowOrigin::owned(&map).unwrap().unwrap();
+    assert!(!format!("{acao_view:?}").contains("secret.example"));
+    assert!(!format!("{acao_owned:?}").contains("secret.example"));
+}
+
+#[test]
+fn conditional_tag_view_forwarding_preserves_line_boundaries_and_method_ordering() {
+    let tags = (0..130).map(|i| format!("\"t{i}\"")).collect::<Vec<_>>().join(", ");
+    let mut map = HeaderMap::new();
+    map.insert(http::header::IF_MATCH, HeaderValue::from_str(&tags).unwrap());
+    let view = http_headers::headers::IfMatch::view(&map).unwrap().unwrap();
+    let mut out = HeaderMap::new();
+    view.insert_into(&mut out).unwrap();
+    assert_eq!(out.get_all(http::header::IF_MATCH).iter().count(), 1);
+    assert_eq!(out[http::header::IF_MATCH], tags.as_str());
+
+    let delete = http_headers::headers::AccessControlRequestMethodOwned::try_from("DELETE").unwrap();
+    let foo = http_headers::headers::AccessControlRequestMethodOwned::try_from("FOO").unwrap();
+    let get = http_headers::headers::AccessControlRequestMethodOwned::try_from("GET").unwrap();
+    assert!(delete < foo);
+    assert!(foo < get);
+}
+
+#[test]
+fn append_encoded_handles_empty_and_multi_value_encoders() {
+    let mut map = HeaderMap::new();
+    map.append_encoded(&TRACE_ID, EncodedValues::new()).unwrap();
+    assert!(!map.contains_key(TRACE_ID.as_str()));
+
+    let multi = EncodedValues::from_vec(vec![FieldValue::from_static("first"), FieldValue::from_static("second")]);
+    map.append_encoded(&TRACE_ID, multi).unwrap();
+    assert_eq!(
+        map.get_all(TRACE_ID.as_str()).iter().map(HeaderValue::as_bytes).collect::<Vec<_>>(),
+        [b"first".as_slice(), b"second".as_slice()]
+    );
+}

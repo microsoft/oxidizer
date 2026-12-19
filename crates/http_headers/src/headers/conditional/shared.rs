@@ -327,6 +327,10 @@ macro_rules! entity_tag_list_header {
         }
 
         impl<'a> $borrowed<'a> {
+            pub(crate) fn field_values(&self) -> impl Iterator<Item = FieldValueRef<'a>> + '_ {
+                self.values.repeated()
+            }
+
             /// Returns whether this is the wildcard form.
             #[must_use]
             /// # Examples
@@ -535,6 +539,11 @@ macro_rules! date_header {
 
         #[doc = $doc]
         #[doc = ""]
+        #[doc = "HTTP-date parsing delegates non-IMF-fixdate formats to `httpdate`: RFC 850"]
+        #[doc = "two-digit years use a fixed `1970..=2069` pivot rather than a rolling 50-year"]
+        #[doc = "future window so decoding stays deterministic, and `:60` leap seconds are"]
+        #[doc = "rejected."]
+        #[doc = ""]
         #[doc = "# Specification"]
         #[doc = ""]
         #[doc = $specification]
@@ -614,7 +623,8 @@ macro_rules! date_header {
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
             pub fn new(date: SystemTime) -> Result<Self, DecodeError> {
-                super::shared::format_http_date($constant, date).and_then(Self::try_from)
+                let (value, date) = super::shared::format_http_date($constant, date)?;
+                Ok(Self { value, date })
             }
 
             /// Returns the parsed date.
@@ -912,14 +922,17 @@ impl TagListState {
     pub(super) const EMPTY: Self = Self(0);
 
     /// Set once the field has named the wildcard.
-    const WILDCARD: u8 = 0b01;
+    const WILDCARD: u8 = 0b001;
 
     /// Set once the field has named an entity tag.
-    const TAGGED: u8 = 0b10;
+    const TAGGED: u8 = 0b010;
+
+    /// Set once the field has seen a list delimiter comma.
+    const COMMA: u8 = 0b100;
 
     /// Returns whether the field is the wildcard form, rejecting an empty list.
     pub(super) fn finish(self, name: &'static FieldName) -> Result<bool, DecodeError> {
-        if self.0 == 0 {
+        if self.0 & (Self::WILDCARD | Self::TAGGED) == 0 {
             Err(DecodeError::new(name, DecodeErrorKind::MissingValue))
         } else {
             Ok(self.0 & Self::WILDCARD != 0)
@@ -978,6 +991,9 @@ pub(super) fn validate_tag_line_with(bytes: &[u8], state: TagListState, mode: cr
                     if class & (TAG_OWS | TAG_COMMA) == 0 {
                         break class;
                     }
+                    if class & TAG_COMMA != 0 {
+                        seen |= TagListState::COMMA;
+                    }
                     // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
                     index +=
                     // #[gamma::skip(literal.int_decrement, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
@@ -996,12 +1012,18 @@ pub(super) fn validate_tag_line_with(bytes: &[u8], state: TagListState, mode: cr
             index += 3;
             seen |= TagListState::TAGGED;
         } else if class & TAG_STAR != 0 {
-            if seen & TagListState::WILDCARD != 0 {
+            if seen & (TagListState::WILDCARD | TagListState::TAGGED | TagListState::COMMA) != 0 {
                 return None;
             }
             seen |= TagListState::WILDCARD;
             index += 1;
-            continue;
+            while index < length && TAG_CLASS[bytes[index] as usize] & TAG_OWS != 0 {
+                index += 1;
+            }
+            if index < length {
+                return None;
+            }
+            break;
         } else {
             return None;
         }
@@ -1027,14 +1049,16 @@ pub(super) fn validate_tag_line_with(bytes: &[u8], state: TagListState, mode: cr
             // #[gamma::skip(loop.break_to_continue, tag = "equivalent", reason = "At end of input a continue reaches the outer loop's immediate None lookup and exits through its labelled break")]
             None => break,
             // #[gamma::skip(literal.int_decrement, tag = "equivalent", reason = "If this comma is not consumed here, the outer loop's class scan consumes it before inspecting the next item")]
-            Some(&b',') => index += 1,
+            Some(&b',') => {
+                seen |= TagListState::COMMA;
+                index += 1;
+            }
             Some(_) => return None,
         }
     }
 
-    // A wildcard is only ever legal on its own, which one test at the end of
-    // the line decides just as well as a test on every list item.
-    if seen == TagListState::WILDCARD | TagListState::TAGGED {
+    // A wildcard is only ever legal on its own, without tags or list commas.
+    if seen & TagListState::WILDCARD != 0 && seen & (TagListState::TAGGED | TagListState::COMMA) != 0 {
         return None;
     }
     Some(TagListState(seen))
@@ -1149,12 +1173,19 @@ fn date_decimal_pair(value: u16) -> [u8; 2] {
 }
 
 fn parse_short_decimal(value: &str, max_digits: usize) -> Option<u16> {
-    // #[gamma::skip(logical.or_remove_left, tag = "equivalent", reason = "An empty string also fails the u16 parser below, so removing this explicit empty-input rejection still returns None")]
-    let invalid_length = value.is_empty() || value.len() > max_digits;
-    if invalid_length || !value.as_bytes().iter().all(u8::is_ascii_digit) {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > max_digits {
         return None;
     }
-    value.parse().ok()
+    let mut acc = 0_u16;
+    for &byte in bytes {
+        let digit = byte.wrapping_sub(b'0');
+        if digit >= 10 {
+            return None;
+        }
+        acc = acc * 10 + u16::from(digit);
+    }
+    Some(acc)
 }
 
 /// Days elapsed in a non-leap year before the first of each month.
@@ -1287,14 +1318,54 @@ fn two_digits(high: u8, low: u8) -> Option<u8> {
     (high < 10 && low < 10).then(|| high * 10 + low)
 }
 
-pub(super) fn format_http_date(name: &'static FieldName, date: SystemTime) -> Result<FieldValue, DecodeError> {
+const WEEKDAY_NAMES: [[u8; 3]; 7] = [*b"Sun", *b"Mon", *b"Tue", *b"Wed", *b"Thu", *b"Fri", *b"Sat"];
+const MONTH_NAMES: [[u8; 3]; 12] = [
+    *b"Jan", *b"Feb", *b"Mar", *b"Apr", *b"May", *b"Jun", *b"Jul", *b"Aug", *b"Sep", *b"Oct", *b"Nov", *b"Dec",
+];
+
+pub(super) fn format_http_date(name: &'static FieldName, date: SystemTime) -> Result<(FieldValue, SystemTime), DecodeError> {
     let elapsed = date
         .duration_since(UNIX_EPOCH)
         .map_err(|_before_epoch| DecodeError::new(name, DecodeErrorKind::InvalidNumber))?;
-    if elapsed.as_secs() > MAX_HTTP_DATE_SECONDS {
+    let secs = elapsed.as_secs();
+    if secs > MAX_HTTP_DATE_SECONDS {
         return Err(DecodeError::new(name, DecodeErrorKind::InvalidNumber));
     }
-    Ok(FieldValue::try_from(httpdate::fmt_http_date(date)).expect("an HTTP date contains only valid field-value bytes"))
+
+    let days = secs / 86_400;
+    let time_of_day = secs % 86_400;
+    let weekday = usize::try_from((days + 4) % 7).expect("modulo 7 fits in usize");
+
+    // Howard Hinnant's civil_from_days shifted to 0000-03-01.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = u16::try_from(doy - (153 * mp + 2) / 5 + 1).expect("day is in 1..=31");
+    let month = usize::try_from(if mp < 10 { mp + 3 } else { mp - 9 }).expect("month is in 1..=12");
+    let year = u16::try_from(y + u64::from(month <= 2)).expect("MAX_HTTP_DATE_SECONDS bounds year to <= 9999");
+
+    let hour = u16::try_from(time_of_day / 3_600).expect("hour is in 0..=23");
+    let minute = u16::try_from((time_of_day % 3_600) / 60).expect("minute is in 0..=59");
+    let second = u16::try_from(time_of_day % 60).expect("second is in 0..=59");
+
+    let mut buf = *b"Sun, 00 Jan 0000 00:00:00 GMT";
+    buf[0..3].copy_from_slice(&WEEKDAY_NAMES[weekday]);
+    buf[5..7].copy_from_slice(&date_decimal_pair(day));
+    buf[8..11].copy_from_slice(&MONTH_NAMES[month - 1]);
+    buf[12..14].copy_from_slice(&date_decimal_pair(year / 100));
+    buf[14..16].copy_from_slice(&date_decimal_pair(year % 100));
+    buf[17..19].copy_from_slice(&date_decimal_pair(hour));
+    buf[20..22].copy_from_slice(&date_decimal_pair(minute));
+    buf[23..25].copy_from_slice(&date_decimal_pair(second));
+
+    Ok((
+        FieldValue::from_validated_bytes(&buf, false),
+        UNIX_EPOCH + Duration::from_secs(secs),
+    ))
 }
 
 #[cfg(test)]
@@ -1313,7 +1384,7 @@ mod tests {
     };
     use crate::sink::{EncodedValues, FieldSink, InsertError};
     use crate::source::{FieldLines, FieldSource};
-    use crate::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef, SingleValueField};
+    use crate::{DecodeErrorKind, DecodeMode, FieldName, FieldValue, FieldValueRef, SingleValueField};
 
     #[test]
     #[cfg_attr(
@@ -1461,11 +1532,26 @@ mod tests {
 
     #[test]
     fn tag_validation_state_retains_empty_tags_and_rejects_star_suffixes() {
-        for wire in [b"\"\"".as_slice(), b"W/\"\"", b"\"a\"", b"\"a\",W/\"\""] {
+        for (wire, expected) in [
+            (b"\"\"".as_slice(), super::TagListState::TAGGED),
+            (b"W/\"\"", super::TagListState::TAGGED),
+            (b"\"a\"", super::TagListState::TAGGED),
+            (b"\"a\",W/\"\"", super::TagListState::TAGGED | super::TagListState::COMMA),
+        ] {
             let state = super::validate_tag_line_with(wire, super::TagListState::EMPTY, crate::DecodeMode::Strict).unwrap();
-            assert_eq!(state.0, super::TagListState::TAGGED, "{wire:?}");
+            assert_eq!(state.0, expected, "{wire:?}");
         }
-        for wire in [b"*x".as_slice(), b"\" \"", b"W/\" \"", b"\"a\"x", b"*\"a\""] {
+        for wire in [
+            b"*x".as_slice(),
+            b"\" \"",
+            b"W/\" \"",
+            b"\"a\"x",
+            b"*\"a\"",
+            b"*,",
+            b",*",
+            b"*, ",
+            b", *",
+        ] {
             assert!(
                 super::validate_tag_line_with(wire, super::TagListState::EMPTY, crate::DecodeMode::Strict).is_none(),
                 "{wire:?}"

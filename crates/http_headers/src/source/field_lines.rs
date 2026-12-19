@@ -62,6 +62,16 @@ enum Repr<'a> {
 /// the field bytes. Locally constructed runtime names cannot be passed to the
 /// constructors; see [`crate::source::FieldSource`].
 ///
+/// Built-in headers, [`SingleValueField`](crate::SingleValueField),
+/// [`Self::comma_items`], and [`Self::semicolon_items`] enforce
+/// [`MAX_CUSTOM_FIELD_BYTES`], [`MAX_CUSTOM_FIELD_LINES`],
+/// [`MAX_CUSTOM_LIST_ITEMS`], and raw HTTP field-value byte validity on custom
+/// sources. The raw accessors ([`Self::exactly_one`], [`Self::iter`],
+/// [`Self::repeated`], and [`IntoIterator`]) return the underlying bytes as
+/// supplied by the source without performing those checks; manual
+/// [`Field`](crate::Field) implementations using them directly must enforce
+/// any required byte and size validation themselves.
+///
 /// # Examples
 ///
 /// ```rust
@@ -212,6 +222,13 @@ impl<'a> FieldLines<'a> {
 
     /// Returns the value of the only field line, or a cardinality error.
     ///
+    /// This checks line cardinality only: it does not validate raw field-value
+    /// bytes supplied via [`Self::single`] or [`Self::from_borrowed`], nor
+    /// does it enforce [`MAX_CUSTOM_FIELD_BYTES`] or
+    /// [`MAX_CUSTOM_FIELD_LINES`]. Custom single-value headers should
+    /// implement [`SingleValueField`](crate::SingleValueField) to inherit
+    /// those checks automatically.
+    ///
     /// # Errors
     ///
     /// Returns an error if there is no field line or more than one.
@@ -308,7 +325,8 @@ impl<'a> FieldLines<'a> {
     ///
     /// This is equivalent to [`Self::repeated`] and iteration over `&FieldLines`.
     /// Line boundaries and sensitivity markers are preserved without parsing
-    /// or validating the bytes.
+    /// or validating the bytes or enforcing [`MAX_CUSTOM_FIELD_BYTES`] and
+    /// [`MAX_CUSTOM_FIELD_LINES`].
     ///
     /// # Examples
     ///
@@ -317,7 +335,10 @@ impl<'a> FieldLines<'a> {
     /// use http_headers::source::FieldLines;
     ///
     /// let lines = FieldLines::single(&FieldName::SetCookie, b"a=1");
-    /// assert_eq!(lines.iter().next().unwrap().as_bytes(), b"a=1");
+    /// assert_eq!(
+    ///     lines.iter().next().map(|line| line.as_bytes()),
+    ///     Some(b"a=1".as_slice())
+    /// );
     /// assert_eq!(lines.iter().count(), lines.repeated().count());
     /// ```
     #[must_use]
@@ -326,7 +347,11 @@ impl<'a> FieldLines<'a> {
         self.repeated()
     }
 
-    /// Reiterates the field lines in insertion order.
+    /// Reiterates the raw field lines in insertion order.
+    ///
+    /// Like [`Self::iter`], this preserves line boundaries and sensitivity
+    /// markers without validating raw bytes or enforcing
+    /// [`MAX_CUSTOM_FIELD_BYTES`] and [`MAX_CUSTOM_FIELD_LINES`].
     ///
     /// # Examples
     ///
@@ -476,6 +501,7 @@ impl<'a> FieldLines<'a> {
     /// assert_eq!(lines.semicolon_items().count(), 2);
     /// ```
     #[must_use]
+    #[inline]
     pub fn semicolon_items(&self) -> DelimitedItems<'a> {
         DelimitedItems::new(self, b';')
     }
@@ -569,6 +595,16 @@ impl<'a> FieldLines<'a> {
     }
 }
 
+impl<'a> IntoIterator for FieldLines<'a> {
+    type Item = FieldValueRef<'a>;
+    type IntoIter = FieldLinesIter<'a>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 impl<'a> IntoIterator for &FieldLines<'a> {
     type Item = FieldValueRef<'a>;
     type IntoIter = FieldLinesIter<'a>;
@@ -620,6 +656,28 @@ pub struct FieldLinesIter<'a> {
 impl fmt::Debug for FieldLinesIter<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FieldLinesIter").finish_non_exhaustive()
+    }
+}
+
+impl FieldLinesIter<'_> {
+    pub(super) fn remaining_delimited_upper_bound(&self, skip_empty: bool) -> Option<usize> {
+        let line_upper = |len: usize| {
+            if skip_empty { Some(len.div_ceil(2)) } else { len.checked_add(1) }
+        };
+        match &self.repr {
+            LinesRepr::Single(Some(bytes)) => line_upper(bytes.len()),
+            LinesRepr::Single(None) => Some(0),
+            LinesRepr::Slice(values) => values
+                .as_slice()
+                .iter()
+                .try_fold(0_usize, |acc, value| acc.checked_add(line_upper(value.as_bytes().len())?)),
+            LinesRepr::Borrowed(values) => values
+                .as_slice()
+                .iter()
+                .try_fold(0_usize, |acc, value| acc.checked_add(line_upper(value.as_bytes().len())?)),
+            #[cfg(any(test, feature = "http"))]
+            LinesRepr::Http(values) => (values.size_hint().1 == Some(0)).then_some(0),
+        }
     }
 }
 
@@ -693,11 +751,11 @@ enum OwnedLinesRepr<'a> {
 ///
 /// The borrowed half of each item is what a decoder validates or parses; the
 /// owned half is what it stores. Cloning the owned half costs no byte copy for
-/// [`Repr::Slice`], which already holds shareable storage. Every other
-/// representation copies: [`Repr::Single`] and [`Repr::Borrowed`] have only
-/// bytes to work from, and with the `http` feature [`Repr::Http`] can reach
-/// `HeaderValue` only through `as_bytes`, since `http` keeps the `Bytes`
-/// behind it private.
+/// [`Repr::Slice`], which already holds shareable storage, or for long
+/// [`Repr::Http`] values (> 64 bytes), which retain the `http::HeaderValue`
+/// buffer via [`FieldValue::from`]. Short [`Repr::Http`] values and raw
+/// [`Repr::Single`] / [`Repr::Borrowed`] slices copy their bytes into inline or
+/// shared storage.
 #[cfg(any(
     test,
     feature = "headers-cache-control",

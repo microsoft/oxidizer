@@ -22,7 +22,7 @@ type HandlerError = (StatusCode, String);
 async fn greeting(headers: HeaderMap) -> Result<Response, HandlerError> {
     let user_agent = UserAgent::view(&headers)
         .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?
-        .map(|value| value.as_str().map(str::to_owned))
+        .map(|value| value.to_str().map(str::to_owned))
         .transpose()
         .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?
         .unwrap_or_else(|| "unknown".to_owned());

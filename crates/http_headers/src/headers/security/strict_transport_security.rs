@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::fmt::Write as _;
 use std::str;
 use std::time::Duration;
 
@@ -151,7 +150,7 @@ pub struct HstsDirectiveView<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct HstsSummary {
-    max_age: Duration,
+    max_age_secs: u64,
     include_subdomains: bool,
     preload: bool,
 }
@@ -219,7 +218,7 @@ impl StrictTransportSecurityOwned {
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub const fn max_age(&self) -> Duration {
-        self.summary.max_age
+        Duration::from_secs(self.summary.max_age_secs)
     }
 
     /// Returns whether `includeSubDomains` is present.
@@ -329,7 +328,7 @@ impl<'a> StrictTransportSecurityView<'a> {
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub const fn max_age(self) -> Duration {
-        self.summary.max_age
+        Duration::from_secs(self.summary.max_age_secs)
     }
 
     /// Returns whether `includeSubDomains` is present.
@@ -490,12 +489,43 @@ impl StrictTransportSecurityBuilder {
     }
 
     /// Adds a flag-style extension directive.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use std::time::Duration;
+    ///
+    /// use http_headers::headers::StrictTransportSecurityOwned;
+    ///
+    /// let hsts = StrictTransportSecurityOwned::builder(Duration::from_secs(60))
+    ///     .extension_flag("x-flag")
+    ///     .build()?;
+    /// assert_eq!(hsts.as_field_value().as_bytes(), b"max-age=60; x-flag");
+    /// # Ok::<(), http_headers::DecodeError>(())
+    /// ```
     #[must_use]
     pub fn extension_flag(self, name: impl AsRef<str>) -> Self {
         self.extension(name, ExtensionValue::Flag)
     }
 
     /// Adds an extension directive carrying a token or quoted-string value.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use std::time::Duration;
+    ///
+    /// use http_headers::headers::StrictTransportSecurityOwned;
+    ///
+    /// let hsts = StrictTransportSecurityOwned::builder(Duration::from_secs(60))
+    ///     .extension_value("x-policy", "strict")
+    ///     .build()?;
+    /// assert_eq!(
+    ///     hsts.as_field_value().as_bytes(),
+    ///     b"max-age=60; x-policy=strict"
+    /// );
+    /// # Ok::<(), http_headers::DecodeError>(())
+    /// ```
     #[must_use]
     pub fn extension_value(self, name: impl AsRef<str>, value: impl AsRef<str>) -> Self {
         self.extension(name, ExtensionValue::Value(value.as_ref()))
@@ -541,7 +571,7 @@ impl StrictTransportSecurityBuilder {
         // #[gamma::skip(arith.add_to_mul, arith.mul_to_add, arith.mul_to_div, literal.str_to_empty, literal.str_to_xyzzy, literal.int_decrement, literal.int_increment, literal.int_to_zero, call.replace_with_default, call_result.default, tag = "equivalent", reason = "Only initial String capacity uses these positive-size estimates; all directives are written independently, and changing a multiplication to division retains a nonzero literal denominator")]
         let capacity =
             "max-age=".len() + decimal_len(self.max_age.as_secs()) + usize::from(self.include_subdomains) * "; includeSubDomains".len();
-        // #[gamma::skip(arith.add_to_mul, arith.mul_to_add, arith.mul_to_div, literal.str_to_empty, literal.str_to_xyzzy, literal.int_decrement, literal.int_increment, literal.int_to_zero, tag = "equivalent", reason = "These nonnegative terms only reserve initial String capacity; independent writes produce every directive even when the estimate is too small, and the division denominator remains nonzero")]
+        // #[gamma::skip(arith.add_to_mul, arith.mul_to_add, arith.mul_to_div, literal.str_to_empty, literal.str_to_xyzzy, literal.int_decrement, literal.int_increment, literal.int_to_zero, tag = "equivalent", reason = "These nonnegative terms only reserve initial capacity; independent writes produce every directive even when the estimate is too small, and the division denominator remains nonzero")]
         let capacity = (
             // #[gamma::skip(arith.add_to_sub, tag = "equivalent", reason = "The existing prefix contributes at least nine bytes, so subtracting the at-most-nine-byte preload term cannot underflow; independent appends still produce identical text")]
             capacity + usize::from(self.preload) * "; preload".len()
@@ -550,23 +580,31 @@ impl StrictTransportSecurityBuilder {
             .iter()
             .map(|extension| 2 + extension.name.len() + extension.value.as_ref().map_or(0, |value| 1 + value.len()))
             .sum::<usize>();
-        let mut wire = String::with_capacity(capacity);
-        write!(wire, "max-age={}", self.max_age.as_secs()).expect("writing to a String is infallible");
+        let mut wire = super::super::shared::WireBuf::with_capacity(capacity);
+        wire.push_bytes(b"max-age=");
+        wire.push_u64(self.max_age.as_secs());
         if self.include_subdomains {
-            wire.push_str("; includeSubDomains");
+            wire.push_bytes(b"; includeSubDomains");
         }
         if self.preload {
-            wire.push_str("; preload");
+            wire.push_bytes(b"; preload");
         }
         for extension in self.extensions {
-            wire.push_str("; ");
+            wire.push_bytes(b"; ");
             wire.push_str(&extension.name);
             if let Some(value) = extension.value {
-                wire.push('=');
+                wire.push(b'=');
                 wire.push_str(&value);
             }
         }
-        StrictTransportSecurityOwned::try_from(wire)
+        Ok(StrictTransportSecurityOwned {
+            value: wire.into_validated_field_value(false),
+            summary: HstsSummary {
+                max_age_secs: self.max_age.as_secs(),
+                include_subdomains: self.include_subdomains,
+                preload: self.preload,
+            },
+        })
     }
 }
 
@@ -715,7 +753,7 @@ fn parse_hsts(bytes: &[u8]) -> Result<HstsSummary, DecodeError> {
     // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "The canonical scanner and full directive parser compute the identical age and flags for this recognized literal")]
     bytes == b"max-age=31536000; includeSubDomains" {
         return Ok(HstsSummary {
-            max_age: Duration::from_hours(8_760),
+            max_age_secs: 31_536_000,
             include_subdomains: true,
             preload: false,
         });
@@ -724,7 +762,7 @@ fn parse_hsts(bytes: &[u8]) -> Result<HstsSummary, DecodeError> {
     // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "The canonical scanner and full directive parser compute the identical age and flags for this recognized literal")]
     bytes == b"max-age=63072000; includeSubDomains; preload" {
         return Ok(HstsSummary {
-            max_age: Duration::from_hours(17_520),
+            max_age_secs: 63_072_000,
             include_subdomains: true,
             preload: true,
         });
@@ -787,7 +825,7 @@ fn parse_canonical_hsts(bytes: &[u8]) -> Option<HstsSummary> {
     }
 
     Some(HstsSummary {
-        max_age: Duration::from_secs(max_age),
+        max_age_secs: max_age,
         include_subdomains,
         preload,
     })
@@ -840,7 +878,7 @@ fn parse_hsts_directives(bytes: &[u8]) -> Result<HstsSummary, DecodeError> {
         }
     }
     Ok(HstsSummary {
-        max_age: Duration::from_secs(max_age.ok_or_else(|| super::super::invalid_syntax(&FieldName::StrictTransportSecurity))?),
+        max_age_secs: max_age.ok_or_else(|| super::super::invalid_syntax(&FieldName::StrictTransportSecurity))?,
         include_subdomains,
         preload,
     })
@@ -984,31 +1022,39 @@ impl<'a> Iterator for HstsItems<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         while !self.finished {
             let mut quoted = false;
-            let mut escaped = false;
-            while let Some(byte) = self.bytes.get(self.position).copied() {
-                if escaped {
-                    // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "false is exactly bool::default(); the assignment still executes")]
-                    escaped = false;
-                } else if quoted && byte == b'\\' {
-                    escaped = true;
-                } else if byte == b'"' {
-                    quoted = !quoted;
-                } else if !quoted && byte == b';' {
-                    let item = super::super::trim_ows(&self.bytes[self.start..self.position]);
-                    // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-                    self.position +=
-                    // #[gamma::skip(literal.int_decrement, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-                    1;
-                    self.start = self.position;
-                    if item.is_empty() {
-                        continue;
+            loop {
+                let tail = &self.bytes[self.position..];
+                if quoted {
+                    let Some(offset) = http_headers_simd::find_either(tail, b'"', b'\\') else {
+                        self.position = self.bytes.len();
+                        break;
+                    };
+                    self.position += offset;
+                    if self.bytes[self.position] == b'\\' {
+                        self.position = (self.position + 2).min(self.bytes.len());
+                    } else {
+                        quoted = false;
+                        self.position += 1;
                     }
-                    return Some(item);
+                } else {
+                    let Some(offset) = http_headers_simd::find_either(tail, b';', b'"') else {
+                        self.position = self.bytes.len();
+                        break;
+                    };
+                    self.position += offset;
+                    if self.bytes[self.position] == b'"' {
+                        quoted = true;
+                        self.position += 1;
+                    } else {
+                        let item = super::super::trim_ows(&self.bytes[self.start..self.position]);
+                        self.position += 1;
+                        self.start = self.position;
+                        if item.is_empty() {
+                            continue;
+                        }
+                        return Some(item);
+                    }
                 }
-                // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-                self.position +=
-                // #[gamma::skip(literal.int_decrement, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-                1;
             }
             self.finished = true;
             let item = super::super::trim_ows(&self.bytes[self.start..]);
@@ -1034,7 +1080,7 @@ mod tests {
             (b"max-age=123; preload; includeSubDomains", 123, true, true),
         ] {
             let summary = super::parse_canonical_hsts(wire).unwrap();
-            assert_eq!(summary.max_age.as_secs(), age, "{wire:?}");
+            assert_eq!(summary.max_age_secs, age, "{wire:?}");
             assert_eq!(summary.include_subdomains, subdomains);
             assert_eq!(summary.preload, preload);
         }
@@ -1072,7 +1118,7 @@ mod tests {
         parse_hsts_directive, parse_unquoted_max_age, split_hsts_directive, valid_quoted_string,
     };
     use crate::sink::{EncodedValues, FieldSink};
-    use crate::{DecodeErrorKind, Field, FieldValue, FieldValueRef, TestSink};
+    use crate::{DecodeErrorKind, FieldValue, FieldValueRef, TestSink};
 
     #[test]
     fn unquoted_max_age_preserves_fallback_boundaries() {
@@ -1251,8 +1297,8 @@ mod tests {
         assert_eq!(
             parse_hsts(b"max-age=63072000; includeSubDomains; preload")
                 .expect("common preload value")
-                .max_age,
-            Duration::from_hours(17_520)
+                .max_age_secs,
+            63_072_000
         );
     }
 

@@ -171,13 +171,9 @@ not silently canonicalize a relaxed value, and callers inspecting `items()` or
 Sensitivity-setting APIs use `FieldSensitivity::{Sensitive, NonSensitive}`
 rather than Boolean arguments. This applies to `FieldValue`,
 `FieldValueRef`, `ValueRefsEncoder`, and `FieldEncodeOutput::begin_value`.
-The enum's supported path is `http_headers::FieldSensitivity`, alongside the
-crate-root field value types that consume it. Code written against the earlier
-pre-1.0 draft should replace `set_sensitive(bool)` and `with_sensitive(bool)`
-with `set_sensitivity(FieldSensitivity)` and
-`with_sensitivity(FieldSensitivity)`; custom encode outputs receive the same
-enum directly. The duplicate `http_headers::sink::FieldSensitivity` alias was
-removed before 1.0 so the type has one documented public path.
+`FieldSensitivity` is exported at the crate root (`http_headers::FieldSensitivity`)
+alongside the field value types that consume it, and custom encode outputs
+receive the enum directly.
 
 ## Wire guarantees
 

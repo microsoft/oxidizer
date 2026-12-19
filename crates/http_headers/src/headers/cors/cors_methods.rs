@@ -18,7 +18,7 @@ use crate::FieldValue;
 /// use http_headers::headers::{AccessControlAllowMethodsOwned, CorsMethods};
 ///
 /// let value = AccessControlAllowMethodsOwned::from_methods(["GET", "X-CUSTOM"])?;
-/// let methods: CorsMethods<'_> = (&value).into_iter();
+/// let methods: CorsMethods<'_> = value.methods();
 /// assert_eq!(
 ///     methods.map(|method| method.as_str()).collect::<Vec<_>>(),
 ///     ["GET", "X-CUSTOM"]
@@ -48,6 +48,10 @@ impl<'a> Iterator for CorsMethods<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.tokens.next().map(MethodView::from_validated)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.tokens.size_hint()
     }
 }
 

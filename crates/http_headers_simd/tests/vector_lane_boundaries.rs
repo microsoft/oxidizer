@@ -36,7 +36,12 @@ fn range_windows_retain_a_single_member_starting_at_lane_zero() {
         ("123456789012345-", true),
         ("-123456789012345", true),
         ("123456789-123456", false),
+        ("1-12345678901234", true),
+        ("12345678901234-1", false),
+        ("12-3456789012345", true),
         ("1-2,3-4,5-6,7-8", true),
+        ("1-2,3-4,5-6,7-89", true),
+        ("1-2,3-4,5-6,98-7", false),
     ] {
         assert_eq!(http_headers_simd::scan_byte_range_set(wire.as_bytes(), 0), expected, "{wire}");
     }

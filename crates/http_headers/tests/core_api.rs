@@ -80,22 +80,112 @@ fn deferred_and_fluent_writes_work_with_downstream_sinks() {
     let mut compatibility = TestMap::new();
     compatibility
         .set_content_length(42)
-        .expect("in-memory insertion succeeds")
+        .unwrap()
         .set_content_type(ContentType::json())
-        .expect("in-memory insertion succeeds");
+        .unwrap();
+    assert_eq!(ContentLength::view(&compatibility).unwrap(), Some(ContentLengthOwned::new(42)));
+    assert_eq!(
+        ContentType::view(&compatibility).unwrap().unwrap().as_field_value().as_bytes(),
+        b"application/json"
+    );
+
     let dynamic_sink: &mut dyn FieldSink = &mut compatibility;
     dynamic_sink.remove_values(&FieldName::ContentLength);
+    assert_eq!(ContentLength::view(&compatibility).unwrap(), None);
 
-    ContentType::json()
-        .insert_into(&mut compatibility)
-        .expect("in-memory insertion succeeds");
-    compatibility.set_content_length(42).expect("in-memory insertion succeeds");
+    ContentType::json().insert_into(&mut compatibility).unwrap();
+    compatibility.set_content_length(42).unwrap();
+    assert_eq!(ContentLength::view(&compatibility).unwrap(), Some(ContentLengthOwned::new(42)));
+    assert_eq!(
+        ContentType::view(&compatibility).unwrap().unwrap().as_field_value().as_bytes(),
+        b"application/json"
+    );
 
     let source = BorrowedSource {
         user_agent: [FieldValueRef::new(b"client/1")],
     };
-    let view = UserAgent::view(&source).expect("valid user agent").expect("user agent is present");
-    view.insert_into(&mut compatibility).expect("borrowed insertion succeeds");
+    let view = UserAgent::view(&source).unwrap().unwrap();
+    view.insert_into(&mut compatibility).unwrap();
+    assert_eq!(UserAgent::view(&compatibility).unwrap().unwrap().to_str().unwrap(), "client/1");
+}
+
+#[test]
+fn field_source_and_sink_contract_matches_across_http_test_map_and_minimal_sink() {
+    struct MinimalSink(std::collections::HashMap<FieldName, Vec<FieldValue>>);
+
+    impl FieldSource for MinimalSink {
+        fn lines(&self, name: &'static FieldName) -> Option<FieldLines<'_>> {
+            self.0.get(name).and_then(|values| FieldLines::from_slice(name, values))
+        }
+    }
+
+    impl FieldSink for MinimalSink {
+        fn set_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
+            if values.is_empty() {
+                self.0.remove(name);
+            } else {
+                self.0.insert(name.clone(), values.into_iter().collect());
+            }
+            Ok(())
+        }
+
+        fn append_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
+            if !values.is_empty() {
+                self.0.entry(name.clone()).or_default().extend(values);
+            }
+            Ok(())
+        }
+
+        fn remove_values(&mut self, name: &'static FieldName) {
+            self.0.remove(name);
+        }
+    }
+
+    fn verify_sink<S: FieldSource + FieldSink>(sink: &mut S) {
+        // Empty append must be a no-op and must not create a ghost key.
+        sink.append_values(&FieldName::UserAgent, EncodedValues::new()).unwrap();
+        assert!(!sink.contains(&FieldName::UserAgent));
+        assert!(sink.lines(&FieldName::UserAgent).is_none());
+
+        // Set replaces values; empty set clears values.
+        sink.set_values(&FieldName::UserAgent, EncodedValues::single(FieldValue::from_static("a/1")))
+            .unwrap();
+        assert_eq!(UserAgent::view(sink).unwrap().unwrap().to_str().unwrap(), "a/1");
+        sink.set_values(&FieldName::UserAgent, EncodedValues::new()).unwrap();
+        assert!(!sink.contains(&FieldName::UserAgent));
+
+        // Append adds lines without clobbering existing ones and preserves sensitivity.
+        let mut first = SetCookieOwned::new();
+        first.push_str("a=1").unwrap();
+        let mut second = SetCookieOwned::new();
+        second.push_str("b=2").unwrap();
+        sink.append_set_cookie(first).unwrap();
+        sink.append_set_cookie(second).unwrap();
+        let lines: Vec<_> = sink.lines(&FieldName::SetCookie).unwrap().repeated().collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].as_bytes(), b"a=1");
+        assert_eq!(lines[1].as_bytes(), b"b=2");
+        assert!(lines.iter().all(|line| line.is_sensitive()));
+
+        // Remove clears all lines.
+        sink.remove_values(&FieldName::SetCookie);
+        assert!(!sink.contains(&FieldName::SetCookie));
+        assert!(sink.lines(&FieldName::SetCookie).is_none());
+    }
+
+    let mut test_map = TestMap::new();
+    verify_sink(&mut test_map);
+    assert!(!test_map.contains_name(&FieldName::UserAgent));
+    assert!(!test_map.contains_name(&FieldName::SetCookie));
+
+    let mut minimal = MinimalSink(std::collections::HashMap::new());
+    verify_sink(&mut minimal);
+
+    #[cfg(feature = "http")]
+    {
+        let mut header_map = http::HeaderMap::new();
+        verify_sink(&mut header_map);
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -616,4 +706,52 @@ fn field_name_recognition_only_uses_same_length_candidates() {
     assert_eq!(FieldName::try_from_bytes(b"a").expect("valid").index(), None);
     let over_long = vec![b'a'; 64];
     assert_eq!(FieldName::try_from_bytes(&over_long).expect("valid").index(), None);
+}
+
+#[test]
+fn default_push_u64_encodes_decimal_value() {
+    use http_headers::FieldSensitivity;
+    use http_headers::sink::{FieldEncodeOutput, FieldValueWriter};
+
+    struct VecWriter<'a> {
+        target: &'a mut Vec<Vec<u8>>,
+        buf: Vec<u8>,
+    }
+
+    impl FieldValueWriter for VecWriter<'_> {
+        fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), InsertError> {
+            self.buf.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn finish(self) -> Result<(), InsertError> {
+            self.target.push(self.buf);
+            Ok(())
+        }
+    }
+
+    struct VecOutput(Vec<Vec<u8>>);
+
+    impl FieldEncodeOutput for VecOutput {
+        type Writer<'a>
+            = VecWriter<'a>
+        where
+            Self: 'a;
+
+        fn begin_value(&mut self, length: usize, _sensitivity: FieldSensitivity) -> Result<Self::Writer<'_>, InsertError> {
+            Ok(VecWriter {
+                target: &mut self.0,
+                buf: Vec::with_capacity(length),
+            })
+        }
+
+        fn push_value(&mut self, value: FieldValue) -> Result<(), InsertError> {
+            self.0.push(value.as_bytes().to_vec());
+            Ok(())
+        }
+    }
+
+    let mut out = VecOutput(Vec::new());
+    out.push_u64(12345).unwrap();
+    assert_eq!(out.0, [b"12345".to_vec()]);
 }

@@ -6,9 +6,12 @@
 #![cfg(feature = "headers-all")]
 
 use http_headers::headers::{
-    Accept, AcceptEncoding, AcceptLanguage, AcceptRanges, AccessControlAllowHeaders, AccessControlExposeHeaders,
-    AccessControlRequestHeaders, Allow, Authorization, Basic, CacheControl, ContentSecurityPolicy, ETag, IfMatch, IfNoneMatch,
-    ReferrerPolicy, SecWebSocketExtensions, SecWebSocketProtocol, Server, SetCookie, UserAgent, Vary,
+    Accept, AcceptEncoding, AcceptLanguage, AcceptRanges, AccessControlAllowCredentials, AccessControlAllowHeaders,
+    AccessControlAllowMethods, AccessControlAllowOrigin, AccessControlExposeHeaders, AccessControlMaxAge, AccessControlRequestHeaders,
+    AccessControlRequestMethod, Allow, Authorization, Basic, Bearer, CacheControl, ContentLength, ContentRange, ContentSecurityPolicy,
+    ContentType, ETag, Host, IfMatch, IfModifiedSince, IfNoneMatch, IfRange, IfUnmodifiedSince, LastModified, Location, Range,
+    ReferrerPolicy, SecWebSocketAccept, SecWebSocketExtensions, SecWebSocketKey, SecWebSocketProtocol, SecWebSocketVersion, Server,
+    SetCookie, StrictTransportSecurity, UserAgent, Vary, XContentTypeOptions,
 };
 use http_headers::source::{FieldLines, FieldSource};
 use http_headers::{DecodeError, DecodeErrorKind, Field, FieldName, FieldValueRef};
@@ -57,29 +60,19 @@ fn decode_view<F: Field>(source: &RawSource) -> Result<(), DecodeError> {
     F::view(source).map(|_| ())
 }
 
-#[test]
-fn affected_owned_decoders_reject_invalid_raw_field_lines() {
-    type Decoder = fn(&RawSource) -> Result<(), DecodeError>;
+fn assert_raw_rejected<F: Field>(bytes: &'static [u8]) {
+    for repr in [RawRepr::Single, RawRepr::Borrowed] {
+        let source = RawSource::new(F::name(), bytes, repr);
+        let view_err = decode_view::<F>(&source).expect_err(F::name().as_str());
+        let owned_err = decode_owned::<F>(&source).expect_err(F::name().as_str());
+        assert_eq!(view_err, owned_err, "{} view/owned raw rejection mismatch", F::name());
+        assert_eq!(view_err.header(), F::name());
+        assert_eq!(view_err.kind(), DecodeErrorKind::InvalidSyntax, "{}", F::name());
+    }
+}
 
-    let decoders: &[(&FieldName, Decoder)] = &[
-        (&FieldName::CacheControl, decode_owned::<CacheControl>),
-        (&FieldName::IfMatch, decode_owned::<IfMatch>),
-        (&FieldName::IfNoneMatch, decode_owned::<IfNoneMatch>),
-        (&FieldName::Accept, decode_owned::<Accept>),
-        (&FieldName::AcceptEncoding, decode_owned::<AcceptEncoding>),
-        (&FieldName::AcceptLanguage, decode_owned::<AcceptLanguage>),
-        (&FieldName::Allow, decode_owned::<Allow>),
-        (&FieldName::Vary, decode_owned::<Vary>),
-        (&FieldName::AccessControlAllowHeaders, decode_owned::<AccessControlAllowHeaders>),
-        (&FieldName::AccessControlExposeHeaders, decode_owned::<AccessControlExposeHeaders>),
-        (&FieldName::AccessControlRequestHeaders, decode_owned::<AccessControlRequestHeaders>),
-        (&FieldName::ContentSecurityPolicy, decode_owned::<ContentSecurityPolicy>),
-        (&FieldName::ReferrerPolicy, decode_owned::<ReferrerPolicy>),
-        (&FieldName::AcceptRanges, decode_owned::<AcceptRanges>),
-        (&FieldName::SetCookie, decode_owned::<SetCookie>),
-        (&FieldName::SecWebSocketExtensions, decode_owned::<SecWebSocketExtensions>),
-        (&FieldName::SecWebSocketProtocol, decode_owned::<SecWebSocketProtocol>),
-    ];
+#[test]
+fn all_builtin_decoders_reject_invalid_raw_field_lines() {
     let invalid = [
         b"\r".as_slice(),
         b"\n".as_slice(),
@@ -88,41 +81,58 @@ fn affected_owned_decoders_reject_invalid_raw_field_lines() {
         b"\x7f".as_slice(),
     ];
 
-    for &(name, decode) in decoders {
-        for &bytes in &invalid {
-            for repr in [RawRepr::Single, RawRepr::Borrowed] {
-                let source = RawSource::new(name, bytes, repr);
-                decode(&source).expect_err(name.as_str());
+    macro_rules! check_all {
+        ($($field:ty),+ $(,)?) => {
+            for &bytes in &invalid {
+                $(assert_raw_rejected::<$field>(bytes);)+
             }
-        }
+        };
     }
-}
 
-#[test]
-fn affected_borrowed_decoders_reject_invalid_raw_field_lines() {
-    type Decoder = fn(&RawSource) -> Result<(), DecodeError>;
-
-    let decoders: &[(&FieldName, Decoder)] = &[
-        (&FieldName::UserAgent, decode_view::<UserAgent>),
-        (&FieldName::Server, decode_view::<Server>),
-        (&FieldName::SetCookie, decode_view::<SetCookie>),
-        (&FieldName::ContentSecurityPolicy, decode_view::<ContentSecurityPolicy>),
-    ];
-
-    for bytes in [
-        b"\r".as_slice(),
-        b"\n".as_slice(),
-        b"\0".as_slice(),
-        b"\x1f".as_slice(),
-        b"\x7f".as_slice(),
-    ] {
-        for &(name, decode) in decoders {
-            for repr in [RawRepr::Single, RawRepr::Borrowed] {
-                let source = RawSource::new(name, bytes, repr);
-                assert_eq!(decode(&source).expect_err(name.as_str()).kind(), DecodeErrorKind::InvalidSyntax);
-            }
-        }
-    }
+    check_all!(
+        Accept,
+        AcceptEncoding,
+        AcceptLanguage,
+        AcceptRanges,
+        AccessControlAllowCredentials,
+        AccessControlAllowHeaders,
+        AccessControlAllowMethods,
+        AccessControlAllowOrigin,
+        AccessControlExposeHeaders,
+        AccessControlMaxAge,
+        AccessControlRequestHeaders,
+        AccessControlRequestMethod,
+        Allow,
+        Authorization<Basic>,
+        Authorization<Bearer>,
+        CacheControl,
+        ContentLength,
+        ContentRange,
+        ContentSecurityPolicy,
+        ContentType,
+        ETag,
+        Host,
+        IfMatch,
+        IfModifiedSince,
+        IfNoneMatch,
+        IfRange,
+        IfUnmodifiedSince,
+        LastModified,
+        Location,
+        Range,
+        ReferrerPolicy,
+        SecWebSocketAccept,
+        SecWebSocketExtensions,
+        SecWebSocketKey,
+        SecWebSocketProtocol,
+        SecWebSocketVersion,
+        Server,
+        SetCookie,
+        StrictTransportSecurity,
+        UserAgent,
+        Vary,
+        XContentTypeOptions,
+    );
 }
 
 #[test]

@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 use std::fmt;
-use std::fmt::Write as _;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::ops::Range;
 use std::str::{self, FromStr as _};
@@ -105,8 +104,6 @@ pub struct AccessControlAllowOriginOwned {
 pub struct AccessControlAllowOriginView<'a> {
     value: FieldValueRef<'a>,
     serialized: &'a str,
-    start: usize,
-    end: usize,
     kind: OriginKind,
 }
 
@@ -163,6 +160,12 @@ impl OriginKind {
 
 impl fmt::Debug for AccessControlAllowOriginOwned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.value.is_sensitive() {
+            return f
+                .debug_struct("AccessControlAllowOriginOwned")
+                .field("redacted", &true)
+                .finish_non_exhaustive();
+        }
         f.debug_struct("AccessControlAllowOriginOwned")
             .field("kind", &self.parsed.kind)
             .finish_non_exhaustive()
@@ -171,6 +174,12 @@ impl fmt::Debug for AccessControlAllowOriginOwned {
 
 impl fmt::Debug for AccessControlAllowOriginView<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.value.is_sensitive() {
+            return f
+                .debug_struct("AccessControlAllowOriginView")
+                .field("redacted", &true)
+                .finish_non_exhaustive();
+        }
         f.debug_struct("AccessControlAllowOriginView")
             .field("kind", &self.kind)
             .finish_non_exhaustive()
@@ -202,7 +211,7 @@ impl AccessControlAllowOriginOwned {
     ///     OriginHost::Ipv6(Ipv6Addr::LOCALHOST),
     ///     Some(443),
     /// )?;
-    /// assert_eq!(value.as_str()?, "https://[::1]");
+    /// assert_eq!(value.to_str()?, "https://[::1]");
     /// if let AccessControlAllowOriginKind::Origin(origin) = value.kind() {
     ///     assert_eq!(origin.port(), None);
     ///     assert_eq!(origin.effective_port(), 443);
@@ -210,20 +219,20 @@ impl AccessControlAllowOriginOwned {
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     #[expect(
-        clippy::missing_panics_doc,
-        reason = "validated components and String formatting cannot violate field-value invariants"
+        clippy::unnecessary_wraps,
+        reason = "preserves the public fallible signature for API compatibility"
     )]
     pub fn from_parts(scheme: OriginScheme, host: OriginHost<'_>, port: Option<u16>) -> Result<Self, DecodeError> {
-        // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_zero, literal.int_to_one, tag = "equivalent", reason = "These are initial String capacity estimates; host serialization grows the String independently")]
+        // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_zero, literal.int_to_one, tag = "equivalent", reason = "These are initial capacity estimates; host serialization grows the buffer independently")]
         let host_capacity = match host {
             OriginHost::Domain(domain) => domain.as_str().len(),
             OriginHost::Ipv4(_) => 15,
             OriginHost::Ipv6(_) => 41,
         };
         // #[gamma::skip(arith.add_to_mul, literal.int_decrement, literal.int_increment, literal.int_to_zero, literal.int_to_one, tag = "equivalent", reason = "The scheme-length expression is only a capacity hint; writing scheme, host and port determines the complete value")]
-        let mut serialized = String::with_capacity(host_capacity.saturating_add(scheme.as_str().len() + 9));
+        let mut serialized = super::super::shared::WireBuf::with_capacity(host_capacity.saturating_add(scheme.as_str().len() + 9));
         serialized.push_str(scheme.as_str());
-        serialized.push_str("://");
+        serialized.push_bytes(b"://");
         let host_start = serialized.len();
         let host = match host {
             OriginHost::Domain(domain) => {
@@ -231,29 +240,34 @@ impl AccessControlAllowOriginOwned {
                 ParsedOriginHost::Domain
             }
             OriginHost::Ipv4(address) => {
-                write!(serialized, "{address}").expect("writing an IPv4 address into a String cannot fail");
+                let octets = address.octets();
+                serialized.push_u64(u64::from(octets[0]));
+                serialized.push(b'.');
+                serialized.push_u64(u64::from(octets[1]));
+                serialized.push(b'.');
+                serialized.push_u64(u64::from(octets[2]));
+                serialized.push(b'.');
+                serialized.push_u64(u64::from(octets[3]));
                 ParsedOriginHost::Ipv4(address)
             }
             OriginHost::Ipv6(address) => {
                 // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "The IPv6 serializer overwrites every byte of its returned prefix; unused initialized bytes are never included in the origin")]
                 let mut buffer = [0; 39];
-                serialized.push('[');
+                serialized.push(b'[');
                 serialized.push_str(serialize_ipv6(address, &mut buffer));
-                serialized.push(']');
+                serialized.push(b']');
                 ParsedOriginHost::Ipv6(address)
             }
         };
         let host_end = serialized.len();
         let port = port.filter(|port| *port != scheme.default_port());
         if let Some(port) = port {
-            write!(serialized, ":{port}").expect("writing a network port into a String cannot fail");
+            serialized.push(b':');
+            serialized.push_u64(u64::from(port));
         }
         let end = serialized.len();
-        if matches!(scheme, OriginScheme::Http | OriginScheme::Https) && port.is_some() && end - host_start > 253 {
-            return Err(invalid_syntax(&FieldName::AccessControlAllowOrigin));
-        }
         Ok(Self {
-            value: FieldValue::try_from(serialized).expect("serialized validated origin components are valid field value bytes"),
+            value: serialized.into_validated_field_value(false),
             parsed: ParsedOrigin {
                 start: 0,
                 end,
@@ -274,7 +288,7 @@ impl AccessControlAllowOriginOwned {
     #[expect(clippy::missing_panics_doc, reason = "the offsets are private and validated at construction")]
     pub fn kind(&self) -> AccessControlAllowOriginKind<'_> {
         self.parsed.kind.project(
-            self.as_str()
+            self.to_str()
                 .expect("semantic offsets were validated when constructing this origin"),
         )
     }
@@ -287,10 +301,8 @@ impl AccessControlAllowOriginOwned {
         AccessControlAllowOriginView {
             value: self.value.as_field_value_ref(),
             serialized: self
-                .as_str()
+                .to_str()
                 .expect("semantic offsets were validated when constructing this origin"),
-            start: self.parsed.start,
-            end: self.parsed.end,
             kind: self.parsed.kind,
         }
     }
@@ -311,7 +323,7 @@ impl AccessControlAllowOriginOwned {
     ///
     /// let value = AccessControlAllowOriginOwned::wildcard();
     /// assert!(value.is_wildcard());
-    /// assert_eq!(value.as_str()?, "*");
+    /// assert_eq!(value.to_str()?, "*");
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub const fn wildcard() -> Self {
@@ -334,7 +346,7 @@ impl AccessControlAllowOriginOwned {
     ///
     /// let value = AccessControlAllowOriginOwned::null();
     /// assert!(value.is_null());
-    /// assert_eq!(value.as_str()?, "null");
+    /// assert_eq!(value.to_str()?, "null");
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub const fn null() -> Self {
@@ -452,11 +464,11 @@ impl AccessControlAllowOriginOwned {
     ///
     /// let null = AccessControlAllowOriginOwned::try_from(" null ")?;
     /// let origin = AccessControlAllowOriginOwned::from_origin("https://example.com")?;
-    /// assert_eq!(null.as_str()?, "null");
-    /// assert_eq!(origin.as_str()?, "https://example.com");
+    /// assert_eq!(null.to_str()?, "null");
+    /// assert_eq!(origin.to_str()?, "https://example.com");
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn as_str(&self) -> Result<&str, DecodeError> {
+    pub fn to_str(&self) -> Result<&str, DecodeError> {
         semantic_str(
             &FieldName::AccessControlAllowOrigin,
             self.value.as_bytes(),
@@ -485,7 +497,7 @@ super::super::shared::impl_field_value_conversion!(AccessControlAllowOriginOwned
 
 impl fmt::Display for AccessControlAllowOriginOwned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str().map_err(|_invalid| fmt::Error)?)
+        f.write_str(self.to_str().map_err(|_invalid| fmt::Error)?)
     }
 }
 
@@ -624,6 +636,13 @@ impl<'a> AccessControlAllowOriginView<'a> {
     }
 }
 
+impl AsRef<str> for AccessControlAllowOriginView<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.serialized
+    }
+}
+
 impl Field for AccessControlAllowOrigin {
     type View<'a> = AccessControlAllowOriginView<'a>;
     type Owned = AccessControlAllowOriginOwned;
@@ -647,14 +666,11 @@ impl Field for AccessControlAllowOrigin {
         Ok(Some(AccessControlAllowOriginView {
             value,
             serialized,
-            start: parsed.start,
-            end: parsed.end,
             kind: parsed.kind,
         }))
     }
 
-    /// Parses straight into owned storage, since the serialized origin a view
-    /// borrows is not kept.
+    /// Parses before cloning into owned storage so malformed headers fail without allocating.
     // #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "The unused decode mode is the only defaultable parameter; generic &S has no Default bound")]
     fn owned_with<S>(source: &S, _mode: crate::DecodeMode) -> Result<Option<Self::Owned>, DecodeError>
     where
@@ -663,8 +679,10 @@ impl Field for AccessControlAllowOrigin {
         let Some(lines) = source.lines(Self::name()) else {
             return Ok(None);
         };
-        let owned = lines.exactly_one_owned()?;
-        let parsed = parse_allow_origin_value(owned.as_field_value_ref())?.0;
+        lines.validate_custom_source()?;
+        let value = lines.exactly_one()?;
+        let parsed = parse_allow_origin_value(value)?.0;
+        let owned = value.try_to_field_value().map_err(|_invalid| invalid_syntax(Self::name()))?;
         Ok(Some(AccessControlAllowOriginOwned { value: owned, parsed }))
     }
 
@@ -749,8 +767,11 @@ fn parse_serialized_origin(origin: &[u8]) -> Option<ParsedTuple> {
 fn common_http_origin(origin: &[u8]) -> Option<bool> {
     let host = origin.strip_prefix(b"https://").or_else(|| origin.strip_prefix(b"http://"))?;
     let host = host.strip_suffix(b".").unwrap_or(host);
-    if host.is_empty() || host.len() > 253 {
+    if host.is_empty() {
         return Some(false);
+    }
+    if host.len() > 253 {
+        return None;
     }
 
     let mut label_start = 0_usize;
@@ -1241,7 +1262,7 @@ mod tests {
         assert!(wildcard.is_wildcard());
         assert!(!wildcard.is_null());
         assert_eq!(wildcard.origin().expect("origin accessor"), None);
-        assert_eq!(wildcard.as_str().expect("wildcard text"), "*");
+        assert_eq!(wildcard.to_str().expect("wildcard text"), "*");
 
         let null = AccessControlAllowOriginOwned::null();
         assert!(!null.is_wildcard());
@@ -1251,7 +1272,7 @@ mod tests {
 
         let origin = AccessControlAllowOriginOwned::from_origin("https://example.com").expect("origin");
         assert_eq!(origin.origin().expect("serialized origin"), Some("https://example.com"));
-        assert_eq!(origin.as_str().expect("origin text"), "https://example.com");
+        assert_eq!(origin.to_str().expect("origin text"), "https://example.com");
         assert_eq!(origin.to_string(), "https://example.com");
         assert!(format!("{origin:?}").contains("Origin"));
         assert_eq!(origin.into_field_value(), "https://example.com");
@@ -1260,7 +1281,7 @@ mod tests {
         AccessControlAllowOriginOwned::from_origin("null").expect_err("null is not an origin");
         let framed_null = AccessControlAllowOriginOwned::try_from(String::from(" null ")).expect("owned null");
         assert!(framed_null.is_null());
-        assert_eq!(framed_null.as_str().expect("null text"), "null");
+        assert_eq!(framed_null.to_str().expect("null text"), "null");
         assert_eq!(
             AccessControlAllowOriginOwned::try_from(FieldValue::from_static(" https://example.com "))
                 .expect("field origin")
@@ -1509,7 +1530,7 @@ mod tests {
             },
         };
         assert_eq!(
-            invalid_utf8.as_str().expect_err("invalid UTF-8 metadata").kind(),
+            invalid_utf8.to_str().expect_err("invalid UTF-8 metadata").kind(),
             DecodeErrorKind::InvalidUtf8
         );
 

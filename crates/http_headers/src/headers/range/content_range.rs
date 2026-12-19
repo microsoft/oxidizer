@@ -1,9 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::fmt::{self, Write as _};
-use std::ops::{Range as IndexRange, RangeBounds};
-use std::str;
+use std::ops::RangeBounds;
+use std::{fmt, str};
 
 use super::super::invalid_syntax;
 use super::range::ByteRangeSpec;
@@ -11,6 +10,18 @@ use super::shared::{parse_number, validate_range_unit_for};
 use crate::{DecodeError, FieldName, FieldValue, FieldValueRef, SingleValueField, validate};
 
 /// The complete representation length in a satisfied byte content range.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{CompleteLength, ContentRangeOwned};
+///
+/// let known = ContentRangeOwned::bytes(0, 99, CompleteLength::Known(200))?;
+/// assert_eq!(known.as_field_value().as_bytes(), b"bytes 0-99/200");
+/// let unknown = ContentRangeOwned::bytes(0, 99, CompleteLength::Unknown)?;
+/// assert_eq!(unknown.as_field_value().as_bytes(), b"bytes 0-99/*");
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum CompleteLength {
     /// The complete representation length is known.
@@ -62,6 +73,10 @@ impl From<u64> for CompleteLength {
 /// ```
 pub enum ByteContentRange {
     /// A satisfied inclusive range.
+    ///
+    /// Direct construction can represent `last < first` or
+    /// `last >= complete_length`; constructing through
+    /// [`ContentRangeOwned::bytes`] rejects those states.
     Satisfied {
         /// The first byte position.
         first: u64,
@@ -135,8 +150,7 @@ pub struct ContentRange {
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub struct ContentRangeOwned {
     value: FieldValue,
-    unit: IndexRange<usize>,
-    payload: IndexRange<usize>,
+    unit_len: u32,
     parsed: Option<ByteContentRange>,
 }
 
@@ -163,6 +177,9 @@ pub struct ContentRangeView<'a> {
 
 impl fmt::Debug for ContentRangeOwned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.value.is_sensitive() {
+            return f.debug_struct("ContentRangeOwned").field("redacted", &true).finish_non_exhaustive();
+        }
         f.debug_struct("ContentRangeOwned")
             .field("unit", &self.unit())
             .field("byte_range", &self.parsed)
@@ -172,6 +189,9 @@ impl fmt::Debug for ContentRangeOwned {
 
 impl fmt::Debug for ContentRangeView<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.value.is_sensitive() {
+            return f.debug_struct("ContentRangeView").field("redacted", &true).finish_non_exhaustive();
+        }
         f.debug_struct("ContentRangeView")
             .field("unit", &self.unit)
             .field("byte_range", &self.parsed)
@@ -240,12 +260,16 @@ impl ContentRangeOwned {
         };
         let complete_length = complete_length.into_option();
         validate_satisfied_content_range(first, last, complete_length)?;
-        let mut wire = format!("bytes {first}-{last}/");
+        let mut wire = super::super::shared::WireBuf::new();
+        wire.push_bytes(b"bytes ");
+        wire.push_u64(first);
+        wire.push(b'-');
+        wire.push_u64(last);
+        wire.push(b'/');
         if let Some(value) = complete_length {
-            // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "Formatting a u64 into String cannot return fmt::Error; String's formatting writes are infallible and allocation failure is not represented by this Result")]
-            write!(&mut wire, "{value}").map_err(|_| invalid_syntax(&FieldName::ContentRange))?;
+            wire.push_u64(value);
         } else {
-            wire.push('*');
+            wire.push(b'*');
         }
         Ok(content_range_from_parts(
             wire,
@@ -286,8 +310,11 @@ impl ContentRangeOwned {
         reason = "content-range constructors consistently report validation through DecodeError"
     )]
     pub fn unsatisfied_bytes(complete_length: u64) -> Result<Self, DecodeError> {
+        let mut wire = super::super::shared::WireBuf::new();
+        wire.push_bytes(b"bytes */");
+        wire.push_u64(complete_length);
         Ok(content_range_from_parts(
-            format!("bytes */{complete_length}"),
+            wire,
             5,
             Some(ByteContentRange::Unsatisfied { complete_length }),
         ))
@@ -325,7 +352,11 @@ impl ContentRangeOwned {
         if !valid_content_range_extension(payload.as_bytes()) {
             return Err(invalid_syntax(&FieldName::ContentRange));
         }
-        Ok(content_range_from_parts(format!("{unit} {payload}"), unit.len(), None))
+        let mut wire = super::super::shared::WireBuf::with_capacity(unit.len().saturating_add(1).saturating_add(payload.len()));
+        wire.push_str(unit);
+        wire.push(b' ');
+        wire.push_str(payload);
+        Ok(content_range_from_parts(wire, unit.len(), None))
     }
 
     /// Returns the range unit exactly as received.
@@ -346,10 +377,11 @@ impl ContentRangeOwned {
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub fn unit(&self) -> Result<&str, DecodeError> {
+        let unit_end = self.unit_end();
         let bytes = self
             .value
             .as_bytes()
-            .get(self.unit.clone())
+            .get(..unit_end)
             .ok_or_else(|| invalid_syntax(&FieldName::ContentRange))?;
         str::from_utf8(bytes).map_err(|_invalid| invalid_syntax(&FieldName::ContentRange))
     }
@@ -397,7 +429,21 @@ impl ContentRangeOwned {
         if self.parsed.is_some() {
             None
         } else {
-            self.value.as_bytes().get(self.payload.clone())
+            let payload_start = self.unit_end().checked_add(1)?;
+            self.value.as_bytes().get(payload_start..)
+        }
+    }
+
+    #[inline]
+    fn unit_end(&self) -> usize {
+        if self.unit_len == u32::MAX {
+            self.value
+                .as_bytes()
+                .iter()
+                .position(|&byte| byte == b' ')
+                .unwrap_or(self.value.len())
+        } else {
+            self.unit_len as usize
         }
     }
 
@@ -556,14 +602,15 @@ impl SingleValueField for ContentRange {
     }
 }
 
-fn content_range_from_parts(wire: String, unit_end: usize, parsed: Option<ByteContentRange>) -> ContentRangeOwned {
-    let payload_start = unit_end + 1;
-    let payload_end = wire.len();
-    let value = FieldValue::try_from(wire).expect("validated content-range parts form a valid field value");
+fn encode_unit_len(unit_end: usize) -> u32 {
+    u32::try_from(unit_end).ok().filter(|&len| len != u32::MAX).unwrap_or(u32::MAX)
+}
+
+fn content_range_from_parts(wire: super::super::shared::WireBuf, unit_end: usize, parsed: Option<ByteContentRange>) -> ContentRangeOwned {
+    let value = wire.into_validated_field_value(false);
     ContentRangeOwned {
         value,
-        unit: 0..unit_end,
-        payload: payload_start..payload_end,
+        unit_len: encode_unit_len(unit_end),
         parsed,
     }
 }
@@ -579,16 +626,14 @@ impl TryFrom<FieldValue> for ContentRangeOwned {
 }
 
 fn content_range_from_value_with(value: FieldValue, mode: crate::DecodeMode) -> Result<ContentRangeOwned, DecodeError> {
-    let (unit_end, payload_end, byte_range) = {
+    let (unit_end, byte_range) = {
         let parsed = parse_content_range_with(value.as_bytes(), mode)?;
         // Every parser preserves the unit prefix followed by one SP.
-        let unit_end = parsed.unit.len();
-        (unit_end, unit_end + 1 + parsed.payload.len(), parsed.byte_range)
+        (parsed.unit.len(), parsed.byte_range)
     };
     Ok(ContentRangeOwned {
         value,
-        unit: 0..unit_end,
-        payload: unit_end + 1..payload_end,
+        unit_len: encode_unit_len(unit_end),
         parsed: byte_range,
     })
 }
@@ -671,21 +716,27 @@ fn parse_byte_content_range(bytes: &[u8]) -> Result<ByteContentRange, DecodeErro
     if let Some(complete) = bytes.strip_prefix(b"*/") {
         return parse_number(complete, &FieldName::ContentRange).map(|complete_length| ByteContentRange::Unsatisfied { complete_length });
     }
-    let Some(slash) = bytes.iter().position(|byte| *byte == b'/') else {
+    let mut dash = None;
+    let mut slash = None;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if slash.is_none() {
+            if byte == b'-' {
+                if dash.is_some() {
+                    return Err(invalid_syntax(&FieldName::ContentRange));
+                }
+                dash = Some(index);
+            } else if byte == b'/' {
+                slash = Some(index);
+            }
+        } else if byte == b'/' {
+            return Err(invalid_syntax(&FieldName::ContentRange));
+        }
+    }
+    let (Some(dash), Some(slash)) = (dash, slash) else {
         return Err(invalid_syntax(&FieldName::ContentRange));
     };
-    if bytes[slash + 1..].contains(&b'/') {
-        return Err(invalid_syntax(&FieldName::ContentRange));
-    }
-    let included = &bytes[..slash];
-    let Some(dash) = included.iter().position(|byte| *byte == b'-') else {
-        return Err(invalid_syntax(&FieldName::ContentRange));
-    };
-    if included[dash + 1..].contains(&b'-') {
-        return Err(invalid_syntax(&FieldName::ContentRange));
-    }
-    let first = parse_number(&included[..dash], &FieldName::ContentRange)?;
-    let last = parse_number(&included[dash + 1..], &FieldName::ContentRange)?;
+    let first = parse_number(&bytes[..dash], &FieldName::ContentRange)?;
+    let last = parse_number(&bytes[dash + 1..slash], &FieldName::ContentRange)?;
     let complete = &bytes[slash + 1..];
     let complete_length = match complete {
         b"*" => None,
@@ -812,7 +863,7 @@ mod tests {
             for value in [FieldValue::from_static(wire), FieldValue::try_from(wire.to_owned()).unwrap()] {
                 let decoded = content_range_from_value_with(value, mode).unwrap();
                 assert_eq!(decoded.unit().unwrap(), unit);
-                assert_eq!(&decoded.value.as_bytes()[decoded.payload.clone()], payload);
+                assert_eq!(&decoded.value.as_bytes()[decoded.unit_end() + 1..], payload);
                 assert_eq!(decoded.value.as_bytes(), wire.as_bytes());
             }
         }
@@ -1056,33 +1107,31 @@ mod tests {
     fn defensive_owned_accessors_revalidate_private_ranges() {
         let out_of_bounds = ContentRangeOwned {
             value: FieldValue::from_static("items payload"),
-            unit: 0..99,
-            payload: 6..13,
+            unit_len: 99,
             parsed: None,
         };
         assert_eq!(
             out_of_bounds.unit().expect_err("unit range is outside storage").kind(),
             DecodeErrorKind::InvalidSyntax
         );
+        assert_eq!(out_of_bounds.extension_payload(), None);
+        let sentinel_unit = ContentRangeOwned {
+            value: FieldValue::from_static("items payload"),
+            unit_len: u32::MAX,
+            parsed: None,
+        };
+        assert_eq!(sentinel_unit.unit().unwrap(), "items");
+        assert_eq!(sentinel_unit.extension_payload(), Some(b"payload".as_slice()));
 
         let invalid_utf8 = FieldValue::from_bytes(b"\xff payload").expect("obs-text field value");
         let invalid_utf8 = ContentRangeOwned {
             value: invalid_utf8,
-            unit: 0..1,
-            payload: 2..9,
+            unit_len: 1,
             parsed: None,
         };
         assert_eq!(
             invalid_utf8.unit().expect_err("unit bytes are not UTF-8").kind(),
             DecodeErrorKind::InvalidSyntax
         );
-
-        let missing_payload = ContentRangeOwned {
-            value: FieldValue::from_static("items payload"),
-            unit: 0..5,
-            payload: 99..100,
-            parsed: None,
-        };
-        assert_eq!(missing_payload.extension_payload(), None);
     }
 }

@@ -265,7 +265,7 @@ impl TryFrom<&SecWebSocketKeyOwned> for SecWebSocketAcceptOwned {
 mod tests {
     use super::{SecWebSocketAccept, SecWebSocketAcceptOwned};
     use crate::sink::{EncodedValues, FieldSink};
-    use crate::{DecodeErrorKind, Field, FieldValue, FieldValueRef, TestSink};
+    use crate::{DecodeErrorKind, FieldValue, FieldValueRef, TestSink};
 
     #[test]
     fn digest_key_and_accessors_produce_canonical_handshake_value() {

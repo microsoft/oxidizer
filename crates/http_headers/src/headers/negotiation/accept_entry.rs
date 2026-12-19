@@ -14,7 +14,24 @@ use crate::{DecodeError, FieldName, validate};
 /// retained region; each fresh iteration or lookup can traverse it again.
 /// Media parameters precede `q`, and extensions follow it. Missing `q` means
 /// effective quality one, but remains distinguishable from explicit `q=1`.
-#[derive(Clone, Copy, Debug)]
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{AcceptEntry, MediaRange, Quality, QualityView};
+///
+/// let quality = QualityView::from(Quality::from_thousandths(800)?);
+/// let entry = AcceptEntry::new(
+///     MediaRange::parse("application/json")?,
+///     &[],
+///     Some(quality),
+///     &[],
+/// )?;
+/// assert_eq!(entry.range().subtype().as_str(), "json");
+/// assert_eq!(entry.quality().to_quality()?.thousandths(), 800);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct AcceptEntry<'a> {
     range: MediaRange<'a>,
     quality: Option<QualityView<'a>>,
@@ -170,10 +187,10 @@ impl<'a> AcceptEntry<'a> {
         )
     }
 
-    pub(super) fn append_to(&self, bytes: &mut Vec<u8>) {
-        bytes.extend_from_slice(self.range.type_().as_str().as_bytes());
+    pub(super) fn append_to(&self, bytes: &mut super::super::shared::WireBuf) {
+        bytes.push_str(self.range.type_().as_str());
         bytes.push(b'/');
-        bytes.extend_from_slice(self.range.subtype().as_str().as_bytes());
+        bytes.push_str(self.range.subtype().as_str());
         for parameter in self.parameters() {
             parameter.append_to(bytes);
         }
@@ -189,7 +206,7 @@ impl<'a> AcceptEntry<'a> {
 mod quality_first_tests {
     use crate::headers::Accept;
     use crate::source::{FieldLines, FieldSource};
-    use crate::{DecodeErrorKind, DecodeMode, Field, FieldName};
+    use crate::{DecodeErrorKind, DecodeMode, FieldName};
 
     struct Source<'a>(&'a [u8]);
 
@@ -280,18 +297,20 @@ mod quality_first_tests {
 
     #[test]
     fn header_validation_still_rejects_invalid_quality_first_members() {
-        for (bytes, kind) in [
-            (b"text/plain;q=.5".as_slice(), DecodeErrorKind::InvalidSyntax),
-            (b"text/plain;q=\"0.5\"", DecodeErrorKind::InvalidSyntax),
-            (b"text/plain;q=0.5;Q=0.4", DecodeErrorKind::InvalidSyntax),
-            (b"text/plain;flag", DecodeErrorKind::InvalidSyntax),
-            (b"*/plain;q=0.5", DecodeErrorKind::InvalidSyntax),
-            (b"text/plain;q=0.5;flag=\"unterminated", DecodeErrorKind::UnterminatedQuote),
+        for (bytes, kind, expected_index) in [
+            (b"text/plain;q=.5".as_slice(), DecodeErrorKind::InvalidSyntax, None),
+            (b"text/plain;q=\"0.5\"", DecodeErrorKind::InvalidSyntax, None),
+            (b"text/plain;q=0.5;Q=0.4", DecodeErrorKind::InvalidSyntax, None),
+            (b"text/plain;flag", DecodeErrorKind::InvalidSyntax, None),
+            (b"*/plain;q=0.5", DecodeErrorKind::InvalidSyntax, None),
+            (b"text/plain;q=0.5;flag=\"unterminated", DecodeErrorKind::UnterminatedQuote, Some(0)),
         ] {
             let source = Source(bytes);
-            let error = Accept::view(&source).unwrap_err();
-            assert_eq!(error.kind(), kind);
-            assert_eq!(error.value_index(), None);
+            let view_error = Accept::view(&source).unwrap_err();
+            let owned_error = Accept::owned(&source).unwrap_err();
+            assert_eq!(view_error, owned_error);
+            assert_eq!(view_error.kind(), kind);
+            assert_eq!(view_error.value_index(), expected_index);
         }
     }
 }

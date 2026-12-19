@@ -278,26 +278,42 @@ impl AuthorizationOwned<Basic> {
     /// );
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "the Basic prefix and standard base64 output are always valid field-value bytes"
+    )]
     pub fn basic(username: impl AsRef<[u8]>, password: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
-        let username = username.as_ref();
-        let password = password.as_ref();
-        if username.contains(&b':') {
+        let user_bytes = username.as_ref();
+        let rhs_bytes = password.as_ref();
+        if user_bytes.contains(&b':') {
             return Err(super::invalid_syntax(&FieldName::Authorization));
         }
-        let total_len = basic_wire_len(username.len(), password.len())?;
+        let total_len = basic_wire_len(user_bytes.len(), rhs_bytes.len())?;
         let prefix = b"Basic ";
-        let mut wire = Vec::with_capacity(total_len);
-        wire.extend_from_slice(prefix);
-        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "default_after executes the encoder and replaces only its unit return value with unit")]
-        encode_basic_credentials(&mut wire, username, password);
-        debug_assert_eq!(
-            wire.len(),
-            total_len,
-            "Basic authorization wire length must match the precomputed capacity"
-        );
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The fixed Basic prefix and standard base64 encoder produce only field-value-safe ASCII regardless of credential bytes")]
-        let mut value = super::value_from_bytes(&FieldName::Authorization, wire)?;
-        value.set_sensitive(true);
+        let value = if total_len <= 64 {
+            let mut stack = [0_u8; 64];
+            stack[..prefix.len()].copy_from_slice(prefix);
+            let mut cursor = &mut stack[prefix.len()..total_len];
+            encode_basic_credentials(&mut cursor, user_bytes, rhs_bytes);
+            debug_assert!(
+                cursor.is_empty(),
+                "Basic authorization wire length must match the precomputed capacity"
+            );
+            let value = FieldValue::from_validated_bytes(&stack[..total_len], true);
+            zeroize::Zeroize::zeroize(&mut stack[..total_len]);
+            value
+        } else {
+            let mut wire = Vec::with_capacity(total_len);
+            wire.extend_from_slice(prefix);
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "default_after executes the encoder and replaces only its unit return value with unit")]
+            encode_basic_credentials(&mut wire, user_bytes, rhs_bytes);
+            debug_assert_eq!(
+                wire.len(),
+                total_len,
+                "Basic authorization wire length must match the precomputed capacity"
+            );
+            FieldValue::try_from_sensitive_vec(wire).expect("the Basic prefix and standard base64 output are valid field-value bytes")
+        };
         Ok(Self {
             value,
             scheme: PhantomData,
@@ -424,6 +440,23 @@ impl AuthorizationView<'_, Basic> {
     /// # Errors
     ///
     /// Returns an error if the stored authorization value is invalid.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use http_headers::SingleValueField;
+    /// use http_headers::headers::{Authorization, AuthorizationOwned, Basic, BasicCredentials};
+    ///
+    /// let owned = AuthorizationOwned::<Basic>::basic("alice", "secret")?;
+    /// let view = <Authorization<Basic> as SingleValueField>::decode_view(
+    ///     owned.as_field_value().as_field_value_ref(),
+    /// )?;
+    /// let mut credentials = BasicCredentials::new();
+    /// let decoded = view.extract(&mut credentials)?;
+    /// assert_eq!(decoded.username(), b"alice");
+    /// assert_eq!(decoded.password(), b"secret");
+    /// # Ok::<(), http_headers::DecodeError>(())
+    /// ```
     pub fn extract<'a>(&self, output: &'a mut BasicCredentials) -> Result<&'a BasicCredentials, DecodeError> {
         output.fill(self.credentials)
     }
@@ -611,14 +644,14 @@ impl SingleValueField for Authorization<Basic> {
     }
 }
 
-fn encode_basic_credentials(wire: &mut Vec<u8>, username: &[u8], password: &[u8]) {
+fn encode_basic_credentials<W: std::io::Write>(wire: &mut W, lhs: &[u8], rhs: &[u8]) {
     let mut encoder = EncoderWriter::new(wire, &STANDARD);
     encoder
-        .write_all(username)
+        .write_all(lhs)
         .and_then(|()| encoder.write_all(b":"))
-        .and_then(|()| encoder.write_all(password))
+        .and_then(|()| encoder.write_all(rhs))
         .and_then(|()| encoder.finish().map(|_wire| ()))
-        .expect("base64 encoding into a Vec cannot fail");
+        .expect("base64 encoding into a pre-sized buffer cannot fail");
 }
 
 #[inline]
@@ -663,12 +696,24 @@ fn build_authorization(scheme: &str, credentials: &[u8]) -> Result<Authorization
     let total_len = authorization_wire_len(scheme.len(), credentials.len())?;
     #[cfg(test)]
     tests::LAST_AUTHORIZATION_CAPACITY.set(Some(total_len));
-    let mut wire = Vec::with_capacity(total_len);
-    wire.extend_from_slice(scheme.as_bytes());
-    wire.push(b' ');
-    wire.extend_from_slice(credentials);
-    let mut value = super::value_from_bytes(&FieldName::Authorization, wire)?;
-    value.set_sensitive(true);
+    let value = if total_len <= 64 {
+        let mut stack = [0_u8; 64];
+        let scheme_bytes = scheme.as_bytes();
+        stack[..scheme_bytes.len()].copy_from_slice(scheme_bytes);
+        stack[scheme_bytes.len()] = b' ';
+        stack[scheme_bytes.len() + 1..total_len].copy_from_slice(credentials);
+        let result = FieldValue::from_bytes(&stack[..total_len])
+            .map(|value| value.with_sensitive(true))
+            .map_err(|_invalid| super::invalid_syntax(&FieldName::Authorization));
+        zeroize::Zeroize::zeroize(&mut stack[..total_len]);
+        result?
+    } else {
+        let mut wire = Vec::with_capacity(total_len);
+        wire.extend_from_slice(scheme.as_bytes());
+        wire.push(b' ');
+        wire.extend_from_slice(credentials);
+        FieldValue::try_from_sensitive_vec(wire).map_err(|_invalid| super::invalid_syntax(&FieldName::Authorization))?
+    };
     Ok(AuthorizationOwned {
         value,
         scheme: PhantomData,
@@ -1085,7 +1130,7 @@ mod tests {
 
             let parsed = owned
                 .as_field_value()
-                .try_as_str()
+                .to_str()
                 .expect("ASCII authorization")
                 .parse::<AuthorizationOwned<Bearer>>()
                 .expect("FromStr accepts constructed value");
@@ -1146,7 +1191,7 @@ mod tests {
         assert!(format!("{owned:?}").contains("sensitive"));
         let parsed = owned
             .as_field_value()
-            .try_as_str()
+            .to_str()
             .expect("ASCII authorization")
             .parse::<AuthorizationOwned<Basic>>()
             .expect("basic FromStr");

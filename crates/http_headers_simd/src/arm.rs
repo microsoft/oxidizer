@@ -33,7 +33,12 @@ pub(super) unsafe fn is_token(bytes: &[u8]) -> bool {
         }
         offset += WIDTH;
     }
-    crate::scalar::all_token_bytes(&bytes[offset..])
+    if offset == 0 || offset == bytes.len() {
+        return crate::scalar::all_token_bytes(&bytes[offset..]);
+    }
+    let pointer = bytes.as_ptr().wrapping_add(bytes.len() - WIDTH);
+    // SAFETY: `offset >= WIDTH` guarantees `bytes.len() >= WIDTH`.
+    all_set(token_mask(unsafe { vld1q_u8(pointer) }))
 }
 
 /// # Safety
@@ -83,7 +88,15 @@ pub(super) unsafe fn is_field_value(bytes: &[u8]) -> bool {
         }
         offset += WIDTH;
     }
-    crate::scalar::is_field_value(&bytes[offset..])
+    if offset == 0 || offset == bytes.len() {
+        return crate::scalar::is_field_value(&bytes[offset..]);
+    }
+    let pointer = bytes.as_ptr().wrapping_add(bytes.len() - WIDTH);
+    // SAFETY: `offset >= WIDTH` guarantees `bytes.len() >= WIDTH`.
+    let value = unsafe { vld1q_u8(pointer) };
+    let control = vandq_u8(vcltq_u8(value, vdupq_n_u8(0x20)), vmvnq_u8(vceqq_u8(value, vdupq_n_u8(9))));
+    let invalid = vorrq_u8(control, vceqq_u8(value, vdupq_n_u8(0x7f)));
+    !any_set(invalid)
 }
 
 /// # Safety
@@ -105,7 +118,15 @@ pub(super) unsafe fn eq_ignore_ascii_case(left: &[u8], right: &[u8]) -> bool {
         }
         offset += WIDTH;
     }
-    crate::scalar::eq_ignore_ascii_case(&left[offset..], &right[offset..])
+    if offset == 0 || offset == left.len() {
+        return crate::scalar::eq_ignore_ascii_case(&left[offset..], &right[offset..]);
+    }
+    let tail = left.len() - WIDTH;
+    // SAFETY: `offset >= WIDTH` guarantees `left.len() == right.len() >= WIDTH`.
+    let left_value = unsafe { vld1q_u8(left.as_ptr().wrapping_add(tail)) };
+    // SAFETY: `right.len() == left.len() >= WIDTH`.
+    let right_value = unsafe { vld1q_u8(right.as_ptr().wrapping_add(tail)) };
+    all_set(vceqq_u8(lower(left_value), lower(right_value)))
 }
 
 /// Checks that every byte is a base64 alphabet character.
@@ -125,7 +146,12 @@ pub(super) unsafe fn all_base64_alphabet(bytes: &[u8]) -> bool {
         }
         offset += WIDTH;
     }
-    crate::base64::all_base64_alphabet(&bytes[offset..])
+    if offset == 0 || offset == bytes.len() {
+        return crate::base64::all_base64_alphabet(&bytes[offset..]);
+    }
+    let pointer = bytes.as_ptr().wrapping_add(bytes.len() - WIDTH);
+    // SAFETY: `offset >= WIDTH` guarantees `bytes.len() >= WIDTH`.
+    all_set(base64_accept_mask(unsafe { vld1q_u8(pointer) }))
 }
 
 /// Scans a reference whose origin-relative prefix the dispatcher already checked.
@@ -147,7 +173,7 @@ pub(super) unsafe fn is_simple_uri_tail(bytes: &[u8]) -> bool {
             if !all_set(vorrq_u8(accepted, fragments)) {
                 return false;
             }
-            hashes += u32::from(hash_count(value));
+            hashes += u32::from(vaddvq_u8(vshrq_n_u8::<7>(fragments)));
             if hashes > 1 {
                 return false;
             }
@@ -236,9 +262,10 @@ pub(super) unsafe fn scan_short_token_list<const TWO: bool>(bytes: &[u8], empty:
 /// The processor must support NEON.
 #[target_feature(enable = "neon")]
 fn list_masks(value: uint8x16_t) -> (u32, u32, u32) {
-    let tokens = movemask(token_mask(value));
-    let ows = movemask(vorrq_u8(vceqq_u8(value, vdupq_n_u8(b' ')), vceqq_u8(value, vdupq_n_u8(b'\t'))));
-    let commas = movemask(vceqq_u8(value, vdupq_n_u8(b',')));
+    let tokens = token_mask(value);
+    let ows = vorrq_u8(vceqq_u8(value, vdupq_n_u8(b' ')), vceqq_u8(value, vdupq_n_u8(b'\t')));
+    let commas = vceqq_u8(value, vdupq_n_u8(b','));
+    let (tokens, ows, commas, _) = movemask4(tokens, ows, commas, vdupq_n_u8(0));
     (tokens, ows, commas)
 }
 
@@ -255,15 +282,21 @@ pub(super) unsafe fn find_interesting(bytes: &[u8]) -> Option<usize> {
         let matches = b",;\"\\ \t"
             .iter()
             .fold(vdupq_n_u8(0), |mask, byte| vorrq_u8(mask, vceqq_u8(value, vdupq_n_u8(*byte))));
-        if any_set(matches) {
-            let mut lanes = [0_u8; WIDTH];
-            // SAFETY: `lanes` has exactly 16 writable bytes.
-            unsafe { vst1q_u8(lanes.as_mut_ptr(), matches) };
-            return lanes.iter().position(|byte| *byte != 0).map(|index| offset + index);
+        if let Some(lane) = first_match_lane(matches) {
+            return Some(offset + lane);
         }
         offset += WIDTH;
     }
-    crate::scalar::find_interesting(&bytes[offset..]).map(|index| offset + index)
+    if offset == 0 || offset == bytes.len() {
+        return crate::scalar::find_interesting(&bytes[offset..]).map(|index| offset + index);
+    }
+    let tail = bytes.len() - WIDTH;
+    // SAFETY: `offset >= WIDTH` guarantees `bytes.len() >= WIDTH`; bytes in `tail..offset` matched nothing.
+    let value = unsafe { vld1q_u8(bytes.as_ptr().wrapping_add(tail)) };
+    let matches = b",;\"\\ \t"
+        .iter()
+        .fold(vdupq_n_u8(0), |mask, byte| vorrq_u8(mask, vceqq_u8(value, vdupq_n_u8(*byte))));
+    first_match_lane(matches).map(|lane| tail + lane)
 }
 
 /// # Safety
@@ -277,24 +310,57 @@ pub(super) unsafe fn find_either(bytes: &[u8], first: u8, second: u8) -> Option<
         // SAFETY: `offset + WIDTH <= bytes.len()` permits this unaligned 16-byte load.
         let value = unsafe { vld1q_u8(pointer) };
         let matches = vorrq_u8(vceqq_u8(value, vdupq_n_u8(first)), vceqq_u8(value, vdupq_n_u8(second)));
-        if any_set(matches) {
-            let mut lanes = [0_u8; WIDTH];
-            // SAFETY: `lanes` has exactly 16 writable bytes.
-            unsafe { vst1q_u8(lanes.as_mut_ptr(), matches) };
-            return lanes.iter().position(|byte| *byte != 0).map(|index| offset + index);
+        if let Some(lane) = first_match_lane(matches) {
+            return Some(offset + lane);
         }
         offset += WIDTH;
     }
-    crate::scalar::find_either(&bytes[offset..], first, second).map(|index| offset + index)
+    if offset == 0 || offset == bytes.len() {
+        return crate::scalar::find_either(&bytes[offset..], first, second).map(|index| offset + index);
+    }
+    let tail = bytes.len() - WIDTH;
+    // SAFETY: `offset >= WIDTH` guarantees `bytes.len() >= WIDTH`; bytes in `tail..offset` matched nothing.
+    let value = unsafe { vld1q_u8(bytes.as_ptr().wrapping_add(tail)) };
+    let matches = vorrq_u8(vceqq_u8(value, vdupq_n_u8(first)), vceqq_u8(value, vdupq_n_u8(second)));
+    first_match_lane(matches).map(|lane| tail + lane)
+}
+
+/// Const-derives the low-nibble lookup table for RFC 9110 `tchar` (`token`) bytes.
+const fn token_low_nibble_table() -> [u8; 16] {
+    let mut table = [0_u8; 16];
+    let mut high = 0_u8;
+    while high < 8 {
+        let mut low = 0_u8;
+        while low < 16 {
+            let byte = (high << 4) | low;
+            let accepted = byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+                );
+            if accepted {
+                table[low as usize] |= 1_u8 << high;
+            }
+            low += 1;
+        }
+        high += 1;
+    }
+    table
 }
 
 #[target_feature(enable = "neon")]
 fn token_mask(value: uint8x16_t) -> uint8x16_t {
-    let mut mask = vorrq_u8(in_range(value, b'0', b'9'), in_range(value, b'A', b'Z'));
-    mask = vorrq_u8(mask, in_range(value, b'a', b'z'));
-    b"!#$%&'*+-.^_`|~"
-        .iter()
-        .fold(mask, |mask, byte| vorrq_u8(mask, vceqq_u8(value, vdupq_n_u8(*byte))))
+    const LOW_TABLE: [u8; 16] = token_low_nibble_table();
+    const HIGH_TABLE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    // SAFETY: both tables are 16 bytes, matching `vld1q_u8`.
+    let low_lut = unsafe { vld1q_u8(LOW_TABLE.as_ptr()) };
+    // SAFETY: `HIGH_TABLE` is 16 bytes.
+    let high_lut = unsafe { vld1q_u8(HIGH_TABLE.as_ptr()) };
+    let low = vandq_u8(value, vdupq_n_u8(0x0f));
+    let high = vshrq_n_u8::<4>(value);
+    let hit = vandq_u8(vqtbl1q_u8(low_lut, low), vqtbl1q_u8(high_lut, high));
+    vtstq_u8(hit, hit)
 }
 
 #[target_feature(enable = "neon")]
@@ -342,6 +408,23 @@ fn simple_uri_accept_mask(value: uint8x16_t) -> uint8x16_t {
     )
 }
 
+/// Finds the lowest matching lane from an all-ones/all-zeros lane mask without
+/// touching memory or issuing horizontal adds.
+#[target_feature(enable = "neon")]
+fn first_match_lane(mask: uint8x16_t) -> Option<usize> {
+    #[cfg(target_endian = "little")]
+    {
+        let narrowed = vshrn_n_u16::<4>(vreinterpretq_u16_u8(mask));
+        let nibbles = vget_lane_u64::<0>(vreinterpret_u64_u8(narrowed));
+        (nibbles != 0).then(|| (nibbles.trailing_zeros() >> 2) as usize)
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        let bits = movemask(mask);
+        (bits != 0).then(|| bits.trailing_zeros() as usize)
+    }
+}
+
 /// Packs one bit per lane, lane zero in bit zero, from an all-ones lane mask.
 ///
 /// NEON has no move-mask instruction, so each lane keeps a single distinct bit
@@ -356,6 +439,34 @@ fn movemask(mask: uint8x16_t) -> u32 {
     let low = u32::from(vaddv_u8(vget_low_u8(selected)));
     let high = u32::from(vaddv_u8(vget_high_u8(selected)));
     low | (high << 8)
+}
+
+/// Packs four 16-lane masks into four 16-bit bit masks via three pairwise adds
+/// instead of eight horizontal `vaddv_u8` instructions.
+#[target_feature(enable = "neon")]
+fn movemask4(m0: uint8x16_t, m1: uint8x16_t, m2: uint8x16_t, m3: uint8x16_t) -> (u32, u32, u32, u32) {
+    #[cfg(target_endian = "little")]
+    {
+        const BITS: [u8; WIDTH] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+
+        // SAFETY: `BITS` is exactly 16 bytes, so this unaligned load stays in bounds.
+        let bits = unsafe { vld1q_u8(BITS.as_ptr()) };
+        let p01 = vpaddq_u8(vandq_u8(m0, bits), vandq_u8(m1, bits));
+        let p23 = vpaddq_u8(vandq_u8(m2, bits), vandq_u8(m3, bits));
+        let q = vpaddq_u8(p01, p23);
+        let packed = vpaddq_u8(q, q);
+        let word = vget_lane_u64::<0>(vreinterpret_u64_u8(vget_low_u8(packed)));
+        (
+            (word & 0xffff) as u32,
+            ((word >> 16) & 0xffff) as u32,
+            ((word >> 32) & 0xffff) as u32,
+            ((word >> 48) & 0xffff) as u32,
+        )
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        (movemask(m0), movemask(m1), movemask(m2), movemask(m3))
+    }
 }
 
 /// Classifies one window for the byte-range grammar.
@@ -377,18 +488,14 @@ pub(super) unsafe fn range_masks(window: &[u8; WINDOW]) -> RangeMasks {
     let dashes = vceqq_u8(value, vdupq_n_u8(b'-'));
     let commas = vceqq_u8(value, vdupq_n_u8(b','));
     let spaces = vorrq_u8(vceqq_u8(value, vdupq_n_u8(b' ')), vceqq_u8(value, vdupq_n_u8(b'\t')));
+    let (digits, dashes, commas, spaces) = movemask4(digits, dashes, commas, spaces);
     RangeMasks {
-        digits: movemask(digits),
-        dashes: movemask(dashes),
-        commas: movemask(commas),
-        spaces: movemask(spaces),
+        digits,
+        dashes,
+        commas,
+        spaces,
         zeros: movemask(zeros),
     }
-}
-
-#[target_feature(enable = "neon")]
-fn hash_count(value: uint8x16_t) -> u8 {
-    vaddvq_u8(vshrq_n_u8::<7>(vceqq_u8(value, vdupq_n_u8(b'#'))))
 }
 
 #[target_feature(enable = "neon")]
@@ -398,7 +505,7 @@ fn lower(value: uint8x16_t) -> uint8x16_t {
 
 #[target_feature(enable = "neon")]
 fn in_range(value: uint8x16_t, start: u8, end: u8) -> uint8x16_t {
-    vandq_u8(vcgeq_u8(value, vdupq_n_u8(start)), vcleq_u8(value, vdupq_n_u8(end)))
+    vcleq_u8(vsubq_u8(value, vdupq_n_u8(start)), vdupq_n_u8(end - start))
 }
 
 #[target_feature(enable = "neon")]
@@ -422,11 +529,84 @@ mod tests {
     use super::*;
     use crate::test_support::lane_bytes;
 
-    /// Puts every byte value in every lane natively; Miri separates the axes.
+    #[test]
+    fn token_low_nibble_table_matches_scalar_tchar() {
+        let table = super::token_low_nibble_table();
+        for byte in 0..=u8::MAX {
+            let low = (byte & 0x0f) as usize;
+            let high = byte >> 4;
+            let lut_accepts = high < 8 && (table[low] & (1_u8 << high)) != 0;
+            assert_eq!(lut_accepts, crate::scalar::is_token(&[byte]), "byte {byte:#04x}");
+        }
+    }
+
+    /// Deterministic Miri-compatible NEON coverage across all kernels and 33..=47 tails.
+    #[test]
+    fn neon_deterministic_kernels_and_tails_match_scalar() {
+        if !arch::is_aarch64_feature_detected!("neon") {
+            return;
+        }
+        for len in [0, 1, 15, 16, 17, 31, 32, 33, 39, 47, 48] {
+            let mut input = std::vec![b'a'; len];
+            // SAFETY: runtime detection above establishes NEON support.
+            let token = unsafe { is_token(&input) };
+            assert_eq!(token, crate::scalar::is_token(&input));
+            // SAFETY: runtime detection above establishes NEON support.
+            let token68 = unsafe { is_token68(&input) };
+            assert_eq!(token68, crate::scalar::is_token68(&input));
+            // SAFETY: runtime detection above establishes NEON support.
+            let field_value = unsafe { is_field_value(&input) };
+            assert_eq!(field_value, crate::scalar::is_field_value(&input));
+            // SAFETY: runtime detection above establishes NEON support.
+            let equal = unsafe { eq_ignore_ascii_case(&input, &input) };
+            assert!(equal);
+            // SAFETY: runtime detection above establishes NEON support.
+            let base64 = unsafe { all_base64_alphabet(&input) };
+            assert_eq!(base64, crate::base64::all_base64_alphabet(&input));
+            // SAFETY: runtime detection above establishes NEON support.
+            let uri_tail = unsafe { is_simple_uri_tail(&input) };
+            assert_eq!(uri_tail, crate::uri::simple_uri_tail(&input, 0));
+            // SAFETY: runtime detection above establishes NEON support.
+            let interesting = unsafe { find_interesting(&input) };
+            assert_eq!(interesting, None);
+            // SAFETY: runtime detection above establishes NEON support.
+            let either = unsafe { find_either(&input, b':', b';') };
+            assert_eq!(either, None);
+            if len >= WIDTH {
+                for empty in [EmptyMembers::Skip, EmptyMembers::Reject] {
+                    // SAFETY: runtime detection above establishes NEON support and `input.len() >= WIDTH`.
+                    let list = unsafe { scan_token_list(&input, empty) };
+                    assert_eq!(list, crate::list::scan_token_list(&input, empty));
+                }
+            }
+            if len > 0 {
+                let last = len - 1;
+                input[last] = b';';
+                // SAFETY: runtime detection above establishes NEON support.
+                let either = unsafe { find_either(&input, b':', b';') };
+                assert_eq!(either, Some(last));
+                // SAFETY: runtime detection above establishes NEON support.
+                let interesting = unsafe { find_interesting(&input) };
+                assert_eq!(interesting, Some(last));
+                input[last] = b'#';
+                // SAFETY: runtime detection above establishes NEON support.
+                let single_fragment = unsafe { is_simple_uri_tail(&input) };
+                assert!(single_fragment);
+                if len >= 2 {
+                    input[0] = b'#';
+                    // SAFETY: runtime detection above establishes NEON support.
+                    let double_fragment = unsafe { is_simple_uri_tail(&input) };
+                    assert!(!double_fragment);
+                }
+            }
+        }
+    }
+
+    /// Puts every byte value in every lane natively; Miri runs `neon_deterministic_kernels_and_tails_match_scalar`.
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "exhaustive byte-by-lane Cartesian sweep; native and cargo careful cover every byte while neon_matches_scalar exercises the unsafe NEON kernels under Miri"
+        ignore = "exhaustive byte-by-lane Cartesian sweep; neon_deterministic_kernels_and_tails_match_scalar exercises NEON kernels under Miri"
     )]
     fn token_list_lanes_match_scalar_for_every_byte() {
         if !arch::is_aarch64_feature_detected!("neon") {
@@ -475,6 +655,16 @@ mod tests {
                 // SAFETY: runtime detection above establishes NEON support.
                 let interesting = unsafe { find_interesting(left) };
                 assert_eq!(interesting, crate::scalar::find_interesting(left));
+                let first = right.first().copied().unwrap_or(b',');
+                let second = right.get(1).copied().unwrap_or(b';');
+                // SAFETY: runtime detection above establishes NEON support.
+                let found_either = unsafe { find_either(left, first, second) };
+                assert_eq!(found_either, crate::scalar::find_either(left, first, second));
+                if let Some(window) = left.get(..crate::range::WINDOW).and_then(|slice| slice.try_into().ok()) {
+                    // SAFETY: runtime detection above establishes NEON support.
+                    let masks = unsafe { range_masks(window) };
+                    assert_eq!(masks, crate::range::RangeMasks::scalar(window));
+                }
                 // SAFETY: runtime detection above establishes NEON support.
                 let base64 = unsafe { all_base64_alphabet(left) };
                 assert_eq!(base64, crate::base64::all_base64_alphabet(left));
@@ -525,7 +715,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "exhaustive byte-by-lane Cartesian sweep; native and cargo careful cover every byte while neon_matches_scalar exercises NEON base64 and URI kernels under Miri"
+        ignore = "exhaustive byte-by-lane Cartesian sweep; neon_deterministic_kernels_and_tails_match_scalar exercises NEON base64 and URI kernels under Miri"
     )]
     fn base64_and_uri_lanes_match_neon() {
         if !arch::is_aarch64_feature_detected!("neon") {

@@ -5,6 +5,19 @@ use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// The semantic value of `Access-Control-Allow-Origin`.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{AccessControlAllowOriginKind, AccessControlAllowOriginOwned};
+///
+/// let origin = AccessControlAllowOriginOwned::from_origin("https://example.com")?;
+/// assert!(matches!(
+///     origin.kind(),
+///     AccessControlAllowOriginKind::Origin(_)
+/// ));
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AccessControlAllowOriginKind<'a> {
     /// The wildcard token.
@@ -15,7 +28,26 @@ pub enum AccessControlAllowOriginKind<'a> {
     Origin(SerializedOriginView<'a>),
 }
 
+impl fmt::Display for AccessControlAllowOriginKind<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Wildcard => f.write_str("*"),
+            Self::Null => f.write_str("null"),
+            Self::Origin(origin) => origin.fmt(f),
+        }
+    }
+}
+
 /// A scheme accepted in serialized tuple origins.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::OriginScheme;
+///
+/// assert_eq!(OriginScheme::Https.as_str(), "https");
+/// assert_eq!(OriginScheme::Https.default_port(), 443);
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum OriginScheme {
     /// File Transfer Protocol.
@@ -73,7 +105,27 @@ impl fmt::Display for OriginScheme {
     }
 }
 
+impl AsRef<str> for OriginScheme {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 /// A validated origin host, distinct from the broader URI `Host` grammar.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{
+///     AccessControlAllowOriginOwned, OriginDomainView, OriginHost, OriginScheme,
+/// };
+///
+/// let host = OriginHost::Domain(OriginDomainView::new("example.com")?);
+/// let origin = AccessControlAllowOriginOwned::from_parts(OriginScheme::Https, host, None)?;
+/// assert_eq!(origin.to_string(), "https://example.com");
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum OriginHost<'a> {
     /// A lowercase ASCII domain, possibly with a trailing dot.
@@ -84,7 +136,30 @@ pub enum OriginHost<'a> {
     Ipv6(Ipv6Addr),
 }
 
+impl fmt::Display for OriginHost<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Domain(domain) => domain.fmt(f),
+            Self::Ipv4(address) => address.fmt(f),
+            Self::Ipv6(address) => {
+                let mut buffer = [0; 39];
+                write!(f, "[{}]", super::serialize_ipv6(*address, &mut buffer))
+            }
+        }
+    }
+}
+
 /// A validated, serialized ASCII domain in an origin.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::OriginDomainView;
+///
+/// let domain = OriginDomainView::new("api.example.com")?;
+/// assert_eq!(domain.as_str(), "api.example.com");
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct OriginDomainView<'a> {
     pub(super) text: &'a str,
@@ -119,9 +194,31 @@ impl fmt::Display for OriginDomainView<'_> {
     }
 }
 
+impl AsRef<str> for OriginDomainView<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.text
+    }
+}
+
 /// The retained components of a serialized tuple origin.
 ///
 /// Reading these components does not parse or normalize the original value.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{
+///     AccessControlAllowOriginKind, AccessControlAllowOriginOwned, OriginScheme,
+/// };
+///
+/// let header = AccessControlAllowOriginOwned::from_origin("https://example.com:8443")?;
+/// if let AccessControlAllowOriginKind::Origin(origin) = header.kind() {
+///     assert_eq!(origin.scheme(), OriginScheme::Https);
+///     assert_eq!(origin.port(), Some(8443));
+/// }
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SerializedOriginView<'a> {
     pub(super) serialized: &'a str,
@@ -173,5 +270,12 @@ impl<'a> SerializedOriginView<'a> {
 impl fmt::Display for SerializedOriginView<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.serialized)
+    }
+}
+
+impl AsRef<str> for SerializedOriginView<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.serialized
     }
 }

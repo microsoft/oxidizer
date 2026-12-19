@@ -84,15 +84,15 @@ impl AllowOwned {
     /// empty Allow field. Formatting does not reparse the method grammar.
     #[must_use]
     pub fn from_methods<'a>(methods: impl IntoIterator<Item = MethodView<'a>>) -> Self {
-        let mut wire = String::new();
+        let mut wire = super::super::shared::WireBuf::new();
         for method in methods {
             if !wire.is_empty() {
-                wire.push_str(", ");
+                wire.push_bytes(b", ");
             }
             wire.push_str(method.as_str());
         }
         Self {
-            values: ListValues::One(FieldValue::from_validated_owned_bytes(wire.into_bytes(), false)),
+            values: ListValues::One(wire.into_validated_field_value(false)),
         }
     }
 }

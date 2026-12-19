@@ -188,6 +188,19 @@ impl ReferrerPolicyValue {
     }
 }
 
+impl fmt::Display for ReferrerPolicyValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl AsRef<str> for ReferrerPolicyValue {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl<'a> ReferrerPolicyTokenView<'a> {
     /// Returns the original policy token.
     #[must_use]
@@ -222,6 +235,19 @@ impl<'a> ReferrerPolicyTokenView<'a> {
     /// ```
     pub const fn policy(self) -> Option<ReferrerPolicyValue> {
         self.policy
+    }
+}
+
+impl fmt::Display for ReferrerPolicyTokenView<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.token)
+    }
+}
+
+impl AsRef<str> for ReferrerPolicyTokenView<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.token
     }
 }
 
@@ -339,10 +365,12 @@ impl ReferrerPolicyOwned {
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub fn preferred(&self) -> Result<ReferrerPolicyValue, DecodeError> {
-        self.policies()
-            .last()
-            .transpose()?
-            .ok_or_else(|| super::super::invalid_syntax(&FieldName::ReferrerPolicy))
+        for value in self.values.iter().rev() {
+            if let Some(result) = preferred_in_line(value.as_bytes()) {
+                return result;
+            }
+        }
+        Err(super::super::invalid_syntax(&FieldName::ReferrerPolicy))
     }
 
     #[cfg(any(test, all(feature = "serde", feature = "headers-security")))]
@@ -449,11 +477,34 @@ impl ReferrerPolicyView<'_> {
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub fn preferred(&self) -> Result<ReferrerPolicyValue, DecodeError> {
-        self.policies()
-            .last()
+        let mut latest = None;
+        for value in self.values.repeated() {
+            if let Some(result) = preferred_in_line(value.as_bytes()) {
+                latest = Some(result);
+            }
+        }
+        latest
             .transpose()?
             .ok_or_else(|| super::super::invalid_syntax(&FieldName::ReferrerPolicy))
     }
+}
+
+fn preferred_in_line(bytes: &[u8]) -> Option<Result<ReferrerPolicyValue, DecodeError>> {
+    for raw in bytes.rsplit(|&byte| byte == b',') {
+        let item = super::super::trim_ows(raw);
+        if item.is_empty() {
+            continue;
+        }
+        match parse_referrer_policy_token(item) {
+            Ok(token) => {
+                if let Some(policy) = token.policy() {
+                    return Some(Ok(policy));
+                }
+            }
+            Err(error) => return Some(Err(error)),
+        }
+    }
+    None
 }
 
 impl Field for ReferrerPolicy {
@@ -575,7 +626,7 @@ impl TryFrom<FieldValue> for ReferrerPolicyOwned {
             count = increment_item_count(count)?;
         }
         if count == 0 {
-            return Err(super::super::invalid_syntax(&FieldName::ReferrerPolicy));
+            return Err(DecodeError::new(&FieldName::ReferrerPolicy, DecodeErrorKind::MissingValue));
         }
         Ok(Self {
             values: FieldLinesIter::one(value),
@@ -585,8 +636,9 @@ impl TryFrom<FieldValue> for ReferrerPolicyOwned {
 
 fn parse_referrer_policy_token(bytes: &[u8]) -> Result<ReferrerPolicyTokenView<'_>, DecodeError> {
     if let Some(policy) = recognize_referrer_policy(bytes) {
+        let token = str::from_utf8(bytes).expect("recognized referrer-policy tokens are ASCII");
         return Ok(ReferrerPolicyTokenView {
-            token: policy.as_str(),
+            token,
             policy: Some(policy),
         });
     }
@@ -608,25 +660,24 @@ fn increment_item_count(count: usize) -> Result<usize, DecodeError> {
 }
 
 fn recognize_referrer_policy(bytes: &[u8]) -> Option<ReferrerPolicyValue> {
-    if bytes == b"strict-origin-when-cross-origin" {
+    if bytes.eq_ignore_ascii_case(b"strict-origin-when-cross-origin") {
         return Some(ReferrerPolicyValue::StrictOriginWhenCrossOrigin);
     }
     match bytes.len() {
-        11 => match bytes[0] {
-            b'n' if &bytes[1..3] == b"o-" && &bytes[3..] == b"referrer" => Some(ReferrerPolicyValue::NoReferrer),
-            b's' if bytes == b"same-origin" => Some(ReferrerPolicyValue::SameOrigin),
-            _ => None,
-        },
-        // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "The complete no-referrer-when-downgrade literal on the right necessarily starts with no-")]
-        26 if bytes.starts_with(b"no-") && bytes == b"no-referrer-when-downgrade" => Some(ReferrerPolicyValue::NoReferrerWhenDowngrade),
-        // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "The complete origin literal on the right necessarily has first byte o")]
-        6 if bytes[0] == b'o' && bytes == b"origin" => Some(ReferrerPolicyValue::Origin),
-        // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "The complete origin-when-cross-origin literal on the right necessarily has first byte o")]
-        24 if bytes[0] == b'o' && bytes == b"origin-when-cross-origin" => Some(ReferrerPolicyValue::OriginWhenCrossOrigin),
-        // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "The complete strict-origin literal on the right necessarily has first byte s")]
-        13 if bytes[0] == b's' && bytes == b"strict-origin" => Some(ReferrerPolicyValue::StrictOrigin),
-        // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "The complete unsafe-url literal on the right necessarily has first byte u")]
-        10 if bytes[0] == b'u' && bytes == b"unsafe-url" => Some(ReferrerPolicyValue::UnsafeUrl),
+        11 => {
+            if bytes.eq_ignore_ascii_case(b"no-referrer") {
+                Some(ReferrerPolicyValue::NoReferrer)
+            } else if bytes.eq_ignore_ascii_case(b"same-origin") {
+                Some(ReferrerPolicyValue::SameOrigin)
+            } else {
+                None
+            }
+        }
+        26 if bytes.eq_ignore_ascii_case(b"no-referrer-when-downgrade") => Some(ReferrerPolicyValue::NoReferrerWhenDowngrade),
+        6 if bytes.eq_ignore_ascii_case(b"origin") => Some(ReferrerPolicyValue::Origin),
+        24 if bytes.eq_ignore_ascii_case(b"origin-when-cross-origin") => Some(ReferrerPolicyValue::OriginWhenCrossOrigin),
+        13 if bytes.eq_ignore_ascii_case(b"strict-origin") => Some(ReferrerPolicyValue::StrictOrigin),
+        10 if bytes.eq_ignore_ascii_case(b"unsafe-url") => Some(ReferrerPolicyValue::UnsafeUrl),
         _ => None,
     }
 }
@@ -724,7 +775,7 @@ mod tests {
     };
     use crate::sink::{EncodedValues, FieldSink};
     use crate::source::FieldSource;
-    use crate::{DecodeErrorKind, Field, FieldValue, TestSink};
+    use crate::{DecodeErrorKind, FieldValue, TestSink};
 
     #[test]
     fn recognized_values_and_token_accessors_cover_every_policy() {
@@ -735,6 +786,16 @@ mod tests {
         assert_eq!(
             increment_item_count(usize::MAX).expect_err("count overflow is rejected").kind(),
             DecodeErrorKind::InvalidNumber
+        );
+        assert_eq!(
+            super::recognized_policy(Err(crate::DecodeError::new(
+                &crate::FieldName::ReferrerPolicy,
+                DecodeErrorKind::InvalidToken,
+            )))
+            .unwrap()
+            .unwrap_err()
+            .kind(),
+            DecodeErrorKind::InvalidToken
         );
 
         let policies = [
@@ -758,12 +819,16 @@ mod tests {
                     neighbor[index] = byte;
                     assert_eq!(
                         recognize_referrer_policy(&neighbor),
-                        (byte == wire.as_bytes()[index]).then_some(policy),
+                        byte.eq_ignore_ascii_case(&wire.as_bytes()[index]).then_some(policy),
                         "{neighbor:?}"
                     );
                 }
                 neighbor[index] = wire.as_bytes()[index];
             }
+            let upper = wire.to_ascii_uppercase();
+            let upper_token = parse_referrer_policy_token(upper.as_bytes()).expect("uppercase policy parses");
+            assert_eq!(upper_token.as_str(), upper);
+            assert_eq!(upper_token.policy(), Some(policy));
         }
 
         let extension = parse_referrer_policy_token(b"future-policy").expect("extension token parses");
@@ -815,7 +880,7 @@ mod tests {
 
         assert_eq!(
             ReferrerPolicyOwned::try_from(" , \t, ").expect_err("empty list").kind(),
-            DecodeErrorKind::InvalidSyntax
+            DecodeErrorKind::MissingValue
         );
         assert_eq!(
             ReferrerPolicyOwned::try_from(String::from("origin\n"))

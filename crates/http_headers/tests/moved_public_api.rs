@@ -486,20 +486,24 @@ mod cors {
         let view = AccessControlRequestHeaders::view(&map)
             .expect("valid header-name list")
             .expect("present header-name list");
-        let names: Vec<&str> = view.iter().map(FieldNameView::as_str).collect();
+        let names: Vec<&str> = view.header_names().map(FieldNameView::as_str).collect();
         assert_eq!(names, ["X-Trace", "content-type", "x-trace"]);
         assert_eq!(view.len(), 3);
         assert!(!view.is_empty());
         assert_eq!(view.field_values().count(), 2);
         assert!(format!("{view:?}").contains("header_name_count"));
         assert_eq!(names[0].as_ptr(), raw.as_bytes().as_ptr());
-        assert!(view.iter().next().expect("first name").eq_ignore_ascii_case("x-trace"));
+        assert!(view.header_names().next().expect("first name").eq_ignore_ascii_case("x-trace"));
         assert_eq!(
-            view.iter().next().expect("first name").try_to_field_name().expect("validated name"),
+            view.header_names()
+                .next()
+                .expect("first name")
+                .try_to_field_name()
+                .expect("validated name"),
             "x-trace"
         );
         assert_eq!(
-            view.iter()
+            view.header_names()
                 .next()
                 .expect("first name")
                 .try_to_http_header_name()
@@ -517,7 +521,7 @@ mod cors {
         assert_eq!(exposed.field_values().count(), 1);
         assert!(!exposed.contains_wildcard());
         assert!(format!("{exposed:?}").contains("header_name_count"));
-        assert_eq!(exposed.iter().map(FieldNameView::as_str).collect::<Vec<_>>(), ["X-Trace"]);
+        assert_eq!(exposed.header_names().map(FieldNameView::as_str).collect::<Vec<_>>(), ["X-Trace"]);
         map.insert(ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("*"));
         let wildcard = AccessControlExposeHeaders::view(&map)
             .expect("valid wildcard exposed-header list")
@@ -541,7 +545,7 @@ mod cors {
     fn list_constructors_validate_tokens_and_keep_wildcard_syntactic() {
         let methods = AccessControlAllowMethodsOwned::from_methods([Method::GET.as_str(), "X-CUSTOM", "GET"]).expect("valid methods");
         assert_eq!(
-            methods.iter().map(MethodView::as_str).collect::<Vec<_>>(),
+            methods.methods().map(MethodView::as_str).collect::<Vec<_>>(),
             ["GET", "X-CUSTOM", "GET"]
         );
         AccessControlAllowMethodsOwned::from_methods(["GET", "not a method"]).expect_err("methods must be tokens");
@@ -549,7 +553,7 @@ mod cors {
         let headers = AccessControlExposeHeadersOwned::from_header_names([http::header::CONTENT_TYPE.as_str(), "X-Extension"])
             .expect("valid field names");
         assert_eq!(
-            headers.iter().map(FieldNameView::as_str).collect::<Vec<_>>(),
+            headers.header_names().map(FieldNameView::as_str).collect::<Vec<_>>(),
             ["content-type", "X-Extension"]
         );
         assert_eq!(headers.len(), 2);
@@ -593,7 +597,7 @@ mod cors {
         assert_eq!(allow_lines.len(), 2);
         let adopted = AccessControlAllowHeadersOwned::try_from(FieldValue::from_static("content-type")).expect("single adopted field line");
         assert_eq!(adopted, single);
-        assert_eq!(single.iter().next().expect("field name").as_str(), "content-type");
+        assert_eq!(single.header_names().next().expect("field name").as_str(), "content-type");
 
         let three = AccessControlAllowHeadersOwned::from_header_names(["content-type", "authorization", "x-trace-id"])
             .expect("three borrowed field names");
@@ -620,7 +624,7 @@ mod cors {
             .expect_err("adopted request-header lists must contain an item");
 
         let method = AccessControlAllowMethodsOwned::from_methods(["GET"]).expect("single borrowed method");
-        assert_eq!(method.iter().next().expect("method").as_str(), "GET");
+        assert_eq!(method.methods().next().expect("method").as_str(), "GET");
         let standard_methods =
             AccessControlAllowMethodsOwned::from_methods(["GET", "PUT", "HEAD", "POST", "PATCH", "TRACE", "DELETE", "CONNECT", "OPTIONS"])
                 .expect("standard methods");
@@ -708,7 +712,7 @@ mod cors {
         let view = AccessControlAllowMethods::view(&map)
             .expect("valid method list")
             .expect("present method list");
-        let methods: Vec<&str> = view.iter().map(MethodView::as_str).collect();
+        let methods: Vec<&str> = view.methods().map(MethodView::as_str).collect();
         assert_eq!(methods, ["GET", "X-PURGE", "PATCH", "GET"]);
         assert_eq!(view.field_values().count(), 2);
 
@@ -1106,7 +1110,7 @@ mod negotiation {
         let location = Location::view_with(&map, DecodeMode::Relaxed)
             .expect("relaxed Location decoding succeeds")
             .expect("Location is present");
-        assert_eq!(location.as_str().expect("Location remains valid UTF-8"), "/a\\b\\c");
+        assert_eq!(location.to_str().expect("Location remains valid UTF-8"), "/a\\b\\c");
     }
 
     #[test]

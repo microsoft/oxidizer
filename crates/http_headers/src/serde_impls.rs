@@ -18,7 +18,8 @@ use std::fmt;
 ))]
 use std::iter;
 
-use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, EnumAccess, Error as _, IgnoredAny, MapAccess, SeqAccess, VariantAccess, Visitor};
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[cfg(any(
@@ -106,10 +107,98 @@ const FIELD_VALUE_FIELDS: &[&str] = &["bytes", "sensitivity"];
 // Bound speculative allocation from untrusted Serde size hints.
 const SIZE_HINT_RESERVE_LIMIT: usize = 1_024;
 
-#[derive(Serialize)]
+const FIELD_SENSITIVITY_VARIANTS: &[&str] = &["NonSensitive", "Sensitive"];
+
+impl Serialize for FieldSensitivity {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::NonSensitive => serializer.serialize_unit_variant("FieldSensitivity", 0, "NonSensitive"),
+            Self::Sensitive => serializer.serialize_unit_variant("FieldSensitivity", 1, "Sensitive"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FieldSensitivity {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct VariantIdentifier;
+
+        impl Visitor<'_> for VariantIdentifier {
+            type Value = FieldSensitivity;
+
+            #[cfg_attr(coverage_nightly, coverage(off))]
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("variant identifier")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                match v {
+                    0 => Ok(FieldSensitivity::NonSensitive),
+                    1 => Ok(FieldSensitivity::Sensitive),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Unsigned(v), &"variant index 0 <= i < 2")),
+                }
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                match v {
+                    "NonSensitive" => Ok(FieldSensitivity::NonSensitive),
+                    "Sensitive" => Ok(FieldSensitivity::Sensitive),
+                    _ => Err(E::unknown_variant(v, FIELD_SENSITIVITY_VARIANTS)),
+                }
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                match v {
+                    b"NonSensitive" => Ok(FieldSensitivity::NonSensitive),
+                    b"Sensitive" => Ok(FieldSensitivity::Sensitive),
+                    _ => {
+                        let value = String::from_utf8_lossy(v);
+                        Err(E::unknown_variant(&value, FIELD_SENSITIVITY_VARIANTS))
+                    }
+                }
+            }
+        }
+
+        struct FieldSensitivityVisitor;
+
+        impl<'de> Visitor<'de> for FieldSensitivityVisitor {
+            type Value = FieldSensitivity;
+
+            #[cfg_attr(coverage_nightly, coverage(off))]
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("enum FieldSensitivity")
+            }
+
+            fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
+                struct Seed;
+                impl<'de> DeserializeSeed<'de> for Seed {
+                    type Value = FieldSensitivity;
+
+                    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+                        deserializer.deserialize_identifier(VariantIdentifier)
+                    }
+                }
+                let (variant, access) = data.variant_seed(Seed)?;
+                access.unit_variant()?;
+                Ok(variant)
+            }
+        }
+
+        deserializer.deserialize_enum("FieldSensitivity", FIELD_SENSITIVITY_VARIANTS, FieldSensitivityVisitor)
+    }
+}
+
 struct FieldValueRepr<'a> {
     bytes: &'a [u8],
     sensitivity: FieldSensitivity,
+}
+
+impl Serialize for FieldValueRepr<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("FieldValueRepr", 2)?;
+        state.serialize_field("bytes", self.bytes)?;
+        state.serialize_field("sensitivity", &self.sensitivity)?;
+        state.end()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -156,8 +245,10 @@ struct FieldBytesSeed {
     limit: Option<usize>,
 }
 
+type FieldByteBuf = smallvec::SmallVec<[u8; 64]>;
+
 impl<'de> DeserializeSeed<'de> for FieldBytesSeed {
-    type Value = Vec<u8>;
+    type Value = FieldByteBuf;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         struct BytesVisitor {
@@ -165,7 +256,7 @@ impl<'de> DeserializeSeed<'de> for FieldBytesSeed {
         }
 
         impl<'de> Visitor<'de> for BytesVisitor {
-            type Value = Vec<u8>;
+            type Value = FieldByteBuf;
 
             #[cfg_attr(coverage_nightly, coverage(off))]
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -176,13 +267,16 @@ impl<'de> DeserializeSeed<'de> for FieldBytesSeed {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                // #[gamma::skip(iter.min_to_max, literal.int_increment, fallback.unwrap_or_to_default, expr.decrement, expr.increment, tag = "equivalent", reason = "This expression only chooses initial Vec capacity; the remaining clamp or configured 64-KiB byte budget bounds every altered reservation, while the independent loop still enforces the original byte limit")]
+                // #[gamma::skip(literal.int_increment, fallback.unwrap_or_to_default, expr.decrement, expr.increment, tag = "equivalent", reason = "Minor capacity variations stay bounded by SIZE_HINT_RESERVE_LIMIT while the independent loop enforces the exact byte limit")]
                 let capacity = seq
                     .size_hint()
                     .unwrap_or(0)
                     .min(self.limit.unwrap_or(SIZE_HINT_RESERVE_LIMIT))
                     .min(SIZE_HINT_RESERVE_LIMIT);
-                let mut bytes = Vec::with_capacity(capacity);
+                let mut bytes = FieldByteBuf::new();
+                if capacity > 64 {
+                    bytes.reserve(capacity);
+                }
                 while self.limit.is_none_or(|limit| bytes.len() < limit) {
                     match seq.next_element()? {
                         Some(byte) => bytes.push(byte),
@@ -216,12 +310,15 @@ impl<'de> DeserializeSeed<'de> for FieldValueSeed {
         }
 
         impl FieldValueVisitor {
-            fn finish<E: serde::de::Error>(bytes: Option<Vec<u8>>, sensitivity: Option<FieldSensitivity>) -> Result<FieldValue, E> {
+            fn finish<E: serde::de::Error>(bytes: Option<FieldByteBuf>, sensitivity: Option<FieldSensitivity>) -> Result<FieldValue, E> {
                 let bytes = bytes.ok_or_else(|| E::missing_field("bytes"))?;
                 let sensitivity = sensitivity.ok_or_else(|| E::missing_field("sensitivity"))?;
-                FieldValue::try_from(bytes)
-                    .map(|value| value.with_sensitivity(sensitivity))
-                    .map_err(E::custom)
+                let value = if bytes.spilled() {
+                    FieldValue::try_from(bytes.into_vec())
+                } else {
+                    FieldValue::from_bytes(&bytes)
+                };
+                value.map(|value| value.with_sensitivity(sensitivity)).map_err(E::custom)
             }
         }
 
@@ -432,8 +529,10 @@ struct FieldValuesVisitor {
     line_limit: Option<usize>,
 }
 
+type FieldValueBuf = smallvec::SmallVec<[FieldValue; 1]>;
+
 impl<'de> Visitor<'de> for FieldValuesVisitor {
-    type Value = Vec<FieldValue>;
+    type Value = FieldValueBuf;
 
     #[cfg_attr(coverage_nightly, coverage(off))]
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -444,13 +543,16 @@ impl<'de> Visitor<'de> for FieldValuesVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        // #[gamma::skip(iter.min_to_max, literal.int_increment, fallback.unwrap_or_to_default, expr.decrement, expr.increment, tag = "equivalent", reason = "This expression only chooses initial Vec capacity; the remaining clamp or fixed field-line budget bounds every altered reservation, while the independent loop enforces the unchanged line and byte limits")]
+        // #[gamma::skip(literal.int_increment, fallback.unwrap_or_to_default, expr.decrement, expr.increment, tag = "equivalent", reason = "Minor capacity variations stay bounded by SIZE_HINT_RESERVE_LIMIT while the independent loop enforces exact line and byte limits")]
         let capacity = seq
             .size_hint()
             .unwrap_or(0)
             .min(self.line_limit.unwrap_or(SIZE_HINT_RESERVE_LIMIT))
             .min(SIZE_HINT_RESERVE_LIMIT);
-        let mut values = Vec::with_capacity(capacity);
+        let mut values = FieldValueBuf::new();
+        if capacity > 1 {
+            values.reserve(capacity);
+        }
         let mut total_bytes = 0_usize;
         let mut list_budgets = ListBudgets::for_name(self.name);
         while self.line_limit.is_none_or(|limit| values.len() < limit) {
@@ -490,7 +592,7 @@ fn checked_total_bytes<E: serde::de::Error>(total: usize, additional: usize) -> 
     })
 }
 
-fn deserialize_field_values<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<FieldValue>, D::Error> {
+fn deserialize_field_values<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FieldValueBuf, D::Error> {
     deserializer.deserialize_seq(FieldValuesVisitor {
         name: None,
         byte_limit: None,
@@ -517,7 +619,7 @@ fn deserialize_field_values<'de, D: Deserializer<'de>>(deserializer: D) -> Resul
 fn deserialize_field_values_for<'de, D: Deserializer<'de>>(
     name: Option<&'static FieldName>,
     deserializer: D,
-) -> Result<Vec<FieldValue>, D::Error> {
+) -> Result<FieldValueBuf, D::Error> {
     deserializer.deserialize_seq(FieldValuesVisitor {
         name,
         byte_limit: Some(MAX_CUSTOM_FIELD_BYTES),
@@ -568,15 +670,28 @@ impl Serialize for FieldName {
 
 impl<'de> Deserialize<'de> for FieldName {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        if let Ok(name) = Self::try_from_bytes(&value) {
-            return Ok(name);
+        struct FieldNameVisitor;
+
+        impl serde::de::Visitor<'_> for FieldNameVisitor {
+            type Value = FieldName;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an HTTP field name")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                if let Ok(name) = FieldName::try_from_bytes(v) {
+                    return Ok(name);
+                }
+                #[cfg(any(test, feature = "http"))]
+                if let Ok(name) = http::HeaderName::from_lowercase(v.as_bytes()) {
+                    return Ok(FieldName::from(name));
+                }
+                Err(E::custom(crate::InvalidFieldName::new()))
+            }
         }
-        #[cfg(any(test, feature = "http"))]
-        if let Ok(name) = http::HeaderName::from_lowercase(value.as_bytes()) {
-            return Ok(Self::from(name));
-        }
-        Err(D::Error::custom(crate::InvalidFieldName))
+
+        deserializer.deserialize_str(FieldNameVisitor)
     }
 }
 
@@ -600,7 +715,12 @@ impl Serialize for EncodedValues {
 
 impl<'de> Deserialize<'de> for EncodedValues {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserialize_field_values(deserializer).map(Self::from_vec)
+        let mut values = deserialize_field_values(deserializer)?;
+        Ok(match values.len() {
+            0 => Self::new(),
+            1 => Self::single(values.pop().expect("length was checked to be 1")),
+            _ => Self::from_vec(values.into_vec()),
+        })
     }
 }
 
@@ -621,7 +741,7 @@ impl<'de> Deserialize<'de> for EncodedValues {
     any(test, feature = "headers-websocket"),
 ))]
 struct SerdeSource {
-    values: Vec<FieldValue>,
+    values: FieldValueBuf,
 }
 
 #[cfg(any(
@@ -936,8 +1056,9 @@ impl Serialize for AccessControlAllowCredentialsOwned {
 #[cfg(any(test, feature = "headers-cors"))]
 impl Serialize for AccessControlMaxAgeOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let value = FieldValue::from(self.seconds());
-        serialize_field_values(iter::once(value.as_field_value_ref()), serializer)
+        let mut buffer = itoa::Buffer::new();
+        let value = FieldValueRef::new(buffer.format(self.seconds()).as_bytes());
+        serialize_field_values(iter::once(value), serializer)
     }
 }
 
@@ -958,8 +1079,9 @@ impl Serialize for AccessControlRequestMethodOwned {
 #[cfg(any(test, feature = "headers-content-length"))]
 impl Serialize for ContentLengthOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let value = FieldValue::from(self.get());
-        serialize_field_values(iter::once(value.as_field_value_ref()), serializer)
+        let mut buffer = itoa::Buffer::new();
+        let value = FieldValueRef::new(buffer.format(self.get()).as_bytes());
+        serialize_field_values(iter::once(value), serializer)
     }
 }
 

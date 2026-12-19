@@ -70,8 +70,15 @@ fn source<H: Field>(values: &[&str]) -> TestMap {
 fn reject<H: Field>(wire: &str) {
     let source = source::<H>(&[wire]);
     for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
-        assert!(H::view_with(&source, mode).err().is_some(), "{wire}");
-        assert!(H::owned_with(&source, mode).err().is_some(), "{wire}");
+        let view_err = H::view_with(&source, mode).err();
+        let owned_err = H::owned_with(&source, mode).err();
+        assert!(view_err.is_some(), "{wire:?}/{mode:?} must reject view");
+        assert_eq!(view_err, owned_err, "{wire:?}/{mode:?} view/owned error mismatch");
+        assert_eq!(
+            view_err.map(|error| error.header()),
+            Some(H::name()),
+            "{wire:?}/{mode:?} error header mismatch"
+        );
     }
 }
 
@@ -154,7 +161,7 @@ fn cors_only_a_later_line_may_contain_the_first_item() {
         AccessControlRequestHeaders::view(&source)
             .unwrap()
             .unwrap()
-            .iter()
+            .header_names()
             .map(FieldNameView::as_str)
             .collect::<Vec<_>>(),
         ["X-Later"]
@@ -163,7 +170,7 @@ fn cors_only_a_later_line_may_contain_the_first_item() {
         AccessControlRequestHeaders::owned(&source)
             .unwrap()
             .unwrap()
-            .iter()
+            .header_names()
             .map(FieldNameView::as_str)
             .collect::<Vec<_>>(),
         ["X-Later"]
@@ -336,7 +343,7 @@ fn origin_constructor_preserves_long_domain_without_a_port() {
     let domain = format!("{}.{}.{}.{}.", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61));
     let domain = OriginDomainView::new(&domain).unwrap();
     let origin = AccessControlAllowOriginOwned::from_parts(OriginScheme::Https, OriginHost::Domain(domain), None).unwrap();
-    assert_eq!(origin.as_str().unwrap(), format!("https://{}", domain.as_str()));
+    assert_eq!(origin.to_str().unwrap(), format!("https://{}", domain.as_str()));
     assert_eq!(origin.to_string(), format!("https://{}", domain.as_str()));
     let AccessControlAllowOriginKind::Origin(parts) = origin.kind() else {
         panic!("constructed tuple origin");

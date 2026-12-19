@@ -12,8 +12,11 @@ use crate::list;
 use crate::list::{EmptyMembers, ListScan, TokenListScan};
 use crate::range::{RangeMasks, WINDOW};
 
-/// All x86 backends in this module process one 128-bit vector at a time.
+/// Baseline x86 backends process one 128-bit vector at a time.
 const WIDTH: usize = 16;
+
+/// AVX2 backends process one 256-bit vector at a time.
+pub(super) const WIDTH_AVX2: usize = 32;
 
 /// The same width counted in mask lanes.
 const WIDTH_LANES: u32 = 16;
@@ -102,7 +105,27 @@ pub(super) unsafe fn is_token68_sse2(bytes: &[u8]) -> bool {
         // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         offset += WIDTH;
     }
-    crate::scalar::token68_tail(&bytes[offset..], offset != 0)
+    if offset == 0 {
+        return crate::scalar::is_token68(bytes);
+    }
+    if offset == bytes.len() {
+        return true;
+    }
+    let final_offset = bytes.len() - WIDTH;
+    let pointer = bytes.as_ptr().wrapping_add(final_offset).cast();
+    // SAFETY: `offset >= WIDTH` guarantees `bytes.len() >= WIDTH` and this load ends at the slice end.
+    let value = unsafe { _mm_loadu_si128(pointer) };
+    let valid = token68_data_mask(value);
+    if valid == 0xffff {
+        return true;
+    }
+    let equals = _mm_movemask_epi8(_mm_cmpeq_epi8(value, _mm_set1_epi8(b'='.cast_signed())));
+    if equals == 0 {
+        return false;
+    }
+    let first = equals.trailing_zeros() as usize;
+    let expected = (0xffff_i32 << first) & 0xffff;
+    valid | equals == 0xffff && equals == expected
 }
 
 /// # Safety
@@ -248,7 +271,15 @@ pub(super) unsafe fn eq_ignore_ascii_case(left: &[u8], right: &[u8]) -> bool {
         // #[gamma::skip(assign.add_to_mul, stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         offset += WIDTH;
     }
-    crate::scalar::eq_ignore_ascii_case(&left[offset..], &right[offset..])
+    if offset == 0 || offset == left.len() {
+        return crate::scalar::eq_ignore_ascii_case(&left[offset..], &right[offset..]);
+    }
+    let tail = left.len() - WIDTH;
+    // SAFETY: `offset >= WIDTH` guarantees `left.len() == right.len() >= WIDTH`.
+    let left_value = unsafe { _mm_loadu_si128(left.as_ptr().wrapping_add(tail).cast()) };
+    // SAFETY: `right.len() == left.len() >= WIDTH`.
+    let right_value = unsafe { _mm_loadu_si128(right.as_ptr().wrapping_add(tail).cast()) };
+    _mm_movemask_epi8(_mm_cmpeq_epi8(lower(left_value), lower(right_value))) == 0xffff
 }
 
 /// # Safety
@@ -273,7 +304,17 @@ pub(super) unsafe fn find_interesting(bytes: &[u8]) -> Option<usize> {
         // #[gamma::skip(assign.add_to_mul, stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         offset += WIDTH;
     }
-    crate::scalar::find_interesting(&bytes[offset..]).map(|index| offset + index)
+    if offset == 0 || offset == bytes.len() {
+        return crate::scalar::find_interesting(&bytes[offset..]).map(|index| offset + index);
+    }
+    let tail = bytes.len() - WIDTH;
+    // SAFETY: `offset >= WIDTH` guarantees `bytes.len() >= WIDTH`; bytes in `tail..offset` matched nothing.
+    let value = unsafe { _mm_loadu_si128(bytes.as_ptr().wrapping_add(tail).cast()) };
+    let matches = b",;\"\\ \t".iter().fold(_mm_setzero_si128(), |mask, byte| {
+        _mm_or_si128(mask, _mm_cmpeq_epi8(value, _mm_set1_epi8(byte.cast_signed())))
+    });
+    let found = _mm_movemask_epi8(matches);
+    (found != 0).then(|| tail + found.trailing_zeros() as usize)
 }
 
 /// # Safety
@@ -299,7 +340,18 @@ pub(super) unsafe fn find_either(bytes: &[u8], first: u8, second: u8) -> Option<
         // #[gamma::skip(assign.add_to_mul, stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         offset += WIDTH;
     }
-    crate::scalar::find_either(&bytes[offset..], first, second).map(|index| offset + index)
+    if offset == 0 || offset == bytes.len() {
+        return crate::scalar::find_either(&bytes[offset..], first, second).map(|index| offset + index);
+    }
+    let tail = bytes.len() - WIDTH;
+    // SAFETY: `offset >= WIDTH` guarantees `bytes.len() >= WIDTH`; bytes in `tail..offset` matched nothing.
+    let value = unsafe { _mm_loadu_si128(bytes.as_ptr().wrapping_add(tail).cast()) };
+    let matches = _mm_or_si128(
+        _mm_cmpeq_epi8(value, _mm_set1_epi8(first.cast_signed())),
+        _mm_cmpeq_epi8(value, _mm_set1_epi8(second.cast_signed())),
+    );
+    let found = _mm_movemask_epi8(matches);
+    (found != 0).then(|| tail + found.trailing_zeros() as usize)
 }
 
 /// Scans a reference with one nibble-table lookup per lane.
@@ -924,6 +976,8 @@ fn token68_valid_mask_sse42(value: __m128i) -> i32 {
     let ranges_pointer = RANGES.as_ptr().cast();
     // SAFETY: `RANGES` is exactly 16 bytes, so this unaligned load stays in bounds.
     let ranges = unsafe { _mm_loadu_si128(ranges_pointer) };
+    // Use `_SIDD_UNIT_MASK` + `_mm_movemask_epi8` rather than `_SIDD_BIT_MASK` (`imm8 = 0x04`),
+    // which Valgrind's VEX decoder does not support.
     let matched = _mm_cmpistrm::<{ _SIDD_UBYTE_OPS | _SIDD_CMP_RANGES | _SIDD_UNIT_MASK | _SIDD_POSITIVE_POLARITY }>(ranges, value);
     _mm_movemask_epi8(matched)
 }
@@ -981,14 +1035,65 @@ fn simple_uri_reject_mask_sse42(value: __m128i) -> u32 {
     _mm_cvtsi128_si32(rejected).cast_unsigned()
 }
 
+/// Const-derives the SSSE3 `pshufb` low-nibble lookup table for the separator-free
+/// RFC 3986 URI subset (excluding `#`, which is counted separately).
+///
+/// Entry `low` (`0..16`) holds a bitmask of high nibbles `h` (`0..8`) for which
+/// `(h << 4) | low` belongs to `unreserved / sub-delims / ":" / "@" / "/" / "?"`.
+const fn simple_uri_ssse3_low_nibble_words() -> (i64, i64) {
+    let mut table = [0_u8; 16];
+    let mut high = 0_u8;
+    while high < 8 {
+        let mut low = 0_u8;
+        while low < 16 {
+            let byte = (high << 4) | low;
+            let accepted = byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'-' | b'.'
+                        | b'_'
+                        | b'~'
+                        | b'!'
+                        | b'$'
+                        | b'&'
+                        | b'\''
+                        | b'('
+                        | b')'
+                        | b'*'
+                        | b'+'
+                        | b','
+                        | b';'
+                        | b'='
+                        | b':'
+                        | b'@'
+                        | b'/'
+                        | b'?'
+                );
+            if accepted {
+                table[low as usize] |= 1_u8 << high;
+            }
+            low += 1;
+        }
+        high += 1;
+    }
+    let lo = u64::from_le_bytes([table[0], table[1], table[2], table[3], table[4], table[5], table[6], table[7]]);
+    let hi = u64::from_le_bytes([table[8], table[9], table[10], table[11], table[12], table[13], table[14], table[15]]);
+    (hi.cast_signed(), lo.cast_signed())
+}
+
 /// Marks the lanes outside the separator-free URI subset with one nibble-table lookup.
 #[target_feature(enable = "ssse3")]
 fn simple_uri_reject_mask_ssse3(value: __m128i) -> u32 {
-    let low_nibble = _mm_set_epi64x(0x7cd4_5c54_5cfc_fcfc, 0xfcfc_f8fc_f8f8_fcb8_u64.cast_signed());
+    const LOW_NIBBLE_WORDS: (i64, i64) = simple_uri_ssse3_low_nibble_words();
+    // High-nibble selector: maps high nibble `h` in `0..8` to bit `1 << h`,
+    // and maps non-ASCII high nibbles `8..16` to `0` so all bytes >= 0x80 reject.
+    const HIGH_NIBBLE_ASCII: i64 = 0x8040_2010_0804_0201_u64.cast_signed();
+
+    let low_nibble = _mm_set_epi64x(LOW_NIBBLE_WORDS.0, LOW_NIBBLE_WORDS.1);
     let high_nibble = _mm_set_epi64x(
         // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Changing this zero to one sets only bit zero of lookup entry eight; every low_nibble table byte has bit zero clear, so the subsequent AND still rejects these lanes")]
         0,
-        0x8040_2010_0804_0201_u64.cast_signed(),
+        HIGH_NIBBLE_ASCII,
     );
     let low = _mm_and_si128(value, _mm_set1_epi8(0x0f));
     let high = _mm_and_si128(_mm_srli_epi16::<4>(value), _mm_set1_epi8(0x0f));
@@ -1035,9 +1140,541 @@ fn in_range(value: __m128i, start: u8, end: u8) -> __m128i {
     _mm_and_si128(above_start, below_end)
 }
 
+/// High-nibble selector shared by SSSE3 and AVX2 ASCII nibble-LUT scanners:
+/// maps high nibbles `0..8` to bit `1 << h`, and non-ASCII `8..16` to `0`.
+const HIGH_NIBBLE_ASCII_WORD: i64 = 0x8040_2010_0804_0201_u64.cast_signed();
+
+/// Packs a 16-byte low-nibble lookup table into `(hi, lo)` `i64` words for `_mm_set_epi64x`.
+const fn pack_nibble_table(table: [u8; 16]) -> (i64, i64) {
+    let lo = u64::from_le_bytes([table[0], table[1], table[2], table[3], table[4], table[5], table[6], table[7]]);
+    let hi = u64::from_le_bytes([table[8], table[9], table[10], table[11], table[12], table[13], table[14], table[15]]);
+    (hi.cast_signed(), lo.cast_signed())
+}
+
+/// Const-derives the low-nibble lookup table for RFC 9110 `tchar` (`token`) bytes.
+const fn token_nibble_lut_words() -> (i64, i64) {
+    let mut table = [0_u8; 16];
+    let mut high = 0_u8;
+    while high < 8 {
+        let mut low = 0_u8;
+        while low < 16 {
+            let byte = (high << 4) | low;
+            let accepted = byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+                );
+            if accepted {
+                table[low as usize] |= 1_u8 << high;
+            }
+            low += 1;
+        }
+        high += 1;
+    }
+    pack_nibble_table(table)
+}
+
+/// Const-derives the low-nibble lookup table for `,;"\ \t`.
+const fn interesting_nibble_lut_words() -> (i64, i64) {
+    let mut table = [0_u8; 16];
+    let mut high = 0_u8;
+    while high < 8 {
+        let mut low = 0_u8;
+        while low < 16 {
+            let byte = (high << 4) | low;
+            if matches!(byte, b',' | b';' | b'"' | b'\\' | b' ' | b'\t') {
+                table[low as usize] |= 1_u8 << high;
+            }
+            low += 1;
+        }
+        high += 1;
+    }
+    pack_nibble_table(table)
+}
+
+/// Const-derives the low-nibble lookup table for standard base64 alphabet bytes.
+const fn base64_nibble_lut_words() -> (i64, i64) {
+    let mut table = [0_u8; 16];
+    let mut high = 0_u8;
+    while high < 8 {
+        let mut low = 0_u8;
+        while low < 16 {
+            let byte = (high << 4) | low;
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/') {
+                table[low as usize] |= 1_u8 << high;
+            }
+            low += 1;
+        }
+        high += 1;
+    }
+    pack_nibble_table(table)
+}
+
+/// Classifies 16 lanes against an ASCII nibble LUT; returns a 16-bit reject mask.
+#[target_feature(enable = "ssse3")]
+#[inline]
+fn nibble_reject_mask_ssse3(value: __m128i, low_lut: __m128i, high_lut: __m128i) -> u32 {
+    let low = _mm_and_si128(value, _mm_set1_epi8(0x0f));
+    let high = _mm_and_si128(_mm_srli_epi16::<4>(value), _mm_set1_epi8(0x0f));
+    let accepted = _mm_and_si128(_mm_shuffle_epi8(low_lut, low), _mm_shuffle_epi8(high_lut, high));
+    _mm_movemask_epi8(_mm_cmpeq_epi8(accepted, _mm_setzero_si128())).cast_unsigned() & 0xffff
+}
+
+/// Classifies 32 lanes against an ASCII nibble LUT; returns a 32-bit reject mask.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn nibble_reject_mask_avx2(value: __m256i, low_lut: __m256i, high_lut: __m256i) -> u32 {
+    let low = _mm256_and_si256(value, _mm256_set1_epi8(0x0f));
+    let high = _mm256_and_si256(_mm256_srli_epi16::<4>(value), _mm256_set1_epi8(0x0f));
+    let accepted = _mm256_and_si256(_mm256_shuffle_epi8(low_lut, low), _mm256_shuffle_epi8(high_lut, high));
+    _mm256_movemask_epi8(_mm256_cmpeq_epi8(accepted, _mm256_setzero_si256())).cast_unsigned()
+}
+
+/// # Safety
+///
+/// The processor must support SSSE3.
+#[target_feature(enable = "ssse3")]
+pub(super) unsafe fn is_token_ssse3(bytes: &[u8]) -> bool {
+    const LOW_WORDS: (i64, i64) = token_nibble_lut_words();
+
+    if bytes.is_empty() {
+        return false;
+    }
+    let low_lut = _mm_set_epi64x(LOW_WORDS.0, LOW_WORDS.1);
+    let high_lut = _mm_set_epi64x(0, HIGH_NIBBLE_ASCII_WORD);
+    let mut offset = 0;
+    while offset + WIDTH <= bytes.len() {
+        let pointer = bytes.as_ptr().wrapping_add(offset).cast();
+        // SAFETY: `offset + WIDTH <= bytes.len()` permits this unaligned 16-byte load.
+        let value = unsafe { _mm_loadu_si128(pointer) };
+        if nibble_reject_mask_ssse3(value, low_lut, high_lut) != 0 {
+            return false;
+        }
+        offset += WIDTH;
+    }
+    if offset == 0 || offset == bytes.len() {
+        return crate::scalar::all_token_bytes(&bytes[offset..]);
+    }
+    let pointer = bytes.as_ptr().wrapping_add(bytes.len() - WIDTH).cast();
+    // SAFETY: `offset >= WIDTH` guarantees `bytes.len() >= WIDTH`.
+    nibble_reject_mask_ssse3(unsafe { _mm_loadu_si128(pointer) }, low_lut, high_lut) == 0
+}
+
+/// # Safety
+///
+/// The processor must support SSSE3.
+#[target_feature(enable = "ssse3")]
+pub(super) unsafe fn find_interesting_ssse3(bytes: &[u8]) -> Option<usize> {
+    const LOW_WORDS: (i64, i64) = interesting_nibble_lut_words();
+
+    let low_lut = _mm_set_epi64x(LOW_WORDS.0, LOW_WORDS.1);
+    let high_lut = _mm_set_epi64x(0, HIGH_NIBBLE_ASCII_WORD);
+    let mut offset = 0;
+    while offset + WIDTH <= bytes.len() {
+        let pointer = bytes.as_ptr().wrapping_add(offset).cast();
+        // SAFETY: `offset + WIDTH <= bytes.len()` permits this unaligned 16-byte load.
+        let value = unsafe { _mm_loadu_si128(pointer) };
+        let found = !nibble_reject_mask_ssse3(value, low_lut, high_lut) & 0xffff;
+        if found != 0 {
+            return Some(offset + found.trailing_zeros() as usize);
+        }
+        offset += WIDTH;
+    }
+    if offset == 0 || offset == bytes.len() {
+        return crate::scalar::find_interesting(&bytes[offset..]).map(|index| offset + index);
+    }
+    let tail = bytes.len() - WIDTH;
+    // SAFETY: `offset >= WIDTH` guarantees `bytes.len() >= WIDTH`; bytes in `tail..offset` matched nothing.
+    let value = unsafe { _mm_loadu_si128(bytes.as_ptr().wrapping_add(tail).cast()) };
+    let found = !nibble_reject_mask_ssse3(value, low_lut, high_lut) & 0xffff;
+    (found != 0).then(|| tail + found.trailing_zeros() as usize)
+}
+
+/// # Safety
+///
+/// The processor must support AVX2, and `bytes.len()` must be at least `WIDTH_AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn is_token_avx2(bytes: &[u8]) -> bool {
+    const LOW_WORDS: (i64, i64) = token_nibble_lut_words();
+
+    let low_lut = _mm256_broadcastsi128_si256(_mm_set_epi64x(LOW_WORDS.0, LOW_WORDS.1));
+    let high_lut = _mm256_broadcastsi128_si256(_mm_set_epi64x(0, HIGH_NIBBLE_ASCII_WORD));
+    let mut offset = 0;
+    while offset + WIDTH_AVX2 <= bytes.len() {
+        let pointer = bytes.as_ptr().wrapping_add(offset).cast();
+        // SAFETY: `offset + WIDTH_AVX2 <= bytes.len()` permits this unaligned 32-byte load.
+        let value = unsafe { _mm256_loadu_si256(pointer) };
+        if nibble_reject_mask_avx2(value, low_lut, high_lut) != 0 {
+            return false;
+        }
+        offset += WIDTH_AVX2;
+    }
+    if offset == bytes.len() {
+        return true;
+    }
+    let pointer = bytes.as_ptr().wrapping_add(bytes.len() - WIDTH_AVX2).cast();
+    // SAFETY: caller guarantees `bytes.len() >= WIDTH_AVX2`.
+    nibble_reject_mask_avx2(unsafe { _mm256_loadu_si256(pointer) }, low_lut, high_lut) == 0
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+fn field_value_valid_avx2(value: __m256i) -> bool {
+    let ascii = _mm256_cmpgt_epi8(value, _mm256_set1_epi8(-1));
+    let control = _mm256_and_si256(ascii, _mm256_cmpgt_epi8(_mm256_set1_epi8(0x20), value));
+    let invalid_control = _mm256_andnot_si256(_mm256_cmpeq_epi8(value, _mm256_set1_epi8(9)), control);
+    let del = _mm256_cmpeq_epi8(value, _mm256_set1_epi8(0x7f));
+    _mm256_movemask_epi8(_mm256_or_si256(invalid_control, del)) == 0
+}
+
+/// # Safety
+///
+/// The processor must support AVX2, and `bytes.len()` must be at least `WIDTH_AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn is_field_value_avx2(bytes: &[u8]) -> bool {
+    let mut offset = 0;
+    while offset + WIDTH_AVX2 <= bytes.len() {
+        let pointer = bytes.as_ptr().wrapping_add(offset).cast();
+        // SAFETY: `offset + WIDTH_AVX2 <= bytes.len()` permits this unaligned 32-byte load.
+        let value = unsafe { _mm256_loadu_si256(pointer) };
+        if !field_value_valid_avx2(value) {
+            return false;
+        }
+        offset += WIDTH_AVX2;
+    }
+    if offset == bytes.len() {
+        return true;
+    }
+    let pointer = bytes.as_ptr().wrapping_add(bytes.len() - WIDTH_AVX2).cast();
+    // SAFETY: caller guarantees `bytes.len() >= WIDTH_AVX2`.
+    field_value_valid_avx2(unsafe { _mm256_loadu_si256(pointer) })
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+fn lower_avx2(value: __m256i) -> __m256i {
+    let above_start = _mm256_cmpgt_epi8(value, _mm256_set1_epi8((b'A' - 1).cast_signed()));
+    let below_end = _mm256_cmpgt_epi8(_mm256_set1_epi8((b'Z' + 1).cast_signed()), value);
+    let upper = _mm256_and_si256(above_start, below_end);
+    _mm256_or_si256(value, _mm256_and_si256(upper, _mm256_set1_epi8(0x20)))
+}
+
+/// # Safety
+///
+/// The processor must support AVX2, `right.len()` must equal `left.len()`, and
+/// `left.len()` must be at least `WIDTH_AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn eq_ignore_ascii_case_avx2(left: &[u8], right: &[u8]) -> bool {
+    let mut offset = 0;
+    while offset + WIDTH_AVX2 <= left.len() {
+        // SAFETY: equal lengths and loop bound guarantee 32 readable bytes at `offset`.
+        let left_value = unsafe { _mm256_loadu_si256(left.as_ptr().wrapping_add(offset).cast()) };
+        // SAFETY: equal lengths and loop bound guarantee 32 readable bytes at `offset`.
+        let right_value = unsafe { _mm256_loadu_si256(right.as_ptr().wrapping_add(offset).cast()) };
+        if _mm256_movemask_epi8(_mm256_cmpeq_epi8(lower_avx2(left_value), lower_avx2(right_value))) != -1 {
+            return false;
+        }
+        offset += WIDTH_AVX2;
+    }
+    if offset == left.len() {
+        return true;
+    }
+    let tail = left.len() - WIDTH_AVX2;
+    // SAFETY: caller guarantees `left.len() == right.len() >= WIDTH_AVX2`.
+    let left_value = unsafe { _mm256_loadu_si256(left.as_ptr().wrapping_add(tail).cast()) };
+    // SAFETY: caller guarantees `right.len() == left.len() >= WIDTH_AVX2`.
+    let right_value = unsafe { _mm256_loadu_si256(right.as_ptr().wrapping_add(tail).cast()) };
+    _mm256_movemask_epi8(_mm256_cmpeq_epi8(lower_avx2(left_value), lower_avx2(right_value))) == -1
+}
+
+/// # Safety
+///
+/// The processor must support AVX2, and `bytes.len()` must be at least `WIDTH_AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn find_either_avx2(bytes: &[u8], first: u8, second: u8) -> Option<usize> {
+    let first_vec = _mm256_set1_epi8(first.cast_signed());
+    let second_vec = _mm256_set1_epi8(second.cast_signed());
+    let mut offset = 0;
+    while offset + WIDTH_AVX2 <= bytes.len() {
+        let pointer = bytes.as_ptr().wrapping_add(offset).cast();
+        // SAFETY: `offset + WIDTH_AVX2 <= bytes.len()` permits this unaligned 32-byte load.
+        let value = unsafe { _mm256_loadu_si256(pointer) };
+        let matches = _mm256_or_si256(_mm256_cmpeq_epi8(value, first_vec), _mm256_cmpeq_epi8(value, second_vec));
+        let found = _mm256_movemask_epi8(matches).cast_unsigned();
+        if found != 0 {
+            return Some(offset + found.trailing_zeros() as usize);
+        }
+        offset += WIDTH_AVX2;
+    }
+    if offset == bytes.len() {
+        return None;
+    }
+    let tail = bytes.len() - WIDTH_AVX2;
+    // SAFETY: caller guarantees `bytes.len() >= WIDTH_AVX2`; bytes in `tail..offset` matched nothing.
+    let value = unsafe { _mm256_loadu_si256(bytes.as_ptr().wrapping_add(tail).cast()) };
+    let matches = _mm256_or_si256(_mm256_cmpeq_epi8(value, first_vec), _mm256_cmpeq_epi8(value, second_vec));
+    let found = _mm256_movemask_epi8(matches).cast_unsigned();
+    (found != 0).then(|| tail + found.trailing_zeros() as usize)
+}
+
+/// # Safety
+///
+/// The processor must support AVX2, and `bytes.len()` must be at least `WIDTH_AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn find_interesting_avx2(bytes: &[u8]) -> Option<usize> {
+    const LOW_WORDS: (i64, i64) = interesting_nibble_lut_words();
+
+    let low_lut = _mm256_broadcastsi128_si256(_mm_set_epi64x(LOW_WORDS.0, LOW_WORDS.1));
+    let high_lut = _mm256_broadcastsi128_si256(_mm_set_epi64x(0, HIGH_NIBBLE_ASCII_WORD));
+    let mut offset = 0;
+    while offset + WIDTH_AVX2 <= bytes.len() {
+        let pointer = bytes.as_ptr().wrapping_add(offset).cast();
+        // SAFETY: `offset + WIDTH_AVX2 <= bytes.len()` permits this unaligned 32-byte load.
+        let value = unsafe { _mm256_loadu_si256(pointer) };
+        let found = !nibble_reject_mask_avx2(value, low_lut, high_lut);
+        if found != 0 {
+            return Some(offset + found.trailing_zeros() as usize);
+        }
+        offset += WIDTH_AVX2;
+    }
+    if offset == bytes.len() {
+        return None;
+    }
+    let tail = bytes.len() - WIDTH_AVX2;
+    // SAFETY: caller guarantees `bytes.len() >= WIDTH_AVX2`; bytes in `tail..offset` matched nothing.
+    let value = unsafe { _mm256_loadu_si256(bytes.as_ptr().wrapping_add(tail).cast()) };
+    let found = !nibble_reject_mask_avx2(value, low_lut, high_lut);
+    (found != 0).then(|| tail + found.trailing_zeros() as usize)
+}
+
+/// # Safety
+///
+/// The processor must support AVX2, and `bytes.len()` must be at least `WIDTH_AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn all_base64_alphabet_avx2(bytes: &[u8]) -> bool {
+    const LOW_WORDS: (i64, i64) = base64_nibble_lut_words();
+
+    let low_lut = _mm256_broadcastsi128_si256(_mm_set_epi64x(LOW_WORDS.0, LOW_WORDS.1));
+    let high_lut = _mm256_broadcastsi128_si256(_mm_set_epi64x(0, HIGH_NIBBLE_ASCII_WORD));
+    let mut offset = 0;
+    while offset + WIDTH_AVX2 <= bytes.len() {
+        let pointer = bytes.as_ptr().wrapping_add(offset).cast();
+        // SAFETY: `offset + WIDTH_AVX2 <= bytes.len()` permits this unaligned 32-byte load.
+        let value = unsafe { _mm256_loadu_si256(pointer) };
+        if nibble_reject_mask_avx2(value, low_lut, high_lut) != 0 {
+            return false;
+        }
+        offset += WIDTH_AVX2;
+    }
+    if offset == bytes.len() {
+        return true;
+    }
+    let pointer = bytes.as_ptr().wrapping_add(bytes.len() - WIDTH_AVX2).cast();
+    // SAFETY: caller guarantees `bytes.len() >= WIDTH_AVX2`.
+    nibble_reject_mask_avx2(unsafe { _mm256_loadu_si256(pointer) }, low_lut, high_lut) == 0
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+fn fragment_count_avx2(value: __m256i, rejects: u32) -> Option<u32> {
+    let hashes = _mm256_movemask_epi8(_mm256_cmpeq_epi8(value, _mm256_set1_epi8(b'#'.cast_signed()))).cast_unsigned() & rejects;
+    (rejects & !hashes == 0).then(|| hashes.count_ones())
+}
+
+/// # Safety
+///
+/// The processor must support AVX2, and `bytes.len()` must be at least `WIDTH_AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn is_simple_uri_tail_avx2(bytes: &[u8]) -> bool {
+    const LOW_WORDS: (i64, i64) = simple_uri_ssse3_low_nibble_words();
+
+    let low_lut = _mm256_broadcastsi128_si256(_mm_set_epi64x(LOW_WORDS.0, LOW_WORDS.1));
+    let high_lut = _mm256_broadcastsi128_si256(_mm_set_epi64x(0, HIGH_NIBBLE_ASCII_WORD));
+    let mut offset = 0;
+    let mut hashes = 0_u32;
+    while offset + WIDTH_AVX2 <= bytes.len() {
+        let pointer = bytes.as_ptr().wrapping_add(offset).cast();
+        // SAFETY: `offset + WIDTH_AVX2 <= bytes.len()` permits this unaligned 32-byte load.
+        let value = unsafe { _mm256_loadu_si256(pointer) };
+        let rejects = nibble_reject_mask_avx2(value, low_lut, high_lut);
+        if rejects != 0 {
+            let Some(count) = fragment_count_avx2(value, rejects) else {
+                return false;
+            };
+            hashes += count;
+            if hashes > 1 {
+                return false;
+            }
+        }
+        offset += WIDTH_AVX2;
+    }
+    if offset == bytes.len() {
+        return true;
+    }
+    let final_offset = bytes.len() - WIDTH_AVX2;
+    let pointer = bytes.as_ptr().wrapping_add(final_offset).cast();
+    // SAFETY: caller guarantees `bytes.len() >= WIDTH_AVX2`.
+    let value = unsafe { _mm256_loadu_si256(pointer) };
+    let repeated = (1_u32 << (offset - final_offset)) - 1;
+    let rejects = nibble_reject_mask_avx2(value, low_lut, high_lut) & !repeated;
+    if rejects == 0 {
+        return true;
+    }
+    let Some(count) = fragment_count_avx2(value, rejects) else {
+        return false;
+    };
+    hashes + count <= 1
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    #[test]
+    fn nibble_lut_builders_match_scalar_predicates() {
+        fn unpack((hi, lo): (i64, i64)) -> [u8; 16] {
+            let mut table = [0_u8; 16];
+            table[..8].copy_from_slice(&lo.cast_unsigned().to_le_bytes());
+            table[8..].copy_from_slice(&hi.cast_unsigned().to_le_bytes());
+            table
+        }
+        fn accepts(table: &[u8; 16], byte: u8) -> bool {
+            let high = byte >> 4;
+            high < 8 && (table[(byte & 0x0f) as usize] & (1_u8 << high)) != 0
+        }
+
+        let uri = unpack(super::simple_uri_ssse3_low_nibble_words());
+        let token = unpack(super::token_nibble_lut_words());
+        let interesting = unpack(super::interesting_nibble_lut_words());
+        let base64 = unpack(super::base64_nibble_lut_words());
+
+        for byte in 0..=u8::MAX {
+            assert_eq!(
+                accepts(&uri, byte),
+                byte != b'#' && crate::uri::simple_uri_tail(&[byte], 0),
+                "uri {byte:#04x}"
+            );
+            assert_eq!(accepts(&token, byte), crate::scalar::is_token(&[byte]), "token {byte:#04x}");
+            assert_eq!(
+                accepts(&interesting, byte),
+                crate::scalar::find_interesting(&[byte]).is_some(),
+                "interesting {byte:#04x}"
+            );
+            assert_eq!(
+                accepts(&base64, byte),
+                crate::base64::all_base64_alphabet(&[byte]),
+                "base64 {byte:#04x}"
+            );
+        }
+    }
+
+    #[test]
+    fn ssse3_and_avx2_kernels_match_scalar_for_all_bytes_and_tails() {
+        let sample_bytes: Vec<u8> = if cfg!(miri) {
+            vec![
+                0, b'\t', b'\n', b' ', b'!', b'"', b'#', b'+', b',', b'/', b'0', b':', b';', b'=', b'A', b'\\', b'a', b'~', 0x7f, 0x80,
+                0xff,
+            ]
+        } else {
+            (0..=u8::MAX).collect()
+        };
+        let ssse3_lens: &[usize] = if cfg!(miri) { &[16, 17, 33] } else { &[16, 17, 31, 32, 33] };
+        let avx2_lens: &[usize] = if cfg!(miri) { &[32, 33, 65] } else { &[32, 33, 47, 63, 64, 65] };
+
+        if std::is_x86_feature_detected!("ssse3") {
+            macro_rules! ssse3 {
+                ($call:expr) => {{
+                    // SAFETY: SSSE3 support was checked above.
+                    unsafe { $call }
+                }};
+            }
+            assert!(!ssse3!(super::is_token_ssse3(b"")));
+            assert!(ssse3!(super::is_token_ssse3(b"token")));
+            for &len in ssse3_lens {
+                let mut buf = vec![b'a'; len];
+                assert!(ssse3!(super::is_token_ssse3(&buf)));
+                assert_eq!(ssse3!(super::find_interesting_ssse3(&buf)), None);
+                for &byte in &sample_bytes {
+                    buf[len - 1] = byte;
+                    assert_eq!(
+                        ssse3!(super::is_token_ssse3(&buf)),
+                        crate::scalar::is_token(&buf),
+                        "token {len}/{byte}"
+                    );
+                    assert_eq!(
+                        ssse3!(super::find_interesting_ssse3(&buf)),
+                        crate::scalar::find_interesting(&buf),
+                        "interesting {len}/{byte}"
+                    );
+                }
+            }
+        }
+        if std::is_x86_feature_detected!("avx2") {
+            macro_rules! avx2 {
+                ($call:expr) => {{
+                    // SAFETY: AVX2 support was checked above and every slice has at least 32 bytes.
+                    unsafe { $call }
+                }};
+            }
+            for &len in avx2_lens {
+                let mut buf = vec![b'a'; len];
+                let mut upper = vec![b'A'; len];
+                assert!(avx2!(super::is_token_avx2(&buf)));
+                assert!(avx2!(super::is_field_value_avx2(&buf)));
+                assert!(avx2!(super::eq_ignore_ascii_case_avx2(&buf, &upper)));
+                assert_eq!(avx2!(super::find_either_avx2(&buf, b':', b';')), None);
+                assert_eq!(avx2!(super::find_interesting_avx2(&buf)), None);
+                assert!(avx2!(super::all_base64_alphabet_avx2(&buf)));
+                assert!(avx2!(super::is_simple_uri_tail_avx2(&buf)));
+                for &byte in &sample_bytes {
+                    buf[len - 1] = byte;
+                    upper[len - 1] = byte.to_ascii_uppercase();
+                    assert_eq!(
+                        avx2!(super::is_token_avx2(&buf)),
+                        crate::scalar::is_token(&buf),
+                        "avx2 token {len}/{byte}"
+                    );
+                    assert_eq!(
+                        avx2!(super::is_field_value_avx2(&buf)),
+                        crate::scalar::is_field_value(&buf),
+                        "avx2 fv {len}/{byte}"
+                    );
+                    assert_eq!(
+                        avx2!(super::eq_ignore_ascii_case_avx2(&buf, &upper)),
+                        crate::scalar::eq_ignore_ascii_case(&buf, &upper),
+                        "avx2 eq {len}/{byte}"
+                    );
+                    assert_eq!(
+                        avx2!(super::find_either_avx2(&buf, b':', b';')),
+                        crate::scalar::find_either(&buf, b':', b';'),
+                        "avx2 either {len}/{byte}"
+                    );
+                    assert_eq!(
+                        avx2!(super::find_interesting_avx2(&buf)),
+                        crate::scalar::find_interesting(&buf),
+                        "avx2 interesting {len}/{byte}"
+                    );
+                    assert_eq!(
+                        avx2!(super::all_base64_alphabet_avx2(&buf)),
+                        crate::base64::all_base64_alphabet(&buf),
+                        "avx2 base64 {len}/{byte}"
+                    );
+                    assert_eq!(
+                        avx2!(super::is_simple_uri_tail_avx2(&buf)),
+                        crate::uri::simple_uri_tail(&buf, 0),
+                        "avx2 uri {len}/{byte}"
+                    );
+                }
+                // Verify two `#` fragments across block and overlap boundaries reject.
+                buf.fill(b'a');
+                buf[0] = b'#';
+                buf[len - 1] = b'#';
+                assert!(!avx2!(super::is_simple_uri_tail_avx2(&buf)));
+                buf[0] = b'a';
+                assert!(avx2!(super::is_simple_uri_tail_avx2(&buf)));
+            }
+        }
+    }
+
     #[test]
     fn sse2_short_token68_tail_stays_inside_its_slice() {
         #[cfg(target_arch = "x86")]
@@ -1358,6 +1995,16 @@ mod tests {
                 // SAFETY: runtime detection above establishes SSE2 support.
                 let interesting = unsafe { find_interesting(left) };
                 assert_eq!(interesting, crate::scalar::find_interesting(left));
+                let first = right.first().copied().unwrap_or(b',');
+                let second = right.get(1).copied().unwrap_or(b';');
+                // SAFETY: runtime detection above establishes SSE2 support.
+                let found_either = unsafe { find_either(left, first, second) };
+                assert_eq!(found_either, crate::scalar::find_either(left, first, second));
+                if let Some(window) = left.get(..crate::range::WINDOW).and_then(|slice| slice.try_into().ok()) {
+                    // SAFETY: runtime detection above establishes SSE2 support.
+                    let masks = unsafe { range_masks(window) };
+                    assert_eq!(masks, crate::range::RangeMasks::scalar(window));
+                }
                 if left.len() >= WIDTH {
                     let expected = crate::base64::all_base64_alphabet(left);
                     assert_eq!(

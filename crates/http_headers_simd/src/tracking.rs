@@ -1,11 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Process-wide allocation accounting for the workspace performance scripts.
+//! Process-wide allocation accounting for workspace benchmarks.
 //!
-//! This module exists so allocation claims in `docs/PERF.md` can be measured
-//! without any project-authored `unsafe` outside this crate. It is compiled
-//! only under the `benchmarking` feature and is never part of a normal build.
+//! Compiled under the `benchmarking` feature for measurement binaries.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint;
@@ -43,21 +41,32 @@ impl Drop for CounterGuard {
 }
 
 fn lock_counters() -> CounterGuard {
+    #[cfg(test)]
+    tests::LOCK_ACQUISITIONS.set(tests::LOCK_ACQUISITIONS.get() + 1);
     lock_counters_with_attempt_hook(|_| {})
 }
 
 fn lock_counters_with_attempt_hook(mut after_attempt: impl FnMut(bool)) -> CounterGuard {
+    lock_counters_inner(
+        || {
+            COUNTERS
+                .locked
+                .compare_exchange_weak(
+                    // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
+                    false,
+                    true,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+        },
+        &mut after_attempt,
+    )
+}
+
+fn lock_counters_inner(mut try_acquire: impl FnMut() -> bool, after_attempt: &mut impl FnMut(bool)) -> CounterGuard {
     loop {
-        let acquired = COUNTERS
-            .locked
-            .compare_exchange_weak(
-                // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-                false,
-                true,
-                Ordering::Acquire,
-                Ordering::Relaxed,
-            )
-            .is_ok();
+        let acquired = try_acquire();
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         after_attempt(acquired);
         if
@@ -315,6 +324,7 @@ mod tests {
 
     std::thread_local! {
         pub(super) static REALLOCATION_SIZE: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
+        pub(super) static LOCK_ACQUISITIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
 
     #[test]
@@ -528,7 +538,18 @@ mod tests {
 
     #[test]
     fn counter_lock_waits_until_the_current_guard_is_released() {
+        use std::sync::atomic::Ordering;
+
+        struct UnlockOnDrop;
+        impl Drop for UnlockOnDrop {
+            fn drop(&mut self) {
+                super::COUNTERS.locked.store(false, Ordering::Release);
+            }
+        }
+
+        const MAX_POST_UNLOCK_ATTEMPTS: usize = 64;
         let _serial = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _cleanup = UnlockOnDrop;
         let guard = lock_counters();
         let (attempted_send, attempted_receive) = mpsc::sync_channel(0);
         let (resume_send, resume_receive) = mpsc::sync_channel(0);
@@ -536,11 +557,17 @@ mod tests {
 
         thread::scope(|scope| {
             let waiter = scope.spawn(move || {
+                let mut attempts = 0;
                 let waiter_guard = lock_counters_with_attempt_hook(|acquired| {
-                    attempted_send.send(acquired).unwrap();
-                    resume_receive.recv().unwrap();
+                    attempts += 1;
+                    let _ = attempted_send.send(acquired);
+                    let _ = resume_receive.recv();
+                    assert!(
+                        attempts <= MAX_POST_UNLOCK_ATTEMPTS,
+                        "waiter exceeded bounded retry budget while counter lock remained held"
+                    );
                 });
-                acquired_send.send(()).unwrap();
+                let _ = acquired_send.send(());
                 drop(waiter_guard);
             });
 
@@ -550,10 +577,16 @@ mod tests {
 
             // Weak compare-exchange can fail spuriously after the guard is released.
             let mut acquired = acquired_while_locked;
-            while !acquired {
+            let mut attempts = 0;
+            while !acquired && attempts < MAX_POST_UNLOCK_ATTEMPTS {
+                attempts += 1;
                 resume_send.send(()).unwrap();
                 acquired = attempted_receive.recv().unwrap();
             }
+            assert!(
+                acquired,
+                "counter lock was not acquired within {MAX_POST_UNLOCK_ATTEMPTS} attempts after unlock"
+            );
             let completed_before_resume = acquired_receive.try_recv();
             resume_send.send(()).unwrap();
             acquired_receive.recv().unwrap();
@@ -563,5 +596,79 @@ mod tests {
             assert_eq!(completed_while_locked, Err(TryRecvError::Empty));
             assert_eq!(completed_before_resume, Err(TryRecvError::Empty));
         });
+    }
+
+    #[test]
+    fn counter_lock_retries_after_spurious_post_unlock_cas_failure() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut simulated_cas_calls = 0_usize;
+        let mut hook_outcomes = std::vec::Vec::new();
+        let guard = super::lock_counters_inner(
+            || {
+                simulated_cas_calls += 1;
+                // First attempt simulates a spurious weak-CAS failure even while unlocked.
+                if simulated_cas_calls == 1 {
+                    return false;
+                }
+                super::COUNTERS
+                    .locked
+                    .compare_exchange_weak(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::Acquire,
+                        std::sync::atomic::Ordering::Relaxed,
+                    )
+                    .is_ok()
+            },
+            &mut |acquired| hook_outcomes.push(acquired),
+        );
+        drop(guard);
+        assert_eq!(hook_outcomes.first(), Some(&false));
+        assert_eq!(hook_outcomes.last(), Some(&true));
+        assert!(simulated_cas_calls >= 2);
+    }
+
+    #[test]
+    fn all_five_counter_operations_acquire_counter_lock() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let allocator = TrackingAllocator::new();
+        let layout = Layout::from_size_align(32, 8).unwrap();
+
+        // 1. record() via alloc()
+        let before = LOCK_ACQUISITIONS.get();
+        // SAFETY: valid non-zero layout.
+        let pointer = unsafe { allocator.alloc(layout) };
+        assert!(!pointer.is_null());
+        assert_eq!(LOCK_ACQUISITIONS.get(), before + 1, "record must acquire counter lock");
+
+        // 2. allocation_stats()
+        let before = LOCK_ACQUISITIONS.get();
+        let _stats = allocation_stats();
+        assert_eq!(LOCK_ACQUISITIONS.get(), before + 1, "allocation_stats must acquire counter lock");
+
+        // 3. reset_peak_live_bytes()
+        let before = LOCK_ACQUISITIONS.get();
+        reset_peak_live_bytes();
+        assert_eq!(
+            LOCK_ACQUISITIONS.get(),
+            before + 1,
+            "reset_peak_live_bytes must acquire counter lock"
+        );
+
+        // 4. record_reallocation() shrink path
+        let before = LOCK_ACQUISITIONS.get();
+        let mut dummy = 0_u8;
+        let _ = record_reallocation(ptr::from_mut(&mut dummy), 32, 8);
+        assert_eq!(
+            LOCK_ACQUISITIONS.get(),
+            before + 1,
+            "record_reallocation shrink must acquire counter lock"
+        );
+
+        // 5. dealloc()
+        let before = LOCK_ACQUISITIONS.get();
+        // SAFETY: pointer was returned by `allocator.alloc(layout)` above.
+        unsafe { allocator.dealloc(pointer, layout) };
+        assert_eq!(LOCK_ACQUISITIONS.get(), before + 1, "dealloc must acquire counter lock");
     }
 }

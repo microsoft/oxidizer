@@ -20,7 +20,7 @@ fn map(name: &'static str, values: &'static [&'static str]) -> HeaderMap {
     let mut map = HeaderMap::with_capacity(values.len());
     let name = HeaderName::from_static(name);
     for value in values {
-        map.append(&name, HeaderValue::from_static(value));
+        map.append(&name, HeaderValue::from_bytes(value.as_bytes()).expect("valid fixture value"));
     }
     map
 }
@@ -94,8 +94,18 @@ fn etag() -> ETagOwned {
     ETagOwned::weak("0123456789abcdefghijklmnopqrstuvwxyz").expect("valid entity tag")
 }
 
-fn sixteen_tags() -> impl Iterator<Item = ETagOwned> {
-    (0..16).map(|index| ETagOwned::strong(format!("revision-{index}")).expect("valid entity tag"))
+fn cors_many_values() -> Vec<FieldValue> {
+    cors_many_map()
+        .get_all("access-control-allow-headers")
+        .iter()
+        .map(FieldValue::from)
+        .collect()
+}
+
+fn sixteen_tags_vec() -> Vec<ETagOwned> {
+    (0..16)
+        .map(|index| ETagOwned::strong(format!("revision-{index}")).expect("valid entity tag"))
+        .collect()
 }
 
 #[metabench::benchmark(ACCEPT_RANGES_OWNED_MULTILINE, GROUP, "accept_ranges_owned_multiline", gungraun_setup = accept_ranges_map)]
@@ -138,16 +148,18 @@ fn cors_singleton_conversion() -> AccessControlAllowHeadersOwned {
     AccessControlAllowHeadersOwned::try_from(black_box(FieldValue::from_static("x-custom-header"))).expect("valid CORS list")
 }
 
-#[metabench::benchmark(CORS_OWNED_16_LINES, GROUP, "cors_owned_16_lines", gungraun_setup = cors_many_map)]
-fn cors_owned_16_lines(map: &'static HeaderMap) -> usize {
-    AccessControlAllowHeadersOwned::from_field_values(map.get_all("access-control-allow-headers").iter().map(FieldValue::from).collect())
-        .expect("valid CORS list")
-        .len()
+#[metabench::benchmark(CORS_OWNED_16_LINES, GROUP, "cors_owned_16_lines", gungraun_setup = cors_many_values)]
+fn cors_owned_16_lines(values: Vec<FieldValue>) -> usize {
+    black_box(
+        AccessControlAllowHeadersOwned::from_field_values(black_box(values))
+            .expect("valid CORS list")
+            .len(),
+    )
 }
 
-#[metabench::benchmark(CONDITIONAL_OWNED_16_TAGS, GROUP, "conditional_owned_16_tags")]
-fn conditional_owned_16_tags() -> usize {
-    IfNoneMatchOwned::from_tags(sixteen_tags()).expect("valid tags").tags().count()
+#[metabench::benchmark(CONDITIONAL_OWNED_16_TAGS, GROUP, "conditional_owned_16_tags", gungraun_setup = sixteen_tags_vec)]
+fn conditional_owned_16_tags(tags: Vec<ETagOwned>) -> usize {
+    black_box(IfNoneMatchOwned::from_tags(black_box(tags)).expect("valid tags").tags().count())
 }
 
 #[metabench::benchmark(CORS_IPV6_ORIGIN, GROUP, "cors_ipv6_origin")]
@@ -205,6 +217,26 @@ fn etag_opaque_read(value: ETagOwned) -> (usize, ETagOwned) {
     (black_box(length), value)
 }
 
+#[metabench::benchmark(ETAG_CONSTRUCT_SHORT, GROUP, "etag_construct_short")]
+fn etag_construct_short() -> ETagOwned {
+    black_box(ETagOwned::strong(black_box("v1")).expect("valid short tag"))
+}
+
+#[metabench::benchmark(ETAG_CONSTRUCT_LONG, GROUP, "etag_construct_long")]
+fn etag_construct_long() -> ETagOwned {
+    black_box(ETagOwned::strong(black_box("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdef")).expect("valid long tag"))
+}
+
+#[metabench::benchmark(ETAG_CONSTRUCT_OBS_TEXT, GROUP, "etag_construct_obs_text")]
+fn etag_construct_obs_text() -> ETagOwned {
+    black_box(ETagOwned::strong(black_box("rev-\u{0080}-\u{00ff}-0123456789abcdef")).expect("valid obs-text tag"))
+}
+
+#[metabench::benchmark(ETAG_CONSTRUCT_INVALID, GROUP, "etag_construct_invalid")]
+fn etag_construct_invalid() -> bool {
+    black_box(ETagOwned::strong(black_box("invalid\"quote")).is_err())
+}
+
 fn criterion_benchmarks(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group(GROUP);
     macro_rules! borrowed {
@@ -222,10 +254,8 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     group.bench_function(CORS_SINGLETON_CONVERSION.benchmark_name(), |bencher| {
         bencher.iter(cors_singleton_conversion);
     });
-    borrowed!(CORS_OWNED_16_LINES, cors_many_map, cors_owned_16_lines);
-    group.bench_function(CONDITIONAL_OWNED_16_TAGS.benchmark_name(), |bencher| {
-        bencher.iter(conditional_owned_16_tags);
-    });
+    borrowed!(CORS_OWNED_16_LINES, cors_many_values, cors_owned_16_lines);
+    borrowed!(CONDITIONAL_OWNED_16_TAGS, sixteen_tags_vec, conditional_owned_16_tags);
     group.bench_function(CORS_IPV6_ORIGIN.benchmark_name(), |bencher| bencher.iter(cors_ipv6_origin));
     borrowed!(WEBSOCKET_PROTOCOL_READ, websocket_protocol, websocket_protocol_read);
     borrowed!(WEBSOCKET_EXTENSION_READ, websocket_extensions, websocket_extension_read);
@@ -234,6 +264,14 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     borrowed!(HOST_RELAXED_DOMAIN, host_domain, host_relaxed_domain);
     borrowed!(HOST_RELAXED_IDNA, host_idna, host_relaxed_idna);
     borrowed!(ETAG_OPAQUE_READ, etag, etag_opaque_read);
+    group.bench_function(ETAG_CONSTRUCT_SHORT.benchmark_name(), |bencher| bencher.iter(etag_construct_short));
+    group.bench_function(ETAG_CONSTRUCT_LONG.benchmark_name(), |bencher| bencher.iter(etag_construct_long));
+    group.bench_function(ETAG_CONSTRUCT_OBS_TEXT.benchmark_name(), |bencher| {
+        bencher.iter(etag_construct_obs_text);
+    });
+    group.bench_function(ETAG_CONSTRUCT_INVALID.benchmark_name(), |bencher| {
+        bencher.iter(etag_construct_invalid);
+    });
     group.finish();
 }
 
@@ -256,5 +294,9 @@ metabench::main!(
         HOST_RELAXED_DOMAIN,
         HOST_RELAXED_IDNA,
         ETAG_OPAQUE_READ,
+        ETAG_CONSTRUCT_SHORT,
+        ETAG_CONSTRUCT_LONG,
+        ETAG_CONSTRUCT_OBS_TEXT,
+        ETAG_CONSTRUCT_INVALID,
     ]
 );

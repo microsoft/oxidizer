@@ -295,6 +295,87 @@
 //! # }
 //! ```
 //!
+//! # Typed HTTP Headers
+//!
+//! [`HttpRequestBuilder::headers_mut`], [`HttpRequest`], and [`HttpResponse`] expose standard
+//! `http` header maps, so they integrate directly with `http_headers` when `http_headers` enables
+//! `http` and the required header features (for example `headers-authorization`,
+//! `headers-user-agent`, `headers-location`, `headers-etag`, and `headers-set-cookie`).
+//! Malformed header values return `http_headers::DecodeError`:
+//!
+//! ```rust
+//! # #[cfg(feature = "test-util")]
+//! # #[tokio::main]
+//! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use fetch::fake::FakeHandler;
+//! use fetch::{HttpClient, HttpResponseBuilder};
+//! use http::StatusCode;
+//! use http_headers::headers::{
+//!     Authorization, AuthorizationOwned, Bearer, ETag, ETagOwned, Location, LocationOwned,
+//!     SetCookie, SetCookieOwned, UserAgent, UserAgentOwned,
+//! };
+//! use http_headers::sink::FieldSinkExt;
+//!
+//! let handler = FakeHandler::from_fn(|request| {
+//!     // Decode typed headers from the incoming request.
+//!     let bearer = Authorization::<Bearer>::view(&request).ok().flatten();
+//!     let ua = UserAgent::view(&request).ok().flatten();
+//!     assert_eq!(bearer.map(|b| b.token()), Some(b"t0ken".as_slice()));
+//!     assert_eq!(ua.and_then(|u| u.to_str().ok()), Some("fetch-demo/1.0"));
+//!
+//!     let mut response = HttpResponseBuilder::new_fake().status(StatusCode::CREATED);
+//!     if let Some(headers) = response.headers_mut() {
+//!         let mut first = SetCookieOwned::new();
+//!         first
+//!             .push_str("session=abc; Path=/; HttpOnly")
+//!             .expect("valid cookie");
+//!         let mut second = SetCookieOwned::new();
+//!         second.push_str("theme=dark; Path=/").expect("valid cookie");
+//!
+//!         headers
+//!             .set_location(LocationOwned::try_from("/items/7").expect("valid location"))
+//!             .expect("set location")
+//!             .set_etag(ETagOwned::strong("v1").expect("valid etag"))
+//!             .expect("set etag")
+//!             .append_set_cookie(first)
+//!             .expect("append first cookie")
+//!             .append_set_cookie(second)
+//!             .expect("append second cookie");
+//!     }
+//!     response.build()
+//! });
+//!
+//! let client = HttpClient::new_fake(handler);
+//! let mut req = client.post("https://api.example.com/items");
+//! if let Some(headers) = req.headers_mut() {
+//!     Authorization::<Bearer>::insert(headers, AuthorizationOwned::bearer("t0ken")?)?;
+//!     UserAgent::insert(headers, UserAgentOwned::try_from("fetch-demo/1.0")?)?;
+//! }
+//!
+//! let response = req.fetch().await?;
+//! assert_eq!(
+//!     Location::view(&response)?.expect("location").to_str()?,
+//!     "/items/7"
+//! );
+//! assert_eq!(ETag::view(&response)?.expect("etag").opaque_tag(), b"v1");
+//! assert_eq!(
+//!     SetCookie::view(&response)?.expect("cookies").iter().count(),
+//!     2
+//! );
+//!
+//! // Malformed wire values report `http_headers::DecodeError`.
+//! let mut invalid = http::HeaderMap::new();
+//! invalid.insert(
+//!     http::header::ETAG,
+//!     http::HeaderValue::from_static("unquoted"),
+//! );
+//! assert!(ETag::view(&invalid).is_err());
+//! # Ok(())
+//! # }
+//! # #[cfg(not(feature = "test-util"))]
+//! # fn main() {}
+//! ```
+//!
 //! # URL Handling
 //!
 //! The HTTP client uses [`templated_uri`] for URLs. [`Uri`] supports dynamic path segments and

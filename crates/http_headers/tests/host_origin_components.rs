@@ -134,7 +134,7 @@ mod host {
         assert_eq!(view.port(), Some("000443"));
         assert_eq!(view.network_port(), Ok(Some(443)));
         assert_eq!(view.as_field_value().as_bytes(), wire.as_bytes());
-        assert_eq!(HostOwned::from_ipv6(address, Some(443)).as_str().unwrap(), "[2001:db8::1]:443");
+        assert_eq!(HostOwned::from_ipv6(address, Some(443)).to_str().unwrap(), "[2001:db8::1]:443");
 
         let wire = "[VFFFFFFFFFFFFFFFFFFFFFFFFFFFF.alpha:beta!$&'()*+,;=_~]:65536";
         let owned = HostOwned::try_from(wire).unwrap();
@@ -146,7 +146,7 @@ mod host {
         assert_eq!(future.address(), "alpha:beta!$&'()*+,;=_~");
         assert_eq!(owned.kind(), view.kind());
         let rebuilt = HostOwned::from_parts(view.kind(), view.port_view()).unwrap();
-        assert_eq!(rebuilt.as_str().unwrap(), wire.replacen('V', "v", 1));
+        assert_eq!(rebuilt.to_str().unwrap(), wire.replacen('V', "v", 1));
         assert_eq!(rebuilt.network_port().unwrap_err().kind(), PortConversionErrorKind::Overflow);
         assert_eq!(owned.as_field_value().as_bytes(), wire.as_bytes());
     }
@@ -372,49 +372,33 @@ mod host {
     }
 
     #[test]
-    fn typed_composition_preserves_idna_delimiter_validation() {
-        let wire = "example\u{ff1a}80";
-        let value = <Host as SingleValueField>::decode_owned_with(FieldValue::try_from(wire).unwrap(), DecodeMode::Relaxed).unwrap();
-        let HostKind::RegisteredName(name) = value.kind() else {
-            panic!("international registered name was not retained");
-        };
-        assert_eq!(name.normalized(), "example:80");
-        assert_eq!(value.network_port(), Ok(None));
-        assert_eq!(HostOwned::from_parts(value.kind(), None).unwrap(), value);
-        assert_eq!(
-            HostOwned::from_parts(value.kind(), Some(HostPortView::new("443").unwrap()))
-                .unwrap_err()
-                .kind(),
-            DecodeErrorKind::InvalidSyntax
-        );
-        assert_eq!(
-            <Host as SingleValueField>::decode_owned_with(FieldValue::try_from(format!("{wire}:443")).unwrap(), DecodeMode::Relaxed)
-                .unwrap_err()
-                .kind(),
-            DecodeErrorKind::InvalidSyntax
-        );
-        for (wire, normalized, error) in [
-            ("\u{ff3b}\u{ff1a}\u{ff1a}1\u{ff3d}", "[::1]", None),
-            (
-                "\u{ff3b}\u{ff1a}\u{ff1a}1\u{ff3d}\u{ff1a}80",
-                "[::1]:80",
-                Some(DecodeErrorKind::InvalidNumber),
-            ),
+    fn relaxed_host_rejects_fullwidth_authority_delimiters() {
+        for wire in [
+            "example\u{ff1a}80",
+            "example\u{ff1a}80:443",
+            "\u{ff3b}\u{ff1a}\u{ff1a}1\u{ff3d}",
+            "\u{ff3b}\u{ff1a}\u{ff1a}1\u{ff3d}\u{ff1a}80",
+            "\u{ff3b}\u{ff1a}\u{ff1a}1\u{ff3d}:443",
+            "example\u{ff0f}admin",
+            "user\u{ff20}example",
+            "example\u{ff1f}q=1",
+            "example\u{ff03}frag",
         ] {
-            let value = <Host as SingleValueField>::decode_owned_with(FieldValue::try_from(wire).unwrap(), DecodeMode::Relaxed).unwrap();
-            let HostKind::RegisteredName(name) = value.kind() else {
-                panic!("international registered name was not retained");
-            };
-            assert_eq!(name.normalized(), normalized);
-            let typed = HostOwned::from_parts(value.kind(), Some(HostPortView::new("443").unwrap()));
-            let decoded =
-                <Host as SingleValueField>::decode_owned_with(FieldValue::try_from(format!("{wire}:443")).unwrap(), DecodeMode::Relaxed);
-            if let Some(error) = error {
-                assert_eq!(typed.unwrap_err().kind(), error);
-                assert_eq!(decoded.unwrap_err().kind(), error);
-            } else {
-                assert_eq!(typed.unwrap(), decoded.unwrap());
-            }
+            let value = FieldValue::try_from(wire).unwrap();
+            assert_eq!(
+                <Host as SingleValueField>::decode_owned_with(value.clone(), DecodeMode::Relaxed)
+                    .unwrap_err()
+                    .kind(),
+                DecodeErrorKind::InvalidSyntax,
+                "owned decode should reject fullwidth delimiter input {wire:?}"
+            );
+            assert_eq!(
+                <Host as SingleValueField>::decode_view_with(value.as_field_value_ref(), DecodeMode::Relaxed)
+                    .unwrap_err()
+                    .kind(),
+                DecodeErrorKind::InvalidSyntax,
+                "view decode should reject fullwidth delimiter input {wire:?}"
+            );
         }
     }
 
@@ -487,7 +471,7 @@ mod host {
     }
 
     #[test]
-    fn invalid_utf8_preserves_the_existing_entry_point_error_precedence() {
+    fn invalid_utf8_reports_consistent_error_kinds_across_view_and_owned() {
         let value = FieldValue::from_bytes(b"\xff").unwrap();
         assert_eq!(
             <Host as SingleValueField>::decode_view(value.as_field_value_ref())
@@ -496,21 +480,22 @@ mod host {
             DecodeErrorKind::InvalidSyntax
         );
         for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
+            let expected = if mode == DecodeMode::Strict {
+                DecodeErrorKind::InvalidSyntax
+            } else {
+                DecodeErrorKind::InvalidUtf8
+            };
             assert_eq!(
                 <Host as SingleValueField>::decode_view_with(value.as_field_value_ref(), mode)
                     .unwrap_err()
                     .kind(),
-                DecodeErrorKind::InvalidUtf8
+                expected
             );
             assert_eq!(
                 <Host as SingleValueField>::decode_owned_with(value.clone(), mode)
                     .unwrap_err()
                     .kind(),
-                if mode == DecodeMode::Strict {
-                    DecodeErrorKind::InvalidSyntax
-                } else {
-                    DecodeErrorKind::InvalidUtf8
-                }
+                expected
             );
         }
     }
@@ -594,7 +579,7 @@ mod origin {
 
             let domain = OriginHost::Domain(OriginDomainView::new("example.com").unwrap());
             let typed = AccessControlAllowOriginOwned::from_parts(scheme, domain, Some(default)).unwrap();
-            assert_eq!(typed.as_str().unwrap(), format!("{prefix}://example.com"));
+            assert_eq!(typed.to_str().unwrap(), format!("{prefix}://example.com"));
             let AccessControlAllowOriginKind::Origin(tuple) = typed.kind() else {
                 panic!("typed origin was not retained");
             };
@@ -637,7 +622,7 @@ mod origin {
             (Some(8443), "https://192.0.2.128:8443", Some(8443)),
         ] {
             let typed = AccessControlAllowOriginOwned::from_parts(OriginScheme::Https, OriginHost::Ipv4(ipv4), port).unwrap();
-            assert_eq!(typed.as_str().unwrap(), expected);
+            assert_eq!(typed.to_str().unwrap(), expected);
             let AccessControlAllowOriginKind::Origin(tuple) = typed.kind() else {
                 panic!("typed IPv4 origin was not retained");
             };
@@ -647,13 +632,13 @@ mod origin {
             assert_eq!(typed, AccessControlAllowOriginOwned::try_from(expected).unwrap());
         }
         let typed = AccessControlAllowOriginOwned::from_parts(OriginScheme::Https, OriginHost::Ipv6(ipv6), Some(443)).unwrap();
-        assert_eq!(typed.as_str().unwrap(), "https://[::ffff:c000:280]");
+        assert_eq!(typed.to_str().unwrap(), "https://[::ffff:c000:280]");
         assert_eq!(typed, AccessControlAllowOriginOwned::try_from("https://[::ffff:c000:280]").unwrap());
         let ties = Ipv6Addr::new(0x2001, 0, 0, 1, 0, 0, 1, 1);
         assert_eq!(
             AccessControlAllowOriginOwned::from_parts(OriginScheme::Http, OriginHost::Ipv6(ties), None)
                 .unwrap()
-                .as_str()
+                .to_str()
                 .unwrap(),
             "http://[2001::1:0:0:1:1]"
         );
@@ -685,7 +670,7 @@ mod origin {
             assert_eq!(owned.as_field_value().as_bytes(), wire.as_bytes());
             assert_eq!(view.as_field_value().as_bytes(), wire.as_bytes());
             let typed = AccessControlAllowOriginOwned::from_parts(OriginScheme::Https, OriginHost::Ipv6(expected), Some(8443)).unwrap();
-            assert_eq!(typed.as_str().unwrap(), serialized);
+            assert_eq!(typed.to_str().unwrap(), serialized);
             assert_eq!(typed.kind(), view.kind());
         }
     }
@@ -798,8 +783,8 @@ mod origin {
     }
 
     #[test]
-    fn typed_construction_preserves_http_authority_length_boundaries() {
-        for (last_label, accepted) in [(59, true), (60, false), (61, false)] {
+    fn typed_construction_preserves_domain_length_boundaries_across_schemes() {
+        for last_label in [59, 60, 61] {
             let domain = format!(
                 "{}.{}.{}.{}",
                 "a".repeat(63),
@@ -808,14 +793,9 @@ mod origin {
                 "d".repeat(last_label)
             );
             let host = OriginHost::Domain(OriginDomainView::new(&domain).unwrap());
-            let typed = AccessControlAllowOriginOwned::from_parts(OriginScheme::Https, host, Some(0));
-            let parsed = AccessControlAllowOriginOwned::try_from(format!("https://{domain}:0"));
-            if accepted {
-                assert_eq!(typed.unwrap(), parsed.unwrap());
-            } else {
-                assert_eq!(typed.unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
-                assert_eq!(parsed.unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
-            }
+            let typed = AccessControlAllowOriginOwned::from_parts(OriginScheme::Https, host, Some(0)).unwrap();
+            let parsed = AccessControlAllowOriginOwned::try_from(format!("https://{domain}:0")).unwrap();
+            assert_eq!(typed, parsed);
             let default_port = AccessControlAllowOriginOwned::from_parts(OriginScheme::Https, host, Some(443)).unwrap();
             assert_eq!(
                 default_port,

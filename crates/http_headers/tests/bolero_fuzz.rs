@@ -20,7 +20,7 @@ use http_headers::headers::{
     SetCookie, SetCookieOwned, StrictTransportSecurity, UserAgent, UserAgentOwned, Vary, XContentTypeOptions,
 };
 use http_headers::sink::{EncodedValues, FieldSink, InsertError};
-use http_headers::source::{FieldSource, MAX_CUSTOM_LIST_ITEMS};
+use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_LIST_ITEMS};
 use http_headers::{DecodeError, DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef};
 
 use self::common::TestMap;
@@ -63,7 +63,7 @@ enum ParseOutcome {
 enum DecoderOutcome {
     Absent,
     Present,
-    Rejected,
+    Rejected(DecodeError),
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -311,21 +311,34 @@ fn content_type_owned_outcome(map: &TestMap) -> ContentTypeOutcome {
 }
 
 fn normalized_outcome<T>(result: &Result<Option<T>, DecodeError>) -> DecoderOutcome {
-    // Field promises the same admission policy, not identical diagnostics:
-    // empty WebSocket protocol lists report MissingValue from the view and
-    // InvalidSyntax from the owned decoder.
     match result {
         Ok(None) => DecoderOutcome::Absent,
         Ok(Some(_)) => DecoderOutcome::Present,
-        Err(_) => DecoderOutcome::Rejected,
+        Err(error) => DecoderOutcome::Rejected(*error),
     }
 }
 
 fn assert_parser_consistency<H: Field>(values: &[FieldValue]) {
     let map = map_with_values::<H>(values);
-    for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
-        let borrowed = H::view_with(&map, mode);
-        let owned = H::owned_with(&map, mode);
+    let strict_borrowed = H::view_with(&map, DecodeMode::Strict);
+    let strict_owned = H::owned_with(&map, DecodeMode::Strict);
+    let relaxed_borrowed = H::view_with(&map, DecodeMode::Relaxed);
+    let relaxed_owned = H::owned_with(&map, DecodeMode::Relaxed);
+
+    if strict_owned.as_ref().is_ok_and(Option::is_some) {
+        assert!(
+            relaxed_owned.as_ref().is_ok_and(Option::is_some),
+            "{} Strict accepted but Relaxed rejected: strict={:?}, relaxed={:?}, values={values:?}",
+            type_name::<H>(),
+            strict_owned.as_ref().err(),
+            relaxed_owned.as_ref().err(),
+        );
+    }
+
+    for (mode, borrowed, owned) in [
+        (DecodeMode::Strict, strict_borrowed, strict_owned),
+        (DecodeMode::Relaxed, relaxed_borrowed, relaxed_owned),
+    ] {
         assert_eq!(
             normalized_outcome(&borrowed),
             normalized_outcome(&owned),
@@ -343,6 +356,8 @@ fn assert_parser_consistency<H: Field>(values: &[FieldValue]) {
                 .collect();
             let round_trip = map_with_values::<H>(&round_trip_values);
             let decoded = H::owned_with(&round_trip, mode).expect("encoding a decoded header must preserve acceptance in the same mode");
+            let re_viewed = H::view_with(&round_trip, mode).expect("re-viewing encoded bytes must preserve acceptance in the same mode");
+            assert_eq!(re_viewed.is_some(), decoded.is_some());
             // Empty lists may encode no lines and become absent on decoding.
             assert_eq!(
                 decoded.map_or_else(Vec::new, inserted_bytes::<H>),
@@ -350,6 +365,128 @@ fn assert_parser_consistency<H: Field>(values: &[FieldValue]) {
                 "{} {mode:?} owned encode/decode round trip changed field bytes",
                 type_name::<H>()
             );
+        }
+    }
+}
+
+trait InsertableView {
+    fn insert_into_sink<S: FieldSink>(self, sink: &mut S) -> Result<(), InsertError>;
+}
+
+macro_rules! impl_insertable_view {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl InsertableView for $ty {
+                fn insert_into_sink<S: FieldSink>(self, sink: &mut S) -> Result<(), InsertError> {
+                    self.insert_into(sink)
+                }
+            }
+        )*
+    };
+}
+
+impl_insertable_view!(
+    http_headers::headers::AcceptView<'_>,
+    http_headers::headers::AcceptEncodingView<'_>,
+    http_headers::headers::AcceptLanguageView<'_>,
+    http_headers::headers::AcceptRangesView<'_>,
+    http_headers::headers::AccessControlAllowCredentialsView<'_>,
+    http_headers::headers::AccessControlAllowHeadersView<'_>,
+    http_headers::headers::AccessControlAllowMethodsView<'_>,
+    http_headers::headers::AccessControlAllowOriginView<'_>,
+    http_headers::headers::AccessControlExposeHeadersView<'_>,
+    http_headers::headers::AccessControlMaxAgeOwned,
+    http_headers::headers::AccessControlRequestHeadersView<'_>,
+    http_headers::headers::AccessControlRequestMethodView<'_>,
+    http_headers::headers::AllowView<'_>,
+    http_headers::headers::AuthorizationView<'_, Basic>,
+    http_headers::headers::AuthorizationView<'_, Bearer>,
+    http_headers::headers::CacheControlView<'_>,
+    http_headers::headers::ContentLengthOwned,
+    http_headers::headers::ContentRangeView<'_>,
+    http_headers::headers::ContentSecurityPolicyView<'_>,
+    http_headers::headers::ContentTypeView<'_>,
+    http_headers::headers::ETagView<'_>,
+    http_headers::headers::HostView<'_>,
+    http_headers::headers::IfMatchView<'_>,
+    http_headers::headers::IfModifiedSinceView<'_>,
+    http_headers::headers::IfNoneMatchView<'_>,
+    http_headers::headers::IfRangeView<'_>,
+    http_headers::headers::IfUnmodifiedSinceView<'_>,
+    http_headers::headers::LastModifiedView<'_>,
+    http_headers::headers::LocationView<'_>,
+    http_headers::headers::RangeView<'_>,
+    http_headers::headers::ReferrerPolicyView<'_>,
+    http_headers::headers::SecWebSocketAcceptView<'_>,
+    http_headers::headers::SecWebSocketExtensionsView<'_>,
+    http_headers::headers::SecWebSocketKeyView<'_>,
+    http_headers::headers::SecWebSocketProtocolView<'_>,
+    http_headers::headers::SecWebSocketVersionOwned,
+    http_headers::headers::ServerView<'_>,
+    http_headers::headers::SetCookieView<'_>,
+    http_headers::headers::StrictTransportSecurityView<'_>,
+    http_headers::headers::UserAgentView<'_>,
+    http_headers::headers::VaryView<'_>,
+    http_headers::headers::XContentTypeOptionsView<'_>,
+);
+
+fn assert_parser_consistency_full<H: Field>(values: &[FieldValue])
+where
+    for<'a> H::View<'a>: InsertableView,
+{
+    assert_parser_consistency::<H>(values);
+    let map = map_with_values::<H>(values);
+    for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
+        if let (Ok(Some(view)), Ok(Some(owned))) = (H::view_with(&map, mode), H::owned_with(&map, mode)) {
+            let mut view_map = TestMap::new();
+            view.insert_into_sink(&mut view_map)
+                .expect("decoded view must insert into an empty sink");
+            let from_view = H::owned_with(&view_map, mode)
+                .expect("view.insert_into bytes must re-decode in the same mode")
+                .map_or_else(Vec::new, inserted_bytes::<H>);
+            let from_owned = inserted_bytes::<H>(owned);
+            assert_eq!(
+                from_view,
+                from_owned,
+                "{} {mode:?} view.insert_into disagreed with owned encoding",
+                type_name::<H>(),
+            );
+        }
+    }
+}
+
+fn grammar_guided_values(input: &[u8], prefixes: &[&[u8]]) -> Vec<FieldValue> {
+    let Some((selector, rest)) = input.split_first() else {
+        return vec![FieldValue::from_static("")];
+    };
+    let mode = selector % 4;
+    if mode == 0 || prefixes.is_empty() {
+        return shaped_field_values(rest);
+    }
+    let prefix = prefixes[usize::from(*selector / 4) % prefixes.len()];
+    let mut bytes = Vec::with_capacity(prefix.len() + rest.len().min(MAX_VALUE_LENGTH));
+    bytes.extend_from_slice(prefix);
+    bytes.extend(rest.iter().copied().take(MAX_VALUE_LENGTH).map(valid_field_byte));
+    let first = FieldValue::from_bytes(&bytes).expect("grammar-guided prefix and tail are valid FieldValue bytes");
+    if mode == 3 && !rest.is_empty() {
+        let second = shaped_field_value(rest);
+        vec![first, second]
+    } else {
+        vec![first]
+    }
+}
+
+struct RawSliceSource<'a> {
+    name: &'static FieldName,
+    lines: Vec<FieldValueRef<'a>>,
+}
+
+impl FieldSource for RawSliceSource<'_> {
+    fn lines(&self, name: &'static FieldName) -> Option<FieldLines<'_>> {
+        if name == self.name {
+            FieldLines::from_borrowed(name, &self.lines)
+        } else {
+            None
         }
     }
 }
@@ -532,11 +669,14 @@ fn parser_consistency_rejects_owned_only_acceptance() {
 
 #[test]
 fn parser_outcomes_distinguish_absence_presence_and_rejection() {
+    let syntax_err = DecodeError::new(&COMMA_LIST, DecodeErrorKind::InvalidSyntax);
+    let missing_err = DecodeError::new(&COMMA_LIST, DecodeErrorKind::MissingValue);
     assert_eq!(normalized_outcome::<()>(&Ok(None)), DecoderOutcome::Absent);
     assert_eq!(normalized_outcome(&Ok(Some(()))), DecoderOutcome::Present);
-    assert_eq!(
-        normalized_outcome::<()>(&Err(DecodeError::new(&COMMA_LIST, DecodeErrorKind::InvalidSyntax))),
-        DecoderOutcome::Rejected
+    assert_eq!(normalized_outcome::<()>(&Err(syntax_err)), DecoderOutcome::Rejected(syntax_err));
+    assert_ne!(
+        normalized_outcome::<()>(&Err(syntax_err)),
+        normalized_outcome::<()>(&Err(missing_err)),
     );
 }
 
@@ -550,7 +690,7 @@ fn websocket_parity_preserves_distinct_diagnostics_and_empty_line_semantics() {
     );
     assert_eq!(
         owned_outcome::<SecWebSocketProtocol>(&map),
-        ParseOutcome::Rejected(DecodeErrorKind::InvalidSyntax, None)
+        ParseOutcome::Rejected(DecodeErrorKind::MissingValue, None)
     );
 
     for raw in [
@@ -574,17 +714,26 @@ fn websocket_parity_preserves_distinct_diagnostics_and_empty_line_semantics() {
 #[test]
 #[cfg_attr(miri, ignore = "Bolero corpus replay requires filesystem access unavailable under Miri isolation")]
 fn arbitrary_header_values_do_not_panic() {
+    const CORE_PREFIXES: &[&[u8]] = &[
+        b"Bearer ",
+        b"Basic ",
+        b"max-age=",
+        b"text/html; ",
+        b"W/\"",
+        b"https://example.com/",
+        b"session=",
+    ];
     bounded!().for_each(|input: &[u8]| {
-        let values = shaped_field_values(input);
-        assert_parser_consistency::<Authorization<Bearer>>(&values);
-        assert_parser_consistency::<Authorization<Basic>>(&values);
-        assert_parser_consistency::<CacheControl>(&values);
-        assert_parser_consistency::<ContentLength>(&values);
-        assert_parser_consistency::<ContentType>(&values);
-        assert_parser_consistency::<ETag>(&values);
-        assert_parser_consistency::<Location>(&values);
-        assert_parser_consistency::<SetCookie>(&values);
-        assert_parser_consistency::<UserAgent>(&values);
+        let values = grammar_guided_values(input, CORE_PREFIXES);
+        assert_parser_consistency_full::<Authorization<Bearer>>(&values);
+        assert_parser_consistency_full::<Authorization<Basic>>(&values);
+        assert_parser_consistency_full::<CacheControl>(&values);
+        assert_parser_consistency_full::<ContentLength>(&values);
+        assert_parser_consistency_full::<ContentType>(&values);
+        assert_parser_consistency_full::<ETag>(&values);
+        assert_parser_consistency_full::<Location>(&values);
+        assert_parser_consistency_full::<SetCookie>(&values);
+        assert_parser_consistency_full::<UserAgent>(&values);
 
         let basic_map = map_with_values::<Authorization<Basic>>(&values);
         let mut credentials = BasicCredentials::new();
@@ -597,41 +746,204 @@ fn arbitrary_header_values_do_not_panic() {
 #[test]
 #[cfg_attr(miri, ignore = "Bolero corpus replay requires filesystem access unavailable under Miri isolation")]
 fn expanded_header_values_do_not_panic() {
+    const NEGOTIATION_PREFIXES: &[&[u8]] = &[
+        b"example.com:",
+        b"[::1]:",
+        "ｅｘａｍｐｌｅ．ｃｏｍ".as_bytes(),
+        b"text/html;q=0.",
+        b"gzip;q=0.",
+        b"en-US;q=0.",
+    ];
     bounded!().for_each(|input: &[u8]| {
-        let values = shaped_field_values(input);
-        assert_parser_consistency::<Host>(&values);
-        assert_parser_consistency::<Accept>(&values);
-        assert_parser_consistency::<AcceptEncoding>(&values);
-        assert_parser_consistency::<AcceptLanguage>(&values);
-        assert_parser_consistency::<Allow>(&values);
-        assert_parser_consistency::<Vary>(&values);
-        assert_parser_consistency::<Server>(&values);
-        assert_parser_consistency::<IfMatch>(&values);
-        assert_parser_consistency::<IfNoneMatch>(&values);
-        assert_parser_consistency::<IfModifiedSince>(&values);
-        assert_parser_consistency::<IfUnmodifiedSince>(&values);
-        assert_parser_consistency::<LastModified>(&values);
-        assert_parser_consistency::<IfRange>(&values);
-        assert_parser_consistency::<Range>(&values);
-        assert_parser_consistency::<ContentRange>(&values);
-        assert_parser_consistency::<AcceptRanges>(&values);
-        assert_parser_consistency::<AccessControlAllowOrigin>(&values);
-        assert_parser_consistency::<AccessControlAllowCredentials>(&values);
-        assert_parser_consistency::<AccessControlAllowHeaders>(&values);
-        assert_parser_consistency::<AccessControlAllowMethods>(&values);
-        assert_parser_consistency::<AccessControlExposeHeaders>(&values);
-        assert_parser_consistency::<AccessControlMaxAge>(&values);
-        assert_parser_consistency::<AccessControlRequestHeaders>(&values);
-        assert_parser_consistency::<AccessControlRequestMethod>(&values);
-        assert_parser_consistency::<SecWebSocketKey>(&values);
-        assert_parser_consistency::<SecWebSocketAccept>(&values);
-        assert_parser_consistency::<SecWebSocketVersion>(&values);
-        assert_parser_consistency::<SecWebSocketProtocol>(&values);
-        assert_parser_consistency::<SecWebSocketExtensions>(&values);
-        assert_parser_consistency::<StrictTransportSecurity>(&values);
-        assert_parser_consistency::<ContentSecurityPolicy>(&values);
-        assert_parser_consistency::<XContentTypeOptions>(&values);
-        assert_parser_consistency::<ReferrerPolicy>(&values);
+        let values = grammar_guided_values(input, NEGOTIATION_PREFIXES);
+        assert_parser_consistency_full::<Host>(&values);
+        assert_parser_consistency_full::<Accept>(&values);
+        assert_parser_consistency_full::<AcceptEncoding>(&values);
+        assert_parser_consistency_full::<AcceptLanguage>(&values);
+        assert_parser_consistency_full::<Allow>(&values);
+        assert_parser_consistency_full::<Vary>(&values);
+        assert_parser_consistency_full::<Server>(&values);
+
+        // Semantic parity for Host across Strict and Relaxed (including IDNA reparse).
+        let host_map = map_with_values::<Host>(&values);
+        for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
+            if let (Ok(Some(view)), Ok(Some(owned))) = (Host::view_with(&host_map, mode), Host::owned_with(&host_map, mode)) {
+                assert_eq!(Ok(view.host()), owned.host());
+                assert_eq!(Ok(view.port()), owned.port());
+            }
+        }
+    });
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Bolero corpus replay requires filesystem access unavailable under Miri isolation")]
+fn conditional_and_range_headers_consistent() {
+    const PREFIXES: &[&[u8]] = &[
+        b"W/\"",
+        b"\"",
+        b"Thu, 01 Jan 1970 00:00:00 GMT",
+        b"bytes=0-",
+        b"bytes=-",
+        b"bytes 0-1/",
+        b"bytes */",
+        b"bytes",
+        b"none",
+    ];
+    bounded!().for_each(|input: &[u8]| {
+        let values = grammar_guided_values(input, PREFIXES);
+        assert_parser_consistency_full::<IfMatch>(&values);
+        assert_parser_consistency_full::<IfNoneMatch>(&values);
+        assert_parser_consistency_full::<IfModifiedSince>(&values);
+        assert_parser_consistency_full::<IfUnmodifiedSince>(&values);
+        assert_parser_consistency_full::<LastModified>(&values);
+        assert_parser_consistency_full::<IfRange>(&values);
+        assert_parser_consistency_full::<Range>(&values);
+        assert_parser_consistency_full::<ContentRange>(&values);
+        assert_parser_consistency_full::<AcceptRanges>(&values);
+    });
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Bolero corpus replay requires filesystem access unavailable under Miri isolation")]
+fn cors_and_security_headers_consistent() {
+    const PREFIXES: &[&[u8]] = &[
+        b"https://example.com",
+        b"true",
+        b"GET, POST, ",
+        b"max-age=31536000; ",
+        b"default-src 'self'; ",
+        b"nosniff",
+        b"no-referrer, ",
+    ];
+    bounded!().for_each(|input: &[u8]| {
+        let values = grammar_guided_values(input, PREFIXES);
+        assert_parser_consistency_full::<AccessControlAllowOrigin>(&values);
+        assert_parser_consistency_full::<AccessControlAllowCredentials>(&values);
+        assert_parser_consistency_full::<AccessControlAllowHeaders>(&values);
+        assert_parser_consistency_full::<AccessControlAllowMethods>(&values);
+        assert_parser_consistency_full::<AccessControlExposeHeaders>(&values);
+        assert_parser_consistency_full::<AccessControlMaxAge>(&values);
+        assert_parser_consistency_full::<AccessControlRequestHeaders>(&values);
+        assert_parser_consistency_full::<AccessControlRequestMethod>(&values);
+        assert_parser_consistency_full::<StrictTransportSecurity>(&values);
+        assert_parser_consistency_full::<ContentSecurityPolicy>(&values);
+        assert_parser_consistency_full::<XContentTypeOptions>(&values);
+        assert_parser_consistency_full::<ReferrerPolicy>(&values);
+    });
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Bolero corpus replay requires filesystem access unavailable under Miri isolation")]
+fn websocket_headers_consistent() {
+    const PREFIXES: &[&[u8]] = &[
+        b"dGhlIHNhbXBsZSBub25jZQ==",
+        b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+        b"13",
+        b"chat, superchat, ",
+        b"permessage-deflate; ",
+    ];
+    bounded!().for_each(|input: &[u8]| {
+        let values = grammar_guided_values(input, PREFIXES);
+        assert_parser_consistency_full::<SecWebSocketKey>(&values);
+        assert_parser_consistency_full::<SecWebSocketAccept>(&values);
+        assert_parser_consistency_full::<SecWebSocketVersion>(&values);
+        assert_parser_consistency_full::<SecWebSocketProtocol>(&values);
+        assert_parser_consistency_full::<SecWebSocketExtensions>(&values);
+    });
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Bolero corpus replay requires filesystem access unavailable under Miri isolation")]
+fn core_primitives_and_raw_source_match_oracles() {
+    bounded!().for_each(|input: &[u8]| {
+        let bounded = &input[..input.len().min(MAX_VALUE_LENGTH)];
+
+        // FieldName differential against RFC 9110 tchar + ASCII case-insensitive equality.
+        let is_valid_name = !bounded.is_empty()
+            && bounded
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(byte));
+        assert_eq!(FieldName::try_from_bytes(bounded).is_ok(), is_valid_name);
+        if let Ok(name) = FieldName::try_from_bytes(bounded) {
+            let flipped: Vec<u8> = bounded
+                .iter()
+                .map(|byte| {
+                    if byte.is_ascii_lowercase() {
+                        byte.to_ascii_uppercase()
+                    } else if byte.is_ascii_uppercase() {
+                        byte.to_ascii_lowercase()
+                    } else {
+                        *byte
+                    }
+                })
+                .collect();
+            let other = FieldName::try_from_bytes(&flipped).expect("case-flipped valid FieldName stays valid");
+            assert_eq!(name, other);
+            assert_eq!(name.as_str(), other.as_str());
+        }
+
+        // FieldValue differential against RFC 9110 field-value byte set.
+        let is_valid_value = bounded.iter().all(|byte| *byte == b'\t' || (*byte >= b' ' && *byte != 0x7f));
+        assert_eq!(FieldValue::from_bytes(bounded).is_ok(), is_valid_value);
+
+        // Unfiltered raw FieldSource must keep view_with and owned_with identical even on control bytes.
+        let raw_source = RawSliceSource {
+            name: ContentType::name(),
+            lines: vec![FieldValueRef::new(bounded)],
+        };
+        assert_eq!(
+            normalized_outcome(&ContentType::view_with(&raw_source, DecodeMode::Strict)),
+            normalized_outcome(&ContentType::owned_with(&raw_source, DecodeMode::Strict)),
+        );
+        let raw_host = RawSliceSource {
+            name: Host::name(),
+            lines: vec![FieldValueRef::new(bounded)],
+        };
+        assert_eq!(
+            normalized_outcome(&Host::view_with(&raw_host, DecodeMode::Relaxed)),
+            normalized_outcome(&Host::owned_with(&raw_host, DecodeMode::Relaxed)),
+        );
+
+        // ContentLength decimal u64 oracle on single valid field value.
+        if let Ok(field_value) = FieldValue::from_bytes(bounded) {
+            let map = map_with_values::<ContentLength>(&[field_value]);
+            let trimmed = trim_ows(bounded);
+            let single_decimal = !trimmed.is_empty()
+                && trimmed.iter().all(u8::is_ascii_digit)
+                && std::str::from_utf8(trimmed).ok().and_then(|s| s.parse::<u64>().ok()).is_some();
+            if single_decimal {
+                let expected = std::str::from_utf8(trimmed).unwrap().parse::<u64>().unwrap();
+                assert_eq!(ContentLength::view(&map), Ok(Some(ContentLengthOwned::new(expected))));
+                assert_eq!(ContentLength::owned(&map), Ok(Some(ContentLengthOwned::new(expected))));
+            }
+        }
+
+        // Long label boundary (250..=256 bytes) for Host without panic or view/owned divergence.
+        if let Some(&delta) = bounded.first() {
+            let label_len = 250 + usize::from(delta % 7);
+            let mut long_host = vec![b'a'; label_len];
+            long_host.extend_from_slice(b".example");
+            let value = FieldValue::from_bytes(&long_host).expect("ASCII label is a valid FieldValue");
+            assert_parser_consistency_full::<Host>(&[value]);
+        }
+
+        // http::HeaderMap vs TestMap sink/source parity when `http` feature is enabled.
+        #[cfg(feature = "http")]
+        if let Ok(field_value) = FieldValue::from_bytes(bounded) {
+            let test_map = map_with_values::<CacheControl>(std::slice::from_ref(&field_value));
+            let mut header_map = http::HeaderMap::new();
+            if let Ok(hv) = http::HeaderValue::from_bytes(field_value.as_bytes()) {
+                header_map.insert(http::header::CACHE_CONTROL, hv);
+                assert_eq!(
+                    normalized_outcome(&CacheControl::owned(&test_map)),
+                    normalized_outcome(&CacheControl::owned(&header_map)),
+                );
+                assert_eq!(
+                    normalized_outcome(&CacheControl::view(&test_map)),
+                    normalized_outcome(&CacheControl::view(&header_map)),
+                );
+            }
+        }
     });
 }
 
@@ -783,7 +1095,7 @@ fn typed_round_trips() {
         let low_byte = number.to_le_bytes()[0];
         let location_wire = format!("/resource/{number:016x}?q={low_byte:02x}#section");
         let location = LocationOwned::try_from(location_wire.clone()).expect("generated URI is valid");
-        assert_eq!(location.as_str(), Ok(location_wire.as_str()));
+        assert_eq!(location.to_str(), Ok(location_wire.as_str()));
         assert_constructed_round_trip::<Location>(location);
 
         let first_cookie = format!("a={number:016x}; Path=/");
@@ -864,7 +1176,7 @@ fn protocol_regression_seeds() {
     let location = Location::view(&location_map)
         .expect("representative Location is valid")
         .expect("location is present");
-    assert_eq!(location.as_str(), Ok(location_wire));
+    assert_eq!(location.to_str(), Ok(location_wire));
 
     let cookie_values = [
         FieldValue::from_static("session=abc; Path=/; Secure; HttpOnly"),
@@ -885,7 +1197,7 @@ fn protocol_regression_seeds() {
     let user_agent = UserAgent::view(&user_agent_map)
         .expect("representative User-Agent is valid")
         .expect("user-agent is present");
-    assert_eq!(user_agent.as_str(), Ok(user_agent_wire));
+    assert_eq!(user_agent.to_str(), Ok(user_agent_wire));
 
     let values = [
         FieldValue::from_static("a, \"b,c\", d"),
@@ -934,7 +1246,7 @@ fn protocol_regression_seeds() {
         .expect("obs-text User-Agent bytes are a valid field value")
         .expect("user-agent is present");
     assert_eq!(
-        obs_user_agent.as_str().map_err(|error| error.kind()),
+        obs_user_agent.to_str().map_err(|error| error.kind()),
         Err(DecodeErrorKind::InvalidUtf8)
     );
     assert_eq!(

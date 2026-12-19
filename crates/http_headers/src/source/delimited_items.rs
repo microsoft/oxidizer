@@ -160,16 +160,23 @@ impl<'a> Iterator for DelimitedItems<'a> {
             let mut quoted = false;
             let mut escaped = false;
             while self.position < bytes.len() {
-                if !quoted && let Some(skip) = find_delimiter_or_quote(&bytes[self.position..], self.delimiter) {
-                    // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "Without the jump, the same loop advances one byte at a time until the same delimiter or quote; only search cost changes")]
-                    self.position += skip;
-                } else if
-                // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Declining the no-more-delimiters shortcut scans the remaining unquoted bytes one by one")]
-                !quoted {
-                    // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "The tail is taken from start to slice end, not position; current is then cleared and the next line resets both cursors")]
-                    self.position = bytes.len();
-                    // #[gamma::skip(loop.break_to_continue, tag = "equivalent", reason = "position was set to bytes.len(), so continue immediately fails this while condition exactly as break does")]
-                    break;
+                if !quoted {
+                    if let Some(skip) = find_delimiter_or_quote(&bytes[self.position..], self.delimiter) {
+                        // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "Without the jump, the same loop advances one byte at a time until the same delimiter or quote; only search cost changes")]
+                        self.position += skip;
+                    } else {
+                        // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "The tail is taken from start to slice end, not position; current is then cleared and the next line resets both cursors")]
+                        self.position = bytes.len();
+                        // #[gamma::skip(loop.break_to_continue, tag = "equivalent", reason = "position was set to bytes.len(), so continue immediately fails this while condition exactly as break does")]
+                        break;
+                    }
+                } else if !escaped {
+                    if let Some(skip) = http_headers_simd::find_either(&bytes[self.position..], b'"', b'\\') {
+                        self.position += skip;
+                    } else {
+                        self.position = bytes.len();
+                        break;
+                    }
                 }
 
                 let byte = bytes[self.position];
@@ -182,9 +189,7 @@ impl<'a> Iterator for DelimitedItems<'a> {
                     escaped = true;
                 } else if byte == b'"' {
                     quoted = !quoted;
-                } else if
-                // #[gamma::skip(logical.and_remove_right, tag = "equivalent", reason = "Outside quotes the fast scan reaches only delimiter or quote, and the preceding branch has already handled quote")]
-                !quoted && byte == self.delimiter {
+                } else {
                     let item = trim_ows(&bytes[self.start..self.position]);
                     // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "written by cargo gamma suppress 2026-11-07")]
                     self.position +=
@@ -216,6 +221,48 @@ impl<'a> Iterator for DelimitedItems<'a> {
                 return Some(self.item(item));
             }
         }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.finished {
+            return (0, Some(0));
+        }
+        if self.pending_error.is_some() {
+            return (1, Some(1));
+        }
+
+        let current_upper = match self.current {
+            Some(bytes) => {
+                let remaining = bytes.len().saturating_sub(self.position);
+                if self.skip_empty {
+                    Some(remaining.div_ceil(2))
+                } else {
+                    remaining.checked_add(1)
+                }
+            }
+            None => Some(0),
+        };
+        let byte_upper = current_upper.and_then(|current| {
+            self.values
+                .remaining_delimited_upper_bound(self.skip_empty)
+                .and_then(|rest| current.checked_add(rest))
+        });
+
+        let limit_upper = if self.limited {
+            self.values.size_hint().1.and_then(|rest_lines| {
+                let remaining_lines = rest_lines.checked_add(usize::from(self.current.is_some()))?;
+                MAX_CUSTOM_LIST_ITEMS.saturating_sub(self.item_count).checked_add(remaining_lines)
+            })
+        } else {
+            None
+        };
+
+        let upper = match (byte_upper, limit_upper) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        (0, upper)
     }
 }
 

@@ -170,14 +170,14 @@ fn custom_field_names_are_lowercase_across_normalization_storage_boundaries() {
 }
 
 #[test]
-fn registered_request_methods_keep_their_canonical_storage_sensitivity_policy() {
-    for (wire, retained_sensitive) in [("GET", false), ("POST", false), ("CUSTOM", true)] {
+fn request_methods_preserve_sensitivity_for_registered_and_extension_methods() {
+    for wire in ["GET", "POST", "CUSTOM"] {
         let mut value = http_headers::FieldValue::from_str(wire).unwrap();
         value.set_sensitivity(http_headers::FieldSensitivity::Sensitive);
         let owned = AccessControlRequestMethodOwned::try_from(value).unwrap();
         let encoded = http_headers::FieldValue::from(owned);
         assert_eq!(encoded.as_bytes(), wire.as_bytes());
-        assert_eq!(encoded.is_sensitive(), retained_sensitive);
+        assert!(encoded.is_sensitive());
         #[cfg(feature = "http")]
         {
             let mut source = http::HeaderMap::new();
@@ -187,7 +187,7 @@ fn registered_request_methods_keep_their_canonical_storage_sensitivity_policy() 
             let owned = AccessControlRequestMethod::owned(&source).unwrap().unwrap();
             let encoded = http_headers::FieldValue::from(owned);
             assert_eq!(encoded.as_bytes(), wire.as_bytes());
-            assert_eq!(encoded.is_sensitive(), retained_sensitive);
+            assert!(encoded.is_sensitive());
         }
     }
 }
@@ -215,7 +215,7 @@ fn international_hosts_reject_malformed_authority_boundaries_before_normalizing(
         let owned = Host::owned_with(&source, DecodeMode::Relaxed).unwrap().unwrap();
         assert_eq!(owned.host().unwrap(), "é", "{wire}");
         assert_eq!(owned.port().unwrap(), expected_port, "{wire}");
-        assert_eq!(owned.as_str().unwrap(), wire);
+        assert_eq!(owned.to_str().unwrap(), wire);
     }
 }
 
@@ -526,4 +526,73 @@ fn negotiation_empty_members_and_relaxed_weight_spacing_have_distinct_policies()
         assert_eq!(AcceptEncoding::view_with(&source, mode).unwrap_err().kind(), expected);
         assert_eq!(AcceptEncoding::owned_with(&source, mode).unwrap_err().kind(), expected);
     }
+}
+
+#[test]
+fn referrer_policy_matches_case_insensitively_and_preserves_wire_case() {
+    for (wire, expected) in [
+        ("NO-REFERRER", http_headers::headers::ReferrerPolicyValue::NoReferrer),
+        (
+            "Strict-Origin-When-Cross-Origin",
+            http_headers::headers::ReferrerPolicyValue::StrictOriginWhenCrossOrigin,
+        ),
+        ("unknown, Same-Origin", http_headers::headers::ReferrerPolicyValue::SameOrigin),
+    ] {
+        let source = RawLine {
+            name: ReferrerPolicy::name(),
+            bytes: wire.as_bytes(),
+        };
+        let view = ReferrerPolicy::view(&source).unwrap().unwrap();
+        let owned = ReferrerPolicy::owned(&source).unwrap().unwrap();
+        assert_eq!(view.preferred().unwrap(), expected, "{wire}");
+        assert_eq!(owned.preferred().unwrap(), expected, "{wire}");
+        assert_eq!(owned.to_string(), wire);
+    }
+}
+
+#[test]
+fn conditional_wildcard_cannot_be_combined_with_commas_or_empty_lines() {
+    for wire in ["*,", ",*", "*, ", ", *", ",*,"] {
+        for (name, bytes) in [(IfMatch::name(), wire.as_bytes()), (IfNoneMatch::name(), wire.as_bytes())] {
+            let source = RawLine { name, bytes };
+            if name == IfMatch::name() {
+                assert_eq!(IfMatch::view(&source).unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
+                assert_eq!(IfMatch::owned(&source).unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
+            } else {
+                assert_eq!(IfNoneMatch::view(&source).unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
+                assert_eq!(IfNoneMatch::owned(&source).unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
+            }
+        }
+    }
+}
+
+#[test]
+fn origin_with_253_byte_domain_and_explicit_port_is_accepted_across_constructors() {
+    let domain = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61));
+    assert_eq!(domain.len(), 253);
+    let wire = format!("https://{domain}:8443");
+    let parsed = AccessControlAllowOriginOwned::from_origin(&wire).unwrap();
+    let constructed = AccessControlAllowOriginOwned::from_parts(
+        OriginScheme::Https,
+        OriginHost::Domain(OriginDomainView::new(&domain).unwrap()),
+        Some(8443),
+    )
+    .unwrap();
+    assert_eq!(parsed.to_string(), wire);
+    assert_eq!(constructed.to_string(), wire);
+    let source = RawLine {
+        name: AccessControlAllowOrigin::name(),
+        bytes: wire.as_bytes(),
+    };
+    assert!(AccessControlAllowOrigin::view(&source).unwrap().is_some());
+    assert!(AccessControlAllowOrigin::owned(&source).unwrap().is_some());
+}
+
+#[test]
+fn host_strict_non_utf8_matches_across_view_and_owned() {
+    let raw = http_headers::FieldValue::from_bytes(b"ex\xff.com").unwrap();
+    let view_err = <Host as http_headers::SingleValueField>::decode_view_with(raw.as_field_value_ref(), DecodeMode::Strict).unwrap_err();
+    let owned_err = <Host as http_headers::SingleValueField>::decode_owned_with(raw, DecodeMode::Strict).unwrap_err();
+    assert_eq!(view_err.kind(), DecodeErrorKind::InvalidSyntax);
+    assert_eq!(owned_err.kind(), DecodeErrorKind::InvalidSyntax);
 }

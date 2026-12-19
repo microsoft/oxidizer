@@ -72,7 +72,7 @@ http_headers_simd = { workspace = true, features = ["std"] }
 httpdate = { workspace = true, optional = true }
 idna = { workspace = true, optional = true, features = ["compiled_data", "std"] }
 itoa = { workspace = true }
-serde = { workspace = true, optional = true, features = ["derive", "std"] }
+serde = { workspace = true, optional = true, features = ["std"] }
 sha1 = { workspace = true, optional = true, features = ["std"] }
 smallvec = { workspace = true, features = ["const_new"] }
 zeroize = { workspace = true, optional = true, features = ["alloc"] }
@@ -107,17 +107,17 @@ required-features = ["headers-cache-control", "headers-user-agent", "http"]
 [[bench]]
 name = "http_headers_micro"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["benchmarking", "http", "headers-all"]
 
 [[bench]]
 name = "http_headers_storage"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["benchmarking", "http", "headers-content-length", "headers-content-type"]
 
 [[bench]]
 name = "http_headers_per_header"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["benchmarking", "http", "headers-all"]
 
 [[bench]]
 name = "http_headers_name_recognition"
@@ -127,7 +127,15 @@ required-features = ["benchmarking", "http"]
 [[bench]]
 name = "http_headers_policy"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = [
+    "benchmarking",
+    "http",
+    "headers-authorization",
+    "headers-cache-control",
+    "headers-location",
+    "headers-security",
+    "headers-set-cookie",
+]
 
 [[bench]]
 name = "http_headers_typed_tokens"
@@ -152,32 +160,67 @@ required-features = ["benchmarking", "http", "headers-negotiation"]
 [[bench]]
 name = "http_headers_protocol"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = [
+    "benchmarking",
+    "http",
+    "headers-conditional",
+    "headers-content-length",
+    "headers-cors",
+    "headers-etag",
+    "headers-negotiation",
+    "headers-range",
+    "headers-websocket",
+]
 
 [[bench]]
 name = "http_headers_websocket_shapes"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["benchmarking", "http", "headers-websocket"]
 
 [[bench]]
 name = "http_headers_negotiation_shapes"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["benchmarking", "http", "headers-content-type", "headers-negotiation"]
 
 [[bench]]
 name = "http_headers_auth_cors_shapes"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = [
+    "benchmarking",
+    "http",
+    "headers-authorization",
+    "headers-content-length",
+    "headers-cors",
+]
 
 [[bench]]
 name = "http_headers_conditional_range_shapes"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = [
+    "benchmarking",
+    "http",
+    "headers-conditional",
+    "headers-etag",
+    "headers-range",
+]
 
 [[bench]]
 name = "http_headers_policy_shapes"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = [
+    "benchmarking",
+    "http",
+    "headers-cache-control",
+    "headers-location",
+    "headers-security",
+    "headers-set-cookie",
+    "headers-user-agent",
+]
+
+[[bench]]
+name = "http_headers_encoding_serde"
+harness = false
+required-features = ["benchmarking", "http", "serde", "headers-all"]
 
 [[test]]
 name = "access_control_allow_credentials"
@@ -197,7 +240,7 @@ required-features = ["headers-all"]
 
 [[test]]
 name = "collection_traits"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "conformance_api"
@@ -209,7 +252,7 @@ required-features = ["headers-content-type", "serde"]
 
 [[test]]
 name = "core_api"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "cors_iteration"
@@ -225,7 +268,7 @@ required-features = ["headers-all"]
 
 [[test]]
 name = "documentation_examples"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "duration_precision"
@@ -236,7 +279,6 @@ name = "feature_boundaries"
 
 [[test]]
 name = "field_lines_iteration"
-required-features = ["http"]
 
 [[test]]
 name = "field_value_allocations"
@@ -312,7 +354,7 @@ required-features = ["headers-range", "serde"]
 
 [[test]]
 name = "raw_source_validation"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "response_failures"
@@ -324,15 +366,15 @@ required-features = ["http", "headers-websocket"]
 
 [[test]]
 name = "serde"
-required-features = ["headers-all", "serde", "http"]
+required-features = ["headers-all", "serde"]
 
 [[test]]
 name = "source_limits"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "support_api"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "typed_tokens"
@@ -340,7 +382,7 @@ required-features = ["headers-negotiation", "http"]
 
 [[test]]
 name = "websocket_source_limits"
-required-features = ["headers-websocket", "http"]
+required-features = ["headers-websocket"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

@@ -12,13 +12,18 @@
 //!
 //! The `http` cargo feature implements [`FieldSource`] for
 //! `http::HeaderMap`. Implement it yourself only when integrating a different
-//! container; reading a known header needs nothing from this module. Typed
-//! decodes from custom sources accept at most [`MAX_CUSTOM_FIELD_BYTES`] total
-//! bytes and [`MAX_CUSTOM_FIELD_LINES`] lines for one name. Delimited parsing
-//! accepts at most [`MAX_CUSTOM_LIST_ITEMS`] items per decode. Exceeding a
-//! budget returns [`DecodeErrorKind::SourceLimitExceeded`](crate::DecodeErrorKind::SourceLimitExceeded),
-//! not an invalid-syntax error. The validated
-//! `http::HeaderMap` adapter is exempt from these custom-source budgets.
+//! container; reading a known header needs nothing from this module. Built-in
+//! typed decodes, [`SingleValueField`](crate::SingleValueField), and
+//! [`DelimitedItems`] enforce [`MAX_CUSTOM_FIELD_BYTES`] total bytes,
+//! [`MAX_CUSTOM_FIELD_LINES`] lines, and raw HTTP field-value byte validity on
+//! custom sources, and delimited parsing accepts at most
+//! [`MAX_CUSTOM_LIST_ITEMS`] items per decode. Exceeding a budget returns
+//! [`DecodeErrorKind::SourceLimitExceeded`](crate::DecodeErrorKind::SourceLimitExceeded),
+//! not an invalid-syntax error. The validated `http::HeaderMap` adapter is
+//! exempt from these custom-source budgets. Raw [`FieldLines`] accessors
+//! ([`FieldLines::exactly_one`], [`FieldLines::iter`], and
+//! [`FieldLines::repeated`]) expose source bytes directly without performing
+//! those checks.
 
 mod delimited_items;
 mod field_lines;

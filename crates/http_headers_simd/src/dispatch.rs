@@ -30,12 +30,14 @@ pub(super) const SIMD_THRESHOLD: usize = if cfg!(any(target_arch = "x86", target
 
 /// The shortest input the ASCII case-insensitive equality scanner vectorizes.
 ///
-/// The same x86-64 measurements did not justify lowering this crossover:
-/// SIMD saved 12 instructions at 16 and 17 bytes but cost 185 at 31 bytes.
-/// Raising it to 48 saved work at 47 bytes but regressed 32- and 33-byte
-/// cases, so 32 remains the best measured monotonic cutoff. `AArch64` uses 32
-/// because no measurements support another threshold.
-const EQUALITY_SIMD_THRESHOLD: usize = 32;
+/// With overlapping 16-byte final loads on x86, the 17-31 byte scalar tail
+/// cliff is gone, so x86 uses the same 16-byte crossover as the other byte
+/// scanners. `AArch64` retains 32 bytes.
+const EQUALITY_SIMD_THRESHOLD: usize = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+    16
+} else {
+    32
+};
 
 /// The shortest reference the URI subset scanner vectorizes.
 ///
@@ -130,8 +132,8 @@ pub(super) fn find_interesting(bytes: &[u8]) -> Option<usize> {
     }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        // SAFETY: the feature flag comes from runtime or compile-time detection.
-        unsafe { find_interesting_x86(bytes, sse2_available()) }
+        // SAFETY: the feature flags come from runtime or compile-time detection.
+        unsafe { find_interesting_x86(bytes, avx2_available(), ssse3_available(), sse2_available()) }
     }
     #[cfg(target_arch = "aarch64")]
     {
@@ -153,8 +155,8 @@ pub(super) fn find_either(bytes: &[u8], first: u8, second: u8) -> Option<usize> 
     }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        // SAFETY: the feature flag comes from runtime or compile-time detection.
-        unsafe { find_either_x86(bytes, first, second, sse2_available()) }
+        // SAFETY: the feature flags come from runtime or compile-time detection.
+        unsafe { find_either_x86(bytes, first, second, avx2_available(), sse2_available()) }
     }
     #[cfg(target_arch = "aarch64")]
     {
@@ -183,18 +185,24 @@ unsafe fn find_either_arm(bytes: &[u8], first: u8, second: u8, neon: bool) -> Op
 ///
 /// # Safety
 ///
-/// If `sse2` is true, the processor must support SSE2.
+/// Every true feature flag must name an instruction set the processor supports.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-unsafe fn find_either_x86(bytes: &[u8], first: u8, second: u8, sse2: bool) -> Option<usize> {
+unsafe fn find_either_x86(bytes: &[u8], first: u8, second: u8, avx2: bool, sse2: bool) -> Option<usize> {
     #[cfg(test)]
     tests::record_features(false, false, sse2);
-    if sse2 {
-        #[cfg(test)]
-        tests::record_selection("sse2");
-        // SAFETY: the caller guarantees SSE2 support when `sse2` is true.
-        return unsafe { crate::x86::find_either(bytes, first, second) };
+    if !sse2 {
+        return scalar::find_either(bytes, first, second);
     }
-    scalar::find_either(bytes, first, second)
+    if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
+        #[cfg(test)]
+        tests::record_selection("avx2");
+        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        return unsafe { crate::x86::find_either_avx2(bytes, first, second) };
+    }
+    #[cfg(test)]
+    tests::record_selection("sse2");
+    // SAFETY: caller guarantees SSE2 support.
+    unsafe { crate::x86::find_either(bytes, first, second) }
 }
 
 /// Runs `AArch64` interesting-byte dispatch with already-detected features.
@@ -215,18 +223,30 @@ unsafe fn find_interesting_arm(bytes: &[u8], neon: bool) -> Option<usize> {
 ///
 /// # Safety
 ///
-/// If `sse2` is true, the processor must support SSE2.
+/// Every true feature flag must name an instruction set the processor supports.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-unsafe fn find_interesting_x86(bytes: &[u8], sse2: bool) -> Option<usize> {
+unsafe fn find_interesting_x86(bytes: &[u8], avx2: bool, shuffle_table: bool, sse2: bool) -> Option<usize> {
     #[cfg(test)]
-    tests::record_features(false, false, sse2);
-    if sse2 {
-        #[cfg(test)]
-        tests::record_selection("sse2");
-        // SAFETY: the caller guarantees SSE2 support when `sse2` is true.
-        return unsafe { crate::x86::find_interesting(bytes) };
+    tests::record_features(false, shuffle_table, sse2);
+    if !sse2 {
+        return scalar::find_interesting(bytes);
     }
-    scalar::find_interesting(bytes)
+    if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
+        #[cfg(test)]
+        tests::record_selection("avx2");
+        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        return unsafe { crate::x86::find_interesting_avx2(bytes) };
+    }
+    if shuffle_table {
+        #[cfg(test)]
+        tests::record_selection("ssse3");
+        // SAFETY: caller guarantees SSSE3 support.
+        return unsafe { crate::x86::find_interesting_ssse3(bytes) };
+    }
+    #[cfg(test)]
+    tests::record_selection("sse2");
+    // SAFETY: caller guarantees SSE2 support.
+    unsafe { crate::x86::find_interesting(bytes) }
 }
 
 #[inline]
@@ -240,8 +260,8 @@ pub(super) fn all_base64_alphabet(bytes: &[u8]) -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         // SAFETY: the feature flags come from runtime or compile-time detection,
-        // and the length check satisfies both backends' trailing-block requirement.
-        unsafe { all_base64_alphabet_x86(bytes, sse42_available(), sse2_available()) }
+        // and the length check satisfies every backend's trailing-block requirement.
+        unsafe { all_base64_alphabet_x86(bytes, avx2_available(), sse42_available(), sse2_available()) }
     }
     #[cfg(target_arch = "aarch64")]
     {
@@ -271,22 +291,28 @@ unsafe fn all_base64_alphabet_arm(bytes: &[u8], neon: bool) -> bool {
 /// Every true feature flag must name an instruction set the processor supports,
 /// and `bytes` must hold at least one whole vector.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-unsafe fn all_base64_alphabet_x86(bytes: &[u8], packed_ranges: bool, baseline: bool) -> bool {
+unsafe fn all_base64_alphabet_x86(bytes: &[u8], avx2: bool, packed_ranges: bool, baseline: bool) -> bool {
     #[cfg(test)]
     tests::record_features(packed_ranges, false, baseline);
+    if !baseline {
+        return base64::all_base64_alphabet(bytes);
+    }
+    if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
+        #[cfg(test)]
+        tests::record_selection("avx2");
+        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        return unsafe { crate::x86::all_base64_alphabet_avx2(bytes) };
+    }
     if packed_ranges {
         #[cfg(test)]
         tests::record_selection("sse42");
         // SAFETY: the caller guarantees SSE4.2 support and a whole input vector.
         return unsafe { crate::x86::all_base64_alphabet_sse42(bytes) };
     }
-    if baseline {
-        #[cfg(test)]
-        tests::record_selection("sse2");
-        // SAFETY: the caller guarantees SSE2 support and a whole input vector.
-        return unsafe { crate::x86::all_base64_alphabet_sse2(bytes) };
-    }
-    base64::all_base64_alphabet(bytes)
+    #[cfg(test)]
+    tests::record_selection("sse2");
+    // SAFETY: the caller guarantees SSE2 support and a whole input vector.
+    unsafe { crate::x86::all_base64_alphabet_sse2(bytes) }
 }
 
 /// The shortest field line the token-list scanner vectorizes.
@@ -365,6 +391,9 @@ unsafe fn scan_token_list_arm(bytes: &[u8], empty: EmptyMembers, neon: bool) -> 
 unsafe fn scan_token_list_x86(bytes: &[u8], empty: EmptyMembers, packed_ranges: bool, baseline: bool) -> TokenListScan {
     #[cfg(test)]
     tests::record_features(packed_ranges, false, baseline);
+    if !baseline {
+        return list::scan_token_list(bytes, empty);
+    }
     if packed_ranges {
         if bytes.len() <= LIST_SHORT_LIMIT {
             if bytes.len() == WIDTH {
@@ -389,31 +418,28 @@ unsafe fn scan_token_list_x86(bytes: &[u8], empty: EmptyMembers, packed_ranges: 
         // SAFETY: the caller guarantees SSE4.2 and at least one vector.
         return unsafe { crate::x86::scan_token_list_sse42(bytes, empty) };
     }
-    if baseline {
-        if bytes.len() <= LIST_SHORT_LIMIT {
-            if bytes.len() == WIDTH {
-                #[cfg(test)]
-                tests::record_selection("sse2-one");
-                // SAFETY: the caller guarantees SSE2 and exactly one vector.
-                return unsafe {
-                    crate::x86::scan_short_token_list_sse2(
-                        bytes, empty,
-                        // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "At exactly WIDTH bytes both loaded windows coincide; two-window folding shifts away the entire duplicate mask and folds the same WIDTH lanes")]
-                        false,
-                    )
-                };
-            }
+    if bytes.len() <= LIST_SHORT_LIMIT {
+        if bytes.len() == WIDTH {
             #[cfg(test)]
-            tests::record_selection("sse2-two");
-            // SAFETY: the caller guarantees SSE2 and at most two vectors.
-            return unsafe { crate::x86::scan_short_token_list_sse2(bytes, empty, true) };
+            tests::record_selection("sse2-one");
+            // SAFETY: the caller guarantees SSE2 and exactly one vector.
+            return unsafe {
+                crate::x86::scan_short_token_list_sse2(
+                    bytes, empty,
+                    // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "At exactly WIDTH bytes both loaded windows coincide; two-window folding shifts away the entire duplicate mask and folds the same WIDTH lanes")]
+                    false,
+                )
+            };
         }
         #[cfg(test)]
-        tests::record_selection("sse2-long");
-        // SAFETY: the caller guarantees SSE2 and at least one vector.
-        return unsafe { crate::x86::scan_token_list_sse2(bytes, empty) };
+        tests::record_selection("sse2-two");
+        // SAFETY: the caller guarantees SSE2 and at most two vectors.
+        return unsafe { crate::x86::scan_short_token_list_sse2(bytes, empty, true) };
     }
-    list::scan_token_list(bytes, empty)
+    #[cfg(test)]
+    tests::record_selection("sse2-long");
+    // SAFETY: the caller guarantees SSE2 and at least one vector.
+    unsafe { crate::x86::scan_token_list_sse2(bytes, empty) }
 }
 
 /// Scans a `bytes=` field line for a range set that needs no parsing.
@@ -526,7 +552,7 @@ fn simple_uri_tail(bytes: &[u8]) -> bool {
     {
         // SAFETY: the feature flags come from runtime or compile-time detection,
         // and the length check satisfies every backend's trailing-block requirement.
-        unsafe { is_simple_uri_path_x86(bytes, sse42_available(), ssse3_available(), sse2_available()) }
+        unsafe { is_simple_uri_path_x86(bytes, avx2_available(), sse42_available(), ssse3_available(), sse2_available()) }
     }
     #[cfg(target_arch = "aarch64")]
     {
@@ -558,9 +584,22 @@ unsafe fn is_simple_uri_path_arm(bytes: &[u8], neon: bool) -> bool {
 /// Every true feature flag must name an instruction set the processor supports,
 /// and `bytes` must hold at least one whole vector.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-unsafe fn is_simple_uri_path_x86(bytes: &[u8], packed_ranges: bool, shuffle_table: bool, baseline: bool) -> bool {
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "internal dispatch seam forwards independent x86 ISA feature flags for exhaustive tests"
+)]
+unsafe fn is_simple_uri_path_x86(bytes: &[u8], avx2: bool, packed_ranges: bool, shuffle_table: bool, baseline: bool) -> bool {
     #[cfg(test)]
     tests::record_features(packed_ranges, shuffle_table, baseline);
+    if !baseline {
+        return uri::simple_uri_tail(bytes, 0);
+    }
+    if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
+        #[cfg(test)]
+        tests::record_selection("avx2");
+        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        return unsafe { crate::x86::is_simple_uri_tail_avx2(bytes) };
+    }
     if packed_ranges {
         #[cfg(test)]
         tests::record_selection("sse42");
@@ -573,35 +612,44 @@ unsafe fn is_simple_uri_path_x86(bytes: &[u8], packed_ranges: bool, shuffle_tabl
         // SAFETY: the caller guarantees SSSE3 and at least one vector.
         return unsafe { crate::x86::is_simple_uri_tail_ssse3(bytes) };
     }
-    if baseline {
-        #[cfg(test)]
-        tests::record_selection("sse2");
-        // SAFETY: the caller guarantees SSE2 and at least one vector.
-        return unsafe { crate::x86::is_simple_uri_tail_sse2(bytes) };
-    }
-    uri::simple_uri_tail(bytes, 0)
+    #[cfg(test)]
+    tests::record_selection("sse2");
+    // SAFETY: the caller guarantees SSE2 and at least one vector.
+    unsafe { crate::x86::is_simple_uri_tail_sse2(bytes) }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn optimized_is_token(bytes: &[u8]) -> Option<bool> {
-    // SAFETY: the feature flag comes from runtime or compile-time detection.
-    unsafe { optimized_is_token_x86(bytes, sse2_available()) }
+    // SAFETY: the feature flags come from runtime or compile-time detection.
+    unsafe { optimized_is_token_x86(bytes, avx2_available(), ssse3_available(), sse2_available()) }
 }
 
 /// Runs x86 token dispatch with already-detected features.
 ///
 /// # Safety
 ///
-/// If `sse2` is true, the processor must support SSE2.
+/// Every true feature flag must name an instruction set the processor supports.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-unsafe fn optimized_is_token_x86(bytes: &[u8], sse2: bool) -> Option<bool> {
-    if sse2 {
-        #[cfg(test)]
-        tests::record_selection("sse2");
-        // SAFETY: the caller guarantees SSE2 support when `sse2` is true.
-        return Some(unsafe { crate::x86::is_token(bytes) });
+unsafe fn optimized_is_token_x86(bytes: &[u8], avx2: bool, shuffle_table: bool, sse2: bool) -> Option<bool> {
+    if !sse2 {
+        return None;
     }
-    None
+    if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
+        #[cfg(test)]
+        tests::record_selection("avx2");
+        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        return Some(unsafe { crate::x86::is_token_avx2(bytes) });
+    }
+    if shuffle_table {
+        #[cfg(test)]
+        tests::record_selection("ssse3");
+        // SAFETY: caller guarantees SSSE3 support.
+        return Some(unsafe { crate::x86::is_token_ssse3(bytes) });
+    }
+    #[cfg(test)]
+    tests::record_selection("sse2");
+    // SAFETY: the caller guarantees SSE2 support when `sse2` is true.
+    Some(unsafe { crate::x86::is_token(bytes) })
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -619,19 +667,19 @@ fn optimized_is_token68(bytes: &[u8]) -> Option<bool> {
 unsafe fn optimized_is_token68_x86(bytes: &[u8], packed_ranges: bool, baseline: bool) -> Option<bool> {
     #[cfg(test)]
     tests::record_features(packed_ranges, false, baseline);
+    if !baseline {
+        return None;
+    }
     if packed_ranges {
         #[cfg(test)]
         tests::record_selection("sse42");
         // SAFETY: the caller guarantees SSE4.2 support when `sse42` is true.
         return Some(unsafe { crate::x86::is_token68_sse42(bytes) });
     }
-    if baseline {
-        #[cfg(test)]
-        tests::record_selection("sse2");
-        // SAFETY: the caller guarantees SSE2 support when `sse2` is true.
-        return Some(unsafe { crate::x86::is_token68_sse2(bytes) });
-    }
-    None
+    #[cfg(test)]
+    tests::record_selection("sse2");
+    // SAFETY: the caller guarantees SSE2 support when `sse2` is true.
+    Some(unsafe { crate::x86::is_token68_sse2(bytes) })
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -686,24 +734,30 @@ fn optimized_is_token(_: &[u8]) -> Option<bool> {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn optimized_is_field_value(bytes: &[u8]) -> Option<bool> {
-    // SAFETY: the feature flag comes from runtime or compile-time detection.
-    unsafe { optimized_is_field_value_x86(bytes, sse2_available()) }
+    // SAFETY: the feature flags come from runtime or compile-time detection.
+    unsafe { optimized_is_field_value_x86(bytes, avx2_available(), sse2_available()) }
 }
 
 /// Runs x86 field-value dispatch with already-detected features.
 ///
 /// # Safety
 ///
-/// If `sse2` is true, the processor must support SSE2.
+/// Every true feature flag must name an instruction set the processor supports.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-unsafe fn optimized_is_field_value_x86(bytes: &[u8], sse2: bool) -> Option<bool> {
-    if sse2 {
-        #[cfg(test)]
-        tests::record_selection("sse2");
-        // SAFETY: the caller guarantees SSE2 support when `sse2` is true.
-        return Some(unsafe { crate::x86::is_field_value(bytes) });
+unsafe fn optimized_is_field_value_x86(bytes: &[u8], avx2: bool, sse2: bool) -> Option<bool> {
+    if !sse2 {
+        return None;
     }
-    None
+    if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
+        #[cfg(test)]
+        tests::record_selection("avx2");
+        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        return Some(unsafe { crate::x86::is_field_value_avx2(bytes) });
+    }
+    #[cfg(test)]
+    tests::record_selection("sse2");
+    // SAFETY: the caller guarantees SSE2 support when `sse2` is true.
+    Some(unsafe { crate::x86::is_field_value(bytes) })
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -733,27 +787,33 @@ fn optimized_is_field_value(_: &[u8]) -> Option<bool> {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn optimized_eq_ignore_ascii_case(left: &[u8], right: &[u8]) -> Option<bool> {
-    // SAFETY: the feature flag comes from runtime or compile-time detection,
+    // SAFETY: the feature flags come from runtime or compile-time detection,
     // and the public dispatcher establishes equal lengths.
-    unsafe { optimized_eq_ignore_ascii_case_x86(left, right, sse2_available()) }
+    unsafe { optimized_eq_ignore_ascii_case_x86(left, right, avx2_available(), sse2_available()) }
 }
 
 /// Runs x86 ASCII-case dispatch with already-detected features.
 ///
 /// # Safety
 ///
-/// If `sse2` is true, the processor must support SSE2. `left` and `right` must
-/// have equal lengths.
+/// Every true feature flag must name an instruction set the processor supports.
+/// `left` and `right` must have equal lengths.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-unsafe fn optimized_eq_ignore_ascii_case_x86(left: &[u8], right: &[u8], sse2: bool) -> Option<bool> {
-    if sse2 {
-        #[cfg(test)]
-        tests::record_selection("sse2");
-        // SAFETY: the caller guarantees SSE2 support when `sse2` is true and
-        // equal-length slices.
-        return Some(unsafe { crate::x86::eq_ignore_ascii_case(left, right) });
+unsafe fn optimized_eq_ignore_ascii_case_x86(left: &[u8], right: &[u8], avx2: bool, sse2: bool) -> Option<bool> {
+    if !sse2 {
+        return None;
     }
-    None
+    if avx2 && left.len() >= crate::x86::WIDTH_AVX2 {
+        #[cfg(test)]
+        tests::record_selection("avx2");
+        // SAFETY: caller guarantees AVX2 support, equal lengths, and at least 32 bytes.
+        return Some(unsafe { crate::x86::eq_ignore_ascii_case_avx2(left, right) });
+    }
+    #[cfg(test)]
+    tests::record_selection("sse2");
+    // SAFETY: the caller guarantees SSE2 support when `sse2` is true and
+    // equal-length slices.
+    Some(unsafe { crate::x86::eq_ignore_ascii_case(left, right) })
 }
 #[cfg(target_arch = "aarch64")]
 fn optimized_eq_ignore_ascii_case(left: &[u8], right: &[u8]) -> Option<bool> {
@@ -802,6 +862,28 @@ pub(super) fn sse2_available() -> bool {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn avx2_available() -> bool {
+    #[cfg(test)]
+    if let Some((shuffle_table, packed_ranges)) = tests::FEATURE_OVERRIDE.get() {
+        return shuffle_table && packed_ranges;
+    }
+    #[cfg(target_feature = "avx2")]
+    {
+        true
+    }
+    #[cfg(all(not(target_feature = "avx2"), feature = "std"))]
+    {
+        use std::arch;
+
+        arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(all(not(target_feature = "avx2"), not(feature = "std")))]
+    {
+        false
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn ssse3_available() -> bool {
     #[cfg(test)]
     if let Some((shuffle_table, _packed_ranges)) = tests::FEATURE_OVERRIDE.get() {
@@ -823,6 +905,56 @@ fn ssse3_available() -> bool {
     }
 }
 
+/// Decodes `(ssse3, sse42)` availability from CPUID leaf 0 and leaf 1 words.
+///
+/// Requires `max_leaf >= 1` (preventing leaf-0 vendor ASCII bytes in `ECX` from
+/// being misread as feature bits) and `EDX` bit 26 (`SSE2`) before enabling any
+/// higher SSE extension.
+#[cfg(any(
+    test,
+    all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(feature = "std"),
+        any(not(target_feature = "ssse3"), not(target_feature = "sse4.2"))
+    )
+))]
+const fn cpuid_features_from_leaf(max_leaf: u32, extended_flags: u32, baseline_flags: u32) -> (bool, bool) {
+    const SSE2_EDX_BIT: u32 = 1 << 26;
+    const SSSE3_ECX_BIT: u32 = 1 << 9;
+    const SSE42_ECX_BIT: u32 = 1 << 20;
+
+    if max_leaf < 1 || (baseline_flags & SSE2_EDX_BIT) == 0 {
+        return (false, false);
+    }
+    (extended_flags & SSSE3_ECX_BIT != 0, extended_flags & SSE42_ECX_BIT != 0)
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(feature = "std"),
+    any(not(target_feature = "ssse3"), not(target_feature = "sse4.2"))
+))]
+fn probe_cpuid_ssse3_sse42() -> (bool, bool) {
+    #[cfg(target_arch = "x86")]
+    {
+        let max_leaf = core::arch::x86::__get_cpuid_max(0).0;
+        if max_leaf < 1 {
+            return (false, false);
+        }
+        let features = core::arch::x86::__cpuid(1);
+        cpuid_features_from_leaf(max_leaf, features.ecx, features.edx)
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let max_leaf = core::arch::x86_64::__get_cpuid_max(0).0;
+        if max_leaf < 1 {
+            return (false, false);
+        }
+        let features = core::arch::x86_64::__cpuid(1);
+        cpuid_features_from_leaf(max_leaf, features.ecx, features.edx)
+    }
+}
+
 /// Caches SSSE3 detection where `std` feature detection is unavailable.
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
@@ -837,12 +969,7 @@ fn cached_ssse3_available() -> bool {
     if cached != 0 {
         return cached == 2;
     }
-    #[cfg(target_arch = "x86")]
-    let features = core::arch::x86::__cpuid(1);
-    #[cfg(target_arch = "x86_64")]
-    let features = core::arch::x86_64::__cpuid(1);
-    const SSSE3_BIT: u32 = 1 << 9;
-    let available = features.ecx & SSSE3_BIT != 0;
+    let (available, _sse42) = probe_cpuid_ssse3_sse42();
     AVAILABLE.store(if available { 2 } else { 1 }, Ordering::Relaxed);
     available
 }
@@ -882,12 +1009,7 @@ fn cached_sse42_available() -> bool {
     if cached != 0 {
         return cached == 2;
     }
-    #[cfg(target_arch = "x86")]
-    let features = core::arch::x86::__cpuid(1);
-    #[cfg(target_arch = "x86_64")]
-    let features = core::arch::x86_64::__cpuid(1);
-    const SSE42_BIT: u32 = 1 << 20;
-    let available = features.ecx & SSE42_BIT != 0;
+    let (_ssse3, available) = probe_cpuid_ssse3_sse42();
     AVAILABLE.store(if available { 2 } else { 1 }, Ordering::Relaxed);
     available
 }
@@ -942,13 +1064,13 @@ const fn backend_for_arm(neon: bool) -> crate::Backend {
 fn backend_for_x86(packed_ranges: bool, baseline: bool) -> crate::Backend {
     #[cfg(test)]
     tests::record_features(packed_ranges, false, baseline);
+    if !baseline {
+        return crate::Backend::Scalar;
+    }
     if packed_ranges {
         return crate::Backend::Sse42;
     }
-    if baseline {
-        return crate::Backend::Sse2;
-    }
-    crate::Backend::Scalar
+    crate::Backend::Sse2
 }
 
 #[cfg(test)]
@@ -1021,7 +1143,8 @@ mod tests {
     #[test]
     #[expect(
         clippy::similar_names,
-        reason = "SSE2, SSSE3, and SSE4.2 are the distinct instruction-set names under test"
+        clippy::too_many_lines,
+        reason = "SSE2, SSSE3, and SSE4.2 matrix exhaustively exercises all dispatch seams"
     )]
     fn dispatch_flags_choose_the_requested_kernel_and_preserve_scalar_results() {
         use crate::list::EmptyMembers;
@@ -1037,6 +1160,7 @@ mod tests {
         let actual_sse2 = std::is_x86_feature_detected!("sse2");
         let actual_sse42 = std::is_x86_feature_detected!("sse4.2");
         let actual_ssse3 = std::is_x86_feature_detected!("ssse3");
+        let actual_avx2 = std::is_x86_feature_detected!("avx2");
         let lengths: &[usize] = if cfg!(miri) {
             &[16, 17, 32, 33]
         } else {
@@ -1053,46 +1177,79 @@ mod tests {
                 bytes[length / 2] = byte;
                 for sse2 in [false, actual_sse2] {
                     let baseline = sse2.then_some("sse2");
-                    {
+                    for avx2 in [false, actual_avx2] {
+                        let wide = if !sse2 {
+                            None
+                        } else if avx2 && length >= crate::x86::WIDTH_AVX2 {
+                            Some("avx2")
+                        } else {
+                            baseline
+                        };
                         assert_eq!(
-                            selected(baseline, || kernel!(super::find_either_x86(&bytes, b';', b'=', sse2))),
+                            selected(wide, || kernel!(super::find_either_x86(&bytes, b';', b'=', avx2, sse2))),
                             crate::scalar::find_either(&bytes, b';', b'=')
                         );
                         assert_eq!(
-                            selected(baseline, || kernel!(super::find_interesting_x86(&bytes, sse2))),
-                            crate::scalar::find_interesting(&bytes)
-                        );
-                        assert_eq!(
-                            selected(baseline, || kernel!(super::optimized_is_token_x86(&bytes, sse2))),
-                            sse2.then(|| crate::scalar::is_token(&bytes))
-                        );
-                        assert_eq!(
-                            selected(baseline, || kernel!(super::optimized_is_field_value_x86(&bytes, sse2))),
+                            selected(wide, || kernel!(super::optimized_is_field_value_x86(&bytes, avx2, sse2))),
                             sse2.then(|| crate::scalar::is_field_value(&bytes))
                         );
                         assert_eq!(
-                            selected(baseline, || kernel!(super::optimized_eq_ignore_ascii_case_x86(
-                                &bytes, &bytes, sse2
+                            selected(wide, || kernel!(super::optimized_eq_ignore_ascii_case_x86(
+                                &bytes, &bytes, avx2, sse2
                             ))),
                             sse2.then_some(true)
                         );
-                        for sse42 in [false, actual_sse42] {
-                            let kernel = if sse42 { Some("sse42") } else { baseline };
+                        for ssse3 in [false, actual_ssse3] {
+                            let lut_kernel = if !sse2 {
+                                None
+                            } else if avx2 && length >= crate::x86::WIDTH_AVX2 {
+                                Some("avx2")
+                            } else if ssse3 {
+                                Some("ssse3")
+                            } else {
+                                baseline
+                            };
                             assert_eq!(
-                                selected(kernel, || kernel!(super::all_base64_alphabet_x86(&bytes, sse42, sse2))),
+                                selected(lut_kernel, || kernel!(super::find_interesting_x86(&bytes, avx2, ssse3, sse2))),
+                                crate::scalar::find_interesting(&bytes)
+                            );
+                            assert_eq!(
+                                selected(lut_kernel, || kernel!(super::optimized_is_token_x86(&bytes, avx2, ssse3, sse2))),
+                                sse2.then(|| crate::scalar::is_token(&bytes))
+                            );
+                        }
+                        for sse42 in [false, actual_sse42] {
+                            let kernel = if !sse2 {
+                                None
+                            } else if sse42 {
+                                Some("sse42")
+                            } else {
+                                baseline
+                            };
+                            let base64_kernel = if !sse2 {
+                                None
+                            } else if avx2 && length >= crate::x86::WIDTH_AVX2 {
+                                Some("avx2")
+                            } else if sse42 {
+                                Some("sse42")
+                            } else {
+                                baseline
+                            };
+                            assert_eq!(
+                                selected(base64_kernel, || kernel!(super::all_base64_alphabet_x86(&bytes, avx2, sse42, sse2))),
                                 crate::base64::all_base64_alphabet(&bytes)
                             );
                             assert_eq!(
                                 selected(kernel, || kernel!(super::optimized_is_token68_x86(&bytes, sse42, sse2))),
-                                (sse42 || sse2).then(|| crate::scalar::is_token68(&bytes))
+                                sse2.then(|| crate::scalar::is_token68(&bytes))
                             );
-                            let list_kernel = match (sse42, sse2, length) {
-                                (true, _, 16) => Some("sse42-one"),
-                                (true, _, 17..=32) => Some("sse42-two"),
-                                (true, _, _) => Some("sse42-long"),
-                                (false, true, 16) => Some("sse2-one"),
-                                (false, true, 17..=32) => Some("sse2-two"),
-                                (false, true, _) => Some("sse2-long"),
+                            let list_kernel = match (sse2, sse42, length) {
+                                (true, true, 16) => Some("sse42-one"),
+                                (true, true, 17..=32) => Some("sse42-two"),
+                                (true, true, _) => Some("sse42-long"),
+                                (true, false, 16) => Some("sse2-one"),
+                                (true, false, 17..=32) => Some("sse2-two"),
+                                (true, false, _) => Some("sse2-long"),
                                 _ => None,
                             };
                             for empty in [EmptyMembers::Skip, EmptyMembers::Reject] {
@@ -1102,7 +1259,11 @@ mod tests {
                                 );
                             }
                             for ssse3 in [false, actual_ssse3] {
-                                let uri_kernel = if sse42 {
+                                let uri_kernel = if !sse2 {
+                                    None
+                                } else if avx2 && length >= crate::x86::WIDTH_AVX2 {
+                                    Some("avx2")
+                                } else if sse42 {
                                     Some("sse42")
                                 } else if ssse3 {
                                     Some("ssse3")
@@ -1110,7 +1271,9 @@ mod tests {
                                     baseline
                                 };
                                 assert_eq!(
-                                    selected(uri_kernel, || kernel!(super::is_simple_uri_path_x86(&bytes, sse42, ssse3, sse2))),
+                                    selected(uri_kernel, || kernel!(super::is_simple_uri_path_x86(
+                                        &bytes, avx2, sse42, ssse3, sse2
+                                    ))),
                                     crate::uri::simple_uri_tail(&bytes, 0)
                                 );
                             }
@@ -1132,71 +1295,108 @@ mod tests {
     #[test]
     #[expect(
         clippy::similar_names,
-        reason = "SSE2, SSSE3, and SSE4.2 are the distinct instruction-set names under test"
+        clippy::too_many_lines,
+        reason = "SSE2, SSSE3, SSE4.2, and AVX2 matrix verifies host detection across all kernels"
     )]
     fn detected_features_reach_the_selected_kernels_without_losing_the_answer() {
         let bytes = b"abcdefghijklmnopqrstuvwxyzABCDEF";
         let sse2 = super::sse2_available();
         let sse42 = super::sse42_available();
         let ssse3 = super::ssse3_available();
+        let avx2 = super::avx2_available();
         let baseline = sse2.then_some("sse2");
-        let packed = if sse42 { Some("sse42") } else { baseline };
-        assert_eq!(selected(baseline, || super::find_either(bytes, b'A', b'z')), Some(25));
+        let packed = if !sse2 {
+            None
+        } else if sse42 {
+            Some("sse42")
+        } else {
+            baseline
+        };
+        let wide = if !sse2 {
+            None
+        } else if avx2 {
+            Some("avx2")
+        } else {
+            baseline
+        };
+        let wide_lut = if !sse2 {
+            None
+        } else if avx2 {
+            Some("avx2")
+        } else if ssse3 {
+            Some("ssse3")
+        } else {
+            baseline
+        };
+        let wide_base64 = if !sse2 {
+            None
+        } else if avx2 {
+            Some("avx2")
+        } else {
+            packed
+        };
+        assert_eq!(selected(wide, || super::find_either(bytes, b'A', b'z')), Some(25));
         assert_eq!(FEATURES.get(), (false, false, sse2));
         #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
         {
-            let expected = if sse42 {
-                crate::Backend::Sse42
-            } else if sse2 {
-                crate::Backend::Sse2
-            } else {
+            let expected = if !sse2 {
                 crate::Backend::Scalar
+            } else if sse42 {
+                crate::Backend::Sse42
+            } else {
+                crate::Backend::Sse2
             };
             assert_eq!(super::backend_for(bytes.len()), expected);
             assert_eq!(FEATURES.get(), (sse42, false, sse2));
             for packed_ranges in [false, true] {
                 for baseline in [false, true] {
-                    let expected = if packed_ranges {
-                        crate::Backend::Sse42
-                    } else if baseline {
-                        crate::Backend::Sse2
-                    } else {
+                    let expected = if !baseline {
                         crate::Backend::Scalar
+                    } else if packed_ranges {
+                        crate::Backend::Sse42
+                    } else {
+                        crate::Backend::Sse2
                     };
                     assert_eq!(super::backend_for_x86(packed_ranges, baseline), expected);
                 }
             }
         }
-        assert_eq!(selected(baseline, || super::find_interesting(bytes)), None);
-        assert_eq!(FEATURES.get(), (false, false, sse2));
-        assert_eq!(selected(baseline, || super::optimized_is_token(bytes)), sse2.then_some(true));
-        assert_eq!(selected(baseline, || super::optimized_is_field_value(bytes)), sse2.then_some(true));
+        assert_eq!(selected(wide_lut, || super::find_interesting(bytes)), None);
+        assert_eq!(FEATURES.get(), (false, ssse3, sse2));
+        assert_eq!(selected(wide_lut, || super::optimized_is_token(bytes)), sse2.then_some(true));
+        assert_eq!(selected(wide, || super::optimized_is_field_value(bytes)), sse2.then_some(true));
         assert_eq!(
-            selected(baseline, || super::optimized_eq_ignore_ascii_case(bytes, bytes)),
+            selected(wide, || super::optimized_eq_ignore_ascii_case(bytes, bytes)),
             sse2.then_some(true)
         );
-        assert_eq!(
-            selected(packed, || super::optimized_is_token68(bytes)),
-            (sse42 || sse2).then_some(true)
-        );
+        assert_eq!(selected(packed, || super::optimized_is_token68(bytes)), sse2.then_some(true));
         assert_eq!(FEATURES.get(), (sse42, false, sse2));
-        assert!(selected(packed, || super::all_base64_alphabet(bytes)));
+        assert!(selected(wide_base64, || super::all_base64_alphabet(bytes)));
         assert_eq!(FEATURES.get(), (sse42, false, sse2));
-        let uri_kernel = if sse42 {
+        let uri_kernel = if !sse2 {
+            None
+        } else if sse42 {
             Some("sse42")
         } else if ssse3 {
             Some("ssse3")
         } else {
             baseline
         };
-        assert!(selected(uri_kernel, || super::simple_uri_tail(bytes)));
-        assert_eq!(FEATURES.get(), (sse42, ssse3, sse2));
-        let list_kernel = if sse42 {
-            Some("sse42-two")
-        } else if sse2 {
-            Some("sse2-two")
-        } else {
+        let wide_uri_kernel = if !sse2 {
             None
+        } else if avx2 {
+            Some("avx2")
+        } else {
+            uri_kernel
+        };
+        assert!(selected(wide_uri_kernel, || super::simple_uri_tail(bytes)));
+        assert_eq!(FEATURES.get(), (sse42, ssse3, sse2));
+        let list_kernel = if !sse2 {
+            None
+        } else if sse42 {
+            Some("sse42-two")
+        } else {
+            Some("sse2-two")
         };
         assert_eq!(
             selected(list_kernel, || super::scan_token_list(bytes, crate::list::EmptyMembers::Skip)),
@@ -1212,14 +1412,12 @@ mod tests {
             assert!(selected(if vectorized { uri_kernel } else { None }, || super::simple_uri_tail(
                 short
             )));
-            let expected = if !vectorized {
+            let expected = if !vectorized || !sse2 {
                 None
             } else if sse42 {
                 Some(if length == super::WIDTH { "sse42-one" } else { "sse42-two" })
-            } else if sse2 {
-                Some(if length == super::WIDTH { "sse2-one" } else { "sse2-two" })
             } else {
-                None
+                Some(if length == super::WIDTH { "sse2-one" } else { "sse2-two" })
             };
             assert_eq!(
                 selected(expected, || super::scan_token_list(short, crate::list::EmptyMembers::Skip)),
@@ -1232,6 +1430,22 @@ mod tests {
             crate::range::RangeMasks::scalar(&window)
         );
         assert_eq!(FEATURES.get(), (false, false, sse2));
+    }
+
+    #[test]
+    fn cpuid_leaf_decoding_requires_leaf_one_and_sse2() {
+        const SSE2_EDX: u32 = 1 << 26;
+        const SSSE3_ECX: u32 = 1 << 9;
+        const SSE42_ECX: u32 = 1 << 20;
+
+        // Even if ECX/EDX carry feature bits, max_leaf == 0 must report no SSSE3/SSE4.2.
+        assert_eq!(super::cpuid_features_from_leaf(0, SSSE3_ECX | SSE42_ECX, SSE2_EDX), (false, false));
+        // Without SSE2 (EDX bit 26), SSSE3 and SSE4.2 must both be reported unavailable.
+        assert_eq!(super::cpuid_features_from_leaf(1, SSSE3_ECX | SSE42_ECX, 0), (false, false));
+        assert_eq!(super::cpuid_features_from_leaf(1, 0, SSE2_EDX), (false, false));
+        assert_eq!(super::cpuid_features_from_leaf(1, SSSE3_ECX, SSE2_EDX), (true, false));
+        assert_eq!(super::cpuid_features_from_leaf(1, SSE42_ECX, SSE2_EDX), (false, true));
+        assert_eq!(super::cpuid_features_from_leaf(1, SSSE3_ECX | SSE42_ECX, SSE2_EDX), (true, true));
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -1267,30 +1481,33 @@ mod tests {
                     input[length - 1] = b'\n';
                 }
                 let expected = !invalid;
-                // SAFETY: the false flag disables native instructions.
-                assert_eq!(unsafe { super::optimized_is_token_x86(&input, false) }, None);
-                // SAFETY: the false flag disables native instructions.
-                assert_eq!(unsafe { super::optimized_is_field_value_x86(&input, false) }, None);
+                // SAFETY: the false flags disable native instructions.
+                assert_eq!(unsafe { super::optimized_is_token_x86(&input, false, false, false) }, None);
+                // SAFETY: the false flags disable native instructions.
+                assert_eq!(unsafe { super::optimized_is_field_value_x86(&input, false, false) }, None);
                 // SAFETY: both false flags disable native instructions.
                 assert_eq!(unsafe { super::optimized_is_token68_x86(&input, false, false) }, None);
-                // SAFETY: the false flag disables native instructions and slice lengths match.
-                assert_eq!(unsafe { super::optimized_eq_ignore_ascii_case_x86(&input, &input, false) }, None);
+                assert_eq!(
+                    // SAFETY: the false flags disable native instructions and slice lengths match.
+                    unsafe { super::optimized_eq_ignore_ascii_case_x86(&input, &input, false, false) },
+                    None
+                );
                 if baseline {
                     // SAFETY: SSE2 was detected and the input contains a full vector.
-                    assert_eq!(unsafe { super::optimized_is_token_x86(&input, true) }, Some(expected));
+                    assert_eq!(unsafe { super::optimized_is_token_x86(&input, false, false, true) }, Some(expected));
                     // SAFETY: SSE2 was detected and the input contains a full vector.
-                    assert_eq!(unsafe { super::optimized_is_field_value_x86(&input, true) }, Some(expected));
+                    assert_eq!(unsafe { super::optimized_is_field_value_x86(&input, false, true) }, Some(expected));
                     // SAFETY: SSE2 was detected and the input contains a full vector.
                     assert_eq!(unsafe { super::optimized_is_token68_x86(&input, false, true) }, Some(expected));
                     assert_eq!(
                         // SAFETY: SSE2 was detected and both slices have the same length.
-                        unsafe { super::optimized_eq_ignore_ascii_case_x86(&input, &input, true) },
+                        unsafe { super::optimized_eq_ignore_ascii_case_x86(&input, &input, false, true) },
                         Some(true)
                     );
                     let other = vec![b'z'; length];
                     assert_eq!(
                         // SAFETY: SSE2 was detected and both slices have the same length.
-                        unsafe { super::optimized_eq_ignore_ascii_case_x86(&input, &other, true) },
+                        unsafe { super::optimized_eq_ignore_ascii_case_x86(&input, &other, false, true) },
                         Some(false)
                     );
                     assert_eq!(
@@ -1299,23 +1516,24 @@ mod tests {
                         if invalid { TokenListScan::Rejected } else { TokenListScan::Members }
                     );
                 }
-                if packed_ranges {
-                    // SAFETY: SSE4.2 was detected and the input contains a full vector.
-                    assert_eq!(unsafe { super::optimized_is_token68_x86(&input, true, false) }, Some(expected));
+                if packed_ranges && baseline {
+                    // SAFETY: SSE2 and SSE4.2 were detected and the input contains a full vector.
+                    assert_eq!(unsafe { super::optimized_is_token68_x86(&input, true, true) }, Some(expected));
                 }
+                // SAFETY: `baseline = false` forces scalar fallback (`None`) even if `packed_ranges = true`.
+                assert_eq!(unsafe { super::optimized_is_token68_x86(&input, true, false) }, None);
                 let baseline = super::sse2_available();
-                let packed_ranges = super::sse42_available();
                 assert_eq!(super::optimized_is_token(&input), baseline.then_some(expected));
                 assert_eq!(super::optimized_is_field_value(&input), baseline.then_some(expected));
-                assert_eq!(super::optimized_is_token68(&input), (baseline || packed_ranges).then_some(expected));
+                assert_eq!(super::optimized_is_token68(&input), baseline.then_some(expected));
                 assert_eq!(super::optimized_eq_ignore_ascii_case(&input, &input), baseline.then_some(true));
             }
-            // SAFETY: the false flag selects scalar code.
-            assert_eq!(unsafe { super::find_either_x86(b"aaaaaz", b'x', b'z', false) }, Some(5));
+            // SAFETY: the false flags select scalar code.
+            assert_eq!(unsafe { super::find_either_x86(b"aaaaaz", b'x', b'z', false, false) }, Some(5));
             // SAFETY: every feature flag is false, selecting scalar code.
-            assert!(unsafe { super::is_simple_uri_path_x86(b"/fragment#one", false, false, false) });
+            assert!(unsafe { super::is_simple_uri_path_x86(b"/fragment#one", false, false, false, false) });
             // SAFETY: every feature flag is false, selecting scalar code.
-            assert!(!unsafe { super::is_simple_uri_path_x86(b"/fragment#one#two", false, false, false) });
+            assert!(!unsafe { super::is_simple_uri_path_x86(b"/fragment#one#two", false, false, false, false) });
         }
     }
 
@@ -1451,33 +1669,33 @@ mod tests {
         interesting[37] = b',';
         assert_eq!(
             // SAFETY: x86-64 guarantees SSE2; the x86 guard above detects it.
-            unsafe { super::find_interesting_x86(&interesting, true) },
+            unsafe { super::find_interesting_x86(&interesting, false, false, true) },
             Some(37)
         );
         assert_eq!(
-            // SAFETY: no feature instruction is used when the flag is false.
-            unsafe { super::find_interesting_x86(&interesting, false) },
+            // SAFETY: no feature instruction is used when the flags are false.
+            unsafe { super::find_interesting_x86(&interesting, false, false, false) },
             Some(37)
         );
         assert_eq!(
             // SAFETY: x86-64 guarantees SSE2; the x86 guard above detects it.
-            unsafe { super::find_either_x86(&interesting, b',', b'"', true) },
+            unsafe { super::find_either_x86(&interesting, b',', b'"', false, true) },
             Some(37)
         );
         assert_eq!(
-            // SAFETY: no feature instruction is used when the flag is false.
-            unsafe { super::find_either_x86(&interesting, b',', b'"', false) },
+            // SAFETY: no feature instruction is used when the flags are false.
+            unsafe { super::find_either_x86(&interesting, b',', b'"', false, false) },
             Some(37)
         );
 
         assert!(
             // SAFETY: x86-64 guarantees SSE2; the x86 guard above detects it,
             // and the input holds at least one whole vector.
-            unsafe { super::all_base64_alphabet_x86(&long, false, true) }
+            unsafe { super::all_base64_alphabet_x86(&long, false, false, true) }
         );
         assert!(
             // SAFETY: false feature flags select the scalar implementation.
-            unsafe { super::all_base64_alphabet_x86(&long, false, false) }
+            unsafe { super::all_base64_alphabet_x86(&long, false, false, false) }
         );
 
         for input in [&[b'a'; 16][..], &[b'a'; 17][..], &[b'a'; 33][..]] {
@@ -1509,25 +1727,25 @@ mod tests {
         assert!(
             // SAFETY: x86-64 guarantees SSE2; the x86 guard above detects it,
             // and the input holds at least one whole vector.
-            unsafe { super::is_simple_uri_path_x86(&long, false, false, true) }
+            unsafe { super::is_simple_uri_path_x86(&long, false, false, false, true) }
         );
         assert!(
             // SAFETY: false feature flags select the scalar implementation.
-            unsafe { super::is_simple_uri_path_x86(&long, false, false, false) }
+            unsafe { super::is_simple_uri_path_x86(&long, false, false, false, false) }
         );
         let ssse3 = arch::is_x86_feature_detected!("ssse3");
         assert_eq!(
             ssse3.then(|| {
                 // SAFETY: runtime detection establishes SSSE3 support and the input
                 // holds at least one whole vector.
-                unsafe { super::is_simple_uri_path_x86(&long, false, true, true) }
+                unsafe { super::is_simple_uri_path_x86(&long, false, false, true, true) }
             }),
             ssse3.then_some(true)
         );
 
         assert_eq!(
-            // SAFETY: a false feature flag selects no optimized token backend.
-            unsafe { super::optimized_is_token_x86(&long, false) },
+            // SAFETY: false feature flags select no optimized token backend.
+            unsafe { super::optimized_is_token_x86(&long, false, false, false) },
             None
         );
         assert_eq!(
@@ -1541,13 +1759,13 @@ mod tests {
             None
         );
         assert_eq!(
-            // SAFETY: a false feature flag selects no optimized field-value backend.
-            unsafe { super::optimized_is_field_value_x86(&long, false) },
+            // SAFETY: false feature flags select no optimized field-value backend.
+            unsafe { super::optimized_is_field_value_x86(&long, false, false) },
             None
         );
         assert_eq!(
-            // SAFETY: a false feature flag selects no optimized case-folding backend.
-            unsafe { super::optimized_eq_ignore_ascii_case_x86(&long, &long, false) },
+            // SAFETY: false feature flags select no optimized case-folding backend.
+            unsafe { super::optimized_eq_ignore_ascii_case_x86(&long, &long, false, false) },
             None
         );
 

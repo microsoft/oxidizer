@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::fmt::Write as _;
 use std::{fmt, str};
 
 use super::super::invalid_syntax;
@@ -111,9 +110,10 @@ impl Iterator for VersionBits {
 /// Owned value for the `Sec-WebSocket-Version` header.
 ///
 /// The field value carries nothing but version numbers, so the set of those
-/// numbers is all this type keeps: surrounding whitespace, member order, and
-/// repetition are accepted when decoding and dropped, and encoding renders one
-/// ascending comma-separated list.
+/// numbers is all this type keeps: surrounding whitespace, member order,
+/// repetition, and any caller sensitivity marker are dropped on decode, and
+/// encoding or Serde serialization renders one nonsensitive ascending
+/// comma-separated list.
 ///
 /// # Specification
 ///
@@ -258,11 +258,15 @@ impl SecWebSocketVersionOwned {
         let Some(second) = versions.next() else {
             return FieldValue::from(u64::from(first));
         };
-        let mut rendered = format!("{first}, {second}");
+        let mut wire = super::super::shared::WireBuf::new();
+        wire.push_u64(u64::from(first));
+        wire.push_bytes(b", ");
+        wire.push_u64(u64::from(second));
         for version in versions {
-            write!(rendered, ", {version}").expect("writing to a string cannot fail");
+            wire.push_bytes(b", ");
+            wire.push_u64(u64::from(version));
         }
-        FieldValue::try_from(rendered).expect("decimal versions are valid field-value bytes")
+        wire.into_validated_field_value(false)
     }
 }
 
@@ -462,7 +466,7 @@ mod tests {
     };
     use crate::sink::{EncodedValues, FieldSink};
     use crate::source::{FieldLines, FieldSource};
-    use crate::{DecodeErrorKind, Field, FieldName, FieldValue, FieldValueRef, TestSink};
+    use crate::{DecodeErrorKind, FieldName, FieldValue, FieldValueRef, TestSink};
 
     struct Source<'a>(&'a [u8]);
 

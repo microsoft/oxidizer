@@ -4,37 +4,134 @@
 //! Cross-family blanket trait implementations and small parsing helpers
 //! reused by more than one header family.
 
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_macros,
-    reason = "shared helpers are selected by independent header-family features"
-)]
+#[cfg(any(
+    test,
+    feature = "headers-cache-control",
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
+use std::fmt;
+#[cfg(any(
+    test,
+    feature = "headers-conditional",
+    feature = "headers-cors",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
+use std::str;
+#[cfg(any(
+    test,
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-set-cookie",
+    feature = "headers-websocket",
+))]
+use std::{mem, slice};
 
-use std::{fmt, mem, slice, str};
-
+#[cfg(any(
+    test,
+    feature = "headers-cache-control",
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
 use super::*;
+#[cfg(any(
+    test,
+    feature = "headers-cache-control",
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-set-cookie",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
+use crate::FieldValue;
+#[cfg(any(
+    test,
+    feature = "headers-cors",
+    feature = "headers-negotiation",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
+use crate::FieldValueRef;
+#[cfg(any(test, feature = "headers-security", feature = "headers-websocket",))]
 use crate::sink::EncodedValues;
-use crate::{DecodeError, DecodeErrorKind, FieldName, FieldValue, FieldValueRef};
+#[cfg(any(
+    test,
+    feature = "headers-authorization",
+    feature = "headers-cache-control",
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-set-cookie",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
+use crate::{DecodeError, DecodeErrorKind, FieldName};
 
+#[cfg(any(
+    test,
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-set-cookie",
+    feature = "headers-websocket",
+))]
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(super) enum FieldLinesIter {
+    #[cfg(any(test, feature = "headers-security", feature = "headers-set-cookie", feature = "headers-websocket",))]
     Empty,
     One(FieldValue),
     Many(Vec<FieldValue>),
 }
 
+#[cfg(any(
+    test,
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-set-cookie",
+    feature = "headers-websocket",
+))]
 impl FieldLinesIter {
+    #[cfg(any(test, feature = "headers-security", feature = "headers-set-cookie", feature = "headers-websocket",))]
     pub(super) const fn empty() -> Self {
         Self::Empty
     }
 
+    #[cfg(any(test, feature = "headers-range", feature = "headers-security", feature = "headers-websocket",))]
     pub(super) const fn one(value: FieldValue) -> Self {
         Self::One(value)
     }
 
     pub(super) fn push(&mut self, value: FieldValue) {
         match self {
+            #[cfg(any(test, feature = "headers-security", feature = "headers-set-cookie", feature = "headers-websocket",))]
             Self::Empty => *self = Self::One(value),
             Self::One(first) => {
                 // #[gamma::skip(literal.str_to_xyzzy, tag = "equivalent", reason = "mem::replace returns the original first value; this temporary replacement is immediately overwritten by Many and never read")]
@@ -53,6 +150,7 @@ impl FieldLinesIter {
         self.as_slice().iter()
     }
 
+    #[cfg(any(test, feature = "headers-set-cookie"))]
     pub(super) fn iter_mut(&mut self) -> slice::IterMut<'_, FieldValue> {
         match self {
             Self::Empty => [].iter_mut(),
@@ -61,10 +159,12 @@ impl FieldLinesIter {
         }
     }
 
+    #[cfg(any(test, feature = "headers-set-cookie"))]
     pub(super) fn is_empty(&self) -> bool {
         self.as_slice().is_empty()
     }
 
+    #[cfg(any(test, feature = "headers-security", feature = "headers-websocket"))]
     pub(super) fn into_encoded(self) -> EncodedValues {
         match self {
             Self::Empty => EncodedValues::new(),
@@ -73,16 +173,9 @@ impl FieldLinesIter {
         }
     }
 
-    pub(super) fn into_vec(self) -> Vec<FieldValue> {
-        match self {
-            Self::Empty => Vec::new(),
-            Self::One(value) => vec![value],
-            Self::Many(values) => values,
-        }
-    }
-
     fn as_slice(&self) -> &[FieldValue] {
         match self {
+            #[cfg(any(test, feature = "headers-security", feature = "headers-set-cookie", feature = "headers-websocket",))]
             Self::Empty => &[],
             Self::One(value) => slice::from_ref(value),
             Self::Many(values) => values,
@@ -90,6 +183,20 @@ impl FieldLinesIter {
     }
 }
 
+#[cfg(any(
+    test,
+    feature = "headers-cache-control",
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
 macro_rules! impl_from_str {
     ($($(#[$meta:meta])* ($owned:ty, $descriptor:ty)),+ $(,)?) => {
         $(
@@ -107,6 +214,14 @@ macro_rules! impl_from_str {
     };
 }
 
+#[cfg(any(
+    test,
+    feature = "headers-conditional",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
 macro_rules! impl_ascii_display {
     ($($(#[$meta:meta])* ($owned:ty, $descriptor:ty)),+ $(,)?) => {
         $(
@@ -122,6 +237,19 @@ macro_rules! impl_ascii_display {
     };
 }
 
+#[cfg(any(
+    test,
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
 macro_rules! impl_field_value_conversion {
     ($owned:ty, |$value:ident| $field_value:expr) => {
         impl From<$owned> for $crate::FieldValue {
@@ -133,8 +261,33 @@ macro_rules! impl_field_value_conversion {
     };
 }
 
+#[cfg(any(
+    test,
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
 pub(super) use impl_field_value_conversion;
 
+#[cfg(any(
+    test,
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
 macro_rules! impl_string_conversions {
     ($owned:ty, $name:expr, $invalid:path, $input:ident) => {
         impl TryFrom<&str> for $owned {
@@ -157,8 +310,21 @@ macro_rules! impl_string_conversions {
     };
 }
 
+#[cfg(any(
+    test,
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
 pub(super) use impl_string_conversions;
 
+#[cfg(any(test, feature = "headers-security", feature = "headers-websocket"))]
 macro_rules! impl_value_count_debug {
     ($($value:ty => $name:literal),+ $(,)?) => {
         $(
@@ -173,8 +339,23 @@ macro_rules! impl_value_count_debug {
     };
 }
 
+#[cfg(any(test, feature = "headers-security", feature = "headers-websocket"))]
 pub(super) use impl_value_count_debug;
 
+#[cfg(any(
+    test,
+    feature = "headers-cache-control",
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
 fn parse_field_value(name: &'static FieldName, value: &str) -> Result<FieldValue, DecodeError> {
     match FieldValue::from_str(value) {
         Ok(value) => Ok(value),
@@ -182,6 +363,14 @@ fn parse_field_value(name: &'static FieldName, value: &str) -> Result<FieldValue
     }
 }
 
+#[cfg(any(
+    test,
+    feature = "headers-conditional",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
 fn ascii_value(value: &FieldValue) -> Result<&str, fmt::Error> {
     match str::from_utf8(value.as_bytes()) {
         Ok(value) => Ok(value),
@@ -189,10 +378,25 @@ fn ascii_value(value: &FieldValue) -> Result<&str, fmt::Error> {
     }
 }
 
+#[cfg(any(
+    test,
+    feature = "headers-conditional",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
 fn fmt_ascii_value(value: &FieldValue, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     ascii_value(value).and_then(|value| f.write_str(value))
 }
 
+#[cfg(any(
+    test,
+    feature = "headers-cors",
+    feature = "headers-negotiation",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
 pub(super) fn fmt_ascii_values<'a>(values: impl IntoIterator<Item = FieldValueRef<'a>>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let mut values = values.into_iter();
     if let Some(value) = values.next() {
@@ -205,6 +409,20 @@ pub(super) fn fmt_ascii_values<'a>(values: impl IntoIterator<Item = FieldValueRe
     Ok(())
 }
 
+#[cfg(any(
+    test,
+    feature = "headers-cache-control",
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
 impl_from_str!(
     #[cfg(any(test, feature = "headers-negotiation"))]
     (AcceptOwned, Accept),
@@ -284,6 +502,14 @@ impl_from_str!(
     (XContentTypeOptionsOwned, XContentTypeOptions),
 );
 
+#[cfg(any(
+    test,
+    feature = "headers-conditional",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
 impl_ascii_display!(
     #[cfg(any(test, feature = "headers-range"))]
     (ContentRangeOwned, ContentRange),
@@ -305,6 +531,7 @@ impl_ascii_display!(
     (XContentTypeOptionsOwned, XContentTypeOptions),
 );
 
+#[cfg(any(test, feature = "headers-negotiation"))]
 macro_rules! impl_ascii_values_display {
     ($($(#[$meta:meta])* $owned:ty),+ $(,)?) => {
         $(
@@ -319,22 +546,66 @@ macro_rules! impl_ascii_values_display {
     };
 }
 
+#[cfg(any(test, feature = "headers-negotiation"))]
 impl_ascii_values_display!(
+    #[cfg(any(test, feature = "headers-negotiation"))]
+    AcceptEncodingOwned,
+    #[cfg(any(test, feature = "headers-negotiation"))]
+    AcceptLanguageOwned,
     #[cfg(any(test, feature = "headers-negotiation"))]
     AllowOwned,
     #[cfg(any(test, feature = "headers-negotiation"))]
     VaryOwned,
 );
 
+#[cfg(any(
+    test,
+    feature = "headers-authorization",
+    feature = "headers-cache-control",
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-set-cookie",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
 fn error(name: &'static FieldName, kind: DecodeErrorKind) -> DecodeError {
     DecodeError::new(name, kind)
 }
 
+#[cfg(any(
+    test,
+    feature = "headers-authorization",
+    feature = "headers-cache-control",
+    feature = "headers-conditional",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-set-cookie",
+    feature = "headers-user-agent",
+    feature = "headers-websocket",
+))]
 pub(super) fn invalid_syntax(name: &'static FieldName) -> DecodeError {
     error(name, DecodeErrorKind::InvalidSyntax)
 }
 
 /// Trims leading and trailing optional whitespace (`' '` and `'\t'`).
+#[cfg(any(
+    test,
+    feature = "headers-cache-control",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
 pub(super) fn trim_ows(bytes: &[u8]) -> &[u8] {
     let start = bytes.iter().position(|byte| !matches!(byte, b' ' | b'\t')).unwrap_or(bytes.len());
     let end = bytes
@@ -344,6 +615,7 @@ pub(super) fn trim_ows(bytes: &[u8]) -> &[u8] {
     &bytes[start..end]
 }
 
+#[cfg(any(test, feature = "headers-negotiation", feature = "headers-user-agent"))]
 #[inline]
 pub(super) fn has_non_ows(bytes: &[u8]) -> bool {
     match bytes.first() {
@@ -354,40 +626,241 @@ pub(super) fn has_non_ows(bytes: &[u8]) -> bool {
     }
 }
 
-pub(super) fn value_from_bytes(name: &'static FieldName, bytes: Vec<u8>) -> Result<FieldValue, DecodeError> {
-    match FieldValue::try_from(bytes) {
-        Ok(value) => Ok(value),
-        Err(_invalid) => Err(invalid_syntax(name)),
+#[cfg(any(
+    test,
+    feature = "headers-cache-control",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
+#[derive(Clone, Debug, Default)]
+pub(super) struct WireBuf {
+    bytes: smallvec::SmallVec<[u8; 64]>,
+}
+
+#[cfg(any(
+    test,
+    feature = "headers-cache-control",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
+impl WireBuf {
+    #[cfg(any(
+        test,
+        feature = "headers-cache-control",
+        feature = "headers-negotiation",
+        feature = "headers-range",
+        feature = "headers-websocket",
+    ))]
+    #[inline]
+    pub(super) const fn new() -> Self {
+        Self {
+            bytes: smallvec::SmallVec::new_const(),
+        }
+    }
+
+    #[cfg(any(
+        test,
+        feature = "headers-cache-control",
+        feature = "headers-content-type",
+        feature = "headers-cors",
+        feature = "headers-etag",
+        feature = "headers-location",
+        feature = "headers-negotiation",
+        feature = "headers-range",
+        feature = "headers-security",
+    ))]
+    #[inline]
+    pub(super) fn with_capacity(capacity: usize) -> Self {
+        let mut bytes = smallvec::SmallVec::new();
+        if capacity > 64 {
+            bytes.reserve(capacity);
+        }
+        Self { bytes }
+    }
+
+    #[cfg(any(test, feature = "headers-cors", feature = "headers-location", feature = "headers-negotiation",))]
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    #[cfg(any(
+        test,
+        feature = "headers-cache-control",
+        feature = "headers-cors",
+        feature = "headers-negotiation",
+        feature = "headers-range",
+    ))]
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    #[cfg(any(test, feature = "headers-location"))]
+    #[inline]
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn capacity(&self) -> usize {
+        self.bytes.capacity()
+    }
+
+    #[cfg(any(test, feature = "headers-negotiation"))]
+    #[inline]
+    pub(super) fn reserve(&mut self, additional: usize) {
+        if self.bytes.len().saturating_add(additional) > self.bytes.capacity() {
+            self.bytes.reserve(additional);
+        }
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, byte: u8) {
+        self.bytes.push(byte);
+    }
+
+    #[cfg(any(
+        test,
+        feature = "headers-cache-control",
+        feature = "headers-cors",
+        feature = "headers-etag",
+        feature = "headers-location",
+        feature = "headers-negotiation",
+        feature = "headers-range",
+        feature = "headers-security",
+        feature = "headers-websocket",
+    ))]
+    #[inline]
+    pub(super) fn push_bytes(&mut self, slice: &[u8]) {
+        self.bytes.extend_from_slice(slice);
+    }
+
+    #[inline]
+    pub(super) fn push_str(&mut self, text: &str) {
+        self.bytes.extend_from_slice(text.as_bytes());
+    }
+
+    #[cfg(any(
+        test,
+        feature = "headers-cache-control",
+        feature = "headers-cors",
+        feature = "headers-negotiation",
+        feature = "headers-range",
+        feature = "headers-security",
+        feature = "headers-websocket",
+    ))]
+    #[inline]
+    pub(super) fn push_u64(&mut self, value: u64) {
+        let mut buffer = itoa::Buffer::new();
+        self.bytes.extend_from_slice(buffer.format(value).as_bytes());
+    }
+
+    #[cfg(any(
+        test,
+        feature = "headers-cache-control",
+        feature = "headers-content-type",
+        feature = "headers-cors",
+        feature = "headers-etag",
+        feature = "headers-negotiation",
+        feature = "headers-range",
+        feature = "headers-security",
+        feature = "headers-websocket",
+    ))]
+    #[inline]
+    pub(super) fn into_validated_field_value(self, sensitive: bool) -> FieldValue {
+        if self.bytes.spilled() {
+            FieldValue::from_validated_owned_bytes(self.bytes.into_vec(), sensitive)
+        } else {
+            FieldValue::from_validated_bytes(&self.bytes, sensitive)
+        }
+    }
+
+    #[cfg(any(
+        test,
+        feature = "headers-cache-control",
+        feature = "headers-location",
+        feature = "headers-negotiation",
+        feature = "headers-range",
+        feature = "headers-websocket",
+    ))]
+    #[inline]
+    pub(super) fn into_field_value(self, name: &'static FieldName, sensitive: bool) -> Result<FieldValue, DecodeError> {
+        let value = if self.bytes.spilled() {
+            FieldValue::try_from(self.bytes.into_vec())
+        } else {
+            FieldValue::from_bytes(&self.bytes)
+        };
+        value
+            .map(|value| value.with_sensitive(sensitive))
+            .map_err(|_invalid| invalid_syntax(name))
+    }
+}
+
+#[cfg(any(
+    test,
+    feature = "headers-cache-control",
+    feature = "headers-content-type",
+    feature = "headers-cors",
+    feature = "headers-etag",
+    feature = "headers-location",
+    feature = "headers-negotiation",
+    feature = "headers-range",
+    feature = "headers-security",
+    feature = "headers-websocket",
+))]
+impl fmt::Write for WireBuf {
+    #[inline]
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.push_str(s);
+        Ok(())
     }
 }
 
 // External monomorphizations are integration-tested; LLVM also emits an uncallable template.
+#[cfg(any(test, feature = "headers-cache-control", feature = "headers-range"))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(super) fn normalized_comma_value<'a>(
     name: &'static FieldName,
     mut items: impl Iterator<Item = &'a [u8]>,
+    sensitive: bool,
 ) -> Result<Option<FieldValue>, DecodeError> {
-    normalized_comma_value_impl(name, &mut items)
+    normalized_comma_value_impl(name, &mut items, sensitive)
 }
 
+#[cfg(any(test, feature = "headers-cache-control", feature = "headers-range"))]
 fn normalized_comma_value_impl(
     name: &'static FieldName,
     items: &mut dyn Iterator<Item = &[u8]>,
+    sensitive: bool,
 ) -> Result<Option<FieldValue>, DecodeError> {
-    let mut wire = Vec::new();
+    let mut wire = WireBuf::new();
     for item in items {
         if item.is_empty() {
             continue;
         }
         if !wire.is_empty() {
-            wire.extend_from_slice(b", ");
+            wire.push_bytes(b", ");
         }
-        wire.extend_from_slice(item);
+        wire.push_bytes(item);
     }
     if wire.is_empty() {
         Ok(None)
     } else {
-        value_from_bytes(name, wire).map(Some)
+        wire.into_field_value(name, sensitive).map(Some)
     }
 }
 
@@ -401,7 +874,7 @@ mod tests {
 
     use std::fmt;
 
-    use super::{FieldLinesIter, ascii_value, has_non_ows, normalized_comma_value, trim_ows, value_from_bytes};
+    use super::{FieldLinesIter, WireBuf, ascii_value, has_non_ows, normalized_comma_value, trim_ows};
     use crate::{FieldName, FieldValue, FieldValueRef};
 
     struct DisplayValues<'a>(&'a [FieldValueRef<'a>]);
@@ -431,11 +904,8 @@ mod tests {
             lines.iter().map(FieldValue::as_bytes).collect::<Vec<_>>(),
             [b"a".as_slice(), b"b".as_slice(), b"c".as_slice()]
         );
-        assert_eq!(lines.clone().into_encoded().len(), 3);
-        assert_eq!(lines.into_vec().len(), 3);
+        assert_eq!(lines.into_encoded().len(), 3);
 
-        assert_eq!(FieldLinesIter::one(FieldValue::from_static("x")).into_vec().len(), 1);
-        assert!(FieldLinesIter::empty().into_vec().is_empty());
         assert_eq!(FieldLinesIter::one(FieldValue::from_static("x")).into_encoded().len(), 1);
         assert!(FieldLinesIter::empty().into_encoded().is_empty());
     }
@@ -468,15 +938,21 @@ mod tests {
         assert!(!has_non_ows(b" \t"));
         assert!(!has_non_ows(b""));
 
-        let normalized = normalized_comma_value(&FieldName::CacheControl, [b"".as_slice(), b"one", b"", b"two"].into_iter())
+        let normalized = normalized_comma_value(&FieldName::CacheControl, [b"".as_slice(), b"one", b"", b"two"].into_iter(), false)
             .expect("valid field bytes")
             .expect("nonempty normalized value");
         assert_eq!(normalized, "one, two");
         assert_eq!(
-            normalized_comma_value(&FieldName::CacheControl, [b"".as_slice()].into_iter()),
+            normalized_comma_value(&FieldName::CacheControl, [b"".as_slice()].into_iter(), false),
             Ok(None)
         );
-        assert!(value_from_bytes(&FieldName::CacheControl, vec![b'\n']).is_err());
+        let mut invalid_inline = WireBuf::new();
+        invalid_inline.push(b'\n');
+        assert!(invalid_inline.into_field_value(&FieldName::CacheControl, false).is_err());
+        let mut invalid_spilled = WireBuf::with_capacity(80);
+        invalid_spilled.push_bytes(&[b'a'; 70]);
+        invalid_spilled.push(b'\n');
+        assert!(invalid_spilled.into_field_value(&FieldName::CacheControl, false).is_err());
 
         let content_range = "bytes 0-1/2".parse::<super::ContentRangeOwned>().expect("valid range");
         assert_eq!(content_range.to_string(), "bytes 0-1/2");

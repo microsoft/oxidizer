@@ -118,15 +118,18 @@ equality_case!(EQUALITY_33, equality_33, "equality_33", 33);
 equality_case!(EQUALITY_47, equality_47, "equality_47", 47);
 equality_case!(EQUALITY_48, equality_48, "equality_48", 48);
 
+static DISPATCH_512_LEFT: [u8; 512] = [b'a'; 512];
+static DISPATCH_512_RIGHT: [u8; 512] = [b'A'; 512];
+
 #[metabench::benchmark(DISPATCH_512, NO_STD_DISPATCH, "dispatch_512")]
 fn dispatch_512() -> usize {
-    let left = black_box([b'a'; 512]);
-    let right = black_box([b'A'; 512]);
-    usize::from(http_headers_simd::is_token(&left))
-        + usize::from(http_headers_simd::is_token68(&left))
-        + usize::from(http_headers_simd::is_field_value(&left))
-        + usize::from(http_headers_simd::eq_ignore_ascii_case(&left, &right))
-        + http_headers_simd::find_interesting(&left).unwrap_or(left.len())
+    let left = black_box(&DISPATCH_512_LEFT[..]);
+    let right = black_box(&DISPATCH_512_RIGHT[..]);
+    usize::from(http_headers_simd::is_token(left))
+        + usize::from(http_headers_simd::is_token68(left))
+        + usize::from(http_headers_simd::is_field_value(left))
+        + usize::from(http_headers_simd::eq_ignore_ascii_case(left, right))
+        + http_headers_simd::find_interesting(left).unwrap_or(left.len())
 }
 
 macro_rules! criterion_cases {

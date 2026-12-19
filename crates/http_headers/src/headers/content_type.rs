@@ -95,6 +95,9 @@ impl Hash for ContentTypeOwned {
 }
 
 /// Borrowed value for the `Content-Type` header.
+///
+/// Equality and hashing use the original field-value bytes, ignoring
+/// sensitivity and the parsed metadata cache.
 #[derive(Clone, Debug)]
 /// # Examples
 ///
@@ -118,6 +121,20 @@ impl Hash for ContentTypeOwned {
 pub struct ContentTypeView<'a> {
     value: FieldValueRef<'a>,
     metadata: ContentTypeMetadata,
+}
+
+impl PartialEq for ContentTypeView<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl Eq for ContentTypeView<'_> {}
+
+impl Hash for ContentTypeView<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.value.hash(state);
+    }
 }
 
 /// One borrowed media type parameter.
@@ -273,11 +290,11 @@ impl ContentTypeOwned {
         let type_end = narrow_offset(type_.len())?;
         let subtype_start_offset = narrow_offset(subtype_start)?;
         let total_offset = narrow_offset(total_len)?;
-        let mut wire = String::with_capacity(total_len);
+        let mut wire = super::shared::WireBuf::with_capacity(total_len);
         wire.push_str(type_);
-        wire.push('/');
+        wire.push(b'/');
         wire.push_str(subtype);
-        let value = content_type_value(wire);
+        let value = wire.into_validated_field_value(false);
         Ok(Self {
             value,
             metadata: ContentTypeMetadata::Parsed(Box::new(ContentTypeHead {
@@ -389,8 +406,8 @@ impl ContentTypeOwned {
     /// assert_eq!(value.parameter("charset")?, Some(b"utf-8".as_slice()));
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn parameter(&self, name: &str) -> Result<Option<&[u8]>, DecodeError> {
-        find_parameter(self.value.as_bytes(), self.metadata.head(), name)
+    pub fn parameter(&self, name: impl AsRef<str>) -> Result<Option<&[u8]>, DecodeError> {
+        find_parameter(self.value.as_bytes(), self.metadata.head(), name.as_ref())
     }
 
     /// Returns reusable wire storage.
@@ -526,8 +543,8 @@ impl<'a> ContentTypeView<'a> {
     /// assert_eq!(value.parameter("charset")?, Some(b"utf-8".as_slice()));
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn parameter(&self, name: &str) -> Result<Option<&'a [u8]>, DecodeError> {
-        find_parameter(self.value.as_bytes(), self.metadata.head(), name)
+    pub fn parameter(&self, name: impl AsRef<str>) -> Result<Option<&'a [u8]>, DecodeError> {
+        find_parameter(self.value.as_bytes(), self.metadata.head(), name.as_ref())
     }
 
     /// Returns the original field value.
@@ -638,10 +655,6 @@ impl TryFrom<FieldValue> for ContentTypeOwned {
         let metadata = parse_metadata(value.as_bytes())?;
         Ok(Self { value, metadata })
     }
-}
-
-fn content_type_value(wire: String) -> FieldValue {
-    FieldValue::try_from(wire).expect("validated media type components produce a field value")
 }
 
 impl<'a> MediaTypeParameters<'a> {
@@ -983,11 +996,16 @@ fn find_parameter<'a>(bytes: &'a [u8], head: ContentTypeHead, name: &str) -> Res
         }
     }
     if
-    // #[gamma::skip(cond.always_false, relational.le_to_lt, tag = "equivalent", reason = "When every parameter was already searched inline, rescanning and skipping exactly inline_count parameters yields no further items")]
+    // #[gamma::skip(cond.always_false, relational.le_to_lt, tag = "equivalent", reason = "When every parameter was already searched inline, rescanning after inline_count parameters yields no further items")]
     widen_offset(head.parameter_count) <= usize::from(head.inline_count) {
         return Ok(None);
     }
-    for parameter in ParameterScanner::new(bytes, widen_offset(head.parameter_start)).skip(usize::from(head.inline_count)) {
+    let start_position = if head.inline_count > 0 {
+        usize::from(head.inline_parameters[usize::from(head.inline_count) - 1].value_end)
+    } else {
+        widen_offset(head.parameter_start)
+    };
+    for parameter in ParameterScanner::new(bytes, start_position) {
         let range = parameter?;
         // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "A successful ParameterScanner item has in-bounds u32 endpoints and an ASCII token name, so materializing its slices and UTF-8 name cannot fail")]
         let parameter = parameter_from_range(bytes, &range)?;
@@ -1053,8 +1071,6 @@ mod tests {
 
     #[test]
     fn public_content_type_callers_propagate_each_narrowing_failure() {
-        use crate::Field;
-
         for offset in [5, 6, 10] {
             FAIL_NARROW_OFFSET.set(Some(offset));
             let result = super::ContentTypeOwned::new("alpha", "beta");

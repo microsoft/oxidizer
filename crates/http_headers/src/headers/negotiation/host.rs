@@ -7,8 +7,6 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::ops::Range;
 use std::str::{self, FromStr as _};
 
-use idna::domain_to_ascii;
-
 use super::shared::{invalid, invalid_syntax};
 use crate::{DecodeError, DecodeErrorKind, FieldName, FieldValue, FieldValueRef, SingleValueField, validate};
 
@@ -142,10 +140,6 @@ impl HostOwned {
     /// Returns an error if a port is supplied for an empty registered name, or
     /// if adding a port to a relaxed international name would introduce a
     /// second port delimiter in its retained IDNA normalization.
-    #[expect(
-        clippy::missing_panics_doc,
-        reason = "validated components and String formatting cannot violate field-value invariants"
-    )]
     pub fn from_parts(host: HostKind<'_>, port: Option<HostPortView<'_>>) -> Result<Self, DecodeError> {
         if let HostKind::RegisteredName(name) = host
             && port.is_some()
@@ -167,7 +161,7 @@ impl HostOwned {
         };
         // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "This estimate changes only String capacity, not whether or how the port is serialized")]
         let port_capacity = port.map_or(0, |port| port.as_str().len().saturating_add(1));
-        let mut wire = String::with_capacity(host_capacity.saturating_add(port_capacity));
+        let mut wire = super::super::shared::WireBuf::with_capacity(host_capacity.saturating_add(port_capacity));
         let mut normalized = None;
         let kind = match host {
             HostKind::RegisteredName(name) => {
@@ -178,15 +172,22 @@ impl HostOwned {
                 ParsedHostKind::RegisteredName
             }
             HostKind::Ipv4(address) => {
-                write!(wire, "{address}").expect("writing an IP address into a String cannot fail");
+                let [a, b, c, d] = address.octets();
+                wire.push_u64(u64::from(a));
+                wire.push(b'.');
+                wire.push_u64(u64::from(b));
+                wire.push(b'.');
+                wire.push_u64(u64::from(c));
+                wire.push(b'.');
+                wire.push_u64(u64::from(d));
                 ParsedHostKind::Ipv4(address)
             }
             HostKind::Ipv6(address) => {
-                write!(wire, "[{address}]").expect("writing an IP address into a String cannot fail");
+                write!(wire, "[{address}]").expect("writing an IP address into a WireBuf cannot fail");
                 ParsedHostKind::Ipv6(address)
             }
             HostKind::IpvFuture(address) => {
-                write!(wire, "[{address}]").expect("writing a validated IPvFuture address into a String cannot fail");
+                write!(wire, "[{address}]").expect("writing a validated IPvFuture address into a WireBuf cannot fail");
                 ParsedHostKind::IpvFuture {
                     dot: address.version().len() + 2,
                 }
@@ -194,12 +195,12 @@ impl HostOwned {
         };
         let host_end = wire.len();
         let port_start = port.map(|port| {
-            wire.push(':');
+            wire.push(b':');
             wire.push_str(port.as_str());
             host_end + 1
         });
         Ok(Self {
-            value: FieldValue::try_from(wire).expect("validated host and decimal port components are valid field value bytes"),
+            value: wire.into_validated_field_value(false),
             parsed: ParsedHost {
                 host_end,
                 port_start,
@@ -344,7 +345,7 @@ impl HostOwned {
     /// let value = HostOwned::with_port("[2001:db8::1]", 443)?;
     /// assert_eq!(value.host()?, "[2001:db8::1]");
     /// assert_eq!(value.port()?, Some("443"));
-    /// assert_eq!(value.as_str()?, "[2001:db8::1]:443");
+    /// assert_eq!(value.to_str()?, "[2001:db8::1]:443");
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub fn with_port(host: impl AsRef<str>, port: u16) -> Result<Self, DecodeError> {
@@ -429,10 +430,10 @@ impl HostOwned {
     /// use http_headers::headers::HostOwned;
     ///
     /// let value = HostOwned::with_port("example.com", 8443)?;
-    /// assert_eq!(value.as_str()?, "example.com:8443");
+    /// assert_eq!(value.to_str()?, "example.com:8443");
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn as_str(&self) -> Result<&str, DecodeError> {
+    pub fn to_str(&self) -> Result<&str, DecodeError> {
         str::from_utf8(self.value.as_bytes()).map_err(|_invalid| invalid(&FieldName::Host, DecodeErrorKind::InvalidUtf8))
     }
 
@@ -543,10 +544,10 @@ impl<'a> HostView<'a> {
     /// use http_headers::{FieldValueRef, SingleValueField};
     ///
     /// let view = <Host as SingleValueField>::decode_view(FieldValueRef::new(b"example.com:8080"))?;
-    /// assert_eq!(view.as_str()?, "example.com:8080");
+    /// assert_eq!(view.to_str()?, "example.com:8080");
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn as_str(&self) -> Result<&'a str, DecodeError> {
+    pub fn to_str(&self) -> Result<&'a str, DecodeError> {
         self.value
             .to_str()
             .map_err(|_invalid| invalid(&FieldName::Host, DecodeErrorKind::InvalidUtf8))
@@ -606,10 +607,8 @@ impl SingleValueField for Host {
     }
 
     fn decode_view_with(value: FieldValueRef<'_>, mode: crate::DecodeMode) -> Result<Self::View<'_>, DecodeError> {
-        let authority = value
-            .to_str()
-            .map_err(|_invalid| invalid(&FieldName::Host, DecodeErrorKind::InvalidUtf8))?;
         let parsed = parse_host_with(value.as_bytes(), mode)?;
+        let authority = value.to_str().expect("validated strict or relaxed host authority is valid UTF-8");
         let (host, port) = match parsed.port_start {
             Some(start) => (&authority[..parsed.host_end], Some(&authority[start..])),
             None => (authority, None),
@@ -806,8 +805,11 @@ fn parse_international_host(bytes: &[u8]) -> Result<ParsedHost, DecodeError> {
         Some(_) if authority.contains(':') => return Err(invalid_syntax(&FieldName::Host)),
         _ => (authority, None, None),
     };
-    let mut normalized = domain_to_ascii(host).map_err(|_invalid| invalid_syntax(&FieldName::Host))?;
-    if normalized.is_empty() {
+    let mut normalized = idna::domain_to_ascii_cow(host.as_bytes(), idna::AsciiDenyList::URL)
+        .map_err(|_invalid| invalid_syntax(&FieldName::Host))?
+        .into_owned();
+    if normalized.is_empty() || normalized.contains(':') || normalized.contains('[') || normalized.contains(']') || normalized.contains('@')
+    {
         return Err(invalid_syntax(&FieldName::Host));
     }
     let normalized_end = normalized.len();
@@ -816,6 +818,9 @@ fn parse_international_host(bytes: &[u8]) -> Result<ParsedHost, DecodeError> {
         normalized.push_str(port);
     }
     let parsed = parse_host(normalized.as_bytes())?;
+    if parsed.kind != ParsedHostKind::RegisteredName {
+        return Err(invalid_syntax(&FieldName::Host));
+    }
     normalized.truncate(normalized_end);
     Ok(ParsedHost {
         host_end: host.len(),
@@ -987,9 +992,20 @@ mod tests {
             "é:example:1".as_bytes(),
             "é.example: 1".as_bytes(),
             "é.example:1 ".as_bytes(),
+            "127。0。0。1".as_bytes(),
         ] {
             assert!(super::parse_international_host(bytes).err().is_some(), "{bytes:?}");
         }
+        assert_eq!(
+            super::validate_normalized_port_host("[bad").unwrap_err().kind(),
+            crate::DecodeErrorKind::InvalidNumber
+        );
+        super::validate_normalized_port_host("[::1]").unwrap();
+        assert_eq!(
+            super::validate_normalized_port_host("foo:80").unwrap_err().kind(),
+            crate::DecodeErrorKind::InvalidSyntax
+        );
+        super::validate_normalized_port_host("example.com").unwrap();
         let parsed = super::parse_international_host("é.example:42".as_bytes()).unwrap();
         assert_eq!(parsed.numeric_port.unwrap().unwrap(), 42);
         assert_eq!(parsed.normalized.as_deref(), Some("xn--9ca.example"));
@@ -1008,7 +1024,7 @@ mod tests {
         let plain = HostOwned::new("example.com").expect("host without port");
         assert_eq!(plain.host(), Ok("example.com"));
         assert_eq!(plain.port(), Ok(None));
-        assert_eq!(plain.as_str(), Ok("example.com"));
+        assert_eq!(plain.to_str(), Ok("example.com"));
         assert_eq!(plain.as_field_value().as_bytes(), b"example.com");
         assert_eq!(plain.into_field_value().as_bytes(), b"example.com");
 
@@ -1023,7 +1039,7 @@ mod tests {
         let view = <Host as SingleValueField>::decode_view(FieldValueRef::new(b"example.com:8080")).expect("borrowed authority");
         assert_eq!(view.host(), "example.com");
         assert_eq!(view.port(), Some("8080"));
-        assert_eq!(view.as_str(), Ok("example.com:8080"));
+        assert_eq!(view.to_str(), Ok("example.com:8080"));
         assert_eq!(view.as_field_value().as_bytes(), b"example.com:8080");
 
         let no_port = <Host as SingleValueField>::decode_view(FieldValueRef::new(b"example.net")).expect("borrowed authority without port");
@@ -1112,7 +1128,7 @@ mod tests {
         assert_eq!(view.port(), Some("443"));
         drop(view);
         let owned = <Host as SingleValueField>::decode_owned_with(value, DecodeMode::Relaxed).expect("relaxed owned host");
-        assert_eq!(owned.as_str(), Ok("münich.example:443"));
+        assert_eq!(owned.to_str(), Ok("münich.example:443"));
         assert_eq!(owned.host(), Ok("münich.example"));
         assert_eq!(owned.port(), Ok(Some("443")));
 
@@ -1209,7 +1225,7 @@ mod tests {
                 numeric_port: None,
             },
         };
-        assert_eq!(malformed.as_str().expect_err("invalid UTF-8").kind(), DecodeErrorKind::InvalidUtf8);
+        assert_eq!(malformed.to_str().expect_err("invalid UTF-8").kind(), DecodeErrorKind::InvalidUtf8);
         let view = HostView {
             value: non_utf8.as_field_value_ref(),
             host: "",
@@ -1218,6 +1234,6 @@ mod tests {
             normalized: None,
             numeric_port: None,
         };
-        assert_eq!(view.as_str().expect_err("invalid UTF-8 view").kind(), DecodeErrorKind::InvalidUtf8);
+        assert_eq!(view.to_str().expect_err("invalid UTF-8 view").kind(), DecodeErrorKind::InvalidUtf8);
     }
 }

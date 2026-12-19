@@ -15,7 +15,7 @@
 use http_headers::headers::*;
 use http_headers::sink::EncodedValues;
 use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_FIELD_BYTES, MAX_CUSTOM_FIELD_LINES, MAX_CUSTOM_LIST_ITEMS};
-use http_headers::{Field, FieldName, FieldSensitivity, FieldValue};
+use http_headers::{DecodeErrorKind, Field, FieldName, FieldSensitivity, FieldValue};
 use serde::de::value::{BorrowedBytesDeserializer, Error as ValueError};
 use serde::de::{DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, forward_to_deserialize_any};
@@ -31,12 +31,13 @@ impl FieldSource for Values {
 fn assert_owned_round_trip<H>(lines: &[&[u8]])
 where
     H: Field,
-    H::Owned: Clone + DeserializeOwned + Serialize,
+    H::Owned: Clone + std::fmt::Debug + Eq + DeserializeOwned + Serialize,
 {
     let source = Values(lines.iter().map(|line| FieldValue::from_bytes(line).unwrap()).collect());
     let original = H::owned(&source).unwrap().unwrap();
     let json = serde_json::to_string(&original).unwrap();
     let decoded: H::Owned = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, original, "decoded value mismatch for {}", H::name());
     assert_eq!(serde_json::to_value(decoded).unwrap(), serde_json::to_value(original).unwrap());
 }
 
@@ -159,29 +160,238 @@ fn repeated_cache_and_range_lines_round_trip_without_collapsing() {
     assert_eq!(serde_json::to_value(none).unwrap(), expected);
 }
 
+fn assert_relaxed_round_trip<H>(wire: &'static [u8])
+where
+    H: Field,
+    H::Owned: std::fmt::Debug + Eq + DeserializeOwned + Serialize,
+{
+    let source = Values(vec![FieldValue::from_bytes(wire).unwrap()]);
+    assert!(
+        H::owned(&source).is_err(),
+        "{} must reject relaxed fixture in strict mode",
+        H::name()
+    );
+    let original = H::owned_with(&source, http_headers::DecodeMode::Relaxed).unwrap().unwrap();
+    let json = serde_json::to_string(&original).unwrap();
+    let decoded: H::Owned = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, original, "relaxed serde round-trip mismatch for {}", H::name());
+}
+
 #[test]
 fn relaxed_owned_values_round_trip_through_serde() {
-    let source = Values(vec![FieldValue::from_static("/a\\b")]);
-    let original = Location::owned_with(&source, http_headers::DecodeMode::Relaxed).unwrap().unwrap();
-    let decoded: LocationOwned = serde_json::from_str(&serde_json::to_string(&original).unwrap()).unwrap();
-    assert_eq!(decoded.as_bytes(), original.as_bytes());
+    assert_relaxed_round_trip::<Accept>(b"text/html; q = .12345");
+    assert_relaxed_round_trip::<AcceptEncoding>(b"gzip; q=.5");
+    assert_relaxed_round_trip::<AcceptLanguage>(b"en-US; Q = 1.0000");
+    assert_relaxed_round_trip::<ContentRange>(b"bytes 0 - 499 / 1234");
+    assert_relaxed_round_trip::<ContentType>(b"text / html");
+    assert_relaxed_round_trip::<ETag>(b"w/\"revision\"");
+    assert_relaxed_round_trip::<Host>("münich.example:443".as_bytes());
+    assert_relaxed_round_trip::<IfMatch>(b"w/\"revision\"");
+    assert_relaxed_round_trip::<IfModifiedSince>(b" Sun, 6 Nov 1994 8:49:37 UTC ");
+    assert_relaxed_round_trip::<IfNoneMatch>(b"w/\"revision\"");
+    assert_relaxed_round_trip::<IfRange>(b" Tue, 8 Nov 1994 8:49:37 UTC ");
+    assert_relaxed_round_trip::<IfUnmodifiedSince>(b" Sun, 6 Nov 1994 8:49:37 UTC ");
+    assert_relaxed_round_trip::<LastModified>(b" Sun, 6 Nov 1994 8:49:37 UTC ");
+    assert_relaxed_round_trip::<Location>(br"/a\b\c");
+    assert_relaxed_round_trip::<Range>(b"bytes = 0 - 499");
 }
 
 #[test]
 fn typed_deserialization_reuses_header_validation() {
-    let invalid_value = r#"[{"bytes":[10],"sensitivity":"NonSensitive"}]"#;
-    assert!(serde_json::from_str::<UserAgentOwned>(invalid_value).is_err());
+    fn assert_rejects_invalid<T: DeserializeOwned>(payload: &str, label: &str) {
+        assert!(
+            serde_json::from_str::<T>(payload).is_err(),
+            "{label} unexpectedly accepted invalid payload {payload}"
+        );
+    }
 
+    // Invalid wire byte (`\n`, byte 10) must be rejected by every single typed owned header.
+    let crlf_payload = r#"[{"bytes":[10],"sensitivity":"NonSensitive"}]"#;
+    // Syntactically invalid ASCII payload (spaces/illegal punctuation) for header grammar validation.
+    let bad_grammar = serde_json::to_string(&[FieldValue::from_static("@@@ bad === value !!!")]).unwrap();
+
+    macro_rules! check_negative {
+        ($($owned:ty),+ $(,)?) => {
+            $(
+                assert_rejects_invalid::<$owned>(crlf_payload, stringify!($owned));
+                assert_rejects_invalid::<$owned>(&bad_grammar, stringify!($owned));
+            )+
+        };
+    }
+
+    check_negative!(
+        CacheControlOwned,
+        AcceptOwned,
+        AcceptEncodingOwned,
+        AcceptLanguageOwned,
+        AllowOwned,
+        HostOwned,
+        VaryOwned,
+        AcceptRangesOwned,
+        ContentRangeOwned,
+        RangeOwned,
+        ETagOwned,
+        LocationOwned,
+        ContentTypeOwned,
+        IfMatchOwned,
+        IfNoneMatchOwned,
+        IfModifiedSinceOwned,
+        IfUnmodifiedSinceOwned,
+        IfRangeOwned,
+        LastModifiedOwned,
+        AccessControlAllowCredentialsOwned,
+        AccessControlAllowHeadersOwned,
+        AccessControlAllowMethodsOwned,
+        AccessControlAllowOriginOwned,
+        AccessControlExposeHeadersOwned,
+        AccessControlMaxAgeOwned,
+        AccessControlRequestHeadersOwned,
+        AccessControlRequestMethodOwned,
+        ReferrerPolicyOwned,
+        StrictTransportSecurityOwned,
+        XContentTypeOptionsOwned,
+        SecWebSocketAcceptOwned,
+        SecWebSocketExtensionsOwned,
+        SecWebSocketKeyOwned,
+        SecWebSocketProtocolOwned,
+        SecWebSocketVersionOwned,
+        AuthorizationOwned<Basic>,
+        AuthorizationOwned<Bearer>,
+        ContentLengthOwned,
+    );
     let multiple_values = r#"[{"bytes":[116,101,120,116,47,112,108,97,105,110],"sensitivity":"NonSensitive"},{"bytes":[116,101,120,116,47,104,116,109,108],"sensitivity":"NonSensitive"}]"#;
+
+    // Headers whose grammars accept arbitrary field-value VCHAR still reject
+    // illegal field bytes, empty line arrays, and header-specific structural violations.
+    assert_rejects_invalid::<ContentSecurityPolicyOwned>(crlf_payload, "ContentSecurityPolicyOwned");
+    assert_rejects_invalid::<ContentSecurityPolicyOwned>("[]", "ContentSecurityPolicyOwned");
+    assert_rejects_invalid::<ServerOwned>(crlf_payload, "ServerOwned");
+    assert_rejects_invalid::<ServerOwned>("[]", "ServerOwned");
+    assert_rejects_invalid::<ServerOwned>(multiple_values, "ServerOwned");
+    assert_rejects_invalid::<UserAgentOwned>(crlf_payload, "UserAgentOwned");
+    assert_rejects_invalid::<UserAgentOwned>("[]", "UserAgentOwned");
+    assert_rejects_invalid::<UserAgentOwned>(multiple_values, "UserAgentOwned");
+    assert_rejects_invalid::<SetCookieOwned>(crlf_payload, "SetCookieOwned");
+    assert_rejects_invalid::<SetCookieOwned>(r#"[{"bytes":[],"sensitivity":"Sensitive"}]"#, "SetCookieOwned");
+
     assert!(serde_json::from_str::<ContentTypeOwned>(multiple_values).is_err());
 
     let invalid_name = serde_json::to_string("bad\nname").unwrap();
     assert!(serde_json::from_str::<FieldName>(&invalid_name).is_err());
 
+    let oversized_name = serde_json::to_string(&"a".repeat(1024 * 64)).unwrap();
+    assert!(serde_json::from_str::<FieldName>(&oversized_name).is_err());
+
     let extension_method = AccessControlRequestMethodOwned::try_from("CUSTOM").unwrap();
     let extension_json = serde_json::to_string(&extension_method).unwrap();
     let decoded_extension: AccessControlRequestMethodOwned = serde_json::from_str(&extension_json).unwrap();
     assert_eq!(decoded_extension.method().unwrap().as_str(), "CUSTOM");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "21-header over-limit JSON matrix is covered natively")]
+fn all_21_list_budget_headers_fail_fast_before_reading_trailing_element() {
+    fn over_limit_payload(delimiter: char, item: &str) -> String {
+        let count = MAX_CUSTOM_LIST_ITEMS + 1;
+        let mut wire = String::with_capacity(count * (item.len() + 1));
+        for idx in 0..count {
+            if idx > 0 {
+                wire.push(delimiter);
+            }
+            wire.push_str(item);
+        }
+        let first = serde_json::to_string(&FieldValue::from_bytes(wire.as_bytes()).unwrap()).unwrap();
+        // Second element `{}` is intentionally missing `bytes`/`sensitivity`; streaming fail-fast must reject element 0 first.
+        format!("[{first},{{}}]")
+    }
+
+    fn assert_fails_fast<H>(payload: &str, label: &str)
+    where
+        H: Field,
+        H::Owned: DeserializeOwned,
+    {
+        let err = serde_json::from_str::<H::Owned>(payload)
+            .err()
+            .unwrap_or_else(|| panic!("{label} must reject over-limit list"));
+        let msg = err.to_string();
+        let core_msg = msg.split(" at line ").next().unwrap_or(&msg);
+        let expected = format!("invalid {} header: {}", H::name().as_str(), DecodeErrorKind::SourceLimitExceeded);
+        assert_eq!(
+            core_msg, expected,
+            "{label} must fail fast on list budget instead of reporting an unrelated error: {msg}"
+        );
+    }
+
+    let comma_tokens = over_limit_payload(',', "a");
+    let comma_digits = over_limit_payload(',', "1");
+    let comma_etags = over_limit_payload(',', "\"a\"");
+    let range_header = {
+        let mut wire = String::from("bytes=");
+        for idx in 0..=MAX_CUSTOM_LIST_ITEMS {
+            if idx > 0 {
+                wire.push(',');
+            }
+            wire.push_str("0-1");
+        }
+        let first = serde_json::to_string(&FieldValue::from_bytes(wire.as_bytes()).unwrap()).unwrap();
+        format!("[{first},{{}}]")
+    };
+    let semicolon_ct = {
+        let mut wire = String::from("text/plain");
+        for _ in 0..=MAX_CUSTOM_LIST_ITEMS {
+            wire.push_str(";a=1");
+        }
+        let first = serde_json::to_string(&FieldValue::from_bytes(wire.as_bytes()).unwrap()).unwrap();
+        format!("[{first},{{}}]")
+    };
+    let semicolon_hsts = {
+        let mut wire = String::from("max-age=60");
+        for _ in 0..=MAX_CUSTOM_LIST_ITEMS {
+            wire.push_str(";a=1");
+        }
+        let first = serde_json::to_string(&FieldValue::from_bytes(wire.as_bytes()).unwrap()).unwrap();
+        format!("[{first},{{}}]")
+    };
+    let semicolon_ws_ext = {
+        let mut wire = String::from("ext");
+        for _ in 0..=MAX_CUSTOM_LIST_ITEMS {
+            wire.push_str(";a=1");
+        }
+        let first = serde_json::to_string(&FieldValue::from_bytes(wire.as_bytes()).unwrap()).unwrap();
+        format!("[{first},{{}}]")
+    };
+
+    // All 15 comma-budgeted headers
+    assert_fails_fast::<CacheControl>(&comma_tokens, "CacheControlOwned");
+    assert_fails_fast::<Accept>(&over_limit_payload(',', "a/b"), "AcceptOwned");
+    assert_fails_fast::<AcceptEncoding>(&comma_tokens, "AcceptEncodingOwned");
+    assert_fails_fast::<AcceptLanguage>(&comma_tokens, "AcceptLanguageOwned");
+    assert_fails_fast::<Allow>(&comma_tokens, "AllowOwned");
+    assert_fails_fast::<Vary>(&comma_tokens, "VaryOwned");
+    assert_fails_fast::<AcceptRanges>(&comma_tokens, "AcceptRangesOwned");
+    assert_fails_fast::<Range>(&range_header, "RangeOwned");
+    assert_fails_fast::<AccessControlAllowHeaders>(&comma_tokens, "AccessControlAllowHeadersOwned");
+    assert_fails_fast::<AccessControlAllowMethods>(&comma_tokens, "AccessControlAllowMethodsOwned");
+    assert_fails_fast::<AccessControlExposeHeaders>(&comma_tokens, "AccessControlExposeHeadersOwned");
+    assert_fails_fast::<AccessControlRequestHeaders>(&comma_tokens, "AccessControlRequestHeadersOwned");
+    assert_fails_fast::<ReferrerPolicy>(&over_limit_payload(',', "no-referrer"), "ReferrerPolicyOwned");
+    assert_fails_fast::<SecWebSocketProtocol>(&comma_tokens, "SecWebSocketProtocolOwned");
+    assert_fails_fast::<SecWebSocketVersion>(&comma_digits, "SecWebSocketVersionOwned");
+
+    // ContentLength (comma, skip_empty = false)
+    assert_fails_fast::<ContentLength>(&comma_digits, "ContentLengthOwned");
+
+    // ContentType & StrictTransportSecurity (semicolon)
+    assert_fails_fast::<ContentType>(&semicolon_ct, "ContentTypeOwned");
+    assert_fails_fast::<StrictTransportSecurity>(&semicolon_hsts, "StrictTransportSecurityOwned");
+
+    // IfMatch & IfNoneMatch (comma, escapes = false)
+    assert_fails_fast::<IfMatch>(&comma_etags, "IfMatchOwned");
+    assert_fails_fast::<IfNoneMatch>(&comma_etags, "IfNoneMatchOwned");
+
+    // SecWebSocketExtensions (both comma and semicolon budgets)
+    assert_fails_fast::<SecWebSocketExtensions>(&comma_tokens, "SecWebSocketExtensionsOwned (comma)");
+    assert_fails_fast::<SecWebSocketExtensions>(&semicolon_ws_ext, "SecWebSocketExtensionsOwned (semicolon)");
 }
 
 #[test]
@@ -601,4 +811,91 @@ fn field_value_deserialization_covers_sequence_metadata_and_diagnostics() {
             assert_eq!(boundary.as_bytes().len(), byte_count);
         }
     }
+}
+
+#[test]
+fn sensitivity_deserializer_handles_u64_str_and_bytes_variants_and_empty_encoded_values() {
+    use http_headers::FieldSensitivity;
+    use serde::de::{EnumAccess, VariantAccess};
+
+    struct UnitVariantAccess;
+
+    impl<'de> VariantAccess<'de> for UnitVariantAccess {
+        type Error = ValueError;
+
+        fn unit_variant(self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, _seed: T) -> Result<T::Value, Self::Error> {
+            Err(serde::de::Error::custom("unexpected newtype variant"))
+        }
+
+        fn tuple_variant<V: Visitor<'de>>(self, _len: usize, _visitor: V) -> Result<V::Value, Self::Error> {
+            Err(serde::de::Error::custom("unexpected tuple variant"))
+        }
+
+        fn struct_variant<V: Visitor<'de>>(self, _fields: &'static [&'static str], _visitor: V) -> Result<V::Value, Self::Error> {
+            Err(serde::de::Error::custom("unexpected struct variant"))
+        }
+    }
+
+    enum VariantKey {
+        U64(u64),
+        Bytes(&'static [u8]),
+    }
+
+    struct EnumDeserializer(VariantKey);
+
+    impl<'de> EnumAccess<'de> for EnumDeserializer {
+        type Error = ValueError;
+        type Variant = UnitVariantAccess;
+
+        fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error> {
+            let value = match self.0 {
+                VariantKey::U64(index) => seed.deserialize(index.into_deserializer())?,
+                VariantKey::Bytes(bytes) => seed.deserialize(BorrowedBytesDeserializer::new(bytes))?,
+            };
+            Ok((value, UnitVariantAccess))
+        }
+    }
+
+    impl<'de> Deserializer<'de> for EnumDeserializer {
+        type Error = ValueError;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_enum(self)
+        }
+
+        forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf
+            option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier
+            ignored_any
+        }
+    }
+
+    assert_eq!(
+        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::U64(0))).unwrap(),
+        FieldSensitivity::NonSensitive
+    );
+    assert_eq!(
+        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::U64(1))).unwrap(),
+        FieldSensitivity::Sensitive
+    );
+    assert!(FieldSensitivity::deserialize(EnumDeserializer(VariantKey::U64(2))).is_err());
+
+    assert!(serde_json::from_str::<FieldSensitivity>(r#""Unknown""#).is_err());
+
+    assert_eq!(
+        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::Bytes(b"NonSensitive"))).unwrap(),
+        FieldSensitivity::NonSensitive
+    );
+    assert_eq!(
+        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::Bytes(b"Sensitive"))).unwrap(),
+        FieldSensitivity::Sensitive
+    );
+    assert!(FieldSensitivity::deserialize(EnumDeserializer(VariantKey::Bytes(b"Unknown"))).is_err());
+
+    let empty: EncodedValues = serde_json::from_str("[]").unwrap();
+    assert!(empty.is_empty());
 }

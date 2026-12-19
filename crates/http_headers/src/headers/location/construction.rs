@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 
 use super::component::Component;
 use super::{ComponentRanges, LocationOwned, UriAuthority, invalid, is_simple_reference, validate_general_reference_len};
-use crate::{DecodeError, FieldValue};
+use crate::DecodeError;
 
 pub(super) fn from_components(
     scheme: Option<&str>,
@@ -31,24 +31,24 @@ pub(super) fn from_components(
             fragment.map(str::len),
         ],
     )?;
-    let mut text = String::with_capacity(length);
+    let mut text = super::super::shared::WireBuf::with_capacity(length);
     let scheme_end = scheme.and_then(|scheme| {
         text.push_str(scheme);
         let end = NonZeroUsize::new(text.len());
-        text.push(':');
+        text.push(b':');
         end
     });
     let authority_host = authority.map(|authority| {
-        text.push_str("//");
+        text.push_bytes(b"//");
         if let Some(userinfo) = authority.userinfo() {
             text.push_str(userinfo);
-            text.push('@');
+            text.push(b'@');
         }
         let host_start = text.len();
         text.push_str(authority.host());
         let host_end = text.len();
         if let Some(port) = authority.port() {
-            text.push(':');
+            text.push(b':');
             text.push_str(port);
         }
         host_start..host_end
@@ -57,12 +57,12 @@ pub(super) fn from_components(
     text.push_str(path);
     let path_end = text.len();
     let query_end = query.and_then(|query| {
-        text.push('?');
+        text.push(b'?');
         text.push_str(query);
         NonZeroUsize::new(text.len())
     });
     let fragment_start = fragment.and_then(|fragment| {
-        text.push('#');
+        text.push(b'#');
         let start = NonZeroUsize::new(text.len());
         text.push_str(fragment);
         start
@@ -70,8 +70,7 @@ pub(super) fn from_components(
 
     validate_constructed_reference_len(text.len(), text.as_bytes())?;
     // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "Every component has passed its component validator or the UriAuthority constructor, and assembly adds only field-value-safe ASCII delimiters")]
-    let mut value = FieldValue::try_from(text).map_err(|_invalid| invalid())?;
-    value.set_sensitive(true);
+    let value = text.into_field_value(&crate::FieldName::Location, true)?;
     Ok(LocationOwned {
         value,
         component_ranges: ComponentRanges {

@@ -40,12 +40,23 @@ metabench = { path = "../metabench" }
 name = "http_headers_simd_no_std_dispatch"
 harness = false
 
-[[test]]
-name = "vector_lane_boundaries"
+[[bench]]
+name = "http_headers_simd_differential"
+harness = false
 required-features = ["benchmarking"]
 
 [[test]]
+name = "vector_lane_boundaries"
+
+[[test]]
 name = "scanner_boundaries"
+
+[[test]]
+name = "test_util"
+required-features = ["test-util"]
+
+[[test]]
+name = "tracking_global_allocator"
 required-features = ["benchmarking", "std"]
 
 # >>> anvil-managed: anvil-lints
