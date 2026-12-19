@@ -28,7 +28,7 @@ use crate::identity::BenchmarkIdentity;
 use crate::report::{Metric, MetricDirection, NativeResult};
 
 const MAX_ARTIFACT_DIRECTORY_DEPTH: usize = 64;
-pub(crate) const MAX_ARTIFACT_JSON_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ARTIFACT_JSON_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ARTIFACT_DIRECTORIES: usize = 4_096;
 const MAX_ARTIFACT_FILES: usize = 10_000;
 const RETAINED_RUN_DIRECTORIES: usize = 20;
@@ -162,7 +162,7 @@ impl ArtifactDirectory {
         create(root, environment("CRITERION_HOME"), environment("GUNGRAUN_HOME"))
     }
 
-    pub(crate) fn create_with_homes(root: &Path, criterion_home: Option<OsString>, gungraun_home: Option<OsString>) -> Result<Self, Error> {
+    fn create_with_homes(root: &Path, criterion_home: Option<OsString>, gungraun_home: Option<OsString>) -> Result<Self, Error> {
         let (run, criterion, gungraun, active_locks) = prepare_artifact_run(
             root,
             criterion_home,
@@ -181,7 +181,7 @@ impl ArtifactDirectory {
         })
     }
 
-    pub(crate) fn create_private_run(path: &Path) -> Result<(), Error> {
+    fn create_private_run(path: &Path) -> Result<(), Error> {
         #[cfg(test)]
         if let Some(sources) = TEST_ARTIFACT_SOURCES.get() {
             return (sources.create)(path);
@@ -1049,7 +1049,7 @@ fn snake_case(value: &str) -> String {
     output
 }
 
-pub(crate) fn find_artifact_files(root: &Path, predicate: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>, Error> {
+fn find_artifact_files(root: &Path, predicate: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>, Error> {
     #[cfg(test)]
     if let Some(sources) = TEST_ARTIFACT_SOURCES.get() {
         let mut paths: Vec<_> = (sources.find)(root)?.into_iter().filter(|path| predicate(path)).collect();
@@ -1324,15 +1324,15 @@ struct RegularFileRequest {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct RegularMetadata {
+struct RegularMetadata {
     regular: bool,
-    pub(crate) length: u64,
+    length: u64,
     #[cfg(windows)]
     attributes: u32,
 }
 
 #[derive(Debug)]
-pub(crate) enum RegularFile {
+enum RegularFile {
     Native(File),
     #[cfg(test)]
     Memory(io::Cursor<Vec<u8>>),
@@ -1349,7 +1349,7 @@ impl io::Read for RegularFile {
 }
 
 impl RegularFile {
-    pub(crate) fn metadata(&self) -> io::Result<RegularMetadata> {
+    fn metadata(&self) -> io::Result<RegularMetadata> {
         match self {
             Self::Native(file) => file.metadata().map(|metadata| RegularMetadata {
                 regular: metadata.is_file(),
@@ -1417,7 +1417,7 @@ fn read_regular_file_with<R>(
 }
 
 /// Admits the same regular-file handle later consumed by the bounded reader.
-pub(crate) fn open_regular_file(path: &Path) -> Result<RegularFile, Error> {
+fn open_regular_file(path: &Path) -> Result<RegularFile, Error> {
     open_regular_file_with(
         path,
         |path, request| {
@@ -1527,7 +1527,7 @@ fn reject_windows_reparse_point(path: &Path, attributes: u32) -> Result<(), Erro
     Ok(())
 }
 
-pub(crate) fn read_bounded_file(file: RegularFile, path: &Path, limit: u64, format: &str) -> Result<Vec<u8>, Error> {
+fn read_bounded_file(file: RegularFile, path: &Path, limit: u64, format: &str) -> Result<Vec<u8>, Error> {
     read_bounded_file_with(file, path, limit, format, |file| file.metadata().map(|metadata| metadata.length))
 }
 
@@ -1551,7 +1551,7 @@ fn read_bounded_file_with<R: io::Read>(
     read_bounded_stream(file, path, limit, format)
 }
 
-pub(crate) fn read_bounded_stream(reader: impl io::Read, path: &Path, limit: u64, format: &str) -> Result<Vec<u8>, Error> {
+fn read_bounded_stream(reader: impl io::Read, path: &Path, limit: u64, format: &str) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     reader
         .take(limit.saturating_add(1))
@@ -1631,6 +1631,233 @@ fn write_json_with<W: io::Write>(
         path: path.to_owned(),
         source,
     })
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod native_admission_tests {
+    use super::*;
+
+    #[test]
+    fn private_run_creation_creates_parents_and_rejects_existing_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("runs").join("new-run");
+
+        ArtifactDirectory::create_private_run(&path).unwrap();
+        assert!(path.is_dir());
+        ArtifactDirectory::create_private_run(&path).unwrap_err();
+
+        let file = directory.path().join("file");
+        fs::write(&file, b"preserve me").unwrap();
+        ArtifactDirectory::create_private_run(&file.join("run")).unwrap_err();
+        assert_eq!(fs::read(file).unwrap(), b"preserve me");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn json_admission_rejects_symlinks_without_following_them() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("artifact.json");
+        let link = directory.path().join("link.json");
+        fs::write(&path, b"null").unwrap();
+        symlink(&path, &link).unwrap();
+
+        read_json::<serde_json::Value>(&link).unwrap_err();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn json_admission_rejects_fifos_without_waiting_for_a_writer() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use nix::sys::stat::Mode;
+        use nix::unistd::mkfifo;
+
+        let directory = tempfile::tempdir().unwrap();
+        let fifo = directory.path().join("artifact.json");
+        mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+        assert_eq!(fs::metadata(&fifo).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let error = read_json::<serde_json::Value>(&fifo).unwrap_err().to_string();
+        assert!(error.contains("regular file"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opened_handle_limits_stream_growth_and_ignores_path_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("artifact.json");
+        fs::write(&path, b"null").unwrap();
+
+        let file = open_regular_file(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().length, 4);
+        fs::write(&path, b"null      ").unwrap();
+        assert!(
+            read_bounded_stream(file, &path, 4, "JSON")
+                .unwrap_err()
+                .to_string()
+                .contains("stream exceeds"),
+            "the stream limit must observe bytes appended after admission"
+        );
+
+        read_bounded_file(open_regular_file(&path).unwrap(), &path, 4, "JSON")
+            .expect_err("a newly admitted oversized file must be rejected");
+
+        fs::write(&path, b"null").unwrap();
+        let file = open_regular_file(&path).unwrap();
+        fs::rename(&path, directory.path().join("original.json")).unwrap();
+        fs::write(&path, b"not the opened artifact").unwrap();
+        assert_eq!(read_bounded_file(file, &path, 4, "JSON").unwrap(), b"null");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn opened_handle_denies_write_sharing_and_preserves_the_admitted_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("artifact.json");
+        fs::write(&path, b"null").unwrap();
+
+        let file = open_regular_file(&path).unwrap();
+        fs::write(&path, b"null      ").unwrap_err();
+        assert_eq!(read_bounded_file(file, &path, 4, "JSON").unwrap(), b"null");
+
+        fs::write(&path, b"null      ").unwrap();
+        read_bounded_file(open_regular_file(&path).unwrap(), &path, 4, "JSON")
+            .expect_err("a newly admitted oversized file must be rejected");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn artifact_run_directories_are_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let artifacts = ArtifactDirectory::create_with_homes(
+            &directory.path().join("target"),
+            Some(directory.path().join("criterion").into_os_string()),
+            Some(directory.path().join("gungraun").into_os_string()),
+        )
+        .unwrap();
+        let paths = [artifacts.path().to_owned(), artifacts.criterion_path(), artifacts.gungraun_path()];
+
+        for path in paths {
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+
+    #[test]
+    fn hardware_artifact_admission_rejects_invalid_and_oversized_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("artifact");
+        for csv in [false, true] {
+            fs::write(&path, [0xff]).unwrap();
+            let result = if csv {
+                parse_vtune(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
+            } else {
+                parse_perf(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
+            };
+            result.unwrap_err();
+
+            fs::File::create(&path).unwrap().set_len(MAX_ARTIFACT_JSON_BYTES + 1).unwrap();
+            let result = if csv {
+                parse_vtune(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
+            } else {
+                parse_perf(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
+            };
+            assert!(
+                result.unwrap_err().to_string().contains("limit"),
+                "oversized artifacts must report the limit"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardware_artifact_admission_rejects_symlinks_and_fifos() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        for csv in [false, true] {
+            let path = directory.path().join(if csv { "vtune.csv" } else { "perf.json" });
+            let contents = if csv {
+                b"Hardware Event Type,Hardware Event Count:Self\nINST_RETIRED.ANY,1\n".as_slice()
+            } else {
+                b"{\"counter-value\":\"1\",\"event\":\"cycles:u\"}\n".as_slice()
+            };
+            fs::write(&path, contents).unwrap();
+
+            let direct = if csv {
+                parse_vtune(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
+            } else {
+                parse_perf(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
+            };
+            direct.unwrap();
+
+            let link = directory.path().join(if csv { "vtune-link" } else { "perf-link" });
+            symlink(&path, &link).unwrap();
+            let result = if csv {
+                parse_vtune(&link, directory.path(), "group/case".to_owned(), "native/case".to_owned())
+            } else {
+                parse_perf(&link, directory.path(), "group/case".to_owned(), "native/case".to_owned())
+            };
+            let error = result.unwrap_err().to_string();
+            let link_text = link.to_string_lossy();
+            assert!(
+                error.contains("failed to access artifact") && error.contains(link_text.as_ref()),
+                "{error}"
+            );
+
+            #[cfg(target_os = "linux")]
+            {
+                use nix::sys::stat::Mode;
+                use nix::unistd::mkfifo;
+
+                let fifo = directory.path().join(if csv { "vtune-fifo" } else { "perf-fifo" });
+                mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+                let result = if csv {
+                    parse_vtune(&fifo, directory.path(), "group/case".to_owned(), "native/case".to_owned())
+                } else {
+                    parse_perf(&fifo, directory.path(), "group/case".to_owned(), "native/case".to_owned())
+                };
+                assert!(result.unwrap_err().to_string().contains("regular file"));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discovery_skips_symlinks_and_sorts_regular_summaries() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        fs::create_dir_all(directory.path().join("b")).unwrap();
+        fs::create_dir_all(directory.path().join("a")).unwrap();
+        fs::write(directory.path().join("b/summary.json"), "{}").unwrap();
+        fs::write(directory.path().join("a/summary.json"), "{}").unwrap();
+        symlink(directory.path().join("a"), directory.path().join("linked")).unwrap();
+
+        assert_eq!(
+            find_artifact_files(directory.path(), |path| path.ends_with("summary.json")).unwrap(),
+            [directory.path().join("a/summary.json"), directory.path().join("b/summary.json")]
+        );
+    }
+
+    #[test]
+    fn allocation_artifact_admission_rejects_oversized_json() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("allocation.json");
+        fs::File::create(&path).unwrap().set_len(MAX_ARTIFACT_JSON_BYTES + 1).unwrap();
+
+        assert!(
+            crate::allocation::read_artifact(&path, "native/case".to_owned(), "allocation.json".to_owned())
+                .unwrap_err()
+                .to_string()
+                .contains("limit")
+        );
+        read_json::<serde_json::Value>(directory.path()).unwrap_err();
+    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
