@@ -549,8 +549,23 @@ mod tests {
     #[test]
     fn merger_state_debug_is_opaque() {
         let state = MergerState::<String, String>::new();
+        let key = String::from("known-key");
+        let payload = String::from("known-payload");
+        let cell = Arc::new(PanicAwareCell::new());
+        let result = cell
+            .get_or_init({
+                let payload = payload.clone();
+                async move { payload }
+            })
+            .unwrap_ready()
+            .clone();
+        assert_eq!(result, Ok(payload.clone()));
+        state.entries.insert(key.clone(), Arc::downgrade(&cell));
 
-        assert_eq!(format!("{state:?}"), "MergerState { entries: DashMap<...> }");
+        let rendered = format!("{state:?}");
+        assert!(!rendered.is_empty());
+        assert!(!rendered.contains(&key));
+        assert!(!rendered.contains(&payload));
     }
 
     #[test]

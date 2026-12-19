@@ -758,6 +758,7 @@ mod tests {
             };
 
             assert!(error.downcast_ref::<HttpsRequired>().is_some(), "got: {error}");
+            assert!(!error.to_string().is_empty());
         });
     }
 

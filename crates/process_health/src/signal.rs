@@ -120,7 +120,10 @@ mod tests {
     #[test]
     fn display_lists_attributes() {
         assert_eq!(Signal::healthy().to_string(), "Healthy");
-        assert_eq!(signal([("a", "1"), ("b", "2")]).to_string(), "Degraded (a=1, b=2)");
+        let display = signal([("a", "1"), ("b", "2")]).to_string();
+        assert!(display.contains("Degraded"));
+        assert!(display.contains("a=1"));
+        assert!(display.contains("b=2"));
     }
 
     #[test]
