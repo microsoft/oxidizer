@@ -912,7 +912,9 @@ mod tests {
     ) {
         let mut started = std::collections::BTreeSet::new();
         let mut stopped = std::collections::BTreeSet::new();
-        for event in seismograph::recorder::all_thread_events().unwrap() {
+        let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
+        let events = seismograph::snapshot::decode(bytes.as_bytes()).unwrap().events.events;
+        for event in events {
             if event.runtime().is_none_or(|payload| payload.runtime_id != runtime_id) {
                 continue;
             }

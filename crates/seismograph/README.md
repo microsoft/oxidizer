@@ -55,9 +55,8 @@ Run `seismograph monitor` from the [Seismograph CLI][__link5] to connect.
 * **`serde`**: Enables configuration serialization and deserialization.
 * **`test-util`**: Enables `monitor`, the protocol’s mock I/O controls,
   `monitor::Builder::isolated` for native tests using a temporary registry,
-  `recorder::current_thread_events` and `recorder::all_thread_events` for
-  event assertions. It also provides controlled snapshot construction and
-  symbol resolution.
+  `recorder::current_thread_events` for event assertions. It also provides
+  controlled snapshot construction and symbol resolution.
 
 
 <hr/>

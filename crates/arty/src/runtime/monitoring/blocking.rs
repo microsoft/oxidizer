@@ -208,7 +208,8 @@ mod tests {
         .join()
         .unwrap();
 
-        let events = seismograph::recorder::all_thread_events().unwrap();
+        let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
+        let events = seismograph::snapshot::decode(bytes.as_bytes()).unwrap().events.events;
         monitoring.finish();
         seismograph::recorder(Configuration::default());
         seismograph::recorder::clear_buffers().unwrap();
@@ -267,9 +268,10 @@ mod tests {
 
         drop(job);
 
+        let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
+        let events = seismograph::snapshot::decode(bytes.as_bytes()).unwrap().events.events;
         assert!(
-            seismograph::recorder::all_thread_events()
-                .unwrap()
+            events
                 .into_iter()
                 .any(|event| event.kind == seismograph::recorder::event::EventKind::BlockingTaskCanceled
                     && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
