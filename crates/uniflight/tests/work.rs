@@ -7,12 +7,28 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{AcqRel, Acquire};
+use std::task::{Context, Poll, Wake, Waker};
 
 use future_assert::FutureTestExt;
 use uniflight::Merger;
 
 fn unreachable_future() -> std::future::Pending<String> {
     std::future::pending()
+}
+
+/// Counts wake requests for an individual follower future.
+struct CountingWaker(AtomicUsize);
+
+impl Wake for CountingWaker {
+    fn wake(self: Arc<Self>) {
+        // AcqRel pairs with the test's Acquire load so wake completion is observable.
+        self.0.fetch_add(1, AcqRel);
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        // AcqRel pairs with the test's Acquire load so wake completion is observable.
+        self.0.fetch_add(1, AcqRel);
+    }
 }
 
 #[cfg_attr(miri, ignore)]
@@ -40,16 +56,24 @@ fn parallel_call() {
     let mut followers: Vec<_> = (0..9)
         .map(|_| Box::pin(group.execute("key", || async { "Unreachable".to_string() })))
         .collect();
+    let wake_counts: Vec<_> = (0..9).map(|_| Arc::new(CountingWaker(AtomicUsize::new(0)))).collect();
 
     leader.as_mut().unwrap_pending();
-    for follower in &mut followers {
-        follower.as_mut().unwrap_pending();
+    for (follower, wake_count) in followers.iter_mut().zip(&wake_counts) {
+        let waker = Waker::from(Arc::clone(wake_count));
+        assert!(matches!(follower.as_mut().poll(&mut Context::from_waker(&waker)), Poll::Pending));
+        assert_eq!(wake_count.0.load(Acquire), 0);
     }
     release.send(()).unwrap();
 
     assert_eq!(leader.as_mut().unwrap_ready(), Ok("Result".to_string()));
-    for mut follower in followers {
-        assert_eq!(follower.as_mut().unwrap_ready(), Ok("Result".to_string()));
+    for (mut follower, wake_count) in followers.into_iter().zip(wake_counts) {
+        assert!(wake_count.0.load(Acquire) >= 1);
+        let waker = Waker::from(wake_count);
+        assert_eq!(
+            follower.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Ready(Ok("Result".to_string()))
+        );
     }
     assert_eq!(call_counter.load(Acquire), 1);
 }
@@ -117,10 +141,10 @@ fn late_wait() {
     let mut late = pin!(group.execute("key", unreachable_future));
 
     early.as_mut().unwrap_pending();
-    late.as_mut().unwrap_pending();
     release.send(()).unwrap();
 
     assert_eq!(early.as_mut().unwrap_ready(), Ok("Result".to_string()));
+    // Keep this follower unpolled until completion to exercise the late-wait result path.
     assert_eq!(late.as_mut().unwrap_ready(), Ok("Result".to_string()));
 }
 
