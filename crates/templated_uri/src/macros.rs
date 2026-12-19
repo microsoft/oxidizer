@@ -98,11 +98,21 @@ pub use templated_uri_macros::Raw;
 /// - `#[templated(template = "...", unredacted)]`: Disable redaction for all fields
 /// - `#[unredacted]`: Disable redaction for a specific field
 ///
-/// ```ignore
-/// # use templated_uri::{templated, EscapedString};
+/// ```
+/// # use templated_uri::{Escape, EscapedString, templated};
+/// # use data_privacy::{classified, taxonomy};
+/// # #[taxonomy(org_id_taxonomy)]
+/// # enum OrgIdTaxonomy {
+/// #     /// Organizationally identifiable information.
+/// #     Oii,
+/// # }
+/// #[classified(OrgIdTaxonomy::Oii)]
+/// #[derive(Escape)]
+/// struct OrgId(EscapedString);
+///
 /// #[templated(template = "/{org_id}/product/{product_id}")]
 /// struct ProductPath {
-///     org_id: OrgId,           // Will be redacted
+///     org_id: OrgId, // Will be redacted
 ///     #[unredacted]
 ///     product_id: EscapedString, // Will NOT be redacted
 /// }
@@ -113,8 +123,18 @@ pub use templated_uri_macros::Raw;
 /// For enums, each variant must contain exactly one field that implements `PathAndQueryTemplate`.
 /// The macro generates delegating implementations that forward to the inner type.
 ///
-/// ```ignore
-/// # use templated_uri::templated;
+/// ```
+/// # use templated_uri::{EscapedString, templated};
+/// #[templated(template = "/users/{user_id}", unredacted)]
+/// struct UserPath {
+///     user_id: EscapedString,
+/// }
+///
+/// #[templated(template = "/products/{product_id}", unredacted)]
+/// struct ProductPath {
+///     product_id: EscapedString,
+/// }
+///
 /// #[templated]
 /// enum ApiPath {
 ///     User(UserPath),

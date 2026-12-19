@@ -152,10 +152,7 @@ use proc_macro::TokenStream;
 ///
 /// fn criterion_benchmarks(criterion: &mut Criterion) {
 ///     let mut group = criterion.benchmark_group(PARSE.group_name());
-///     for (id, input) in [
-///         ("short", "hello"),
-///         ("long", "a considerably longer input"),
-///     ] {
+///     for (id, input) in [("short", "hello"), ("long", "a considerably longer input")] {
 ///         group.bench_with_input(
 ///             BenchmarkId::new(PARSE.benchmark_name(), id),
 ///             &input,
@@ -187,6 +184,9 @@ use proc_macro::TokenStream;
 /// the existing native case arguments and setup/teardown hooks. They do not
 /// execute Criterion callbacks or infer their inputs. This also supports
 /// benchmark functions declared with `const fn`.
+// The examples above use `ignore` because `metabench_macros` cannot dev-depend
+// on `metabench` without creating a dependency cycle; runnable doctests and
+// macro integration tests live in `crates/metabench`.
 #[proc_macro_attribute]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub fn benchmark(arguments: TokenStream, item: TokenStream) -> TokenStream {
@@ -340,6 +340,9 @@ pub fn benchmark(arguments: TokenStream, item: TokenStream) -> TokenStream {
 ///     allocator = MyAllocator,
 /// );
 /// ```
+// The example above uses `ignore` because `metabench_macros` cannot dev-depend
+// on `metabench` without creating a dependency cycle; runnable doctests and
+// macro integration tests live in `crates/metabench`.
 #[proc_macro]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub fn main(input: TokenStream) -> TokenStream {
