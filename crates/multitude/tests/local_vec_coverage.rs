@@ -19,10 +19,9 @@ use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use common::FailingAllocator;
 use multitude::vec::{LocalCollectIn as _, LocalFromIteratorIn, LocalVec};
 use multitude::{LocalArena, LocalFromIn as _};
-use multitude_testing as common;
+use multitude_testing::FailingAllocator;
 
 fn panic_message(f: impl FnOnce()) -> String {
     let payload = catch_unwind(AssertUnwindSafe(f)).unwrap_err();

@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use allocator_api2::alloc::Allocator;
 use multitude::{Arena, Cow};
-use multitude_testing as common;
 
 #[derive(Clone)]
 struct DropValue(Shared<AtomicUsize>, usize);
@@ -78,7 +77,7 @@ impl Drop for BorrowedDropCounter<'_> {
 #[test]
 fn box_assume_init_transfers_chunk_ownership() {
     let drops = AtomicUsize::new(0);
-    let tracker = common::TrackingAllocator::new();
+    let tracker = multitude_testing::TrackingAllocator::new();
     let initialized = {
         let arena = Arena::new_in(tracker.clone());
         let mut values = arena.alloc_uninit_slice_box::<BorrowedDropCounter<'_>>(4);
@@ -146,7 +145,7 @@ fn in_place_rc_freeze_preserves_vector_address() {
 
 #[test]
 fn empty_string_rc_freeze_reports_fallback_allocation_errors() {
-    let arena = Arena::new_in(common::FailingAllocator::new(0));
+    let arena = Arena::new_in(multitude_testing::FailingAllocator::new(0));
     expect_error(arena.alloc_string().try_into_rc_str());
     #[cfg(feature = "utf16")]
     expect_error(arena.alloc_utf16_string().try_into_rc_utf16_str());
@@ -154,7 +153,7 @@ fn empty_string_rc_freeze_reports_fallback_allocation_errors() {
 
 #[test]
 fn vector_integer_overflows_without_allocating_or_iterating() {
-    let arena = Arena::new_in(common::FailingAllocator::new(0));
+    let arena = Arena::new_in(multitude_testing::FailingAllocator::new(0));
     let mut units = arena.alloc_vec::<()>();
     // SAFETY: () has no storage or invalid bit patterns; all usize::MAX ZST slots are initialized.
     unsafe { units.set_len(usize::MAX) };
@@ -346,7 +345,7 @@ fn allocation_hint_routing_and_word_rounding_boundaries() {
 
 #[test]
 fn oversized_failures_return_errors_without_initialization() {
-    let arena = Arena::builder_in(common::SendFailingAllocator::new(0))
+    let arena = Arena::builder_in(multitude_testing::SendFailingAllocator::new(0))
         .max_normal_alloc(4096)
         .build();
     let source = [7_u8; 8192];
@@ -417,7 +416,7 @@ impl Drop for DropValue {
 
 #[test]
 fn allocator_resize_zero_alignment_and_lifetimes() {
-    let tracker = common::TrackingAllocator::new();
+    let tracker = multitude_testing::TrackingAllocator::new();
     {
         let arena = Arena::new_in(tracker.clone());
         let handle = &arena;
@@ -480,7 +479,7 @@ fn allocator_resize_zero_alignment_and_lifetimes() {
 
 #[test]
 fn allocator_failures_do_not_panic_or_run_initializers() {
-    let arena = Arena::new_in(common::FailingAllocator::new(0));
+    let arena = Arena::new_in(multitude_testing::FailingAllocator::new(0));
     expect_error(<&Arena<_> as Allocator>::allocate(&&arena, Layout::new::<u64>()));
     expect_error(arena.try_alloc_with(|| -> u64 { panic!("initializer ran before reservation") }));
     expect_error(arena.try_alloc_box_with(|| -> u64 { panic!("initializer ran before reservation") }));
@@ -511,7 +510,7 @@ fn allocator_failures_do_not_panic_or_run_initializers() {
     expect_error(arena.try_alloc_zeroed_slice_box::<u64>(3));
     expect_error(arena.try_alloc_uninit_slice_rc::<u64>(3));
     expect_error(arena.try_alloc_zeroed_slice_rc::<u64>(3));
-    let arc_arena = Arena::new_in(common::SendFailingAllocator::new(0));
+    let arc_arena = Arena::new_in(multitude_testing::SendFailingAllocator::new(0));
     expect_error(arc_arena.try_alloc_arc_with(|| -> u64 { panic!("initializer ran before reservation") }));
     expect_error(arc_arena.try_alloc_slice_fill_with_arc(3, |_| -> u64 { panic!("initializer ran before reservation") }));
     expect_error(arc_arena.try_alloc_slice_copy_arc([1_u32, 2]));
@@ -531,12 +530,14 @@ fn allocator_failures_do_not_panic_or_run_initializers() {
     expect_error(arena.try_alloc_str_box("a".repeat(9000)));
     #[cfg(not(miri))]
     {
-        let expansion_arena = Arena::new_in(common::FailingAllocator::new(1));
+        let expansion_arena = Arena::new_in(multitude_testing::FailingAllocator::new(1));
         expect_error(expansion_arena.try_alloc_string_from_utf8_lossy([0xff; 5000]));
     }
     #[cfg(miri)]
     {
-        let expansion_arena = Arena::builder_in(common::FailingAllocator::new(1)).with_capacity(512).build();
+        let expansion_arena = Arena::builder_in(multitude_testing::FailingAllocator::new(1))
+            .with_capacity(512)
+            .build();
         // The filler leaves room for the input reservation. Invalid bytes then
         // need their larger replacement encoding and require a failed refill.
         let _filler = expansion_arena.alloc_slice_copy([0_u8; 400]);
@@ -546,7 +547,7 @@ fn allocator_failures_do_not_panic_or_run_initializers() {
 
 #[test]
 fn all_slice_paths_keep_values_lengths_and_ownership() {
-    let tracker = common::SendTrackingAllocator::new();
+    let tracker = multitude_testing::SendTrackingAllocator::new();
     let lengths: &[usize] = if cfg!(miri) {
         // Under Miri, lower max_normal_alloc to 4096 so len=1025 (4100 B) hits
         // the same oversized-chunk path as len=20_000 (80 KiB) natively.
@@ -882,12 +883,16 @@ fn builder_budgets_debug_and_resize_failures() {
         debug,
         "ArenaBuilder { max_normal_alloc: 4096, byte_budget: Some(123), capacity: 512 }"
     );
-    let arena = Arena::builder_in(common::FailingAllocator::new(0))
+    let arena = Arena::builder_in(multitude_testing::FailingAllocator::new(0))
         .with_capacity(0)
         .try_build()
         .unwrap();
     assert!(!format!("{arena:?}").is_empty());
-    expect_error(Arena::builder_in(common::FailingAllocator::new(0)).with_capacity(512).try_build());
+    expect_error(
+        Arena::builder_in(multitude_testing::FailingAllocator::new(0))
+            .with_capacity(512)
+            .try_build(),
+    );
     expect_error(Arena::builder().byte_budget(511).with_capacity(512).try_build());
     expect_error(arena.try_alloc(17_u64));
     let arena = Arena::builder().byte_budget(0).build();
@@ -928,7 +933,7 @@ fn builder_budgets_debug_and_resize_failures() {
 #[cfg(feature = "stats")]
 #[test]
 fn cache_reset_relocation_and_oversized_accounting() {
-    let tracker = common::TrackingAllocator::new();
+    let tracker = multitude_testing::TrackingAllocator::new();
     {
         let mut arena = Arena::builder_in(tracker.clone()).max_normal_alloc(4096).with_capacity(512).build();
         assert_eq!(arena.stats().normal_chunks_allocated, 1);
@@ -962,7 +967,7 @@ fn cache_reset_relocation_and_oversized_accounting() {
 #[cfg(feature = "dst")]
 #[test]
 fn dst_metadata_layouts_and_lifetimes() {
-    let tracker = common::SendTrackingAllocator::new();
+    let tracker = multitude_testing::SendTrackingAllocator::new();
     let lengths: &[usize] = if cfg!(miri) { &[0, 1, 3, 513] } else { &[0, 1, 3, 8192] };
     for &len in lengths {
         let arena = if cfg!(miri) {
@@ -1021,7 +1026,7 @@ fn dst_metadata_layouts_and_lifetimes() {
     }
     assert_eq!(tracker.live_chunks(), 0);
     assert_eq!(tracker.live_bytes(), 0);
-    let failing = Arena::new_in(common::SendFailingAllocator::new(0));
+    let failing = Arena::new_in(multitude_testing::SendFailingAllocator::new(0));
     let layout = Layout::array::<u64>(3).unwrap();
     // SAFETY: all requests describe a [u64] of length three; no reservation succeeds.
     let boxed = unsafe { failing.try_alloc_dst_box::<[u64]>(layout, 3, |_| panic!("initializer ran on failure")) };
@@ -1039,7 +1044,7 @@ fn dst_metadata_layouts_and_lifetimes() {
 fn bytesbuf_reservation_and_shared_lifetime() {
     use bytesbuf::mem::Memory;
 
-    let tracker = common::SendTrackingAllocator::new();
+    let tracker = multitude_testing::SendTrackingAllocator::new();
     let arena = Arena::new_in(tracker.clone());
     let mut empty = arena.reserve(0);
     assert!(empty.consume_all().is_empty());
@@ -1061,7 +1066,7 @@ fn bytesbuf_reservation_and_shared_lifetime() {
 #[cfg(feature = "stats")]
 #[test]
 fn exact_chunk_tail_boundary() {
-    let tracker = common::TrackingAllocator::new();
+    let tracker = multitude_testing::TrackingAllocator::new();
     let arena = Arena::builder_in(tracker.clone()).byte_budget(512).with_capacity(512).build();
     let first = arena.alloc(19_u8);
     let remaining = usize::try_from(arena.stats().wasted_tail_bytes).unwrap();
@@ -1076,7 +1081,7 @@ fn exact_chunk_tail_boundary() {
 
 #[test]
 fn local_references_survive_refill_and_retirement() {
-    let tracker = common::TrackingAllocator::new();
+    let tracker = multitude_testing::TrackingAllocator::new();
     for family in 0..5 {
         let arena = Arena::builder_in(tracker.clone()).max_normal_alloc(4096).build();
         match family {
@@ -1111,7 +1116,7 @@ fn local_references_survive_refill_and_retirement() {
     assert_eq!(tracker.live_bytes(), 0);
 }
 
-fn check_refill_retention(arena: &Arena<common::TrackingAllocator>, first: &[u8]) {
+fn check_refill_retention(arena: &Arena<multitude_testing::TrackingAllocator>, first: &[u8]) {
     let rounds = if cfg!(miri) { 6_u8 } else { 20_u8 };
     for marker in 0..rounds {
         let scratch = arena.alloc_slice_copy([marker; 1000]);

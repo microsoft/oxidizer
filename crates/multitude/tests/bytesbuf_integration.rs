@@ -10,7 +10,6 @@ use std::thread;
 
 use bytesbuf::mem::Memory;
 use multitude::Arena;
-use multitude_testing as common;
 
 #[test]
 fn reserve_and_consume_basic() {
@@ -25,7 +24,7 @@ fn reserve_and_consume_basic() {
 /// The last `BlockRef` drop releases the chunk hold.
 #[test]
 fn reserve_drop_releases_arena_chunk_hold() {
-    let alloc = common::SendTrackingAllocator::new();
+    let alloc = multitude_testing::SendTrackingAllocator::new();
     {
         let arena = Arena::builder_in(alloc.clone()).build();
         let buf = arena.reserve(64);
@@ -200,9 +199,6 @@ mod buffer_lifetimes_and_failures {
     #![allow(clippy::empty_line_after_doc_comments, reason = "test documentation is adjacent to declarations")]
     use multitude::Arena;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[test]
     fn bytesbuf_drop_releases_arena_chunk() {
         use core::sync::atomic::{AtomicIsize, Ordering};
@@ -250,7 +246,7 @@ mod buffer_lifetimes_and_failures {
     #[test]
     fn bytesbuf_reserve_refill_failure_through_allocate_shared_layout() {
         use bytesbuf::mem::Memory;
-        let alloc = common::SendFailingAllocator::new(1);
+        let alloc = multitude_testing::SendFailingAllocator::new(1);
         let arena = Arena::builder_in(alloc).max_normal_alloc(4096).try_build().unwrap();
         // Reserve until a fresh chunk is required and allocator failure panics.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

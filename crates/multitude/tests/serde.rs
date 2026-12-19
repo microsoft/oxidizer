@@ -14,7 +14,6 @@ mod local_serde {
 }
 
 use multitude::Arena;
-use multitude_testing as common;
 
 #[test]
 fn arena_arc_str_serializes_to_string() {
@@ -92,9 +91,6 @@ mod string_serialization {
     #![allow(clippy::assertions_on_result_states, reason = "tests assert error returns directly")]
     #![allow(clippy::empty_line_after_doc_comments, reason = "test documentation is adjacent to declarations")]
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn arena_box_str_serializes_to_string() {
