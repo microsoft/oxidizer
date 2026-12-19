@@ -78,9 +78,11 @@ fn controlled_timers(relocate: bool, count: usize) {
         testing::recv_with_watchdog(&registration).unwrap();
     }
 
-    control.advance(CONTROLLED_TIMER_STEP);
-    for handle in handles {
-        futures::executor::block_on(handle).unwrap();
-    }
-    runtime.stop().unwrap();
+    testing::execute_or_terminate_process(move || {
+        control.advance(CONTROLLED_TIMER_STEP);
+        for handle in handles {
+            futures::executor::block_on(handle).unwrap();
+        }
+        runtime.stop().unwrap();
+    });
 }

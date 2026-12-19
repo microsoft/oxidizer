@@ -2,7 +2,12 @@
 // Licensed under the MIT License.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+
+#[cfg(test)]
+pub(super) use super::wait_with;
 
 pub(crate) const PAGE: usize = 4096;
 pub(crate) const RESERVE_MIN: usize = 65536;
@@ -59,23 +64,23 @@ unsafe extern "system" {
     fn WakeByAddressSingle(address: *const c_void);
 }
 
-pub(crate) fn wait(word: &AtomicU32, expected: u32) {
-    wait_with(word, expected, |address, compare, size, milliseconds| {
-        // SAFETY: Both addresses refer to the live equally sized words supplied by wait_with.
-        unsafe { WaitOnAddress(address, compare, size, milliseconds) }
+/// Performs one Windows wait-on-address call.
+pub(super) fn wait_once(word: &AtomicU32, expected: u32) {
+    wait_once_with(word, expected, |address, compare, size, timeout| {
+        // SAFETY: Both addresses refer to the live equally sized words.
+        unsafe { WaitOnAddress(address, compare, size, timeout) }
     });
 }
 
-fn wait_with(word: &AtomicU32, expected: u32, mut wait: impl FnMut(*const c_void, *const c_void, usize, u32) -> i32) {
-    while word.load(Ordering::Acquire) == expected {
-        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 6 campaign 087718788bb4: deleting this wait exceeded the timeout")]
-        wait(
-            std::ptr::from_ref::<AtomicU32>(word).cast(),
-            (&raw const expected).cast(),
-            std::mem::size_of::<u32>(),
-            u32::MAX,
-        );
-    }
+/// Builds the exact native arguments for one Windows wait-on-address call.
+fn wait_once_with(word: &AtomicU32, expected: u32, mut wait: impl FnMut(*const c_void, *const c_void, usize, u32) -> i32) {
+    // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 6 campaign 087718788bb4: deleting this wait exceeded the timeout")]
+    wait(
+        std::ptr::from_ref::<AtomicU32>(word).cast(),
+        (&raw const expected).cast(),
+        std::mem::size_of::<u32>(),
+        u32::MAX,
+    );
 }
 
 // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
@@ -294,20 +299,22 @@ mod tests {
     fn gamma_nov4_wait_retries_spurious_wakes_with_exact_infinite_timeout_until_the_word_changes() {
         let word = AtomicU32::new(17);
         let mut calls = 0;
-        wait_with(&word, 17, |address, compare, size, timeout| {
-            assert_eq!(address, std::ptr::from_ref(&word).cast());
-            assert_eq!((size, timeout), (size_of::<u32>(), u32::MAX));
-            // SAFETY: wait_with borrows its initialized expected word for the duration of this callback.
-            assert_eq!(unsafe { compare.cast::<u32>().read() }, 17);
-            calls += 1;
-            if calls == 3 {
-                word.store(19, Ordering::Release);
-            }
-            1
+        super::wait_with(&word, 17, |word, expected| {
+            wait_once_with(word, expected, |address, compare, size, timeout| {
+                assert_eq!(address, std::ptr::from_ref(word).cast());
+                assert_eq!((size, timeout), (size_of::<u32>(), u32::MAX));
+                // SAFETY: wait_with borrows its initialized expected word for the duration of this callback.
+                assert_eq!(unsafe { compare.cast::<u32>().read() }, 17);
+                calls += 1;
+                if calls == 3 {
+                    word.store(19, Ordering::Release);
+                }
+                1
+            });
         });
         assert_eq!(calls, 3);
         assert_eq!(word.load(Ordering::Relaxed), 19);
-        wait_with(&word, 17, |_, _, _, _| panic!("a changed word cannot start waiting"));
+        super::wait_with(&word, 17, |_, _| panic!("a changed word cannot start waiting"));
     }
 
     #[test]
