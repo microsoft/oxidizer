@@ -530,10 +530,12 @@ fn flush_during_replay_waits_for_buffered_events() {
 
     flush_started.recv().unwrap();
 
-    release.send(()).unwrap();
-    replay.join().unwrap();
-    flusher.join().unwrap();
-    testing::recv_with_watchdog(&flush_done).unwrap();
+    testing::execute_or_terminate_process(|| {
+        release.send(()).unwrap();
+        replay.join().unwrap();
+        flusher.join().unwrap();
+        testing::recv_with_watchdog(&flush_done).unwrap();
+    });
 
     // The flush saw every event, including the buffered one that arrived after the new event.
     assert_eq!(*processor.flushed_after.lock().unwrap(), [3]);

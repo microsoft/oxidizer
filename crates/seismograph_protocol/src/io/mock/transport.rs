@@ -665,7 +665,9 @@ mod tests {
         *listener.teardown_observer.lock().unwrap() = Some(teardown_started);
         let worker = std::thread::spawn(move || drop(listener));
         testing::recv_with_watchdog(&teardown).unwrap();
-        assert!(!runtime.state().listeners.contains_key(descriptor.endpoint.path()));
+        let state = runtime.shared.state.try_lock().unwrap();
+        assert!(!state.listeners.contains_key(descriptor.endpoint.path()));
+        drop(state);
         drop(guard);
         worker.join().unwrap();
     }

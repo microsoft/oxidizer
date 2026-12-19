@@ -169,6 +169,8 @@ mod tests {
         Signal::waker(&signal).wake_by_ref();
         recv_with_watchdog(&done_rx).unwrap();
         worker.join().unwrap();
+        // Consuming the notification proves the worker reached the wait without relying on timing.
+        assert!(!signal.is_notified());
     }
 
     #[test]

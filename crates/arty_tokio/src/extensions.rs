@@ -476,4 +476,42 @@ mod tests {
 
         assert!(dispatched.get());
     }
+
+    #[test]
+    fn dropping_support_does_not_wait_for_live_blocking_task() {
+        // Under mutation testing, watchdogs are disabled and mutants that bypass
+        // `shutdown_background` deadlock in `Runtime::drop` on the gated blocking task.
+        // The deterministic unit tests above kill those mutants without hanging.
+        if testing::watchdogs_disabled() {
+            return;
+        }
+        testing::execute_or_terminate_process(|| {
+            /// Releases a blocking task during normal cleanup and assertion unwinding.
+            struct ReleaseOnDrop(Option<std::sync::mpsc::Sender<()>>);
+
+            impl Drop for ReleaseOnDrop {
+                fn drop(&mut self) {
+                    if let Some(release) = self.0.take() {
+                        _ = release.send(());
+                    }
+                }
+            }
+
+            let support = TokioSupport::new();
+            let handle = support.handle().unwrap().unwrap();
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let release = ReleaseOnDrop(Some(release_tx));
+            let blocking = handle.spawn_blocking(move || {
+                started_tx.send(()).unwrap();
+                _ = release_rx.recv();
+            });
+
+            testing::recv_with_watchdog(&started_rx).unwrap();
+            drop(support);
+
+            assert!(!blocking.is_finished());
+            drop(release);
+        });
+    }
 }
