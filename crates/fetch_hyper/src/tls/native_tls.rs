@@ -905,7 +905,8 @@ mod tests {
         };
         let mut connector = NativeTlsConnector::new(backend, connector, &RequestFilter::Https);
 
-        let Err(error) = tokio::time::timeout(STALL_TIMEOUT, connector.call(Uri::from_static("https://localhost:8443/")))
+        let uri = Uri::try_from(format!("https://{ENDPOINT}/")).unwrap();
+        let Err(error) = tokio::time::timeout(STALL_TIMEOUT, connector.call(uri))
             .await
             .expect("native TLS handshake must not deadlock")
         else {
@@ -932,7 +933,8 @@ mod tests {
         };
         let mut connector = NativeTlsConnector::new(backend, connector, &RequestFilter::Https);
 
-        let stream = tokio::time::timeout(STALL_TIMEOUT, connector.call(Uri::from_static("https://localhost:8443/")))
+        let uri = Uri::try_from(format!("https://{ENDPOINT}/")).unwrap();
+        let stream = tokio::time::timeout(STALL_TIMEOUT, connector.call(uri))
             .await
             .expect("native TLS handshake must not deadlock")
             .unwrap();
