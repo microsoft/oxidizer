@@ -7,7 +7,7 @@
 #![cfg(not(miri))] // high-level builder/pool contract tests are pure safe code covered natively and under cargo careful; other arty tests cover Miri.
 #![cfg(test)]
 
-mod support;
+arty_testing::define_support!();
 
 use std::cell::Cell;
 use std::collections::HashSet;

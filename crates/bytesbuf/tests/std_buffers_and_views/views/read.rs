@@ -7,12 +7,12 @@ use std::io::{BufRead, Read};
 
 use bytesbuf::BytesView;
 
-use crate::test_memory::TestMemory;
+use crate::MEMORY;
 
 #[test]
 fn smoke_test() {
-    let memory = TestMemory::new();
-    let mut view = BytesView::copied_from_slice(b"Hello, world", &memory);
+    let memory = &*MEMORY;
+    let mut view = BytesView::copied_from_slice(b"Hello, world", memory);
 
     let mut buffer = [0u8; 5];
     let bytes_read = view.read(&mut buffer).unwrap();
@@ -37,8 +37,8 @@ fn smoke_test() {
 
 #[test]
 fn buf_read_fill_buf_and_consume() {
-    let memory = TestMemory::new();
-    let mut view = BytesView::copied_from_slice(b"Hello, world", &memory);
+    let memory = &*MEMORY;
+    let mut view = BytesView::copied_from_slice(b"Hello, world", memory);
 
     // fill_buf returns the first contiguous slice without consuming it.
     let buf = view.fill_buf().unwrap();
@@ -61,8 +61,8 @@ fn buf_read_fill_buf_and_consume() {
 
 #[test]
 fn buf_read_read_line() {
-    let memory = TestMemory::new();
-    let mut view = BytesView::copied_from_slice(b"first\nsecond\n", &memory);
+    let memory = &*MEMORY;
+    let mut view = BytesView::copied_from_slice(b"first\nsecond\n", memory);
 
     let mut line = String::new();
     let bytes_read = view.read_line(&mut line).unwrap();
@@ -82,8 +82,8 @@ fn buf_read_read_line() {
 
 #[test]
 fn buf_read_on_empty_view() {
-    let memory = TestMemory::new();
-    let mut view = BytesView::copied_from_slice(b"", &memory);
+    let memory = &*MEMORY;
+    let mut view = BytesView::copied_from_slice(b"", memory);
 
     let buf = view.fill_buf().unwrap();
     assert!(buf.is_empty());

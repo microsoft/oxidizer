@@ -6,8 +6,8 @@
 mod io;
 mod join_failures;
 mod panic;
-mod panic_support;
+arty_testing::define_panic_support!();
 mod spawning;
-mod support;
+arty_testing::define_support!();
 
 use panic_support as runtime_support;
