@@ -60,7 +60,6 @@ thread_aware = { workspace = true, default-features = false, features = ["derive
 alloc_tracker = { workspace = true }
 benchmarking = { path = "../benchmarking" }
 bytes = { workspace = true, features = ["std"] }
-bytesbuf_testing = { path = "../bytesbuf_testing" }
 criterion = { workspace = true }
 new_zealand = { workspace = true }
 nm = { workspace = true }

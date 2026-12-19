@@ -424,6 +424,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use bytesbuf::mem::{CallbackMemory, GlobalPool, HasMemory as _, Memory as _, OpaqueMemory};
+    use future_assert::FutureTestExt as _;
     use http::StatusCode;
     use http_extensions::FakeHandler;
     use observed::{Sink, SinkId};
@@ -713,8 +714,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn connector_forwards_http_and_https_effective_ports() {
+    #[test]
+    fn connector_forwards_http_and_https_effective_ports() {
         let mut connector = ScriptedConnector::default();
         for uri in [
             "http://example.test/path/",
@@ -722,7 +723,9 @@ mod tests {
             "http://example.test:8123/path/",
             "https://example.test:9443/path/",
         ] {
-            super::execute_with_connector(&mut connector, uri.parse().unwrap()).await.unwrap();
+            super::execute_with_connector(&mut connector, uri.parse().unwrap())
+                .unwrap_ready()
+                .unwrap();
         }
 
         assert_eq!(
@@ -736,27 +739,27 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn connector_propagates_poll_ready_error_without_calling_the_service() {
+    #[test]
+    fn connector_propagates_poll_ready_error_without_calling_the_service() {
         let mut connector = ScriptedConnector {
             readiness_failure: Some(std::io::ErrorKind::ConnectionRefused),
             ..ScriptedConnector::default()
         };
 
-        let result = super::execute_with_connector(&mut connector, "http://example.test".parse().unwrap()).await;
+        let result = super::execute_with_connector(&mut connector, "http://example.test".parse().unwrap()).unwrap_ready();
 
         assert!(result.is_err());
         assert!(connector.calls.lock().unwrap().is_empty());
     }
 
-    #[tokio::test]
-    async fn connector_rejects_non_http_schemes_without_calling_the_service() {
+    #[test]
+    fn connector_rejects_non_http_schemes_without_calling_the_service() {
         use ohno::Labeled as _;
         use seatbelt::{Recovery as _, RecoveryKind};
 
         let mut connector = ScriptedConnector::default();
         let error = super::execute_with_connector(&mut connector, "ftp://example.test:21".parse().unwrap())
-            .await
+            .unwrap_ready()
             .expect_err("the connector rejects every non-HTTP scheme before calling the service");
 
         assert_eq!(error.label().as_str(), "scheme_not_allowed");
@@ -768,8 +771,8 @@ mod tests {
         assert!(connector.calls.lock().unwrap().is_empty());
     }
 
-    #[tokio::test]
-    async fn connector_maps_injected_connection_refused_without_losing_its_cause() {
+    #[test]
+    fn connector_maps_injected_connection_refused_without_losing_its_cause() {
         use seatbelt::{Recovery as _, RecoveryInfo};
 
         let mut connector = ScriptedConnector {
@@ -777,7 +780,7 @@ mod tests {
             ..ScriptedConnector::default()
         };
         let error = super::execute_with_connector(&mut connector, "http://example.test".parse().unwrap())
-            .await
+            .unwrap_ready()
             .expect_err("the scripted connector refuses the connection");
 
         assert!(
