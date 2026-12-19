@@ -91,25 +91,57 @@
 //! # }
 //! ```
 //!
-//! ## Log sampling
+//! ## Sampling
 //!
-//! Log sampling lets your application choose which log records to send. For
-//! example, you can keep error logs while sending fewer routine progress logs.
+//! Sampling sends only some events to a destination, to reduce the volume of
+//! telemetry. To sample, implement [`EventSampler`](sampling::EventSampler) and
+//! add it with [`Builder::sampled`], together with a pipeline: a
+//! [`ProcessorBuilder`] with the destinations and processors that the sampler
+//! decides for. Build the pipeline with [`log`](log()), [`metric`](metric()),
+//! [`sampled`](sampled()) or [`processor_builder`](processor_builder()). The
+//! other destinations and processors of the sink get every event.
 //!
-//! Implement [`sampling::LogSampler`] and attach it per log destination with
-//! [`LogDestinationExt::with_sampler`]. Your sampler receives enriched and
-//! redacted log records.
+//! ```rust
+//! # fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+//! use observed::Severity;
+//! use observed_destination_stdout::{stdout_logs, stdout_metrics};
+//! use observed_otel::log;
+//! use observed_otel::sampling::{EventSampler, EventSamplingContext};
 //!
-//! Return records in a [`sampling::SamplingBatch`] to send them to that
-//! destination. Return an empty batch to send nothing. A sampler can also save
-//! records and return them on a later call.
+//! /// Decides to send every warning and error, and 10% of the other events.
+//! struct TenPercentBelowWarning;
 //!
-//! Each log keeps the OpenTelemetry context captured before sampling; later
-//! delivery uses that context rather than the caller's. See
-//! [`sampling::LogSamplingContext`] for context access and lifetime details.
+//! impl EventSampler for TenPercentBelowWarning {
+//!     fn should_sample(&self, context: &EventSamplingContext<'_>) -> bool {
+//!         match context.event().severity() {
+//!             Some(severity) if severity >= Severity::Warn => true,
+//!             _ => fastrand::f64() < 0.1,
+//!         }
+//!     }
+//! }
 //!
-//! [`Sink::flush`](observed::Sink::flush) sends the records that
-//! [`sampling::LogSampler::flush`] returns. See that method for flush and drop rules.
+//! // The stdout log destination gets every warning and error, and 10% of the
+//! // other events. The stdout metric destination gets every event.
+//! let sink = observed_otel::builder()
+//!     .sampled(TenPercentBelowWarning, log(stdout_logs()))
+//!     .metric(stdout_metrics())
+//!     .build()?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Each `sampled` call adds a separate sampler. A metric destination in a
+//! pipeline counts only the events that the pipeline's sampler decides to send.
+//!
+//! [`should_sample`](sampling::EventSampler::should_sample) runs once for each
+//! event that at least one of the destinations and processors in the pipeline
+//! is interested in. It gets a [`sampling::EventSamplingContext`] with the
+//! event and the values of its fields and enrichment entries by name. The
+//! values are not redacted.
+//!
+//! The pipeline uses the sink's redaction policy and resource, together with
+//! any that it sets itself. For a data class or resource key that both set,
+//! the pipeline's own setting is used.
 
 mod builder;
 mod destination_ext;
@@ -129,5 +161,5 @@ pub use destination_overlay::DestinationOverlay;
 pub use inst_scope_helpers::IntoInstrumentationScope;
 pub use log_event_processor::LogEventProcessor;
 pub use metric_event_processor::MetricEventProcessor;
-pub use processor_builder::{ErasedLogDestination, ErasedMetricDestination, ProcessorBuilder, processor_builder};
+pub use processor_builder::{ErasedLogDestination, ErasedMetricDestination, ProcessorBuilder, log, metric, processor_builder, sampled};
 pub use redaction_policy::RedactionPolicy;

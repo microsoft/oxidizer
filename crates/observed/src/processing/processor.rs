@@ -30,14 +30,15 @@ use crate::metadata::EventDescription;
 pub trait EventProcessor: Send + Sync {
     /// Decides whether this processor wants the event.
     ///
-    /// Called at most once per emission for each Sink the processor belongs
-    /// to, and not at all when that Sink's
-    /// [`EventSampler`](crate::EventSampler) drops the event without asking.
-    /// Keep it cheap.
+    /// Each Sink that the processor belongs to calls this at most once per
+    /// emission. A processor that wraps other processors may ask them again
+    /// when it delivers the event. Keep it cheap.
     ///
     /// [`Sink::is_interested`](crate::Sink::is_interested) can also call this
     /// independently of emission. Those probes do not reserve recipients or
-    /// replace the checks performed for a later emission.
+    /// replace the checks performed for a later emission. Because of these extra
+    /// calls, do not change state here: a sampler that counts events counts them
+    /// in [`process()`](EventProcessor::process).
     ///
     /// It is both the lazy-construction gate and the per-processor routing
     /// decision: the event closure runs only when at least one processor

@@ -88,6 +88,15 @@ impl RedactionPolicy {
     pub fn build(&self) -> RedactionEngine {
         engine_from_layers(self, None)
     }
+
+    /// Returns a copy of this policy with the entries of `overlay` added. For
+    /// a `DataClass` that both policies set, the redactor from `overlay` is
+    /// used.
+    pub(crate) fn merge(&self, overlay: &Self) -> Self {
+        let mut classes = self.classes.clone();
+        classes.extend(overlay.classes.iter().map(|(dc, redactor)| (dc.clone(), Arc::clone(redactor))));
+        Self { classes }
+    }
 }
 
 impl std::fmt::Debug for RedactionPolicy {
@@ -116,12 +125,9 @@ impl Redactor for ArcRedactor {
 /// overlay. Entries are deduplicated by `DataClass` here (overlay entries win
 /// on conflict) before being registered with the upstream builder.
 pub(crate) fn engine_from_layers(baseline: &RedactionPolicy, overlay: Option<&RedactionPolicy>) -> RedactionEngine {
-    let mut merged = baseline.classes.clone();
-    if let Some(overlay) = overlay {
-        merged.extend(overlay.classes.iter().map(|(dc, redactor)| (dc.clone(), Arc::clone(redactor))));
-    }
+    let merged = overlay.map_or_else(|| baseline.clone(), |overlay| baseline.merge(overlay));
     let mut builder = RedactionEngine::builder();
-    for (dc, redactor) in merged {
+    for (dc, redactor) in merged.classes {
         builder = builder.add_class_redactor(dc, ArcRedactor(redactor));
     }
     builder.build()

@@ -6,14 +6,13 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
 
-use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use observed::metadata::EventDescription;
 use observed::processing::{EventProcessor, EventView};
-use observed::{Event, EventSampler, EventSamplingContext, EventSamplingDecision, FlushError, Sink, emit, event};
+use observed::{Event, FlushError, Sink, emit, event};
 use tick::{ClockControl, SimpleClock};
 
 /// Event used to compare interest queries with actual construction and delivery.
@@ -56,19 +55,6 @@ impl EventProcessor for ProbeProcessor {
     fn flush(&self) -> Result<(), FlushError> {
         self.flushed.fetch_add(1, Ordering::Relaxed);
         Ok(())
-    }
-}
-
-/// Shares a sampling count across clones and drops deliveries despite interest.
-#[derive(Clone, Default)]
-struct DropSampler {
-    sampled: Arc<AtomicUsize>,
-}
-
-impl EventSampler for DropSampler {
-    fn sample(&self, _event: &EventSamplingContext<'_>) -> EventSamplingDecision {
-        self.sampled.fetch_add(1, Ordering::Relaxed);
-        EventSamplingDecision::Drop
     }
 }
 
@@ -177,51 +163,4 @@ fn interest_queries_do_not_read_leaf_clocks() {
         assert_eq!(first_control.to_simple_clock().system_time(), SystemTime::UNIX_EPOCH);
         assert_eq!(second_control.to_simple_clock().system_time(), SystemTime::UNIX_EPOCH);
     }
-}
-
-#[test]
-fn uninterested_queries_do_not_construct_or_sample() {
-    let processor = Arc::new(ProbeProcessor::new(false));
-    let sampler = DropSampler::default();
-    let sink = Sink::builder("interest")
-        .processors(vec![Arc::clone(&processor) as Arc<dyn EventProcessor>])
-        .clock(SimpleClock::new_frozen())
-        .event_sampler(sampler.clone())
-        .build();
-    let composite = Sink::composite([Sink::noop(), sink.clone()]);
-    for sink in [sink, composite] {
-        assert!(!sink.is_interested(&AcceptedEvent::DESCRIPTION));
-    }
-
-    assert_eq!(sampler.sampled.load(Ordering::Relaxed), 0);
-    processor.assert_untouched();
-}
-
-#[test]
-fn queries_do_not_sample_and_interest_does_not_guarantee_delivery() {
-    let processor = Arc::new(ProbeProcessor::new(true));
-    let sampler = DropSampler::default();
-    let sink = Sink::builder("interest")
-        .processors(vec![Arc::clone(&processor) as Arc<dyn EventProcessor>])
-        .clock(SimpleClock::new_frozen())
-        .event_sampler(sampler.clone())
-        .build();
-    let composite = Sink::composite([Sink::noop(), sink.clone()]);
-
-    assert!(sink.is_interested(&AcceptedEvent::DESCRIPTION));
-    assert!(composite.is_interested(&AcceptedEvent::DESCRIPTION));
-    assert_eq!(sampler.sampled.load(Ordering::Relaxed), 0);
-    processor.assert_untouched();
-
-    let constructed = Cell::new(0);
-    emit!(&composite, {
-        constructed.set(constructed.get() + 1);
-        AcceptedEvent
-    });
-
-    assert_eq!(constructed.get(), 0);
-    assert_eq!(sampler.sampled.load(Ordering::Relaxed), 1);
-    processor.assert_untouched();
-    assert!(sink.is_interested(&AcceptedEvent::DESCRIPTION));
-    assert_eq!(sampler.sampled.load(Ordering::Relaxed), 1);
 }

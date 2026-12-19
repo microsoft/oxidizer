@@ -440,7 +440,7 @@ fn emit_redacted_strings<S: std::borrow::Borrow<EmitState>>(owned_input: S) -> (
 /// Measures sink traversal and one minimal processor call per leaf.
 ///
 /// The event payload stays fixed across cases so the 3- and 8-leaf cases
-/// expose composite interest, sampling, and dispatch overhead.
+/// expose composite interest and dispatch overhead.
 fn emit_composite_traversal<S: std::borrow::Borrow<Sink>>(owned_input: S) -> ((), S) {
     {
         let sink = owned_input.borrow();

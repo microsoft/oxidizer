@@ -26,14 +26,13 @@ allowed_external_types = [
     "observed_destination_core::IntoLogDestination",
     "observed_destination_core::IntoMetricDestination",
     "observed_destination_core::meter_provider::FlushableMetricsProvider",
+    "observed::processing::event_view::EventView",
     "observed::processing::processor::EventProcessor",
-    "observed::sampling::sampler::EventSampler",
     "observed::sink::core::Sink",
     "observed::sink::id::SinkId",
-    "opentelemetry_sdk::logs::record::SdkLogRecord",
+    "observed::value::Value",
     "opentelemetry_sdk::resource::Resource",
     "opentelemetry::common::InstrumentationScope",
-    "opentelemetry::context::Context",
     "performables::arc::Arc",
     "tick::simple_clock::SimpleClock",
 ]
@@ -55,16 +54,23 @@ thread_local = { workspace = true }
 tick = { workspace = true }
 
 [dev-dependencies]
+criterion = { workspace = true }
+fastrand = { workspace = true }
 log = { workspace = true }
+metabench = { path = "../metabench" }
 observed_destination_file = { path = "../observed_destination_file" }
 observed_destination_memory = { path = "../observed_destination_memory" }
 observed_destination_stdout = { path = "../observed_destination_stdout" }
+opentelemetry = { workspace = true, features = ["trace"] }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
-testing_aids = { path = "../testing_aids" }
 tick = { path = "../tick", features = ["test-util"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true
 # <<< anvil-managed: anvil-lints
+
+[[bench]]
+name = "observed_otel_event_sampling"
+harness = false
