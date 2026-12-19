@@ -2,12 +2,9 @@
 // Licensed under the MIT License.
 
 use std::sync::{Arc, OnceLock, mpsc};
-use std::time::Duration;
 
 use arty::runtime::thread::{self, BlockingTask, Pool, Registry, RemoteRequest, RemoteTask};
 use arty::runtime::{Runtime, RuntimeBuilder, ThreadPool};
-
-pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A `ThreadPool` that also gives its registry to the test, so that a test thread can attach.
 struct Attachable {
@@ -56,6 +53,6 @@ pub(crate) fn stop_bounded(runtime: Runtime) {
         let result = runtime.stop();
         let _send_result = finished.send(result);
     });
-    completion.recv_timeout(TEST_TIMEOUT).unwrap().unwrap();
+    testing::recv_with_watchdog(&completion).unwrap().unwrap();
     shutdown.join().unwrap();
 }

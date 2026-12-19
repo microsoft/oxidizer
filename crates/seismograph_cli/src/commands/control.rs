@@ -538,14 +538,14 @@ mod tests {
         );
         let found = target(&io, 42).unwrap();
         assert_eq!(found.descriptor.process_id, 42);
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
 
         let (io, _) = MonitorIo::new_mocked();
         let (descriptor, listener) = publish_monitor(&io);
         let (requests, worker) = serve(listener, vec![vec![(1, Response::Error("handshake denied".into()))]]);
         assert!(matches!(target(&io, descriptor.process_id), Err(Error::Remote(message)) if message == "handshake denied"));
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 
@@ -567,7 +567,7 @@ mod tests {
         assert_eq!(found.monitors.len(), 1);
         assert_eq!(found.monitors[0].descriptor.process_id, 42);
         assert!(found.warnings.len() >= 2);
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
 
         let (io, control) = MonitorIo::new_mocked();
@@ -594,7 +594,7 @@ mod tests {
                 .iter()
                 .any(|warning| warning.contains("cannot enumerate earlier registry"))
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 
@@ -686,7 +686,7 @@ mod tests {
             recorder_activity(&io, &descriptor),
             Err(Error::Remote(message)) if message == "readback denied"
         ));
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
 
         let (io, control) = MonitorIo::new_mocked();
@@ -703,11 +703,7 @@ mod tests {
         let wait_for_client = || {
             let before = waits();
             control.advance_time(Duration::ZERO);
-            let watchdog = Instant::now() + Duration::from_secs(5);
-            while waits() <= before {
-                assert!(Instant::now() < watchdog, "client did not block on read");
-                thread::yield_now();
-            }
+            crate::commands::test_support::wait_until(|| waits() > before);
         };
 
         thread::scope(|scope| {

@@ -3,7 +3,7 @@
 
 //! Darwin memory reservations, lazy page reclamation and public address waits.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 
 pub(crate) use crate::backend::macos_mutex::{Mutex, MutexGuard};
 
@@ -15,10 +15,8 @@ pub(crate) const RESERVE_MIN: usize = 65536;
 
 const VM_FLAGS_ANYWHERE: libc::c_int = 1;
 const VM_INHERIT_COPY: u32 = 1;
-#[cfg(any(test, feature = "private-test-util"))]
+#[cfg(feature = "private-test-util")]
 const OS_CLOCK_MACH_ABSOLUTE_TIME: u32 = 32;
-#[cfg(test)]
-const WAIT_TIMEOUT_NANOS: u64 = 30_000_000_000;
 // Limit transient reuse failures to four syscalls, yielding between retries.
 const REUSE_MAX_ATTEMPTS: usize = 4;
 
@@ -41,7 +39,7 @@ unsafe extern "C" {
     #[cfg(test)]
     fn mach_vm_protect(task: u32, address: u64, size: u64, set_maximum: libc::c_int, protection: libc::c_int) -> libc::c_int;
     fn os_sync_wait_on_address(address: *mut libc::c_void, value: u64, size: usize, flags: u32) -> libc::c_int;
-    #[cfg(any(test, feature = "private-test-util"))]
+    #[cfg(feature = "private-test-util")]
     fn os_sync_wait_on_address_with_timeout(
         address: *mut libc::c_void,
         value: u64,
@@ -142,27 +140,11 @@ pub(crate) unsafe fn release(address: *mut u8, size: usize) {
     crate::backend::snmalloc::abort::require(unsafe { libc::munmap(address.cast(), size) } == 0);
 }
 
-pub(crate) fn wait(word: &AtomicU32, expected: u32) {
-    while word.load(Ordering::Acquire) == expected {
-        #[cfg(test)]
-        // SAFETY: The aligned atomic remains live; the kernel atomically
-        // compares its representation and joins the wait queue. The timeout
-        // bounds broken wake protocols without changing production waits.
-        let result = unsafe {
-            os_sync_wait_on_address_with_timeout(
-                word.as_ptr().cast(),
-                u64::from(expected),
-                std::mem::size_of::<u32>(),
-                0,
-                OS_CLOCK_MACH_ABSOLUTE_TIME,
-                WAIT_TIMEOUT_NANOS,
-            )
-        };
-        #[cfg(not(test))]
-        // SAFETY: The live, aligned atomic provides the four-byte wait word.
-        let result = unsafe { os_sync_wait_on_address(word.as_ptr().cast(), u64::from(expected), std::mem::size_of::<u32>(), 0) };
-        check_wait_result(result);
-    }
+/// Performs one Darwin address wait call.
+pub(super) fn wait_once(word: &AtomicU32, expected: u32) {
+    // SAFETY: The live, aligned atomic provides the four-byte wait word.
+    let result = unsafe { os_sync_wait_on_address(word.as_ptr().cast(), u64::from(expected), std::mem::size_of::<u32>(), 0) };
+    check_wait_result(result);
 }
 
 fn check_wait_result(result: libc::c_int) {
@@ -344,7 +326,7 @@ mod tests {
         // SAFETY: The aligned word remains live and differs from the expected
         // value, so the atomic compare-and-wait must return without blocking.
         assert!(unsafe { os_sync_wait_on_address(word.as_ptr().cast(), 0, 4, 0) } >= 0);
-        wait(&word, 0);
+        crate::backend::snmalloc::hal::wait(&word, 0);
         wake_one(word.as_ptr());
         for error in [libc::EINTR, libc::ENOMEM, libc::EFAULT] {
             check_wait_error(Some(error));

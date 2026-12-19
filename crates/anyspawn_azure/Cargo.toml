@@ -51,12 +51,13 @@ tick = { workspace = true }
 [dev-dependencies]
 # internal
 anyspawn = { path = "../anyspawn", features = ["tokio"] }
+testing = { path = "../testing" }
 
 # external
 async-trait = { workspace = true }
 azure_identity = { workspace = true }
 tick = { path = "../tick", features = ["tokio", "test-util"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 
 [[test]]
 name = "executor_process"

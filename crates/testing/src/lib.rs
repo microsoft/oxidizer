@@ -14,21 +14,14 @@
 
 use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-#[cfg(not(test))]
-use std::process;
 use std::sync::mpsc;
 use std::time::Duration;
-use std::{env, thread};
-
-#[cfg(test)]
-use test_hooks as process;
+use std::{env, process, thread};
 
 mod io;
 mod macro_expansion;
 mod macros;
 mod metrics;
-#[cfg(test)]
-mod test_hooks;
 pub mod tracing_logs;
 mod yielding;
 
@@ -47,17 +40,23 @@ crate::init_tracing!();
 /// We are conservative here and allow much time - this is only to break out of infinite loops, not for any
 /// situations that are actually expected.
 ///
-/// Mutation runs disable this watchdog so Gamma can report its own timeout verdict.
-/// Ordinary runs use it to stop a test that makes no progress.
+/// Miri and mutation runs disable this watchdog. Miri interpretation is slow enough
+/// to exceed fixed deadlines, while Gamma must report its own timeout verdict.
+/// Ordinary runs use the watchdog to stop a test that makes no progress.
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[must_use]
 pub fn is_mutation_testing() -> bool {
-    #[cfg(test)]
-    if let Some(mode) = test_hooks::mode() {
-        return mode;
-    }
     is_mutation_testing_with(|name| env::var_os(name))
+}
+
+/// Reports whether a test watchdog must remain disabled.
+///
+/// Miri needs to avoid deadlines because interpretation can add about 100x overhead.
+/// Mutation testing needs to let Gamma report hangs as timeout verdicts.
+#[must_use]
+pub fn watchdogs_disabled() -> bool {
+    cfg!(miri) || is_mutation_testing()
 }
 
 fn is_mutation_testing_with(get_env: impl Fn(&str) -> Option<OsString>) -> bool {
@@ -71,6 +70,8 @@ fn mutation_testing_from(environment: impl FnOnce(&str) -> Option<String>) -> bo
 /// Executes a thread-safe function on a background thread and abandons it if
 /// it does not complete before the provided timeout.
 ///
+/// Disables the watchdog under Miri and mutation testing.
+///
 /// # Panics
 ///
 /// Panics if the test panics or the test timeout is exceeded.
@@ -80,15 +81,7 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    execute_or_abandon_mode(f, is_mutation_testing())
-}
-
-fn execute_or_abandon_mode<F, R>(f: F, mutation_mode: bool) -> Option<R>
-where
-    F: FnOnce() -> R + Send + 'static,
-    R: Send + 'static,
-{
-    execute_or_abandon_with(f, || mutation_mode, run_background)
+    execute_or_abandon_with(f, watchdogs_disabled, run_background)
 }
 
 fn run_background<F, R>(f: F) -> Option<R>
@@ -96,10 +89,6 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    #[cfg(test)]
-    if test_hooks::background_requested() {
-        return Some(f());
-    }
     let (sender, receiver) = mpsc::channel();
 
     // There are multiple ways for the called function to fail:
@@ -121,10 +110,8 @@ where
     F: FnOnce() -> R,
 {
     if mutation_mode() {
-        // Test timeouts are disabled under mutation testing - we want them to result in
-        // actual "timeout" mutation test results. The idea is that such mutations need to
-        // be skipped or tests improved to catch them - timeouts must not be
-        // considered "normal" in mutation tests, as that wastes precious time.
+        // Miri cannot rely on wall-clock deadlines during interpretation. Mutation
+        // testing needs hangs to reach Gamma so it can report timeout verdicts.
         return Some(f());
     }
 
@@ -137,6 +124,8 @@ where
 /// This is a variant of `execute_or_abandon()` that can be used with single-threaded
 /// logic that does not support being moved to a background thread.
 ///
+/// Disables the watchdog under Miri and mutation testing.
+///
 /// # Panics
 ///
 /// Panics if the test panics or the test timeout is exceeded.
@@ -144,50 +133,24 @@ pub fn execute_or_terminate_process<F, R>(f: F) -> R
 where
     F: FnOnce() -> R,
 {
-    execute_or_terminate_with(f, is_mutation_testing, || {
+    execute_or_terminate_with(f, watchdogs_disabled, || {
         let (sender, receiver) = mpsc::channel();
 
         let watchdog = start_watchdog(receiver);
 
-        (move || sender.send(()).unwrap(), move || watchdog.join())
+        (move || sender.send(()).unwrap(), move || join_watchdog(watchdog))
     })
 }
 
-enum Watchdog {
-    Native(thread::JoinHandle<()>),
-    #[cfg(test)]
-    Injected(mpsc::Receiver<()>),
-}
-
-impl Watchdog {
-    fn join(self) {
-        match self {
-            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Joining returns unit; default_after still joins and propagates a watchdog panic.")]
-            Self::Native(watchdog) => join_watchdog(watchdog),
-            #[cfg(test)]
-            Self::Injected(receiver) => {
-                receiver.try_recv().unwrap();
-                test_hooks::record_watchdog_join();
-            }
-        }
-    }
-}
-
-fn start_watchdog(receiver: mpsc::Receiver<()>) -> Watchdog {
-    #[cfg(test)]
-    if test_hooks::watchdog_is_injected() {
-        return Watchdog::Injected(receiver);
-    }
-    Watchdog::Native(
-        watchdog_builder()
-            .spawn(move || {
-                let completion = receiver.recv_timeout(TEST_TIMEOUT);
-                // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Completion returns unit; default_after preserves timeout handling and termination.")]
-                // #[gamma::skip(call.replace_with_default, stmt.delete_call, reason = "This native watchdog thread can terminate the test process on timeout; complete_watchdog tests exercise success, disconnect and timeout through an injected termination probe")]
-                complete_watchdog(completion);
-            })
-            .unwrap(),
-    )
+fn start_watchdog(receiver: mpsc::Receiver<()>) -> thread::JoinHandle<()> {
+    watchdog_builder()
+        .spawn(move || {
+            let completion = receiver.recv_timeout(TEST_TIMEOUT);
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Completion returns unit; default_after preserves timeout handling and termination.")]
+            // #[gamma::skip(call.replace_with_default, stmt.delete_call, reason = "This native watchdog thread can terminate the test process on timeout; finish_watchdog tests exercise success, disconnect and timeout through an injected termination callback.")]
+            complete_watchdog(completion);
+        })
+        .unwrap()
 }
 
 fn complete_watchdog(completion: Result<(), mpsc::RecvTimeoutError>) {
@@ -195,10 +158,7 @@ fn complete_watchdog(completion: Result<(), mpsc::RecvTimeoutError>) {
     finish_watchdog(completion, |code| terminate_watchdog(code));
 }
 
-#[cfg_attr(
-    not(test),
-    expect(clippy::exit, reason = "the emergency watchdog must terminate a test process that cannot continue")
-)]
+#[expect(clippy::exit, reason = "the emergency watchdog must terminate a test process that cannot continue")]
 fn terminate_watchdog(code: i32) -> ! {
     process::exit(code);
 }
@@ -211,6 +171,35 @@ fn join_watchdog(watchdog: thread::JoinHandle<()>) {
     watchdog.join().unwrap();
 }
 
+/// Receives a value or waits for the test watchdog to expire.
+///
+/// Miri and mutation testing wait without a timeout. Miri avoids spurious
+/// deadlines from interpretation overhead, while Gamma can report a hang as a
+/// timeout verdict. Ordinary test runs use [`TEST_TIMEOUT`] as a last-chance guard
+/// against tests that do not make progress.
+///
+/// # Errors
+///
+/// Returns [`mpsc::RecvTimeoutError::Disconnected`] if every sender disconnects.
+/// Returns [`mpsc::RecvTimeoutError::Timeout`] if the ordinary watchdog expires.
+pub fn recv_with_watchdog<T>(rx: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvTimeoutError> {
+    recv_with_watchdog_with(watchdogs_disabled, || rx.recv(), |timeout| rx.recv_timeout(timeout))
+}
+
+fn recv_with_watchdog_with<T>(
+    mutation_mode: impl FnOnce() -> bool,
+    receive: impl FnOnce() -> Result<T, mpsc::RecvError>,
+    receive_timeout: impl FnOnce(Duration) -> Result<T, mpsc::RecvTimeoutError>,
+) -> Result<T, mpsc::RecvTimeoutError> {
+    if mutation_mode() {
+        // Miri cannot rely on wall-clock deadlines during interpretation, and
+        // Gamma must distinguish a hang from an ordinary test failure.
+        return receive().map_err(|_disconnected| mpsc::RecvTimeoutError::Disconnected);
+    }
+
+    receive_timeout(TEST_TIMEOUT)
+}
+
 fn execute_or_terminate_with<F, R, S, J>(f: F, mutation_mode: impl FnOnce() -> bool, start_watchdog: impl FnOnce() -> (S, J)) -> R
 where
     F: FnOnce() -> R,
@@ -218,10 +207,8 @@ where
     J: FnOnce(),
 {
     if mutation_mode() {
-        // Test timeouts are disabled under mutation testing - we want them to result in
-        // actual "timeout" mutation test results. The idea is that such mutations need to
-        // be skipped or tests improved to catch them - timeouts must not be
-        // considered "normal" in mutation tests, as that wastes precious time.
+        // Miri cannot rely on wall-clock deadlines during interpretation. Mutation
+        // testing needs hangs to reach Gamma so it can report timeout verdicts.
         return f();
     }
 
@@ -312,40 +299,35 @@ where
 mod harness_tests {
     #[test]
     #[serial_test::serial]
-    fn public_mode_query_and_abandon_routing_use_the_injected_environment() {
-        for mode in [false, true] {
-            let count = crate::test_hooks::with_background(|| {
-                crate::test_hooks::with_mode(mode, || {
-                    assert_eq!(super::is_mutation_testing(), mode);
-                    assert_eq!(super::execute_or_abandon(|| 79), Some(79));
-                });
-            });
-            assert_eq!(count, usize::from(!mode));
-        }
+    fn public_execution_wrappers_return_the_callback_result() {
+        assert_eq!(super::execute_or_abandon(|| 79), Some(79));
+        assert_eq!(super::execute_or_terminate_process(|| 83), 83);
     }
 
     #[test]
     #[serial_test::serial]
-    fn public_watchdog_wrapper_signals_and_joins_the_injected_watchdog() {
-        let joined = crate::test_hooks::with_watchdog(|| {
-            crate::test_hooks::with_mode(false, || {
-                assert_eq!(super::execute_or_terminate_process(|| 83), 83);
-            });
-        });
-        assert_eq!(joined, 1);
+    fn public_receive_wrapper_delivers_an_available_value() {
+        let (sender, receiver) = mpsc::channel();
+        sender.send(43).unwrap();
+        assert_eq!(super::recv_with_watchdog(&receiver), Ok(43));
     }
 
     #[test]
     #[serial_test::serial]
-    fn watchdog_completion_selects_native_termination_only_for_failure_with_code_112() {
-        super::complete_watchdog(Ok(()));
-        for completion in [
-            Err(super::mpsc::RecvTimeoutError::Timeout),
-            Err(super::mpsc::RecvTimeoutError::Disconnected),
-        ] {
-            assert_eq!(crate::test_hooks::with_exit_probe(|| super::complete_watchdog(completion)), 112);
-        }
+    fn mutation_receive_waits_without_selecting_the_timed_path() {
+        let timed = Cell::new(false);
+        let result = recv_with_watchdog_with(
+            || true,
+            || Ok(41),
+            |_| {
+                timed.set(true);
+                Err(mpsc::RecvTimeoutError::Timeout)
+            },
+        );
+        assert_eq!(result, Ok(41));
+        assert!(!timed.get());
     }
+
     #[test]
     #[serial_test::serial]
     fn mutation_mode_runs_the_callback_on_the_calling_thread_without_a_watchdog() {
@@ -353,13 +335,14 @@ mod harness_tests {
         let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = std::sync::Arc::clone(&runs);
         assert_eq!(
-            super::execute_or_abandon_mode(
+            super::execute_or_abandon_with(
                 move || {
                     assert_eq!(std::thread::current().id(), owner);
                     observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     79
                 },
-                true,
+                || true,
+                |_| panic!("mutation mode must not enter the background path"),
             ),
             Some(79)
         );
@@ -370,7 +353,7 @@ mod harness_tests {
     #[serial_test::serial]
     fn native_watchdog_join_observes_an_actual_thread_failure_instead_of_detaching_it() {
         let watchdog = std::thread::spawn(|| panic!("round2 controlled watchdog failure"));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::Watchdog::Native(watchdog).join()));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::join_watchdog(watchdog)));
         _ = result.unwrap_err();
     }
 
@@ -379,13 +362,14 @@ mod harness_tests {
     fn native_abandon_wrapper_spawns_and_delivers_the_actual_thread_result() {
         let owner = std::thread::current().id();
         let (sent, received) = std::sync::mpsc::channel();
-        let result = super::execute_or_abandon_mode(
+        let result = super::execute_or_abandon_with(
             move || {
                 let executing = std::thread::current().id();
                 sent.send(executing).unwrap();
                 (executing, 47)
             },
-            false,
+            || false,
+            run_background,
         );
         let executing = received.try_recv().unwrap();
         assert_ne!(executing, owner);
@@ -494,6 +478,36 @@ mod harness_tests {
             });
             assert_eq!(code.get(), if completion.is_ok() { None } else { Some(112) });
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn ordinary_receive_uses_the_standard_watchdog_timeout() {
+        let untimed = Cell::new(false);
+        let result = recv_with_watchdog_with::<()>(
+            || false,
+            || {
+                untimed.set(true);
+                Err(mpsc::RecvError)
+            },
+            |timeout| {
+                assert_eq!(timeout, TEST_TIMEOUT);
+                Err(mpsc::RecvTimeoutError::Timeout)
+            },
+        );
+        assert_eq!(result, Err(mpsc::RecvTimeoutError::Timeout));
+        assert!(!untimed.get());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn mutation_receive_maps_sender_disconnect_to_disconnected() {
+        let result = recv_with_watchdog_with::<()>(
+            || true,
+            || Err(mpsc::RecvError),
+            |_| panic!("mutation mode must not use the timed receive"),
+        );
+        assert_eq!(result, Err(mpsc::RecvTimeoutError::Disconnected));
     }
 
     #[test]

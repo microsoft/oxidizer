@@ -13,12 +13,14 @@
 // tracing initialization does not run here. Install it directly. See docs/tracing-tests.md.
 testing::init_tracing!();
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyspawn::Spawner;
-use cachet::{Cache, CacheEntry, CacheTier, InsertOutcome, InsertPolicy, TimeToRefresh};
+use cachet::{Cache, CacheEntry, CacheTier, Error, InsertOutcome, InsertPolicy, SizeError, TimeToRefresh};
 use cachet_tier::MockCache;
 use tick::Clock;
+use tokio::sync::oneshot;
 
 #[cfg_attr(miri, ignore)]
 #[tokio::test]
@@ -123,6 +125,56 @@ fn failing_cache() -> MockCache<String, i32> {
     let cache = MockCache::new();
     cache.fail_when(|_| true);
     cache
+}
+
+/// Delegates storage operations and exposes a one-shot signal for promotion completion.
+#[derive(Clone)]
+struct ObservedPrimary {
+    inner: MockCache<String, i32>,
+    next_insert: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+}
+
+impl ObservedPrimary {
+    fn new(inner: MockCache<String, i32>) -> Self {
+        Self {
+            inner,
+            next_insert: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn observe_next_insert(&self) -> oneshot::Receiver<()> {
+        let (inserted, receiver) = oneshot::channel();
+        *self.next_insert.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(inserted);
+        receiver
+    }
+}
+
+impl CacheTier<String, i32> for ObservedPrimary {
+    async fn get(&self, key: &String) -> Result<Option<CacheEntry<i32>>, Error> {
+        self.inner.get(key).await
+    }
+
+    async fn insert(&self, key: String, entry: CacheEntry<i32>) -> Result<InsertOutcome, Error> {
+        let result = self.inner.insert(key, entry).await;
+        if result.is_ok()
+            && let Some(inserted) = self.next_insert.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+        {
+            let _ = inserted.send(());
+        }
+        result
+    }
+
+    async fn invalidate(&self, key: &String) -> Result<(), Error> {
+        self.inner.invalidate(key).await
+    }
+
+    async fn clear(&self) -> Result<(), Error> {
+        self.inner.clear().await
+    }
+
+    async fn len(&self) -> Result<u64, SizeError> {
+        self.inner.len().await
+    }
 }
 
 #[cfg_attr(miri, ignore)]
@@ -492,48 +544,56 @@ async fn fallback_builder_time_to_refresh_does_not_panic() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn do_refresh_updates_primary_from_fallback() {
-    // Verifies do_refresh actually fetches from fallback and promotes to primary
-    let control = tick::ClockControl::new();
-    let clock = control.to_clock();
-    let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
-    fallback_storage.insert("key".to_string(), CacheEntry::new(99)).await.unwrap();
+#[test]
+fn do_refresh_updates_primary_from_fallback() {
+    testing::execute_or_terminate_process(|| {
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+            // Verifies do_refresh actually fetches from fallback and promotes to primary
+            let control = tick::ClockControl::new();
+            let clock = control.to_clock();
+            let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+            fallback_storage.insert("key".to_string(), CacheEntry::new(99)).await.unwrap();
 
-    let primary_storage = cachet_memory::InMemoryCache::<String, i32>::new();
-    let primary_check = primary_storage.clone();
+            let primary_storage = ObservedPrimary::new(MockCache::new());
+            let primary_check = primary_storage.clone();
 
-    // Insert a stale entry directly into primary with cached_at set so TTR check triggers.
-    // Must set cached_at because CacheWrapper checks value.cached_at() for refresh eligibility.
-    let mut stale_entry = CacheEntry::new(42);
-    stale_entry.ensure_cached_at(clock.system_time());
-    primary_storage.insert("key".to_string(), stale_entry).await.unwrap();
+            // Insert a stale entry directly into primary with cached_at set so TTR check triggers.
+            // Must set cached_at because CacheWrapper checks value.cached_at() for refresh eligibility.
+            let mut stale_entry = CacheEntry::new(42);
+            stale_entry.ensure_cached_at(clock.system_time());
+            primary_storage.insert("key".to_string(), stale_entry).await.unwrap();
+            let mut promoted = primary_storage.observe_next_insert();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
-    let ttr = TimeToRefresh::new(Duration::from_nanos(1), Spawner::new_tokio(None));
+            let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+            let ttr = TimeToRefresh::new(Duration::from_nanos(1), Spawner::new_tokio(None));
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .time_to_refresh(ttr)
-        .build();
+            let cache = Cache::builder::<String, i32>(clock)
+                .storage(primary_storage)
+                .fallback(fallback)
+                .time_to_refresh(ttr)
+                .build();
 
-    let key = "key".to_string();
+            let key = "key".to_string();
 
-    // Advance the clock so the ttr duration elapses
-    control.advance(Duration::from_millis(5));
+            // Advance the clock so the ttr duration elapses
+            control.advance(Duration::from_millis(5));
 
-    // get triggers background refresh (primary has stale 42, fallback has fresh 99)
-    let result = cache.get(&key).await.unwrap();
-    assert!(result.is_some());
+            // get triggers background refresh (primary has stale 42, fallback has fresh 99)
+            let result = cache.get(&key).await.unwrap();
+            assert!(result.is_some());
 
-    // Wait for background refresh to complete
-    tokio::time::sleep(Duration::from_millis(100)).await;
+            let handle = tokio::runtime::Handle::current();
+            while handle.metrics().num_alive_tasks() > 0 {
+                tokio::task::yield_now().await;
+            }
+            promoted.try_recv().unwrap();
 
-    // Primary should now have the refreshed value from fallback
-    let refreshed = primary_check.get(&key).await.unwrap();
-    assert!(refreshed.is_some());
-    assert_eq!(*refreshed.unwrap().value(), 99);
+            // Primary should now have the refreshed value from fallback
+            let refreshed = primary_check.get(&key).await.unwrap();
+            assert!(refreshed.is_some());
+            assert_eq!(*refreshed.unwrap().value(), 99);
+        });
+    });
 }
 
 #[cfg_attr(miri, ignore)]

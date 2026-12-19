@@ -59,11 +59,15 @@ fn options(versions: &[Version]) -> TransportOptions {
 }
 
 async fn serve(body: impl Into<Bytes>) -> MockServer {
+    serve_with(ResponseTemplate::new(200).set_body_bytes(body.into().to_vec())).await
+}
+
+async fn serve_with(response: impl wiremock::Respond + 'static) -> MockServer {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("GET"))
         .and(path("/hello-world"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(body.into().to_vec()))
+        .respond_with(response)
         .mount(&mock_server)
         .await;
 
@@ -237,26 +241,27 @@ async fn zero_lifetime_poisons_connection_after_request() {
     // ConnectionLifetime::Fixed(ZERO) makes every connection expired by the
     // time the response is delivered, exercising the poisoning branch in
     // hyper_handler::handle_poisoning that calls Connected::poison() and
-    // ConnectionInfo::mark_poisoned(). This specific scenario requires
-    // monotonically advancing real time between connection setup and
-    // response delivery (`is_expired` is `age > max_age`, strictly), so a
-    // controlled clock would have to be advanced from inside hyper-util's
-    // pool — `Clock::new_tokio()` is used here as a deliberate exception.
+    // ConnectionInfo::mark_poisoned().
     use fetch_options::ConnectionInfo;
 
     let mut opts = options(&[]);
     opts.connection_pool.connection_lifetime = fetch_options::ConnectionLifetime::fixed(Duration::ZERO);
+    let control = ClockControl::new();
     let handler = HyperTransportBuilder::new(
         TokioConnector,
         Spawner::new_tokio(None),
-        Clock::new_tokio(),
+        control.to_clock(),
         HttpBodyBuilder::new_fake(),
         opts,
         Sink::noop(),
     )
     .build(build_tls());
 
-    let server = serve(Bytes::from_static(b"Hello World!")).await;
+    let server = serve_with(move |_: &wiremock::Request| {
+        control.advance(Duration::from_nanos(1));
+        ResponseTemplate::new(200).set_body_bytes(b"Hello World!".to_vec())
+    })
+    .await;
 
     let body_builder = HttpBodyBuilder::new_fake();
     let request = HttpRequestBuilder::new(&body_builder)

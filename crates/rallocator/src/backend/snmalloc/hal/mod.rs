@@ -17,6 +17,7 @@ mod x86_64;
 
 #[cfg(test)]
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) use aarch64::{pause, prefetch};
@@ -36,7 +37,7 @@ pub(crate) use macos::{
     fatal_null_wake_address as fatal_macos_null_wake_address, fatal_timed_out_wait as fatal_macos_timed_out_wait,
     fatal_unexpected_wait_error as fatal_macos_unexpected_wait_error, fatal_unexpected_wake_error as fatal_macos_unexpected_wake_error,
 };
-pub(crate) use platform::{PAGE, RESERVE_MIN, release, wait, wake_one};
+pub(crate) use platform::{PAGE, RESERVE_MIN, release, wake_one};
 #[cfg(target_os = "windows")]
 use win64 as platform;
 #[cfg(all(feature = "private-test-util", target_os = "windows"))]
@@ -138,9 +139,25 @@ fn decommit_with(address: *mut u8, size: usize, decommit: impl FnOnce(*mut u8, u
     decommit(address, size)
 }
 
+/// Rechecks the wait predicate until a platform park observes its change.
+pub(crate) fn wait(word: &AtomicU32, expected: u32) {
+    wait_with(word, expected, platform::wait_once);
+}
+
+/// Runs one park at a time so the caller can recheck the predicate between wakes.
+fn wait_with(word: &AtomicU32, expected: u32, mut park: impl FnMut(&AtomicU32, u32)) {
+    // Acquire observes the release store that publishes work associated with
+    // changing the futex word away from `expected`.
+    while word.load(Ordering::Acquire) == expected {
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Deleting the park call turns the wait loop into an infinite spin while the test waits for the park handshake.")]
+        park(word, expected);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Condvar, Mutex, mpsc};
 
     use super::*;
 
@@ -311,16 +328,51 @@ mod tests {
     #[test]
     fn wait_rechecks_the_word_and_wakes_without_lost_notifications() {
         let word = AtomicU32::new(0);
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+        testing::execute_or_terminate_process(|| {
+            let adapter_state = Mutex::new(false);
+            let adapter_ready = Condvar::new();
+            let park_calls = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                let (parked_tx, parked_rx) = mpsc::channel();
+                let wait_word = &word;
+                let adapter_state = &adapter_state;
+                let adapter_ready = &adapter_ready;
+                let park_calls = &park_calls;
+                scope.spawn(move || {
+                    wait_with(wait_word, 0, |wait_word, expected| {
+                        let call = park_calls.fetch_add(1, Ordering::Relaxed);
+                        if call == 0 {
+                            return;
+                        }
+
+                        // The waiter keeps the mutex held until Condvar::wait parks
+                        // it, so the owner cannot issue a wake for this path that
+                        // arrives before the waiter is registered.
+                        let mut woken = adapter_state.lock().unwrap();
+                        assert_eq!(wait_word.load(Ordering::Acquire), expected);
+                        parked_tx.send(()).unwrap();
+                        while !*woken {
+                            woken = adapter_ready.wait(woken).unwrap();
+                        }
+                    });
+                });
+
+                testing::recv_with_watchdog(&parked_rx).unwrap();
+                // Acquiring this mutex waits until Condvar::wait atomically
+                // registers the waiter and releases the mutex.
+                let mut woken = adapter_state.lock().unwrap();
                 word.store(1, Ordering::Release);
-                wake_one(std::ptr::from_ref(&word).cast());
+                *woken = true;
+                adapter_ready.notify_one();
             });
+
+            assert_eq!(park_calls.load(Ordering::Relaxed), 2);
+            assert_eq!(word.load(Ordering::Acquire), 1);
+
+            // Exercise the real platform entry points after the deterministic
+            // controlled wait has already changed the word.
             wait(&word, 0);
+            wake_one(std::ptr::from_ref(&word).cast());
         });
-        assert_eq!(word.load(Ordering::Acquire), 1);
-        // A notification that preceded wait must not send this caller to sleep.
-        wait(&word, 0);
     }
 }
