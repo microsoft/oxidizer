@@ -96,20 +96,20 @@ drop(sink);
 Log sampling lets your application choose which log records to send. For
 example, you can keep error logs while sending fewer routine progress logs.
 
-Implement [`sampling::LogSampler`][__link6] and attach it per log destination with
-[`LogDestinationExt::with_sampler`][__link7]. Your sampler receives enriched and
-redacted log records.
+Implement [`sampling::LogSampler`][__link6] and attach it to the sink with
+[`Builder::log_sampler`][__link7] (or [`ProcessorBuilder::log_sampler`][__link8]). Your
+sampler receives enriched and redacted log records.
 
-Return records in a [`sampling::SamplingBatch`][__link8] to send them to that
-destination. Return an empty batch to send nothing. A sampler can also save
-records and return them on a later call.
+Return records in a [`sampling::SamplingBatch`][__link9] to send them to the
+sink’s log destinations. Return an empty batch to send nothing. A sampler
+can also save records and return them on a later call.
 
 Each log keeps the OpenTelemetry context captured before sampling; later
 delivery uses that context rather than the caller’s. See
-[`sampling::LogSamplingContext`][__link9] for context access and lifetime details.
+[`sampling::LogSamplingContext`][__link10] for context access and lifetime details.
 
-[`Sink::flush`][__link10] sends the records that
-[`sampling::LogSampler::flush`][__link11] returns. See that method for flush and drop rules.
+[`Sink::flush`][__link11] sends the records that
+[`sampling::LogSampler::flush`][__link12] returns. See that method for flush and drop rules.
 
 
 <hr/>
@@ -117,16 +117,17 @@ delivery uses that context rather than the caller’s. See
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_otel">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbC2hG3haqI-0bCMikhCzotMEbis2XRaAKvbEb8nEk30a1LwNhZIOCaG9ic2VydmVkZjAuMzIuMYJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS41gm1vYnNlcnZlZF9vdGVsZTAuMS4x
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb-Jlrc9v76K4bnUP0X9M1UDwbrveIgBYZ1EIbauaJBJtk7zJhZIOCaG9ic2VydmVkZjAuMzIuMYJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS41gm1vYnNlcnZlZF9vdGVsZTAuMS4x
  [__link0]: https://docs.rs/observed/0.32.1/observed/?search=Sink
  [__link1]: builder()
- [__link10]: https://docs.rs/observed/0.32.1/observed/?search=Sink::flush
- [__link11]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::LogSampler::flush
+ [__link10]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::LogSamplingContext
+ [__link11]: https://docs.rs/observed/0.32.1/observed/?search=Sink::flush
+ [__link12]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::LogSampler::flush
  [__link2]: https://docs.rs/observed/0.32.1/observed/?search=Sink
  [__link3]: https://docs.rs/observed/0.32.1/observed/?search=Sink::composite
  [__link4]: https://docs.rs/observed_destination_core/0.29.5/observed_destination_core/?search=FlushableMetricsProvider
  [__link5]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=MetricEventProcessor::new
  [__link6]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::LogSampler
- [__link7]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=LogDestinationExt::with_sampler
- [__link8]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::SamplingBatch
- [__link9]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::LogSamplingContext
+ [__link7]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=Builder::log_sampler
+ [__link8]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=ProcessorBuilder::log_sampler
+ [__link9]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::SamplingBatch

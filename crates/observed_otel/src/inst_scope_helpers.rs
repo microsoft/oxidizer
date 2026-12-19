@@ -3,13 +3,14 @@
 
 //! Conversions into `OTel` instrumentation scopes.
 //!
-//! [`IntoInstrumentationScope`] lets destination extension methods accept
-//! either a fully-built [`opentelemetry::InstrumentationScope`] or a plain
-//! name, keeping the common name-only case.
+//! [`IntoInstrumentationScope`] lets [`crate::Builder::metric_scope`] and
+//! [`crate::ProcessorBuilder::metric_scope`] accept either a fully-built
+//! [`opentelemetry::InstrumentationScope`] or a plain name, keeping the common
+//! name-only case concise.
 
 /// Anything that can be turned into an `OTel`
 /// [`opentelemetry::InstrumentationScope`] — accepted by
-/// [`crate::MetricDestinationExt::with_scope`].
+/// [`crate::Builder::metric_scope`] and [`crate::ProcessorBuilder::metric_scope`].
 ///
 /// Implemented for [`opentelemetry::InstrumentationScope`] itself (identity)
 /// and for the string types accepted by `InstrumentationScope::builder`
