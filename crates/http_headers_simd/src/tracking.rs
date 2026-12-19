@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn concurrent_updates_produce_a_coherent_snapshot() {
         const THREADS: usize = 4;
-        const UPDATES: usize = if cfg!(miri) { 32 } else { 1_000 };
+        const UPDATES: usize = if cfg!(all(miri, not(anvil_miri_exhaustive))) { 32 } else { 1_000 };
         let _serial = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
 
         let before = allocation_stats();

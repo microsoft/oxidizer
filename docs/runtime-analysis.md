@@ -19,15 +19,18 @@ to that check:
 
 ## Miri selection
 
-PR and scheduled Miri use the same bounded workloads and test-level exclusions.
-PR Miri runs when changed Rust files contain unsafe code.
-Scheduled validation runs all four Miri profiles across the whole workspace.
-Careful and Loom run in scheduled validation, not in the PR tier.
-Native tests retain the exhaustive input combinations; `cargo careful` runs
-the same native suite except for the explicitly `#[cfg_attr(careful, ignore = ...)]`
-subprocess-spawning `metabench` tests.
-The generated helper exports profile-specific `MIRIFLAGS` and `RUSTFLAGS`.
-Cargo Each passes both variables to compilation and test execution.
+PR Miri runs representative workloads when changed Rust files contain unsafe
+code. Direct `just anvil-miri` runs use the same mode. Scheduled validation
+runs all four Miri profiles across the whole workspace. It sets
+`cfg(anvil_miri_exhaustive)` for tests that define a separate exhaustive mode.
+Native tests retain the exhaustive input combinations. `cargo careful` runs
+the same native suite except for the explicitly
+`#[cfg_attr(careful, ignore = "...")]` subprocess-spawning `metabench` tests.
+Careful and Loom run in scheduled validation without the exhaustive Miri cfg.
+
+The generated helper preserves `CARGO_ENCODED_RUSTFLAGS` when it is present.
+Otherwise, it uses `RUSTFLAGS`. Miri profile flags and the scheduled exhaustive
+cfg reach Cargo Each and its child processes through the active variable.
 
 Use `[package.metadata.anvil.miri] exclude = true` when a package contains no
 runtime `unsafe` code, does not provide a unique path into an unsafe dependency,
@@ -51,8 +54,9 @@ retain under Miri, `#![cfg(not(miri))]` (or `#[cfg(not(miri))]` on the
 sub-module) with a comment naming the retained Miri coverage avoids compiling
 and interpreting hundreds of safe behavioral tests. Use `cfg(miri)` to reduce
 a stress-test cardinality instead of ignoring the test when a smaller case
-reaches the same unsafe or concurrency path. Native test cardinalities must
-remain unchanged.
+reaches the same unsafe or concurrency path. If scheduled Miri must restore the
+full input set, use `cfg(all(miri, not(anvil_miri_exhaustive)))` for the
+reduction. Native test cardinalities must remain unchanged.
 
 Miri-specific reductions should preserve the transition or boundary that makes
 the test valuable rather than preserving an arbitrary native workload size:
@@ -94,22 +98,25 @@ capacity limits, exhaustive grammar products, and benchmark corpora may stay
 native while compact consumer cases retain every accelerated operation and
 important block, tail, and parser-state transition.
 
-The `http_headers_simd` library tests separate byte classification from lane
-placement under Miri: all byte values run at representative first, final, and
-vector-boundary lanes, while lane-placement sweeps sample vector-boundary lanes
-(`0`, `1`, `15`, `16`, `31`, `32`, and final positions) across representative
-block and overlapping-tail lengths (including `17` and `31`). Block lengths,
-overlapping tails, backend selection, and state transitions remain covered.
-The large mutation-regression sweeps in `scanner_boundaries` and
-`vector_lane_boundaries` are ignored under Miri because the library tests
-retain the unsafe lane, tail, mask, and backend invariants; compiled tests and
-`cargo careful` keep the exhaustive combinations. Test buffers are reused and
-assertion diagnostics are formatted only on failure to avoid interpreting
-allocation and formatting work unrelated to the scanner.
-Range-grammar sweeps retain two-specification inputs under Miri without
-repeating every digit/whitespace combination; direct grammar tests and the
-short-input sweep retain those classes. Ordering probes retain equal,
-ascending, and descending pairs around decimal-width boundaries.
+The `http_headers_simd` tests separate byte classification from lane placement
+under pull-request Miri. All byte values run at representative first, final,
+and vector-boundary lanes. Lane sweeps sample positions `0`, `1`, `15`, `16`,
+`31`, `32`, and the final position across representative block and tail
+lengths. Block lengths, overlapping tails, backend selection, and state
+transitions remain covered.
+
+Scheduled Miri sets `cfg(anvil_miri_exhaustive)` for all four profiles. The
+crate then runs the full byte, lane, grammar, and stress inputs. Native tests
+and `cargo careful` use the same exhaustive mode, apart from documented
+Careful exclusions. Bolero corpus replay remains disabled under every Miri
+profile because Miri isolation blocks its file access. Test buffers are reused,
+and diagnostics are formatted only after a failure.
+
+Under pull-request Miri, range-grammar sweeps retain two-specification inputs
+without repeating every digit and whitespace combination. Direct grammar tests
+and the short-input sweep retain those classes. Ordering probes retain equal,
+ascending, and descending pairs around decimal-width boundaries. Scheduled
+Miri restores the full grammar and ordering inputs.
 
 Safe default-constructor, preallocation, formatting, allocation-count, and
 hash-table rollback tests do not gain additional value merely by running under

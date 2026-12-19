@@ -9,9 +9,9 @@ fn assert_lanes(length: usize, reduced: bool, expected: &[usize]) {
     assert_eq!(actual, expected);
 }
 
-#[cfg(miri)]
+#[cfg(all(miri, not(anvil_miri_exhaustive)))]
 #[test]
-fn configured_miri_uses_reduced_probe_policy() {
+fn configured_pr_miri_uses_reduced_probe_policy() {
     assert!(reduce_miri_probes());
     let mut actual = lanes(66).collect::<std::vec::Vec<_>>();
     actual.sort_unstable();
@@ -19,9 +19,9 @@ fn configured_miri_uses_reduced_probe_policy() {
     assert_eq!(case_partners(b'A').count(), 5);
 }
 
-#[cfg(not(miri))]
+#[cfg(any(not(miri), anvil_miri_exhaustive))]
 #[test]
-fn configured_native_mode_uses_full_probe_policy() {
+fn configured_exhaustive_mode_uses_full_probe_policy() {
     assert!(!reduce_miri_probes());
     let mut actual = lanes(65).collect::<std::vec::Vec<_>>();
     actual.sort_unstable();
@@ -31,7 +31,7 @@ fn configured_native_mode_uses_full_probe_policy() {
 
 #[test]
 #[cfg_attr(
-    miri,
+    all(miri, not(anvil_miri_exhaustive)),
     ignore = "test-helper verification for native exhaustive probes; runs natively and under cargo careful"
 )]
 fn native_probes_keep_every_byte_in_every_lane() {
@@ -45,7 +45,7 @@ fn native_probes_keep_every_byte_in_every_lane() {
 
 #[test]
 #[cfg_attr(
-    miri,
+    all(miri, not(anvil_miri_exhaustive)),
     ignore = "test-helper verification for reduced probe tables; runs natively and under cargo careful"
 )]
 fn reduced_probes_keep_byte_classes_and_vector_boundaries() {
