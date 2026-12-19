@@ -223,10 +223,6 @@ mod tests {
     fn mach_reservations_preserve_requested_alignment() {
         for alignment in [1, PAGE, RESERVE_MIN, 1 << 20, 1 << 24] {
             let pointer = reserve(RESERVE_MIN, alignment);
-            #[expect(
-                clippy::redundant_else,
-                reason = "CodeQL requires an explicit else branch after handle_alloc_error"
-            )]
             if pointer.is_null() {
                 std::alloc::handle_alloc_error(std::alloc::Layout::from_size_align(RESERVE_MIN, alignment).unwrap());
             } else {
@@ -266,10 +262,6 @@ mod tests {
     #[test]
     fn rejected_advice_leaves_owned_pages_accessible() {
         let pointer = reserve(RESERVE_MIN, RESERVE_MIN);
-        #[expect(
-            clippy::redundant_else,
-            reason = "CodeQL requires an explicit else branch after handle_alloc_error"
-        )]
         if pointer.is_null() {
             std::alloc::handle_alloc_error(std::alloc::Layout::from_size_align(RESERVE_MIN, RESERVE_MIN).unwrap());
         } else {

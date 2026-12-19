@@ -340,11 +340,11 @@ impl Cache {
             meta,
         );
         // #[gamma::skip(range.exclusive_to_inclusive, expr.increment, literal.int_increment, reason = "The extra third way cannot hold this metadata: insertion of this same slab is restricted to its first two ways")]
-        for ring in &mut self.rings[set..set + 2] {
-            if ring.meta == meta {
+        for index in set..set + 2 {
+            if self.rings[index].meta == meta {
                 // SAFETY: Live slab metadata is nonzero, so a match also
                 // proves this ring is nonempty and owns same-slab objects.
-                unsafe { ring.push_nonempty(ptr) };
+                unsafe { self.rings[index].push_nonempty(ptr) };
                 return;
             }
         }
@@ -397,11 +397,11 @@ impl Cache {
                 // #[gamma::skip(expr.increment, reason = "Owner endpoints are ALLOC_SIZE-aligned and slot selection discards all ALLOC_BITS low address bits")]
                 owner, round,
             );
-            for (i, slot) in self.lists.iter_mut().enumerate() {
-                if i == own_slot || slot.first == 0 {
+            for i in 0..256 {
+                if i == own_slot || self.lists[i].first == 0 {
                     continue;
                 }
-                let list = std::mem::replace(slot, List::EMPTY);
+                let list = std::mem::replace(&mut self.lists[i], List::EMPTY);
                 // SAFETY: The first initialized message retains its frontend slab.
                 let (_, encoded) = unsafe { map.lookup(list.first) };
                 // SAFETY: The pagemap identifies a permanent owner endpoint.

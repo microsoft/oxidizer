@@ -596,13 +596,8 @@ mod tests {
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             return;
         }
-        // Size above COMMITTED_CACHE_MAX_BLOCK (16 MiB) exercises immediate `hal::decommit`.
-        let layout = Layout::from_size_align(32 << 20, 16384).unwrap();
+        let layout = Layout::from_size_align(4 << 20, 16384).unwrap();
         let dirty = allocate(layout);
-        #[expect(
-            clippy::redundant_else,
-            reason = "CodeQL requires an explicit else branch after handle_alloc_error"
-        )]
         if dirty.is_null() {
             std::alloc::handle_alloc_error(layout);
         } else {

@@ -135,10 +135,6 @@ fn zeroed_large_allocations_clear_dirty_backend_ranges() {
     for _ in 0..8 {
         // SAFETY: The valid layout requests an exclusively owned large range.
         let dirty = unsafe { Rallocator.alloc(layout) };
-        #[expect(
-            clippy::redundant_else,
-            reason = "CodeQL requires an explicit else branch after handle_alloc_error"
-        )]
         if dirty.is_null() {
             std::alloc::handle_alloc_error(layout);
         } else {
