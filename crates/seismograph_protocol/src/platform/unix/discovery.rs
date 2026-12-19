@@ -168,6 +168,8 @@ fn runtime_directory(runtime: &Path, owner: &MonitorOwner) -> io::Result<Registr
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "the shared platform API covers fallible Windows discovery")]
+#[cfg_attr(coverage_nightly, coverage(off))]
+// Isolated tests exercise registry_directories_with without scanning host roots.
 pub(crate) fn registry_directories() -> io::Result<DirectoryEntries> {
     Ok(registry_directories_with(
         |name| std::env::var_os(name),
@@ -465,6 +467,25 @@ pub(crate) mod private_test_util {
         .into_iter()
         .map(|entry| entry.map(|entry| (entry.path, entry.owner)))
         .collect()
+    }
+
+    /// Verifies host-root selection without scanning host filesystem state.
+    pub(crate) fn select_registry_roots(runtime: Option<&Path>) {
+        let entries = super::registry_directories_with(
+            |name| {
+                debug_assert_eq!(name, "XDG_RUNTIME_DIR");
+                runtime.map(Path::as_os_str).map(ToOwned::to_owned)
+            },
+            |roots| {
+                assert_eq!(roots.runtime, runtime);
+                assert_eq!(roots.runtime_users, Path::new("/run/user"));
+                assert_eq!(roots.temporary, Path::new(TEMPORARY_ROOT));
+                #[cfg(target_os = "linux")]
+                assert_eq!(roots.socket_table, Path::new("/proc/net/unix"));
+                Vec::new()
+            },
+        );
+        assert!(entries.is_empty());
     }
 
     /// Creates or opens a runtime registry beneath the supplied fixture root.
