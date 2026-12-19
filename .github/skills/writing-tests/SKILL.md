@@ -44,9 +44,12 @@ Follow these rules when the tests need shared support:
   API crate under test in a separate `publish = false` testing crate, such as
   `foo_testing`. Add this crate only as a dev-dependency. The whole crate is
   private test-only API, so it does not need a feature gate.
-- Put shared internal fixtures that depend on the public API crate under test in
-  the private implementation crate. Expose them as `pub` items behind a
-  non-default `private-test-util` feature. This avoids a dependency cycle.
+- Put shared internal fixtures needed by the public facade's tests in the
+  private implementation crate. The fixtures use implementation-owned types
+  directly; they do not depend on the public facade. Expose them as `pub` items
+  behind a non-default `private-test-util` feature, and let the facade's tests
+  enable that feature on the implementation crate through a dev-dependency.
+  This avoids a dependency cycle.
 - A private API crate can expose shared internal test helpers as `pub` items
   behind a non-default `private-test-util` feature. A dedicated `publish = false`
   testing-only crate can expose those helpers directly without a feature gate.
@@ -142,16 +145,30 @@ use a unique seed or preserve corpus state for later runs.
 Tests must remain order-independent and produce the same result under
 `cargo test` and `cargo nextest`.
 
+Tests that mutate shared or process-global state must lock and restore that
+state from setup through cleanup. Deterministic infrastructure with a
+process-lifetime scope, such as the global tracing subscriber required by
+`docs/tracing-tests.md`, is an exception when repository policy explicitly
+requires one shared initialization. When a test binary uses process-global
+capture helpers, every test in that binary must be serialized, for example with
+`#[serial]`, not only the tests that emit into the sink. Thread-local capture can
+remain local to its test.
+
 Target less than one second for each test, excluding compilation. Prefer
 in-memory values and injected collaborators. Bound loops and explored schedules,
 and enforce work bounds rather than machine timing.
 
 Miri tests must finish within 10 seconds. Reduce workloads first, including
-workloads changed with `cfg(miri)`. Use
-`#[cfg_attr(miri, ignore = "...")]` only as a last resort when a test truly
-requires a large dataset or an unsupported dependency. Keep hand-rolled
-synchronization tests multithreaded and run them under Miri, including many-seeds
-coverage in scheduled runs.
+workloads changed with `cfg(miri)`. Prefer a reasoned
+`#[cfg_attr(miri, ignore = "...")]` for an individual scenario. This includes a
+pure-safe scenario that only duplicates retained safe coverage and has no
+Miri-specific value, as well as a scenario that requires a large dataset or an
+unsupported dependency. Name the retained coverage in the reason.
+
+Use `cfg(not(miri))` for an entire duplicated pure-safe module or integration
+target, and explain which selected Miri tests retain the relevant unsafe path.
+Keep hand-rolled synchronization tests multithreaded and run them under Miri,
+including many-seeds coverage in scheduled runs.
 
 Add bounded fuzz targets for complex state machines and parsers.
 
