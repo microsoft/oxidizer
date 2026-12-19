@@ -88,6 +88,7 @@
 mod cancel;
 mod capture;
 mod command;
+mod contained;
 mod env;
 mod error;
 #[cfg(any(feature = "test-util", test))]

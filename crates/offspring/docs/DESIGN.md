@@ -291,6 +291,13 @@ helper child stops on its own after 30 seconds, so a broken kill slows a test
 down but leaves no process behind. The tests check outcomes, such as the error
 kind and a complete capture, and not elapsed time.
 
+The native process splits into two parts. `ContainedProcess` decides the order
+of the lifecycle steps: when to poll the leader, stop or kill the tree, and
+reap the leader, and how to retry after an error. `NativeContainer` only
+forwards each step to `process-wrap` and the operating system. Unit tests drive
+`ContainedProcess` with a scripted container that records each call and returns
+scripted results, so the lifecycle rules are tested without a real process.
+
 The native module is still excluded from coverage. Each host runs only its own
 platform branches, and the error branches need a host that fails to spawn,
 wait, or kill. The module only forwards calls to `process-wrap` and the
