@@ -16,8 +16,6 @@ pub(crate) use discovery::{
 };
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use security::create_directory;
-#[cfg(any(test, feature = "private-test-util"))]
-pub(crate) use security::private_test_util;
 pub(crate) use security::{create_descriptor, current_owner, directory_entries, open_directory, read_descriptor};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
