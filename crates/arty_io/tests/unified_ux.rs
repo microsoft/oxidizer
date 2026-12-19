@@ -886,10 +886,21 @@ fn rio_concurrent_reader_fallback_cancellation_preserves_stream_bytes() {
             let mut server_stream = server.await.unwrap();
             let (mut reader, _writer) = client.into_concurrent_reader(1);
 
-            // First read consumes the sole RX slab slot; retain it so `pending` is empty.
-            server_stream.write(BytesView::from_static(b"part1:")).await.unwrap();
-            let held = reader.read().await.unwrap();
-            assert_eq!(held.peek().to_vec(), b"part1:");
+            // Collect the full marker while releasing intermediate buffers, retaining only the
+            // final buffer so the 1-slot RX pool is exhausted and `pending` is empty.
+            let marker = b"part1:";
+            server_stream.write(BytesView::from_static(marker)).await.unwrap();
+            let mut prefix = Vec::with_capacity(marker.len());
+            let held = loop {
+                let buf = reader.read().await.unwrap();
+                assert!(!buf.is_empty());
+                prefix.extend_from_slice(&buf.peek().to_vec());
+                if prefix.len() >= marker.len() {
+                    break buf;
+                }
+                drop(buf);
+            };
+            assert_eq!(prefix, marker);
 
             // Start a second read while the pool is empty, then release `held` so the
             // fallback path acquires the slot, posts `RIOReceive`, and returns `Pending`.
