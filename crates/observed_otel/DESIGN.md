@@ -89,13 +89,13 @@ setting.
 more processors gives an error, the flush of the pipeline gives one error.
 That error contains the errors of all these processors.
 
-## No holding of events
+## A sampler cannot keep an event
 
 A sampler cannot keep an event and send it later. For example, it cannot keep
-debug events and send them only when an error follows. The context borrows the
-event. The event exists only while the sink emits it. To keep an event, a
-sampler must have a copy of the event, and a copy uses memory. This design
-does not include copies.
+debug events and send them only when an error follows. The event exists only
+while the sink emits it. Thus, the sampler can read the event only while
+`should_sample` runs. To keep an event, a sampler must have a copy of the
+event, and a copy uses memory. This design does not include copies.
 
 The `LogSampler` of `observed_otel` kept log records and sent them later. This
 design removes `LogSampler`. The event sampler replaces it for the decision to

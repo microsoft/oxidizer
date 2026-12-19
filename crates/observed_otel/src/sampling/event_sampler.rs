@@ -94,7 +94,7 @@ impl<'a> EventSamplingContext<'a> {
         Self { event }
     }
 
-    /// Borrows the event.
+    /// Returns the event.
     #[must_use]
     pub fn event(&self) -> &EventView<'a> {
         self.event
