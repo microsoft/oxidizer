@@ -56,9 +56,12 @@ pub fn assert_error_message_impl(error_string: &str, expected: &str) {
 /// Invoke it bare in an integration-test file (`tests/*.rs`). In a crate root (`lib.rs`),
 /// gate it with `#[cfg(test)]` so it only affects the unit-test binary:
 ///
-/// ```
+/// ```test_harness
+/// #[cfg(test)]
 /// testing::init_tracing!();
-/// # fn main() {}
+///
+/// # #[test]
+/// # fn initializes_tracing() {}
 /// ```
 #[macro_export]
 macro_rules! init_tracing {
