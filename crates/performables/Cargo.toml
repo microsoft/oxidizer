@@ -168,6 +168,9 @@ required-features = ["seismograph"]
 
 [[test]]
 name = "sync_modes"
+
+[[test]]
+name = "sync_modes_serde"
 required-features = ["serde"]
 
 [[test]]

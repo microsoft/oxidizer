@@ -15,7 +15,7 @@ fn metric(name: &str) -> (u64, i64) {
 }
 
 #[test]
-fn pool_and_view_metrics_report_exact_counts_sizes_and_conversion_paths() {
+fn pool_and_view_metrics_report_exact_counts_and_sizes() {
     let instances = metric("bytesbuf_global_pool_instances_total");
     let requested = metric("bytesbuf_global_pool_reservation_requested_size");
     let rented = metric("bytesbuf_global_pool_block_rented_size");
@@ -47,21 +47,8 @@ fn pool_and_view_metrics_report_exact_counts_sizes_and_conversion_paths() {
     let first = BytesView::from(vec![1, 2, 3]);
     let second = BytesView::from(vec![4, 5]);
     let created = metric("bytesbuf_view_created_spans");
-    let combined = BytesView::from_views([first.clone(), second]);
+    let combined = BytesView::from_views([first, second]);
     assert_eq!(combined.to_vec(), [1, 2, 3, 4, 5]);
     let actual = metric("bytesbuf_view_created_spans");
     assert_eq!((actual.0 - created.0, actual.1 - created.1), (1, 2));
-    {
-        let shared = metric("bytesbuf_view_to_bytes_shared");
-        let copied = metric("bytesbuf_view_to_bytes_copied");
-        assert!(BytesView::new().to_bytes().is_empty());
-        let bytes = first.to_bytes();
-        assert_eq!(bytes.as_ref(), [1, 2, 3]);
-        assert_eq!(bytes.as_ptr(), first.first_slice().as_ptr());
-        assert_eq!(combined.to_bytes().as_ref(), [1, 2, 3, 4, 5]);
-        let actual = metric("bytesbuf_view_to_bytes_shared");
-        assert_eq!((actual.0 - shared.0, actual.1 - shared.1), (2, 3));
-        let actual = metric("bytesbuf_view_to_bytes_copied");
-        assert_eq!((actual.0 - copied.0, actual.1 - copied.1), (1, 5));
-    }
 }

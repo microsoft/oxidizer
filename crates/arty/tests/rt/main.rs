@@ -8,6 +8,7 @@ arty_testing::define_support!();
 
 mod builder_contracts;
 mod relocation;
+mod runtime_contracts;
 mod runtime_hooks;
 mod thread_teardown;
 mod worker_pool;

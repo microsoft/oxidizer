@@ -91,6 +91,10 @@ required-features = ["bytes-compat", "std"]
 
 [[test]]
 name = "buffer_metrics"
+required-features = ["std"]
+
+[[test]]
+name = "buffer_metrics_bytes_compat"
 required-features = ["std", "bytes-compat"]
 
 [[test]]
@@ -99,7 +103,11 @@ required-features = ["seismograph", "test-util", "bytes-compat"]
 
 [[test]]
 name = "buffer_boundaries"
-required-features = ["test-util", "bytes-compat"]
+required-features = ["test-util"]
+
+[[test]]
+name = "buffer_boundaries_bytes_compat"
+required-features = ["bytes-compat"]
 
 [[test]]
 name = "memory"

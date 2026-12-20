@@ -3,12 +3,9 @@
 
 //! Scheduling, wake, lifetime, clock, and shutdown compatibility contracts.
 
-#![cfg(feature = "rt")]
 #![cfg(not(miri))] // high-level runtime compatibility contracts are covered natively and under cargo careful; arty::lib, spawning, panic, io, and arty_executor cover Miri.
 
 use std::error::Error as _;
-#[cfg(all(feature = "macros", feature = "test-util"))]
-use std::future::pending;
 use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -19,15 +16,9 @@ use std::time::Duration;
 
 use arty::runtime::hook::TaskPanic;
 use arty::runtime::{Runtime, ThreadPool};
-#[cfg(all(feature = "macros", feature = "test-util"))]
-use arty::task::Context;
 use arty::task::JoinError;
 use testing::TEST_TIMEOUT;
 use thread_aware::{ThreadAware, Unaware};
-#[cfg(all(feature = "macros", feature = "test-util"))]
-use tick::ClockControl;
-#[cfg(all(feature = "macros", feature = "test-util"))]
-use tick::FutureExt;
 
 use crate::support::JoinHandleExt as _;
 
@@ -299,16 +290,6 @@ fn pending_future_is_woken_from_an_unrelated_thread() {
     .join()
     .unwrap();
     assert_eq!(task.join().unwrap(), 42);
-}
-
-#[cfg(all(feature = "macros", feature = "test-util"))]
-#[arty::test]
-async fn controlled_clock_auto_advance_does_not_require_io(cx: Context, control: ClockControl) {
-    let _control = control.auto_advance_timers(true);
-    let watch = cx.clock().stopwatch();
-    cx.clock().delay(Duration::from_secs(5)).await;
-    assert!(watch.elapsed() >= Duration::from_secs(5));
-    assert!(pending::<()>().timeout(cx.clock(), Duration::from_secs(1)).await.is_err());
 }
 
 #[test]

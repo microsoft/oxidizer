@@ -136,7 +136,11 @@ path = "tests/rt_macros_test_util/main.rs"
 
 [[test]]
 name = "behavior_contracts"
-required-features = ["rt", "macros", "test-util"]
+required-features = ["rt"]
+
+[[test]]
+name = "behavior_contracts_test_util"
+required-features = ["rt", "test-util"]
 
 [[test]]
 name = "block_on_spawn"
@@ -156,6 +160,9 @@ required-features = ["rt"]
 
 [[test]]
 name = "public_surface"
+
+[[test]]
+name = "public_surface_test_util"
 required-features = ["test-util"]
 
 [[test]]

@@ -3,6 +3,5 @@
 
 //! Arty integration tests that require runtime, macro, and test utility features.
 
-mod runtime_contracts;
-arty_testing::define_support!();
+mod controlled_clock;
 mod test_macro;

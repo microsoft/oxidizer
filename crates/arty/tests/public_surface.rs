@@ -19,7 +19,3 @@ fn time_types_are_reexported() {
 
     let _ = std::mem::size_of::<Clock>();
 }
-#[test]
-fn clock_control_is_reexported_with_test_util() {
-    let _ = std::mem::size_of::<arty::time::ClockControl>();
-}
