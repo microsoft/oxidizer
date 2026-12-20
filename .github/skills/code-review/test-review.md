@@ -259,6 +259,6 @@ Retries, sleeps, weaker contractual assertions, ignored tests, or nonrecurrence 
 
 Replacing an overconstrained assertion that enforces an undocumented implementation detail with a contractual assertion is a valid fix. Do not preserve assertions that go beyond the contract.
 
-A temporary quarantine must name the lost coverage, an owner, and the restoration condition.
+A temporary quarantine must state its end condition.
 
 Markers: `retry`, `#[ignore]`.
