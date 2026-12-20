@@ -133,6 +133,7 @@ impl<M: Message> Inbox<M> {
         let mut budget = REQUESTS_PER_RECEIVE;
         loop {
             // Do not register a waiter on the control queue for every buffered message.
+            // #[gamma::skip(logical.and_remove_right, tag = "equivalent", reason = "Without the empty check, try_recv still ends the loop on an empty queue but does extra work on every message.")]
             while budget > 0
                 && !self.control_rx.is_empty()
                 && let Ok(signal) = self.control_rx.try_recv()
@@ -340,6 +341,27 @@ mod tests {
 
         assert_eq!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(None));
         assert!(matches!(inbox.exit(), LoopExit::Drained));
+    }
+
+    #[test]
+    fn requests_during_stream_poll_count_toward_the_receive_limit() {
+        for (drains, expected) in [(63, LoopExit::Stopped), (64, LoopExit::Drained)] {
+            let (_message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
+            let (control_tx, control_rx) = channel::unbounded();
+            // Queue the requests after the initial check, before the inbox waits.
+            let stream = futures::stream::poll_fn(move |_| {
+                for _ in 0..drains {
+                    control_tx.try_send(Signal::Drain).unwrap();
+                }
+                control_tx.try_send(Signal::Stop).unwrap();
+                Poll::Pending
+            });
+            let mut inbox = Inbox::new(message_rx, control_rx, Some(Box::pin(stream)));
+            let mut cx = TaskContext::from_waker(Waker::noop());
+
+            assert_eq!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(None));
+            assert_eq!(inbox.exit(), expected, "stop after {drains} drains");
+        }
     }
 
     #[test]

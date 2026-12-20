@@ -226,7 +226,10 @@ mod tests {
         rx.close();
 
         assert!(tx.is_closed());
-        assert_eq!((rx.try_recv(), rx.try_recv()), (Ok(1), Err(TryRecvKind::Closed)));
+        assert!(!rx.is_empty());
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert!(rx.is_empty());
+        assert_eq!(rx.try_recv(), Err(TryRecvKind::Closed));
     }
 
     #[test]
