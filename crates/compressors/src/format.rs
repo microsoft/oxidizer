@@ -328,6 +328,12 @@ impl Decompressor {
     pub fn builder() -> DecompressorBuilder<()> {
         DecompressorBuilder::new()
     }
+
+    /// Replaces the selected codec's cumulative counters for boundary tests.
+    #[cfg(test)]
+    pub(crate) fn seed_counters(&mut self, total_in: u64, total_out: u64) {
+        dispatch!(DecompressorKind, &mut self.kind, codec => codec.seed_counters(total_in, total_out));
+    }
 }
 
 impl Compression for Decompressor {
