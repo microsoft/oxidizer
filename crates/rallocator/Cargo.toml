@@ -42,9 +42,6 @@ targets = [
 # Mutation testing is excluded by the workspace mutation configurations.
 exclude = true
 
-[features]
-private-test-util = []
-
 [dependencies]
 seismograph = { workspace = true }
 seismograph_rallocator = { workspace = true }
@@ -61,11 +58,6 @@ criterion = { workspace = true }
 [[bench]]
 name = "rallocator_telemetry"
 harness = false
-
-[[test]]
-name = "fatal_abort"
-path = "tests/fatal_abort.rs"
-required-features = ["private-test-util"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

@@ -18,8 +18,6 @@ use http_extensions::{HttpError, Result};
 #[cfg(not(test))]
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioIo;
-#[cfg(feature = "private-test-util")]
-use layered::Service as _;
 use observed::Sink;
 use seatbelt::RecoveryInfo;
 use templated_uri::BaseUri;
@@ -306,36 +304,6 @@ where
     connector.call(uri).await.map_err(map_connect_error)
 }
 
-/// A connected TCP socket exposed only to the crate's integration tests.
-#[cfg(feature = "private-test-util")]
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct PrivateConnectedSocket {
-    stream: ::tokio::net::TcpStream,
-}
-
-#[cfg(feature = "private-test-util")]
-impl PrivateConnectedSocket {
-    /// Inspects the operating system's `TCP_NODELAY` setting on the connection.
-    #[doc(hidden)]
-    pub fn nodelay(&self) -> std::io::Result<bool> {
-        self.stream.nodelay()
-    }
-}
-
-/// Connects a socket for the dedicated operating-system option test.
-#[cfg(feature = "private-test-util")]
-#[doc(hidden)]
-pub async fn connect_tcp_for_private_test(options: SocketOptions, uri: &str) -> Result<PrivateConnectedSocket> {
-    // #[gamma::skip(try.propagate_to_unwrap, reason = "private-test-util helper invoked only with valid loopback test fixtures")]
-    let input = BaseUri::try_from(uri)?;
-    // #[gamma::skip(try.propagate_to_unwrap, reason = "private-test-util helper invoked only with valid loopback test fixtures")]
-    let stream = TokioConnector::new(options).execute(input).await?;
-    Ok(PrivateConnectedSocket {
-        stream: stream.into_inner(),
-    })
-}
-
 /// Widens a socket buffer size for hyper's `usize`-typed setters.
 #[inline]
 fn widen_socket_buffer_size(size: u32) -> usize {
@@ -395,6 +363,7 @@ mod tests {
     use future_assert::FutureTestExt as _;
     use http::StatusCode;
     use http_extensions::FakeHandler;
+    use layered::Service as _;
     use observed::{Sink, SinkId};
     use thread_aware::{Relocator, unaware};
     use tick::{Clock, ClockControl};
@@ -402,6 +371,24 @@ mod tests {
     use super::{HttpConnector, SocketOptions, TokioConnector, widen_socket_buffer_size};
 
     static_assertions::assert_impl_all!(super::TokioDeps: Default);
+
+    #[tokio::test]
+    #[cfg_attr(miri, ignore = "real loopback TCP sockets require unsupported OS access under Miri")]
+    async fn connected_socket_preserves_nodelay_and_accepts_all_options() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+
+        for nodelay in [false, true] {
+            let options = SocketOptions::default()
+                .receive_buffer_size(64 * 1024)
+                .send_buffer_size(64 * 1024)
+                .no_delay(nodelay);
+            let input = super::BaseUri::try_from(endpoint.as_str()).unwrap();
+            let socket = TokioConnector::new(options).execute(input).await.unwrap();
+
+            assert_eq!(socket.into_inner().nodelay().unwrap(), nodelay);
+        }
+    }
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and socket option forwarding")]

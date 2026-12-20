@@ -60,6 +60,19 @@ impl Listener {
         }
     }
 
+    /// Returns native Unix socket flags while preserving mock test boundaries.
+    #[cfg(all(test, unix))]
+    pub(super) fn socket_status_flags(&self) -> io::Result<libc::c_int> {
+        match self {
+            Self::System(inner) => inner.socket_status_flags(),
+            #[cfg(test)]
+            Self::Injected(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "mock listeners do not expose native socket flags",
+            )),
+        }
+    }
+
     pub(super) fn accept(&self) -> io::Result<Connection> {
         match self {
             Self::System(inner) => inner.accept().map(Connection::System),
@@ -90,6 +103,19 @@ impl Connection {
                 native_checkpoint(crate::io::IoOperation::Duplicate)?;
                 inner.try_clone().map(Self::Injected)
             }
+        }
+    }
+
+    /// Returns native Unix socket flags while preserving mock test boundaries.
+    #[cfg(all(test, unix))]
+    pub(super) fn socket_status_flags(&self) -> io::Result<libc::c_int> {
+        match self {
+            Self::System(inner) => inner.socket_status_flags(),
+            #[cfg(test)]
+            Self::Injected(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "mock connections do not expose native socket flags",
+            )),
         }
     }
 

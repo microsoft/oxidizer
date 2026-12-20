@@ -282,12 +282,7 @@ pub(crate) fn publish() {
     });
 }
 
-#[cfg(feature = "private-test-util")]
-#[expect(
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "the fatal-process fixture intentionally poisons a lock and terminates only through abort"
-)]
+#[cfg(test)]
 pub(crate) fn fatal_poisoned_publication_copy() -> ! {
     let metadata = Metadata::new();
     // SAFETY: This child process exclusively owns the metadata through termination.
@@ -301,12 +296,7 @@ pub(crate) fn fatal_poisoned_publication_copy() -> ! {
     std::process::exit(3)
 }
 
-#[cfg(feature = "private-test-util")]
-#[expect(
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "the fatal-process fixture intentionally poisons a lock and terminates only through abort"
-)]
+#[cfg(test)]
 pub(crate) fn fatal_poisoned_publisher() -> ! {
     // SAFETY: The process uses one immutable snmalloc backend for this isolated fatal fixture.
     const ALLOCATOR: crate::Rallocator<crate::backend::Snmalloc> = unsafe { crate::Rallocator::new(crate::backend::Snmalloc) };
@@ -332,7 +322,7 @@ pub(crate) fn fatal_poisoned_publisher() -> ! {
     std::process::exit(3)
 }
 
-#[cfg(feature = "private-test-util")]
+#[cfg(test)]
 pub(crate) fn fatal_generation_overflow() -> ! {
     next_generation(u64::MAX);
     std::process::exit(3)
@@ -557,41 +547,8 @@ mod tests {
         unsafe { System.dealloc(pointer.cast(), Layout::new::<Slot>()) };
     }
 
-    fn poison_slot(slot: &Slot) {
-        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = slot.value.lock().unwrap();
-            panic!("poison an exclusively owned publication slot");
-        }));
-        assert!(poisoned.is_err());
-        assert!(slot.value.is_poisoned());
-    }
-
     #[test]
-    fn poisoned_publication_copy_aborts_instead_of_reporting_empty_state() {
-        let metadata = Metadata::new();
-        // SAFETY: This metadata and its slot are owned by this test.
-        let slot = unsafe { metadata.slot() }.unwrap();
-        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = slot.value.lock().unwrap();
-            panic!("poison an exclusively owned publication slot");
-        }));
-        assert!(poisoned.is_err());
-        assert!(slot.value.is_poisoned());
-    }
-
-    #[test]
-    fn poisoned_publisher_aborts_instead_of_overwriting_failed_state() {
-        let slot = Slot {
-            round: AtomicU64::new(0),
-            generation: AtomicU64::new(0),
-            value: Mutex::new(None),
-        };
-        poison_slot(&slot);
-        assert!(slot.value.is_poisoned());
-    }
-
-    #[test]
-    fn generation_overflow_aborts_instead_of_reusing_a_lease_identity() {
+    fn next_generation_advances_to_max_boundary() {
         assert_eq!(next_generation(u64::MAX - 1), u64::MAX);
     }
 

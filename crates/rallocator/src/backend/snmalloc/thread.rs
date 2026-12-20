@@ -103,12 +103,7 @@ fn lock_pool() -> MutexGuard<'static, Pool> {
     }
 }
 
-#[cfg(feature = "private-test-util")]
-#[expect(
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "the fatal-process fixture intentionally poisons the isolated child pool"
-)]
+#[cfg(test)]
 pub(crate) fn fatal_poisoned_pool() -> ! {
     let poisoned = std::panic::catch_unwind(|| {
         let _guard = POOL.lock().unwrap();
@@ -561,23 +556,6 @@ mod tests {
         assert_eq!(observed.generation, row.generation);
         assert_eq!(observed.round, 77);
         assert_eq!(observed.captured_nanos, 123_456);
-    }
-
-    #[test]
-    fn poisoned_pool_aborts_before_lending_an_owner() {
-        let mutex = Mutex::new(Pool {
-            free: 0,
-            back: 0,
-            metadata: None,
-            all: 0,
-            count: 0,
-        });
-        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = mutex.lock().unwrap();
-            panic!("poison the exclusively locked empty pool");
-        }));
-        assert!(poisoned.is_err());
-        assert!(mutex.is_poisoned());
     }
 
     #[test]

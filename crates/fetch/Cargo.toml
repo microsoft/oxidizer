@@ -78,7 +78,6 @@ rustls = [
 native-tls = ["dep:native-tls", "fetch_hyper?/native-tls", "fetch_tls/native-tls"]
 json = ["http_extensions/json"]
 test-util = ["tick/test-util", "http_extensions/test-util"]
-private-test-util = ["tokio"]
 compression-gzip = ["dep:compressors", "dep:http_compression", "http_compression/gzip"]
 # HTTP `deflate` is zlib-wrapped DEFLATE, which is `compressors/zlib`.
 compression-deflate = ["dep:compressors", "dep:http_compression", "http_compression/deflate"]
@@ -332,10 +331,6 @@ required-features = ["tokio", "rustls", "test-util"]
 [[test]]
 name = "memory_fake"
 required-features = ["test-util"]
-
-[[test]]
-name = "tokio_socket_options"
-required-features = ["tokio", "rustls", "private-test-util"]
 
 [[test]]
 name = "uri_handling"
