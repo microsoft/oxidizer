@@ -20,14 +20,24 @@ impl<'ast> syn::visit::Visit<'ast> for RedactionBounds {
                 let syn::WherePredicate::Type(bound) = predicate else {
                     continue;
                 };
-                if matches!(&bound.bounded_ty, syn::Type::Tuple(_))
-                    && bound.bounds.iter().any(|bound| {
-                        let syn::TypeParamBound::Trait(bound) = bound else {
-                            return false;
-                        };
-                        bound.path.segments.last().is_some_and(|segment| segment.ident == "RedactedDisplay")
-                    })
-                {
+                if matches!(
+                    &bound.bounded_ty,
+                    syn::Type::Tuple(tuple)
+                        if tuple.elems.len() == 2
+                            && matches!(
+                                &tuple.elems[0],
+                                syn::Type::Path(path) if path.qself.is_none() && path.path.is_ident("T")
+                            )
+                            && matches!(
+                                &tuple.elems[1],
+                                syn::Type::Path(path) if path.qself.is_none() && path.path.is_ident("u32")
+                            )
+                ) && bound.bounds.iter().any(|bound| {
+                    let syn::TypeParamBound::Trait(bound) = bound else {
+                        return false;
+                    };
+                    bound.path.segments.last().is_some_and(|segment| segment.ident == "RedactedDisplay")
+                }) {
                     self.tuple_redacted = true;
                 }
             }

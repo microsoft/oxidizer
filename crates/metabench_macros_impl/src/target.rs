@@ -513,16 +513,18 @@ mod tests {
             })
     }
 
-    fn probe_group(file: &syn::File) -> &syn::ExprStruct {
+    fn probe_groups(file: &syn::File) -> Vec<&syn::ExprStruct> {
         file.items
             .iter()
-            .find_map(|item| {
+            .flat_map(|item| {
                 let syn::Item::Const(item) = item else {
-                    return None;
+                    return Vec::new();
                 };
-                struct_items(&item.expr).find(|value| value.path.segments.last().unwrap().ident == "ProbeGroup")
+                struct_items(&item.expr)
+                    .filter(|value| value.path.segments.last().unwrap().ident == "ProbeGroup")
+                    .collect()
             })
-            .expect("target expansion must register a probe group")
+            .collect()
     }
 
     /// Finds macro bodies at every nested module level in an expansion.
@@ -540,6 +542,68 @@ mod tests {
             }
         }
         tokens
+    }
+
+    /// Verifies that one probe entry uses the generated items for its benchmark and group.
+    fn assert_probe_benchmark(group: &syn::ExprStruct, benchmark: &syn::ExprStruct, identity: &str, group_name: &str) {
+        let syn::Expr::MethodCall(identity_call) = strip_reference(field(benchmark, "identity").unwrap()) else {
+            panic!("ProbeBenchmark.identity must be a method call");
+        };
+        assert!(matches!(
+            &*identity_call.receiver,
+            syn::Expr::Path(path) if path.path.is_ident(identity)
+        ));
+        assert_eq!(identity_call.method, "__in_gungraun_group");
+
+        let syn::Expr::Path(cases_path) = strip_reference(field(benchmark, "cases").unwrap()) else {
+            panic!("ProbeBenchmark.cases must be a generated path");
+        };
+        let expected_probe = super::support_ident("probe", identity);
+        let expected_adapter = super::native_ident("benchmark", identity);
+        assert_eq!(
+            cases_path
+                .path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect::<Vec<_>>(),
+            [expected_probe.to_string(), expected_adapter.to_string(), "__BENCHES".to_string()],
+            "ProbeBenchmark cases must come from its own benchmark adapter"
+        );
+
+        let syn::Expr::Path(setup_path) = strip_reference(field(group, "setup").unwrap()) else {
+            panic!("ProbeGroup.setup must be a callback path");
+        };
+        let syn::Expr::Path(teardown_path) = strip_reference(field(group, "teardown").unwrap()) else {
+            panic!("ProbeGroup.teardown must be a callback path");
+        };
+        let expected_group = super::native_ident("group", group_name);
+        assert_eq!(
+            setup_path
+                .path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect::<Vec<_>>(),
+            [expected_group.to_string(), "__run_setup".to_string()]
+        );
+        assert_eq!(
+            teardown_path
+                .path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect::<Vec<_>>(),
+            [expected_group.to_string(), "__run_teardown".to_string()],
+            "ProbeGroup setup and teardown must target the benchmark's generated group"
+        );
+    }
+
+    /// Verifies the only benchmark in a probe group.
+    fn assert_single_probe_group(group: &syn::ExprStruct, identity: &str, group_name: &str) {
+        let benchmarks = struct_items(field(group, "benchmarks").unwrap()).collect::<Vec<_>>();
+        assert_eq!(benchmarks.len(), 1);
+        assert_probe_benchmark(group, benchmarks[0], identity, group_name);
     }
 
     #[test]
@@ -716,27 +780,11 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let group = probe_group(&parsed);
-        let benchmarks = struct_items(field(group, "benchmarks").unwrap()).collect::<Vec<_>>();
-        assert_eq!(benchmarks.len(), 1);
-        assert!(matches!(field(benchmarks[0], "identity").unwrap(), syn::Expr::MethodCall(_)));
-        assert!(matches!(
-            strip_reference(field(benchmarks[0], "cases").unwrap()),
-            syn::Expr::Field(_) | syn::Expr::Path(_)
-        ));
-        let syn::Expr::Path(setup_path) = strip_reference(field(group, "setup").unwrap()) else {
-            panic!("ProbeGroup.setup must be a callback path");
-        };
-        let syn::Expr::Path(teardown_path) = strip_reference(field(group, "teardown").unwrap()) else {
-            panic!("ProbeGroup.teardown must be a callback path");
-        };
-        assert_eq!(setup_path.path.segments.last().unwrap().ident, "__run_setup");
-        assert_eq!(teardown_path.path.segments.last().unwrap().ident, "__run_teardown");
-        assert_eq!(
-            setup_path.path.segments.first().unwrap().ident,
-            teardown_path.path.segments.first().unwrap().ident,
-            "ProbeGroup setup and teardown must target the same generated group"
-        );
+        let groups = probe_groups(&parsed);
+        assert_eq!(groups.len(), 2);
+        for (group, identity) in groups.iter().zip(["ONE", "TWO"]) {
+            assert_single_probe_group(group, identity, identity);
+        }
 
         let configured = expand_tokens(quote! {
             criterion = {
@@ -762,6 +810,13 @@ mod tests {
         })
         .unwrap();
         let configured_file = syn::parse2::<syn::File>(configured.clone()).unwrap();
+        let configured_group = probe_groups(&configured_file);
+        assert_eq!(configured_group.len(), 1);
+        let configured_benchmarks = struct_items(field(configured_group[0], "benchmarks").unwrap()).collect::<Vec<_>>();
+        assert_eq!(configured_benchmarks.len(), 2);
+        for (benchmark, identity) in configured_benchmarks.iter().zip(["ONE", "TWO"]) {
+            assert_probe_benchmark(configured_group[0], benchmark, identity, "GROUP");
+        }
         assert!(
             macro_tokens(&configured_file.items)
                 .into_iter()
