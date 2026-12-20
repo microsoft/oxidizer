@@ -1,24 +1,43 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Compare Enactor, Actix, Kameo, and xtra on one worker thread per runtime.
+//! These benchmarks time counter updates in Enactor, Actix, Kameo, and xtra.
+//! Timings include scheduling and channel costs. Use them to compare each
+//! framework and runtime together, not to rank the frameworks in isolation.
 //!
-//! Run `cargo bench -p enactor_benches --bench enactor_frameworks`.
+//! # What we measure
 //!
-//! `request_reply` measures the time to increment a counter and receive the new total.
-//! `batch` measures how many increments the actor handles per second. The sender
-//! requests the total on the last of 64 increments and waits before the next batch.
-//! Each mailbox holds 64 messages.
+//! One sender and one counter share a worker thread. Each mailbox holds 64 messages.
+//! In `request_reply`, the sender waits for the new total after each increment.
+//! In `batch`, it sends 63 increments without waiting, then asks for the total
+//! on the 64th. Criterion reports time per batch and increments per second.
 //!
-//! The measurements include scheduling but exclude startup, the first request, and shutdown.
-//! Enactor uses Arty. Kameo uses Tokio. Actix uses local tasks on Tokio.
+//! The sender checks each total before the next iteration. We time this check
+//! but exclude startup, an initial request that adds zero, and shutdown.
+//! In `enactor_with_timer`, one timer stays pending throughout the sample.
 //!
-//! To measure the effect of scheduling, compare the same workload across runtimes.
-//! The `plain_*` cases use Enactor's message type, bounded channel, and reply channel without the actor loop.
-//! The `xtra_*` cases run the same xtra actor on each runtime.
-//! For one-way messages, xtra queues the message and the sender discards the reply handle.
+//! # How to compare revisions
 //!
-//! Compare `enactor` with `plain_arty` to estimate the cost of Enactor's actor loop and request API.
-//! Compare `enactor` with `enactor_with_timer` to measure the cost of keeping one timer active.
-//! The timer starts before measurement and does not expire during the sample.
-//! Actix and Kameo use different channels, so their differences from the plain task also include channel costs.
+//! ```sh
+//! cargo bench -p enactor_benches --bench enactor_frameworks -- --sample-size 30 --warm-up-time 1 --measurement-time 2
+//! ```
+//!
+//! Use the same benchmark code, machine, and toolchain for both revisions.
+//! Alternate between revisions until you have three runs of each.
+//! Append `--save-baseline old1` to the command and change the name for each run.
+//! For each case, read `median.point_estimate` from each run's `estimates.json`
+//! under `target/criterion`. Report the median of the three values per revision
+//! and note any large differences between runs.
+//!
+//! # How to compare frameworks
+//!
+//! Enactor runs on Arty, Kameo on Tokio, and Actix on local Tokio tasks.
+//! `plain_arty` uses Enactor's channels without the actor loop. To see how the
+//! runtime affects the same code, compare the `plain_*` cases or the `xtra_*` cases.
+//!
+//! In xtra, the sender gives the first 63 increments higher priority so the
+//! final request cannot overtake them. The batch time includes that work and
+//! the cost of discarding the 63 reply handles.
+//!
+//! These single-worker results do not predict application throughput with
+//! multiple senders or messages between threads.
