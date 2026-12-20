@@ -4,6 +4,7 @@
 use std::any::Any;
 use std::cell::{Cell, OnceCell, UnsafeCell};
 use std::fmt::Debug;
+use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
@@ -453,15 +454,34 @@ pub trait TaskCompletion<R>: Debug + 'static {
     fn cancelled(self, cause: ShutdownCause);
 }
 
-#[pin_project(PinnedDrop)]
-struct FutureStorage<F> {
-    #[pin]
-    inner: Option<F>,
+/// Handles panics from future destructors that escape normal task retirement.
+trait UnhandledPanicHandler {
+    fn on_unhandled_panic(panic: TaskPanicPayload) -> !;
 }
 
-impl<F> FutureStorage<F> {
+/// Terminates the process when a future panic escapes normal cleanup.
+struct ProcessAbortPanicHandler;
+
+impl UnhandledPanicHandler for ProcessAbortPanicHandler {
+    #[cfg_attr(coverage_nightly, coverage(off))] // The production fallback terminates the process.
+    fn on_unhandled_panic(panic: TaskPanicPayload) -> ! {
+        on_unhandled_task_panic(panic);
+    }
+}
+
+#[pin_project(PinnedDrop)]
+struct FutureStorage<F, H: UnhandledPanicHandler = ProcessAbortPanicHandler> {
+    #[pin]
+    inner: Option<F>,
+    _handler: PhantomData<H>,
+}
+
+impl<F, H: UnhandledPanicHandler> FutureStorage<F, H> {
     fn new(inner: F) -> Self {
-        Self { inner: Some(inner) }
+        Self {
+            inner: Some(inner),
+            _handler: PhantomData,
+        }
     }
 
     fn destroy_pinned(self: Pin<&mut Self>) -> Result<(), TaskPanicPayload> {
@@ -474,7 +494,7 @@ impl<F> FutureStorage<F> {
     }
 }
 
-impl<F: Future> FutureStorage<F> {
+impl<F: Future, H: UnhandledPanicHandler> FutureStorage<F, H> {
     fn poll_observed<I>(
         mut self: Pin<&mut Self>,
         observer: &mut I,
@@ -509,11 +529,10 @@ impl<F: Future> FutureStorage<F> {
 }
 
 #[pinned_drop]
-impl<F> PinnedDrop for FutureStorage<F> {
-    #[cfg_attr(coverage_nightly, coverage(off))] // The production fallback terminates the process.
+impl<F, H: UnhandledPanicHandler> PinnedDrop for FutureStorage<F, H> {
     fn drop(self: Pin<&mut Self>) {
         if let Err(panic) = self.destroy_pinned() {
-            on_unhandled_task_panic(panic);
+            H::on_unhandled_panic(panic);
         }
     }
 }
@@ -571,6 +590,25 @@ mod tests {
 
     use super::*;
     use crate::monitoring::Monitored;
+
+    thread_local! {
+        static REPORTED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Records future-destructor panics without terminating the test.
+    struct RecordingPanicHandler;
+
+    impl UnhandledPanicHandler for RecordingPanicHandler {
+        fn on_unhandled_panic(panic: TaskPanicPayload) -> ! {
+            on_unhandled_task_panic_with(
+                &panic,
+                |payload| {
+                    REPORTED.set(payload.downcast_ref::<&str>() == Some(&"future destructor panic"));
+                },
+                || panic!("abort requested"),
+            )
+        }
+    }
 
     #[test]
     fn unmonitored_task_storage_excludes_monitoring_state() {
@@ -671,7 +709,9 @@ mod tests {
     fn future_storage_destroys_the_future_exactly_once() {
         let drops = Arc::new(AtomicUsize::new(0));
         {
-            let mut storage = pin!(FutureStorage::new(DropCountingFuture(Arc::clone(&drops))));
+            let mut storage = pin!(FutureStorage::<_, ProcessAbortPanicHandler>::new(DropCountingFuture(Arc::clone(
+                &drops
+            ))));
 
             storage.as_mut().destroy_pinned().unwrap();
             storage.as_mut().destroy_pinned().unwrap();
@@ -702,7 +742,9 @@ mod tests {
         for completes in [false, true] {
             let drops = Arc::new(AtomicUsize::new(0));
             {
-                let mut storage = pin!(FutureStorage::new(PanickingDropFuture(Arc::clone(&drops))));
+                let mut storage = pin!(FutureStorage::<_, ProcessAbortPanicHandler>::new(PanickingDropFuture(Arc::clone(
+                    &drops
+                ))));
                 if completes {
                     storage
                         .as_mut()
@@ -717,20 +759,17 @@ mod tests {
             assert_eq!(drops.load(Ordering::Relaxed), 1);
         }
 
-        let reported = Cell::new(false);
-        let panic: TaskPanicPayload = Box::new("future destructor panic");
+        let drops = Arc::new(AtomicUsize::new(0));
+        REPORTED.set(false);
         let aborted = catch_unwind(AssertUnwindSafe(|| {
-            on_unhandled_task_panic_with(
-                &panic,
-                |panic| {
-                    reported.set(panic.downcast_ref::<&str>() == Some(&"future destructor panic"));
-                },
-                || panic!("abort requested"),
-            )
+            let _storage = pin!(FutureStorage::<_, RecordingPanicHandler>::new(PanickingDropFuture(Arc::clone(
+                &drops
+            ))));
         }))
         .unwrap_err();
 
-        assert!(reported.get());
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert!(REPORTED.get());
         assert_eq!(aborted.downcast_ref::<&str>(), Some(&"abort requested"));
     }
 
