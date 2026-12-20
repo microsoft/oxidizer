@@ -3,6 +3,8 @@
 
 //! Public derive entrypoint oracles for complete generated visitors.
 
+use std::collections::{HashMap, HashSet};
+
 use multitude_macros_impl::derive_deserialize_in;
 use proc_macro2::TokenStream;
 use quote::{ToTokens as _, quote};
@@ -26,33 +28,46 @@ impl<'ast> syn::visit::Visit<'ast> for StringArms {
 
 #[derive(Default)]
 /// Records methods implemented by generated deserialization visitors.
-struct VisitorDefinitions(Vec<String>);
+struct VisitorDefinitions(HashMap<String, HashSet<String>>);
 
 impl<'ast> syn::visit::Visit<'ast> for VisitorDefinitions {
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
         if i.trait_
             .as_ref()
             .is_some_and(|(path, _)| path.segments.last().is_some_and(|segment| segment.ident == "Visitor"))
+            && let syn::Type::Path(visitor_type) = &*i.self_ty
+            && let Some(visitor_type) = visitor_type.path.segments.last()
         {
-            self.0.extend(i.items.iter().filter_map(|item| {
-                let syn::ImplItem::Fn(method) = item else {
-                    return None;
-                };
-                Some(method.sig.ident.to_string())
-            }));
+            self.0
+                .entry(visitor_type.ident.to_string())
+                .or_default()
+                .extend(i.items.iter().filter_map(|item| {
+                    let syn::ImplItem::Fn(method) = item else {
+                        return None;
+                    };
+                    Some(method.sig.ident.to_string())
+                }));
         }
         syn::visit::visit_item_impl(self, i);
     }
 }
 
 fn is_ok_call(value: &syn::Expr) -> bool {
+    ok_variant(value).is_some()
+}
+
+fn ok_variant(value: &syn::Expr) -> Option<&syn::Ident> {
     let syn::Expr::Call(call) = value else {
-        return false;
+        return None;
     };
     let syn::Expr::Path(path) = &*call.func else {
-        return false;
+        return None;
     };
-    path.path.segments.last().is_some_and(|segment| segment.ident == "Ok") && matches!(call.args.first(), Some(syn::Expr::Path(_)))
+    path.path.segments.last().filter(|segment| segment.ident == "Ok")?;
+    let syn::Expr::Path(value) = call.args.first()? else {
+        return None;
+    };
+    value.path.segments.last().map(|segment| &segment.ident)
 }
 
 #[test]
@@ -298,41 +313,93 @@ fn public_enum_retains_payload_visitor_definitions_and_deserializer_name_lists()
     let mut arms = StringArms::default();
     arms.visit_file(&parsed);
     let named = arms.0.iter().find(|(name, _)| name == "Named").unwrap();
-    assert!(is_ok_call(&named.1));
+    let named_variant = ok_variant(&named.1).unwrap();
+
+    let mut enum_arms = EnumArms::default();
+    enum_arms.visit_file(&parsed);
+    let named_arm = enum_arms
+        .0
+        .iter()
+        .find(|arm| path_pattern_last_ident(&arm.pat).is_some_and(|ident| ident == named_variant))
+        .unwrap();
+    let mut named_calls = Calls::default();
+    named_calls.visit_expr(&named_arm.body);
+    let named_call = named_calls
+        .0
+        .iter()
+        .find(|call| call.function == "struct_variant")
+        .expect("the Named discriminator must select its struct payload visitor");
+    assert_eq!(string_array(named_call.arguments.get(1)), ["x", "old_x"]);
 
     let mut visitor_definitions = VisitorDefinitions::default();
     visitor_definitions.visit_file(&parsed);
-    for method in ["visit_enum", "visit_map", "visit_seq"] {
-        assert!(
-            visitor_definitions.0.iter().any(|candidate| candidate == method),
-            "the generated visitors must provide {method}"
-        );
-    }
-
     let mut calls = Calls::default();
     calls.visit_file(&parsed);
+    let enum_call = calls.0.iter().find(|call| call.function == "deserialize_enum").unwrap();
+    let enum_visitor = struct_expression_type(enum_call.arguments.get(3)).unwrap();
+    let enum_visitor_name = enum_visitor.to_string();
     assert!(
-        calls
+        visitor_definitions
             .0
-            .iter()
-            .any(|call| call.function == "struct_variant" && string_array(call.arguments.get(1)) == ["x", "old_x"])
+            .get(&enum_visitor_name)
+            .is_some_and(|methods| methods.contains("visit_enum")),
+        "the main enum visitor must provide visit_enum"
     );
+    let struct_visitor = struct_expression_type(named_call.arguments.get(2)).unwrap();
+    let struct_visitor_name = struct_visitor.to_string();
+    let struct_methods = visitor_definitions.0.get(&struct_visitor_name).unwrap();
+    assert!(struct_methods.contains("visit_map"));
+    assert!(struct_methods.contains("visit_seq"));
+
+    assert_eq!(string_array(enum_call.arguments.get(2)), ["Named", "Pair", "Unit"]);
+    let tuple_call = calls
+        .0
+        .iter()
+        .find(|call| {
+            call.function == "tuple_variant"
+                && matches!(
+                    call.arguments.get(1),
+                    Some(syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Int(value),
+                        ..
+                    })) if value.base10_parse::<usize>().unwrap() == 2
+                )
+        })
+        .unwrap();
+    let tuple_visitor = struct_expression_type(tuple_call.arguments.get(2)).unwrap();
+    assert_ne!(tuple_visitor, struct_visitor);
+    let tuple_visitor_name = tuple_visitor.to_string();
     assert!(
-        calls
+        visitor_definitions
             .0
-            .iter()
-            .any(|call| call.function == "deserialize_enum" && string_array(call.arguments.get(2)) == ["Named", "Pair", "Unit"])
+            .get(&tuple_visitor_name)
+            .is_some_and(|methods| methods.contains("visit_seq"))
     );
-    assert!(calls.0.iter().any(|call| {
-        call.function == "tuple_variant"
-            && matches!(
-                call.arguments.get(1),
-                Some(syn::Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Int(value),
-                    ..
-                })) if value.base10_parse::<usize>().unwrap() == 2
-            )
-    }));
+}
+
+#[derive(Default)]
+/// Records match arms so discriminator routing can be checked structurally.
+struct EnumArms(Vec<syn::Arm>);
+
+impl<'ast> syn::visit::Visit<'ast> for EnumArms {
+    fn visit_arm(&mut self, i: &'ast syn::Arm) {
+        self.0.push(i.clone());
+        syn::visit::visit_arm(self, i);
+    }
+}
+
+fn path_pattern_last_ident(pattern: &syn::Pat) -> Option<&syn::Ident> {
+    let syn::Pat::Path(path) = pattern else {
+        return None;
+    };
+    path.path.segments.last().map(|segment| &segment.ident)
+}
+
+fn struct_expression_type(expression: Option<&syn::Expr>) -> Option<&syn::Ident> {
+    let syn::Expr::Struct(value) = expression? else {
+        return None;
+    };
+    Some(&value.path.segments.last()?.ident)
 }
 
 #[derive(Default)]

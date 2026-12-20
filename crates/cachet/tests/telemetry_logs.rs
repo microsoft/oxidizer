@@ -46,24 +46,38 @@ mod telemetry_attributes {
     fn assert_event_and_operation(capture: &Capture, event: &str, operation: &str) {
         let output = capture.output();
         let lines = output.lines().collect::<Vec<_>>();
+        let event_field = format!("{FIELD_EVENT}=\"{event}\"");
         let tier = lines
             .iter()
             .copied()
-            .find(|line| line.contains(&format!("{FIELD_EVENT}=\"{event}\"")))
+            .find(|line| line.split_whitespace().any(|field| field == event_field))
             .unwrap_or_else(|| panic!("missing tier event {event} in:\n{output}"));
-        assert!(tier.contains(FIELD_NAME));
-        assert!(tier.contains(FIELD_DURATION_NS));
-        assert!(!tier.contains(FIELD_OPERATION));
+        let tier_fields = tier.split_whitespace().collect::<Vec<_>>();
+        assert!(tier_fields.contains(&event_field.as_str()), "{tier}");
+        let name_field = format!("{FIELD_NAME}=\"behavioral-telemetry\"");
+        let duration_field = format!("{FIELD_DURATION_NS}=0");
+        assert!(tier_fields.contains(&name_field.as_str()), "{tier}");
+        assert!(tier_fields.contains(&duration_field.as_str()), "{tier}");
+        let operation_prefix = format!("{FIELD_OPERATION}=");
+        assert!(!tier_fields.iter().any(|field| field.starts_with(&operation_prefix)), "{tier}");
 
+        let operation_field = format!("{FIELD_OPERATION}=\"{operation}\"");
         let completion = lines
             .iter()
             .copied()
-            .find(|line| line.contains(&format!("{FIELD_OPERATION}=\"{operation}\"")))
+            .find(|line| line.split_whitespace().any(|field| field == operation_field))
             .unwrap_or_else(|| panic!("missing operation {operation} in:\n{output}"));
-        assert!(completion.contains(FIELD_NAME));
-        assert!(completion.contains(FIELD_DURATION_NS));
-        assert!(completion.contains(FIELD_COALESCED));
-        assert!(!completion.contains(FIELD_EVENT));
+        let completion_fields = completion.split_whitespace().collect::<Vec<_>>();
+        assert!(completion_fields.contains(&operation_field.as_str()), "{completion}");
+        assert!(completion_fields.contains(&name_field.as_str()), "{completion}");
+        assert!(completion_fields.contains(&duration_field.as_str()), "{completion}");
+        let coalesced_field = format!("{FIELD_COALESCED}=false");
+        assert!(completion_fields.contains(&coalesced_field.as_str()), "{completion}");
+        let event_prefix = format!("{FIELD_EVENT}=");
+        assert!(
+            !completion_fields.iter().any(|field| field.starts_with(&event_prefix)),
+            "{completion}"
+        );
     }
 }
 

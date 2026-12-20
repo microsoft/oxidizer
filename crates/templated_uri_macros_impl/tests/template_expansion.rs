@@ -64,8 +64,13 @@ impl<'ast> syn::visit::Visit<'ast> for GeneratedExpressions {
 #[expect(clippy::unwrap_used, reason = "test fixtures fail fast when macro output is not valid Rust")]
 fn generated_expressions(tokens: TokenStream) -> GeneratedExpressions {
     let file: syn::File = syn::parse2(tokens).unwrap();
+    generated_expressions_from_file(&file)
+}
+
+/// Collects generated expressions from already-parsed macro output.
+fn generated_expressions_from_file(file: &syn::File) -> GeneratedExpressions {
     let mut expressions = GeneratedExpressions::default();
-    expressions.visit_file(&file);
+    expressions.visit_file(file);
     expressions
 }
 
@@ -76,13 +81,6 @@ fn call_name(call: &syn::ExprCall) -> Option<&syn::Ident> {
     path.path.segments.last().map(|segment| &segment.ident)
 }
 
-fn is_single_segment_path(value: &syn::Expr) -> bool {
-    matches!(
-        value,
-        syn::Expr::Path(path) if path.qself.is_none() && path.path.segments.len() == 1
-    )
-}
-
 /// Reports whether an expression is a single-segment path with the expected identifier.
 fn is_path_named(value: &syn::Expr, name: &str) -> bool {
     matches!(
@@ -91,6 +89,17 @@ fn is_path_named(value: &syn::Expr, name: &str) -> bool {
             && path.path.segments.len() == 1
             && path.path.segments[0].ident == name
     )
+}
+
+/// Extracts the identifier from a local single-segment path.
+fn single_segment_path_ident(value: &syn::Expr) -> Option<&syn::Ident> {
+    let syn::Expr::Path(path) = value else {
+        return None;
+    };
+    if path.qself.is_some() || path.path.segments.len() != 1 {
+        return None;
+    }
+    Some(&path.path.segments[0].ident)
 }
 
 /// Reports whether an expression reads the named field from the rendered receiver.
@@ -115,6 +124,39 @@ fn block_expressions(block: &syn::Block) -> GeneratedExpressions {
     let mut expressions = GeneratedExpressions::default();
     expressions.visit_block(block);
     expressions
+}
+
+/// Extracts the output parameter from the generated `render_into` method.
+fn render_into_output_parameter(file: &syn::File) -> &syn::Ident {
+    file.items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(item) => Some(item),
+            _ => None,
+        })
+        .flat_map(|item| &item.items)
+        .find_map(|item| {
+            let syn::ImplItem::Fn(method) = item else {
+                return None;
+            };
+            if method.sig.ident != "render_into" {
+                return None;
+            }
+
+            let mut inputs = method.sig.inputs.iter();
+            if !matches!(inputs.next(), Some(syn::FnArg::Receiver(_))) {
+                return None;
+            }
+
+            let Some(syn::FnArg::Typed(output)) = inputs.next() else {
+                return None;
+            };
+            let syn::Pat::Ident(output) = &*output.pat else {
+                return None;
+            };
+            Some(&output.ident)
+        })
+        .expect("the generated expansion must define render_into with an output parameter")
 }
 
 #[test]
@@ -361,7 +403,9 @@ fn required_reference_and_optional_raw_receivers() {
             }
         ),
     );
-    let expressions = generated_expressions(output);
+    let file = syn::parse2::<syn::File>(output).unwrap();
+    let output_parameter = render_into_output_parameter(&file);
+    let expressions = generated_expressions_from_file(&file);
     let escape = expressions
         .calls
         .iter()
@@ -373,15 +417,62 @@ fn required_reference_and_optional_raw_receivers() {
             Some(Expr::Field(field))
                 if matches!(&*field.base, Expr::Path(path) if path.path.is_ident("self"))
                     && matches!(&field.member, Member::Named(name) if name == "a")
-        ) && call.args.get(1).is_some_and(is_single_segment_path)
+        ) && call
+            .args
+            .get(1)
+            .and_then(single_segment_path_ident)
+            .is_some_and(|identifier| identifier == output_parameter)
     }));
-    let raw = expressions
-        .calls
+    assert!(escape.iter().all(|call| {
+        call.args
+            .get(1)
+            .and_then(single_segment_path_ident)
+            .is_some_and(|identifier| identifier == output_parameter)
+    }));
+    let (binding, raw) = expressions
+        .ifs
         .iter()
-        .find(|call| call_name(call).is_some_and(|name| name == "raw_into"))
-        .unwrap();
-    assert!(raw.args.first().is_some_and(is_single_segment_path));
-    assert!(raw.args.get(1).is_some_and(is_single_segment_path));
+        .find_map(|expression| {
+            let syn::Expr::Let(condition) = &*expression.cond else {
+                return None;
+            };
+            if !is_self_field(&condition.expr, "b") {
+                return None;
+            }
+            let syn::Pat::TupleStruct(pattern) = &*condition.pat else {
+                return None;
+            };
+            if pattern.path.segments.last().is_none_or(|segment| segment.ident != "Some") {
+                return None;
+            }
+            let [syn::Pat::Ident(binding)] = pattern.elems.iter().collect::<Vec<_>>().as_slice() else {
+                return None;
+            };
+            let raw = block_expressions(&expression.then_branch)
+                .calls
+                .into_iter()
+                .find(|call| call_name(call).is_some_and(|name| name == "raw_into"));
+            raw.map(|raw| (binding.ident.clone(), raw))
+        })
+        .expect("the optional b branch must bind its value and render it raw");
+    assert!(
+        matches!(
+            raw.args.first(),
+            Some(Expr::Path(path)) if path.qself.is_none()
+                && path.path.segments.len() == 1
+                && path.path.segments[0].ident == binding
+        ),
+        "raw_into must receive the value bound by the self.b Some pattern"
+    );
+    let destination = raw
+        .args
+        .get(1)
+        .and_then(single_segment_path_ident)
+        .expect("raw_into must write to one generated output buffer identifier");
+    assert_eq!(
+        destination, output_parameter,
+        "raw_into must write to the render_into output parameter"
+    );
     assert!(escape.iter().all(|call| {
         !matches!(
             call.args.first(),
