@@ -100,6 +100,11 @@ impl<T> Sender<T> {
 }
 
 impl<T> Receiver<T> {
+    /// Checks for buffered values without locking the queue or registering a waiter.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Tries to receive a buffered value without waiting.
     ///
     /// # Errors

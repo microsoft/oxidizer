@@ -61,6 +61,7 @@ include = [
 [workspace.dependencies]
 
 # external dependencies
+actix = { version = "0.13.6", default-features = false }
 ahash = { version = "0.8.4", default-features = false }
 all_the_time = { version = "0.6.2", default-features = false }
 alloc_tracker = { version = "0.7.13", default-features = false }
@@ -179,6 +180,7 @@ internity_macros = { path = "crates/internity_macros", default-features = false,
 internity_macros_impl = { path = "crates/internity_macros_impl", default-features = false, version = "=0.3.4" }
 itoa = { version = "1.0.17", default-features = false }
 jiff = { version = "1.0.0", default-features = false }
+kameo = { version = "0.22.2", default-features = false }
 lasso = { version = "0.7.3", default-features = false }
 layered = { path = "crates/layered", default-features = false, version = "0.3.12" }
 libc = { version = "0.2.191", default-features = false }
@@ -327,6 +329,7 @@ widestring = { version = "1.2.1", default-features = false }
 windows = { version = "0.101.0", default-features = false }
 windows-sys = { version = "0.101.0", default-features = false }
 wiremock = { version = "0.6.5", default-features = false }
+xtra = { version = "0.6.0", default-features = false }
 xxhash-rust = { version = "0.8.15", default-features = false }
 zerocopy = { version = "0.8.26", default-features = false }
 zeroize = { version = "1.9.0", default-features = false }
