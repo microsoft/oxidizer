@@ -89,6 +89,22 @@ fn command(executable: &Path, report: &Path, target_directory: &Path, fail: bool
         .env("CARGO_TARGET_DIR", target_directory)
         .env("RUST_BACKTRACE", "0")
         .env("RUST_LIB_BACKTRACE", "0");
+    for name in [
+        "CRITERION_HOME",
+        "GUNGRAUN_HOME",
+        "METABENCH_INTERNAL_WORKER_MODE",
+        "METABENCH_INTERNAL_WORKER_TOKEN",
+        "BENCH_ENGINE",
+        "METABENCH_INTERNAL_PROBE_DISCOVERY",
+        "METABENCH_INTERNAL_PERF_CONTROL",
+        "METABENCH_INTERNAL_PERF_ACK",
+        "METABENCH_INTERNAL_VTUNE_RESULT_DIR",
+        "METABENCH_INTERNAL_ALLOCATION_IDENTITY",
+        "METABENCH_INTERNAL_ALLOCATION_ARTIFACT",
+        "CARGO_CRITERION_PORT",
+    ] {
+        command.env_remove(name);
+    }
     if fail {
         command.env(FAIL, "1");
     } else {
