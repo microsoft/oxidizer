@@ -52,10 +52,6 @@ impl<'ast> syn::visit::Visit<'ast> for VisitorDefinitions {
     }
 }
 
-fn is_ok_call(value: &syn::Expr) -> bool {
-    ok_variant(value).is_some()
-}
-
 fn ok_variant(value: &syn::Expr) -> Option<&syn::Ident> {
     let syn::Expr::Call(call) = value else {
         return None;
@@ -72,26 +68,107 @@ fn ok_variant(value: &syn::Expr) -> Option<&syn::Ident> {
 
 #[test]
 fn field_and_variant_identifiers_emit_string_arms_not_just_byte_string_arms() {
-    for input in [
+    let field_output = derive_deserialize_in(
         quote! {
             struct Packet {
                 #[serde(rename = "wire", alias = "legacy")]
                 value: u8,
             }
         },
+        &parse_quote!(::multitude::de),
+    );
+    let field_file = syn::parse2(field_output).unwrap();
+    let mut arms = StringArms::default();
+    arms.visit_file(&field_file);
+    assert_eq!(arms.0.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["wire", "legacy"]);
+    assert_eq!(arms.0[0].1.to_token_stream().to_string(), arms.0[1].1.to_token_stream().to_string());
+    let field_discriminator = ok_variant(&arms.0[0].1).expect("the wire name must select a field discriminator");
+    let field_arm = match_arm_for_discriminator(&field_file, "visit_map", field_discriminator)
+        .expect("generated visit_map must handle the field discriminator");
+    let mut field_calls = Calls::default();
+    field_calls.visit_expr(&field_arm.body);
+    assert!(
+        field_calls.0.iter().any(|call| call.function == "next_value_seed"),
+        "the field discriminator must route wire names to a value-consuming map arm"
+    );
+    assert!(
+        !field_arm.body.to_token_stream().to_string().contains("IgnoredAny"),
+        "the recognized field arm must not discard its value"
+    );
+
+    let variant_output = derive_deserialize_in(
         quote! {
             enum Packet {
                 #[serde(rename = "wire", alias = "legacy")]
                 Value,
             }
         },
-    ] {
-        let output = derive_deserialize_in(input, &parse_quote!(::multitude::de));
-        let mut arms = StringArms::default();
-        arms.visit_file(&syn::parse2(output).unwrap());
-        assert_eq!(arms.0.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["wire", "legacy"]);
-        assert!(arms.0.iter().all(|(_, body)| is_ok_call(body)));
-        assert_eq!(arms.0[0].1.to_token_stream().to_string(), arms.0[1].1.to_token_stream().to_string());
+        &parse_quote!(::multitude::de),
+    );
+    let variant_file = syn::parse2(variant_output).unwrap();
+    arms = StringArms::default();
+    arms.visit_file(&variant_file);
+    assert_eq!(arms.0.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["wire", "legacy"]);
+    assert_eq!(arms.0[0].1.to_token_stream().to_string(), arms.0[1].1.to_token_stream().to_string());
+    let variant_discriminator = ok_variant(&arms.0[0].1).expect("the wire name must select a variant discriminator");
+    let variant_arm = match_arm_for_discriminator(&variant_file, "visit_enum", variant_discriminator)
+        .expect("generated visit_enum must handle the variant discriminator");
+    let mut variant_calls = Calls::default();
+    variant_calls.visit_expr(&variant_arm.body);
+    assert!(
+        variant_calls.0.iter().any(|call| call.function == "unit_variant"),
+        "the variant discriminator must route wire names through the unit-variant visitor"
+    );
+    let mut paths = ExpressionPaths::default();
+    paths.visit_expr(&variant_arm.body);
+    assert!(
+        paths.0.iter().any(|path| {
+            let mut segments = path.segments.iter();
+            segments.next().is_some_and(|segment| segment.ident == "Packet")
+                && segments.next().is_some_and(|segment| segment.ident == "Value")
+                && segments.next().is_none()
+        }),
+        "the variant arm must construct Packet::Value"
+    );
+}
+
+/// Finds the arm in one generated visitor method selected by a discriminator.
+fn match_arm_for_discriminator(file: &syn::File, method_name: &str, discriminator: &syn::Ident) -> Option<syn::Arm> {
+    let mut finder = VisitorArmFinder {
+        method_name,
+        discriminator,
+        arm: None,
+    };
+    finder.visit_file(file);
+    finder.arm
+}
+
+/// Locates a discriminator arm in visitor methods nested inside generated const blocks.
+struct VisitorArmFinder<'a> {
+    method_name: &'a str,
+    discriminator: &'a syn::Ident,
+    arm: Option<syn::Arm>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for VisitorArmFinder<'_> {
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        if self.arm.is_none() {
+            for item in &i.items {
+                let syn::ImplItem::Fn(method) = item else {
+                    continue;
+                };
+                if method.sig.ident != self.method_name {
+                    continue;
+                }
+                let mut all_arms = EnumArms::default();
+                all_arms.visit_block(&method.block);
+                self.arm = all_arms
+                    .0
+                    .into_iter()
+                    .find(|arm| path_pattern_last_ident(&arm.pat).is_some_and(|ident| ident == self.discriminator));
+            }
+        }
+        syn::visit::visit_item_impl(self, i);
     }
 }
 
@@ -392,6 +469,17 @@ impl<'ast> syn::visit::Visit<'ast> for EnumArms {
     fn visit_arm(&mut self, i: &'ast syn::Arm) {
         self.0.push(i.clone());
         syn::visit::visit_arm(self, i);
+    }
+}
+
+#[derive(Default)]
+/// Records expression paths so generated construction can be checked structurally.
+struct ExpressionPaths(Vec<syn::Path>);
+
+impl<'ast> syn::visit::Visit<'ast> for ExpressionPaths {
+    fn visit_expr_path(&mut self, i: &'ast syn::ExprPath) {
+        self.0.push(i.path.clone());
+        syn::visit::visit_expr_path(self, i);
     }
 }
 
