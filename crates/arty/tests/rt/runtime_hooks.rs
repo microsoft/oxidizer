@@ -3,7 +3,6 @@
 
 //! Public runtime hook contracts.
 
-#![cfg(feature = "rt")]
 #![cfg(not(miri))]
 // pure safe hook observability contracts are covered natively and under cargo careful; arty::lib retains cross-thread ErasedHookFn (Sync) and ObserverSlot (Send) Miri tests.
 #![allow(clippy::panic, reason = "tests deliberately trigger panics")]

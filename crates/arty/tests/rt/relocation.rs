@@ -3,7 +3,6 @@
 
 //! Runtime-bound services retain coherent worker and pool associations.
 
-#![cfg(feature = "rt")]
 #![cfg(not(miri))] // pure safe ThreadAware relocation routing is covered natively and under cargo careful; arty core and arty_executor tests cover Miri.
 
 use std::sync::{Arc, Mutex, PoisonError};

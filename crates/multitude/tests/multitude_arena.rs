@@ -26,6 +26,35 @@
 use multitude::Arena;
 use multitude_testing as common;
 
+/// Test-only allocator that returns an address beyond the supported address range.
+///
+/// The arena must reject this synthetic allocation before any code dereferences it.
+#[derive(Clone, Copy, Default)]
+struct BadAddressAllocator;
+
+// SAFETY: The synthetic pointer is used only by the rejection regression tests below;
+// the arena rejects it before any consumer can dereference it or forward it for deallocation.
+unsafe impl allocator_api2::alloc::Allocator for BadAddressAllocator {
+    fn allocate(&self, layout: core::alloc::Layout) -> Result<core::ptr::NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+        let size = layout.size();
+        let align = layout.align();
+        if size == 0 || align == 0 {
+            return Err(allocator_api2::alloc::AllocError);
+        }
+
+        let target_end_floor = 1usize << (usize::BITS - 1);
+        let unaligned_start = target_end_floor.checked_sub(size).ok_or(allocator_api2::alloc::AllocError)?;
+        let mask = align - 1;
+        let start_addr = unaligned_start.checked_add(mask).ok_or(allocator_api2::alloc::AllocError)? & !mask;
+        // The arena observes the high-half address and rejects it before dereferencing the pointer.
+        let pointer = core::ptr::without_provenance_mut::<u8>(start_addr);
+        let pointer = core::ptr::NonNull::new(pointer).expect("the high address bit makes the synthetic address nonzero");
+        Ok(core::ptr::NonNull::slice_from_raw_parts(pointer, size))
+    }
+
+    unsafe fn deallocate(&self, _ptr: core::ptr::NonNull<u8>, _layout: core::alloc::Layout) {}
+}
+
 #[test]
 fn allocator_accessor() {
     let arena = Arena::new();
@@ -568,7 +597,7 @@ fn slice_iterator_destructor_panic_drops_initialized_elements() {
 // High-half addresses are rejected before pointer arithmetic.
 #[test]
 fn local_chunk_allocate_rejects_high_address_from_pathological_allocator() {
-    let arena = Arena::builder_in(common::BadAddressAllocator).build();
+    let arena = Arena::builder_in(BadAddressAllocator).build();
     let result = arena.try_alloc_with(|| 0_u64);
     assert!(result.is_err(), "high-address allocator must produce AllocError");
 }
@@ -576,7 +605,7 @@ fn local_chunk_allocate_rejects_high_address_from_pathological_allocator() {
 #[test]
 fn chunk_allocate_rejects_high_address_from_pathological_allocator() {
     use multitude::AllocError;
-    let arena = Arena::builder_in(common::BadAddressAllocator).build();
+    let arena = Arena::builder_in(BadAddressAllocator).build();
     let result: Result<multitude::Arc<u64, _>, AllocError> = arena.try_alloc_arc_with(|| 0_u64);
     assert!(result.is_err(), "high-address allocator must produce AllocError");
     assert!(result.unwrap_err().is_capacity_overflow());

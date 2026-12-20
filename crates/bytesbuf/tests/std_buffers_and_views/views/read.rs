@@ -8,6 +8,7 @@ use std::io::{BufRead, Read};
 use bytesbuf::BytesView;
 
 use crate::MEMORY;
+use crate::test_memory::TestMemory;
 
 #[test]
 fn smoke_test() {
@@ -37,8 +38,8 @@ fn smoke_test() {
 
 #[test]
 fn buf_read_fill_buf_and_consume() {
-    let memory = &*MEMORY;
-    let mut view = BytesView::copied_from_slice(b"Hello, world", memory);
+    let memory = TestMemory::new();
+    let mut view = BytesView::copied_from_slice(b"Hello, world", &memory);
 
     // fill_buf returns the first contiguous slice without consuming it.
     let buf = view.fill_buf().unwrap();

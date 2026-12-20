@@ -10,8 +10,8 @@ use std::thread::{park_timeout, spawn};
 use std::time::{Duration, Instant};
 
 use performables::sync::waker::AtomicWaker;
-use performables_testing::{edge_cases as support, waker as waker_support};
-use support::{DEADLINE, Task, join};
+use performables_testing::edge_cases::{DEADLINE, Task, join};
+use performables_testing::waker::clone_hook_waker;
 use testing::is_mutation_testing;
 
 #[test]
@@ -74,7 +74,7 @@ fn take_returns_the_waker_without_waking_it() {
 fn a_waker_may_wake_the_slot_from_its_clone() {
     let slot = Arc::new(AtomicWaker::new());
     let reentrant = Arc::clone(&slot);
-    let waker = waker_support::clone_hook_waker(move || reentrant.wake());
+    let waker = clone_hook_waker(move || reentrant.wake());
     slot.register(&waker);
     assert!(slot.take().is_some());
 }

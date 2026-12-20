@@ -3,7 +3,7 @@
 
 //! Registration serialization, role consistency, and nested registration.
 
-use super::*;
+use crate::io::*;
 
 #[test]
 fn options_failure_marks_context_unavailable_without_claiming_primary() {

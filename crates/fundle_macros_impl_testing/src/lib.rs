@@ -2,6 +2,11 @@
 // Licensed under the MIT License.
 
 //! Macro expansion fixtures for `fundle_macros_impl` integration tests.
+//!
+//! The exported macros resolve `fundle_macros_impl`, `syn`, `quote`, and
+//! `testing` in the invoking test. Expansion at the call site keeps this
+//! fixture dependency-free and avoids a reverse dependency on the crate under
+//! test.
 
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]

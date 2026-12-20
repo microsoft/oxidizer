@@ -3,9 +3,6 @@
 
 # Testing
 
-[![crate.io](https://img.shields.io/crates/v/testing.svg)](https://crates.io/crates/testing)
-[![docs.rs](https://docs.rs/testing/badge.svg)](https://docs.rs/testing)
-[![MSRV](https://img.shields.io/crates/msrv/testing)](https://crates.io/crates/testing)
 [![CI](https://github.com/microsoft/oxidizer/actions/workflows/anvil-pr.yml/badge.svg)](https://github.com/microsoft/oxidizer/actions/workflows/anvil-pr.yml)
 [![Coverage](https://codecov.io/gh/microsoft/oxidizer/graph/badge.svg?token=FCUG0EL5TI)](https://codecov.io/gh/microsoft/oxidizer)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/microsoft/oxidizer/blob/main/LICENSE)

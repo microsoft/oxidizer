@@ -3,7 +3,7 @@
 
 //! Scheduling, wake, lifetime, clock, and shutdown compatibility contracts.
 
-#![cfg(not(miri))] // high-level runtime compatibility contracts are covered natively and under cargo careful; arty::lib, spawning, panic, io, and arty_executor cover Miri.
+#![cfg(not(miri))] // high-level runtime compatibility contracts run natively and under cargo careful; arty::lib, rt_macros::spawning, rt_macros::panic, rt_io::io, and arty_executor retain Miri coverage.
 
 use std::error::Error as _;
 use std::future::poll_fn;

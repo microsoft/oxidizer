@@ -59,7 +59,9 @@ testing::init_tracing!();
 build, in which `#[cfg(test)]` items - including the crate-root initialization - are
 excluded. So the crate-root initialization never runs for them. Invoke the macro
 directly in each integration-test target root covered by the initialization rule.
-This includes nested roots such as `tests/io/main.rs` and explicit `[[test]]` paths:
+This includes nested roots such as
+`crates/observed_tracing/tests/integration/main.rs` and explicit `[[test]]`
+paths:
 
 ```rust
 testing::init_tracing!();

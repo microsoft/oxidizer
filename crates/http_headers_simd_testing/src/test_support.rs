@@ -1,25 +1,33 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-pub const BYTE_BOUNDARIES: &[u8] = b"\0\t\n\r\x1f !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~\x7f\x80\xff";
+pub(super) const BYTE_BOUNDARIES: &[u8] = b"\0\t\n\r\x1f !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~\x7f\x80\xff";
 const EXHAUSTIVE_BYTE_LANES: &[usize] = &[0, 15, 16, 31, 32];
 const EXTRA_SAMPLE_LANES: &[usize] = &[63, 64];
 
+/// Iterates bytes for one lane, using exhaustive native coverage.
+///
+/// Under Miri, this samples representative byte classes, while selected lane
+/// and length pairs retain exhaustive coverage through `probe_bytes`.
 pub fn lane_bytes(length: usize, lane: usize) -> impl Iterator<Item = u8> {
     probe_bytes(length, lane, reduce_miri_probes())
 }
 
+/// Iterates lanes, using exhaustive native coverage.
+///
+/// Under Miri, this samples representative transitions through
+/// `probe_lanes` rather than visiting every lane.
 pub fn lanes(length: usize) -> impl Iterator<Item = usize> {
     probe_lanes(length, reduce_miri_probes())
 }
 
 #[must_use]
-pub const fn reduce_miri_probes() -> bool {
+pub(super) const fn reduce_miri_probes() -> bool {
     cfg!(miri)
 }
 
-/// Selects every lane in full mode and representative SIMD transitions in reduced mode.
-pub fn probe_lanes(length: usize, reduced: bool) -> impl Iterator<Item = usize> {
+/// Selects every lane unless `reduced` requests representative transitions.
+pub(super) fn probe_lanes(length: usize, reduced: bool) -> impl Iterator<Item = usize> {
     // Keep the first and final lanes, both sides of one- and two-vector
     // boundaries, and the 64-byte boundary used by the longer overlap cases.
     let final_lane = length.saturating_sub(1);
@@ -27,7 +35,7 @@ pub fn probe_lanes(length: usize, reduced: bool) -> impl Iterator<Item = usize> 
         .filter(move |lane| !reduced || *lane == final_lane || EXHAUSTIVE_BYTE_LANES.contains(lane) || EXTRA_SAMPLE_LANES.contains(lane))
 }
 
-pub fn probe_bytes(length: usize, lane: usize, reduced: bool) -> impl Iterator<Item = u8> {
+pub(super) fn probe_bytes(length: usize, lane: usize, reduced: bool) -> impl Iterator<Item = u8> {
     // Separate byte classification from lane placement under Miri. Native runs
     // retain the Cartesian product; Miri retains every byte across two blocks
     // and every lane with the byte-class and scanner-state boundaries.

@@ -16,7 +16,9 @@ fn chunks_vectored_preserves_segment_boundaries() {
         Bytes::from_static(&[0x44; 25]).into(),
         Bytes::from_static(&[0x44; 25]).into(),
     ]);
-    Buf::advance(&mut bytes, 30);
+    Buf::advance(&mut bytes, 20);
+    Buf::advance(&mut bytes, 5);
+    Buf::advance(&mut bytes, 5);
     let mut io_slices = [IoSlice::new(&[]); 4];
 
     let count = Buf::chunks_vectored(&bytes, &mut io_slices);

@@ -147,6 +147,8 @@ anvil-msrv-test: anvil-msrv-test-validate-prereqs anvil-impact
 
 # Mutation-test code changed from the selected base branch.
 anvil-mutants-diff: anvil-mutants-diff-validate-prereqs anvil-impact
+    # Gamma rejects Rust paths outside the workspace before `exclude-files` is applied.
+    # Standalone Cargo scripts therefore have to be absent from the input patch.
     {{ anvil_mutants_diff_skip_prefix }}git diff --src-prefix=a/ --dst-prefix=b/ {{ quote(anvil_base_ref) }} --output={{ quote(anvil_mutants_diff_file) }} -- . ":(exclude)scripts/publish-gh-release.rs" ":(exclude)crates/http_headers/scripts/perf_report.rs"
     {{ anvil_mutants_diff_skip_prefix }}cargo {{ anvil_stable_toolchain_arg }} gamma run --workspace --in-diff {{ quote(anvil_mutants_diff_file) }} --min-score 100 --max-flaky 0 --update-hints {{ if env("GITHUB_ACTIONS", "") == "true" { "--artifact-dir target/cargo-gamma" } else { "" } }}
     {{ anvil_mutants_diff_skip_prefix }}rm {{ quote(anvil_mutants_diff_file) }}
@@ -159,11 +161,15 @@ anvil-mutants-full: anvil-mutants-full-validate-prereqs
 anvil-pr-title: anvil-pr-title-validate-prereqs
     {{ if anvil_pr_title == "" { "echo " + quote("anvil-pr-title: PR_TITLE env var is unset or empty; skipping title validation") } else if anvil_pr_title =~ anvil_pr_title_pattern { "# PR title matches the accepted Conventional Commits subset" } else { error(anvil_pr_title_error) } }}
 
+# Generate or check the unpublished testing helper with its registry-free template.
+_anvil-testing-readme mode: anvil-readme-check-validate-prereqs
+    cargo {{ anvil_stable_toolchain_arg }} doc2readme --manifest-path crates/testing/Cargo.toml --lib --out crates/testing/README.md --template crates/testing/README.j2 {{ if mode == "check" { "--check" } else if mode == "generate" { "" } else { error("invalid README mode '" + mode + "'; expected 'generate' or 'check'") } }}
+
 # Check crate READMEs or regenerate them with --fix.
 [arg("fix", long, value="true")]
-anvil-readme fix="false": (_anvil-readme if fix == "true" { "generate" } else { "check" })
+anvil-readme fix="false": (_anvil-readme if fix == "true" { "generate" } else { "check" }) (_anvil-testing-readme if fix == "true" { "generate" } else { "check" })
 # Verify generated crate READMEs are current.
-anvil-readme-check: (_anvil-readme "check")
+anvil-readme-check: (_anvil-readme "check") (_anvil-testing-readme "check")
 
 # Check spelling in source comments and documentation.
 anvil-spellcheck: anvil-spellcheck-validate-prereqs

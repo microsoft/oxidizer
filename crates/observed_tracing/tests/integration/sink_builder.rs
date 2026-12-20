@@ -91,8 +91,8 @@ fn tracing_bridge_reports_emitting_crate_for_custom_targets() {
         tracing::info!(target: "custom_target", "custom target");
     });
 
-    // The integration test modules share one crate.
-    assert_eq!(*crates.lock(), [Some("integration".to_owned())]);
+    // The source crate is the integration target selected by Cargo.
+    assert_eq!(*crates.lock(), [Some(env!("CARGO_CRATE_NAME").to_owned())]);
 }
 
 #[test]

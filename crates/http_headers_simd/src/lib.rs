@@ -22,11 +22,14 @@
 //! compile-time support on x86. `AArch64` NEON availability follows compile-time
 //! target features. Unavailable accelerated paths fall back to scalar code.
 //!
-//! The `private-test-util` feature exposes unstable repository
-//! instrumentation only.
+//! The `private-test-util` feature exposes unstable repository benchmark
+//! helpers and backend reporting. Allocation tracking additionally requires
+//! `std` outside this crate's own unit tests.
 
 #[cfg(test)]
 extern crate std;
+#[cfg(test)]
+use http_headers_simd_testing as test_support;
 
 mod api;
 mod base64;
@@ -34,8 +37,6 @@ mod dispatch;
 mod list;
 mod range;
 mod scalar;
-#[cfg(test)]
-use http_headers_simd_testing as test_support;
 mod uri;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

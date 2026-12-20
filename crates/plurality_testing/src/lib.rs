@@ -15,7 +15,7 @@ pub struct DropCounter(pub Arc<AtomicUsize>);
 
 impl Drop for DropCounter {
     fn drop(&mut self) {
-        // SeqCst preserves the original test fixture's total ordering contract.
+        // Retain the original fixture ordering; callers observe the count after the relevant joins or drops.
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }

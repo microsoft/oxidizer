@@ -7,17 +7,17 @@
 
 mod read_futures {
     use std::convert::Infallible;
+    use std::fmt;
     use std::future::ready;
     use std::pin::pin;
-    use std::task::{self, Waker};
-    use std::{fmt, task as task_module};
+    use std::task::{Context, Poll, Waker};
 
-    use bytesbuf::BytesBuf;
     use bytesbuf::mem::testing::TransparentMemory;
     use bytesbuf::mem::{HasMemory, Memory, MemoryShared};
+    use bytesbuf::{BytesBuf, BytesView};
     use bytesbuf_io::{Read, ReadExt};
     use futures::{Stream, StreamExt};
-    use testing::async_test;
+    use testing::{YieldFuture, async_test};
 
     #[derive(Debug)]
     struct Pending;
@@ -66,8 +66,8 @@ mod read_futures {
         // as the `futures::Stream` extension methods are lazy and will not start the read.
         // let mut futures_stream = original.into_futures_stream();
 
-        let mut cx = task_module::Context::from_waker(Waker::noop());
-        assert!(matches!(futures_stream.as_mut().poll_next(&mut cx), task::Poll::Pending));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(futures_stream.as_mut().poll_next(&mut cx), Poll::Pending));
 
         // The inner stream is not capable of completing reads, so a bit hard to test.
         // Well, as long as there is no panic or Miri complaint, we can be satisfied.
@@ -75,6 +75,125 @@ mod read_futures {
 
         let read_future = pin!(inner.read_any());
         assert!(read_future.poll(&mut cx).is_pending());
+    }
+
+    /// Supplies deterministic successful reads without requiring the public test-util API.
+    #[derive(Debug)]
+    struct SuccessfulRead {
+        contents: BytesView,
+        max_read_size: usize,
+        yield_once: bool,
+        memory: TransparentMemory,
+    }
+
+    impl SuccessfulRead {
+        fn new(contents: &[u8]) -> Self {
+            let memory = TransparentMemory::new();
+            Self {
+                contents: BytesView::copied_from_slice(contents, &memory),
+                max_read_size: usize::MAX,
+                yield_once: false,
+                memory,
+            }
+        }
+
+        fn max_read_size(mut self, max_read_size: usize) -> Self {
+            self.max_read_size = max_read_size;
+            self
+        }
+
+        fn yielding_once(mut self) -> Self {
+            self.yield_once = true;
+            self
+        }
+
+        async fn yield_once(&mut self) {
+            if self.yield_once {
+                self.yield_once = false;
+                YieldFuture::default().await;
+            }
+        }
+    }
+
+    impl Memory for SuccessfulRead {
+        fn reserve(&self, min_bytes: usize) -> BytesBuf {
+            self.memory.reserve(min_bytes)
+        }
+    }
+
+    impl HasMemory for SuccessfulRead {
+        fn memory(&self) -> impl MemoryShared {
+            self.memory.clone()
+        }
+    }
+
+    impl Read for SuccessfulRead {
+        type Error = Infallible;
+
+        async fn read_at_most_into(&mut self, len: usize, mut into: BytesBuf) -> Result<(usize, BytesBuf), Self::Error> {
+            self.yield_once().await;
+            let count = len.min(self.contents.len()).min(self.max_read_size);
+            into.put_bytes(self.contents.range(..count));
+            self.contents.advance(count);
+            Ok((count, into))
+        }
+
+        async fn read_more_into(&mut self, into: BytesBuf) -> Result<(usize, BytesBuf), Self::Error> {
+            self.read_at_most_into(100, into).await
+        }
+
+        async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
+            Ok(self.read_at_most_into(100, BytesBuf::new()).await?.1)
+        }
+    }
+
+    #[test]
+    fn successful_reads_survive_recovery_rewrapping_and_eof() {
+        async_test(async || {
+            let inner = SuccessfulRead::new(b"Hello, world").max_read_size(2);
+            let mut stream = inner.into_futures_stream();
+
+            let mut first = stream.next().await.unwrap().unwrap();
+            assert_eq!(first.get_byte(), b'H');
+            assert_eq!(first.get_byte(), b'e');
+
+            let mut inner = stream.into_inner();
+            let mut direct = inner.read_exactly(2).await.unwrap();
+            assert_eq!(direct.get_byte(), b'l');
+            assert_eq!(direct.get_byte(), b'l');
+
+            let mut stream = inner.into_futures_stream();
+            let mut remaining = Vec::new();
+            while let Some(result) = stream.next().await {
+                let mut data = result.unwrap();
+                while !data.is_empty() {
+                    remaining.push(data.get_byte());
+                }
+            }
+            assert_eq!(remaining, b"o, world");
+            assert!(stream.next().await.is_none());
+        });
+    }
+
+    #[test]
+    fn formatting_pending_read_preserves_successful_completion() {
+        let inner = SuccessfulRead::new(b"Hello").yielding_once();
+        let mut stream = inner.into_futures_stream();
+        let mut cx = Context::from_waker(Waker::noop());
+
+        assert!(stream.as_mut().poll_next(&mut cx).is_pending());
+        let pending_debug = format!("{stream:?}");
+        assert!(pending_debug.contains("active_read.is_some(): true"));
+        assert!(!pending_debug.contains("inner:"));
+
+        let Poll::Ready(Some(Ok(mut data))) = stream.as_mut().poll_next(&mut cx) else {
+            panic!("the same read must complete after its first yield");
+        };
+        assert_eq!(data.len(), 5);
+        for expected in b"Hello" {
+            assert_eq!(data.get_byte(), *expected);
+        }
+        assert!(format!("{stream:?}").contains("inner:"));
     }
 
     /// A Read implementation that always returns an error.

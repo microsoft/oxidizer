@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::*;
+use crate::io::*;
 
 thread_local! {
     static IO_ON_DROP: RefCell<Option<IoOnDrop>> = const { RefCell::new(None) };

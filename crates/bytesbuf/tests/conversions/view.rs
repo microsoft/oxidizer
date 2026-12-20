@@ -35,6 +35,4 @@ fn buf_compat() {
     let chunk = Buf::chunk(&bytes);
     assert_eq!(chunk.len(), 25);
     assert_eq!(chunk, &[0x44; 25]);
-
-    Buf::advance(&mut bytes, 5);
 }

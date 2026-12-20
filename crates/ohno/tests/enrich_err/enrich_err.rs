@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use ohno::{Enrichable, EnrichmentEntry, Error, ErrorExt, OhnoCore, enrich_err};
 
+use crate::assert_enrichment;
+
 #[derive(Error)]
 struct BasicTestError {
     inner: OhnoCore,

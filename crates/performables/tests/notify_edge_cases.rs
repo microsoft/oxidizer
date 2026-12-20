@@ -11,7 +11,8 @@ use std::time::Instant;
 
 use performables::sync::Async;
 use performables::sync::notify::Notify;
-use support::{DEADLINE, Task, join};
+use performables_testing::edge_cases::{DEADLINE, Task, join};
+use performables_testing::waker::clone_hook_waker;
 use testing::is_mutation_testing;
 
 #[test]
@@ -115,7 +116,7 @@ fn replacing_a_waker_can_notify_the_same_wait_during_destruction() {
 fn a_panicking_waker_clone_does_not_prevent_reregistration() {
     let notify = Notify::<Async>::new();
     let mut wait = Box::pin(notify.wait_async());
-    let waker = waker_support::clone_hook_waker(|| panic!("test notify waker clone unwinding"));
+    let waker = clone_hook_waker(|| panic!("test notify waker clone unwinding"));
     catch_unwind(AssertUnwindSafe(|| wait.as_mut().poll(&mut Context::from_waker(&waker)))).unwrap_err();
     let task = Task::new();
     assert!(task.poll(wait.as_mut()).is_pending());
@@ -133,7 +134,7 @@ fn a_panicking_waker_replacement_does_not_erase_the_existing_notify_task() {
     let task = Task::new();
     let mut wait = Box::pin(notify.wait_async());
     assert!(task.poll(wait.as_mut()).is_pending());
-    let waker = waker_support::clone_hook_waker(|| panic!("test notify replacement clone"));
+    let waker = clone_hook_waker(|| panic!("test notify replacement clone"));
     catch_unwind(AssertUnwindSafe(|| wait.as_mut().poll(&mut Context::from_waker(&waker)))).unwrap_err();
     assert_eq!(task.references(), 3);
     notify.notify_one();
@@ -221,4 +222,3 @@ fn separately_registered_executor_threads_each_receive_one_notification() {
     assert_eq!(completed, (0..workers).collect::<Vec<_>>());
     assert!(!notify.try_wait());
 }
-use performables_testing::{edge_cases as support, waker as waker_support};

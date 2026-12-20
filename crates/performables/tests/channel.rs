@@ -13,10 +13,9 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use performables::sync::channel::{Receiver, Sender, bounded, bounded_lazy, oneshot, unbounded, watch};
-use performables_testing::waker as waker_support;
+use performables_testing::waker::{clone_hook_waker, panic_on_drop_waker};
 use seismograph::recorder::Configuration;
 use seismograph::recorder::event::EventKind;
-use waker_support::clone_hook_waker;
 
 #[cfg(miri)]
 const TEST_DEADLINE: Duration = Duration::from_secs(120);
@@ -528,27 +527,10 @@ fn poll_recv_with_a_new_waker_gets_a_value_that_another_thread_sends_meanwhile()
     }
 }
 
-/// A waker that panics when its last handle drops.
-struct PanicOnDrop;
-
-#[expect(
-    clippy::manual_noop_waker,
-    reason = "the waker exists to panic when its last handle drops, which `Waker::noop` cannot do"
-)]
-impl Wake for PanicOnDrop {
-    fn wake(self: Arc<Self>) {}
-}
-
-impl Drop for PanicOnDrop {
-    fn drop(&mut self) {
-        panic!("the waker panicked on drop");
-    }
-}
-
 #[test]
 fn dropping_the_final_receiver_closes_the_channel_when_its_waker_panics() {
     let (sender, mut receiver) = bounded::<u32>(1);
-    let waker = Waker::from(Arc::new(PanicOnDrop));
+    let waker = panic_on_drop_waker();
     assert!(receiver.poll_recv(&mut Context::from_waker(&waker)).is_pending());
     // The registration now holds the last handle to the waker.
     drop(waker);

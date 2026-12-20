@@ -3,7 +3,7 @@
 
 [package]
 name = "http_headers_simd_testing"
-description = "Testing utilities for http_headers_simd."
+description = "Testing utilities for the HTTP header crates."
 version = "0.0.0"
 publish = false
 

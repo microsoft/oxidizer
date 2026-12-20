@@ -3,7 +3,7 @@
 
 //! Initialization failures and shutdown races.
 
-use super::*;
+use crate::io::*;
 
 #[test]
 fn provider_panic_passes_through_on_the_assigned_worker() {
@@ -178,6 +178,7 @@ fn driver_failure_is_attached_to_tasks_cancelled_by_shutdown() {
     assert!(driver_error_found);
     assert_eq!(runtime.stop().unwrap_err().to_string(), "driver construction failed");
 }
+
 #[arty::test]
 #[should_panic(expected = "runtime is shutting down: driver construction failed")]
 async fn macro_panic_includes_the_runtime_shutdown_cause(cx: arty::task::Context) {

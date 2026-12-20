@@ -5,6 +5,8 @@
 
 use bytesbuf::mem::MemoryShared;
 use bytesbuf::mem::testing::TransparentMemory;
+#[cfg(all(not(miri), any(target_os = "linux", target_os = "windows")))]
+use bytesbuf_testing::system_memory;
 use static_assertions::assert_impl_all;
 use thread_aware::ThreadAware;
 
@@ -35,7 +37,7 @@ fn giant_allocation() {
     // This test requires at least 5 GB of memory to run. The publishing pipeline runs on a system
     // where this may not be available, so we skip this test in that environment.
     #[cfg(all(not(miri), any(target_os = "linux", target_os = "windows")))]
-    if bytesbuf_testing::system_memory() < 10_000_000_000 {
+    if system_memory() < 10_000_000_000 {
         eprintln!("Skipping giant allocation test due to insufficient memory.");
         return;
     }

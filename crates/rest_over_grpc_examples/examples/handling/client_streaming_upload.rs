@@ -17,12 +17,17 @@
 //! tiny router sends `/v1/...` JSON routes through the generated `transcode`, and
 //! a `POST /v1/videos:upload` route through a streaming handler that reads the
 //! body one frame at a time and never touches `transcode`.
+//! The extracted [routing implementation](../../src/client_streaming_upload.rs)
+//! selects this upload route and checks the cumulative byte count while
+//! reading frames.
 //!
 //! Run with:
 //!
 //! ```text
 //! cargo run -p rest_over_grpc_examples --example client_streaming_upload
 //! ```
+
+use std::convert::Infallible;
 
 use bytes::Bytes;
 use http::{Method, Request, Response};
@@ -48,7 +53,7 @@ async fn main() {
 
     let chunks = [b"chunk-0-data".as_slice(), b"chunk-1-data", b"chunk-2-data"]
         .into_iter()
-        .map(|bytes| Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from_static(bytes))));
+        .map(|bytes| Ok::<_, Infallible>(Frame::data(Bytes::from_static(bytes))));
     let upload = Request::builder()
         .method(Method::POST)
         .uri("/v1/videos:upload")

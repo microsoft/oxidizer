@@ -92,7 +92,7 @@ arc-swap = { workspace = true }
 arty_executor = { path = "../arty_executor" }
 arty_io_host = { path = "../arty_io_host" }
 arty_macros = { path = "../arty_macros" }
-arty_testing = { path = "../arty_testing" }
+arty_testing = { workspace = true }
 bolero = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
 derive_more = { workspace = true, features = ["debug"] }
@@ -125,6 +125,11 @@ required-features = ["rt"]
 path = "tests/rt/main.rs"
 
 [[test]]
+name = "rt_io"
+required-features = ["rt", "macros"]
+path = "tests/rt_io/main.rs"
+
+[[test]]
 name = "rt_macros"
 required-features = ["rt", "macros"]
 path = "tests/rt_macros/main.rs"
@@ -133,6 +138,11 @@ path = "tests/rt_macros/main.rs"
 name = "rt_macros_test_util"
 required-features = ["rt", "macros", "test-util"]
 path = "tests/rt_macros_test_util/main.rs"
+
+[[test]]
+name = "rt_stack"
+required-features = ["rt"]
+path = "tests/rt_stack/main.rs"
 
 [[test]]
 name = "behavior_contracts"
@@ -180,6 +190,8 @@ required-features = ["rt"]
 [[test]]
 name = "task_monitoring"
 required-features = ["rt"]
+# This target mutates the process-global Seismograph recorder. It must remain
+# separate from other runtime targets so recorder resets cannot affect them.
 
 [[test]]
 name = "time"

@@ -15,7 +15,8 @@ use performables::sync::condition::Condvar;
 use performables::sync::lock::RwLock;
 use performables::sync::mutex::Mutex;
 use performables::sync::{Async, Mode, Sync};
-use support::{DEADLINE, Task, join};
+use performables_testing::edge_cases::{DEADLINE, Task, join};
+use performables_testing::waker::clone_hook_waker;
 use testing::is_mutation_testing;
 
 #[derive(Debug)]
@@ -221,7 +222,7 @@ fn panicking_waker_clones_leave_mutex_and_rwlock_contenders_recoverable() {
     let mutex = Mutex::<usize, Async>::new(19);
     let held = mutex.lock();
     let mut wait = Box::pin(mutex.lock_async());
-    let waker = waker_support::clone_hook_waker(|| panic!("test a lock waker clone"));
+    let waker = clone_hook_waker(|| panic!("test a lock waker clone"));
     catch_unwind(AssertUnwindSafe(|| wait.as_mut().poll(&mut Context::from_waker(&waker)))).unwrap_err();
     let task = Task::new();
     assert!(task.poll(wait.as_mut()).is_pending());
@@ -236,7 +237,7 @@ fn panicking_waker_clones_leave_mutex_and_rwlock_contenders_recoverable() {
     let lock = RwLock::<usize, Async>::new(23);
     let held = lock.read();
     let mut wait = Box::pin(lock.write_async());
-    let waker = waker_support::clone_hook_waker(|| panic!("test an exclusive waker clone"));
+    let waker = clone_hook_waker(|| panic!("test an exclusive waker clone"));
     catch_unwind(AssertUnwindSafe(|| wait.as_mut().poll(&mut Context::from_waker(&waker)))).unwrap_err();
     assert!(task.poll(wait.as_mut()).is_pending());
     drop(held);
@@ -255,7 +256,7 @@ fn a_panicking_mutex_waker_replacement_keeps_the_old_task_registered() {
     let task = Task::new();
     let mut wait = Box::pin(mutex.lock_async());
     assert!(task.poll(wait.as_mut()).is_pending());
-    let waker = waker_support::clone_hook_waker(|| panic!("test mutex replacement clone"));
+    let waker = clone_hook_waker(|| panic!("test mutex replacement clone"));
     catch_unwind(AssertUnwindSafe(|| wait.as_mut().poll(&mut Context::from_waker(&waker)))).unwrap_err();
     assert_eq!(task.references(), 3);
     drop(held);
@@ -413,4 +414,3 @@ fn repolling_many_barrier_waiters_does_not_duplicate_arrivals_between_generation
         assert_eq!(task.wakes(), generation * (participants - 1));
     }
 }
-use performables_testing::{edge_cases as support, waker as waker_support};

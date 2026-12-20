@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 //! Integration tests for the OpenTelemetry sink.
-
-#![allow(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
+//!
+//! Suites with compatible feature requirements share this binary so their
+//! common metrics fixture is compiled once.
 
 mod event_processors;
 mod log_sampling;

@@ -4,6 +4,9 @@
 #[cfg(not(miri))]
 macro_rules! assert_debug_snapshot {
     ($module:literal, $name:literal, $value:expr $(,)?) => {
+        // `$module` retains the former suite filename prefix. Both native and
+        // Miri branches must use the same `<module>__<name>.snap` basename;
+        // changing the prefix requires renaming the checked-in snapshots.
         insta::with_settings!({ prepend_module_to_snapshot => false }, {
             insta::assert_debug_snapshot!(concat!($module, "__", $name), $value);
         });

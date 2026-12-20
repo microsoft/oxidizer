@@ -60,7 +60,7 @@ thread_aware = { workspace = true, default-features = false, features = ["derive
 alloc_tracker = { workspace = true }
 benchmarking = { path = "../benchmarking" }
 bytes = { workspace = true, features = ["std"] }
-bytesbuf_testing = { path = "../bytesbuf_testing" }
+bytesbuf_testing = { workspace = true }
 criterion = { workspace = true }
 new_zealand = { workspace = true }
 nm = { workspace = true }
@@ -117,11 +117,16 @@ required-features = ["std"]
 name = "buffers_and_views"
 path = "tests/buffers_and_views/main.rs"
 
+# The ungated target retains feature-independent contracts for no-default-features runs. Its
+# host-side fixtures avoid enabling bytesbuf's std feature; crate-level I/O coverage belongs in
+# the std-gated sibling below.
 [[test]]
 name = "std_buffers_and_views"
 path = "tests/std_buffers_and_views/main.rs"
 required-features = ["std"]
 
+# This executable mutates process-wide Seismograph recorder settings and asserts exact snapshot
+# totals, so it must not share a process with tests that configure or emit recorder events.
 [[test]]
 name = "std_buffers_and_views_seismograph"
 required-features = ["std", "seismograph"]
@@ -134,7 +139,7 @@ required-features = ["test-util"]
 [[bench]]
 name = "bytesbuf_vs_bytes"
 harness = false
-required-features = ["test-util"]
+required-features = ["bytes-compat", "test-util"]
 
 [[bench]]
 name = "global_pool"
@@ -144,7 +149,7 @@ required-features = ["std"]
 [[bench]]
 name = "view"
 harness = false
-required-features = ["test-util"]
+required-features = ["bytes-compat", "test-util"]
 
 [[bench]]
 name = "view_cg"

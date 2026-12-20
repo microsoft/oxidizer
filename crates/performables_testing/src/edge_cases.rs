@@ -62,8 +62,17 @@ impl Default for Task {
 }
 
 #[expect(clippy::unwrap_used, reason = "thread panics and lost progress must fail the bounded test")]
-#[expect(clippy::missing_panics_doc, reason = "test deadline and worker failures intentionally panic")]
 #[expect(clippy::must_use_candidate, reason = "tests may call join only to wait for completion")]
+/// Waits for a worker to finish and returns its result.
+///
+/// Ordinary runs enforce [`DEADLINE`]. Mutation-testing runs call `JoinHandle::join`
+/// directly, so they have no deadline and permit a mutated worker to stop making
+/// progress.
+///
+/// # Panics
+///
+/// Panics when the worker does not finish before the deadline in an ordinary run
+/// or when the worker panics in any run.
 pub fn join<T>(thread: JoinHandle<T>) -> T {
     if is_mutation_testing() {
         return thread.join().unwrap();

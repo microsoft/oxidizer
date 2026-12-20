@@ -28,9 +28,7 @@ use std::rc::Rc;
 
 use allocator_api2::alloc::{Allocator, Global};
 use multitude::LocalArena;
-use multitude_testing as common;
-
-use crate::common::{FailingAllocator, TrackingAllocator};
+use multitude_testing::{FailingAllocator, TrackingAllocator};
 
 #[test]
 fn macro_dispatch_supports_shared_local_and_dereferencing_arenas() {

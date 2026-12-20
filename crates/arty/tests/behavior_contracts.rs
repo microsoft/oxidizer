@@ -6,8 +6,6 @@
 #![cfg(not(miri))] // high-level builder/pool contract tests are pure safe code covered natively and under cargo careful; other arty tests cover Miri.
 #![cfg(test)]
 
-arty_testing::define_support!();
-
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -20,9 +18,12 @@ use arty::runtime::hook::TaskPanic;
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::{Context, Scheduler};
 use arty::time::Clock;
+use arty_testing::define_support;
 use support::JoinHandleExt as _;
 use testing::TEST_TIMEOUT;
 use thread_aware::Unaware;
+
+define_support!();
 
 fn runtime(workers: usize) -> Runtime {
     Runtime::builder()

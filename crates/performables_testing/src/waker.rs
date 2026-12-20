@@ -2,12 +2,14 @@
 // Licensed under the MIT License.
 
 use std::sync::{Arc, Mutex};
-use std::task::{RawWaker, RawWakerVTable, Waker};
+use std::task::{RawWaker, RawWakerVTable, Wake, Waker};
 
+/// Runs a caller-provided hook when the waker is cloned.
 struct CloneHook {
     hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
+/// Creates a waker that runs `hook` when its first clone operation occurs.
 pub fn clone_hook_waker(hook: impl FnOnce() + Send + 'static) -> Waker {
     let state = Arc::new(CloneHook {
         hook: Mutex::new(Some(Box::new(hook))),
@@ -15,6 +17,33 @@ pub fn clone_hook_waker(hook: impl FnOnce() + Send + 'static) -> Waker {
     let raw = RawWaker::new(Arc::into_raw(state).cast(), &VTABLE);
     // SAFETY: VTABLE maintains one Arc strong reference for every RawWaker.
     unsafe { Waker::from_raw(raw) }
+}
+
+/// Provides a shared waker whose final drop panics.
+struct PanicOnDrop;
+
+#[expect(
+    clippy::manual_noop_waker,
+    reason = "the fixture must panic on its final drop, which `Waker::noop` cannot do"
+)]
+impl Wake for PanicOnDrop {
+    fn wake(self: Arc<Self>) {}
+}
+
+impl Drop for PanicOnDrop {
+    #[expect(clippy::panic, reason = "the fixture deliberately exposes final-handle ownership through a panic")]
+    fn drop(&mut self) {
+        panic!("the waker panicked on drop");
+    }
+}
+
+/// Creates a waker that panics when its final handle is dropped.
+///
+/// Tests use the panic to identify which operation releases the registration's
+/// last ownership of the waker.
+#[must_use]
+pub fn panic_on_drop_waker() -> Waker {
+    Waker::from(Arc::new(PanicOnDrop))
 }
 
 unsafe fn clone_waker(data: *const ()) -> RawWaker {

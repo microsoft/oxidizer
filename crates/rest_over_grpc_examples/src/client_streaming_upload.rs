@@ -32,8 +32,13 @@ struct UploadSummary {
 
 /// Routes an upload request or sends another request through the transcoder.
 ///
-/// The upload route reads the request body one frame at a time. All other
-/// routes retain the unary transcoder's buffered request body behavior.
+/// Only `POST /v1/videos:upload` reads the request body one frame at a time.
+/// The upload route rejects bodies larger than 8 MiB with HTTP 413.
+///
+/// For all other routes, the router buffers the request body before passing it
+/// to the transcoder. Those routes must produce unary gRPC responses because
+/// this demo returns a fully buffered response; it rejects streaming responses
+/// with HTTP 500.
 pub async fn route<B>(library: &Transcoder<InMemoryLibrary>, request: Request<B>) -> Response<Vec<u8>>
 where
     B: Body<Data = Bytes> + Unpin,

@@ -7,18 +7,18 @@ use std::sync::LazyLock;
 
 use bytesbuf::mem::GlobalPool;
 use bytesbuf::{BytesBuf, BytesView};
+use bytesbuf_testing::define_test_memory;
 use new_zealand::nz;
+use seismograph_io::Buffer;
 
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
-bytesbuf_testing::define_test_memory!();
+define_test_memory!();
 
 use test_memory::TestMemory;
 
 #[test]
 fn seismograph_identity_follows_consumed_data() {
-    use seismograph_io::Buffer;
-
     let memory = &*MEMORY;
     let mut buffer = memory.reserve(16);
     buffer.put_slice(*b"abcd");
@@ -35,8 +35,6 @@ fn seismograph_identity_follows_consumed_data() {
 
 #[test]
 fn seismograph_recording_state_reports_exact_buffer_shape() {
-    use seismograph_io::Buffer;
-
     let memory = TestMemory::with_block_size(nz!(4));
     let mut buffer = memory.reserve(8);
     buffer.put_slice(*b"abcdef");
@@ -54,7 +52,7 @@ fn seismograph_io_recording_is_gated_and_captures_buffer_state_delta() {
     use seismograph::recorder::event::EventKind;
     use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
     use seismograph::snapshot::{EventBufferDisposition, SnapshotOptions};
-    use seismograph_io::{Buffer, IoOutcome, IoResourceKind, Operation, Resource};
+    use seismograph_io::{IoOutcome, IoResourceKind, Operation, Resource};
 
     let release = SnapshotOptions::default().event_buffers(EventBufferDisposition::Release);
     let memory = TestMemory::with_block_size(nz!(4));
@@ -125,8 +123,6 @@ fn seismograph_io_recording_is_gated_and_captures_buffer_state_delta() {
 
 #[test]
 fn append_preserves_identity_when_only_one_view_has_data() {
-    use seismograph_io::Buffer;
-
     let memory = TestMemory::new();
     let mut populated = BytesView::copied_from_slice(b"Hello", &memory);
     let populated_id = populated.recording_state().id();

@@ -67,7 +67,7 @@ alloc_tracker = { workspace = true }
 bolero = { workspace = true, features = ["std"] }
 futures-core = { workspace = true }
 futures-sink = { workspace = true }
-performables_testing = { path = "../performables_testing" }
+performables_testing = { workspace = true }
 seismograph = { path = "../seismograph", features = ["test-util"] }
 seismograph_protocol = { path = "../seismograph_protocol" }
 serde = { workspace = true, features = ["std"] }

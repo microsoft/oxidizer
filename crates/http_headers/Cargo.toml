@@ -88,6 +88,7 @@ fluent-uri = { workspace = true, features = ["ipv_future"] }
 headers = { workspace = true }
 http = { workspace = true }
 http_headers_simd = { path = "../http_headers_simd", features = ["private-test-util", "std"] }
+http_headers_simd_testing = { workspace = true }
 httpdate = { workspace = true }
 idna = { workspace = true, features = ["compiled_data", "std"] }
 metabench = { path = "../metabench" }
@@ -200,6 +201,11 @@ path = "tests/http_api/main.rs"
 required-features = ["headers-all", "http"]
 
 [[test]]
+name = "http_serde_api"
+path = "tests/http_serde_api/main.rs"
+required-features = ["headers-all", "http", "serde"]
+
+[[test]]
 name = "conformance_api"
 required-features = ["headers-all"]
 
@@ -237,11 +243,6 @@ required-features = ["http"]
 [[test]]
 name = "field_value_allocations"
 required-features = ["http"]
-
-[[test]]
-name = "http_serde_api"
-path = "tests/http_serde_api/main.rs"
-required-features = ["headers-all", "http", "serde"]
 
 [[test]]
 name = "construction_errors"

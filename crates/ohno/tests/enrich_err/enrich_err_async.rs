@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use ohno::{Error, OhnoCore, enrich_err};
 
+use crate::assert_enrichment;
+
 #[derive(Error)]
 struct AsyncTestError {
     inner: OhnoCore,

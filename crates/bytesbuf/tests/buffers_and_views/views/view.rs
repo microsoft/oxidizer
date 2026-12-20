@@ -12,7 +12,9 @@
 
 use std::hash::{Hash, Hasher};
 use std::ops::Bound;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
+use std::sync::{Arc, Barrier};
 use std::thread;
 
 use bytesbuf::mem::BlockMeta;
@@ -440,23 +442,34 @@ fn consume_all_slices() {
 
 #[test]
 fn multithreaded_usage() {
-    fn post_to_another_thread(view: BytesView) {
-        thread::spawn(move || {
-            let mut view = view;
-            assert_eq!(view.get_byte(), b'H');
-            assert_eq!(view.get_byte(), b'e');
-            assert_eq!(view.get_byte(), b'l');
-            assert_eq!(view.get_byte(), b'l');
-            assert_eq!(view.get_byte(), b'o');
-        })
-        .join()
-        .unwrap();
-    }
+    // Several owners exercise concurrent lifetime changes while keeping the test small.
+    const OWNER_COUNT: usize = 4;
 
     let memory = TestMemory::new();
-    let view = BytesView::copied_from_slice(b"Hello, world!", &memory);
+    let retained = BytesView::copied_from_slice(b"Hello, world!", &memory);
+    let barrier = Arc::new(Barrier::new(OWNER_COUNT + 1));
+    let owners = (0..OWNER_COUNT)
+        .map(|_| {
+            let view = retained.clone();
+            let barrier = Arc::clone(&barrier);
+            thread::spawn(move || {
+                let mut view = view;
+                // Carry worker panics past the barrier so one failure cannot strand the other workers.
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    [view.get_byte(), view.get_byte(), view.get_byte(), view.get_byte(), view.get_byte()]
+                }));
+                barrier.wait();
+                result
+            })
+        })
+        .collect::<Vec<_>>();
 
-    post_to_another_thread(view);
+    barrier.wait();
+    assert_eq!(retained.to_vec(), b"Hello, world!");
+    for owner in owners {
+        assert_eq!(owner.join().unwrap().unwrap(), *b"Hello");
+    }
+    assert_eq!(retained.to_vec(), b"Hello, world!");
 }
 
 #[test]

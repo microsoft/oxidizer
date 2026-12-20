@@ -136,7 +136,7 @@ mod refresh_paths {
         }
     }
 
-    /// Signals the test when a background refresh finishes.
+    /// Signals the cache's refresh outcome before the task clears its in-flight entry.
     struct Completion(Mutex<Option<oneshot::Sender<()>>>);
 
     impl CacheEventHandler for Completion {

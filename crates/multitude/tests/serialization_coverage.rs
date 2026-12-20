@@ -11,10 +11,9 @@
 
 use core::fmt::Debug;
 
-use common::{FailingAllocator, SyncFailingAllocator};
 use multitude::de::{DeserializationLimits, DeserializeIn, DeserializeInSeed};
 use multitude::{Arc, Arena, Box, Cow, Rc};
-use multitude_testing as common;
+use multitude_testing::{FailingAllocator, SyncFailingAllocator};
 use serde::de::value::{BorrowedStrDeserializer, Error as ValueError, SeqDeserializer, StringDeserializer, U64Deserializer};
 use serde::de::{DeserializeSeed as _, Deserializer, Visitor};
 

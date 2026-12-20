@@ -3,13 +3,17 @@
 
 //! Arty integration tests that require the runtime and macro features.
 
+use arty_testing::{define_panic_support, define_support};
+
 mod behavior_contracts;
-mod io;
 mod join_failures;
 mod panic;
-mod test_macro;
-arty_testing::define_panic_support!();
 mod spawning;
-arty_testing::define_support!();
+mod test_macro;
 
+define_panic_support!();
+define_support!();
+
+// Panic suites use this fixture because `TaskPanic::ignore()` keeps the
+// runtime available after intentional task panics.
 use panic_support as runtime_support;

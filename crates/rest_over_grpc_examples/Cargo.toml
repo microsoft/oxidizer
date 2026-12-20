@@ -57,7 +57,6 @@ rest_over_grpc = { workspace = true, features = ["build-openapi"] }
 tonic-prost-build = { workspace = true }
 
 [dev-dependencies]
-arty = { path = "../arty", features = ["macros"] }
 axum = { workspace = true }
 futures = { workspace = true, features = ["std", "executor"] }
 tokio = { workspace = true, features = ["rt", "macros"] }

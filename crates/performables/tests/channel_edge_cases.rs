@@ -13,7 +13,8 @@ use std::thread::spawn;
 use std::time::Duration;
 
 use performables::sync::channel::{bounded, oneshot, unbounded, watch};
-use support::{DEADLINE, Task, join};
+use performables_testing::edge_cases::{DEADLINE, Task, join};
+use performables_testing::waker::clone_hook_waker;
 use testing::is_mutation_testing;
 
 #[derive(Debug)]
@@ -24,7 +25,6 @@ impl Drop for Payload {
         self.0.fetch_add(1, Ordering::Relaxed);
     }
 }
-
 struct PanicWake;
 
 impl Wake for PanicWake {
@@ -172,7 +172,7 @@ fn panicking_receiver_wake_does_not_lose_a_committed_queue_value() {
 fn a_panicking_waker_clone_leaves_queue_registration_recoverable() {
     let (sender, receiver) = bounded(1);
     let mut wait = Box::pin(receiver.recv_async());
-    let waker = waker_support::clone_hook_waker(|| panic!("test a waker clone failure"));
+    let waker = clone_hook_waker(|| panic!("test a waker clone failure"));
     catch_unwind(AssertUnwindSafe(|| wait.as_mut().poll(&mut Context::from_waker(&waker)))).unwrap_err();
     // A panicked async-fn future cannot be resumed; its registration must still
     // be removable so a fresh operation on the same channel can proceed.
@@ -364,7 +364,7 @@ fn a_panicking_oneshot_waker_replacement_keeps_the_previous_registration() {
     let (sender, mut receiver) = oneshot();
     let task = Task::new();
     assert!(task.poll(Pin::new(&mut receiver)).is_pending());
-    let waker = waker_support::clone_hook_waker(|| panic!("test replacement clone failing"));
+    let waker = clone_hook_waker(|| panic!("test replacement clone failing"));
     catch_unwind(AssertUnwindSafe(|| Pin::new(&mut receiver).poll(&mut Context::from_waker(&waker)))).unwrap_err();
     assert_eq!(task.references(), 3);
     sender.send(33).unwrap();
@@ -378,7 +378,7 @@ fn a_oneshot_sent_during_waker_replacement_completes_that_poll() {
     let (sender, mut receiver) = oneshot();
     let task = Task::new();
     assert!(task.poll(Pin::new(&mut receiver)).is_pending());
-    let waker = waker_support::clone_hook_waker(move || sender.send(41).unwrap());
+    let waker = clone_hook_waker(move || sender.send(41).unwrap());
     assert_eq!(Pin::new(&mut receiver).poll(&mut Context::from_waker(&waker)), Poll::Ready(Ok(41)));
     assert_eq!((task.wakes(), task.references()), (1, 2));
 }
@@ -616,5 +616,3 @@ fn blocking_receives_work_in_thread_local_destructors() {
     }));
     assert_eq!(reports.recv().unwrap(), Err(true));
 }
-
-use performables_testing::{edge_cases as support, waker as waker_support};

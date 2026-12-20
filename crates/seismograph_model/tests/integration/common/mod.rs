@@ -3,7 +3,7 @@
 
 //! Shared snapshot and symbol fixture builders for integration tests.
 
-#![allow(dead_code, reason = "each integration test binary uses a subset of these helpers")]
+#![allow(dead_code, reason = "the domains and hotspot suites using some helpers are excluded under Miri")]
 use seismograph::recorder::event::{Address, Event};
 use seismograph::recorder::thread::ThreadLog;
 use seismograph::snapshot::{DecodedSnapshot, Symbol};

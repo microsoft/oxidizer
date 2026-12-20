@@ -2,11 +2,19 @@
 // Licensed under the MIT License.
 
 //! Call-site macros for shared `arty` integration test fixtures.
+//!
+//! The exported macros emit typed support modules into the consuming test
+//! target. The consuming target must provide every dependency named by the
+//! emitted code.
 
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
-#![expect(missing_docs, reason = "private test utility macros")]
 
+/// Declares the `support` module in the consuming test target.
+///
+/// The module provides runtime construction, worker attachment, blocking-task
+/// interception, runtime control, and synchronous join helpers. Its expansion
+/// resolves `arty`, `testing`, and `futures::executor` in the consuming target.
 #[macro_export]
 macro_rules! define_support {
     () => {
@@ -17,7 +25,11 @@ macro_rules! define_support {
             use ::std::sync::{Arc, OnceLock, mpsc};
             use ::testing::TEST_TIMEOUT;
 
-            /// A thread pool that gives its registry to the attaching test thread.
+            /// Adds test-thread attachment to a pool without changing its placement policy.
+            ///
+            /// A manually attached worker can run tasks submitted directly to it or
+            /// explicitly sent to it. For `ThreadPool`, attachment does not add a
+            /// placement slot for ordinary `spawn_anywhere` work.
             struct Attachable<P> {
                 pool: P,
                 registry: Arc<OnceLock<Registry>>,
@@ -90,7 +102,7 @@ macro_rules! define_support {
 
             const _: fn(&Runtime) -> RuntimeControl = runtime_control;
 
-            /// Runs async workers with the supplied blocking-task callback.
+            /// Uses a `ThreadPool` for async work and the callback for blocking tasks.
             pub(crate) struct WithBlocking<F> {
                 pub(crate) workers: ThreadPool,
                 pub(crate) execute: F,
@@ -144,6 +156,12 @@ macro_rules! define_support {
     };
 }
 
+/// Declares the `panic_support` module in the consuming test target.
+///
+/// The module builds a one-worker runtime that ignores task panics. Its
+/// expansion resolves `arty` in the consuming target. The single blocking slot
+/// makes `blocking_join_future_rejects_its_current_pool` contend with its outer
+/// blocking task instead of progressing on spare pool capacity.
 #[macro_export]
 macro_rules! define_panic_support {
     () => {

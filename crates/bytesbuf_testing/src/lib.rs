@@ -5,8 +5,154 @@
 
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
-#![expect(missing_docs, reason = "private test utility")]
 
+/// Defines a caller-owned test block against the caller's memory API.
+#[macro_export]
+macro_rules! define_test_memory_block {
+    ($memory:path) => {
+        use ::std::alloc::{Layout, alloc, dealloc};
+        use ::std::mem::MaybeUninit;
+        use ::std::num::NonZero;
+        use ::std::pin::Pin;
+        use ::std::ptr::{self, NonNull};
+        use ::std::sync::atomic::{self, AtomicUsize};
+        use $memory::{Block, BlockMeta, BlockRef, BlockRefDynamic, BlockRefDynamicWithMeta, BlockRefVTable, BlockSize};
+
+        /// Supplies caller-owned storage and metadata for block-reference tests.
+        pub(crate) struct TestMemoryBlock {
+            /// Points to the writable byte allocation that the caller retains.
+            capacity_ptr: NonNull<MaybeUninit<u8>>,
+            /// Records the allocation length needed when the caller drops the block.
+            len: NonZero<BlockSize>,
+            /// Supplies optional metadata for tests that exercise metadata-bearing references.
+            meta: Option<::std::boxed::Box<dyn BlockMeta>>,
+            /// Tracks outstanding references so tests can assert ownership transitions.
+            ref_count: AtomicUsize,
+        }
+
+        impl TestMemoryBlock {
+            /// Creates storage retained by the caller until all block references are dropped.
+            ///
+            /// # Safety
+            ///
+            /// The caller must keep the returned block alive until every [`BlockRef`] created
+            /// from it is dropped.
+            pub(crate) unsafe fn new(len: NonZero<BlockSize>, meta: Option<::std::boxed::Box<dyn BlockMeta>>) -> Self {
+                // SAFETY: NonZero guarantees a valid byte-array layout.
+                let capacity_ptr = NonNull::new(unsafe { alloc(byte_array_layout(len)) })
+                    .expect("we do not intend to handle failed allocations - they are fatal")
+                    .cast::<MaybeUninit<u8>>();
+
+                Self {
+                    capacity_ptr,
+                    len,
+                    meta,
+                    ref_count: AtomicUsize::new(0),
+                }
+            }
+
+            /// Creates a reference to this caller-owned allocation.
+            pub(crate) fn to_block_ref(self: Pin<&Self>) -> BlockRef {
+                let function_table = if self.meta.is_some() {
+                    &BLOCK_WITHOUT_MEMORY_FNS_WITH_META
+                } else {
+                    &BLOCK_WITHOUT_MEMORY_FNS
+                };
+
+                // Relaxed is sufficient because this increment only transfers ownership and
+                // does not publish access to the allocation.
+                self.ref_count.fetch_add(1, atomic::Ordering::Relaxed);
+
+                let state_ptr = NonNull::from(self.get_ref());
+
+                // SAFETY: The caller must retain this block until the returned reference is
+                // dropped. The API only creates shared references to the state.
+                unsafe { BlockRef::new(state_ptr, function_table) }
+            }
+
+            /// Transfers exclusive access to the byte capacity into a block.
+            ///
+            /// # Safety
+            ///
+            /// The caller may perform this operation only once for the block lifetime because
+            /// the returned block owns access to its byte capacity.
+            pub(crate) unsafe fn to_block(self: Pin<&Self>) -> Block {
+                // SAFETY: The caller supplies the ownership precondition documented above.
+                unsafe { Block::new(self.capacity_ptr, self.len, self.to_block_ref()) }
+            }
+
+            /// Returns the number of live references to this caller-owned allocation.
+            pub(crate) fn ref_count(&self) -> usize {
+                self.ref_count.load(atomic::Ordering::Relaxed)
+            }
+        }
+
+        impl ::std::ops::Drop for TestMemoryBlock {
+            fn drop(&mut self) {
+                // SAFETY: The allocation and `len` both come from `new`, so this layout matches
+                // the allocation layout.
+                unsafe {
+                    dealloc(self.capacity_ptr.as_ptr().cast(), byte_array_layout(self.len));
+                }
+            }
+        }
+
+        // SAFETY: The state remains immutable except for its atomic reference count. The caller
+        // must retain the state for the lifetime of every returned reference.
+        unsafe impl BlockRefDynamic for TestMemoryBlock {
+            type State = Self;
+
+            fn clone(state_ptr: NonNull<Self::State>) -> NonNull<Self::State> {
+                // SAFETY: A live owned reference supplies this pointer, and the API never creates
+                // an exclusive reference to the state.
+                let state = unsafe { state_ptr.as_ref() };
+
+                // Relaxed is sufficient because cloning only transfers ownership.
+                state.ref_count.fetch_add(1, atomic::Ordering::Relaxed);
+
+                state_ptr
+            }
+
+            fn drop(state_ptr: NonNull<Self::State>) {
+                // SAFETY: A live owned reference supplies this pointer, and the API never creates
+                // an exclusive reference to the state.
+                let state = unsafe { state_ptr.as_ref() };
+
+                // Release publishes this owner's preceding accesses. This fixture is caller-owned,
+                // so reference destruction does not reclaim storage.
+                state.ref_count.fetch_sub(1, atomic::Ordering::Release);
+            }
+        }
+
+        // SAFETY: Metadata is immutable while references exist and the caller retains its state
+        // for the lifetime of every returned reference.
+        unsafe impl BlockRefDynamicWithMeta for TestMemoryBlock {
+            fn meta(state_ptr: NonNull<Self::State>) -> NonNull<dyn BlockMeta> {
+                // SAFETY: A live owned reference supplies this pointer, and metadata is immutable.
+                let state = unsafe { state_ptr.as_ref() };
+                let as_ref_box = state
+                    .meta
+                    .as_ref()
+                    .expect("meta must be set if using with-meta function table");
+                let as_any: &dyn BlockMeta = as_ref_box.as_ref();
+
+                NonNull::new(ptr::from_ref(as_any).cast_mut()).expect("field of non-null is non-null")
+            }
+        }
+
+        /// Returns the allocation layout for `len` bytes.
+        fn byte_array_layout(len: NonZero<BlockSize>) -> Layout {
+            Layout::array::<u8>(len.get() as usize).expect("the layout of a byte array can always be determined")
+        }
+
+        /// Supplies dynamic-reference operations for blocks without metadata.
+        const BLOCK_WITHOUT_MEMORY_FNS: BlockRefVTable<TestMemoryBlock> = BlockRefVTable::from_trait();
+        /// Supplies dynamic-reference operations and metadata access for annotated blocks.
+        const BLOCK_WITHOUT_MEMORY_FNS_WITH_META: BlockRefVTable<TestMemoryBlock> = BlockRefVTable::from_trait_with_meta();
+    };
+}
+
+/// Defines a memory provider with caller-controlled block boundaries.
 #[macro_export]
 macro_rules! define_test_memory {
     () => {
@@ -15,126 +161,10 @@ macro_rules! define_test_memory {
             use ::bytesbuf::mem::{BlockSize, Memory};
             use ::std::num::NonZero;
 
-            mod std_alloc_block {
-                use ::bytesbuf::mem::{Block, BlockRef, BlockRefDynamic, BlockRefVTable, BlockSize};
-                use ::std::alloc::{Layout, alloc, dealloc};
-                use ::std::mem::MaybeUninit;
-                use ::std::num::NonZero;
-                use ::std::ptr::NonNull;
-                use ::std::sync::atomic::{self, AtomicUsize};
-
-                /// Allocates a new memory block of the given length from the Rust global allocator.
-                #[must_use]
-                pub(crate) fn allocate(len: NonZero<BlockSize>) -> Block {
-                    // This will become the inner state behind the BlockRef instances.
-                    let block_ptr = new_block(len);
-
-                    // SAFETY: `new_block` allocated and initialized `block_ptr`.
-                    let block = unsafe { block_ptr.as_ref() };
-
-                    // SAFETY: The dynamic block functions retain `block_ptr` until the last
-                    // `BlockRef` is dropped.
-                    let block_ref = unsafe { BlockRef::new(block_ptr, &BLOCK_REF_FNS) };
-
-                    // SAFETY: A newly allocated block and its first `BlockRef` are exclusively
-                    // owned by this call.
-                    unsafe { Block::new(block.ptr, block.len, block_ref) }
-                }
-
-                /// Represents an allocation from the Rust global allocator for test memory.
-                #[derive(Debug)]
-                struct StdAllocBlock {
-                    ptr: NonNull<MaybeUninit<u8>>,
-                    len: NonZero<BlockSize>,
-                    ref_count: AtomicUsize,
-                }
-
-                // SAFETY: The state is immutable after initialization, except for its atomic
-                // reference count. The acquisition fence synchronizes the final access with
-                // the release on the last reference.
-                unsafe impl BlockRefDynamic for StdAllocBlock {
-                    type State = Self;
-
-                    fn clone(state_ptr: NonNull<Self::State>) -> NonNull<Self::State> {
-                        // SAFETY: The caller provides a live state pointer. The state remains
-                        // valid because the returned reference shares its allocation.
-                        let state = unsafe { state_ptr.as_ref() };
-
-                        // Relaxed because incrementing the reference count does not synchronize
-                        // access to any other state.
-                        state.ref_count.fetch_add(1, atomic::Ordering::Relaxed);
-
-                        state_ptr
-                    }
-
-                    fn drop(state_ptr: NonNull<Self::State>) {
-                        // SAFETY: The caller provides a live state pointer for this owned
-                        // reference.
-                        let state = unsafe { state_ptr.as_ref() };
-
-                        // Release because the last owner publishes all previous state access
-                        // before deallocating the shared block.
-                        if state.ref_count.fetch_sub(1, atomic::Ordering::Release) != 1 {
-                            return;
-                        }
-
-                        // Ensure the final owner observes state access published by other owners
-                        // before deallocation.
-                        atomic::fence(atomic::Ordering::Acquire);
-
-                        // SAFETY: `ptr` uses the layout created for the byte array.
-                        unsafe { dealloc(state.ptr.as_ptr().cast(), byte_array_layout(state.len)) };
-
-                        // SAFETY: `state_ptr` uses the global-allocator layout for this type.
-                        unsafe {
-                            dealloc(state_ptr.as_ptr().cast(), BLOCK_LAYOUT);
-                        }
-                    }
-                }
-
-                const BLOCK_REF_FNS: BlockRefVTable<StdAllocBlock> = BlockRefVTable::from_trait();
-
-                /// Returns the global-allocator layout for a byte array.
-                fn byte_array_layout(len: NonZero<BlockSize>) -> Layout {
-                    Layout::array::<u8>(len.get() as usize).expect("the layout of a byte array can always be determined")
-                }
-
-                // SAFETY: The source type determines valid size and alignment values.
-                const BLOCK_LAYOUT: Layout = unsafe {
-                    Layout::from_size_align_unchecked(
-                        ::std::mem::size_of::<StdAllocBlock>(),
-                        ::std::mem::align_of::<StdAllocBlock>(),
-                    )
-                };
-
-                /// Allocates and initializes block state and its byte array.
-                fn new_block(len: NonZero<BlockSize>) -> NonNull<StdAllocBlock> {
-                    // SAFETY: `len` is nonzero, and a byte array has a valid allocator layout.
-                    let capacity_ptr = NonNull::new(unsafe { alloc(byte_array_layout(len)) })
-                        .expect("we do not intend to handle failed allocations - they are fatal")
-                        .cast::<MaybeUninit<u8>>();
-
-                    // SAFETY: `BLOCK_LAYOUT` is the valid layout for `StdAllocBlock`.
-                    let block_ptr = NonNull::new(unsafe { alloc(BLOCK_LAYOUT) })
-                        .expect("we do not intend to handle failed allocations - they are fatal")
-                        .cast::<StdAllocBlock>();
-
-                    let block = StdAllocBlock {
-                        ptr: capacity_ptr,
-                        len,
-                        ref_count: AtomicUsize::new(1),
-                    };
-
-                    // SAFETY: `block_ptr` points to sufficient aligned storage and is unaliased.
-                    unsafe { block_ptr.write(block) };
-
-                    block_ptr
-                }
-            }
-
             /// Controls test allocation sizes without enabling `bytesbuf`'s `std` feature.
             #[derive(Debug, Default)]
             pub(crate) struct TestMemory {
+                /// Selects a fixed block boundary when a test needs a controlled layout.
                 block_size: Option<NonZero<BlockSize>>,
             }
 
@@ -174,68 +204,26 @@ macro_rules! define_test_memory {
                     self.reserve(min_bytes)
                 }
             }
+
+            mod std_alloc_block {
+                use ::bytesbuf::mem::{Block, BlockRef, BlockRefDynamic, BlockRefVTable, BlockSize};
+                use ::std::alloc::{Layout, alloc, dealloc};
+                use ::std::mem::MaybeUninit;
+                use ::std::num::NonZero;
+                use ::std::ptr::NonNull;
+                use ::std::sync::atomic::{self, AtomicUsize, fence as final_owner_fence};
+
+                include!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/src/mem/testing/std_alloc_block_impl.rs"
+                ));
+            }
         }
     };
 }
 
-#[cfg(all(not(miri), target_os = "linux"))]
-#[cfg_attr(coverage_nightly, coverage(off))] // Test utility function, not meant to be covered
-#[must_use]
-#[expect(
-    clippy::missing_panics_doc,
-    reason = "the host-memory probe fails the test when the platform query fails"
-)]
-pub fn system_memory() -> usize {
-    use std::mem::MaybeUninit;
+#[cfg(all(not(miri), any(target_os = "linux", target_os = "windows")))]
+mod system_memory;
 
-    let mut sys_info: MaybeUninit<libc::sysinfo> = MaybeUninit::uninit();
-
-    // SAFETY: Call sysinfo syscall with a valid pointer.
-    let return_code = unsafe { libc::sysinfo(sys_info.as_mut_ptr()) };
-
-    assert!(return_code == 0, "sysinfo syscall failed with return code {return_code}");
-
-    // SAFETY: sysinfo syscall initialized the structure.
-    let sys_info = unsafe { sys_info.assume_init() };
-
-    // On Linux, sysinfo memory amounts are expressed in units of `mem_unit` bytes, not bytes.
-    // Kernels use a larger unit to represent memory on systems where the byte count would not
-    // fit into the field, so we must scale by `mem_unit` to recover the true byte count. A
-    // reported unit of zero means "assume one byte" (legacy behavior before the field existed).
-    let mem_unit = usize::try_from(sys_info.mem_unit).expect("mem_unit exceeds usize").max(1);
-
-    usize::try_from(sys_info.totalram)
-        .expect("total memory exceeds usize")
-        .checked_mul(mem_unit)
-        .expect("total memory in bytes overflows usize")
-}
-
-#[cfg(all(not(miri), target_os = "windows"))]
-#[cfg_attr(coverage_nightly, coverage(off))] // Test utility function, not meant to be covered
-#[must_use]
-#[expect(
-    clippy::missing_panics_doc,
-    reason = "the host-memory probe fails the test when the platform query fails"
-)]
-#[expect(clippy::panic, reason = "the host-memory probe cannot satisfy its contract after a failed syscall")]
-pub fn system_memory() -> usize {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-
-    let mut mem_status_ex = MEMORYSTATUSEX {
-        dwLength: u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).expect("MEMORYSTATUSEX size exceeds u32"),
-        ..Default::default()
-    };
-
-    // SAFETY: GlobalMemoryStatusEx syscall with a valid pointer.
-    let return_value = unsafe { GlobalMemoryStatusEx(&raw mut mem_status_ex) };
-
-    if return_value == 0 {
-        use windows_sys::Win32::Foundation::GetLastError;
-
-        // SAFETY: GetLastError is always safe to call.
-        let error = unsafe { GetLastError() };
-        panic!("GlobalMemoryStatusEx syscall failed: {error}");
-    } else {
-        usize::try_from(mem_status_ex.ullTotalPhys).expect("total memory exceeds usize")
-    }
-}
+#[cfg(all(not(miri), any(target_os = "linux", target_os = "windows")))]
+pub use system_memory::system_memory;

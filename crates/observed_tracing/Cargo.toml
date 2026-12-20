@@ -53,6 +53,10 @@ tick = { path = "../tick", features = ["test-util"] }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gungraun = { workspace = true, features = ["default"] }
 
+[[test]]
+name = "observed_tracing_integration"
+path = "tests/integration/main.rs"
+
 [[bench]]
 name = "observed_tracing_early_filter"
 harness = false

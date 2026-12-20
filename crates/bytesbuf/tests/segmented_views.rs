@@ -51,6 +51,7 @@ fn append_nonempty_view_preserves_prefix_and_span_order() {
         [b"ab".to_vec(), b"cd".to_vec(), b"e".to_vec(), b"FGH".to_vec(), b"IJK".to_vec()]
     );
 }
+
 #[test]
 fn append_reidentifies_combined_data_but_transfers_into_empty_buffers() {
     use bytesbuf::BytesBuf;
@@ -84,6 +85,7 @@ fn append_reidentifies_combined_data_but_transfers_into_empty_buffers() {
     assert_eq!(tail.recording_state().id(), tail_id);
     assert_eq!(tail.recording_state().span_count(), 1);
 }
+
 #[test]
 fn view_append_distinguishes_transfer_from_combination_identity() {
     use seismograph_io::Buffer;
@@ -161,6 +163,7 @@ fn every_range_matches_contiguous_bytes_across_unequal_spans() {
         }
     }
 }
+
 #[test]
 fn spare_split_writes_disjoint_tail_bytes() {
     use std::num::NonZero;
@@ -180,6 +183,7 @@ fn spare_split_writes_disjoint_tail_bytes() {
     assert_eq!(buffer.peek().to_vec(), b"ABCdefgh");
     assert_eq!(tail.peek().to_vec(), vec![0x71; 25]);
 }
+
 #[test]
 fn spare_split_stops_at_a_large_tail_before_a_smaller_builder() {
     use std::num::NonZero;
@@ -199,6 +203,7 @@ fn spare_split_stops_at_a_large_tail_before_a_smaller_builder() {
     assert_eq!(tail.peek().to_vec(), b"UVWXYZ");
     assert_eq!((buffer.remaining_capacity(), tail.remaining_capacity()), (0, 0));
 }
+
 #[test]
 fn bytes_buf_copy_preserves_tail_and_empty_destination() {
     for width in [1, 3, 8] {
@@ -211,6 +216,7 @@ fn bytes_buf_copy_preserves_tail_and_empty_destination() {
         assert_eq!(view.to_vec(), b"fgh");
     }
 }
+
 #[test]
 fn vectored_chunks_fill_exactly_the_available_output_slots() {
     for width in [1, 2, 5] {

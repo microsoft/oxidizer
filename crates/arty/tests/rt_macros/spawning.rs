@@ -54,6 +54,7 @@ fn spawned_future_preserves_mutable_self_borrows_across_polls() {
     assert_eq!(task.join().unwrap(), 2);
     runtime.stop().unwrap();
 }
+
 #[arty::test(workers = 2)]
 async fn spawn_some_tasks(cx: Context) {
     let async_task = cx.scheduler().spawn_anywhere(cx.clone(), |cx: Context| async move {
@@ -337,6 +338,7 @@ fn runtime_spawn_anywhere_relocates_payload_with_unknown_source() {
     assert_eq!(destination, Some(worker.clone()));
     assert_eq!(worker.id(), executed_on);
 }
+
 #[arty::test]
 async fn worker_bound_spawn_results_do_not_require_thread_awareness(cx: Context) {
     struct ResultValue(u32);
@@ -364,16 +366,19 @@ fn runtime_spawn_anywhere_accepts_send_only_non_sync_results() {
     assert_eq!(result.0.get(), 42);
     runtime.stop().unwrap();
 }
+
 struct DestinationProbe {
     source: Option<Thread>,
     destination: Option<Thread>,
 }
+
 impl ThreadAware for DestinationProbe {
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
         self.source = source.cloned();
         self.destination = Some(destination.clone());
     }
 }
+
 #[arty::test(workers = 2)]
 async fn spawn_at_relocates_payload_to_each_selected_worker_despite_interleaving(cx: Context) {
     let expected_workers = 2;

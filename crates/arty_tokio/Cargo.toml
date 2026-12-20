@@ -49,6 +49,10 @@ static_assertions = { workspace = true }
 testing = { path = "../testing" }
 tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }
 
+[[test]]
+name = "arty_tokio_integration"
+path = "tests/integration/main.rs"
+
 [[example]]
 name = "arty_tokio_basic"
 

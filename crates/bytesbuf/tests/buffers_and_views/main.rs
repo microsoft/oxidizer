@@ -3,9 +3,11 @@
 
 //! Feature-independent buffer and view behavior.
 
+use bytesbuf_testing::define_test_memory;
+
 mod block_ref;
 mod test_block;
-bytesbuf_testing::define_test_memory!();
+define_test_memory!();
 
 mod buffers {
     mod buf;

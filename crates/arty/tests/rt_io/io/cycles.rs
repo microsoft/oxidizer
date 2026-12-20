@@ -9,7 +9,7 @@ use std::task::Poll;
 
 use arty::runtime::hook::{HookFn, WorkerRun};
 
-use super::*;
+use crate::io::*;
 
 const DRIVER_PROGRESS_TIMEOUT: Duration = Duration::from_millis(500);
 

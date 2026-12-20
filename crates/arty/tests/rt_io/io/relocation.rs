@@ -5,7 +5,7 @@
 
 use arty::io::ContextHandle;
 
-use super::*;
+use crate::io::*;
 
 assert_impl_all!(ContextHandle<TestContext<CacheContext>>: Clone, Send, ThreadAware, fmt::Debug);
 

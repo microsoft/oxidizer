@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytesbuf::BytesView;
+use bytesbuf_testing::define_test_memory;
 
-bytesbuf_testing::define_test_memory!();
+define_test_memory!();
 
 #[test]
 fn bytes_owner_lifetime_and_segmented_roundtrip() {

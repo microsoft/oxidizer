@@ -24,7 +24,7 @@
 #![allow(unused_results, reason = "test code")]
 
 use multitude::Arena;
-use multitude_testing as common;
+use multitude_testing::FailingAllocator;
 
 #[test]
 fn alloc_returns_mutable_reference() {
@@ -624,8 +624,6 @@ fn wasted_tail_never_underflows_under_stress() {
     let stats = arena.stats();
     assert!(stats.wasted_tail_bytes <= stats.total_bytes_allocated);
 }
-
-use crate::common::FailingAllocator;
 
 #[test]
 fn try_alloc_returns_err_on_failing_allocator() {

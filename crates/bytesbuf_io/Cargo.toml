@@ -70,6 +70,8 @@ required-features = ["test-util"]
 name = "stream_reads"
 required-features = ["futures-stream"]
 
+# This target uses the public FakeRead utility, so it requires test-util. Fixture-independent
+# stream adapter coverage remains in `stream_reads` to preserve the futures-stream-only path.
 [[test]]
 name = "stream_reads_fake"
 required-features = ["futures-stream", "test-util"]

@@ -180,7 +180,7 @@ fn ensure_initialized() {
         tracing_subscriber::registry()
             .with(formatting_layer(writer))
             .try_init()
-            .expect("this can only happen if something else besides testing has configured logging");
+            .expect("failed to initialize the shared test tracing subscriber");
     });
 }
 
@@ -227,7 +227,7 @@ pub(crate) fn assert_initialized() {
 fn assert_initialized_with(initializer: &Once) {
     assert!(
         initializer.is_completed(),
-        "testing tracing was used before initialize() ran; every test binary that \
+        "tracing capture was used before the shared test subscriber was initialized; every test binary that \
          explicitly tests tracing or belongs to a package with a direct normal/dev tracing \
          dependency must install the subscriber from a `#[ctor::ctor]` \
          process-initialization function calling `testing::init_tracing!()`. See \
@@ -713,7 +713,7 @@ mod tests {
                 .map(String::as_str)
                 .or_else(|| panic.downcast_ref::<&str>().copied())
                 .unwrap();
-            assert!(message.starts_with("testing tracing was used before initialize() ran"));
+            assert!(message.starts_with("tracing capture was used before the shared test subscriber was initialized"));
         }
         assert_eq!(super::STDOUT_ENABLED.load(super::Ordering::Relaxed), before);
     }

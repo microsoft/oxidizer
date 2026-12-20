@@ -14,7 +14,7 @@ use performables::sync::mutex::Mutex;
 use performables::sync::notify::Notify;
 use performables::sync::once::OnceLock;
 use performables::sync::{Async, Sync};
-use performables_testing::waker as waker_support;
+use performables_testing::waker::clone_hook_waker;
 use seismograph::recorder::event::EventKind;
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use serial_test::serial;
@@ -50,7 +50,7 @@ fn notification_during_waker_registration_records_exactly_one_success() {
     let _recording = Recording::start(1024);
     let notify = std::sync::Arc::new(Notify::<Async>::new());
     let signal = std::sync::Arc::clone(&notify);
-    let waker = waker_support::clone_hook_waker(move || signal.notify_one());
+    let waker = clone_hook_waker(move || signal.notify_one());
     let mut cx = Context::from_waker(&waker);
     let mut wait = Box::pin(notify.wait_async());
     delta(EventKind::NotifyAccess, 1, || {
@@ -76,7 +76,7 @@ fn barrier_follower_records_access_only_when_its_generation_completes() {
     let after_leader = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
     let observed = std::sync::Arc::clone(&after_leader);
     let second_barrier = std::sync::Arc::clone(&barrier);
-    let waker = waker_support::clone_hook_waker(move || {
+    let waker = clone_hook_waker(move || {
         let mut leader = Box::pin(second_barrier.wait_async());
         let Poll::Ready(outcome) = leader.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
             panic!("the second arrival must complete the generation");

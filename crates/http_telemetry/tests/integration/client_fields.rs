@@ -18,7 +18,7 @@ use templated_uri::{BaseUri, EscapedString, Uri, templated};
 use tick::SimpleClock;
 
 use crate::common::{
-    CLIENT_ABANDONED, CLIENT_COMPLETE, CLIENT_ERROR, Capture, SECRET, TOTAL_ABANDONED, TOTAL_COMPLETE, TOTAL_ERROR, client,
+    self, CLIENT_ABANDONED, CLIENT_COMPLETE, CLIENT_ERROR, Capture, SECRET, TOTAL_ABANDONED, TOTAL_COMPLETE, TOTAL_ERROR, client,
 };
 
 /// The path of one book, with the label `book`.
@@ -41,8 +41,8 @@ struct ReviewPath {
 /// dimension.
 fn fields<const N: usize>(request: HttpRequest, keys: [&str; N]) -> [(Option<Value>, Option<Value>); N] {
     let capture = Capture::new(|name| name == CLIENT_COMPLETE);
-    client(crate::common::sink_with(&capture))
-        .layer(crate::common::responding(StatusCode::OK))
+    client(common::sink_with(&capture))
+        .layer(common::responding(StatusCode::OK))
         .execute(request)
         .unwrap_ready()
         .unwrap();
@@ -73,7 +73,7 @@ fn server_address_port_and_scheme_come_from_uri() {
     ];
 
     assert_eq!(
-        rows.map(|(uri, ..)| fields(crate::common::get_to(uri), ["server.address", "server.port", "url.scheme"])),
+        rows.map(|(uri, ..)| fields(common::get_to(uri), ["server.address", "server.port", "url.scheme"])),
         rows.map(|(_, address, port, scheme)| {
             [
                 log_and_metric(address.map(Value::from)),
@@ -92,15 +92,15 @@ fn url_template_comes_from_label_extension_else_templated_path_else_unknown() {
             book: EscapedString::from_static("1"),
         });
     let requests = [
-        with_label(crate::common::get_book(), UriTemplateLabel::new_static("book_by_id")),
+        with_label(common::get_book(), UriTemplateLabel::new_static("book_by_id")),
         with_label(
-            crate::common::get_to("https://example.com/books/1"),
+            common::get_to("https://example.com/books/1"),
             UriTemplateLabel::new(String::from("book_by_id")),
         ),
         HttpRequestBuilder::new_fake().get(labeled_path).build().unwrap(),
-        crate::common::get_book(),
+        common::get_book(),
         HttpRequestBuilder::new_fake().get("https://example.com/books/1").build().unwrap(),
-        crate::common::get_to("https://example.com/books/1"),
+        common::get_to("https://example.com/books/1"),
     ];
 
     assert_eq!(
@@ -113,17 +113,17 @@ fn url_template_comes_from_label_extension_else_templated_path_else_unknown() {
 #[test]
 fn full_url_is_redacted_by_each_processor() {
     let passthrough = Capture::new(|name| name == CLIENT_COMPLETE);
-    let public = Capture::with_engine(|name| name == CLIENT_COMPLETE, crate::common::public_engine());
+    let public = Capture::with_engine(|name| name == CLIENT_COMPLETE, common::public_engine());
     let sink = Sink::builder(SinkId::new("two_processors"))
         .clock(SimpleClock::new_frozen())
         .processors(vec![Arc::new(passthrough.clone()), Arc::new(public.clone())])
         .build();
-    let service = client(sink).layer(crate::common::responding(StatusCode::OK));
+    let service = client(sink).layer(common::responding(StatusCode::OK));
 
-    service.execute(crate::common::get_book()).unwrap_ready().unwrap();
+    service.execute(common::get_book()).unwrap_ready().unwrap();
     // Without a template, the path and the query of the URI are classified data.
     service
-        .execute(crate::common::get_to("https://example.com/books/1?page=2"))
+        .execute(common::get_to("https://example.com/books/1?page=2"))
         .unwrap_ready()
         .unwrap();
 
@@ -157,15 +157,15 @@ fn url_full_formats_base_uri_with_redacted_path() {
             .get(BaseUri::from_static("https://example.com"))
             .build()
             .unwrap(),
-        crate::common::get_to("https://example.com/books/1?page=2"),
-        crate::common::get_to("https://example.com:443/books/1"),
-        crate::common::get_to("http://example.com:80/books/1"),
-        crate::common::get_to("http://example.com:8080/books/1"),
+        common::get_to("https://example.com/books/1?page=2"),
+        common::get_to("https://example.com:443/books/1"),
+        common::get_to("http://example.com:80/books/1"),
+        common::get_to("http://example.com:8080/books/1"),
     ];
     let url_full = |request| {
-        let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, crate::common::tagging_engine());
-        client(crate::common::sink_with(&capture))
-            .layer(crate::common::responding(StatusCode::OK))
+        let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, common::tagging_engine());
+        client(common::sink_with(&capture))
+            .layer(common::responding(StatusCode::OK))
             .execute(request)
             .unwrap_ready()
             .unwrap();
@@ -193,7 +193,7 @@ fn url_full_is_absent_without_scheme_and_host() {
         .unwrap();
 
     assert_eq!(
-        [connect, crate::common::get_to("/books/1")].map(|request| fields(request, ["url.full", "server.address", "server.port"])),
+        [connect, common::get_to("/books/1")].map(|request| fields(request, ["url.full", "server.address", "server.port"])),
         [
             [
                 (None, None),
@@ -207,10 +207,10 @@ fn url_full_is_absent_without_scheme_and_host() {
 
 #[test]
 fn url_full_is_absent_for_userinfo() {
-    let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, crate::common::tagging_engine());
-    client(crate::common::sink_with(&capture))
-        .layer(crate::common::responding(StatusCode::OK))
-        .execute(crate::common::get_to("https://user:secret@example.com/books/1?page=2"))
+    let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, common::tagging_engine());
+    client(common::sink_with(&capture))
+        .layer(common::responding(StatusCode::OK))
+        .execute(common::get_to("https://user:secret@example.com/books/1?page=2"))
         .unwrap_ready()
         .unwrap();
     assert_eq!(capture.single().log("url.full"), None);
@@ -218,10 +218,10 @@ fn url_full_is_absent_for_userinfo() {
 
 #[test]
 fn url_full_is_absent_for_invalid_ports() {
-    let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, crate::common::tagging_engine());
-    client(crate::common::sink_with(&capture))
-        .layer(crate::common::responding(StatusCode::OK))
-        .execute(crate::common::get_to("https://example.com:65536/books/1"))
+    let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, common::tagging_engine());
+    client(common::sink_with(&capture))
+        .layer(common::responding(StatusCode::OK))
+        .execute(common::get_to("https://example.com:65536/books/1"))
         .unwrap_ready()
         .unwrap();
     assert_eq!(capture.single().log("url.full"), None);
@@ -229,23 +229,19 @@ fn url_full_is_absent_for_invalid_ports() {
 
 #[test]
 fn dimension_adds_field_to_every_event() {
-    let (sink, capture) = crate::common::capture_sink();
+    let (sink, capture) = common::capture_sink();
 
     for report_total_duration in [false, true] {
         let layer = client(sink.clone())
             .report_total_duration(report_total_duration)
             .dimension("http.client.name", "books");
         layer
-            .layer(crate::common::responding(StatusCode::OK))
-            .execute(crate::common::get())
+            .layer(common::responding(StatusCode::OK))
+            .execute(common::get())
             .unwrap_ready()
             .unwrap();
-        layer
-            .layer(crate::common::FAILING)
-            .execute(crate::common::get())
-            .unwrap_ready()
-            .unwrap_err();
-        drop(layer.layer(crate::common::NeverResponding).execute(crate::common::get()));
+        layer.layer(common::FAILING).execute(common::get()).unwrap_ready().unwrap_err();
+        drop(layer.layer(common::NeverResponding).execute(common::get()));
     }
 
     let client_names: Vec<_> = capture
@@ -276,14 +272,14 @@ fn dimension_adds_field_to_every_event() {
 
 #[test]
 fn dimension_with_same_key_replaces_value() {
-    let (sink, capture) = crate::common::capture_sink();
+    let (sink, capture) = common::capture_sink();
     let service = client(sink)
         .dimension("http.client.name", "books")
         .dimension("fetch.runtime", "tokio")
         .dimension("http.client.name", String::from("library"))
-        .layer(crate::common::responding(StatusCode::OK));
+        .layer(common::responding(StatusCode::OK));
 
-    service.execute(crate::common::get()).unwrap_ready().unwrap();
+    service.execute(common::get()).unwrap_ready().unwrap();
 
     let event = capture.single();
     assert_eq!(
