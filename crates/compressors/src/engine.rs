@@ -235,6 +235,13 @@ impl Pump {
         self
     }
 
+    /// Replaces the cumulative counters so tests can reach limit boundaries with tiny payloads.
+    #[cfg(test)]
+    pub(crate) const fn seed_counters(&mut self, total_in: u64, total_out: u64) {
+        self.total_in = total_in;
+        self.total_out = total_out;
+    }
+
     /// The buffering fallbacks in force for this destination.
     ///
     /// Empty for [`Destination::Stream`]: each chunk is consumed and dropped, so neither cumulative
