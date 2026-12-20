@@ -3,8 +3,8 @@ name: writing-tests
 description: |
   Apply this repository's test policy when you add or change tests. Test public
   behavior through public APIs and test utilities. Keep tests deterministic,
-  fast, and independent of real I/O. Use unit tests for internal component
-  contracts that public APIs cannot exercise.
+  fast, and independent of uncontrolled external state. Use unit tests for
+  internal component contracts that public APIs cannot exercise.
 ---
 
 # Writing tests
@@ -18,16 +18,25 @@ Review agents apply the companion review rules in
 Test public behavior and API contracts through public APIs under
 `crates/<crate>/tests/`.
 
-Unit tests must run strictly in-process. They must not access the filesystem,
-network, or subprocesses. Compile-time `include_str!` and `include_bytes!` reads
-are allowed.
+Use unit tests in `src/` for private implementation details and internal
+component contracts that public APIs cannot exercise. If those details interact
+with the operating system, unit tests may exercise filesystem, network, or
+subprocess behavior when that interaction is the subject of the test. Use
+integration tests in `tests/` to exercise public API usage and to provide
+explicit process isolation.
 
-Integration tests must inject controlled collaborators for ordinary scenario
-matrices. Keep real subprocess and I/O integration tests when process behavior
-or OS-resource behavior is the documented contract. Prepare shared test
-executables before invoking the test runner and pass their exact paths. Keep all
-runtime filesystem writes in isolated OS temporary directories outside the Git
-worktree.
+Prefer controlled in-memory fakes and doubles for ordinary scenario matrices.
+Keep tests fast and deterministic, and exercise real operating-system
+interactions only where they provide the private implementation or public API
+coverage that the test owns. Tests must never depend on external network
+services, host configuration, or credentials. Runtime filesystem writes and tests exercising real filesystem behavior must
+use isolated operating-system temporary directories that clean up when the
+test ends. Treat the Git worktree as read-only. Compile-time `include_str!` and
+`include_bytes!` reads remain useful for ordinary fixtures.
+
+Never invoke Cargo or `rustc` inside a test or fixture constructor. Prepare
+shared test executables before invoking the test runner and pass their exact
+paths.
 
 A private crate is always private API. A crate is private when it has
 `publish = false`, or when its documentation defines its API as internal-only.
@@ -145,22 +154,31 @@ use a unique seed or preserve corpus state for later runs.
 Tests must remain order-independent and produce the same result under
 `cargo test` and `cargo nextest`.
 
-Tests must mutate shared or process-global state only when a design document
-explicitly accepts the limitation. In an approved case, every reader and writer
-must hold mutual exclusion from setup through cleanup. Restore the original
-state before releasing the lock, whether the test succeeds or fails. If
-multiple processes may concurrently access an approved shared mutable external
-resource, every process that accesses it must use cross-process
+Unit tests must not modify thread-global or process-global state. Design logic
+not to depend on global state whenever practical. If a test must modify global
+state and refactoring is impractical, put it in a dedicated Cargo integration
+test binary under `tests/` so that it runs in its own process. Serialize it with
+other global-state-modifying tests when the binary can contain more than one
+such test. Every reader and writer must hold mutual exclusion from setup
+through cleanup. Restore the original state before releasing the lock, whether
+the test succeeds or fails. If multiple processes may concurrently access a
+shared mutable external resource, every process must use cross-process
 synchronization.
+
+An isolated integration test that also needs private implementation details
+may require a private implementation crate pattern: a `foo` facade with a
+`foo_impl` crate that exposes test access through `private-test-util`, as
+described in `docs/private-test-utils.md`. Do not add `private-test-util` to a
+public API crate only for these tests. Preferring a design without global state
+avoids this extra crate split when it is not otherwise useful.
 
 Deterministic tracing infrastructure with a process-lifetime scope, such as
 the global tracing subscriber required by `docs/tracing-tests.md`, is exempt
 only from the per-test lock-and-restore rule when repository policy explicitly
-requires one shared initialization. This exception does not waive
-design-document approval or any other rule. When a test binary uses
-process-global capture helpers, every test in that binary must be serialized,
-for example with `#[serial]`, not only the tests that emit into the sink.
-Thread-local capture can remain local to its test.
+requires one shared initialization. This exception does not waive the other
+rules. When a test binary uses process-global capture helpers, every test in
+that binary must be serialized, for example with `#[serial]`, not only the tests
+that emit into the sink. Thread-local capture can remain local to its test.
 
 Target less than one second for each test, excluding compilation. Prefer
 in-memory values and injected collaborators. Bound loops and explored schedules,
