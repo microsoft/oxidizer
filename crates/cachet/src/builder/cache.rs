@@ -204,9 +204,12 @@ impl<K, V> CacheBuilder<K, V, ()> {
     ///
     /// # Examples
     ///
+    /// This example uses [`Clock::new_frozen`], which requires the `test-util`
+    /// feature in addition to `service`.
+    ///
     /// ```
     /// # fn main() {
-    /// # #[cfg(feature = "service")] {
+    /// # #[cfg(all(feature = "service", feature = "test-util"))] {
     /// use std::future::ready;
     ///
     /// use cachet::{Cache, CacheOperation, CacheResponse, Error};
