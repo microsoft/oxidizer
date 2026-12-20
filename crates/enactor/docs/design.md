@@ -1,46 +1,49 @@
 # Enactor design notes
 
-These notes explain why Enactor works the way it does. The
-[crate docs](https://docs.rs/enactor) say what it does. These notes give the
-reasons and the trade-offs, so they contain opinions. For facts about other
-actor crates, see the [comparison](comparison.md).
+These notes explain why Enactor handles messages, timers, and shutdown the way
+it does. See the [crate docs](https://docs.rs/enactor) for the API and the
+[comparison](comparison.md) for how other Rust actor crates work.
 
 ## Why use actors at all?
 
-An actor owns its state, and it is the only code that changes that state.
-Other code asks for a change by sending the actor a message. The actor handles
-one message at a time, so each change finishes before the next one starts.
+Suppose several parts of a program can advance, cancel, or reset a job.
+A `Mutex` lets one caller at a time change the job. If every caller can
+change it directly, each caller needs to know which changes are legal.
 
-A lock gives you less. A `Mutex` stops two threads from touching the state at
-the same time, but it does not say which code decides how the state changes.
-Every holder of the lock can change anything. When several components share a
-value behind a lock, the rules for that value spread across all of them: which
-component advances it, which cancels it, and which resets it.
+An actor can keep those rules in one place. It owns the job and handles one
+message at a time. If a handler pauses at `.await`, the actor waits for it to
+finish before it handles the next message. The actor needs no lock for its
+private state. The channel that carries messages uses a lock internally.
 
-A queue between components also gives you these properties:
+The actor reads from its inbox. One part of the inbox is a message queue,
+called the mailbox in the API docs. The inbox also checks for stop and
+drain requests, timers, and items from an optional stream.
 
-- The sender does not wait for the work of the receiver. It waits only for
-  space in the mailbox.
-- The actor handles the messages from one sender in the order that they were
-  sent.
-- A full mailbox slows the sender, so memory stays bounded.
-- A message can go to a chosen thread without a lock.
+The actor takes messages from the queue in the order they entered it.
+The sender chooses what to wait for:
 
-Actors do not replace streams. A stream fits data that flows through stages.
-An actor fits state that several parts of a program must change.
+- `tell` waits for space in the queue, then returns without waiting for the
+  handler to finish.
+- `try_tell` never waits for space. If the queue is full or closed, the
+  error contains the message.
+- `ask` waits for space and then for a reply.
+
+A stream fits data that flows through stages. An actor fits state that
+several parts of a program need to change.
 [`ActorBuilder::stream`](https://docs.rs/enactor/latest/enactor/struct.ActorBuilder.html#method.stream)
-merges a stream into an actor, for programs that need both.
+lets the inbox read from a stream alongside the message queue. If both
+have a message ready, the queue goes first.
 
 ## Why build on Arty?
 
-Arty runs each task on one worker thread for the whole life of the task.
-Enactor runs each actor as one Arty task. So the state of an actor never moves
-between threads while the actor runs. Actors that trade messages on one worker
-wake no other thread.
+Enactor runs each actor as one Arty task. Arty keeps that task on one worker
+thread for its whole life. If two actors often exchange messages, you can put
+them on the same worker. The sender then needs no cross-thread wake-up to
+run the receiver.
 
-The same property lets an actor hold state that cannot move between threads.
-`spawn_with` creates the actor on its worker, so the actor does not need to be
-`Send`. It can hold an `Rc`, or Arty I/O that belongs to its worker.
+An actor that stays on one worker can hold state that cannot move between
+threads. `spawn_with` creates the actor on its worker, so the actor does not
+need to be `Send`. It can hold an `Rc` or Arty I/O that belongs to its worker.
 
 ## Why one message type for each actor?
 
@@ -49,88 +52,106 @@ is generic over that message type, not over the actor type. ractor uses the
 same model. actix, kameo, and compio-actor instead implement one handler trait
 for each message type, and their main handle is generic over the actor.
 
-We chose one message type for three reasons:
+Callers that take an `ActorRef<M>` can work with any actor that accepts `M`.
+With an enum, one `match` in `handle` can show every message the actor
+accepts. The trade-off is that a new kind of message needs a new variant.
+Every actor that matches all variants explicitly must then handle it.
 
-- One `match` in `handle` shows every message that the actor accepts.
-- Code that holds an `ActorRef<M>` does not see the actor type. You can replace
-  the actor without a change to its callers.
-- The actor dispatches a message with a plain `match` on the enum.
+## Why do stop and drain requests skip the message queue?
 
-The cost is that a handle accepts only its own message type. To accept a new
-kind of message, add a variant.
+Putting a stop request at the back of a full message queue delays shutdown
+twice. The caller has to wait for space. The actor then has to handle every
+message ahead of the request.
 
-## Why do stop and drain requests skip the mailbox?
+`ActorRef::stop` and `ActorRef::drain` use a separate, unbounded control
+queue. Both close the message queue to new sends. Neither interrupts a
+running handler. Once the inbox applies either request, it stops delivering
+timer and stream messages. A stop discards queued messages. A drain lets
+the actor finish them unless a stop cuts the drain short.
 
-A stop request must work even when the actor is far behind. If a stop request
-goes into the mailbox, a full mailbox makes the caller wait. The actor also
-handles every queued message before it sees the request.
-
-So each actor has a second queue, with no limit, for stop and drain requests
-only. The actor reads that queue before it takes its next message. A stop takes
-effect after the current message, and the messages still in the mailbox are
-dropped. A drain closes the mailbox and lets the actor handle every message
-already in it. ractor and compio-actor also send stop requests on a separate
-channel.
+The inbox checks the control queue first. It reads up to 64 requests per
+receive so that a flood of requests cannot keep the worker busy forever.
+For example, if 64 drains precede a stop, the actor can handle one queued
+message before it sees the stop. ractor and compio-actor also use a separate
+channel for stop requests.
 
 ## Why do timers live inside the actor?
 
-A simple timer design starts one task for each timer. The task sleeps, then
-sends a message to the actor. ractor works this way. With a bounded mailbox,
-this design has costs that grow with the number of timers:
+One way to implement a timer is to start a task that sleeps and then sends
+the actor a message. [ractor](https://docs.rs/ractor/0.16.6/src/ractor/time.rs.html)
+does this with an unbounded queue. With a bounded queue, a timer task that
+uses `tell` must wait for space when the queue fills. Cancelling the task
+cannot recall a message already in the queue.
 
-- Each pending timer is one task that holds its message.
-- A timer that fires competes with other senders for mailbox space. If the
-  mailbox is full, the timer waits.
-- A cancel can stop the task, but it cannot take back a message that is already
-  in the mailbox. So handlers must ignore old timer messages.
+Enactor handles all timers inside the actor task instead. The inbox keeps
+running timers in a map ordered by deadline. One `Delay` wakes the actor
+at the earliest deadline. A second map lets the inbox find a timer by its
+id when a handler cancels it.
 
-Enactor keeps the timers of an actor inside the actor task, in one map ordered
-by deadline, with one wait for the earliest deadline. A timer message does not
-use mailbox space. The actor gets it after stop and drain requests and before
-mailbox messages. After each timer message, a waiting mailbox message goes
-next, so timers cannot hold up the mailbox. A handler that cancels a timer gets
-no more messages from it. Akka's
+Timer messages use no space in the message queue. The inbox normally checks
+due timers before the queue. After a timer message, it checks the queue
+first so that a series of due timers cannot starve queued messages.
+
+If a handler cancels a timer, the actor gets no more messages from it.
+Akka's
 [`TimerScheduler`](https://doc.akka.io/api/akka-core/current/akka/actor/typed/scaladsl/TimerScheduler.html)
-gives the same guarantee for cancelled timers.
+gives the same guarantee inside the actor. Enactor also lets another task
+cancel a timer. In that case, the actor can still handle one timer message
+that it took before the cancellation.
 
 ## Why is `make` a function and not a closure?
 
-`spawn_with` takes data and a plain function, `make`. When the actor goes to
-another worker, Arty relocates the data first. To relocate a value, Arty calls
-its `ThreadAware::relocate` method on the new worker. The value can then switch
-to state that belongs to that worker.
+`spawn_with` takes data and a function, `make`. A closure can capture an
+`ActorSystem` from the caller. If the closure runs on another worker, that
+system still spawns actors on the original worker by default. A function
+pointer cannot capture the system, so the caller must pass it in `data`.
 
-A closure can capture state that Arty does not relocate, and that state then
-arrives unchanged on the other worker. With data and a function, everything that
-crosses to the other worker is in the data, and Arty relocates all of it. Arty's
-own [`Scheduler::spawn_at`](https://docs.rs/arty/latest/arty/task/struct.Scheduler.html#method.spawn_at)
-takes data and a function for the same reason.
+If you choose a different worker from the one the system is bound to,
+Enactor uses Arty's [`Scheduler::spawn_at`](https://docs.rs/arty/latest/arty/task/struct.Scheduler.html#method.spawn_at).
+On the new worker, Arty calls `ThreadAware::relocate` on `data` before
+`make` runs. This lets the `ActorSystem` in `data` switch to the new worker.
+On the original worker, Enactor skips relocation.
+
+Each type decides what relocation does. For example, an `ActorRef` still
+points to the same actor from any worker. Enactor also moves the inbox and
+the supervisor handle unchanged.
 
 ## Why are there no restart policies?
 
-Enactor tells a supervisor actor when an actor starts and how it ends, through
-`ActorBuilder::supervisor` and `ActorSystem::monitor`. It does not restart
-actors for you.
+Only the application knows how to rebuild an actor's state, how often to
+retry, and when to give up. Enactor reports what happened and leaves the
+restart decision to your supervisor.
 
-A restart must rebuild the state of the actor, and only the application knows
-how. Restart rules also tend to grow: limits on how often to restart, delays
-between restarts, groups of actors that fail together, and failures that go up
-to a parent. These rules differ between applications, so Enactor leaves them to
-the supervisor that you write. The
+If you set `ActorBuilder::supervisor`, the actor sends `Started` after
+`on_start` returns. If `make` or `on_start` panics, the actor skips `Started`.
+A separate task sends `Ended` when the actor ends. `ActorSystem::monitor`
+reports only the end, once per call.
+
+Each notice waits for space in the supervisor's message queue. A new actor
+waits for the `Started` send to finish before it handles its first message.
+If the queue closes, Enactor drops the notice. Giving each group of actors
+its own supervisor keeps failures in one group from filling another group's
+queue.
+
+By default, `#[arty::main]` shuts down the runtime when Arty catches a task
+panic. The
 [`enactor_supervisor`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs)
-example starts a new worker after the old one panics.
+example uses `#[arty::main(panic = ignore)]` to keep the runtime running.
+The supervisor can then receive `ActorExit::Panicked` and start a new worker.
 
-When many actors fail at the same time, their supervisor gets one event for
-each. Give each group of related actors its own supervisor, so that a failure
-in one group cannot flood the supervisor of another group.
+## Why limit the message queue to 64 by default?
 
-## Why is the default mailbox capacity 64?
+A queue of 64 lets senders get ahead of a busy actor during a short burst.
+A larger queue lets more work pile up before senders have to wait.
+kameo and compio-actor also default to 64.
 
-kameo and compio-actor use the same default. A mailbox allocates room for
-messages only as they queue up, so a large capacity costs memory only after a
-burst of messages fills it. To change the capacity, call
-`ActorSystem::with_capacity` for every actor of a system, or
-`ActorBuilder::capacity` for one actor.
+The queue starts without a message buffer. It allocates space as messages
+arrive and keeps that space when it empties. The limit counts queued
+messages, not bytes. Each pending send still holds its message, and timers
+and control requests use memory outside the queue.
+
+Use `ActorSystem::with_capacity` to change the default for future spawns
+from that system, or `ActorBuilder::capacity` for one actor.
 
 ## Further reading
 
