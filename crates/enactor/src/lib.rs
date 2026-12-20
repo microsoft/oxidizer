@@ -5,7 +5,7 @@
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/enactor/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/enactor/favicon.ico")]
 
-//! Typed actors for the [Arty](arty) thread-per-core runtime.
+//! Actors for the [Arty](arty) thread-per-core runtime.
 //!
 //! An actor is a task that owns its state and handles one message at a time.
 //! Other code changes that state only by sending the actor a message, so the
@@ -61,7 +61,6 @@
 //! Enactor runs each actor as one Arty task, and it adds what a plain task and
 //! a channel do not give you:
 //!
-//! - A typed mailbox with a fixed capacity, so a slow actor slows its senders.
 //! - Request and reply ("ask") without a hand-made reply channel.
 //! - Stop and drain requests that do not wait behind a full mailbox.
 //! - Timers that send messages to their own actor and end with it.

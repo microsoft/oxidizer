@@ -13,7 +13,7 @@
 
 </div>
 
-Typed actors for the [Arty][__link0] thread-per-core runtime.
+Actors for the [Arty][__link0] thread-per-core runtime.
 
 An actor is a task that owns its state and handles one message at a time.
 Other code changes that state only by sending the actor a message, so the
@@ -69,7 +69,6 @@ Arty runs each task on one worker thread for the whole life of the task.
 Enactor runs each actor as one Arty task, and it adds what a plain task and
 a channel do not give you:
 
-* A typed mailbox with a fixed capacity, so a slow actor slows its senders.
 * Request and reply (“ask”) without a hand-made reply channel.
 * Stop and drain requests that do not wait behind a full mailbox.
 * Timers that send messages to their own actor and end with it.
@@ -346,7 +345,7 @@ uses that clock, and the test moves timers forward with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbrajDMFYKpLkbQsFGwEZ6QyYbqAnuidNN1p4bzNBVoE2ZeoZhZISCZGFydHllMC45LjCCZ2VuYWN0b3JlMC40LjCCbHRocmVhZF9hd2FyZWYwLjEyLjWCZHRpY2tmMC4xMS4x
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbDqXKHlAP58UbOCp_gNetKJAbb64Pc8U3KHYbMgHbyOG0rvNhZISCZGFydHllMC45LjCCZ2VuYWN0b3JlMC40LjCCbHRocmVhZF9hd2FyZWYwLjEyLjWCZHRpY2tmMC4xMS4x
  [__link0]: https://crates.io/crates/arty/0.9.0
  [__link1]: https://docs.rs/enactor/0.4.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.4.0/enactor/?search=Reply
