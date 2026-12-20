@@ -1676,8 +1676,10 @@ mod native_admission_tests {
         use nix::unistd::mkfifo;
 
         let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let fifo = directory.path().join("artifact.json");
         mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+        fs::set_permissions(&fifo, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(fs::metadata(&fifo).unwrap().permissions().mode() & 0o777, 0o600);
 
         let error = read_json::<serde_json::Value>(&fifo).unwrap_err().to_string();

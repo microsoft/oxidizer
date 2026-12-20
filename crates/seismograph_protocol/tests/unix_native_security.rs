@@ -183,12 +183,16 @@ fn native_inputs_and_server_identity_are_checked_before_use() {
     };
     assert_eq!(source.to_string(), "a Unix monitor directory requires a Unix user ID");
 
-    let root = Path::new("/");
-    let root_descriptor = MonitorDescriptor {
-        endpoint: seismograph_protocol::monitor::MonitorEndpoint::UnixSocket(root.join("root.sock")),
+    let untrusted = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    fs::set_permissions(untrusted.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let untrusted_descriptor = MonitorDescriptor {
+        endpoint: seismograph_protocol::monitor::MonitorEndpoint::UnixSocket(untrusted.path().join("untrusted.sock")),
         ..descriptor.clone()
     };
-    _ = unix::bind_error(&root_descriptor);
+    assert_eq!(unix::bind_error(&untrusted_descriptor).kind(), io::ErrorKind::PermissionDenied);
 
     let mut unsupported = descriptor.clone();
     unsupported.endpoint = seismograph_protocol::monitor::MonitorEndpoint::NamedPipe("unsupported".into());
