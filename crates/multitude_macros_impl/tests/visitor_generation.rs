@@ -351,6 +351,13 @@ fn public_enum_retains_payload_visitor_definitions_and_deserializer_name_lists()
     assert!(struct_methods.contains("visit_map"));
     assert!(struct_methods.contains("visit_seq"));
 
+    assert!(matches!(
+        enum_call.arguments.get(1),
+        Some(syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(name),
+            ..
+        })) if name.value() == "Choices"
+    ));
     assert_eq!(string_array(enum_call.arguments.get(2)), ["Named", "Pair", "Unit"]);
     let tuple_call = calls
         .0
