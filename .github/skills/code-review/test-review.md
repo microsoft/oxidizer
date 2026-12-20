@@ -261,4 +261,4 @@ Replacing an overconstrained assertion that enforces an undocumented implementat
 
 A temporary quarantine must state its end condition.
 
-Markers: `retry`, `#[ignore]`.
+Markers: `retry`, `sleep`, `#[ignore]`.
