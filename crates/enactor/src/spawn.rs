@@ -261,6 +261,8 @@ impl<T> ActorBuilder<'_, NoStream, T> {
     ///         .spawn_with(vec!["a".to_owned(), "b".to_owned()], make_cache);
     ///
     ///     cache.tell(1).await?;
+    ///     cache.drain().await?;
+    ///     cache.exit().await;
     ///     Ok(())
     /// }
     /// ```
@@ -294,20 +296,28 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     /// ```
     /// use enactor::{Actor, ActorSystem, Context};
     ///
-    /// struct Logger;
+    /// struct StartupLog;
     ///
-    /// impl Actor for Logger {
-    ///     type Message = String;
+    /// impl Actor for StartupLog {
+    ///     type Message = &'static str;
     ///
-    ///     async fn handle(&mut self, line: String, _ctx: &mut Context<String>) {
+    ///     async fn handle(&mut self, line: &'static str, ctx: &mut Context<Self::Message>) {
     ///         println!("{line}");
+    ///         // The end of the stream alone does not stop the actor.
+    ///         if line == "ready" {
+    ///             ctx.stop();
+    ///         }
     ///     }
     /// }
     ///
     /// #[arty::main]
     /// async fn main(cx: arty::task::Context) {
-    ///     let lines = futures::stream::iter(["start".to_owned(), "ready".to_owned()]);
-    ///     let _logger = ActorSystem::new(&cx).builder().stream(lines).spawn(Logger);
+    ///     let lines = futures::stream::iter(["start", "ready"]);
+    ///     let logger = ActorSystem::new(&cx)
+    ///         .builder()
+    ///         .stream(lines)
+    ///         .spawn(StartupLog);
+    ///     logger.exit().await;
     /// }
     /// ```
     #[track_caller]
@@ -339,29 +349,27 @@ impl<M: Message, T> ActorBuilder<'_, WithStream<M>, T> {
     /// use enactor::{Actor, ActorSystem, Context};
     ///
     /// /// Holds an `Rc`, so it is not `Send` and must be created on its worker.
-    /// struct Tagger {
-    ///     tag: Rc<str>,
-    /// }
+    /// struct Tagger(Rc<str>);
     ///
     /// impl Actor for Tagger {
-    ///     type Message = String;
+    ///     type Message = &'static str;
     ///
-    ///     async fn handle(&mut self, line: String, _ctx: &mut Context<String>) {
-    ///         println!("[{}] {line}", self.tag);
+    ///     async fn handle(&mut self, line: &'static str, ctx: &mut Context<Self::Message>) {
+    ///         println!("[{}] {line}", self.0);
+    ///         if line == "ready" {
+    ///             ctx.stop();
+    ///         }
     ///     }
-    /// }
-    ///
-    /// fn make_tagger(tag: String) -> Tagger {
-    ///     Tagger { tag: tag.into() }
     /// }
     ///
     /// #[arty::main]
     /// async fn main(cx: arty::task::Context) {
-    ///     let lines = futures::stream::iter(["start".to_owned(), "ready".to_owned()]);
-    ///     let _tagger = ActorSystem::new(&cx)
+    ///     let lines = futures::stream::iter(["start", "ready"]);
+    ///     let tagger = ActorSystem::new(&cx)
     ///         .builder()
     ///         .stream(lines)
-    ///         .spawn_with("app".to_owned(), make_tagger);
+    ///         .spawn_with("app".to_owned(), |tag| Tagger(tag.into()));
+    ///     tagger.exit().await;
     /// }
     /// ```
     #[track_caller]

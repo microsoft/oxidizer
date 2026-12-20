@@ -227,15 +227,17 @@ impl ActorSystem {
     /// # Examples
     ///
     /// ```
-    /// use enactor::{Actor, ActorSystem, Context};
+    /// use enactor::{Actor, ActorSystem, Context, Reply};
     ///
+    /// struct Print(String, Reply<()>);
     /// struct Printer;
     ///
     /// impl Actor for Printer {
-    ///     type Message = String;
+    ///     type Message = Print;
     ///
-    ///     async fn handle(&mut self, line: String, _ctx: &mut Context<String>) {
+    ///     async fn handle(&mut self, Print(line, done): Print, _ctx: &mut Context<Print>) {
     ///         println!("{line}");
+    ///         let _ = done.send(());
     ///     }
     /// }
     ///
@@ -243,8 +245,9 @@ impl ActorSystem {
     /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     ///     let printer = ActorSystem::new(&cx).spawn(Printer);
     ///
-    ///     printer.tell("hello".to_owned()).await?;
-    ///     printer.drain().await?;
+    ///     // The printer replies after it prints the line.
+    ///     printer.ask_with("hello".to_owned(), Print).await?;
+    ///     printer.stop().await?;
     ///     Ok(())
     /// }
     /// ```
