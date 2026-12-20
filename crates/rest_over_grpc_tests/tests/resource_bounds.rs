@@ -102,23 +102,6 @@ fn encoder_peak_is_bounded_by_message_size_not_count() {
 }
 
 #[test]
-fn constructing_dispatch_futures_does_not_allocate() {
-    fn check(service: &impl Transcode) {
-        let headers = HeaderMap::new();
-        let request = Request::new(Full::new(Bytes::new()));
-        let (allocated, _) = measure(|| {
-            drop(std::hint::black_box(service.transcode("GET", "/", headers, b"")));
-            drop(std::hint::black_box(serve_http(request, service)));
-        });
-        assert_eq!(allocated, 0);
-    }
-    check(&tonic_bridge::Transcoder::new(GreeterRestBridge::externally_authenticated(
-        GreeterService,
-    )));
-    check(&Transcoder::new(InMemoryLibrary));
-}
-
-#[test]
 #[ignore = "future layout depends on the compiler and target; run manually on a consistent toolchain"]
 fn dispatch_future_layout() {
     fn check(service: &impl Transcode) {

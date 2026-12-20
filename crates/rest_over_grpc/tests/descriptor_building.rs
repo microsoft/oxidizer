@@ -398,6 +398,20 @@ fn descriptor_errors_and_body_defaults() {
 }
 
 #[test]
+fn descriptor_request_override_keeps_the_dispatcher_scope() {
+    for (streaming, path) in [(false, "self::SharedInput"), (true, " self :: SharedInput")] {
+        let options = DescriptorOptions::new().extern_path(".demo.api.Input", path);
+        let descriptor = descriptor(&annotation(2, "/v/{book_id}", "", ""), false, streaming);
+        let (dispatcher, service) = generated(&descriptor, &options);
+        assert!(
+            dispatcher.contains("decode_request_with_fields :: < self :: SharedInput >"),
+            "{dispatcher}"
+        );
+        assert!(service.contains("request : self :: SharedInput"), "{service}");
+    }
+}
+
+#[test]
 fn descriptor_enum_overrides_resolve_from_the_dispatcher() {
     let descriptor = descriptor(&annotation(2, "/v/{state}", "", ""), false, false);
     for (options, expected) in [

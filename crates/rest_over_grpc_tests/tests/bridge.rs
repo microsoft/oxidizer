@@ -76,6 +76,40 @@ fn tonic_bridge_transcodes_unary() {
 }
 
 #[test]
+fn dropping_unpolled_dispatch_futures_skips_body_and_handler() {
+    use std::convert::Infallible;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Poll;
+
+    use bytes::Bytes;
+    use http_body::Frame;
+    use http_body_util::StreamBody;
+    use rest_over_grpc::serving::serve_http;
+
+    let invoked = AtomicBool::new(false);
+    let service = Transcoder::new(GreeterRestBridge::with_guard(GreeterService, |_| {
+        invoked.store(true, Ordering::Relaxed);
+        Ok(())
+    }));
+    let path = "/v1/greet/World";
+    let mut polled = false;
+    let body = StreamBody::new(futures::stream::poll_fn(|_| {
+        polled = true;
+        Poll::Ready(None::<Result<Frame<Bytes>, Infallible>>)
+    }));
+    let request = http::Request::builder().uri(path).body(body).unwrap();
+    drop(service.transcode("GET", path, http::HeaderMap::new(), b""));
+    drop(serve_http(request, &service));
+    assert!(!polled);
+    assert!(!invoked.load(Ordering::Relaxed));
+    assert_eq!(
+        unary(block_on(service.transcode("GET", path, http::HeaderMap::new(), b""))).status(),
+        http::StatusCode::OK
+    );
+    assert!(invoked.load(Ordering::Relaxed));
+}
+
+#[test]
 fn tonic_bridge_debug_output_is_redacted() {
     let bridge = GreeterRestBridge::with_guard(GreeterService, authenticated);
     assert_eq!(format!("{bridge:?}"), "GreeterRestBridge { .. }");

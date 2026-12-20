@@ -1,19 +1,19 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use super::http_rule::EnumTypePath;
+use super::http_rule::{HttpRule, ScopedTypePath};
 use super::route::Route;
 
 /// A single REST RPC registered on a [`ServiceDefinition`](crate::build::ServiceDefinition).
 #[derive(Debug, Clone)]
 pub(crate) struct ServiceMethod {
     rpc: String,
-    request_type: String,
+    pub(super) request_type: ScopedTypePath,
     response_type: String,
     routes: Vec<Route>,
     server_streaming: bool,
     doc: Option<String>,
-    enum_fields: Vec<(Vec<String>, EnumTypePath)>,
+    enum_fields: Vec<(Vec<String>, ScopedTypePath)>,
     response_body_defaults: Vec<Option<String>>,
     pub(super) query_fields: Option<QueryFields>,
 }
@@ -28,40 +28,25 @@ pub(super) struct QueryFields {
 }
 
 impl ServiceMethod {
-    /// Creates a method binding `rpc` (with the given request/response Rust type
-    /// paths) to its lowered `routes`. `server_streaming` marks a server-streaming
-    /// RPC, whose handler yields a stream of responses. `doc` is the RPC's
-    /// documentation (e.g. its proto leading comment), used verbatim on the
-    /// generated trait method when present. `enum_fields` maps each enum-typed
-    /// path variable (by dotted field path) to its generated Rust enum type, so
-    /// the transcoder can accept the value by name as well as by number.
-    /// `response_body_defaults` is aligned with `routes`: it holds the proto3-JSON
-    /// default literal for each route's `response_body` field (`None` for a whole
-    /// message or an unknown default).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "aggregates one lowered method's codegen inputs; a params struct would only shuffle them"
-    )]
+    /// Lowers the rule and keeps its response defaults in route order.
     pub(crate) fn new(
-        rpc: impl Into<String>,
-        request_type: impl Into<String>,
+        rule: HttpRule,
+        request_type: ScopedTypePath,
         response_type: impl Into<String>,
-        routes: Vec<Route>,
         server_streaming: bool,
         doc: Option<String>,
-        enum_fields: Vec<(Vec<String>, EnumTypePath)>,
-        response_body_defaults: Vec<Option<String>>,
+        query_fields: Option<QueryFields>,
     ) -> Self {
         Self {
-            rpc: rpc.into(),
-            request_type: request_type.into(),
+            rpc: rule.name().to_owned(),
+            enum_fields: rule.enum_path_fields().to_vec(),
+            response_body_defaults: rule.response_body_defaults(),
+            routes: rule.lower(),
+            request_type,
             response_type: response_type.into(),
-            routes,
             server_streaming,
             doc,
-            enum_fields,
-            response_body_defaults,
-            query_fields: None,
+            query_fields,
         }
     }
 
@@ -70,9 +55,11 @@ impl ServiceMethod {
         &self.rpc
     }
 
-    /// The fully-qualified request message type.
+    /// The request type as spelled in the service module.
     pub(crate) fn request_type(&self) -> &str {
-        &self.request_type
+        match &self.request_type {
+            ScopedTypePath::Service(path) | ScopedTypePath::Transcoder(path) => path,
+        }
     }
 
     /// The fully-qualified response message type.
@@ -97,7 +84,7 @@ impl ServiceMethod {
 
     /// The enum-typed path variables (dotted field path, generated Rust enum
     /// type) this method binds.
-    pub(crate) fn enum_fields(&self) -> &[(Vec<String>, EnumTypePath)] {
+    pub(crate) fn enum_fields(&self) -> &[(Vec<String>, ScopedTypePath)] {
         &self.enum_fields
     }
 
@@ -114,13 +101,12 @@ mod tests {
     use routerama::HttpMethod;
 
     use super::*;
-    use crate::build::HttpRule;
 
     #[test]
     fn accessors_return_method_parts() {
         let template = PathTemplate::parse("/v1/shelves/{shelf}", Grammar::default()).expect("valid path template");
-        let routes = HttpRule::new("GetShelf", HttpMethod::GET, template).lower();
-        let method = ServiceMethod::new("GetShelf", "crate::Req", "crate::Resp", routes, false, None, Vec::new(), Vec::new());
+        let rule = HttpRule::new("GetShelf", HttpMethod::GET, template);
+        let method = ServiceMethod::new(rule, ScopedTypePath::Service("crate::Req".into()), "crate::Resp", false, None, None);
 
         assert_eq!(method.rpc(), "GetShelf");
         assert_eq!(method.request_type(), "crate::Req");
@@ -134,17 +120,8 @@ mod tests {
     #[test]
     fn response_body_defaults_returns_stored_defaults() {
         let template = PathTemplate::parse("/v1/shelves/{shelf}", Grammar::default()).expect("valid path template");
-        let routes = HttpRule::new("GetShelf", HttpMethod::GET, template).lower();
-        let method = ServiceMethod::new(
-            "GetShelf",
-            "crate::Req",
-            "crate::Resp",
-            routes,
-            false,
-            None,
-            Vec::new(),
-            vec![Some("\"\"".to_owned())],
-        );
+        let rule = HttpRule::new("GetShelf", HttpMethod::GET, template).with_response_body_default(Some("\"\"".to_owned()));
+        let method = ServiceMethod::new(rule, ScopedTypePath::Service("crate::Req".into()), "crate::Resp", false, None, None);
 
         assert_eq!(method.response_body_defaults(), [Some("\"\"".to_owned())]);
     }

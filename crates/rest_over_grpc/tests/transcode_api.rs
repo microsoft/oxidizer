@@ -5,10 +5,13 @@
 
 use std::future::ready;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 
 use futures::executor::block_on;
 use futures_util::{StreamExt as _, stream};
 use http::HeaderMap;
+use rest_over_grpc::handling::Status;
 use rest_over_grpc::transcoding::{HttpResponse, StreamEncoding, StreamingResponse, Transcode, TranscodeResponse};
 
 struct Routes;
@@ -53,6 +56,32 @@ fn transcode_forwards_a_matched_streaming_response() {
     };
     let frames = block_on(response.into_frames().collect::<Vec<_>>());
     assert_eq!(frames, [Ok(b"[1".to_vec()), Ok(b"]".to_vec())]);
+}
+
+#[test]
+fn custom_frames_stop_polling_after_the_first_error() {
+    for use_parts in [false, true] {
+        let error = Status::internal("disconnected").with_detail(serde_json::json!({"frame": 2}));
+        let mut source = [Ok(b"a\n".to_vec()), Err(error.clone()), Ok(b"b\n".to_vec())].into_iter();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&polls);
+        let frames = stream::poll_fn(move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Poll::Ready(source.next())
+        });
+        let response = StreamingResponse::new(http::HeaderValue::from_static("application/x-ndjson"), frames);
+        let mut frames = if use_parts {
+            response.into_parts().2
+        } else {
+            response.into_frames()
+        };
+
+        assert_eq!(block_on(frames.next()), Some(Ok(b"a\n".to_vec())));
+        assert_eq!(block_on(frames.next()), Some(Err(error)));
+        assert_eq!(Arc::strong_count(&polls), 1, "the failed producer must be dropped immediately");
+        assert!(block_on(frames.next()).is_none());
+        assert_eq!(polls.load(Ordering::Relaxed), 2);
+    }
 }
 
 #[cfg(feature = "serving")]

@@ -25,12 +25,41 @@ use http_body::Frame;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Full, StreamBody};
 use rest_over_grpc::serving::{serve_http, serve_http_fn};
-use rest_over_grpc::transcoding::{HttpResponse, Transcode as _, TranscodeResponse};
+use rest_over_grpc::transcoding::{HttpResponse, Transcode, TranscodeResponse};
 use rest_over_grpc_tests::custom::{InMemoryLibrary, Transcoder};
+use rest_over_grpc_tests::tonic_bridge::greeter::__rest_over_grpc_bridge_Greeter::GreeterRestBridge;
+use rest_over_grpc_tests::tonic_bridge::{self, GreeterService};
 
+const CONSTRUCT: &str = "rog_transcode/construct";
 const REQUEST: &str = "rog_transcode/request";
 const STREAM: &str = "rog_transcode/stream";
 const ADAPTER: &str = "rog_transcode/adapter";
+
+fn custom() -> impl Transcode {
+    Transcoder::new(InMemoryLibrary)
+}
+
+fn bridged() -> impl Transcode {
+    tonic_bridge::Transcoder::new(GreeterRestBridge::externally_authenticated(GreeterService))
+}
+
+fn empty_request() -> http::Request<Full<Bytes>> {
+    http::Request::new(Full::new(Bytes::new()))
+}
+
+#[metabench::benchmark(DIRECT, CONSTRUCT, "transcode")]
+#[bench::custom((custom(), HeaderMap::new()))]
+#[bench::bridged((bridged(), HeaderMap::new()))]
+fn construct_direct<T: Transcode>((service, headers): (T, HeaderMap)) {
+    drop(black_box(service.transcode("GET", "/", headers, b"")));
+}
+
+#[metabench::benchmark(ADAPTED, CONSTRUCT, "serve_http")]
+#[bench::custom((custom(), empty_request()))]
+#[bench::bridged((bridged(), empty_request()))]
+fn construct_adapted<T: Transcode>((service, request): (T, http::Request<Full<Bytes>>)) {
+    drop(black_box(serve_http(request, &service)));
+}
 
 struct Input {
     transcoder: Transcoder<InMemoryLibrary>,
@@ -282,6 +311,20 @@ fn verify() {
 
 fn criterion_benchmarks(c: &mut Criterion) {
     verify();
+    let mut construct = c.benchmark_group(CONSTRUCT);
+    construct.bench_function(BenchmarkId::new(DIRECT.benchmark_name(), "custom"), |b| {
+        b.iter_batched(|| (custom(), HeaderMap::new()), construct_direct, BatchSize::SmallInput);
+    });
+    construct.bench_function(BenchmarkId::new(DIRECT.benchmark_name(), "bridged"), |b| {
+        b.iter_batched(|| (bridged(), HeaderMap::new()), construct_direct, BatchSize::SmallInput);
+    });
+    construct.bench_function(BenchmarkId::new(ADAPTED.benchmark_name(), "custom"), |b| {
+        b.iter_batched(|| (custom(), empty_request()), construct_adapted, BatchSize::SmallInput);
+    });
+    construct.bench_function(BenchmarkId::new(ADAPTED.benchmark_name(), "bridged"), |b| {
+        b.iter_batched(|| (bridged(), empty_request()), construct_adapted, BatchSize::SmallInput);
+    });
+    construct.finish();
     let mut unary = c.benchmark_group(UNARY.group_name());
     unary.throughput(Throughput::Elements(1));
     for (case, method, path, body) in [
@@ -364,4 +407,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     adapter.finish();
 }
 
-metabench::main!(criterion = criterion_benchmarks, benchmarks = [UNARY, STREAMED, SERVED, UPLOAD]);
+metabench::main!(
+    criterion = criterion_benchmarks,
+    benchmarks = [DIRECT, ADAPTED, UNARY, STREAMED, SERVED, UPLOAD]
+);

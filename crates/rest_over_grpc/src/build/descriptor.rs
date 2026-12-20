@@ -37,11 +37,11 @@ use routerama::HttpMethod;
 use super::binding::Binding;
 use super::descriptor_error::DescriptorError;
 use super::descriptor_options::DescriptorOptions;
-use super::http_rule::{EnumTypePath, HttpRule};
+use super::http_rule::{HttpRule, ScopedTypePath};
 use super::request_body::RequestBody;
 use super::response_body::ResponseBody;
 use super::service_definition::{ServiceDefinition, prost_snake_identifier, prost_type_identifier};
-use super::service_method::QueryFields;
+use super::service_method::{QueryFields, ServiceMethod};
 use crate::transcode::is_special_float_name;
 
 /// Decodes every annotated service in `descriptor_set` into a
@@ -98,6 +98,13 @@ pub(crate) fn definitions_from_descriptor(
 
             let query_fields = validate_query_fields(method.full_name(), &input)?;
             let request_type = relative_type_path(input.full_name(), &package, options.extern_paths());
+            // Only an explicit override can start with `self`. Request paths
+            // starting with `super` still count from the service package.
+            let request_type = if path_root(&request_type) == "self" {
+                ScopedTypePath::Transcoder(request_type)
+            } else {
+                ScopedTypePath::Service(request_type)
+            };
             let response_type = relative_type_path(output.full_name(), &package, options.extern_paths());
             let doc = method_leading_comment(&method);
 
@@ -118,16 +125,14 @@ pub(crate) fn definitions_from_descriptor(
                 }
             }
 
-            if method.is_server_streaming() {
-                definition.add_server_streaming_method(rule, request_type, response_type, doc);
-            } else {
-                definition.add_method(rule, request_type, response_type, doc);
-            }
-            definition
-                .methods
-                .last_mut()
-                .expect("both registration paths append a method")
-                .query_fields = Some(query_fields);
+            definition.methods.push(ServiceMethod::new(
+                rule,
+                request_type,
+                response_type,
+                method.is_server_streaming(),
+                doc,
+                Some(query_fields),
+            ));
             has_methods = true;
         }
 
@@ -141,47 +146,58 @@ pub(crate) fn definitions_from_descriptor(
     Ok(definitions)
 }
 
-/// Check field names and collect map and enum metadata in one walk. Message IDs let
-/// recursive and shared child types reuse the same mappings.
-fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFields, DescriptorError> {
-    let mut table = QueryFields::default();
-    let mut messages = VecDeque::from([input.clone()]);
-    let mut ids = HashMap::from_iter([(input.full_name().to_owned(), 0)]);
-    while let Some(message) = messages.pop_front() {
-        let id = ids[message.full_name()];
-        let mut fields = HashMap::new();
-        for field in message.fields() {
-            if field.json_name().contains('.') {
+fn field_names(field: &FieldDescriptor) -> impl Iterator<Item = &str> + Clone {
+    std::iter::once(field.name()).chain((field.name() != field.json_name()).then(|| field.json_name()))
+}
+
+fn validate_field_names(rpc: &str, message: &MessageDescriptor) -> Result<(), DescriptorError> {
+    let mut fields = HashMap::new();
+    for field in message.fields() {
+        if field.json_name().contains('.') {
+            return Err(DescriptorError::request_field_conflict(
+                rpc,
+                format!(
+                    "JSON name `{}` of field `{}` contains the query path separator `.`",
+                    field.json_name(),
+                    field.full_name()
+                ),
+            ));
+        }
+        for name in field_names(&field) {
+            if let Some(previous) = fields.insert(name.to_owned(), field.name().to_owned()) {
                 return Err(DescriptorError::request_field_conflict(
                     rpc,
                     format!(
-                        "JSON name `{}` of field `{}` contains the query path separator `.`",
-                        field.json_name(),
-                        field.full_name()
+                        "fields `{previous}` and `{}` on request message `{}` both accept `{name}`",
+                        field.name(),
+                        message.full_name()
                     ),
                 ));
             }
-            let names = std::iter::once(field.name()).chain((field.name() != field.json_name()).then(|| field.json_name()));
-            for name in names.clone() {
-                if let Some(previous) = fields.insert(name.to_owned(), field.name().to_owned()) {
-                    return Err(DescriptorError::request_field_conflict(
-                        rpc,
-                        format!(
-                            "fields `{previous}` and `{}` on request message `{}` both accept `{name}`",
-                            field.name(),
-                            message.full_name()
-                        ),
-                    ));
-                }
-            }
+        }
+    }
+    Ok(())
+}
+
+/// Message IDs let recursive and shared child types reuse the same mappings.
+fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFields, DescriptorError> {
+    let mut table = QueryFields::default();
+    let mut messages = VecDeque::from([input.clone()]);
+    let mut list_elements = Vec::new();
+    let mut ids = HashMap::from_iter([(input.full_name().to_owned(), 0)]);
+    while let Some(message) = messages.pop_front() {
+        let id = ids[message.full_name()];
+        validate_field_names(rpc, &message)?;
+        for field in message.fields() {
             if field.name() != field.json_name() {
                 table.aliases.push((id, field.name().to_owned(), field.json_name().to_owned()));
             }
             // A synthetic map entry consumes one arbitrary key. Its key field
             // is always scalar, so only the value can contribute transitions.
-            let names = names.map(|name| (!message.is_map_entry()).then(|| name.to_owned()));
+            let names = field_names(&field).map(|name| (!message.is_map_entry()).then(|| name.to_owned()));
             match field.kind() {
-                Kind::Message(child) if !field.is_list() => {
+                Kind::Message(child) if field.is_list() => list_elements.push(child),
+                Kind::Message(child) => {
                     let next_id = ids.len();
                     let child_id = *ids.entry(child.full_name().to_owned()).or_insert_with(|| {
                         messages.push_back(child);
@@ -201,6 +217,19 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFi
                 _ => {}
             }
         }
+    }
+    // Lists are not query paths. Walk their subtrees only after all queryable
+    // messages have IDs, since an element type can also be a singular field.
+    while let Some(message) = list_elements.pop() {
+        if ids.contains_key(message.full_name()) {
+            continue;
+        }
+        ids.insert(message.full_name().to_owned(), ids.len());
+        validate_field_names(rpc, &message)?;
+        list_elements.extend(message.fields().filter_map(|field| match field.kind() {
+            Kind::Message(child) => Some(child),
+            _ => None,
+        }));
     }
     Ok(table)
 }
@@ -542,15 +571,15 @@ fn enum_field_rust_type(
     field_path: &[String],
     package: &str,
     extern_paths: &[(String, String)],
-) -> Option<EnumTypePath> {
+) -> Option<ScopedTypePath> {
     let mut current = request.clone();
     for (index, segment) in field_path.iter().enumerate() {
         let field = current.get_field_by_name(segment)?;
         if index + 1 == field_path.len() {
             return match field.kind() {
                 Kind::Enum(descriptor) => Some(match resolve_extern(descriptor.full_name(), extern_paths) {
-                    Some(path) => EnumTypePath::Transcoder(path),
-                    None => EnumTypePath::Service(package_type_path(descriptor.full_name(), package)),
+                    Some(path) => ScopedTypePath::Transcoder(path),
+                    None => ScopedTypePath::Service(package_type_path(descriptor.full_name(), package)),
                 }),
                 _ => None,
             };
@@ -634,18 +663,14 @@ fn resolve_extern(full_name: &str, extern_paths: &[(String, String)]) -> Option<
     Some(out)
 }
 
+fn path_root(path: &str) -> &str {
+    path.split_once("::").map_or(path, |(root, _)| root).trim()
+}
+
 /// Prefixes `::` to a Rust path unless it is already rooted (`::`, `crate`,
 /// `super`, `self`, or `$crate`), so a bare crate-name path becomes absolute.
 fn root_path(path: &str) -> String {
-    let trimmed = path.trim_start();
-    let rooted = trimmed.starts_with("::")
-        || trimmed == "crate"
-        || trimmed.starts_with("crate::")
-        || trimmed == "super"
-        || trimmed.starts_with("super::")
-        || trimmed == "self"
-        || trimmed.starts_with("self::")
-        || trimmed.starts_with("$crate");
+    let rooted = matches!(path_root(path), "" | "crate" | "super" | "self" | "$crate");
     if rooted { path.to_owned() } else { format!("::{path}") }
 }
 
@@ -891,24 +916,45 @@ mod tests {
     }
 
     #[test]
-    fn map_values_are_checked_for_conflicting_request_names() {
+    fn map_values_and_list_elements_are_checked_for_conflicting_request_names() {
+        for container in ["map<string, Entry>", "repeated Entry", "repeated Group"] {
+            let source = format!(
+                r#"
+                syntax = "proto3";
+                import "google/api/annotations.proto";
+                message Entry {{ string book_id = 1; string other = 2 [json_name = "book_id"]; }}
+                message Group {{ Group next = 1; Entry entry = 2; }}
+                message Request {{ map<string, string> labels = 1; {container} entries = 2; }}
+                service Books {{ rpc Get(Request) returns (Request) {{ option (google.api.http) = {{ post: "/books" body: "*" }}; }} }}
+            "#
+            );
+            let descriptor = compile_descriptor("container_conflict", &source, true);
+            let error = ServiceDefinition::from_fds(descriptor, &opts()).unwrap_err();
+            assert!(error.is_request_field_conflict());
+            assert_eq!(
+                error.to_string(),
+                "RPC `Books.Get` has conflicting request fields: fields `book_id` and `other` on request message `Entry` both accept `book_id`"
+            );
+        }
+    }
+
+    #[test]
+    fn list_only_messages_do_not_generate_query_lookups() {
         let descriptor = compile_descriptor(
-            "map_conflict",
+            "list_only",
             r#"
             syntax = "proto3";
             import "google/api/annotations.proto";
-            message Entry { string book_id = 1; string other = 2 [json_name = "book_id"]; }
-            message Request { map<string, string> labels = 1; map<string, Entry> entries = 2; }
+            enum Choice { DEFAULT = 0; INF = 1; }
+            message Entry { Entry next = 1; Choice book_state = 2; }
+            message Request { repeated Entry items = 1; }
             service Books { rpc Get(Request) returns (Request) { option (google.api.http) = { get: "/books" }; } }
         "#,
             true,
         );
-        let error = ServiceDefinition::from_fds(descriptor, &opts()).unwrap_err();
-        assert!(error.is_request_field_conflict());
-        assert_eq!(
-            error.to_string(),
-            "RPC `Books.Get` has conflicting request fields: fields `book_id` and `other` on request message `Entry` both accept `book_id`"
-        );
+        let code = generated(&descriptor, &opts());
+        assert!(!code.contains("match (message , field)"));
+        assert!(!code.contains("match (message , field , value)"));
     }
 
     #[test]

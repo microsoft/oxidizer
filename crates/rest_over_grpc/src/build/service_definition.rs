@@ -9,7 +9,7 @@ use quote::quote;
 #[cfg(any(test, feature = "build-openapi"))]
 use super::OpenApiInfo;
 use super::emit::generate_router_with_visibility;
-use super::http_rule::{EnumTypePath, HttpRule};
+use super::http_rule::{HttpRule, ScopedTypePath};
 use super::request_body::RequestBody;
 use super::response_body::ResponseBody;
 use super::route::Route;
@@ -29,8 +29,8 @@ use super::{DescriptorError, DescriptorOptions};
 /// nested keys as message field names.
 ///
 /// [`from_fds`](Self::from_fds) matches exact proto and JSON names, checks
-/// for conflicting spellings in each request message and its nested query
-/// fields, and treats protobuf map keys literally.
+/// for conflicting spellings in all nested request messages (including list
+/// elements), and treats protobuf map keys literally.
 ///
 /// # Examples
 ///
@@ -170,6 +170,9 @@ impl ServiceDefinition {
     /// Registers one REST RPC on the service.
     ///
     /// Relative request and response type paths resolve from the service module.
+    /// If a manual `self::Input` registration previously referred to a type next
+    /// to the dispatcher, use its crate path instead, such as `crate::Input`.
+    ///
     /// Enum paths passed to [`HttpRule::path_field_enum`] instead resolve from
     /// the transcoder's scope. If you previously relied on a service module
     /// such as `catalog` to qualify `path_field_enum("state", "State")`,
@@ -211,18 +214,13 @@ impl ServiceDefinition {
         response_type: impl Into<String>,
         doc: Option<String>,
     ) -> &mut Self {
-        let name = rule.name().to_owned();
-        let enum_fields = rule.enum_path_fields().to_vec();
-        let response_body_defaults = rule.response_body_defaults();
         self.methods.push(ServiceMethod::new(
-            name,
-            request_type,
+            rule,
+            ScopedTypePath::Service(request_type.into()),
             response_type,
-            rule.lower(),
             false,
             doc,
-            enum_fields,
-            response_body_defaults,
+            None,
         ));
         self
     }
@@ -238,18 +236,13 @@ impl ServiceDefinition {
         response_type: impl Into<String>,
         doc: Option<String>,
     ) -> &mut Self {
-        let name = rule.name().to_owned();
-        let enum_fields = rule.enum_path_fields().to_vec();
-        let response_body_defaults = rule.response_body_defaults();
         self.methods.push(ServiceMethod::new(
-            name,
-            request_type,
+            rule,
+            ScopedTypePath::Service(request_type.into()),
             response_type,
-            rule.lower(),
             true,
             doc,
-            enum_fields,
-            response_body_defaults,
+            None,
         ));
         self
     }
@@ -597,7 +590,7 @@ pub(crate) fn generate_transcoder(services: &[ServiceDefinition]) -> TokenStream
         };
         for method in &svc.methods {
             let base = route_name(i, method.rpc());
-            let req_ty = qualified_type_path(method.request_type(), &svc.module);
+            let req_ty = dispatcher_type_path(&method.request_type, &svc.module);
             let (variants, routes) = assign_method_variants(&base, method, &svc.module);
             merged_routes.extend(routes);
             arms.push(transcode_arm(&variants, &receiver, &req_ty, method));
@@ -874,10 +867,14 @@ fn enum_type_for(method: &ServiceMethod, path: &[String], module: &str) -> Optio
         .enum_fields()
         .iter()
         .find(|(field_path, _)| field_path.as_slice() == path)
-        .map(|(_, enum_type)| match enum_type {
-            EnumTypePath::Service(path) => qualified_type_path(path, module),
-            EnumTypePath::Transcoder(path) => type_path(path),
-        })
+        .map(|(_, enum_type)| dispatcher_type_path(enum_type, module))
+}
+
+fn dispatcher_type_path(path: &ScopedTypePath, module: &str) -> TokenStream {
+    match path {
+        ScopedTypePath::Service(path) => qualified_type_path(path, module),
+        ScopedTypePath::Transcoder(path) => type_path(path),
+    }
 }
 
 /// The `Route` enum field identifier for a captured path variable, built from

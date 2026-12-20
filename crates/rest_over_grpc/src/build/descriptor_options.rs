@@ -45,6 +45,9 @@ impl DescriptorOptions {
     /// Use this for well-known types or messages generated in another crate, e.g.
     /// `.extern_path(".google.protobuf.Empty", "::prost_types::Empty")` or a whole
     /// package `.extern_path(".google.protobuf", "::prost_types")`.
+    /// The dispatcher preserves explicit `self::` request and enum paths.
+    /// A request type named `self::SharedInput` must also be in scope in the
+    /// service module, which can import it privately.
     #[must_use]
     pub fn extern_path(mut self, proto_path: impl Into<String>, rust_path: impl Into<String>) -> Self {
         self.extern_paths.push((proto_path.into(), rust_path.into()));

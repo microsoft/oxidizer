@@ -5195,6 +5195,7 @@ dependencies = [
  "http-body-util",
  "http_path_template",
  "layered",
+ "pin-project-lite",
  "prettyplease 0.3.0",
  "proc-macro2",
  "prost-reflect",

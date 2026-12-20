@@ -18,8 +18,9 @@
 
 use core::fmt;
 use core::pin::Pin;
+use core::task::{Context, Poll};
 
-use futures_util::{StreamExt as _, stream};
+use futures_util::StreamExt as _;
 #[cfg(any(test, feature = "serving", feature = "axum"))]
 use http::header;
 use http::{HeaderMap, HeaderValue};
@@ -99,6 +100,29 @@ pub struct StreamingResponse {
     frames: FrameStream,
 }
 
+pin_project_lite::pin_project! {
+    struct RawFrames<S> {
+        #[pin]
+        source: Option<S>,
+    }
+}
+
+impl<S: Stream<Item = Result<Vec<u8>, Status>>> Stream for RawFrames<S> {
+    type Item = S::Item;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let mut source = self.project().source;
+        let Some(stream) = source.as_mut().as_pin_mut() else {
+            return Poll::Ready(None);
+        };
+        let frame = stream.poll_next(cx);
+        if matches!(frame, Poll::Ready(None | Some(Err(_)))) {
+            source.set(None);
+        }
+        frame
+    }
+}
+
 impl StreamingResponse {
     /// Builds a streaming response from an already-encoded stream of body
     /// `frames`, served with `content_type`.
@@ -147,13 +171,7 @@ impl StreamingResponse {
     where
         S: Stream<Item = Result<Vec<u8>, Status>> + Send + 'static,
     {
-        let frames = stream::unfold(Some(Box::pin(frames)), |source| async move {
-            let mut source = source?;
-            let frame = source.next().await?;
-            let remaining = frame.is_ok().then_some(source);
-            Some((frame, remaining))
-        });
-        Self::from_frames(content_type, frames.fuse().boxed())
+        Self::from_frames(content_type, RawFrames { source: Some(frames) }.boxed())
     }
 
     // The message encoders already stop at the first error.
@@ -340,6 +358,8 @@ pub(crate) fn apply_stream_headers(dst: &mut HeaderMap, content_type: HeaderValu
 
 #[cfg(test)]
 mod tests {
+    use futures_util::stream;
+
     use super::*;
 
     #[cfg(any(test, feature = "serving", feature = "axum"))]
