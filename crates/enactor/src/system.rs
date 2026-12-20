@@ -108,6 +108,19 @@ impl ActorSystem {
     /// Actors that you spawn without a thread run on the worker of `cx`.
     /// Mailboxes hold 64 messages until you call
     /// [`with_capacity`](Self::with_capacity).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::ActorSystem;
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) {
+    ///     let system = ActorSystem::new(&cx);
+    ///
+    ///     assert_eq!(system.capacity().get(), 64);
+    /// }
+    /// ```
     #[must_use]
     pub fn new(cx: &TaskContext) -> Self {
         Self {
@@ -180,6 +193,19 @@ impl ActorSystem {
     }
 
     /// Returns the mailbox capacity that spawns from this system use.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::num::NonZeroUsize;
+    /// # use enactor::ActorSystem;
+    /// // Give a batch actor twice the usual mailbox.
+    /// fn batch_capacity(system: &ActorSystem) -> NonZeroUsize {
+    ///     system
+    ///         .capacity()
+    ///         .saturating_mul(NonZeroUsize::new(2).expect("2 is not zero"))
+    /// }
+    /// ```
     #[must_use]
     pub const fn capacity(&self) -> NonZeroUsize {
         self.capacity
@@ -200,7 +226,30 @@ impl ActorSystem {
     ///
     /// Arty records the source location of this call for the actor task.
     ///
-    /// See the [`ActorSystem`] example.
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, ActorSystem, Context};
+    ///
+    /// struct Printer;
+    ///
+    /// impl Actor for Printer {
+    ///     type Message = String;
+    ///
+    ///     async fn handle(&mut self, line: String, _ctx: &mut Context<String>) {
+    ///         println!("{line}");
+    ///     }
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ///     let printer = ActorSystem::new(&cx).spawn(Printer);
+    ///
+    ///     printer.tell("hello".to_owned()).await?;
+    ///     printer.drain().await?;
+    ///     Ok(())
+    /// }
+    /// ```
     #[track_caller]
     pub fn spawn<A>(&self, actor: A) -> ActorRef<A::Message>
     where
@@ -286,6 +335,27 @@ impl ActorSystem {
     /// Use it to set the worker thread, the mailbox capacity, a message stream,
     /// or a supervisor. A builder spawn returns a [`SpawnedActor`], which can also wait for
     /// the actor to end.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, ActorSystem, Context};
+    ///
+    /// struct Job;
+    ///
+    /// impl Actor for Job {
+    ///     type Message = u32;
+    ///
+    ///     async fn handle(&mut self, _step: u32, _ctx: &mut Context<u32>) {}
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) {
+    ///     let job = ActorSystem::new(&cx).builder().spawn(Job);
+    ///
+    ///     println!("job {} runs on {:?}", job.id(), job.thread());
+    /// }
+    /// ```
     #[must_use]
     pub const fn builder(&self) -> ActorBuilder<'_> {
         ActorBuilder::new(self)

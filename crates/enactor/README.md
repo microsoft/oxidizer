@@ -315,12 +315,37 @@ The task that sends `Ended` to a supervisor records the location of the
 spawn call. Wrappers around these methods must use `#[track_caller]` to
 keep the location of their caller.
 
+## Performance
+
+Each actor is one Arty task. These are the costs to know about:
+
+* A send to an actor on the same worker wakes no other thread. A send to an
+  actor on another worker wakes that worker. Put actors that trade many
+  messages on one worker with [`ActorBuilder::thread`][__link67].
+* Each ask creates a one-shot channel for its answer, which costs one
+  allocation. A tell creates nothing.
+* A mailbox allocates room for messages only as they queue up, and it keeps
+  that room after it empties. A large capacity costs memory only after a
+  burst of messages fills it.
+* Timers run inside the actor task. A new timer adds one entry to a map
+  that is ordered by deadline. It does not start a task.
+* [`ActorSystem::monitor`][__link68] starts one task for each call, and
+  [`ActorBuilder::supervisor`][__link69] starts one task for each supervised actor.
+  Each of these tasks waits for the actor to end, then sends one message.
+* [`ActorRef::try_tell`][__link70] never waits. [`ActorRef::tell`][__link71] waits while the
+  mailbox is full, so a fast sender slows to the pace of the actor.
+
+The `enactor_overhead` benchmark measures an ask round trip through an
+actor. It compares the result with the same round trip through a plain Arty
+task that uses the same channels. The difference is the cost of the actor
+layer. Run it with `cargo bench -p enactor --bench enactor_overhead`.
+
 ## Testing
 
 Run actor tests with `#[arty::test]`, which gives the test an Arty task
-context for [`ActorSystem::new`][__link67]. Methods that take a deadline also take a
-[`Clock`][__link68]. In tests, get that clock from a `tick`
-[`ClockControl`][__link69]
+context for [`ActorSystem::new`][__link72]. Methods that take a deadline also take a
+[`Clock`][__link73]. In tests, get that clock from a `tick`
+[`ClockControl`][__link74]
 (feature `test-util`), and move time forward without a real wait.
 
 Timers use the clock of the Arty runtime instead. If an `#[arty::test]`
@@ -330,14 +355,24 @@ uses that clock, and the test moves timers forward with
 
 ## Examples
 
-* [`enactor_ping_pong`][__link70]
+* [`enactor_ping_pong`][__link75]
   asks one actor for an answer, then drains it.
-* [`enactor_counter`][__link71]
+* [`enactor_counter`][__link76]
   changes actor state with tells, then reads the state back.
-* [`enactor_worker_pool`][__link72]
+* [`enactor_worker_pool`][__link77]
   uses a router actor that sends each request to the next of two worker actors.
-* [`enactor_supervisor`][__link73]
+* [`enactor_supervisor`][__link78]
   starts a new worker actor after the old one panics.
+
+## Further reading
+
+* The [design notes][__link79]
+  explain why Enactor works the way it does.
+* The [comparison][__link80]
+  sets Enactor next to actix, kameo, ractor, and compio-actor, fact by fact.
+* The [implementation guide][__link81]
+  is for maintainers. It names the internal choices that keep the
+  guarantees on this page.
 
 
 <hr/>
@@ -345,7 +380,7 @@ uses that clock, and the test moves timers forward with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbDqXKHlAP58UbOCp_gNetKJAbb64Pc8U3KHYbMgHbyOG0rvNhZISCZGFydHllMC45LjCCZ2VuYWN0b3JlMC40LjCCbHRocmVhZF9hd2FyZWYwLjEyLjWCZHRpY2tmMC4xMS4x
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbruEurm4mxaUb9YyJxqPSc6gb4OOvyYqw6jAbYWuwBNLpVdZhZISCZGFydHllMC45LjCCZ2VuYWN0b3JlMC40LjCCbHRocmVhZF9hd2FyZWYwLjEyLjWCZHRpY2tmMC4xMS4x
  [__link0]: https://crates.io/crates/arty/0.9.0
  [__link1]: https://docs.rs/enactor/0.4.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.4.0/enactor/?search=Reply
@@ -410,13 +445,21 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link64]: https://docs.rs/enactor/0.4.0/enactor/?search=Context::start_timer
  [__link65]: https://docs.rs/arty/0.9.0/arty/?search=runtime::hook::TaskSpawn
  [__link66]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::monitor
- [__link67]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::new
- [__link68]: https://docs.rs/tick/0.11.1/tick/?search=Clock
- [__link69]: https://docs.rs/tick/latest/tick/struct.ClockControl.html
+ [__link67]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::thread
+ [__link68]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::monitor
+ [__link69]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::supervisor
  [__link7]: https://docs.rs/enactor/0.4.0/enactor/?search=Context
- [__link70]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_ping_pong.rs
- [__link71]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_counter.rs
- [__link72]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_worker_pool.rs
- [__link73]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs
+ [__link70]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::try_tell
+ [__link71]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::tell
+ [__link72]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::new
+ [__link73]: https://docs.rs/tick/0.11.1/tick/?search=Clock
+ [__link74]: https://docs.rs/tick/latest/tick/struct.ClockControl.html
+ [__link75]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_ping_pong.rs
+ [__link76]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_counter.rs
+ [__link77]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_worker_pool.rs
+ [__link78]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs
+ [__link79]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/design.md
  [__link8]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorId
+ [__link80]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/comparison.md
+ [__link81]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/implementation.md
  [__link9]: https://docs.rs/enactor/0.4.0/enactor/?search=TimerHandle

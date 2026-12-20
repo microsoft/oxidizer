@@ -129,6 +129,22 @@ impl<M: Message> Context<M> {
     /// Returns the id of this actor.
     ///
     /// The id is the same as [`ActorRef::id`] for every handle to this actor.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, Context};
+    ///
+    /// struct Worker;
+    ///
+    /// impl Actor for Worker {
+    ///     type Message = u32;
+    ///
+    ///     async fn handle(&mut self, job: u32, ctx: &mut Context<u32>) {
+    ///         println!("actor {} handles job {job}", ctx.id());
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub const fn id(&self) -> ActorId {
         self.actor_ref.id()
@@ -286,6 +302,29 @@ impl<M: Message> Context<M> {
     /// mailbox are dropped. A stop wins over an earlier [`drain`](Self::drain)
     /// in the same handler call. From [`Actor::on_start`](crate::Actor::on_start),
     /// the actor stops before its first message.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, Context};
+    ///
+    /// /// Handles a fixed number of jobs, then stops.
+    /// struct Limited {
+    ///     left: u32,
+    /// }
+    ///
+    /// impl Actor for Limited {
+    ///     type Message = String;
+    ///
+    ///     async fn handle(&mut self, job: String, ctx: &mut Context<String>) {
+    ///         println!("job {job}");
+    ///         self.left -= 1;
+    ///         if self.left == 0 {
+    ///             ctx.stop();
+    ///         }
+    ///     }
+    /// }
+    /// ```
     pub const fn stop(&mut self) {
         self.control = Some(Signal::Stop);
     }
@@ -297,6 +336,31 @@ impl<M: Message> Context<M> {
     /// [`stop`](Self::stop) that the handler already requested. From
     /// [`Actor::on_start`](crate::Actor::on_start), the mailbox closes before
     /// the first message.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, Context};
+    ///
+    /// enum Message {
+    ///     Job(u32),
+    ///     Shutdown,
+    /// }
+    ///
+    /// struct Worker;
+    ///
+    /// impl Actor for Worker {
+    ///     type Message = Message;
+    ///
+    ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
+    ///         match message {
+    ///             Message::Job(job) => println!("job {job}"),
+    ///             // Finish the jobs that are already queued, then stop.
+    ///             Message::Shutdown => ctx.drain(),
+    ///         }
+    ///     }
+    /// }
+    /// ```
     pub fn drain(&mut self) {
         if self.control != Some(Signal::Stop) {
             self.control = Some(Signal::Drain);

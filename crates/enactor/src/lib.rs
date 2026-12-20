@@ -307,6 +307,31 @@
 //! spawn call. Wrappers around these methods must use `#[track_caller]` to
 //! keep the location of their caller.
 //!
+//! # Performance
+//!
+//! Each actor is one Arty task. These are the costs to know about:
+//!
+//! - A send to an actor on the same worker wakes no other thread. A send to an
+//!   actor on another worker wakes that worker. Put actors that trade many
+//!   messages on one worker with [`ActorBuilder::thread`].
+//! - Each ask creates a one-shot channel for its answer, which costs one
+//!   allocation. A tell creates nothing.
+//! - A mailbox allocates room for messages only as they queue up, and it keeps
+//!   that room after it empties. A large capacity costs memory only after a
+//!   burst of messages fills it.
+//! - Timers run inside the actor task. A new timer adds one entry to a map
+//!   that is ordered by deadline. It does not start a task.
+//! - [`ActorSystem::monitor`] starts one task for each call, and
+//!   [`ActorBuilder::supervisor`] starts one task for each supervised actor.
+//!   Each of these tasks waits for the actor to end, then sends one message.
+//! - [`ActorRef::try_tell`] never waits. [`ActorRef::tell`] waits while the
+//!   mailbox is full, so a fast sender slows to the pace of the actor.
+//!
+//! The `enactor_overhead` benchmark measures an ask round trip through an
+//! actor. It compares the result with the same round trip through a plain Arty
+//! task that uses the same channels. The difference is the cost of the actor
+//! layer. Run it with `cargo bench -p enactor --bench enactor_overhead`.
+//!
 //! # Testing
 //!
 //! Run actor tests with `#[arty::test]`, which gives the test an Arty task
@@ -330,6 +355,16 @@
 //!   uses a router actor that sends each request to the next of two worker actors.
 //! - [`enactor_supervisor`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs)
 //!   starts a new worker actor after the old one panics.
+//!
+//! # Further reading
+//!
+//! - The [design notes](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/design.md)
+//!   explain why Enactor works the way it does.
+//! - The [comparison](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/comparison.md)
+//!   sets Enactor next to actix, kameo, ractor, and compio-actor, fact by fact.
+//! - The [implementation guide](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/implementation.md)
+//!   is for maintainers. It names the internal choices that keep the
+//!   guarantees on this page.
 
 extern crate self as enactor;
 

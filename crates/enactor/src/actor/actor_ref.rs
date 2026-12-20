@@ -129,6 +129,17 @@ impl<M: Message> ActorRef<M> {
     /// Returns the id of the actor that this handle sends to.
     ///
     /// Every clone of a handle returns the same id.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::collections::HashMap;
+    /// # use enactor::{ActorId, ActorRef};
+    /// // Key a collection by id instead of by handle.
+    /// fn register(workers: &mut HashMap<ActorId, ActorRef<u32>>, worker: ActorRef<u32>) {
+    ///     workers.insert(worker.id(), worker);
+    /// }
+    /// ```
     #[must_use]
     pub const fn id(&self) -> ActorId {
         self.id
@@ -236,7 +247,15 @@ where
     ///
     /// # Examples
     ///
-    /// See [`TryTellError`].
+    /// ```
+    /// # use enactor::ActorRef;
+    /// // Never wait for a busy metrics actor: skip the sample instead.
+    /// fn sample(metrics: &ActorRef<u64>, value: u64) -> bool {
+    ///     metrics.try_tell(value).is_ok()
+    /// }
+    /// ```
+    ///
+    /// [`TryTellError`] shows how to handle a full and a closed mailbox.
     pub fn try_tell(&self, message: M) -> Result<(), TryTellError<M>> {
         self.message_tx.try_send(message).map_err(Into::into)
     }
@@ -542,6 +561,20 @@ pub struct TryTellError<M> {
 
 impl<M> TryTellError<M> {
     /// Returns `true` if the mailbox had no free space.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::ActorRef;
+    /// // Count the samples that a busy actor could not take.
+    /// fn offer(actor: &ActorRef<u32>, sample: u32, dropped: &mut u64) {
+    ///     if let Err(error) = actor.try_tell(sample) {
+    ///         if error.is_full() {
+    ///             *dropped += 1;
+    ///         }
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub fn is_full(&self) -> bool {
         self.kind == TryTellKind::Full
@@ -549,12 +582,37 @@ impl<M> TryTellError<M> {
 
     /// Returns `true` if the mailbox is closed, because the actor stopped,
     /// drained, or ended.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::ActorRef;
+    /// // Send to every actor, and forget the ones that stopped.
+    /// fn publish(subscribers: &mut Vec<ActorRef<u32>>, value: u32) {
+    ///     subscribers.retain(|subscriber| match subscriber.try_tell(value) {
+    ///         Err(error) => !error.is_closed(),
+    ///         Ok(()) => true,
+    ///     });
+    /// }
+    /// ```
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.kind == TryTellKind::Closed
     }
 
     /// Returns the message that was not sent.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::ActorRef;
+    /// // Keep the lines that the writer cannot take now, and send them later.
+    /// fn write(writer: &ActorRef<String>, line: String, backlog: &mut Vec<String>) {
+    ///     if let Err(error) = writer.try_tell(line) {
+    ///         backlog.push(error.into_message());
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub fn into_message(self) -> M {
         self.message

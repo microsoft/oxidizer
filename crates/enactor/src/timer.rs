@@ -38,7 +38,8 @@ const CANCELS_PER_POLL: usize = 64;
 /// If you drop the handle, the timer continues. Every timer ends when its actor
 /// ends, so a timer cannot outlive its actor.
 ///
-/// See [`Context::start_timer`](crate::Context::start_timer) for an example.
+/// See [`Context::start_timer`](crate::Context::start_timer) and
+/// [`cancel`](Self::cancel) for examples.
 #[derive(Debug, Clone)]
 pub struct TimerHandle {
     id: TimerId,
@@ -52,6 +53,41 @@ impl TimerHandle {
     /// messages from it. If another task cancels the timer, the actor can still
     /// get one message that it took before the cancel. A second call does
     /// nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use enactor::{Actor, Context, TimerHandle};
+    ///
+    /// enum Message {
+    ///     Activity,
+    ///     Idle,
+    /// }
+    ///
+    /// /// Stops after 30 seconds without activity.
+    /// struct Session {
+    ///     idle: Option<TimerHandle>,
+    /// }
+    ///
+    /// impl Actor for Session {
+    ///     type Message = Message;
+    ///
+    ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
+    ///         match message {
+    ///             Message::Activity => {
+    ///                 // Each activity starts the idle wait again.
+    ///                 if let Some(idle) = self.idle.take() {
+    ///                     idle.cancel();
+    ///                 }
+    ///                 self.idle = Some(ctx.start_timer(Duration::from_secs(30), Message::Idle));
+    ///             }
+    ///             Message::Idle => ctx.stop(),
+    ///         }
+    ///     }
+    /// }
+    /// ```
     pub fn cancel(&self) {
         // The send fails only when the actor has ended, and its timers with it.
         let _ = self.cancels.unbounded_send(self.id);

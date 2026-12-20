@@ -81,6 +81,27 @@ impl<T> Reply<T> {
     /// Returns the value inside [`performables::Error`] if the caller no longer
     /// waits, for example because its ask timed out. Most handlers ignore this
     /// error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, Context, Reply};
+    ///
+    /// enum Message {
+    ///     Len(Reply<usize>),
+    /// }
+    ///
+    /// struct Queue(Vec<String>);
+    ///
+    /// impl Actor for Queue {
+    ///     type Message = Message;
+    ///
+    ///     async fn handle(&mut self, Message::Len(reply): Message, _ctx: &mut Context<Message>) {
+    ///         // The caller can stop waiting, so a failed reply is not an error.
+    ///         let _ = reply.send(self.0.len());
+    ///     }
+    /// }
+    /// ```
     pub fn send(self, value: T) -> Result<(), performables::Error<T>> {
         self.0.send(value)
     }
