@@ -200,16 +200,19 @@ impl AskError {
     /// ```
     /// # use enactor::{ActorRef, AskError, Reply};
     /// enum Message {
-    ///     Find(u32, Reply<String>),
+    ///     // The store replies with None if the key is missing.
+    ///     Find(u32, Reply<Option<String>>),
     /// }
     ///
     /// async fn find(store: &ActorRef<Message>, key: u32) -> Result<Option<String>, AskError> {
-    ///     match store.ask_with(key, Message::Find).await {
-    ///         Ok(value) => Ok(Some(value)),
-    ///         // The store drops the reply when it has no entry for the key.
-    ///         Err(error) if error.is_canceled() => Ok(None),
-    ///         Err(error) => Err(error),
-    ///     }
+    ///     store
+    ///         .ask_with(key, Message::Find)
+    ///         .await
+    ///         .inspect_err(|error| {
+    ///             if error.is_canceled() {
+    ///                 eprintln!("the store did not reply for key {key}");
+    ///             }
+    ///         })
     /// }
     /// ```
     #[must_use]

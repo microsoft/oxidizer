@@ -71,18 +71,25 @@ impl TimerHandle {
     ///     idle: Option<TimerHandle>,
     /// }
     ///
+    /// impl Session {
+    ///     fn reset_idle_timer(&mut self, ctx: &Context<Message>) {
+    ///         if let Some(idle) = self.idle.take() {
+    ///             idle.cancel();
+    ///         }
+    ///         self.idle = Some(ctx.start_timer(Duration::from_secs(30), Message::Idle));
+    ///     }
+    /// }
+    ///
     /// impl Actor for Session {
     ///     type Message = Message;
     ///
+    ///     fn on_start(&mut self, ctx: &mut Context<Message>) {
+    ///         self.reset_idle_timer(ctx);
+    ///     }
+    ///
     ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
     ///         match message {
-    ///             Message::Activity => {
-    ///                 // Each activity starts the idle wait again.
-    ///                 if let Some(idle) = self.idle.take() {
-    ///                     idle.cancel();
-    ///                 }
-    ///                 self.idle = Some(ctx.start_timer(Duration::from_secs(30), Message::Idle));
-    ///             }
+    ///             Message::Activity => self.reset_idle_timer(ctx),
     ///             Message::Idle => ctx.stop(),
     ///         }
     ///     }
