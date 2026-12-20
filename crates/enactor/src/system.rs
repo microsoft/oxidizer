@@ -42,10 +42,8 @@ pub(crate) type Dispatched<M> = (ActorRef<M>, Thread, JoinHandle<Unaware<LoopExi
 
 /// Default capacity of an actor mailbox.
 ///
-/// The mailbox allocates room for messages only as they queue up, so this
-/// limit costs memory only in an actor whose mailbox fills. 64 lets a sender
-/// run ahead of a busy actor before it waits, and it is the default of other
-/// bounded actor mailboxes, such as the kameo actor library.
+/// A sender can queue up to 64 messages while the actor is busy. The mailbox
+/// grows on demand instead of reserving space for all 64 messages at spawn.
 const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).expect("literal is non-zero");
 
 /// Spawns actors onto the workers of an Arty runtime.
@@ -262,17 +260,16 @@ impl ActorSystem {
     /// system is bound to.
     ///
     /// `make` runs inside the actor task, before [`Actor::on_start`] and before
-    /// the actor gets any message. Only `data` and `make` move to the worker,
-    /// so the actor need not be [`Send`]. Use this method for an actor with
+    /// the actor gets any message. The actor need not be [`Send`] because
+    /// `make` creates it on that worker. Use this method for an actor with
     /// state that cannot move between threads, such as an `Rc`, or with state
     /// that belongs to one worker, such as Arty I/O. If `make` panics, the
     /// actor ends with [`ActorExit::Panicked`].
     ///
-    /// `make` is a plain function, not a closure, so it cannot capture state.
-    /// Put everything that it needs in `data`, for example a clone of the Arty
-    /// task context or of an [`ActorSystem`]. A closure that captures nothing
-    /// converts to a function. The actor runs on the worker that this system
-    /// is bound to, so Arty does not relocate `data`.
+    /// `make` is a function pointer. You can pass a function or a closure
+    /// that captures nothing. Pass any values it needs in `data`, for example
+    /// a clone of the Arty task context. The actor runs on the worker that
+    /// this system is bound to, so Arty does not relocate `data`.
     ///
     /// To put the actor on another worker, use [`ActorBuilder::spawn_with`],
     /// which also explains why this method takes data and a function.

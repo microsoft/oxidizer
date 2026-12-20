@@ -211,25 +211,19 @@ impl<T> ActorBuilder<'_, NoStream, T> {
     /// Spawns an actor that `make` creates from `data` on its worker, with the
     /// options of this builder.
     ///
-    /// `make` runs inside the actor task, on the worker of the actor, before
-    /// [`Actor::on_start`] and before the actor gets any message. Only `data`
-    /// and `make` move to the worker, so the actor need not be [`Send`]. If
+    /// `make` creates the actor inside its task, before [`Actor::on_start`]
+    /// and before the first message. The actor need not be [`Send`]. If
     /// `make` panics, the actor ends with [`ActorExit::Panicked`].
     ///
     /// If [`thread`](Self::thread) puts the actor on another worker, Arty
-    /// relocates `data` to that worker before `make` runs. Arty does the same
-    /// with the data of
-    /// [`Scheduler::spawn_at`](arty::task::Scheduler::spawn_at). On the worker
-    /// that the system is bound to, Arty does not relocate `data`.
+    /// calls [`ThreadAware::relocate`] on `data` there before `make` runs.
+    /// For example, an [`ActorSystem`] binds to the new worker, while an
+    /// [`ActorRef`] keeps its target. On the worker that the system is
+    /// bound to, Arty skips relocation.
     ///
-    /// `make` is a plain function, not a closure, so it cannot capture state.
-    /// A closure could capture state that Arty does not relocate, and that
-    /// state would then reach the other worker unchanged. With data and a
-    /// function, everything that reaches the other worker is in `data`, and
-    /// Arty relocates it. To create state that belongs to the worker, such as
-    /// Arty I/O, put a clone of the Arty task context or of an
-    /// [`ActorSystem`] in `data`. It arrives bound to the worker of the actor.
-    /// A closure that captures nothing converts to a function.
+    /// `make` is a function pointer, so it cannot capture values that would
+    /// bypass relocation. Pass those values in `data` instead. A closure that
+    /// captures nothing also works.
     ///
     /// Arty records the source location of this call for the actor task,
     /// not the location where the builder was created.

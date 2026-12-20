@@ -179,36 +179,32 @@ worker from Arty’s
 instead.
 
 After [`ActorBuilder::thread`][__link40], the builder has `spawn_with` but no `spawn`
-method, even if you pick the worker that the system is bound to. The next
-section tells why.
+method, even if you pick the worker that the system is bound to.
 
 In a handler, call `ctx.system().spawn(child)` to run a child actor on the
 same worker as its parent. See [`Context::system`][__link41].
 
 ## Create the actor on its worker
 
-[`ActorSystem::spawn`][__link42] moves the actor value to its worker as it is, so the
-actor must be `Send`. Arty does not relocate the actor. To relocate a
-value, Arty calls its
-[`ThreadAware::relocate`][__link43] method on the
-new worker. The value can then switch to state that belongs to that worker.
-Enactor relocates only its own context.
+[`ActorSystem::spawn`][__link42] moves a ready actor to the worker that the system
+is bound to. The actor must be `Send`. Arty does not relocate the actor
+or change which worker its resources belong to.
 
-To create the actor on its worker instead, use [`ActorSystem::spawn_with`][__link44]
-or [`ActorBuilder::spawn_with`][__link45]. Both take some data and a plain function,
-`make`. `make` runs inside the actor task, on the worker of the actor, and
-builds the actor from the data. So the actor does not need to be `Send`.
+To create the actor on its worker instead, use [`ActorSystem::spawn_with`][__link43]
+or [`ActorBuilder::spawn_with`][__link44]. Both take `data` and a function, `make`.
+Because `make` builds the actor inside its task, the actor need not be `Send`.
 Use `spawn_with` for state that cannot move between threads, such as an
 `Rc`, or for state that belongs to one worker, such as Arty I/O.
 
-When the actor goes to another worker, Arty relocates the data to that
-worker before `make` runs. Arty does the same for the data of
-[`Scheduler::spawn_at`][__link46]. `make` is a
-function, not a closure, so it cannot capture state. A closure can capture
-state that Arty does not relocate. With data and a function, everything
-that reaches the other worker travels in the data, and Arty relocates all
-of it. To use the state of the worker in `make`, put a clone of the Arty
-task context or of an [`ActorSystem`][__link47] in the data:
+If you choose a different worker, Enactor uses
+[`Scheduler::spawn_at`][__link45]. On the new worker,
+Arty calls [`ThreadAware::relocate`][__link46]
+on `data` before `make` runs. Each type decides what to change. On the
+worker that the system is bound to, Arty skips relocation.
+
+`make` is a function pointer, so it cannot capture values from the caller.
+Pass a clone of the Arty task context or an [`ActorSystem`][__link47] in `data`
+to use it on the actor’s worker:
 
 ```rust
 use arty::task::Context as TaskContext;
@@ -238,7 +234,7 @@ async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + 
         .workers()
         .last()
         .expect("an Arty runtime has at least one worker");
-    // Arty relocates the task context to `worker`, and `make` runs there.
+    // If `worker` differs from the current worker, Arty relocates `cx` first.
     let client = ActorSystem::new(&cx)
         .builder()
         .thread(worker)
@@ -248,9 +244,8 @@ async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + 
 }
 ```
 
-An [`ActorRef`][__link48] can go in the data as it is. Its channels work from any
-thread, so relocation leaves it unchanged, and the new actor can send
-messages to that actor.
+You can also pass an [`ActorRef`][__link48] in `data`. Its channels work from any
+thread, so relocation leaves the handle unchanged.
 
 ## Lifecycle and supervision
 
@@ -317,18 +312,16 @@ keep the location of their caller.
 
 ## Performance
 
-Each actor is one Arty task. These are the costs to know about:
-
-* A send to an actor on the same worker wakes no other thread. A send to an
-  actor on another worker wakes that worker. Put actors that trade many
-  messages on one worker with [`ActorBuilder::thread`][__link67].
-* Each ask creates a one-shot channel for its answer, which costs one
-  allocation. A tell creates nothing.
-* A mailbox allocates room for messages only as they queue up, and it keeps
-  that room after it empties. A large capacity costs memory only after a
-  burst of messages fills it.
-* Timers run inside the actor task. A new timer adds one entry to a map
-  that is ordered by deadline. It does not start a task.
+* Each actor runs as one Arty task. If two actors often exchange messages,
+  use [`ActorBuilder::thread`][__link67] to put them on the same worker. This avoids
+  waking a different worker to run the receiver.
+* `ask` makes one allocation for its one-shot reply channel. `tell` skips
+  that allocation. Either can cause the message queue to grow.
+* The queue starts without a buffer. It allocates space as messages arrive
+  and keeps that space when it empties. The capacity limits the number of
+  queued messages. Each sender waiting for space still holds its message.
+* The inbox tracks timers by deadline and uses one delay for the earliest
+  deadline. Timers share the actor task.
 * [`ActorSystem::monitor`][__link68] starts one task for each call, and
   [`ActorBuilder::supervisor`][__link69] starts one task for each supervised actor.
   Each of these tasks waits for the actor to end, then sends one message.
@@ -367,9 +360,10 @@ uses that clock, and the test moves timers forward with
 ## Further reading
 
 * The [design notes][__link79]
-  explain why Enactor works the way it does.
+  explain why stop requests skip the message queue and why timers run
+  inside the actor.
 * The [comparison][__link80]
-  sets Enactor next to actix, kameo, ractor, and compio-actor, fact by fact.
+  compares Enactor with actix, kameo, ractor, and compio-actor.
 * The [implementation guide][__link81]
   is for maintainers. It names the internal choices that keep the
   guarantees on this page.
@@ -380,7 +374,7 @@ uses that clock, and the test moves timers forward with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbruEurm4mxaUb9YyJxqPSc6gb4OOvyYqw6jAbYWuwBNLpVdZhZISCZGFydHllMC45LjCCZ2VuYWN0b3JlMC40LjCCbHRocmVhZF9hd2FyZWYwLjEyLjWCZHRpY2tmMC4xMS4x
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb84iScp4eQlgbtEDSVBZL370brdwj6_zO32obnrEXc3qOKDthZISCZGFydHllMC45LjCCZ2VuYWN0b3JlMC40LjCCbHRocmVhZF9hd2FyZWYwLjEyLjWCZHRpY2tmMC4xMS4x
  [__link0]: https://crates.io/crates/arty/0.9.0
  [__link1]: https://docs.rs/enactor/0.4.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.4.0/enactor/?search=Reply
@@ -419,10 +413,10 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link40]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::thread
  [__link41]: https://docs.rs/enactor/0.4.0/enactor/?search=Context::system
  [__link42]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::spawn
- [__link43]: https://docs.rs/thread_aware/0.12.5/thread_aware/?search=ThreadAware::relocate
- [__link44]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::spawn_with
- [__link45]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::spawn_with
- [__link46]: https://docs.rs/arty/0.9.0/arty/?search=task::Scheduler::spawn_at
+ [__link43]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::spawn_with
+ [__link44]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::spawn_with
+ [__link45]: https://docs.rs/arty/0.9.0/arty/?search=task::Scheduler::spawn_at
+ [__link46]: https://docs.rs/thread_aware/0.12.5/thread_aware/?search=ThreadAware::relocate
  [__link47]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem
  [__link48]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef
  [__link49]: https://docs.rs/enactor/0.4.0/enactor/?search=Actor::on_start

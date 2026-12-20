@@ -45,10 +45,9 @@ returns `None`.
 ## The mailbox allocates as it fills
 
 The mailbox is a `bounded_lazy` channel from `performables::sync::channel`,
-wrapped in [channel.rs](../src/inbox/channel.rs). It allocates room for
-messages only as they queue up, and it keeps that room after it empties. The
-crate docs state this behavior. It also lets the default capacity of 64 cost
-memory only in actors whose mailboxes fill.
+wrapped in [channel.rs](../src/inbox/channel.rs). It starts without a message
+buffer. When a send needs more room, the channel grows the buffer up to the
+configured capacity. It keeps that space when the queue empties.
 
 A replacement channel must also keep these properties:
 

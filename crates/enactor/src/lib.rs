@@ -171,36 +171,32 @@
 //! instead.
 //!
 //! After [`ActorBuilder::thread`], the builder has `spawn_with` but no `spawn`
-//! method, even if you pick the worker that the system is bound to. The next
-//! section tells why.
+//! method, even if you pick the worker that the system is bound to.
 //!
 //! In a handler, call `ctx.system().spawn(child)` to run a child actor on the
 //! same worker as its parent. See [`Context::system`].
 //!
 //! # Create the actor on its worker
 //!
-//! [`ActorSystem::spawn`] moves the actor value to its worker as it is, so the
-//! actor must be `Send`. Arty does not relocate the actor. To relocate a
-//! value, Arty calls its
-//! [`ThreadAware::relocate`](thread_aware::ThreadAware::relocate) method on the
-//! new worker. The value can then switch to state that belongs to that worker.
-//! Enactor relocates only its own context.
+//! [`ActorSystem::spawn`] moves a ready actor to the worker that the system
+//! is bound to. The actor must be `Send`. Arty does not relocate the actor
+//! or change which worker its resources belong to.
 //!
 //! To create the actor on its worker instead, use [`ActorSystem::spawn_with`]
-//! or [`ActorBuilder::spawn_with`]. Both take some data and a plain function,
-//! `make`. `make` runs inside the actor task, on the worker of the actor, and
-//! builds the actor from the data. So the actor does not need to be `Send`.
+//! or [`ActorBuilder::spawn_with`]. Both take `data` and a function, `make`.
+//! Because `make` builds the actor inside its task, the actor need not be `Send`.
 //! Use `spawn_with` for state that cannot move between threads, such as an
 //! `Rc`, or for state that belongs to one worker, such as Arty I/O.
 //!
-//! When the actor goes to another worker, Arty relocates the data to that
-//! worker before `make` runs. Arty does the same for the data of
-//! [`Scheduler::spawn_at`](arty::task::Scheduler::spawn_at). `make` is a
-//! function, not a closure, so it cannot capture state. A closure can capture
-//! state that Arty does not relocate. With data and a function, everything
-//! that reaches the other worker travels in the data, and Arty relocates all
-//! of it. To use the state of the worker in `make`, put a clone of the Arty
-//! task context or of an [`ActorSystem`] in the data:
+//! If you choose a different worker, Enactor uses
+//! [`Scheduler::spawn_at`](arty::task::Scheduler::spawn_at). On the new worker,
+//! Arty calls [`ThreadAware::relocate`](thread_aware::ThreadAware::relocate)
+//! on `data` before `make` runs. Each type decides what to change. On the
+//! worker that the system is bound to, Arty skips relocation.
+//!
+//! `make` is a function pointer, so it cannot capture values from the caller.
+//! Pass a clone of the Arty task context or an [`ActorSystem`] in `data`
+//! to use it on the actor's worker:
 //!
 //! ```
 //! use arty::task::Context as TaskContext;
@@ -230,7 +226,7 @@
 //!         .workers()
 //!         .last()
 //!         .expect("an Arty runtime has at least one worker");
-//!     // Arty relocates the task context to `worker`, and `make` runs there.
+//!     // If `worker` differs from the current worker, Arty relocates `cx` first.
 //!     let client = ActorSystem::new(&cx)
 //!         .builder()
 //!         .thread(worker)
@@ -240,9 +236,8 @@
 //! }
 //! ```
 //!
-//! An [`ActorRef`] can go in the data as it is. Its channels work from any
-//! thread, so relocation leaves it unchanged, and the new actor can send
-//! messages to that actor.
+//! You can also pass an [`ActorRef`] in `data`. Its channels work from any
+//! thread, so relocation leaves the handle unchanged.
 //!
 //! # Lifecycle and supervision
 //!
@@ -309,18 +304,16 @@
 //!
 //! # Performance
 //!
-//! Each actor is one Arty task. These are the costs to know about:
-//!
-//! - A send to an actor on the same worker wakes no other thread. A send to an
-//!   actor on another worker wakes that worker. Put actors that trade many
-//!   messages on one worker with [`ActorBuilder::thread`].
-//! - Each ask creates a one-shot channel for its answer, which costs one
-//!   allocation. A tell creates nothing.
-//! - A mailbox allocates room for messages only as they queue up, and it keeps
-//!   that room after it empties. A large capacity costs memory only after a
-//!   burst of messages fills it.
-//! - Timers run inside the actor task. A new timer adds one entry to a map
-//!   that is ordered by deadline. It does not start a task.
+//! - Each actor runs as one Arty task. If two actors often exchange messages,
+//!   use [`ActorBuilder::thread`] to put them on the same worker. This avoids
+//!   waking a different worker to run the receiver.
+//! - `ask` makes one allocation for its one-shot reply channel. `tell` skips
+//!   that allocation. Either can cause the message queue to grow.
+//! - The queue starts without a buffer. It allocates space as messages arrive
+//!   and keeps that space when it empties. The capacity limits the number of
+//!   queued messages. Each sender waiting for space still holds its message.
+//! - The inbox tracks timers by deadline and uses one delay for the earliest
+//!   deadline. Timers share the actor task.
 //! - [`ActorSystem::monitor`] starts one task for each call, and
 //!   [`ActorBuilder::supervisor`] starts one task for each supervised actor.
 //!   Each of these tasks waits for the actor to end, then sends one message.
@@ -359,9 +352,10 @@
 //! # Further reading
 //!
 //! - The [design notes](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/design.md)
-//!   explain why Enactor works the way it does.
+//!   explain why stop requests skip the message queue and why timers run
+//!   inside the actor.
 //! - The [comparison](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/comparison.md)
-//!   sets Enactor next to actix, kameo, ractor, and compio-actor, fact by fact.
+//!   compares Enactor with actix, kameo, ractor, and compio-actor.
 //! - The [implementation guide](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/implementation.md)
 //!   is for maintainers. It names the internal choices that keep the
 //!   guarantees on this page.

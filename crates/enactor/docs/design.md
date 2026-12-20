@@ -1,9 +1,5 @@
 # Enactor design notes
 
-These notes explain why Enactor handles messages, timers, and shutdown the way
-it does. See the [crate docs](https://docs.rs/enactor) for the API and the
-[comparison](comparison.md) for how other Rust actor crates work.
-
 ## Why use actors at all?
 
 Suppose several parts of a program can advance, cancel, or reset a job.
@@ -28,10 +24,10 @@ The sender chooses what to wait for:
   error contains the message.
 - `ask` waits for space and then for a reply.
 
-A stream fits data that flows through stages. An actor fits state that
-several parts of a program need to change.
+If a stream supplies updates for the job, the actor can handle those
+updates alongside requests to cancel or reset it.
 [`ActorBuilder::stream`](https://docs.rs/enactor/latest/enactor/struct.ActorBuilder.html#method.stream)
-lets the inbox read from a stream alongside the message queue. If both
+adds the stream to the inbox. If the stream and the message queue both
 have a message ready, the queue goes first.
 
 ## Why build on Arty?
@@ -154,6 +150,9 @@ Use `ActorSystem::with_capacity` to change the default for future spawns
 from that system, or `ActorBuilder::capacity` for one actor.
 
 ## Further reading
+
+See the [crate docs](https://docs.rs/enactor) for the API and the
+[comparison](comparison.md) for how other Rust actor crates work.
 
 Enactor's design draws on these sources:
 

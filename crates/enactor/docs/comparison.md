@@ -1,8 +1,6 @@
 # How Enactor compares with other Rust actor crates
 
-This page lists facts about Enactor and four other Rust actor crates. It does
-not rank them. For the reasons behind the design of Enactor, see the
-[design notes](design.md).
+For the reasons behind Enactor's design, see the [design notes](design.md).
 
 The table describes these versions, which were the latest on crates.io in
 December 2026:
