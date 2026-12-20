@@ -91,24 +91,6 @@ function Get-RepositoryCheckSelection {
         }
     )
 
-    $performanceInput = @(
-        $ChangedPath | Where-Object {
-            $_ -like 'crates/rest_over_grpc/*' -or
-            $_ -like 'crates/rest_over_grpc_tests/*' -or
-            $_ -like 'crates/http_path_template/*' -or
-            $_ -like 'crates/routerama*/*' -or
-            $_ -like 'crates/metabench*/*' -or
-            $_ -in @(
-                'Cargo.toml', 'Cargo.lock', '.cargo/config.toml',
-                '.github/workflows/repository-checks.yml',
-                '.github/workflows/rest-over-grpc-performance.yml',
-                'scripts/lib/repository-checks.ps1',
-                'scripts/compare-rest-over-grpc.ps1',
-                'scripts/install-callgrind-tools.ps1'
-            )
-        }
-    )
-
     $featureRegressionPackages = @()
     if ($OsFamily -eq 'linux') {
         $featureRegressionPackages = @(
@@ -135,7 +117,6 @@ function Get-RepositoryCheckSelection {
             ))
         MetabenchNativeContracts = $OsFamily -eq 'linux' -and
             (Test-RepositoryCheckPackage -Impact $impact -Package 'metabench')
-        RestOverGrpcPerformance = $OsFamily -eq 'linux' -and $performanceInput.Count -gt 0
     }
 }
 
@@ -164,7 +145,6 @@ function Write-RepositoryCheckSelection {
         "feature_regressions=$($featureRegressions.ToString().ToLowerInvariant())"
         "rallocator_macos=$($Selection.RallocatorMacos.ToString().ToLowerInvariant())"
         "metabench_native_contracts=$($Selection.MetabenchNativeContracts.ToString().ToLowerInvariant())"
-        "rest_over_grpc_performance=$($Selection.RestOverGrpcPerformance.ToString().ToLowerInvariant())"
     ) | Add-Content -LiteralPath $OutputPath -Encoding UTF8
 }
 

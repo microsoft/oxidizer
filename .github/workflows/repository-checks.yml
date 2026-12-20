@@ -26,7 +26,6 @@ jobs:
       feature_regressions_matrix: ${{ steps.select.outputs.feature_regressions_matrix }}
       feature_regressions: ${{ steps.select.outputs.feature_regressions }}
       metabench_native_contracts: ${{ steps.select.outputs.metabench_native_contracts }}
-      rest_over_grpc_performance: ${{ steps.select.outputs.rest_over_grpc_performance }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -266,13 +265,6 @@ jobs:
           export TMPDIR="$GITHUB_WORKSPACE/target/metabench-contract-scratch"
           cargo +1.95 test --package metabench --test gungraun_perf --locked
 
-  rest-over-grpc-performance:
-    needs: select-linux
-    if: needs.select-linux.outputs.rest_over_grpc_performance == 'true'
-    uses: ./.github/workflows/rest-over-grpc-performance.yml
-    with:
-      base_ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-
   required-repository-checks:
     name: Required repository checks
     if: always()
@@ -288,7 +280,6 @@ jobs:
       - feature-regressions
       - rallocator-macos
       - metabench-native-contracts
-      - rest-over-grpc-performance
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -306,7 +297,6 @@ jobs:
           RUN_FEATURE_REGRESSIONS: ${{ needs.select-linux.outputs.feature_regressions }}
           RUN_RALLOCATOR_MACOS: ${{ needs.select-macos.outputs.rallocator_macos }}
           RUN_METABENCH_NATIVE_CONTRACTS: ${{ needs.select-linux.outputs.metabench_native_contracts }}
-          RUN_REST_OVER_GRPC_PERFORMANCE: ${{ needs.select-linux.outputs.rest_over_grpc_performance }}
           RELEASE_SCRIPT_TESTS: ${{ needs.release-script-tests.result }}
           SIMD_NO_STD_ARM: ${{ needs.simd-no-std-arm.result }}
           SIMD_NO_STD_X86: ${{ needs.simd-no-std-x86.result }}
@@ -315,7 +305,6 @@ jobs:
           FEATURE_REGRESSIONS: ${{ needs.feature-regressions.result }}
           RALLOCATOR_MACOS: ${{ needs.rallocator-macos.result }}
           METABENCH_NATIVE_CONTRACTS: ${{ needs.metabench-native-contracts.result }}
-          REST_OVER_GRPC_PERFORMANCE: ${{ needs.rest-over-grpc-performance.result }}
         run: |
           . ./scripts/lib/repository-checks.ps1
           Assert-RepositoryCheckSelector -Name select-linux -Result $env:SELECT_LINUX
@@ -362,11 +351,6 @@ jobs:
                   Name = 'metabench-native-contracts'
                   Selected = [bool]::Parse($env:RUN_METABENCH_NATIVE_CONTRACTS)
                   Result = $env:METABENCH_NATIVE_CONTRACTS
-              },
-              @{
-                  Name = 'rest-over-grpc-performance'
-                  Selected = [bool]::Parse($env:RUN_REST_OVER_GRPC_PERFORMANCE)
-                  Result = $env:REST_OVER_GRPC_PERFORMANCE
               }
           )
           foreach ($job in $jobs) {

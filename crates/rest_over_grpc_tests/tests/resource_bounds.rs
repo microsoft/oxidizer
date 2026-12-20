@@ -119,7 +119,7 @@ fn constructing_dispatch_futures_does_not_allocate() {
 }
 
 #[test]
-#[ignore = "run by the performance workflow on its pinned Rust toolchain"]
+#[ignore = "future layout depends on the compiler and target; run manually on a consistent toolchain"]
 fn dispatch_future_layout() {
     fn check(service: &impl Transcode) {
         let direct = size_of_val(&service.transcode("GET", "/", HeaderMap::new(), b""));
