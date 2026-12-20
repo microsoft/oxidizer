@@ -444,7 +444,8 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
 
         std::thread::scope(|scope| {
-            let flusher = scope.spawn(|| {
+            let processor = &processor;
+            let flusher = scope.spawn(move || {
                 processor
                     .flush_with_replay_lock(|replay| {
                         assert!(replay.try_lock().is_none());
