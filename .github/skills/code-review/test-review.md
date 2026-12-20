@@ -8,7 +8,7 @@ This guide is the repository's test policy. Within its scope it takes precedence
 
 ## Determinism first
 
-**Determinism is the primary focus.** A test must reach the same verdict from the same controlled inputs, independent of test order, parallel tests, host state, and timing. Determinism also makes tests fast: a test that avoids real I/O, wall-clock timers, network access, and subprocesses runs in-process in microseconds and never needs retries.
+**Determinism is the primary focus.** A test must reach the same verdict from the same controlled inputs, independent of test order, parallel tests, host state, and timing. Ordinary scenario matrices should use controlled doubles so they stay fast, deterministic, and free from uncontrolled I/O. A test may use real operating-system interactions when those interactions are the implementation detail or API contract that the test owns.
 
 Code that performs I/O or system calls, reads clocks, or uses randomness must support controlled test doubles through an abstraction ([M-MOCKABLE-SYSCALLS](https://microsoft.github.io/rust-guidelines/guidelines/libs/resilience/#M-MOCKABLE-SYSCALLS)). When no existing abstraction controls a dependency, recommend adding one.
 
@@ -51,7 +51,7 @@ Doctests are documentation, not the test suite of record. They are compiled and 
 
 1. Read the changed tests, their setup and cleanup, and the exercised production path. Identify the contract and every uncontrolled dependency.
 2. Check input control, state isolation, and synchronization first, then assertions.
-3. Exercise the contract through the narrowest API that owns it, with collaborators mocked; prefer the public API from `tests/` when it suffices. For concurrency, verify invariants across explored schedules, not one fixed schedule.
+3. Exercise the contract through the narrowest API that owns it, with collaborators mocked. Use unit tests in `src/` for private implementation contracts that public APIs cannot exercise, and use `tests/` for public API contracts and explicit process isolation. For concurrency, verify invariants across explored schedules, not one fixed schedule.
 4. Report only evidenced defects: cite the source, name the wrong outcome or uncontrolled dependency, and recommend the smallest fix that preserves coverage. Skip style nits.
 
 Passing CI, stable snapshots, stress reruns, or a closed bug do not prove determinism or a root-cause fix. Distinguish harness defects from product races, and preserve security checks and meaningful assertions.
@@ -68,9 +68,9 @@ Markers: `reqwest::`, `TcpStream::connect`, `UdpSocket::bind`.
 
 ### Processes
 
-Unit tests must not spawn processes. Mock the process runner, or call the library entry point that the binary wraps in-process with explicit arguments, environment, working directory, and I/O.
+Mock the process runner, or call the library entry point that the binary wraps in-process, for ordinary scenario matrices. Pass explicit arguments, environment, working directory, and I/O to that entry point.
 
-Preserve real subprocess coverage in Cargo integration tests under `tests/` when process behavior itself is the documented contract. For these tests, prepare shared test executables before invoking the test runner and pass their exact paths. Fixture constructors must not invoke Cargo or `rustc`.
+Real subprocess tests are allowed in unit tests when they exercise private operating-system or process implementation details. They are also allowed in integration tests for public API contracts or explicit process isolation. For these tests, prepare shared test executables before invoking the test runner and pass their exact paths. Tests and fixture constructors must never invoke Cargo or `rustc`.
 
 Do not spawn processes for unrelated scenario matrices. Mock the process runner for those cases.
 
@@ -96,9 +96,9 @@ Markers: `SystemTime::now`, `Instant::now`, `Utc::now`, `thread_rng`, `rand::rng
 
 ### Fixtures
 
-Unit tests must not access the filesystem at runtime. Use in-memory values, byte buffers, `include_str!`, or `include_bytes!`.
+Prefer in-memory values, byte buffers, `include_str!`, or `include_bytes!` for ordinary test inputs.
 
-Cargo integration tests can cover real filesystem behavior. These tests must create isolated temporary directories under the OS temporary path, such as `tempfile::TempDir`, and clean them up when the test ends.
+Real filesystem tests may be unit tests of private operating-system implementation details or integration tests of public API contracts. They must create isolated operating-system temporary directories, such as `tempfile::TempDir`, and clean them up when the test ends.
 
 Treat everything under the Git worktree, including gitignored paths, as read-only in tests.
 
@@ -120,27 +120,29 @@ Markers: `OUT_DIR`, `rustc-env`, `rustc-cfg`.
 
 Tests must use test-local state, even when this requires redesigning the code under test. Share only immutable inputs.
 
-Shared mutable state is permitted only when a design document explicitly accepts the limitation. In an approved case, every reader and writer must hold mutual exclusion from setup through cleanup. Restore the original state before releasing the lock whether the test succeeds or fails.
+Unit tests must not modify thread-global or process-global state. Prefer a design that does not depend on global state. When a test must modify global state and refactoring is impractical, isolate it in a dedicated Cargo integration test binary under `tests/` so that it runs in its own process. Serialize it with other global-state-modifying tests in the same binary. Every reader and writer must hold mutual exclusion from setup through cleanup. Restore the original state before releasing the lock, whether the test succeeds or fails.
 
-A same-process lock, such as `#[serial(resource)]`, only serializes tests within one process. If an approved shared mutable resource is external and processes can access it concurrently, such as under `cargo nextest`, every accessing process must use cross-process synchronization. For example, use `serial_test`'s `file_serial` with the same lock file in every accessing process.
+If that isolated integration test also needs private implementation details, use the private implementation crate pattern described in `docs/private-test-utils.md`: the `foo` facade declares a dev-dependency on `foo_impl` with `private-test-util`, and its integration tests under `tests/` use that dependency to reach private test hooks. Do not expose `private-test-util` from a public API crate for this purpose.
 
-For real filesystem behavior, give each integration test its own temporary directory, such as a `tempfile::TempDir`, that the test removes when it ends.
+A same-process lock, such as `#[serial(resource)]`, only serializes tests within one process. If an isolated test uses a shared mutable external resource that processes can access concurrently, such as under `cargo nextest`, every accessing process must use cross-process synchronization. For example, use `serial_test`'s `file_serial` with the same lock file in every accessing process.
+
+For real filesystem behavior, give each test its own temporary directory, such as a `tempfile::TempDir`, that the test removes when it ends.
 
 ### Global state
 
-Inject owned state where possible. Process-global state is permitted only when a design document explicitly accepts the limitation. In an approved case, every same-process reader and writer must hold mutual exclusion from setup through cleanup. Restore the original state before releasing the lock whether the test succeeds or fails.
+Inject owned state where possible. Unit tests must not modify thread-global or process-global state. Design production logic without global state whenever practical. When modification is unavoidable and refactoring is impractical, place the test in a dedicated Cargo integration test binary under `tests/`. Use a dedicated binary per independently mutable global resource, or serialize the modifying tests that share a binary. Every same-process reader and writer of an isolated test's shared global state must hold mutual exclusion from setup through cleanup. Restore the original state before releasing the lock, whether the test succeeds or fails.
 
 Deterministic infrastructure with a process-lifetime scope, such as the global tracing subscriber required by `docs/tracing-tests.md`, is an exception to the per-test lock-and-restore rule when repository policy explicitly requires one shared initialization. When a test binary uses process-global capture helpers, every test in that binary must be serialized, for example with `#[serial]`, not only the tests that emit into the sink. Thread-local capture can remain local to its test.
 
 Atomics, save-and-restore without mutual exclusion, and partial locks do not provide isolation. Thread-local state works only when all observed work stays on that thread.
 
-Tests must produce the same result under `cargo test` and `cargo nextest`. They must not rely on runner-specific process isolation or execution order. When process isolation is mandatory, place the tests in separate integration test binaries.
+Tests must produce the same result under `cargo test` and `cargo nextest`. They must not rely on runner-specific execution order. Put tests that require process isolation in separate Cargo integration test binaries under `tests/`.
 
 Markers: `static`, `AtomicUsize`, `thread_local!`, `set_hook`, `set_global_default`.
 
 ### Process environment and paths
 
-Tests must not mutate the process environment or working directory, or depend on host-specific fixture paths. Pass environment and working directory as explicit inputs; use synthetic paths for mocked I/O or stable checked-in fixture paths.
+Ordinary tests must not mutate the process environment or working directory, or depend on host-specific fixture paths. Pass environment and working directory as explicit inputs; use synthetic paths for mocked I/O or stable checked-in fixture paths. Environment and working-directory mutation is process-global state, so a test that must exercise that real behavior belongs in an isolated Cargo integration test binary and must restore the original state through cleanup.
 
 Markers: `set_var`, `remove_var`, `set_current_dir`, `current_dir`.
 
@@ -148,7 +150,7 @@ Markers: `set_var`, `remove_var`, `set_current_dir`, `current_dir`.
 
 Ordinary tests must prefer mocked filesystem and metadata operations. They must not depend on permission changes, lock races, mandatory privileges, or host-specific metadata.
 
-Allow real integration coverage in isolated OS temporary directories when filesystem or metadata behavior is the documented contract. Preserve production security checks instead of relaxing them for fixtures.
+Real filesystem and metadata tests may be unit tests of private operating-system implementation details or integration tests of public API contracts. Keep them in isolated OS temporary directories and preserve production security checks instead of relaxing them for fixtures.
 
 Markers: `set_permissions`, `symlink`.
 
