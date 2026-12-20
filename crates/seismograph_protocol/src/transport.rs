@@ -33,6 +33,19 @@ enum ListenerInner {
 // The all-features configuration covers both listener backends.
 #[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Listener {
+    /// Returns native Unix socket flags for native I/O unit tests.
+    #[cfg(all(test, unix))]
+    pub(crate) fn socket_status_flags(&self) -> io::Result<libc::c_int> {
+        match &self.inner {
+            ListenerInner::Native(inner) => inner.socket_status_flags(),
+            #[cfg(test)]
+            ListenerInner::Mocked(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "mock listeners do not expose native socket flags",
+            )),
+        }
+    }
+
     /// Binds a new endpoint owned by the current user.
     ///
     /// # Errors
@@ -127,6 +140,19 @@ enum ConnectionInner {
 // The all-features configuration covers both connection backends.
 #[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Connection {
+    /// Returns native Unix socket flags for native I/O unit tests.
+    #[cfg(all(test, unix))]
+    pub(crate) fn socket_status_flags(&self) -> io::Result<libc::c_int> {
+        match &self.inner {
+            ConnectionInner::Native(inner) => inner.socket_status_flags(),
+            #[cfg(test)]
+            ConnectionInner::Mocked(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "mock connections do not expose native socket flags",
+            )),
+        }
+    }
+
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn bytes_read(&self) -> usize {
         self.observations.bytes_read.load(std::sync::atomic::Ordering::Acquire)

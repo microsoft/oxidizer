@@ -130,16 +130,6 @@ mod tests {
 
         let path = io.publish_descriptor(&directory, &descriptor).unwrap();
         assert_eq!(MonitorDescriptor::read_file(&io, &path).unwrap(), descriptor);
-
-        seismograph_protocol::testing::internal::close_native_temporary_directory(temporary.path(), false).unwrap();
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native filesystem tempdir and I/O are unsupported under Miri")]
-    fn native_temporary_cleanup_reports_a_wrong_entry_type_without_replacing_it() {
-        let temporary = tempfile::tempdir().unwrap();
-
-        seismograph_protocol::testing::internal::close_native_temporary_directory(temporary.path(), true).unwrap();
     }
 
     #[test]

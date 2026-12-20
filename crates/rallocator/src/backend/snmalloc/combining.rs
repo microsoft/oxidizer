@@ -39,15 +39,14 @@ fn take_action<F>(action: &mut Option<F>) -> F {
 }
 
 /// Runs the fatal-path fixture for an action that unwinds while holding the combiner.
-#[cfg(feature = "private-test-util")]
-#[expect(clippy::panic, reason = "the fixture intentionally unwinds through the combiner")]
+#[cfg(test)]
 pub(crate) fn fatal_unwinding_action() -> ! {
     Combining::new(0).with(|_| panic!("unwind a combining action"));
     std::process::exit(3)
 }
 
 /// Runs the fatal-path fixture for an action consumed more than once.
-#[cfg(feature = "private-test-util")]
+#[cfg(test)]
 pub(crate) fn fatal_consumed_action() -> ! {
     take_action::<fn()>(&mut None);
     std::process::exit(3)

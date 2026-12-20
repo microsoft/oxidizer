@@ -14,41 +14,6 @@ mod mimalloc;
 pub(crate) mod snmalloc;
 mod system;
 
-#[doc(hidden)]
-#[cfg(feature = "private-test-util")]
-pub mod private_test_util {
-    use crate::backend::abort;
-
-    /// Runs one fatal-path case for the dedicated termination integration test.
-    pub fn run_fatal_case(case: &str) -> ! {
-        #[cfg(target_os = "windows")]
-        crate::backend::snmalloc::disable_test_crash_reporting();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-            // SAFETY: RLIMIT_CORE accepts this live limits structure; only this test child is changed.
-            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const limit) }, 0);
-        }
-        match case {
-            "require" => {
-                abort::require(false);
-                std::process::exit(3)
-            }
-            "poisoned-publication-copy" => crate::backend::snmalloc::fatal_poisoned_publication_copy(),
-            "poisoned-publisher" => crate::backend::snmalloc::fatal_poisoned_publisher(),
-            "generation-overflow" => crate::backend::snmalloc::fatal_generation_overflow(),
-            "poisoned-pool" => crate::backend::snmalloc::fatal_poisoned_pool(),
-            _ => crate::backend::snmalloc::run_fatal_case(case),
-        }
-    }
-
-    /// Returns whether a child ended through the allocator abort path.
-    #[must_use]
-    pub fn ended_through_abort(succeeded: bool, stderr: &[u8]) -> bool {
-        abort::ended_through_abort(succeeded, stderr)
-    }
-}
-
 pub use dynamic::Dynamic;
 pub use mimalloc::Mimalloc;
 pub use snmalloc::Snmalloc;

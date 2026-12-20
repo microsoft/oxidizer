@@ -224,6 +224,17 @@ impl Listener {
         self.socket.set_nonblocking(nonblocking)
     }
 
+    /// Returns the current native socket status flags for unit tests.
+    #[cfg(test)]
+    pub(crate) fn socket_status_flags(&self) -> io::Result<libc::c_int> {
+        // SAFETY: The listener retains a live socket descriptor for this call.
+        let flags = unsafe { libc::fcntl(self.socket.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(flags)
+    }
+
     pub(crate) fn accept(&self) -> io::Result<Connection> {
         let (stream, _) = self.socket.accept()?;
         configure_accepted_peer(self.owner, || stream.set_nonblocking(false), || peer_identity(&stream)).map(|()| Connection::new(stream))
@@ -320,6 +331,17 @@ impl Connection {
             stream,
             reads: Arc::clone(&self.reads),
         })
+    }
+
+    /// Returns the current native socket status flags for unit tests.
+    #[cfg(test)]
+    pub(crate) fn socket_status_flags(&self) -> io::Result<libc::c_int> {
+        // SAFETY: The connection retains a live socket descriptor for this call.
+        let flags = unsafe { libc::fcntl(self.stream.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(flags)
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -721,9 +743,9 @@ fn denied(message: &'static str) -> io::Error {
 }
 
 /// Gives native integration tests controlled access to Unix socket operations.
-#[cfg(any(test, feature = "private-test-util"))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-pub(crate) mod private_test_util {
+pub(crate) mod test_support {
     use super::*;
 
     /// Validates and closes one freshly created native descriptor.

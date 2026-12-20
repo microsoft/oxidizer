@@ -15,7 +15,7 @@ pub(crate) const RESERVE_MIN: usize = 65536;
 
 const VM_FLAGS_ANYWHERE: libc::c_int = 1;
 const VM_INHERIT_COPY: u32 = 1;
-#[cfg(any(test, feature = "private-test-util"))]
+#[cfg(test)]
 const OS_CLOCK_MACH_ABSOLUTE_TIME: u32 = 32;
 #[cfg(test)]
 const WAIT_TIMEOUT_NANOS: u64 = 30_000_000_000;
@@ -41,7 +41,7 @@ unsafe extern "C" {
     #[cfg(test)]
     fn mach_vm_protect(task: u32, address: u64, size: u64, set_maximum: libc::c_int, protection: libc::c_int) -> libc::c_int;
     fn os_sync_wait_on_address(address: *mut libc::c_void, value: u64, size: usize, flags: u32) -> libc::c_int;
-    #[cfg(any(test, feature = "private-test-util"))]
+    #[cfg(test)]
     fn os_sync_wait_on_address_with_timeout(
         address: *mut libc::c_void,
         value: u64,
@@ -205,7 +205,7 @@ fn check_wake_error(error: Option<i32>) {
 }
 
 /// Runs the fatal-path fixture for a timed-out wait.
-#[cfg(feature = "private-test-util")]
+#[cfg(test)]
 pub(crate) fn fatal_timed_out_wait() -> ! {
     let word = AtomicU32::new(0);
     // SAFETY: The live, aligned word matches the expected value, and the
@@ -225,37 +225,35 @@ pub(crate) fn fatal_timed_out_wait() -> ! {
 }
 
 /// Runs the fatal-path fixture for an unexpected wait error.
-#[cfg(feature = "private-test-util")]
+#[cfg(test)]
 pub(crate) fn fatal_unexpected_wait_error() -> ! {
     check_wait_error(Some(libc::EINVAL));
     std::process::exit(3)
 }
 
 /// Runs the fatal-path fixture for an unexpected wake error.
-#[cfg(feature = "private-test-util")]
+#[cfg(test)]
 pub(crate) fn fatal_unexpected_wake_error() -> ! {
     wake_one_with(std::ptr::without_provenance(RESERVE_MIN), |_, _, _| Err(Some(libc::EFAULT)));
     std::process::exit(3)
 }
 
 /// Runs the fatal-path fixture for a wake error without an error number.
-#[cfg(feature = "private-test-util")]
+#[cfg(test)]
 pub(crate) fn fatal_missing_wake_errno() -> ! {
     wake_one_with(std::ptr::without_provenance(RESERVE_MIN), |_, _, _| Err(None));
     std::process::exit(3)
 }
 
 /// Runs the fatal-path fixture for a null wake address.
-#[cfg(feature = "private-test-util")]
-#[expect(clippy::panic, reason = "the fixture detects a syscall reached with an invalid address")]
+#[cfg(test)]
 pub(crate) fn fatal_null_wake_address() -> ! {
     wake_one_with(std::ptr::null(), |_, _, _| panic!("null wake address must not reach the syscall"));
     std::process::exit(3)
 }
 
 /// Runs the fatal-path fixture for a misaligned wake address.
-#[cfg(feature = "private-test-util")]
-#[expect(clippy::panic, reason = "the fixture detects a syscall reached with an invalid address")]
+#[cfg(test)]
 pub(crate) fn fatal_misaligned_wake_address() -> ! {
     wake_one_with(std::ptr::without_provenance(1), |_, _, _| {
         panic!("misaligned wake address must not reach the syscall")

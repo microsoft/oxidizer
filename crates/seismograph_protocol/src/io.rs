@@ -541,7 +541,7 @@ pub(crate) struct TemporaryDirectory<D: DirectoryCleanup = tempfile::TempDir>(Op
 
 impl<D: DirectoryCleanup> TemporaryDirectory<D> {
     /// Retains a native directory owner for cleanup by its guard.
-    #[cfg(any(test, feature = "private-test-util"))]
+    #[cfg(test)]
     pub(crate) const fn from_owned(directory: D) -> Self {
         Self(Some(directory))
     }
@@ -653,6 +653,67 @@ impl std::error::Error for DescriptorCleanup {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    #[test]
+    #[cfg_attr(miri, ignore = "native temporary-directory cleanup requires unsupported filesystem I/O under Miri")]
+    fn native_temporary_cleanup_removes_directory() {
+        #[cfg(unix)]
+        let temporary = {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let permissions = std::fs::Permissions::from_mode(0o700);
+            let temporary = tempfile::Builder::new()
+                .permissions(permissions.clone())
+                .tempdir_in("/tmp")
+                .unwrap();
+            std::fs::set_permissions(temporary.path(), permissions).unwrap();
+            temporary
+        };
+        #[cfg(windows)]
+        let temporary = tempfile::tempdir().unwrap();
+
+        let cleanup = tempfile::Builder::new()
+            .prefix("seismograph-cleanup-")
+            .tempdir_in(temporary.path())
+            .unwrap();
+        let path = cleanup.path().to_owned();
+
+        drop(TemporaryDirectory::from_owned(cleanup));
+
+        assert!(!path.exists());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "native temporary-directory cleanup requires unsupported filesystem I/O under Miri")]
+    fn native_temporary_cleanup_preserves_replacement_files() {
+        #[cfg(unix)]
+        let temporary = {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let permissions = std::fs::Permissions::from_mode(0o700);
+            let temporary = tempfile::Builder::new()
+                .permissions(permissions.clone())
+                .tempdir_in("/tmp")
+                .unwrap();
+            std::fs::set_permissions(temporary.path(), permissions).unwrap();
+            temporary
+        };
+        #[cfg(windows)]
+        let temporary = tempfile::tempdir().unwrap();
+
+        let cleanup = tempfile::Builder::new()
+            .prefix("seismograph-cleanup-")
+            .tempdir_in(temporary.path())
+            .unwrap();
+        let path = cleanup.path().to_owned();
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"replacement").unwrap();
+
+        drop(TemporaryDirectory::from_owned(cleanup));
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn native_directory_cleanup_report_preserves_the_error_without_stderr_io() {
         thread_local! {

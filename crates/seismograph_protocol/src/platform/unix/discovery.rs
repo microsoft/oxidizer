@@ -403,8 +403,8 @@ fn socket_directory(mut line: &str) -> Option<&Path> {
 }
 
 /// Gives native integration tests controlled access to Unix discovery operations.
-#[cfg(any(test, feature = "private-test-util"))]
-pub(crate) mod private_test_util {
+#[cfg(test)]
+pub(crate) mod test_support {
     use super::*;
 
     /// Stores the observable output of a native directory scan.

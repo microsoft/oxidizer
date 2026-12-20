@@ -42,7 +42,7 @@ pub(crate) fn initialized_map(map: Option<Map>) -> Map {
 }
 
 /// Runs the fatal-path fixture for missing range metadata.
-#[cfg(feature = "private-test-util")]
+#[cfg(test)]
 pub(crate) fn fatal_missing_initialization() -> ! {
     initialized_map(None);
     std::process::exit(3)
