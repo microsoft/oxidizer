@@ -214,17 +214,16 @@ impl WakeSignal {
     }
 
     fn capture_ready(&self) {
-        self.capture_ready_if_enabled(is_enabled(EventClass::RuntimeTask));
+        self.capture_ready_if_enabled(is_enabled(EventClass::RuntimeTask), EventTimestamp::now);
     }
 
     /// Records ready time when the production recorder policy permits it.
-    fn capture_ready_if_enabled(&self, recording_enabled: bool) {
+    fn capture_ready_if_enabled(&self, recording_enabled: bool, now: impl FnOnce() -> EventTimestamp) {
         if !recording_enabled {
             return;
         }
-        // #[gamma::skip(arith.add_to_mul, arith.add_to_sub, literal.int_decrement, literal.int_increment, tag = "timing-sensitive", reason = "A one-tick mutation cannot be asserted deterministically against the live nanosecond clock without restating this private encoding.")]
         // #[gamma::skip(expr.decrement, expr.increment, tag = "boundary-unreachable", reason = "The cap differs only after one process runs for roughly the full ready-timestamp bit range.")]
-        let timestamp = EventTimestamp::now().ticks().min(MAX_READY_TIMESTAMP) + 1;
+        let timestamp = now().ticks().min(MAX_READY_TIMESTAMP) + 1;
         self.schedule_state.fetch_or(timestamp << READY_SHIFT, atomic::Ordering::Release);
     }
 
@@ -482,14 +481,12 @@ mod tests {
         let (shared, _receiver) = WakeShared::new(Waker::noop().clone(), thread::current().id());
         let signal = pin!(WakeSignal::new(shared, task.as_ptr()));
 
-        signal.capture_ready_if_enabled(false);
+        signal.capture_ready_if_enabled(false, || panic!("timestamp provider must not run when recording is disabled"));
         assert_eq!(signal.take_ready(), None);
 
-        let before = EventTimestamp::now();
-        signal.capture_ready_if_enabled(true);
-        let ready_at = signal.take_ready().unwrap();
-        assert!(ready_at >= before);
-        assert!(ready_at <= EventTimestamp::now());
+        // An arbitrary non-zero scripted tick value makes the encoded timestamp exact.
+        signal.capture_ready_if_enabled(true, || EventTimestamp::from_ticks(42));
+        assert_eq!(signal.take_ready(), Some(EventTimestamp::from_ticks(42)));
 
         signal.retire();
         drop(task);
