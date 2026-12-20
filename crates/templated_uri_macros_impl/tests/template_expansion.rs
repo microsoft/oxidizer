@@ -5,6 +5,7 @@
 
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
+use syn::parse::Parser as _;
 use syn::spanned::Spanned;
 use syn::visit::Visit as _;
 use syn::{Expr, ExprCall, Member, Stmt};
@@ -59,12 +60,6 @@ impl<'ast> syn::visit::Visit<'ast> for GeneratedExpressions {
         }
         syn::visit::visit_item_impl(self, i);
     }
-}
-
-#[expect(clippy::unwrap_used, reason = "test fixtures fail fast when macro output is not valid Rust")]
-fn generated_expressions(tokens: TokenStream) -> GeneratedExpressions {
-    let file: syn::File = syn::parse2(tokens).unwrap();
-    generated_expressions_from_file(&file)
 }
 
 /// Collects generated expressions from already-parsed macro output.
@@ -126,8 +121,8 @@ fn block_expressions(block: &syn::Block) -> GeneratedExpressions {
     expressions
 }
 
-/// Extracts the output parameter from the generated `render_into` method.
-fn render_into_output_parameter(file: &syn::File) -> &syn::Ident {
+/// Finds the generated method that appends the template to a caller-owned buffer.
+fn render_into_method(file: &syn::File) -> &syn::ImplItemFn {
     file.items
         .iter()
         .filter_map(|item| match item {
@@ -142,21 +137,67 @@ fn render_into_output_parameter(file: &syn::File) -> &syn::Ident {
             if method.sig.ident != "render_into" {
                 return None;
             }
-
-            let mut inputs = method.sig.inputs.iter();
-            if !matches!(inputs.next(), Some(syn::FnArg::Receiver(_))) {
-                return None;
-            }
-
-            let Some(syn::FnArg::Typed(output)) = inputs.next() else {
-                return None;
-            };
-            let syn::Pat::Ident(output) = &*output.pat else {
-                return None;
-            };
-            Some(&output.ident)
+            Some(method)
         })
-        .expect("the generated expansion must define render_into with an output parameter")
+        .expect("the generated expansion must define render_into")
+}
+
+/// Extracts the output parameter from the generated `render_into` method.
+fn render_into_output_parameter(file: &syn::File) -> &syn::Ident {
+    let method = render_into_method(file);
+    let mut inputs = method.sig.inputs.iter();
+    assert!(matches!(inputs.next(), Some(syn::FnArg::Receiver(_))));
+    inputs
+        .next()
+        .and_then(|input| match input {
+            syn::FnArg::Typed(output) => match &*output.pat {
+                syn::Pat::Ident(output) => Some(&output.ident),
+                _ => None,
+            },
+            syn::FnArg::Receiver(_) => None,
+        })
+        .expect("render_into's output parameter must be an identifier pattern")
+}
+
+/// Restricts expression analysis to rendering, excluding `RedactedDisplay::fmt`.
+fn render_into_expressions(file: &syn::File) -> GeneratedExpressions {
+    block_expressions(&render_into_method(file).block)
+}
+
+/// Finds the generated `RedactedDisplay::fmt` implementation method.
+fn redacted_display_fmt(file: &syn::File) -> &syn::ImplItemFn {
+    file.items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(item) => Some(item),
+            _ => None,
+        })
+        .find(|item| {
+            item.trait_
+                .as_ref()
+                .is_some_and(|(path, _)| path.segments.last().is_some_and(|segment| segment.ident == "RedactedDisplay"))
+        })
+        .and_then(|item| {
+            item.items.iter().find_map(|item| {
+                let syn::ImplItem::Fn(method) = item else {
+                    return None;
+                };
+                (method.sig.ident == "fmt").then_some(method)
+            })
+        })
+        .expect("the generated expansion must implement RedactedDisplay::fmt")
+}
+
+/// Checks whether a `write!` invocation formats the named local binding.
+fn write_formats_binding(expression: &syn::ExprMacro, binding: &syn::Ident) -> bool {
+    if expression.mac.path.segments.last().is_none_or(|segment| segment.ident != "write") {
+        return false;
+    }
+
+    let Ok(arguments) = syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated.parse2(expression.mac.tokens.clone()) else {
+        return false;
+    };
+    arguments.iter().nth(2).and_then(single_segment_path_ident) == Some(binding)
 }
 
 #[test]
@@ -170,27 +211,72 @@ fn struct_wide_unredacted_applies_to_optional_group() {
             }
         ),
     );
-    syn::parse2::<syn::File>(output.clone()).unwrap();
-    let expressions = generated_expressions(output);
-    let formats_inner_value = expressions
+    let file = syn::parse2::<syn::File>(output).unwrap();
+    let render_expressions = render_into_expressions(&file);
+    let fmt_expressions = block_expressions(&redacted_display_fmt(&file).block);
+    let expressions = generated_expressions_from_file(&file);
+    let escapes_inner_value = render_expressions
         .ifs
         .iter()
         .filter_map(|expression| {
             let syn::Expr::Let(binding) = &*expression.cond else {
                 return None;
             };
-            is_self_field(&binding.expr, "a").then_some(&expression.then_branch)
+            if !is_self_field(&binding.expr, "a") {
+                return None;
+            }
+            let syn::Pat::TupleStruct(pattern) = &*binding.pat else {
+                return None;
+            };
+            if pattern.path.segments.last().is_none_or(|segment| segment.ident != "Some") {
+                return None;
+            }
+            let [syn::Pat::Ident(value)] = pattern.elems.iter().collect::<Vec<_>>().as_slice() else {
+                return None;
+            };
+            Some((value.ident.clone(), &expression.then_branch))
         })
-        .any(|optional_branch| {
+        .any(|(value, optional_branch)| {
             let optional_expressions = block_expressions(optional_branch);
-            optional_expressions.macros.iter().any(|expression| {
-                expression.mac.path.segments.last().is_some_and(|segment| segment.ident == "write")
-                    && expression.mac.tokens.to_string().contains("__val")
+            optional_expressions.calls.iter().any(|call| {
+                call_name(call).is_some_and(|name| name == "escape_into")
+                    && call.args.first().and_then(single_segment_path_ident) == Some(&value)
             })
         });
+    let formats_inner_value = fmt_expressions
+        .ifs
+        .iter()
+        .filter_map(|expression| {
+            let syn::Expr::Let(binding) = &*expression.cond else {
+                return None;
+            };
+            if !is_self_field(&binding.expr, "a") {
+                return None;
+            }
+            let syn::Pat::TupleStruct(pattern) = &*binding.pat else {
+                return None;
+            };
+            if pattern.path.segments.last().is_none_or(|segment| segment.ident != "Some") {
+                return None;
+            }
+            let [syn::Pat::Ident(value)] = pattern.elems.iter().collect::<Vec<_>>().as_slice() else {
+                return None;
+            };
+            Some((value.ident.clone(), &expression.then_branch))
+        })
+        .any(|(value, optional_branch)| {
+            block_expressions(optional_branch)
+                .macros
+                .iter()
+                .any(|expression| write_formats_binding(expression, &value))
+        });
+    assert!(
+        escapes_inner_value,
+        "render_into's optional field branch must escape the inner value"
+    );
     assert!(
         formats_inner_value,
-        "the optional field's guarded branch must format the inner value"
+        "RedactedDisplay::fmt's optional field branch must format the inner value"
     );
     assert!(
         !expressions.redaction_bounds,
@@ -236,19 +322,29 @@ fn optional_simple_group_omits_empty_prefix_tokens() {
             }
         ),
     );
-    let expressions = generated_expressions(output);
+    let file = syn::parse2::<syn::File>(output).unwrap();
+    let output_parameter = render_into_output_parameter(&file);
+    let expressions = render_into_expressions(&file);
     assert!(
         expressions.ifs.iter().any(|expression| {
             let writes_comma = |block: &syn::Block| {
                 let expressions = block_expressions(block);
                 expressions.methods.iter().any(|call| {
-                    matches!(
-                        call.args.first(),
-                        Some(syn::Expr::Lit(syn::ExprLit {
-                            lit: syn::Lit::Str(value),
-                            ..
-                        })) if value.value() == ","
-                    )
+                    call.method == "push_str"
+                        && matches!(
+                            &*call.receiver,
+                            syn::Expr::Path(path)
+                                if path.qself.is_none()
+                                    && path.path.segments.len() == 1
+                                    && path.path.segments[0].ident == *output_parameter
+                        )
+                        && matches!(
+                            call.args.first(),
+                            Some(syn::Expr::Lit(syn::ExprLit {
+                                lit: syn::Lit::Str(value),
+                                ..
+                            })) if value.value() == ","
+                        )
                 })
             };
             if is_path_named(&expression.cond, "__first") {
@@ -405,7 +501,7 @@ fn required_reference_and_optional_raw_receivers() {
     );
     let file = syn::parse2::<syn::File>(output).unwrap();
     let output_parameter = render_into_output_parameter(&file);
-    let expressions = generated_expressions_from_file(&file);
+    let expressions = render_into_expressions(&file);
     let escape = expressions
         .calls
         .iter()
