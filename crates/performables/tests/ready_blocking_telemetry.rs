@@ -6,6 +6,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers surface setup and snapshot failures")]
 
 use std::sync::{Mutex, MutexGuard, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use performables::sync as mode;
@@ -19,8 +20,54 @@ use testing::is_mutation_testing;
 
 const DEADLINE: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 5 });
 
+// This last-chance watchdog is deliberately generous so only a genuinely stuck scenario
+// aborts. Mutation testing disables it so a mutation that hangs is measured as a timeout.
+const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(if cfg!(miri) { 300 } else { 30 });
+
 /// Serializes recorder use within this integration-test executable.
 static RECORDING: Mutex<()> = Mutex::new(());
+
+/// Aborts a stuck scenario before any worker can survive recorder restoration.
+struct ScenarioWatchdog {
+    sender: Option<mpsc::Sender<()>>,
+    watchdog: Option<JoinHandle<()>>,
+}
+
+impl ScenarioWatchdog {
+    /// Starts the watchdog unless mutation testing needs hangs to remain observable.
+    fn start() -> Self {
+        if is_mutation_testing() {
+            return Self {
+                sender: None,
+                watchdog: None,
+            };
+        }
+
+        let (sender, receiver) = mpsc::channel::<()>();
+        let watchdog = std::thread::spawn(move || {
+            if receiver.recv_timeout(WATCHDOG_TIMEOUT) == Err(mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("telemetry test scenario exceeded its last-chance watchdog timeout");
+                std::process::abort();
+            }
+        });
+
+        Self {
+            sender: Some(sender),
+            watchdog: Some(watchdog),
+        }
+    }
+}
+
+impl Drop for ScenarioWatchdog {
+    fn drop(&mut self) {
+        if let Some(sender) = self.sender.take() {
+            _ = sender.send(());
+        }
+        if let Some(watchdog) = self.watchdog.take() {
+            _ = watchdog.join();
+        }
+    }
+}
 
 /// Restores recorder configuration before releasing exclusive test access.
 ///
@@ -201,6 +248,7 @@ fn blocking_send_contention() {
 
 #[test]
 fn ready_operations_and_blocking_handoffs_preserve_events() {
+    let _watchdog = ScenarioWatchdog::start();
     let _recording = RecordingGuard::start();
     ready_events();
     blocking_send_contention();
