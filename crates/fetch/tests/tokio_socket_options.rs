@@ -8,6 +8,8 @@
 use fetch::options::SocketOptions;
 use fetch::tokio::connect_tcp_for_private_test;
 
+testing::init_tracing!();
+
 #[tokio::test]
 async fn connected_socket_preserves_nodelay_and_accepts_all_options() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

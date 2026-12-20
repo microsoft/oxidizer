@@ -100,13 +100,20 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "native filesystem tempdir and I/O are unsupported under Miri")]
     fn native_io_uses_isolated_clock_snapshot_cleanup_and_descriptor_paths() {
-        let temporary = tempfile::tempdir().unwrap();
         #[cfg(unix)]
-        {
+        let temporary = {
             use std::os::unix::fs::PermissionsExt as _;
 
-            fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        }
+            let permissions = fs::Permissions::from_mode(0o700);
+            let temporary = tempfile::Builder::new()
+                .permissions(permissions.clone())
+                .tempdir_in("/tmp")
+                .unwrap();
+            fs::set_permissions(temporary.path(), permissions).unwrap();
+            temporary
+        };
+        #[cfg(not(unix))]
+        let temporary = tempfile::tempdir().unwrap();
         let io = MonitorIo::new_native_in(temporary.path().to_owned());
 
         assert_eq!(io.current_exe().unwrap(), std::env::current_exe().unwrap());
