@@ -37,7 +37,7 @@ use routerama::HttpMethod;
 use super::binding::Binding;
 use super::descriptor_error::DescriptorError;
 use super::descriptor_options::DescriptorOptions;
-use super::http_rule::HttpRule;
+use super::http_rule::{EnumTypePath, HttpRule};
 use super::request_body::RequestBody;
 use super::response_body::ResponseBody;
 use super::service_definition::{ServiceDefinition, prost_snake_identifier, prost_type_identifier};
@@ -530,8 +530,8 @@ fn field_str<'m>(message: &'m DynamicMessage, field: &str) -> Option<&'m str> {
 }
 
 /// Walks the dotted `field_path` from the `request` message to its leaf field
-/// and, if that leaf is a proto `enum`, resolves its generated Rust type via
-/// [`relative_type_path`]; otherwise returns `None`.
+/// and, if that leaf is a proto `enum`, resolves its Rust type. Explicit
+/// overrides are named from the dispatcher, not the service package.
 ///
 /// Non-leaf segments must be message fields (a path variable cannot descend
 /// through a scalar); the walk stops — yielding `None` — if a segment is missing
@@ -542,13 +542,16 @@ fn enum_field_rust_type(
     field_path: &[String],
     package: &str,
     extern_paths: &[(String, String)],
-) -> Option<String> {
+) -> Option<EnumTypePath> {
     let mut current = request.clone();
     for (index, segment) in field_path.iter().enumerate() {
         let field = current.get_field_by_name(segment)?;
         if index + 1 == field_path.len() {
             return match field.kind() {
-                Kind::Enum(descriptor) => Some(relative_type_path(descriptor.full_name(), package, extern_paths)),
+                Kind::Enum(descriptor) => Some(match resolve_extern(descriptor.full_name(), extern_paths) {
+                    Some(path) => EnumTypePath::Transcoder(path),
+                    None => EnumTypePath::Service(package_type_path(descriptor.full_name(), package)),
+                }),
                 _ => None,
             };
         }
@@ -570,10 +573,10 @@ fn enum_field_rust_type(
 /// package is reached with one `super::` per remaining segment of `package`,
 /// followed by the intervening package modules (snake-cased) and the type name.
 fn relative_type_path(full_name: &str, package: &str, extern_paths: &[(String, String)]) -> String {
-    if let Some(mapped) = resolve_extern(full_name, extern_paths) {
-        return mapped;
-    }
+    resolve_extern(full_name, extern_paths).unwrap_or_else(|| package_type_path(full_name, package))
+}
 
+fn package_type_path(full_name: &str, package: &str) -> String {
     let type_segs: Vec<&str> = full_name.split('.').filter(|s| !s.is_empty()).collect();
     let pkg_segs: Vec<&str> = package.split('.').filter(|s| !s.is_empty()).collect();
     let shared = pkg_segs.iter().zip(&type_segs).take_while(|(a, b)| a == b).count();

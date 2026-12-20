@@ -205,8 +205,8 @@ impl HttpRule {
         self
     }
 
-    pub(crate) fn add_descriptor_enum(&mut self, field_path: Vec<String>, enum_type: String) {
-        self.enum_path_fields.push((field_path, EnumTypePath::Service(enum_type)));
+    pub(crate) fn add_descriptor_enum(&mut self, field_path: Vec<String>, enum_type: EnumTypePath) {
+        self.enum_path_fields.push((field_path, enum_type));
     }
 
     /// The name of the gRPC method this rule binds.

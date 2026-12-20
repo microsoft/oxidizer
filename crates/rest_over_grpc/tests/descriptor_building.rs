@@ -398,6 +398,25 @@ fn descriptor_errors_and_body_defaults() {
 }
 
 #[test]
+fn descriptor_enum_overrides_resolve_from_the_dispatcher() {
+    let descriptor = descriptor(&annotation(2, "/v/{state}", "", ""), false, false);
+    for (options, expected) in [
+        (DescriptorOptions::new(), "demo :: api :: State"),
+        (
+            DescriptorOptions::new().extern_path(".demo.api.State", "self::SharedState"),
+            "self :: SharedState",
+        ),
+        (
+            DescriptorOptions::new().extern_path(".demo.api.State", "super::SharedState"),
+            "super :: SharedState",
+        ),
+    ] {
+        let (transcoder, _) = generated(&descriptor, &options);
+        assert!(transcoder.contains(&format!(", {expected} :: from_str_name)")), "{transcoder}");
+    }
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn descriptor_methods_additional_bindings_and_streaming() {
     for (index, method) in [(2, "GET"), (3, "PUT"), (4, "POST"), (5, "DELETE"), (6, "PATCH")] {

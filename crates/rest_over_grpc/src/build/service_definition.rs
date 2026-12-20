@@ -867,7 +867,7 @@ fn assign_method_variants(base: &str, method: &ServiceMethod, module: &str) -> (
 }
 
 /// The module-qualified generated Rust enum type for the capture at `path`, or
-/// `None` if that capture does not target a proto `enum` field. Only descriptor
+/// `None` if that capture does not target a proto `enum` field. Only package-relative
 /// paths need to move from the service module into the transcoder's scope.
 fn enum_type_for(method: &ServiceMethod, path: &[String], module: &str) -> Option<TokenStream> {
     method
