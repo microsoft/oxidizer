@@ -63,7 +63,7 @@ async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error +
 }
 ```
 
-## What Enactor adds
+## Purpose
 
 Arty runs each task on one worker thread for the whole life of the task.
 Enactor runs each actor as one Arty task, and it adds what a plain task and
@@ -75,7 +75,9 @@ a channel do not give you:
 * Timers that send messages to their own actor and end with it.
 * Events that tell a supervisor actor when an actor starts and how it ends.
 
-## Main types
+## Overview
+
+### Core types
 
 * [`Actor`][__link1] defines the message type and the handler of an actor.
 * [`ActorSystem`][__link2] spawns actors onto Arty workers.
@@ -94,7 +96,7 @@ a channel do not give you:
 * [`ActorEvent`][__link12] is a start or end event that an actor sends to its
   supervisor.
 
-## Errors
+### Errors
 
 * [`TellError`][__link13]: the mailbox is closed, so the actor did not get the message.
 * [`TryTellError`][__link14]: a send that does not wait found the mailbox full or
@@ -344,7 +346,7 @@ uses that clock, and the test moves timers forward with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbpRVfthR523UbXMyMfYGpEVUbbXDWkghhHtgbyyIwZ2Qr2pNhZISCZGFydHllMC45LjCCZ2VuYWN0b3JlMC40LjCCbHRocmVhZF9hd2FyZWYwLjEyLjWCZHRpY2tmMC4xMS4x
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbrajDMFYKpLkbQsFGwEZ6QyYbqAnuidNN1p4bzNBVoE2ZeoZhZISCZGFydHllMC45LjCCZ2VuYWN0b3JlMC40LjCCbHRocmVhZF9hd2FyZWYwLjEyLjWCZHRpY2tmMC4xMS4x
  [__link0]: https://crates.io/crates/arty/0.9.0
  [__link1]: https://docs.rs/enactor/0.4.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.4.0/enactor/?search=Reply

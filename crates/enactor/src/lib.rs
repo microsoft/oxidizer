@@ -55,7 +55,7 @@
 //! }
 //! ```
 //!
-//! # What Enactor adds
+//! # Purpose
 //!
 //! Arty runs each task on one worker thread for the whole life of the task.
 //! Enactor runs each actor as one Arty task, and it adds what a plain task and
@@ -67,7 +67,9 @@
 //! - Timers that send messages to their own actor and end with it.
 //! - Events that tell a supervisor actor when an actor starts and how it ends.
 //!
-//! # Main types
+//! # Overview
+//!
+//! ## Core types
 //!
 //! - [`Actor`] defines the message type and the handler of an actor.
 //! - [`ActorSystem`] spawns actors onto Arty workers.
@@ -86,7 +88,7 @@
 //! - [`ActorEvent`] is a start or end event that an actor sends to its
 //!   supervisor.
 //!
-//! # Errors
+//! ## Errors
 //!
 //! - [`TellError`]: the mailbox is closed, so the actor did not get the message.
 //! - [`TryTellError`]: a send that does not wait found the mailbox full or
