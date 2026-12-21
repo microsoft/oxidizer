@@ -124,12 +124,6 @@ impl TlsBackendBuilder {
     ///
     /// Returns [`BackendError`] when no backend is selected, required rustls
     /// defaults are missing, or the backend cannot use the provided values.
-    ///
-    /// # Panics
-    ///
-    /// Panics on Apple platforms other than macOS when native TLS options
-    /// contain a client identity. `native_tls` does not support client
-    /// identities on those platforms.
     pub fn build_backend(&self, options: TlsOptions) -> Result<TlsBackend, BackendError> {
         match options.inner {
             TlsOptionsKind::Auto => self.build_auto_backend(options.shared),

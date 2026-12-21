@@ -24,14 +24,19 @@ mod calls;
 pub struct NativeTlsOptions {
     root_certificates: Vec<native_tls::Certificate>,
     server_name_overrides: HashMap<String, String>,
+    #[cfg(all(not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
+    client_identity: Option<crate::ClientIdentity>,
 }
 
 impl std::fmt::Debug for NativeTlsOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NativeTlsOptions")
+        let mut debug = f.debug_struct("NativeTlsOptions");
+        debug
             .field("root_certificate_count", &self.root_certificates.len())
-            .field("server_name_override_count", &self.server_name_overrides.len())
-            .finish()
+            .field("server_name_override_count", &self.server_name_overrides.len());
+        #[cfg(all(not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
+        debug.field("has_client_identity", &self.client_identity.is_some());
+        debug.finish()
     }
 }
 
@@ -59,7 +64,8 @@ impl NativeTlsOptions {
             builder.add_root_certificate(certificate);
         }
 
-        if let Some(identity) = shared.client_identity.as_ref() {
+        #[cfg(all(not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
+        if let Some(identity) = self.client_identity.as_ref() {
             identity
                 .build_native_identity()
                 .map(|i| {
@@ -75,6 +81,13 @@ impl NativeTlsOptions {
 
 impl TlsOptions {
     /// Creates a builder for the platform native TLS backend.
+    ///
+    /// Mutual TLS (`mTLS`) via `client_identity` is unavailable on Windows and
+    /// on Apple platforms other than `macOS`. On Windows, `native-tls` writes
+    /// `PKCS#8` keys into shared `CryptoAPI` key containers that collide across
+    /// processes and persist on disk. On non-`macOS` Apple platforms,
+    /// `native-tls` does not implement `PKCS#8` identities. Use
+    /// `TlsOptions::builder_rustls()` for `mTLS` on those platforms.
     pub fn builder_native_tls() -> TlsOptionsBuilder<NativeTlsOptions> {
         TlsOptionsBuilder {
             backend: NativeTlsOptions::new(),
@@ -105,6 +118,22 @@ impl TlsOptionsBuilder<NativeTlsOptions> {
     /// Adds a trusted root certificate for native TLS server validation.
     pub fn root_certificate(mut self, certificate: native_tls::Certificate) -> Self {
         self.backend.root_certificates.push(certificate);
+        self
+    }
+
+    /// Sets the client identity for mutual TLS (`mTLS`) authentication.
+    ///
+    /// Native TLS accepts only `PKCS#8` private keys.
+    ///
+    /// This method is unavailable on Windows and on Apple platforms other than
+    /// `macOS`. On Windows, `native-tls` writes `PKCS#8` keys into shared
+    /// `CryptoAPI` key containers that collide across processes and persist on
+    /// disk. On non-`macOS` Apple platforms, `native-tls` does not implement
+    /// `PKCS#8` identities. Use `TlsOptions::builder_rustls` for `mTLS` on
+    /// those platforms.
+    #[cfg(all(not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
+    pub fn client_identity(mut self, identity: crate::ClientIdentity) -> Self {
+        self.backend.client_identity = Some(identity);
         self
     }
 
@@ -181,7 +210,6 @@ impl TlsOptionsBuilder<NativeTlsOptions> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use crate::client_identity::ClientIdentity;
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover certificate parsing and platform TLS FFI")]
@@ -190,7 +218,7 @@ mod tests {
         let expected = certificate.to_der().unwrap();
         let options = NativeTlsOptions {
             root_certificates: vec![certificate.clone(), certificate],
-            server_name_overrides: HashMap::new(),
+            ..NativeTlsOptions::default()
         };
         let (result, observed) = calls::record(false, || options.build(&TlsBackendBuilder::new(), &SharedOptions::default()));
         result.unwrap();
@@ -217,9 +245,10 @@ mod tests {
     #[test]
     fn builder_native_tls_starts_empty() {
         let builder = TlsOptions::builder_native_tls();
-        assert!(builder.shared.client_identity.is_none());
         assert!(builder.backend.root_certificates.is_empty());
         assert!(builder.backend.server_name_overrides.is_empty());
+        #[cfg(all(not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
+        assert!(builder.backend.client_identity.is_none());
     }
 
     #[test]
@@ -231,12 +260,16 @@ mod tests {
     #[test]
     fn new_native_tls_produces_native_tls_options() {
         let tls = TlsOptions::new_native_tls();
-        assert!(matches!(tls.inner, TlsOptionsKind::NativeTls(_)));
-        assert!(tls.shared.client_identity.is_none());
+        let TlsOptionsKind::NativeTls(backend) = tls.inner else {
+            panic!("expected native TLS options");
+        };
+        assert!(backend.root_certificates.is_empty());
+        #[cfg(all(not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
+        assert!(backend.client_identity.is_none());
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
+    #[cfg_attr(miri, ignore = "native-tls uses platform TLS FFI")]
     fn tls_options_from_tls_connector_wraps_as_preconfigured() {
         let connector = native_tls::TlsConnector::builder().build().expect("builds");
         let tls = TlsOptions::from(connector);
@@ -244,17 +277,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
-    fn build_fails_for_invalid_client_identity() {
-        let identity = ClientIdentity::from_der(vec![vec![0xffu8, 0xff]], vec![0x30u8, 0x00]);
-        let tls = TlsOptions::builder_native_tls().client_identity(identity).build();
-        crate::TlsBackendBuilder::new()
-            .build_backend(tls)
-            .expect_err("expected build_backend to fail for invalid certificate");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(miri, ignore = "native-tls uses platform TLS FFI")]
     fn build_produces_tls_connector() {
         let (connector, overrides) = NativeTlsOptions::new()
             .build(&crate::TlsBackendBuilder::new(), &SharedOptions::default())
@@ -264,7 +287,8 @@ mod tests {
     }
 
     // This self-signed RSA-2048 certificate has a matching `PKCS#8` key.
-    // The test data exercises the successful `builder.identity(...)` path.
+    // The test data exercises root certificate parsing and, on supported
+    // platforms, the successful `builder.identity(...)` path.
     const TEST_CERT_PEM: &[u8] = b"\
 -----BEGIN CERTIFICATE-----\n\
 MIIDATCCAemgAwIBAgIUeToZ/lJRIo2oAgWVrhsrXAfKhgMwDQYJKoZIhvcNAQEL\n\
@@ -286,7 +310,44 @@ AERHWw5sUzEOz0VjyThF5ZjxNl3bCQW5unSoFP5Dzv53nwc28Y9fDMV9ZOf4Uq+3\n\
 xy3nEG0=\n\
 -----END CERTIFICATE-----\n";
 
-    const TEST_KEY_PEM: &[u8] = b"\
+    #[test]
+    #[cfg_attr(miri, ignore = "native-tls uses platform TLS FFI")]
+    fn connector_builder_receives_protocol_and_alpn() {
+        let tls = TlsOptions::builder_native_tls()
+            .supported_http_versions(&[http::Version::HTTP_11])
+            .build();
+        let (backend, observed) = calls::record(false, || crate::TlsBackendBuilder::new().build_backend(tls));
+        assert!(matches!(backend.unwrap(), crate::TlsBackend::NativeTls(_)));
+        assert!(matches!(observed.min_protocol, Some(native_tls::Protocol::Tlsv12)));
+        assert_eq!(observed.alpns, ["http/1.1"]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "native-tls uses platform TLS FFI")]
+    fn root_certificate_setter_retains_the_exact_certificate() {
+        let certificate = native_tls::Certificate::from_pem(TEST_CERT_PEM).unwrap();
+        let expected = certificate.to_der().unwrap();
+        let builder = TlsOptions::builder_native_tls().root_certificate(certificate);
+        assert_eq!(builder.backend.root_certificates.len(), 1);
+        assert_eq!(builder.backend.root_certificates[0].to_der().unwrap(), expected);
+    }
+
+    #[test]
+    fn debug_renders_presence_only() {
+        let s = format!("{:?}", NativeTlsOptions::new());
+        assert!(s.contains("NativeTlsOptions"));
+        assert!(s.contains("root_certificate_count: 0"));
+        assert!(s.contains("server_name_override_count: 0"));
+    }
+
+    #[cfg(all(not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
+    mod client_identity {
+        use super::super::{NativeTlsOptions, calls};
+        use super::TEST_CERT_PEM;
+        use crate::client_identity::ClientIdentity;
+        use crate::options::TlsOptions;
+
+        const TEST_KEY_PEM: &[u8] = b"\
 -----BEGIN PRIVATE KEY-----\n\
 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDH9zr62XV4wKkF\n\
 pTGqyKI6cE5aLXc3ZPWsikT1r8VlxB96kxVbj3nbwiL8AnQez7cZ7PvdrSSwf6JL\n\
@@ -316,68 +377,65 @@ T2R0y4+MiNZVtrHHlN46dUu27rSsZ11CExcqrzcyczaG7TmEGc5R1+iSnc5fjnes\n\
 BqPhJRu3mmiSimquZzZdlYs=\n\
 -----END PRIVATE KEY-----\n";
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn native_identity_reencodes_each_certificate_with_its_required_label() {
-        let mut certificates = TEST_CERT_PEM.to_vec();
-        certificates.extend_from_slice(TEST_CERT_PEM);
-        let identity = ClientIdentity::from_pem(&certificates, TEST_KEY_PEM).unwrap();
-        assert_eq!(identity.cert_chain().len(), 2);
-        let cloned = identity.clone();
-        drop(identity);
-        cloned.build_native_identity().unwrap();
-    }
+        #[test]
+        #[cfg_attr(miri, ignore = "native-tls uses platform TLS FFI")]
+        fn build_fails_for_invalid_client_identity() {
+            let identity = ClientIdentity::from_der(vec![vec![0xffu8, 0xff]], vec![0x30u8, 0x00]);
+            let tls = TlsOptions::builder_native_tls().client_identity(identity).build();
+            crate::TlsBackendBuilder::new()
+                .build_backend(tls)
+                .expect_err("expected build_backend to fail for invalid certificate");
+        }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn native_identity_accepts_the_existing_certificate_and_key_fixture() {
-        let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).unwrap();
-        identity.build_native_identity().unwrap();
-    }
+        #[test]
+        #[cfg_attr(miri, ignore = "native-tls uses platform TLS FFI")]
+        fn native_identity_reencodes_each_certificate_with_its_required_label() {
+            let mut certificates = TEST_CERT_PEM.to_vec();
+            certificates.extend_from_slice(TEST_CERT_PEM);
+            let identity = ClientIdentity::from_pem(&certificates, TEST_KEY_PEM).unwrap();
+            assert_eq!(identity.cert_chain().len(), 2);
+            let cloned = identity.clone();
+            drop(identity);
+            cloned.build_native_identity().unwrap();
+        }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn connector_builder_receives_protocol_alpn_and_identity() {
-        let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).unwrap();
-        let tls = TlsOptions::builder_native_tls()
-            .client_identity(identity)
-            .supported_http_versions(&[http::Version::HTTP_11])
-            .build();
-        let (backend, observed) = calls::record(false, || crate::TlsBackendBuilder::new().build_backend(tls));
-        assert!(matches!(backend.unwrap(), crate::TlsBackend::NativeTls(_)));
-        assert!(matches!(observed.min_protocol, Some(native_tls::Protocol::Tlsv12)));
-        assert_eq!(observed.identity_calls, 1);
-        assert_eq!(observed.alpns, ["http/1.1"]);
-    }
+        #[test]
+        #[cfg_attr(miri, ignore = "native-tls uses platform TLS FFI")]
+        fn native_identity_accepts_the_existing_certificate_and_key_fixture() {
+            let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).unwrap();
+            identity.build_native_identity().unwrap();
+        }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn root_certificate_setter_retains_the_exact_certificate() {
-        let certificate = native_tls::Certificate::from_pem(TEST_CERT_PEM).unwrap();
-        let expected = certificate.to_der().unwrap();
-        let builder = TlsOptions::builder_native_tls().root_certificate(certificate);
-        assert_eq!(builder.backend.root_certificates.len(), 1);
-        assert_eq!(builder.backend.root_certificates[0].to_der().unwrap(), expected);
-    }
+        #[test]
+        #[cfg_attr(miri, ignore = "native-tls uses platform TLS FFI")]
+        fn connector_builder_receives_client_identity() {
+            let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).unwrap();
+            let tls = TlsOptions::builder_native_tls().client_identity(identity).build();
+            let (backend, observed) = calls::record(false, || crate::TlsBackendBuilder::new().build_backend(tls));
+            assert!(matches!(backend.unwrap(), crate::TlsBackend::NativeTls(_)));
+            assert_eq!(observed.identity_calls, 1);
+        }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn build_applies_valid_client_identity() {
-        // A valid certificate and key must pass through `build_native_identity`
-        // and install on the `TlsConnector` builder.
-        let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).expect("valid PEM parses");
-        let tls = TlsOptions::builder_native_tls().client_identity(identity).build();
-        crate::TlsBackendBuilder::new()
-            .build_backend(tls)
-            .expect("build_backend succeeds for a valid client identity");
-    }
+        #[test]
+        #[cfg_attr(miri, ignore = "native-tls uses platform TLS FFI")]
+        fn build_applies_valid_client_identity() {
+            // A valid certificate and key must pass through `build_native_identity`
+            // and install on the `TlsConnector` builder.
+            let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).expect("valid PEM parses");
+            let tls = TlsOptions::builder_native_tls().client_identity(identity).build();
+            crate::TlsBackendBuilder::new()
+                .build_backend(tls)
+                .expect("build_backend succeeds for a valid client identity");
+        }
 
-    #[test]
-    fn debug_renders_presence_only() {
-        let s = format!("{:?}", NativeTlsOptions::new());
-        assert!(s.contains("NativeTlsOptions"));
-        assert!(s.contains("root_certificate_count: 0"));
-        assert!(s.contains("server_name_override_count: 0"));
+        #[test]
+        fn debug_renders_client_identity_presence() {
+            assert!(format!("{:?}", NativeTlsOptions::new()).contains("has_client_identity: false"));
+            let with_identity = TlsOptions::builder_native_tls()
+                .client_identity(ClientIdentity::from_der([b"cert"], b"key"))
+                .backend;
+            assert!(format!("{with_identity:?}").contains("has_client_identity: true"));
+        }
     }
 
     #[test]

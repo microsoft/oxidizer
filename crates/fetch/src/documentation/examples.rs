@@ -50,7 +50,7 @@
 //! |---------|-------------|
 //! | [`fetch_native_tls`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_native_tls.rs) | Switches the client to the platform native-TLS backend. |
 //! | [`fetch_mtls`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_mtls.rs) | Uses a `PEM` client identity with rustls and follows redirects manually. |
-//! | [`fetch_native_tls_mtls`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_native_tls_mtls.rs) | Mutual TLS with the native-TLS backend using a `PEM` client identity. |
+//! | [`fetch_native_tls_mtls`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_native_tls_mtls.rs) | Mutual TLS with the native-TLS backend using a `PEM` client identity (Linux and `macOS`; use `fetch_mtls` on Windows). |
 //!
 //! # Telemetry and testing
 //!

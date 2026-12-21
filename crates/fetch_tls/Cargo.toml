@@ -40,12 +40,11 @@ all-features = true
 [features]
 default = []
 rustls = ["dep:rustls"]
-native-tls = ["dep:native-tls"]
+native-tls = ["dep:native-tls", "dep:base64"]
 
 [dependencies]
 
 # external
-base64 = { workspace = true }
 http = { workspace = true }
 native-tls = { workspace = true, optional = true, features = ["alpn"] }
 # internal
@@ -59,7 +58,11 @@ rustls = { workspace = true, features = [
 ], default-features = false, optional = true }
 rustls-pki-types = { workspace = true, features = ["alloc", "std"] }
 
+[target.'cfg(all(not(windows), any(not(target_vendor = "apple"), target_os = "macos")))'.dependencies]
+base64 = { workspace = true, optional = true }
+
 [dev-dependencies]
+base64 = { workspace = true }
 insta = { workspace = true }
 native-tls = { workspace = true, features = ["alpn"] }
 rstest = { workspace = true }

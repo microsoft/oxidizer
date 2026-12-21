@@ -3,7 +3,7 @@
 
 //! TLS identity configuration without opening a connection.
 
-#[cfg(all(feature = "native-tls", any(not(target_vendor = "apple"), target_os = "macos")))]
+#[cfg(all(feature = "native-tls", not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
 #[test]
 #[cfg_attr(miri, ignore = "native tests cover platform TLS FFI")]
 fn native_identity_accepts_der_certificate_and_pkcs8_key() {
