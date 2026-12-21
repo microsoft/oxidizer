@@ -13,8 +13,6 @@
 )]
 
 use http_path_template::{Grammar, PathTemplate};
-#[cfg(feature = "private-test-util")]
-use rest_over_grpc::build::generate_router;
 use rest_over_grpc::build::{Binding, Generator, HttpRule, ResponseBody, ServiceDefinition};
 use routerama::HttpMethod;
 
@@ -114,18 +112,6 @@ fn binding_exposes_method_and_template() {
     .response_body(ResponseBody::Field("shelf".to_owned()));
     assert_eq!(binding.method(), &HttpMethod::POST);
     assert_eq!(binding.template().verb(), Some("archive"));
-}
-
-#[cfg(feature = "private-test-util")]
-#[test]
-fn generate_router_is_standalone_and_covers_additional_bindings() {
-    let rule = rule("GetShelf", HttpMethod::GET, "/v1/shelves/{shelf}").add_binding(Binding::new(
-        HttpMethod::GET,
-        PathTemplate::parse("/v1/libraries/{shelf}", Grammar::default()).expect("valid"),
-    ));
-    let code = generate_router([rule]).to_string();
-    assert!(code.contains("GetShelf"));
-    assert!(code.contains("libraries"));
 }
 
 #[cfg(feature = "build")]

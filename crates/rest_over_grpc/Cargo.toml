@@ -83,8 +83,6 @@ build = [
 ]
 # Adds OpenAPI 3.1 document emission to the `build` module.
 build-openapi = ["build"]
-# Exposes the bare router generator to this workspace's routing tests and benchmarks.
-private-test-util = ["build"]
 
 [dependencies]
 axum-core = { workspace = true, optional = true }
@@ -152,7 +150,7 @@ required-features = ["axum", "tower"]
 
 [[test]]
 name = "build_api"
-required-features = ["build", "private-test-util", "build-openapi"]
+required-features = ["build", "build-openapi"]
 
 [[test]]
 name = "descriptor_building"

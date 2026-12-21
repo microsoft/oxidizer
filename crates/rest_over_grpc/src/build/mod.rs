@@ -58,10 +58,6 @@ pub use binding::Binding;
 pub use descriptor_error::DescriptorError;
 #[doc(inline)]
 pub use descriptor_options::DescriptorOptions;
-// Internal primitive exposed only for the workspace's routing tests and benchmarks.
-#[cfg(any(test, feature = "private-test-util"))]
-#[doc(hidden)]
-pub use emit::generate_router;
 #[doc(inline)]
 pub use generator::{Generator, compile_fds};
 #[doc(inline)]
