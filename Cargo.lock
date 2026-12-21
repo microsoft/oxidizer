@@ -956,6 +956,7 @@ dependencies = [
  "alloc_tracker",
  "benchmarking",
  "bytes",
+ "bytesbuf_testing",
  "criterion",
  "gungraun",
  "new_zealand",
