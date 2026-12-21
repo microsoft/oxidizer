@@ -33,7 +33,9 @@
 //! The middleware also emits the `1` and the `-1` of `http.server.active_requests` for each
 //! request that it does not exclude. The client waits for that `-1` before it prints its line and
 //! sends the next request. Each event shows the host and the port of the server: from the `Host`
-//! header over HTTP/1.1, and from the URI over HTTP/2.
+//! header over HTTP/1.1, and from the URI over HTTP/2. Each event also shows `url.scheme=http`:
+//! over HTTP/1.1 from the `ConnectionScheme` that the server inserts into each request, because
+//! its connections have no TLS, and over HTTP/2 from the URI.
 //!
 //! Run the example with this command:
 //! ```sh
@@ -55,7 +57,7 @@ use futures::{StreamExt, stream};
 use http::header::{CONTENT_TYPE, HOST, LOCATION};
 use http::{HeaderName, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
-use http_extensions::{HttpBodyBuilder, HttpError, HttpRequest};
+use http_extensions::{ConnectionScheme, HttpBodyBuilder, HttpError, HttpRequest};
 use http_telemetry::{MediaTypeError, Telemetry};
 use hyper::body::{Bytes, Incoming};
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -248,12 +250,14 @@ async fn main() -> Result<(), MediaTypeError> {
             tokio::spawn(async move {
                 let hyper_service = hyper::service::service_fn(move |request: Request<Incoming>| {
                     // Frame by frame, so that the trailers of the request body reach the handler too.
-                    let request = request.map(|body| {
+                    let mut request = request.map(|body| {
                         let body = body
                             .map_frame(|frame| frame.map_data(BytesView::from))
                             .map_err(|error| HttpError::from(io::Error::other(error)));
                         body_builder.body(body)
                     });
+                    // The connection has no TLS, so its requests have the scheme `http`.
+                    request.extensions_mut().insert(ConnectionScheme::Http);
                     let service = Arc::clone(&service);
                     async move { service.execute(request).await }
                 });

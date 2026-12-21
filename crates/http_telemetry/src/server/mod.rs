@@ -11,5 +11,6 @@ mod response_body;
 mod route_fields;
 mod service;
 mod url_path;
+mod url_scheme;
 
 pub use layer::Server;

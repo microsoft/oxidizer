@@ -240,6 +240,9 @@ pub use extensions::{ExtensionsExt, HeaderMapExt, HeaderValueExt, HttpRequestExt
 mod uri_template_label;
 pub use uri_template_label::UriTemplateLabel;
 
+mod connection_scheme;
+pub use connection_scheme::ConnectionScheme;
+
 pub mod timeout;
 
 pub mod routing;
