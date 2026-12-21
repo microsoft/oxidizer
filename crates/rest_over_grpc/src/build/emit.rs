@@ -11,7 +11,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use routerama_build::Generator;
 
-#[cfg(any(test, feature = "private-test-util"))]
+#[cfg(all(test, not(miri)))]
 use super::http_rule::HttpRule;
 use super::route::Route;
 
@@ -31,71 +31,19 @@ fn route_to_routerama(route: &Route) -> routerama_build::Route {
     routerama_build::Route::new(route.rpc().to_owned(), route.method().as_str(), route.template())
 }
 
-/// Generates a standalone static REST router for a set of
-/// [`HttpRule`](crate::build::HttpRule)s.
-///
-/// This is an internal primitive (re-exported under `private-test-util`): the
-/// customer-facing codegen ([`Generator`](crate::build::Generator)) uses
-/// `generate_router_with_visibility` directly. It remains `pub` only so the
-/// workspace benchmark/coverage tooling (the `rest_over_grpc_tests` crate) can
-/// build a bare `Route::resolve` to benchmark against `matchit` and to test
-/// routing behavior in isolation.
-///
-/// The returned [`TokenStream`] defines a `Route` enum whose inherent `resolve`
-/// associated function maps an HTTP method + path to the resolved RPC and its
-/// captured path variables:
-///
-/// ```ignore
-/// pub enum Route<'p> { /* one variant per RPC, capturing path variables */ }
-/// impl<'p> Route<'p> {
-///     pub fn resolve<P: AsRef<str> + ?Sized>(method: impl AsRef<str>, path: &'p P)
-///         -> Option<Route<'p>>;
-/// }
-/// ```
-///
-/// Each rule (with its `additional_bindings`) contributes one or more routes,
-/// lowered into a nested `match` over path segments (a compile-time trie);
-/// overlapping templates resolve most-specific-first.
-///
-/// If two routes match an identical set of requests (same HTTP method, custom
-/// verb, and path shape) but map to different RPCs, only the first could ever be
-/// reached; the generated code contains a [`compile_error!`] naming the conflict
-/// so the mistake surfaces at build time.
-///
-/// # Examples
-///
-/// ```
-/// # #[cfg(feature = "private-test-util")]
-/// # fn main() {
-/// use http_path_template::{Grammar, PathTemplate};
-/// use rest_over_grpc::build::{HttpRule, generate_router};
-/// use routerama::HttpMethod;
-///
-/// let rule = HttpRule::new(
-///     "ListBooks",
-///     HttpMethod::GET,
-///     PathTemplate::parse("/v1/shelves/{shelf}/books", Grammar::default()).expect("valid"),
-/// );
-/// let code = generate_router([rule]).to_string();
-///
-/// assert!(!code.is_empty());
-/// assert!(code.contains("ListBooks"));
-/// # }
-/// # #[cfg(not(feature = "private-test-util"))]
-/// # fn main() {}
-/// ```
+/// Generates a standalone router for unit tests that exercise bare route emission.
 #[must_use]
-#[cfg(any(test, feature = "private-test-util"))]
-pub fn generate_router(rules: impl IntoIterator<Item = HttpRule>) -> TokenStream {
+#[cfg(all(test, not(miri)))]
+fn generate_router(rules: impl IntoIterator<Item = HttpRule>) -> TokenStream {
     let routes: Vec<Route> = rules.into_iter().flat_map(HttpRule::lower).collect();
     generate_router_with_visibility(&routes, true)
 }
 
 /// Emits the router with a public or private `resolve` function.
 ///
-/// The public [`generate_router`] uses `pub`; the generated `Transcoder` embeds
-/// the router (merged across all services) inside its `try_transcode` method and
-/// requests a private resolver so `resolve` stays an implementation detail.
+/// The generated `Transcoder` embeds the router (merged across all services)
+/// inside its `try_transcode` method and requests a private resolver so
+/// `resolve` stays an implementation detail.
 pub(crate) fn generate_router_with_visibility(routes: &[Route], public: bool) -> TokenStream {
     let mut generator = Generator::new("Route", public);
     generator.runtime_path(runtime_path());
@@ -175,6 +123,20 @@ mod tests {
         assert!(pretty.contains("compile_error!"));
         assert!(pretty.contains("GetBook"));
         assert!(pretty.contains("LookupBook"));
+    }
+
+    #[test]
+    fn generate_router_is_standalone_and_covers_additional_bindings() {
+        let rule = rules(&[("GetShelf", HttpMethod::GET, "/v1/shelves/{shelf}")])
+            .pop()
+            .expect("one rule was requested")
+            .add_binding(crate::build::Binding::new(
+                HttpMethod::GET,
+                PathTemplate::parse("/v1/libraries/{shelf}", Grammar::default()).expect("valid"),
+            ));
+        let code = generate_router([rule]).to_string();
+        assert!(code.contains("GetShelf"));
+        assert!(code.contains("libraries"));
     }
 
     #[test]

@@ -7,9 +7,9 @@
 //! `rest_over_grpc` end-to-end / correctness tests.
 //!
 //! - [`bench_router`] / [`coverage`] — static routers emitted by
-//!   `rest_over_grpc::build::generate_router` in `build.rs`; each exposes a
-//!   `resolve(method, path)` function like the one the generated `Transcoder`
-//!   uses internally.
+//!   `routerama_build` in `build.rs`, targeting
+//!   `::rest_over_grpc::codegen_helpers`; each exposes a `resolve(method, path)`
+//!   function like the one the generated `Transcoder` uses internally.
 //! - [`tonic_bridge`] / [`custom`] — the two handler-modality service fixtures
 //!   (greeter via the `tonic` bridge, library via a direct `prost` handler),
 //!   generated end to end so the integration tests can drive a real compiled
