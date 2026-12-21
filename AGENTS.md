@@ -89,9 +89,21 @@ resources, document this on the type, the convenience constructor, and the `Defa
 implementation. Direct production users to the builder and state that the convenience
 path is for examples and demos.
 
-## Feature-gated Doctests
+## Doctests
 
-Doctests that reference items behind a Cargo feature must compile both with and without that feature; wrap their bodies in hidden `#[cfg(...)]` shims. See [docs/feature-gated-doctests.md](docs/feature-gated-doctests.md).
+Write realistic, copyable, runnable examples and hide only incidental setup and feature gates.
+Use `no_run` only when execution requires external resources or real time that the test
+environment prohibits. Do not use `ignore`, because it skips compilation. Cover the
+demonstrated behavior with separate unit or integration tests rather than expanding the
+doctest, except for hidden `compile_fail` doctests that verify macro compile-time errors.
+
+Keep runnable examples deterministic. Do not use network access, subprocesses, fixture
+writes, uncontrolled randomness, sleeps, or delays. Real-clock reads are permitted when
+realistic examples require them, but examples must never assert wall-clock values.
+
+Doctests that reference items behind a Cargo feature must compile both with and without
+that feature. Wrap their bodies in hidden `#[cfg(...)]` shims as described in
+[docs/feature-gated-doctests.md](docs/feature-gated-doctests.md).
 
 ## Optional Dependencies in Test Builds
 

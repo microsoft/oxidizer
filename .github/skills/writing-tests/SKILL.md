@@ -7,7 +7,7 @@ description: Provides instructions for writing automated tests in Rust workspace
 
 Prioritize testing public API contracts. We expect complete test coverage of the public API surface.
 
-All Cargo feature flags define public API surface, including feature flags such as `test-util` - we do not lower expectations for API surface merely because it is behind a feature flag.
+In public API crates, all Cargo feature flags define public API surface, including feature flags such as `test-util` - we do not lower expectations for API surface merely because it is behind a feature flag. (`private-test-util` must never appear on a public API crate.)
 
 Behavior that cannot be reached through public API surface must be tested via a suitable private API surface. Mocking should be used to orchestrate logic flows that are otherwise difficult to trigger
 through the public API. If insufficient mocking capability exists, it is often a sign that a private API needs a redesign for better testability - do not merely give up and fall back to testing with real dependencies.
@@ -63,7 +63,7 @@ is never a contractually guaranteed element. Only the top-level error object is 
 
 ## Static content in static data sets is not a test
 
-Do not create tests that merely check that some static content exists in a static data set (e.g. that a specific file in the repo contains certain text). Such tests are meaningless and add no value. Tests exists to verify behavior, not the presence of static content.
+Do not create tests that merely check that some static content exists in a static data set (e.g. that a specific file in the repo contains certain text). Such tests are meaningless and add no value. Tests exist to verify behavior, not the presence of static content.
 
 # Prefer Cargo integration tests
 
@@ -146,7 +146,7 @@ Chapter rationale: if tests are slow under Miri, the practicality of running Mir
 
 Effects caused by one test must never be visible in another test.
 
-Ideally, this is acheived by the system under test taking test-specific unique inputs and generating unique outputs, with no shared state involved. Achieving this may require a redesign of APIs that are not designed for good testability (e.g. lacking mocks/fakes support). See also, [M-MOCKABLE-SYSCALLS](https://microsoft.github.io/rust-guidelines/guidelines/libs/resilience/#M-MOCKABLE-SYSCALLS).
+Ideally, this is achieved by the system under test taking test-specific unique inputs and generating unique outputs, with no shared state involved. Achieving this may require a redesign of APIs that are not designed for good testability (e.g. lacking mocks/fakes support). See also, [M-MOCKABLE-SYSCALLS](https://microsoft.github.io/rust-guidelines/guidelines/libs/resilience/#M-MOCKABLE-SYSCALLS).
 
 When shared state cannot be avoided (e.g. dependency on true shared resources like network sockets, filesystem state or global state owned by a 3rd party library), tests must explicitly coordinate to achieve mutual exclusion, ensuring that only one test interacts with the shared state at a time (e.g. by using a process-level mutex, `#[serial]` on the test, a filesystem-level mutex or by simply moving each such test to a separate Cargo integration test binary).
 
@@ -171,7 +171,7 @@ that emit into the sink. Thread-local capture can remain local to its test.
 
 Mutation testing is easier and faster if logic is not susceptible to timeouts due to infinite loops.
 
-We should try discover loop nontermination deterministically, for example with progress checks and
+We should try to discover loop nontermination deterministically, for example with progress checks and
 debug assertions. That is, in a loop iteration, measure the amount of work done per iteration,
 then assert at the end of the iteration that the work done was nonzero.
 
@@ -199,10 +199,10 @@ It can sometimes be desirable to expose some API surface that has access to priv
 
 Prefer moving such tests to unit tests in `src/` and exposing the test-only API as `#[cfg(test)] pub(crate)` items.
 
-When using unit tests this is impractical (e.g. process isolation requires the logic to be in a dedicated Cargo integration test binary), decide the approach based on the nature of the Cargo package:
+When using unit tests is impractical (e.g. process isolation requires the logic to be in a dedicated Cargo integration test binary), decide the approach based on the nature of the Cargo package:
 
 * If the current Cargo package exposes a public API, use the "impl crate" pattern to layer a private API crate under a public API facade.
-* If the current Cargo package exposes only private API surface, expose the test-only API as `#[cfg(feature = "private-test-util")] pub` items.
+* If the current Cargo package exposes only private API surface, expose the test-only API as `#[cfg(any(test, feature = "private-test-util"))] pub` items.
 
 Chapter rationale: a common antipattern is to expose "internal use only" feature flags, which is confusing to end-users and can lead to misuse or reliance on unstable internal APIs. This chapter exists to provide a path away from that antipattern.
 
@@ -210,8 +210,8 @@ Chapter rationale: a common antipattern is to expose "internal use only" feature
 
 How to determine if a crate is public API or private API surface:
 
-* Public API surface must be set to `publish = true` in `Cargo.toml`.
-* Public API surface must not have `[package.metadata.release-plan] private-api = false` in `Cargo.toml`.
+* Public API surface must not have `publish = false` in `Cargo.toml`.
+* Public API surface must not have `[package.metadata.release-plan] private-api = true` in `Cargo.toml`.
 * Public API surface must not have any prose in `lib.rs` or its `Cargo.toml` `package.description` field that describes it as internal or private.
 
 If any of these preconditions is violated, the crate should be considered private API.
@@ -220,19 +220,20 @@ If any of these preconditions is violated, the crate should be considered privat
 
 The impl crate pattern creates a two level crate structure:
 
-1. A `foo_impl` private implementation crate that contains the actual implementation as well as any test-only helpers behind a non-default `private-test-util` feature gate. This crate also houses all the tests.
+1. A `foo_impl` private implementation crate that contains the actual implementation as well as any test-only helpers behind a non-default `private-test-util` feature gate. Tests, benchmarks, and examples stay in the facade crate.
 1. A `foo` public facade crate that exposes the public API by re-exporting only the public parts of the first layer.
 
 For more details on this pattern, see `docs/private-test-utils.md`.
 
 ## How is this different from the `test-util` feature flag?
 
-`test-util` is public API surface that exists to enable users of our API to test their logic that uses our API. It is often limited in functionality and not intended for our own internal testing purposes. As it is public API surface, it does need to be exercised in our test suite.
+`test-util` is a non-default public API feature that exists solely to give downstream users controlled fakes and test helpers for testing their own code against our API. Do not add internal-only test hooks, private helpers, or internal test-suite fixtures to `test-util`; use unit tests, `foo_testing`, or the impl crate pattern (`private-test-util`) instead. Because `test-util` is public API surface, it must be documented and exercised in our test suite.
 
 # Shared test logic
 
-If test helper logic shared by multiple integration test binaries does not require access to private
-implementation details, create a dedicated `publish = false` `foo_testing` package for this logic.
+If test helper logic shared by multiple integration test binaries does not require access to private implementation details and does not depend on the public crate under test, create a dedicated `publish = false` `foo_testing` package for this logic.
+
+If shared test logic needs either private implementation details or types from the public crate under test, adopt the `impl crate` pattern instead of a `foo_testing` crate to avoid a dev-dependency cycle.
 
 If you are already in a private API crate, you can simply put any shared test logic behind the non-default `private-test-util` feature gate. The separate `foo_testing` crate is primarily useful to avoid creating the `impl crate` layering when it is not necessary to expose private implementation details to shared test logic. As test logic evolves in complexity, it may become necessary to expose private implementation details, at which point the `impl crate` pattern can be adopted, replacing the `foo_testing` crate.
 
@@ -261,7 +262,14 @@ acceptable to use the same `build.rs` pattern to generate code for tests,
 including tests in dedicated test crates.
 
 Chapter rationale: test-only build logic is highly unexpected, can be hard to review and reason about,
-and complicate the build process in ways that are difficult to manage and review.
+and complicates the build process in ways that are difficult to manage and review.
+
+# Tested code must be the same as production code
+
+The code being tested must not be conditionally modified in `cfg(test)` builds to behave differently from production builds.
+Additive test-only observation hooks are acceptable in `cfg(test)` builds when they only signal that execution reached a point or record internal state for assertions, as long as they do not alter or replace the unconditionally compiled production logic.
+
+Chapter rationale: if we are testing code that is different from production code, we cannot be certain that the observed behavior also applies in production usage. Furthermore, such implicit differences in behavior can be difficult to reason about, making tests harder to maintain.
 
 # Keep tests focused
 
@@ -281,12 +289,12 @@ Chapter rationale: maintainable tests do not require reverse engineering to
 understand what conditions they are trying to achieve and how they achieve them.
 Having to reverse engineer test logic creates the possibility of mistakes.
 
-# Synchronization primitives require true multithreaded testing with Miri
+# Synchronization primitives require true multithreaded testing and scheduled Miri coverage
 
 For any synchronization primitives created in our code (i.e. anything that uses atomic variables),
-we must provide tests that exercise the synchronization behavior under true multithreaded conditions, ensuring correctness and detecting potential data races or deadlocks.
+we must provide both true multithreaded tests and scheduled many-seeds Miri coverage. The true multithreaded tests exercise synchronization behavior, while scheduled Miri runs explore different thread interleavings to detect data races or deadlocks.
 
-Chapter rationale: synchronization primitives are prone to subtle concurrency bugs that may not manifest under single-threaded execution.
+Chapter rationale: synchronization primitives are prone to subtle concurrency bugs that may not manifest under single-threaded execution or one scheduling order.
 
 # Preserve behavior tests during implementation changes
 
