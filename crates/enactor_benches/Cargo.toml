@@ -1,0 +1,42 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "enactor_benches"
+description = "Benchmarks that compare Enactor with other actor frameworks."
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+include.workspace = true
+publish = false
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = ["*"]
+
+# The regular test suite does not run the benchmarks.
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
+[dev-dependencies]
+actix = { workspace = true }
+arty = { workspace = true, features = ["rt"] }
+benchmarking = { path = "../benchmarking" }
+criterion = { workspace = true }
+enactor = { workspace = true }
+futures = { workspace = true }
+kameo = { workspace = true, features = ["macros"] }
+performables = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }
+xtra = { workspace = true }
+
+[[bench]]
+name = "enactor_frameworks"
+harness = false
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints
