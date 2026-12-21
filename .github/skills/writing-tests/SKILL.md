@@ -1,204 +1,294 @@
 ---
 name: writing-tests
-description: |
-  Apply this repository's test policy when you add or change tests. Test public
-  behavior through public APIs and test utilities. Keep tests deterministic,
-  fast, and independent of uncontrolled external state. Use unit tests for
-  internal component contracts that public APIs cannot exercise.
+description: Provides instructions for writing automated tests in Rust workspaces. Use this skill before writing, modifying or reviewing any tests to understand what is expected of you.
 ---
 
-# Writing tests
+# Thorough test coverage is expected
 
-This skill is the repository guide for developer agents that write tests.
-Review agents apply the companion review rules in
-`.github/skills/code-review/test-review.md`.
+Prioritize testing public API contracts. We expect complete test coverage of the public API surface.
 
-## Test behavior through public APIs
+All Cargo feature flags define public API surface, including feature flags such as `test-util` - we do not lower expectations for API surface merely because it is behind a feature flag.
 
-Test public behavior and API contracts through public APIs under
-`crates/<crate>/tests/`.
+Behavior that cannot be reached through public API surface must be tested via a suitable private API surface. Mocking should be used to orchestrate logic flows that are otherwise difficult to trigger
+through the public API. If insufficient mocking capability exists, it is often a sign that a private API needs a redesign for better testability - do not merely give up and fall back to testing with real dependencies.
 
-Use unit tests in `src/` for private implementation details and internal
-component contracts that public APIs cannot exercise. If those details interact
-with the operating system, unit tests may exercise filesystem, network, or
-subprocess behavior when that interaction is the subject of the test. Use
-integration tests in `tests/` to exercise public API usage and to provide
-explicit process isolation.
+Chapter rationale: subjective preference.
 
-Prefer controlled in-memory fakes and doubles for ordinary scenario matrices.
-Keep tests fast and deterministic, and exercise real operating-system
-interactions only where they provide the private implementation or public API
-coverage that the test owns. Tests must never depend on external network
-services, host configuration, or credentials. Runtime filesystem writes and tests exercising real filesystem behavior must
-use isolated operating-system temporary directories that clean up when the
-test ends. Treat the Git worktree as read-only. Compile-time `include_str!` and
-`include_bytes!` reads remain useful for ordinary fixtures.
+# Assert only documented behavior
 
-Never invoke Cargo or `rustc` inside a test or fixture constructor. Prepare
-shared test executables before invoking the test runner and pass their exact
-paths.
+Any assertion in a test should be justified by one of the following:
 
-A private crate is always private API. A crate is private when it has
-`publish = false`, or when its documentation defines its API as internal-only.
-This remains true when the crate is published so that a public facade crate can
-re-export parts of it. A published crate that users are meant to use directly is
-a public API crate.
+* Public API contract or API documentation.
+* Design document.
+* Private API contract or API documentation.
 
-Follow these rules when the tests need shared support:
+The rationale may be implicit (e.g. it is obvious that you must open a file before reading from it) but must be justifiable based on one of the sources listed above. The justification does not need to be written down explicitly unless it is difficult to infer from the context.
 
-- A public API crate exposes a non-default `test-util` feature only for
-  customer-facing fakes. These fakes help users test their own code. Do not
-  expand the public API only to support the crate's own integration tests.
-- Put shared internal integration-test helpers that do not depend on the public
-  API crate under test in a separate `publish = false` testing crate, such as
-  `foo_testing`. Add this crate only as a dev-dependency. The whole crate is
-  private test-only API, so it does not need a feature gate.
-- Put shared internal fixtures needed by the public facade's tests in the
-  private implementation crate. The fixtures use implementation-owned types
-  directly; they do not depend on the public facade. Expose them as `pub` items
-  behind a non-default `private-test-util` feature, and let the facade's tests
-  enable that feature on the implementation crate through a dev-dependency.
-  This avoids a dependency cycle.
-- A private API crate can expose shared internal test helpers as `pub` items
-  behind a non-default `private-test-util` feature. A dedicated `publish = false`
-  testing-only crate can expose those helpers directly without a feature gate.
-- Keep unit-test mocks in `#[cfg(test)]` in every crate.
+Incidental implementation details should not be directly or indirectly asserted in tests (e.g. how many times a future is polled in a test, or the exact order of internal operations, unless it is part of the documented behavior). If this results in mutation testing alerting on mutants (e.g. changing the internal order of operations), those specific mutant alerts must be suppressed as they are permitted behavior under the documented API contract. Tests must not ossify implementation details by making valid alternate behavior fail tests.
 
-Do not compile a shared helper module under `tests/` into multiple integration
-test binaries. Use a shared support crate instead.
+Deviations from this must be explicitly justified with inline comments in the test code itself. For example, testing macros is often only practical by comparing the generated code against a known-good copy, even though the actual code emitted by a macro is never contractually guaranteed. Exceptions like this are fine as long as justifying comments exist.
 
-Prefer a dedicated `publish = false` `foo_testing` crate, or `private-test-util`
-on a private crate, over merging integration test binaries with different
-feature requirements. Merge integration test binaries only when all consumers
-have the exact same Cargo `required-features`. Do not gate test cases in an
-integration test binary with `#[cfg(feature = "...")]`, because this hides
-skipped tests when the feature is disabled. Declare feature requirements with
-Cargo `[[test]] required-features` instead.
+Chapter rationale: asserting incidental implementation details is an antipattern that results in unnecessary test suite churn/complexity/size and leads to ossification, creating a situation where legitimate changes that do not break any documented behavior cause test failures.
 
-Never let conditionally compiled test-only code alter unconditional production
-behavior.
+## Uncaught mutants are not errors
 
-Do not add test-only steps to a crate's Cargo build script (`build.rs` or the
-path set by `package.build` in `Cargo.toml`). This includes generating ad-hoc
-deterministic test fixtures or helpers and probing tools solely for tests.
+Under mutation testing, suppress a surviving mutation that represents another
+contract-valid behavior instead of tightening a test beyond the contract.
 
-An API or ecosystem tool can use `build.rs` as the standard way to generate code
-for production scenarios. For example, gRPC and protobuf tools generate
-production code and benchmark code as well as test code. In these cases, the
-same `build.rs` pattern can generate code for tests, including tests in
-dedicated test crates.
-
-Unit tests cover internal component contracts that public APIs cannot exercise.
-Test each internal contract, not incidental implementation details.
-
-## Assert contractual outcomes
-
-Assert every documented contract guarantee. Do not enforce behavior the
-contract leaves unspecified. Tests must not ossify implementation details.
+## String comparisons
 
 Use exact string equality or `insta` snapshots when the full string or structured
 output is contractual. Otherwise, assert only guaranteed properties such as a
 prefix, containment, error category, presence, nonemptiness, or a permitted
 variant. Accept every outcome the contract allows.
 
-Macro output has an exception to this rule. See
-`## Test macro output directly`.
+## Verifying macro output
 
-Put independent contract checks in separate, responsibility-named tests unless
-they require shared stateful or expensive setup. Prefer shared immutable
-prerequisites or setup helpers over combining unrelated assertions.
-
-Exercise real behavior, or use static assertions to check compiler behavior.
-Do not inspect static file or field contents without exercising functionality.
-
-Add brief comments that connect complex setup and non-obvious contractual
-assertions to the contract.
-
-## Test macro output directly
-
-Do not use `trybuild` in this workspace. It runs Cargo inside tests and
-requires workarounds for those builds. Its diagnostic output varies across
-compiler versions and sometimes across machines.
-
-Macro output is rarely contractual. Even so, `insta` snapshot testing of
+Exact macro output is typically not contractual. Even so, `insta` snapshot testing of
 generated code or error output is an accepted practical tradeoff between test
 complexity and coverage. This approach intentionally tests implementation
 details. Document that intentional dependency in the test comments or in the
 macro package's implementation guide.
 
-Use direct assertions when the exact macro output is contractual.
+Do not use `trybuild` to test macro execution. It runs Cargo inside tests and
+requires workarounds for those builds. Its diagnostic output varies across
+compiler versions and sometimes across machines.
 
-Do not compare diagnostics rendered by rustc. Keep one test if another test
-already covers the same behavior.
+## Errors
 
-## Keep tests deterministic and fast
+Assert the error properties guaranteed by the contract. Use `.unwrap_err()` or `.expect_err()` and assert the typed cause and its fields when the contract guarantees them. When the contract guarantees only failure, asserting failure is sufficient. Test exact error wording only when the wording itself is contractual.
 
-Control all inputs and dependencies. Do not depend on test order, host state,
-wall-clock time, random values, external services, or developer credentials.
+Do not inspect the error source chain to look for specific underlying errors - the error chain
+is never a contractually guaranteed element. Only the top-level error object is contractual.
 
-Prefer these workspace tools:
+## Static content in static data sets is not a test
 
-- Use `fakeable` to create controlled fakes and mocks.
+Do not create tests that merely check that some static content exists in a static data set (e.g. that a specific file in the repo contains certain text). Such tests are meaningless and add no value. Tests exists to verify behavior, not the presence of static content.
+
+# Prefer Cargo integration tests
+
+Prefer writing tests in `crates/<crate>/tests/`, structuring them as Cargo integration tests.
+
+Write tests as unit tests in `src/` only when tests require accessing internal APIs unreachable from
+the public API surface. All tests that can be written as integration tests should be.
+
+Chapter rationale: subjective preference.
+
+# Isolate the system under test
+
+Prefer controlled in-memory fakes and mocks over real interactions with external components
+such as the filesystem, network or clock. Do not depend on test order, host state,
+random values with uncontrolled seeds, external services, or developer credentials.
+
+To achieve full test coverage, some degree of interaction with real external components may be necessary.
+Keep this to a minimum and prefer controlled fakes and mocks wherever possible.
+
+Prefer these tools:
+
+- Use `fakeable` or `mockall` to create controlled fakes and mocks.
 - Use `future_assert` to test future behavior without starting a runtime.
 - Use a frozen `tick` clock and advance time explicitly.
 - Use `insta` snapshots when exact string or structured output is contractual.
 
+Tests must be deterministic, producing the same results every time they are run, even if executed on different systems at different times with different kinds of weather outside. Even when interactions with external components are necessary, these interactions must be controlled and predictable - tests must not take a dependency on getting lucky. For example, tests must not assume that network requests will succeed or that files will be opened by a given deadline. Scripted collaborators should be used to maximize determinism.
+
+Chapter rationale: failure to isolate tests causes loss of determinism which leads to flaky tests, resulting in nobody trusting the test suite and ultimately reducing its value as a signal of quality.
+
+## Prefer loading test data at compile time
+
+Compile-time `include_str!` and `include_bytes!` should be used for loading static test data, avoiding filesystem access during tests.
+
+## Git worktree
+
+Treat the Git worktree as read-only in tests. Do not modify files in the worktree directly; instead, use isolated temporary directories for any file operations required by the tests. Clean up temporary directories at the end of each test, regardless of success or failure.
+
+## Timeouts
+
 Unit tests must not use a real-time clock for measurements or failure timeouts.
-When a test cannot use a fake clock, set each timeout large enough that it
-never triggers, including during failure handling. A last-chance watchdog can
-guard CI from a hang, but disable it under mutation testing.
+When the system under test cannot use a fake clock, set each timeout large enough
+that it never triggers (e.g. 3600 seconds), including during failure scenarios.
 
-Bounded fuzzing campaigns may use real-time duration budgets. Each campaign must
-use a unique seed or preserve corpus state for later runs.
+Tests must use event-based signaling (e.g. barriers, message channels, semaphores)
+for coordination rather than relying on real-time delays.
 
-Tests must remain order-independent and produce the same result under
-`cargo test` and `cargo nextest`.
+A last-chance watchdog timer can be used to guard CI from a hung test
+but such timers must be disabled under mutation testing to avoid false negatives.
 
-Unit tests must not modify thread-global or process-global state. Design logic
-not to depend on global state whenever practical. If a test must modify global
-state and refactoring is impractical, put it in a dedicated Cargo integration
-test binary under `tests/` so that it runs in its own process. Serialize it with
-other global-state-modifying tests when the binary can contain more than one
-such test. Every reader and writer must hold mutual exclusion from setup
-through cleanup. Restore the original state before releasing the lock, whether
-the test succeeds or fails. If multiple processes may concurrently access a
-shared mutable external resource, every process must use cross-process
-synchronization.
+## Timed fuzzing campaigns
 
-An isolated integration test that also needs private implementation details
-may require a private implementation crate pattern: a `foo` facade with a
-`foo_impl` crate that exposes test access through `private-test-util`, as
-described in `docs/private-test-utils.md`. Do not add `private-test-util` to a
-public API crate only for these tests. Preferring a design without global state
-avoids this extra crate split when it is not otherwise useful.
+Bounded fuzzing campaigns may use real-time duration budgets (e.g. fuzz for 60 seconds per run).
+Each campaign must use a unique seed or preserve corpus state for later runs.
+
+# Tests must be fast
+
+Keep tests fast.
+
+This means, for example, focusing the scope of each test to only the components that truly need to participate, avoiding unnecessary coordination/setup layers (e.g. not creating thread pools that go unused), and minimizing dependencies on slow external components when external components cannot be avoided.
+
+As a rough target to aim for, the vast majority of tests should complete in less than one second and most tests in mere milliseconds. Not including compile times.
+
+Chapter rationale: slow tests reduce productivity by lengthening the feedback loop and/or causing tests to be skipped, making it harder to quickly identify and fix issues.
+
+## Tests must be fast under Miri
+
+Miri is an interpreter that runs much slower than native execution. Special care is needed to ensure tests are fast also under Miri.
+
+We operate under slightly more relaxed targets with Miri: tests must complete within 10 seconds,
+with most tests taking no longer than 2 seconds.
+
+The primary technique to achieve fast tests under Miri is to reduce the work done in each test to the absolute minimum necessary to verify the desired behavior. This can also be beneficial for ordinary test cases, in case it reveals that they were excessively complex. If the logic appears to be appropriate, use `cfg(miri)` to reduce the size of input data sets to a level that produces acceptable performance while still exercising meaningful behavior.
+
+Some scenarios or specific test fixtures may be impractical under Miri. Use `cfg_attr(miri, ignore = "justification")` to skip impractical tests when running under Miri.
+
+Chapter rationale: if tests are slow under Miri, the practicality of running Miri decreases sharply. As it is a very useful development tool when unsafe code is involved, we need to keep Miri workflows usable and productive.
+
+# Isolate tests from each other
+
+Effects caused by one test must never be visible in another test.
+
+Ideally, this is acheived by the system under test taking test-specific unique inputs and generating unique outputs, with no shared state involved. Achieving this may require a redesign of APIs that are not designed for good testability (e.g. lacking mocks/fakes support). See also, [M-MOCKABLE-SYSCALLS](https://microsoft.github.io/rust-guidelines/guidelines/libs/resilience/#M-MOCKABLE-SYSCALLS).
+
+When shared state cannot be avoided (e.g. dependency on true shared resources like network sockets, filesystem state or global state owned by a 3rd party library), tests must explicitly coordinate to achieve mutual exclusion, ensuring that only one test interacts with the shared state at a time (e.g. by using a process-level mutex, `#[serial]` on the test, a filesystem-level mutex or by simply moving each such test to a separate Cargo integration test binary).
+
+Tests must restore any shared state they modify to its original condition before the test ends. This applies both on test success and failure.
+
+It is not acceptable to require process isolation from the test runner (e.g. `nextest`). All tests must successfully operate with plain `cargo test` as the test runner.
+
+Chapter rationale: relying on shared state often leads to test flakiness due to hidden dependencies and interactions between tests.
+
+## Testing logic that uses `tracing`
 
 Deterministic tracing infrastructure with a process-lifetime scope, such as
 the global tracing subscriber required by `docs/tracing-tests.md`, is exempt
 only from the per-test lock-and-restore rule when repository policy explicitly
-requires one shared initialization. This exception does not waive the other
-rules. When a test binary uses process-global capture helpers, every test in
-that binary must be serialized, for example with `#[serial]`, not only the tests
+requires one shared initialization.
+
+This exception does not waive the other rules. When a test binary uses process-global capture helpers,
+every test in that binary must be serialized, for example with `#[serial]`, not only the tests
 that emit into the sink. Thread-local capture can remain local to its test.
 
-Target less than one second for each test, excluding compilation. Prefer
-in-memory values and injected collaborators. Bound loops and explored schedules,
-and enforce work bounds rather than machine timing.
+# Avoid infinite loops and hangs during mutation testing
 
-Miri tests must finish within 10 seconds. Reduce workloads first, including
-workloads changed with `cfg(miri)`. Prefer a reasoned
-`#[cfg_attr(miri, ignore = "...")]` for an individual scenario. This includes a
-pure-safe scenario that only duplicates retained safe coverage and has no
-Miri-specific value, as well as a scenario that requires a large dataset or an
-unsupported dependency. Name the retained coverage in the reason.
+Mutation testing is easier and faster if logic is not susceptible to timeouts due to infinite loops.
 
-Use `cfg(not(miri))` for an entire duplicated pure-safe module or integration
-target, and explain which selected Miri tests retain the relevant unsafe path.
-Keep hand-rolled synchronization tests multithreaded and run them under Miri,
-including many-seeds coverage in scheduled runs.
+We should try discover loop nontermination deterministically, for example with progress checks and
+debug assertions. That is, in a loop iteration, measure the amount of work done per iteration,
+then assert at the end of the iteration that the work done was nonzero.
 
-Add bounded fuzz targets for complex state machines and parsers.
+This is not a universal solution to mutation timeouts but can help extract more value out of otherwise
+difficult to test code under mutation testing.
 
-## Preserve behavior tests during implementation changes
+Chapter rationale: mutations that time out are missed opportunities for deterministic testing and
+are slower to detect than deterministic failures, leading to overall reduced efficiency of the test
+suite.
+
+# Building same-workspace binaries for tests
+
+Never invoke Cargo or `rustc` in test logic.
+
+There are two popular reasons these operations are sometimes attempted, each with its own solution:
+
+* As part of "UI tests" that check for specific compiler output. Do not create such tests - we should not encode specific compiler output into our assertions (it is almost never a contractual guarantee). At most, we might write `compile_fail` doctests to validate that specific patterns refuse to compile (in a `doc(hidden)` module).
+* As part of "integration tests" that attempt to build either the current package or a helper package from the same workspace using Cargo or `rustc`. Instead of doing this, have the Just recipe used for starting tests build the necessary test executables before invoking the test command, passing the resulting binary path to the test logic (e.g. via environment variables).
+
+Chapter rationale: invoking the Rust toolchain is extremely slow and can easily introduce nondeterminism and flakiness into the test suite due to conflicts between different tests. This is a special highlighted scenario that already violates the "keep tests fast", "keep tests deterministic", "keep tests isolated from each other" rules.
+
+# Exposing private test helper API
+
+It can sometimes be desirable to expose some API surface that has access to private implementation details but is only meant to be used in tests.
+
+Prefer moving such tests to unit tests in `src/` and exposing the test-only API as `#[cfg(test)] pub(crate)` items.
+
+When using unit tests this is impractical (e.g. process isolation requires the logic to be in a dedicated Cargo integration test binary), decide the approach based on the nature of the Cargo package:
+
+* If the current Cargo package exposes a public API, use the "impl crate" pattern to layer a private API crate under a public API facade.
+* If the current Cargo package exposes only private API surface, expose the test-only API as `#[cfg(feature = "private-test-util")] pub` items.
+
+Chapter rationale: a common antipattern is to expose "internal use only" feature flags, which is confusing to end-users and can lead to misuse or reliance on unstable internal APIs. This chapter exists to provide a path away from that antipattern.
+
+## Is my crate public or private API surface?
+
+How to determine if a crate is public API or private API surface:
+
+* Public API surface must be set to `publish = true` in `Cargo.toml`.
+* Public API surface must not have `[package.metadata.release-plan] private-api = false` in `Cargo.toml`.
+* Public API surface must not have any prose in `lib.rs` or its `Cargo.toml` `package.description` field that describes it as internal or private.
+
+If any of these preconditions is violated, the crate should be considered private API.
+
+## Impl crate pattern
+
+The impl crate pattern creates a two level crate structure:
+
+1. A `foo_impl` private implementation crate that contains the actual implementation as well as any test-only helpers behind a non-default `private-test-util` feature gate. This crate also houses all the tests.
+1. A `foo` public facade crate that exposes the public API by re-exporting only the public parts of the first layer.
+
+For more details on this pattern, see `docs/private-test-utils.md`.
+
+## How is this different from the `test-util` feature flag?
+
+`test-util` is public API surface that exists to enable users of our API to test their logic that uses our API. It is often limited in functionality and not intended for our own internal testing purposes. As it is public API surface, it does need to be exercised in our test suite.
+
+# Shared test logic
+
+If test helper logic shared by multiple integration test binaries does not require access to private
+implementation details, create a dedicated `publish = false` `foo_testing` package for this logic.
+
+If you are already in a private API crate, you can simply put any shared test logic behind the non-default `private-test-util` feature gate. The separate `foo_testing` crate is primarily useful to avoid creating the `impl crate` layering when it is not necessary to expose private implementation details to shared test logic. As test logic evolves in complexity, it may become necessary to expose private implementation details, at which point the `impl crate` pattern can be adopted, replacing the `foo_testing` crate.
+
+Do not stuff shared logic into `.rs` files that are `#[path]` included into multiple integration test binaries. This results in duplicate compilation and makes it difficult to maintain and reason about the test helper code.
+
+Chapter rationale: using `#[path]` included test helpers is a common antipattern that reduces maintainability of code. This chapter provides a clear path past this pitfall.
+
+# Do not hide tests behind feature flags
+
+Declare integration test feature requirements with Cargo `[[test]] required-features` instead of `#[cfg(feature = "...")]`.
+
+Unit tests must always be enabled, regardless of active feature flags. This also implies that feature-flagged functionality must always be present in test builds regardless of feature flags, using the `cfg(any(test, feature = "foo"))` pattern. This also implies that all required dependency feature flags must be explicitly enabled in dev-dependencies, regardless of their enable-conditions in regular dependencies.
+
+Chapter rationale: hiding tests behind feature flags can lead to incomplete test coverage and make it difficult to reason about which tests are actually being executed.
+
+# Test builds must not be special
+
+Do not add test-only steps to a crate's Cargo build script (`build.rs` or the
+path set by `package.build` in `Cargo.toml`). This includes generating ad-hoc
+deterministic test fixtures or helpers and probing tools solely for tests.
+
+An API or ecosystem tool may use `build.rs` as the standard way to generate code
+for production scenarios. For example, gRPC and protobuf tools generate
+production code and benchmark code as well as test code. In these cases, it is
+acceptable to use the same `build.rs` pattern to generate code for tests,
+including tests in dedicated test crates.
+
+Chapter rationale: test-only build logic is highly unexpected, can be hard to review and reason about,
+and complicate the build process in ways that are difficult to manage and review.
+
+# Keep tests focused
+
+Put independent contract checks in separate, responsibility-named tests unless
+they require shared stateful or expensive setup. Prefer shared immutable
+prerequisites or setup helpers over combining unrelated assertions.
+
+Chapter rationale: focused tests make it easier to understand what is the
+broken behavior and consume less agent context.
+
+# Keep tests maintainable
+
+Add brief comments that connect complex setup and non-obvious contractual
+assertions to the contract.
+
+Chapter rationale: maintainable tests do not require reverse engineering to
+understand what conditions they are trying to achieve and how they achieve them.
+Having to reverse engineer test logic creates the possibility of mistakes.
+
+# Synchronization primitives require true multithreaded testing with Miri
+
+For any synchronization primitives created in our code (i.e. anything that uses atomic variables),
+we must provide tests that exercise the synchronization behavior under true multithreaded conditions, ensuring correctness and detecting potential data races or deadlocks.
+
+Chapter rationale: synchronization primitives are prone to subtle concurrency bugs that may not manifest under single-threaded execution.
+
+# Preserve behavior tests during implementation changes
 
 Apply these rules to all behavioral tests, not only integration tests.
 
@@ -213,8 +303,37 @@ Do not weaken contractual assertions, skip tests, or delete coverage to make a
 change pass. Replacing an overconstrained assertion that enforces undocumented
 implementation details with a contractual assertion is a valid fix.
 
-Under mutation testing, suppress a surviving mutation that represents another
-contract-valid behavior instead of tightening a test beyond the contract. A
-mutation must not cause an infinite loop or a hung test. Catch nontermination
-deterministically, for example with progress checks or debug assertions, or skip
-the mutation.
+Chapter rationale: subjective preference.
+
+# Doctests are documentation
+
+Doctests exist for documentation purposes, not to test anything.
+
+Doctest code may contain assertions but the only purpose of these is to serve as verifiable documentation
+on the expected values produced by a sequence of API calls.
+
+As an exception, `compile_fail` doctests in a `doc(hidden)` module can be a useful
+mechanism to validate that our macros fail to compile under certain conditions.
+
+Chapter rationale: doctests are API documentation elements; the fact that they can assert
+does not mean they are a mechanism suitable for implementing test logic, especially given
+various tooling-related constraints that make them impractical for actual testing.
+
+# Stand-alone examples are documentation
+
+Cargo example binaries under `examples/` are documentation. Do not put any test logic in there.
+
+Example code may contain assertions but the only purpose of these is to serve as verifiable documentation
+on the expected values produced by a sequence of API calls.
+
+Chapter rationale: stand-alone examples are API documentation elements; the fact that they can assert
+does not mean they are a mechanism suitable for implementing test logic, especially given
+various tooling-related constraints that make them impractical for actual testing.
+
+# Fix flaky tests by addressing the root cause
+
+Retries, sleeps, weaker contractual assertions, ignored tests, or nonrecurrence are not fixes for flakiness. Find the root cause of the nondeterminism and address it directly.
+
+A temporary flaky test quarantine (`#[ignore = "justification and end condition"]`) must state its end condition.
+
+Chapter rationale: Flaky tests undermine the reliability of the test suite. Addressing the root cause ensures that tests remain deterministic and trustworthy, rather than masking nondeterminism with temporary workarounds.

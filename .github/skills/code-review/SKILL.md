@@ -11,7 +11,7 @@ license: MIT
 This skill applies when reviewing pull requests. It does not apply to the coding
 agent when it writes code — see `AGENTS.md` for that.
 
-Apply [Test review rules](test-review.md) to tests (including tests in `examples/`) and test helpers. Also apply them when a Cargo crate build script (`build.rs` or the `package.build` path in `Cargo.toml`) changes how it supplies inputs or settings used only by test code, even if no test file changes.
+Verify that test logic and test-adjacent logic conforms to [test writing expectations](../writing-tests/SKILL.md). Also apply them when a Cargo crate build script (`build.rs` or the `package.build` path in `Cargo.toml`) changes how it supplies inputs or settings used only by test code, even if no test file changes.
 
 Every rule below exists because a review comment was filed, argued, and
 withdrawn. The cost of a wrong comment is not zero: the author has to reproduce
