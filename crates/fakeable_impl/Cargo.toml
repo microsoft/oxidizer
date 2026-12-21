@@ -47,6 +47,10 @@ testing = { path = "../testing" }
 name = "wrapper_expansion"
 path = "tests/wrapper_expansion.rs"
 
+[[test]]
+name = "wrapper_expansion_mockall"
+required-features = ["mockall"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

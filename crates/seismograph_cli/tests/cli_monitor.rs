@@ -1,0 +1,65 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Monitor-enabled command-line integration coverage.
+
+use std::process::Command;
+
+fn seismograph() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_seismograph"));
+    // Plain diagnostics keep the captured stderr independent of the caller's color settings.
+    command.env("NO_COLOR", "1").env_remove("CLICOLOR_FORCE");
+    command
+}
+
+/// Formats stable subprocess output for a stored CLI snapshot.
+///
+/// Only Clap's platform-specific executable suffix is normalized.
+fn transcript(invocation: &str, output: &std::process::Output) -> String {
+    // Clap prints the platform executable suffix in usage lines.
+    let usage = format!("Usage: seismograph{} ", std::env::consts::EXE_SUFFIX);
+    format!(
+        "$ seismograph {invocation}\nexit code: {:?}\nstdout: {:?}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr).replace(&usage, "Usage: seismograph "),
+    )
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "terminal detection, filesystem and subprocess behavior are exercised by native tests"
+)]
+fn monitor_and_view_exit_with_code_two_when_the_terminal_or_snapshot_is_unusable() {
+    use std::fs;
+    use std::path::PathBuf;
+
+    let directory =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("target/seismograph-test-{}-offline errors", std::process::id()));
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("missing capture.seismograph");
+
+    // The operating system words the cause of a missing file, so only the stable prefix is exact.
+    let missing = seismograph().arg("view").arg(&path).output().unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(missing.stdout.is_empty());
+    let stderr = String::from_utf8(missing.stderr).unwrap();
+    assert!(
+        stderr.starts_with(&format!("seismograph: failed to load snapshot '{}': ", path.display())),
+        "{stderr}"
+    );
+
+    fs::write(&path, b"invalid native snapshot").unwrap();
+    let transcripts = [
+        transcript("monitor", &seismograph().arg("monitor").output().unwrap()),
+        transcript("view", &seismograph().arg("view").output().unwrap()),
+        transcript(
+            "view <redirected terminal>",
+            &seismograph().arg("view").arg(&path).output().unwrap(),
+        ),
+    ];
+    fs::remove_dir_all(directory).unwrap();
+
+    insta::assert_snapshot!("redirected_commands", transcripts.join("\n"));
+}

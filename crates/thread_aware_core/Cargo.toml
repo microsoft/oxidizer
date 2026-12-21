@@ -38,6 +38,10 @@ required-features = ["std"]
 [[test]]
 name = "no_std_surface"
 
+[[test]]
+name = "std_surface"
+required-features = ["std"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

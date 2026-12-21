@@ -823,10 +823,10 @@ fn ssse3_available() -> bool {
     }
 }
 
-/// Caches SSSE3 detection where `std` feature detection is unavailable.
+/// Caches raw SSSE3 detection for `no_std` dispatch and direct unit-test coverage.
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
-    not(feature = "std"),
+    any(test, not(feature = "std")),
     not(target_feature = "ssse3")
 ))]
 fn cached_ssse3_available() -> bool {
@@ -869,9 +869,10 @@ pub(super) fn sse42_available() -> bool {
     }
 }
 
+/// Caches raw SSE4.2 detection for `no_std` dispatch and direct unit-test coverage.
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
-    not(feature = "std"),
+    any(test, not(feature = "std")),
     not(target_feature = "sse4.2")
 ))]
 fn cached_sse42_available() -> bool {
@@ -1555,40 +1556,34 @@ mod tests {
         }
     }
 
-    #[cfg(all(
-        not(feature = "std"),
-        any(target_arch = "x86", target_arch = "x86_64"),
-        not(target_feature = "ssse3")
-    ))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(target_feature = "ssse3")))]
     #[test]
     fn no_std_ssse3_detection_is_stable_after_caching() {
         let expected = arch::is_x86_feature_detected!("ssse3");
-        assert_eq!(super::ssse3_available(), expected);
+        assert_eq!(super::cached_ssse3_available(), expected);
         for _ in 0..8 {
-            assert_eq!(super::ssse3_available(), expected);
+            assert_eq!(super::cached_ssse3_available(), expected);
         }
     }
 
-    #[cfg(all(
-        not(feature = "std"),
-        any(target_arch = "x86", target_arch = "x86_64"),
-        not(target_feature = "sse4.2")
-    ))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(target_feature = "sse4.2")))]
     #[test]
     fn no_std_sse42_detection_is_stable_after_caching() {
         let expected = arch::is_x86_feature_detected!("sse4.2");
-        assert_eq!(super::sse42_available(), expected);
+        assert_eq!(super::cached_sse42_available(), expected);
         for _ in 0..8 {
-            assert_eq!(super::sse42_available(), expected);
+            assert_eq!(super::cached_sse42_available(), expected);
         }
     }
 
+    // The `std` arm uses runtime detection, so this test must exercise the no_std target-feature arm.
     #[cfg(all(not(feature = "std"), target_arch = "x86"))]
     #[test]
     fn no_std_sse2_detection_matches_target_features() {
         assert_eq!(super::sse2_available(), cfg!(target_feature = "sse2"));
     }
 
+    // The `std` arm uses runtime detection, so this test must exercise the no_std target-feature arm.
     #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
     #[test]
     fn no_std_neon_detection_matches_target_features() {

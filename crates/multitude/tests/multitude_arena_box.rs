@@ -290,46 +290,6 @@ fn try_alloc_uninit_box_succeeds() {
     assert_eq!(*v, 7);
 }
 
-#[cfg(feature = "dst")]
-#[test]
-fn uninit_slice_box_dropped_without_init_does_not_run_drop() {
-    let counter = AtomicUsize::new(0);
-    let arena = Arena::new();
-    {
-        let _s = arena.alloc_uninit_slice_box::<DropCount<'_>>(8);
-    }
-    drop(arena);
-    assert_eq!(counter.load(AtomicOrdering::SeqCst), 0);
-}
-
-#[cfg(feature = "dst")]
-#[test]
-fn uninit_slice_box_assume_init_runs_drop_per_element() {
-    let counter = AtomicUsize::new(0);
-    {
-        let arena = Arena::new();
-        let mut s = arena.alloc_uninit_slice_box::<DropCount<'_>>(4);
-        for slot in s.iter_mut() {
-            let _ = slot.write(DropCount(&counter));
-        }
-        // SAFETY: all 4 elements just initialized.
-        let s: Box<[DropCount<'_>]> = unsafe { s.assume_init() };
-        assert_eq!(counter.load(AtomicOrdering::SeqCst), 0);
-        drop(s);
-        assert_eq!(counter.load(AtomicOrdering::SeqCst), 4);
-    }
-}
-
-#[cfg(feature = "dst")]
-#[test]
-fn zeroed_slice_box_produces_zero_bytes() {
-    let arena = Arena::new();
-    let s = arena.alloc_zeroed_slice_box::<u32>(5);
-    // SAFETY: zeros are a valid bit pattern for u32.
-    let s = unsafe { s.assume_init() };
-    assert_eq!(&*s, &[0_u32; 5]);
-}
-
 #[test]
 fn iterator_forwarding_concrete() {
     let arena = Arena::new();
@@ -380,8 +340,6 @@ fn unpin_impl() {
     assert_not_clone!(Box<str>);
     // `ArenaBox<[u8]>` is gated on `dst`; under that feature the impl
     // applies via the `T: ?Sized` bound.
-    #[cfg(feature = "dst")]
-    assert_unpin::<Box<[u8]>>();
 }
 
 // If `T::drop` panics, the chunk's +1 hold must still be released

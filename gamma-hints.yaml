@@ -13411,11 +13411,11 @@ files:
     target: test:compression_boundaries
     test: brotli_window_conversion_keeps_nondefault_value
   - package: compressors
-    target: test:public_api
-    test: brotli::every_native_quality_is_representable
+    target: test:public_api_brotli
+    test: every_native_quality_is_representable
   - package: compressors
-    target: test:public_api
-    test: brotli::every_valid_window_exponent_is_representable
+    target: test:public_api_brotli
+    test: every_valid_window_exponent_is_representable
   mutants:
   - id: 0bb4575b595d
     killer: 2
@@ -14729,7 +14729,7 @@ files:
     target: lib:compressors
     test: tests::format_contract::a_decompressor_can_be_chosen_from_a_declared_encoding
   - package: compressors
-    target: test:public_api
+    target: test:public_api_gzip
     test: content_encoding_parsing_is_case_insensitive_and_trims
   - package: compressors
     target: test:public_api
@@ -15759,11 +15759,11 @@ files:
     target: test:compression_boundaries
     test: zstd_level_low_boundary_and_conversion
   - package: compressors
-    target: test:public_api
-    test: zstd::native_compression_levels_are_validated
+    target: test:public_api_zstd
+    test: native_compression_levels_are_validated
   - package: compressors
-    target: test:public_api
-    test: zstd::window_logs_are_validated
+    target: test:public_api_zstd
+    test: window_logs_are_validated
   mutants:
   - id: 0294b4001234
     killer: 1
@@ -195005,26 +195005,26 @@ generalized:
     target: test:gzip
     test: default_limits_accept_maximally_compressible_deflate_data
   - package: compressors
-    target: test:public_api
-    test: brotli::every_native_quality_is_representable
+    target: test:public_api_brotli
+    test: every_native_quality_is_representable
   - package: compressors
-    target: test:public_api
-    test: brotli::every_valid_window_exponent_is_representable
+    target: test:public_api_brotli
+    test: every_valid_window_exponent_is_representable
   - package: compressors
     target: test:public_api
     test: compression_level_conversions_and_named_values_match
   - package: compressors
-    target: test:public_api
+    target: test:public_api_gzip
     test: content_encoding_parsing_is_case_insensitive_and_trims
   - package: compressors
     target: test:public_api
     test: every_enabled_runtime_format_round_trips
   - package: compressors
-    target: test:public_api
-    test: zstd::native_compression_levels_are_validated
+    target: test:public_api_zstd
+    test: native_compression_levels_are_validated
   - package: compressors
-    target: test:public_api
-    test: zstd::window_logs_are_validated
+    target: test:public_api_zstd
+    test: window_logs_are_validated
   - package: data_privacy
     target: lib:data_privacy
     test: redaction_engine_inner::tests::engine_constructor_compacts_retained_redactor_capacity

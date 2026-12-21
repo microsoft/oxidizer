@@ -5,7 +5,6 @@
 //! of bytes actually requested from the underlying allocator must match
 //! the chunk's size class, not be inflated to `CHUNK_ALIGN` (64 KiB).
 
-#![cfg(feature = "std")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![allow(clippy::std_instead_of_core, reason = "test code uses std")]
 #![allow(clippy::collection_is_never_read, reason = "tests retain handles to keep chunks alive")]
@@ -93,58 +92,13 @@ fn small_chunk_is_not_inflated_to_chunk_align() {
     }
 }
 
-/// The byte-accounting gauge must match the real allocator footprint: with
-/// the size inflated to 64 KiB but the budget tracking the unpadded size,
-/// `total_bytes_allocated` severely under-reported. After the fix the real
-/// chunk bytes equal the tracked bytes.
-#[cfg(feature = "stats")]
-#[test]
-fn total_bytes_allocated_matches_real_chunk_footprint() {
-    let (rec, log) = recorder();
-    let arena = Arena::new_in(rec);
-    let _a = arena.alloc_arc(123_u64);
-
-    let real_chunk_bytes: usize = chunk_sizes(&log).iter().sum();
-    assert!(real_chunk_bytes > 0, "expected a chunk allocation, got {:?}", log.lock().unwrap());
-
-    let tracked = arena.stats().total_bytes_allocated;
-    assert_eq!(
-        tracked, real_chunk_bytes as u64,
-        "total_bytes_allocated ({tracked}) must equal the real chunk bytes requested from the allocator ({real_chunk_bytes})"
-    );
-}
-
 /// An *oversized* chunk (payload beyond the largest size class) is
 /// allocated with its `Layout::size()` rounded up to the chunk's value
 /// alignment. The byte gauge must reflect that exact rounded footprint, not
 /// the unrounded `header + payload` — which under-reports for oversized
 /// chunks whose header+payload is not value-aligned. An odd payload size
 /// makes the round-up observable.
-#[cfg(feature = "stats")]
-#[test]
-fn total_bytes_allocated_matches_oversized_chunk_footprint() {
-    let (rec, log) = recorder();
-    let arena = Arena::new_in(rec);
-    // > 64 KiB (oversized), and odd so `header + prefix + payload` is not a
-    // multiple of the (8-byte) value alignment, exercising the round-up.
-    let data = vec![0xABu8; 70_001];
-    let _a = arena.alloc_slice_copy_arc(&data);
 
-    let real_chunk_bytes: usize = chunk_sizes(&log).iter().sum();
-    assert!(
-        real_chunk_bytes > 70_001,
-        "expected an oversized chunk allocation, got {:?}",
-        log.lock().unwrap()
-    );
-    // The real (recorded) allocation size is value-aligned (rounded up).
-    assert_eq!(real_chunk_bytes % 8, 0, "the oversized allocation size should be value-aligned");
-
-    let tracked = arena.stats().total_bytes_allocated;
-    assert_eq!(
-        tracked, real_chunk_bytes as u64,
-        "total_bytes_allocated ({tracked}) must equal the real (rounded) oversized chunk footprint ({real_chunk_bytes})"
-    );
-}
 #[test]
 fn chunk_sizes_track_size_classes() {
     let (rec, log) = recorder();

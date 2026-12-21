@@ -1,5 +1,6 @@
 ---
-source: crates/seismograph_cli/tests/cli.rs
+source: crates/seismograph_cli/tests/cli_monitor.rs
+assertion_line: 64
 expression: "transcripts.join(\"\\n\")"
 ---
 $ seismograph monitor

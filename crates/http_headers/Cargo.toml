@@ -234,7 +234,12 @@ name = "duration_precision"
 required-features = ["headers-cors", "headers-cache-control", "headers-security", "http"]
 
 [[test]]
-name = "feature_boundaries"
+name = "feature_boundaries_range"
+required-features = ["headers-range"]
+
+[[test]]
+name = "feature_boundaries_conditional"
+required-features = ["headers-conditional"]
 
 [[test]]
 name = "field_lines_iteration"

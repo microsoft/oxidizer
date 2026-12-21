@@ -99,6 +99,10 @@ required-features = ["stats"]
 name = "stats"
 required-features = ["stats"]
 
+[[test]]
+name = "plurality_local_stats"
+required-features = ["stats"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

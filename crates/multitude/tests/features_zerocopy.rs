@@ -1,0 +1,167 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Feature-scoped integration tests.
+
+#![allow(unused_imports, dead_code, reason = "feature suites contain focused moved fixtures")]
+#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::assertions_on_result_states,
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    clippy::cast_ptr_alignment,
+    clippy::clone_on_ref_ptr,
+    clippy::collection_is_never_read,
+    clippy::empty_drop,
+    clippy::items_after_statements,
+    clippy::large_stack_arrays,
+    clippy::multiple_unsafe_ops_per_block,
+    clippy::needless_pass_by_value,
+    clippy::ptr_as_ptr,
+    clippy::renamed_function_params,
+    clippy::undocumented_unsafe_blocks,
+    reason = "moved integration-test fixtures preserve focused setup"
+)]
+use multitude_testing as common;
+
+fn assert_unwind_safe<T: core::panic::UnwindSafe>() {}
+fn assert_ref_unwind_safe<T: core::panic::RefUnwindSafe>() {}
+
+mod local_handles_views_coverage {
+    use allocator_api2::alloc::{AllocError, Allocator};
+    use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
+    use std::borrow::{Borrow, BorrowMut};
+    use std::cmp::Ordering;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use std::pin::Pin;
+
+    #[derive(Clone)]
+    struct FailingAllocator;
+
+    // SAFETY: Every request fails, so this allocator never returns storage
+    // that a caller could pass to its deallocation method.
+    unsafe impl Allocator for FailingAllocator {
+        fn allocate(&self, _layout: std::alloc::Layout) -> Result<std::ptr::NonNull<[u8]>, AllocError> {
+            Err(AllocError)
+        }
+
+        unsafe fn deallocate(&self, _ptr: std::ptr::NonNull<u8>, _layout: std::alloc::Layout) {
+            unreachable!("a failed allocator never returns storage")
+        }
+    }
+
+    mod local_zerocopy_views {
+        use zerocopy::FromZeros;
+
+        use super::{FailingAllocator, LocalArena};
+
+        /// A zeroed type that exceeds the regular allocation alignment
+        /// cap.
+        #[derive(Debug, FromZeros)]
+        #[repr(C, align(65536))]
+        struct OverAligned([u8; 0]);
+
+        /// A zeroed type that exceeds the smart-pointer alignment cap.
+        #[derive(Debug, FromZeros)]
+        #[repr(C, align(32768))]
+        struct SmartOverAligned([u8; 0]);
+
+        #[test]
+        fn every_constructor_returns_zeroed_storage_and_debugs_the_view() {
+            let arena = LocalArena::new();
+            let view = arena.zerocopy();
+            assert!(format!("{view:?}").contains("LocalZerocopyView"));
+
+            assert_eq!(*view.alloc::<u32>(), 0);
+            assert_eq!(*view.try_alloc::<u32>().unwrap(), 0);
+            assert_eq!(&*view.alloc_slice::<u16>(3), &[0, 0, 0]);
+            assert_eq!(&*view.try_alloc_slice::<u16>(3).unwrap(), &[0, 0, 0]);
+            assert_eq!(*view.alloc_box::<u32>(), 0);
+            assert_eq!(*view.try_alloc_box::<u32>().unwrap(), 0);
+            assert_eq!(*view.alloc_rc::<u32>(), 0);
+            assert_eq!(*view.try_alloc_rc::<u32>().unwrap(), 0);
+            assert_eq!(&*view.alloc_slice_rc::<u16>(3), &[0, 0, 0]);
+            assert_eq!(&*view.try_alloc_slice_rc::<u16>(3).unwrap(), &[0, 0, 0]);
+            assert_eq!(&*view.alloc_slice_box::<u16>(3), &[0, 0, 0]);
+            assert_eq!(&*view.try_alloc_slice_box::<u16>(3).unwrap(), &[0, 0, 0]);
+        }
+
+        #[test]
+        fn fallible_constructors_report_allocator_alignment_and_size_failures() {
+            let arena = LocalArena::new_in(FailingAllocator);
+            let view = arena.zerocopy();
+            _ = view.try_alloc::<u32>().unwrap_err();
+            _ = view.try_alloc_slice::<u32>(1).unwrap_err();
+            _ = view.try_alloc_box::<u32>().unwrap_err();
+            _ = view.try_alloc_rc::<u32>().unwrap_err();
+            _ = view.try_alloc_slice_rc::<u32>(1).unwrap_err();
+            _ = view.try_alloc_slice_box::<u32>(1).unwrap_err();
+
+            let arena = LocalArena::new();
+            let view = arena.zerocopy();
+            _ = view.try_alloc::<OverAligned>().unwrap_err();
+            _ = view.try_alloc_slice::<OverAligned>(1).unwrap_err();
+            _ = view.try_alloc_box::<SmartOverAligned>().unwrap_err();
+            _ = view.try_alloc_rc::<SmartOverAligned>().unwrap_err();
+            _ = view.try_alloc_slice_rc::<SmartOverAligned>(1).unwrap_err();
+            _ = view.try_alloc_slice_box::<SmartOverAligned>(1).unwrap_err();
+            _ = view.try_alloc_slice::<u16>(usize::MAX).unwrap_err();
+            _ = view.try_alloc_slice_rc::<u16>(usize::MAX).unwrap_err();
+            _ = view.try_alloc_slice_box::<u16>(usize::MAX).unwrap_err();
+        }
+    }
+}
+mod multitude_arena_rc {
+    use core::cell::Cell;
+    use core::pin::Pin;
+    use multitude::{Arena, Rc};
+    use std::rc::Rc as StdRc;
+    #[test]
+    fn rc_zerocopy_coverage() {
+        let arena = Arena::new();
+        let v = arena.zerocopy();
+        assert_eq!(*v.alloc_rc::<u32>(), 0);
+        assert_eq!(*v.try_alloc_rc::<u32>().unwrap(), 0);
+        assert_eq!(&*v.alloc_slice_rc::<u32>(2), &[0, 0]);
+        assert_eq!(&*v.try_alloc_slice_rc::<u32>(2).unwrap(), &[0, 0]);
+    }
+}
+mod send_sync {
+    use allocator_api2::alloc::{Allocator, Global};
+    use core::alloc::Layout;
+    use core::cell::Cell;
+    use core::ptr::NonNull;
+    use multitude::strings::{LocalDrain, LocalString};
+    use multitude::vec::{LocalDrain as LocalVecDrain, LocalIntoIter, LocalSplice, LocalVec};
+    use multitude::{Alloc, Arc, Arena, Box, LocalArena, LocalBox, LocalCow, LocalRc, Rc};
+    use std::thread;
+    #[test]
+    fn local_zerocopy_view_is_thread_confined() {
+        use multitude::zerocopy::LocalZerocopyView;
+
+        static_assertions::assert_not_impl_any!(LocalZerocopyView<'static>: Send);
+        static_assertions::assert_not_impl_any!(LocalZerocopyView<'static>: Sync);
+    }
+}
+mod unwind_safe {
+    use crate::{assert_ref_unwind_safe, assert_unwind_safe};
+    use allocator_api2::alloc::{Allocator, Global};
+    use core::alloc::Layout;
+    use core::cell::Cell;
+    use core::panic::{RefUnwindSafe, UnwindSafe};
+    use core::ptr::NonNull;
+    use multitude::strings::{Drain, String};
+    use multitude::vec::{Drain as VecDrain, IntoIter as VecIntoIter, Splice as VecSplice, Vec as ArenaVec};
+    use multitude::{Alloc, Arc, Arena, ArenaBuilder, Box, Cow, LocalArena, LocalArenaBuilder, LocalBox, LocalCow, LocalRc, Rc};
+    use std::panic::catch_unwind;
+    #[test]
+    fn zerocopy_view_is_unwind_safe() {
+        use multitude::zerocopy::{LocalZerocopyView, ZerocopyView};
+
+        assert_unwind_safe::<ZerocopyView<'static, Global>>();
+        assert_ref_unwind_safe::<ZerocopyView<'static, Global>>();
+        assert_unwind_safe::<LocalZerocopyView<'static, Global>>();
+        assert_ref_unwind_safe::<LocalZerocopyView<'static, Global>>();
+    }
+}

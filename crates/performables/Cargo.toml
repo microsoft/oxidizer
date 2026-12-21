@@ -155,6 +155,10 @@ name = "location_telemetry"
 required-features = ["seismograph"]
 
 [[test]]
+name = "location_telemetry_futures"
+required-features = ["seismograph", "futures-sink", "futures-stream"]
+
+[[test]]
 name = "native_condition_telemetry"
 required-features = ["seismograph"]
 

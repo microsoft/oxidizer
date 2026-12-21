@@ -3,7 +3,6 @@
 
 //! Public API tests for arena-aware deserialization.
 
-#![cfg(feature = "serde_json")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,7 +12,6 @@ use multitude::de::{
     DeserializationLimits, DeserializationResource, DeserializeIn, DeserializeInSeed, Entry, JsonEachError, JsonError, Number, Value,
 };
 use multitude::{Arc, Arena, Box, Cow, Rc};
-use multitude_testing::FailingAllocator;
 use serde::Deserialize as _;
 use serde::de::value::{
     BoolDeserializer, BorrowedBytesDeserializer, BytesDeserializer, Error as ValueError, MapDeserializer, SeqDeserializer, UnitDeserializer,
@@ -893,25 +891,6 @@ fn deserialize_json_each_streams_in_order_and_allows_selective_retention() {
     assert_eq!(retained[0].as_str(), "retain");
 }
 
-#[cfg(feature = "serde_json")]
-#[test]
-fn deserialize_json_each_streams_borrowed_raw_values_without_materializing_them() {
-    let arena = Arena::new();
-    let input = r#"[{"id":1,"payload":"discard\u0020me"},{"id":2,"payload":"retain"}]"#;
-    let mut values = std::vec::Vec::new();
-
-    arena
-        .deserialize_json_each(input, |value: &serde_json::value::RawValue| values.push(value.get()))
-        .unwrap();
-
-    assert_eq!(
-        values,
-        [r#"{"id":1,"payload":"discard\u0020me"}"#, r#"{"id":2,"payload":"retain"}"#]
-    );
-    let input_range = input.as_bytes().as_ptr_range();
-    assert!(values.iter().all(|value| input_range.contains(&value.as_ptr())));
-}
-
 #[test]
 fn deserialize_json_each_reports_errors_after_the_processed_prefix() {
     let arena = Arena::new();
@@ -1098,8 +1077,6 @@ fn json_each_error_preserves_display_sources_and_conversions() {
     let rendered = json.to_string();
     assert!(rendered.starts_with("JSON deserialization failed"));
     assert!(rendered.contains("expected ident"));
-    #[cfg(feature = "std")]
-    assert!(rendered.contains("Backtrace:"));
     #[cfg(not(feature = "std"))]
     assert!(!rendered.contains("Backtrace:"));
     assert!(std::error::Error::source(&json).is_some());
@@ -1224,60 +1201,13 @@ fn limited_json_errors_classify_resources_and_preserve_json_errors() {
         .unwrap_err();
     assert!(!error.is_limit_exceeded());
     assert!(error.as_json_error().is_syntax());
-    #[cfg(feature = "std")]
-    let _ = error.backtrace();
     assert!(error.source().is_some());
     let rendered = error.to_string();
     assert!(rendered.starts_with("JSON deserialization failed"));
-    #[cfg(feature = "std")]
-    assert!(rendered.contains("Backtrace:"));
     #[cfg(not(feature = "std"))]
     assert!(!rendered.contains("Backtrace:"));
     assert!(rendered.contains("expected value"));
     assert!(error.source().unwrap().to_string().contains("expected value"));
-}
-
-#[test]
-#[cfg(feature = "std")]
-#[cfg_attr(miri, ignore)] // std backtrace capture calls readlink, unsupported under Miri isolation
-fn limited_json_error_captures_an_enabled_backtrace() {
-    const CHILD: &str = "MULTITUDE_BACKTRACE_TEST_CHILD";
-
-    if std::env::var_os(CHILD).is_some() {
-        let arena = Arena::new();
-        let error = arena
-            .deserialize_json_with_limits::<Box<u64>, _>("invalid", DeserializationLimits::unlimited())
-            .unwrap_err();
-        assert_eq!(error.backtrace().status(), std::backtrace::BacktraceStatus::Captured);
-        return;
-    }
-
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("--exact")
-        .arg("limited_json_error_captures_an_enabled_backtrace")
-        .env(CHILD, "1")
-        .env("RUST_BACKTRACE", "1")
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-fn deserialization_limits_apply_to_ignored_unknown_fields() {
-    #[derive(Debug, DeserializeIn)]
-    #[expect(dead_code, reason = "deserialization is expected to fail while skipping the unknown field")]
-    struct KnownField {
-        kept: u64,
-    }
-
-    let arena = Arena::new();
-    let limits = DeserializationLimits::unlimited().with_max_sequence_len(0);
-    let error = arena
-        .deserialize_json_with_limits::<Box<KnownField>, _>(r#"{"kept":1,"ignored":[2]}"#, limits)
-        .unwrap_err();
-
-    assert!(error.to_string().contains("sequence length limit"));
 }
 
 #[test]
@@ -1295,50 +1225,6 @@ fn derive_internal_names_and_variant_field_renaming_are_hygienic() {
     let mut renamed = serde_json::Deserializer::from_str(r#"{"Record":{"fieldName":3}}"#);
     let value = VariantFieldRename::deserialize_in(&arena, &mut renamed).unwrap();
     assert_eq!(value, VariantFieldRename::Record { field_name: 3 });
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-fn json_convenience_apis_reject_trailing_input() {
-    let arena = Arena::new();
-    let value: Box<Box<str>> = arena.deserialize_json(br#""value""#).unwrap();
-    assert_eq!(value.as_str(), "value");
-
-    let result: serde_json::Result<Box<Box<str>>> = arena.deserialize_json(br#""value" null"#);
-    let error = result.unwrap_err();
-    assert!(error.to_string().contains("trailing characters"));
-
-    let local = arena.deserialize_json_alloc::<Box<str>, _>(br#""local""#).unwrap();
-    assert_eq!(local.as_str(), "local");
-
-    let result = arena.deserialize_json_alloc::<Box<str>, _>(br#""local" null"#);
-    assert!(result.unwrap_err().to_string().contains("trailing characters"));
-
-    let local = arena
-        .deserialize_json_alloc_with_limits::<Box<str>, _>(br#""limited""#, DeserializationLimits::unlimited())
-        .unwrap();
-    assert_eq!(local.as_str(), "limited");
-
-    let limits = DeserializationLimits::unlimited().with_max_string_len(4);
-    let result = arena.deserialize_json_alloc_with_limits::<Box<str>, _>(br#""oversized""#, limits);
-    let exceeded = result.unwrap_err().limit_exceeded().unwrap();
-    assert_eq!(exceeded.resource(), DeserializationResource::StringLength);
-    assert_eq!(exceeded.limit(), 4);
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-fn arena_bump_json_apis_reject_trailing_input_before_root_allocation() {
-    let arena = Arena::new_in(FailingAllocator::new(0));
-
-    let error = arena.deserialize_json_alloc::<u64, _>("42 false").unwrap_err();
-    assert!(error.to_string().contains("trailing characters"));
-
-    let error = arena
-        .deserialize_json_alloc_with_limits::<u64, _>("42 false", DeserializationLimits::unlimited())
-        .unwrap_err();
-    assert!(!error.is_limit_exceeded());
-    assert!(error.as_json_error().to_string().contains("trailing characters"));
 }
 
 #[test]
@@ -1377,31 +1263,4 @@ fn array_cleanup_drops_remaining_elements_when_one_drop_panics() {
 
     assert!(result.is_err());
     assert_eq!(ARRAY_DROP_MASK.load(Ordering::Relaxed), 0b11);
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-#[cfg_attr(miri, ignore)]
-fn arbitrary_json_strings_round_trip_into_arena_storage() {
-    bolero::check!()
-        .with_type::<std::string::String>()
-        .for_each(|input: &std::string::String| {
-            let encoded = serde_json::to_vec(input).unwrap();
-            let arena = Arena::new();
-            let value: Box<Box<str>> = arena.deserialize_json(&encoded).unwrap();
-            assert_eq!(value.as_str(), input);
-        });
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-#[cfg_attr(miri, ignore)]
-fn arbitrary_input_does_not_break_dynamic_value_invariants() {
-    bolero::check!()
-        .with_type::<std::vec::Vec<u8>>()
-        .for_each(|input: &std::vec::Vec<u8>| {
-            let arena = Arena::new();
-            let mut deserializer = serde_json::Deserializer::from_slice(input);
-            let _ = <Value as DeserializeIn<'_, _>>::deserialize_in(&arena, &mut deserializer);
-        });
 }

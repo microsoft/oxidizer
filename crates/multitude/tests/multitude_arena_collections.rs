@@ -85,29 +85,6 @@ fn empty_prefixed_strings_reserve_exact_interior_byte() {
     }
 }
 
-#[cfg(all(feature = "stats", feature = "utf16"))]
-#[test]
-fn cold_small_families_use_normal_not_oversized_chunks() {
-    for family in 0..11 {
-        let arena = Arena::new();
-        match family {
-            0 => drop(arena.alloc_str_box("abc")),
-            1 => drop(arena.alloc_str_arc("abc")),
-            2 => drop(arena.alloc_str_rc("abc")),
-            3 => drop(arena.alloc_slice_copy_box([1_u16, 2, 3])),
-            4 => drop(arena.alloc_slice_fill_with_box(3, |index| index)),
-            5 => drop(arena.alloc_slice_fill_with_arc(3, |index| index)),
-            6 => drop(arena.alloc_slice_fill_with_rc(3, |index| index)),
-            7 => drop(arena.alloc_utf16_str_box(widestring::utf16str!("abc"))),
-            8 => drop(arena.alloc_utf16_str_box_from_str("abc")),
-            9 => drop(arena.alloc_utf16_str_arc_from_str("abc")),
-            _ => drop(arena.alloc_utf16_str_rc_from_str("abc")),
-        }
-        assert_eq!(arena.stats().normal_chunks_allocated, 1, "family {family}");
-        assert_eq!(arena.stats().oversized_chunks_allocated, 0, "family {family}");
-    }
-}
-
 #[test]
 fn in_place_rc_freeze_preserves_vector_address() {
     let arena = Arena::new();
@@ -123,8 +100,6 @@ fn in_place_rc_freeze_preserves_vector_address() {
 fn empty_string_rc_freeze_reports_fallback_allocation_errors() {
     let arena = Arena::new_in(common::FailingAllocator::new(0));
     expect_error(arena.alloc_string().try_into_rc_str());
-    #[cfg(feature = "utf16")]
-    expect_error(arena.alloc_utf16_string().try_into_rc_utf16_str());
 }
 
 #[test]
@@ -159,166 +134,6 @@ fn splice_relocation_drops_empty_drain_without_old_pointer_arithmetic() {
     assert_eq!(drops.load(AtomicOrdering::Relaxed), 7);
 }
 
-#[cfg(all(feature = "stats", feature = "utf16"))]
-fn check_allocation_hint_boundary<const N: usize>() {
-    use std::boxed::Box as HostBox;
-
-    for family in (0..if cfg!(feature = "dst") { 31 } else { 25 }).chain([31]) {
-        let arena = Arena::builder().max_normal_alloc(4096).build();
-        let word = core::mem::size_of::<usize>();
-        let hint = match family {
-            0..=3 | 6..=9 | 28 => N + 1,
-            4 | 29 => N + 5,
-            5 | 30 => N + 8,
-            16 => N + word,
-            10..=11 | 25 => N + word + 1,
-            12 | 14 | 17 | 26 => N + word + 5,
-            13 | 15 | 18 | 27 => N + word + 8,
-            19 | 22 => 2 * N + word,
-            20 | 23 => 2 * N + word + 6,
-            31 => 16 * N + 32,
-            _ => 2 * N + word + 8,
-        };
-        let source = [7_u8; N];
-        let utf8 = std::str::from_utf8(&source).expect("the fixture contains only ASCII byte 7");
-        let units = [7_u16; N];
-        let wide = widestring::Utf16Str::from_slice(&units).expect("unit 7 is a valid non-surrogate scalar");
-        #[cfg(feature = "dst")]
-        let slice_layout = Layout::array::<u8>(N).expect("every fixture length is at most 4109 bytes");
-        #[cfg(feature = "dst")]
-        let initialize_slice = |pointer: *mut [u8]| {
-            // SAFETY: each caller supplies a fresh N-byte reservation disjoint from source.
-            unsafe { pointer.cast::<u8>().copy_from_nonoverlapping(source.as_ptr(), N) };
-        };
-        #[cfg(feature = "dst")]
-        let initialize_sized = |pointer: *mut [u8; N]| {
-            // SAFETY: each caller supplies fresh exclusive storage of the matching array layout.
-            unsafe { pointer.write(source) };
-        };
-        let allocation: HostBox<dyn core::fmt::Debug + '_> = match family {
-            0 => HostBox::new(arena.alloc(source)),
-            1 => HostBox::new(arena.alloc_with(|| source)),
-            2 => HostBox::new(arena.alloc_box(source)),
-            3 => HostBox::new(arena.alloc_box_with(|| source)),
-            4 => HostBox::new(arena.alloc_rc(source)),
-            5 => HostBox::new(arena.alloc_arc(source)),
-            6 => HostBox::new(arena.alloc_slice_copy(source)),
-            7 => HostBox::new(arena.alloc_slice_clone(source)),
-            8 => HostBox::new(arena.alloc_slice_fill_with(N, |_| 7_u8)),
-            9 => HostBox::new(arena.alloc_slice_fill_iter((0..N).map(|_| 7_u8))),
-            10 => HostBox::new(arena.alloc_slice_copy_box(source)),
-            11 => HostBox::new(arena.alloc_slice_fill_with_box(N, |_| 7_u8)),
-            12 => HostBox::new(arena.alloc_slice_copy_rc(source)),
-            13 => HostBox::new(arena.alloc_slice_copy_arc(source)),
-            14 => HostBox::new(arena.alloc_slice_fill_with_rc(N, |_| 7_u8)),
-            15 => HostBox::new(arena.alloc_slice_fill_with_arc(N, |_| 7_u8)),
-            16 => HostBox::new(arena.alloc_str_box(utf8)),
-            17 => HostBox::new(arena.alloc_str_rc(utf8)),
-            18 => HostBox::new(arena.alloc_str_arc(utf8)),
-            19 => HostBox::new(arena.alloc_utf16_str_box_from_str(utf8)),
-            20 => HostBox::new(arena.alloc_utf16_str_rc_from_str(utf8)),
-            21 => HostBox::new(arena.alloc_utf16_str_arc_from_str(utf8)),
-            22 => HostBox::new(arena.alloc_utf16_str_box(wide)),
-            23 => HostBox::new(arena.alloc_utf16_str_rc(wide)),
-            24 => HostBox::new(arena.alloc_utf16_str_arc(wide)),
-            #[cfg(feature = "dst")]
-            25 => {
-                // SAFETY: layout and metadata describe N bytes; the initializer writes all of them.
-                HostBox::new(unsafe { arena.alloc_dst_box::<[u8]>(slice_layout, N, initialize_slice) })
-            }
-            #[cfg(feature = "dst")]
-            26 => {
-                // SAFETY: layout and metadata describe N bytes; the initializer writes all of them.
-                HostBox::new(unsafe { arena.alloc_dst_rc::<[u8]>(slice_layout, N, initialize_slice) })
-            }
-            #[cfg(feature = "dst")]
-            27 => {
-                // SAFETY: layout and metadata describe N bytes; the initializer writes all of them.
-                HostBox::new(unsafe { arena.alloc_dst_arc::<[u8]>(slice_layout, N, initialize_slice) })
-            }
-            #[cfg(feature = "dst")]
-            28 => {
-                // SAFETY: sized metadata is (); writing source initializes the complete matching layout.
-                HostBox::new(unsafe { arena.alloc_dst_box::<[u8; N]>(Layout::new::<[u8; N]>(), (), initialize_sized) })
-            }
-            #[cfg(feature = "dst")]
-            29 => {
-                // SAFETY: sized metadata is (); writing source initializes the complete matching layout.
-                HostBox::new(unsafe { arena.alloc_dst_rc::<[u8; N]>(Layout::new::<[u8; N]>(), (), initialize_sized) })
-            }
-            #[cfg(feature = "dst")]
-            30 => {
-                // SAFETY: sized metadata is (); writing source initializes the complete matching layout.
-                HostBox::new(unsafe { arena.alloc_dst_arc::<[u8; N]>(Layout::new::<[u8; N]>(), (), initialize_sized) })
-            }
-            31 => HostBox::new(arena.alloc_vec_with_capacity::<u128>(N)),
-            _ => unreachable!("the family range includes only the allocation cases above"),
-        };
-        let stats = arena.stats();
-        let oversized = hint > 4096;
-        assert_eq!(stats.normal_chunks_allocated, u64::from(!oversized), "family {family}, N {N}");
-        assert_eq!(stats.oversized_chunks_allocated, u64::from(oversized), "family {family}, N {N}");
-        let header = 5 * word + core::mem::size_of::<u32>();
-        let expected = if oversized {
-            (header + (hint + word - 1).div_ceil(word) * word).div_ceil(word) * word
-        } else {
-            (header + hint).next_power_of_two().max(512)
-        };
-        let expected_bytes = u64::try_from(expected).expect("all fixture backing allocations fit in u64");
-        assert_eq!(stats.total_bytes_allocated, expected_bytes, "family {family}, N {N}");
-        drop(allocation);
-    }
-}
-
-#[cfg(all(feature = "stats", feature = "utf16"))]
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "checks stats byte-rounding arithmetic across 40 sizes x 32 families; the same allocation families run under Miri in all_slice_paths_keep_values_lengths_and_ownership and tests/arena.rs"
-)]
-fn allocation_hint_routing_and_word_rounding_boundaries() {
-    check_allocation_hint_boundary::<28>();
-    check_allocation_hint_boundary::<29>();
-    check_allocation_hint_boundary::<226>();
-    check_allocation_hint_boundary::<227>();
-    check_allocation_hint_boundary::<230>();
-    check_allocation_hint_boundary::<254>();
-    check_allocation_hint_boundary::<255>();
-    check_allocation_hint_boundary::<256>();
-    check_allocation_hint_boundary::<452>();
-    check_allocation_hint_boundary::<453>();
-    check_allocation_hint_boundary::<455>();
-    check_allocation_hint_boundary::<456>();
-    check_allocation_hint_boundary::<459>();
-    check_allocation_hint_boundary::<460>();
-    check_allocation_hint_boundary::<461>();
-    check_allocation_hint_boundary::<463>();
-    check_allocation_hint_boundary::<464>();
-    check_allocation_hint_boundary::<467>();
-    check_allocation_hint_boundary::<468>();
-    check_allocation_hint_boundary::<2040>();
-    check_allocation_hint_boundary::<2041>();
-    check_allocation_hint_boundary::<2042>();
-    check_allocation_hint_boundary::<2044>();
-    check_allocation_hint_boundary::<2045>();
-    check_allocation_hint_boundary::<4080>();
-    check_allocation_hint_boundary::<4081>();
-    check_allocation_hint_boundary::<4083>();
-    check_allocation_hint_boundary::<4084>();
-    check_allocation_hint_boundary::<4087>();
-    check_allocation_hint_boundary::<4088>();
-    check_allocation_hint_boundary::<4089>();
-    check_allocation_hint_boundary::<4091>();
-    check_allocation_hint_boundary::<4092>();
-    check_allocation_hint_boundary::<4095>();
-    check_allocation_hint_boundary::<4096>();
-    check_allocation_hint_boundary::<4104>();
-    check_allocation_hint_boundary::<4105>();
-    check_allocation_hint_boundary::<4106>();
-    check_allocation_hint_boundary::<4108>();
-    check_allocation_hint_boundary::<4109>();
-}
-
 #[test]
 fn oversized_failures_return_errors_without_initialization() {
     let arena = Arena::builder_in(common::SendFailingAllocator::new(0))
@@ -342,11 +157,6 @@ fn oversized_failures_return_errors_without_initialization() {
     expect_error(arena.try_alloc_slice_fill_with_rc(8192, |_| -> u8 { panic!("initializer ran") }));
     expect_error(arena.try_alloc_slice_fill_with_arc(8192, |_| -> u8 { panic!("initializer ran") }));
     expect_error(arena.try_alloc_string_from_utf8_lossy(b"x"));
-    #[cfg(feature = "utf16")]
-    expect_error(multitude::strings::Utf16String::try_from_utf16_str_in(
-        widestring::utf16str!("x"),
-        &arena,
-    ));
 }
 
 #[test]
@@ -766,46 +576,6 @@ fn string_unicode_editing_and_drain() {
     assert_eq!(b.cmp(&a), Ordering::Greater);
 }
 
-#[cfg(feature = "utf16")]
-#[test]
-fn utf16_surrogate_boundaries_and_editing() {
-    let arena = Arena::new();
-    let units = [0xd7ff, 0xd800, 0xdc00, 0xdbff, 0xdfff, 0xe000];
-    let source = widestring::Utf16Str::from_slice(&units).unwrap();
-    let mut value = arena.alloc_utf16_string();
-    value.push_str(source);
-    assert_eq!(value.as_slice(), units);
-    value.truncate(value.len());
-    let mut drain = value.drain(..);
-    assert_eq!(format!("{drain:?}"), "Utf16Drain { .. }");
-    assert_eq!(drain.next(), Some('\u{d7ff}'));
-    assert_eq!(drain.next(), Some('\u{10000}'));
-    assert_eq!(drain.next_back(), Some('\u{e000}'));
-    assert_eq!(drain.next_back(), Some('\u{10ffff}'));
-    assert_eq!(drain.next(), None);
-    assert_eq!(drain.next_back(), None);
-    drop(drain);
-    assert!(value.is_empty());
-    value.extend(['a', '\u{10000}', '\u{10ffff}', 'z']);
-    value.retain(|ch| ch != 'a');
-    value.insert(0, '中');
-    value.insert_utf16_str(0, widestring::utf16str!(""));
-    value.push_from_str("é");
-    assert_eq!(value.to_string(), "中\u{10000}\u{10ffff}zé");
-    let tail = value.split_off(1);
-    assert_eq!(value.to_string(), "中");
-    assert_eq!(tail.to_string(), "\u{10000}\u{10ffff}zé");
-    assert_eq!(
-        format!("{:?}", tail.as_utf16_str()),
-        format!("{:?}", widestring::utf16str!("\u{10000}\u{10ffff}zé"))
-    );
-    assert_eq!(tail.into_rc_utf16_str().to_string(), "\u{10000}\u{10ffff}zé");
-    assert_eq!(
-        arena.alloc_string_from_utf16le([0x00, 0xd8]).unwrap_err().to_string(),
-        "invalid UTF-16: unpaired surrogate"
-    );
-}
-
 #[test]
 fn builder_budgets_debug_and_resize_failures() {
     let debug = format!("{:?}", Arena::builder().max_normal_alloc(4096).byte_budget(123).with_capacity(512));
@@ -854,130 +624,6 @@ fn builder_budgets_debug_and_resize_failures() {
     expect_error(arena.try_alloc_vec_with_capacity::<u64>(usize::MAX));
     expect_error(arena.try_alloc_uninit_slice::<u64>(usize::MAX));
     expect_error(arena.try_alloc_uninit_slice_box::<u64>(usize::MAX));
-}
-
-#[cfg(feature = "stats")]
-#[test]
-fn cache_reset_relocation_and_oversized_accounting() {
-    let tracker = common::TrackingAllocator::new();
-    {
-        let mut arena = Arena::builder_in(tracker.clone()).max_normal_alloc(4096).with_capacity(512).build();
-        assert_eq!(arena.stats().normal_chunks_allocated, 1);
-        let mut values = arena.alloc_vec_with_capacity(3);
-        values.extend([1_u64, 2, 3]);
-        let blocker = arena.alloc(0x7654_u64);
-        values.reserve(100);
-        assert_eq!(values.as_slice(), &[1, 2, 3]);
-        assert_eq!(*blocker, 0x7654);
-        assert_eq!(arena.stats().relocations, 1);
-        drop(values);
-        drop(blocker);
-        let oversized = arena.alloc_slice_copy([77_u8; 9000]);
-        assert_eq!(oversized[8999], 77);
-        assert_eq!(arena.stats().oversized_chunks_allocated, 1);
-        drop(oversized);
-        arena.reset();
-        let stats = arena.stats();
-        assert_eq!(stats.resets, 1);
-        assert_eq!(stats.relocations_since_reset, 0);
-        assert_eq!(stats.normal_chunks_allocated_since_reset, 0);
-        assert_eq!(stats.oversized_chunks_allocated_since_reset, 0);
-        let value = arena.alloc(15_u64);
-        assert_eq!(*value, 15);
-        assert!(arena.stats().normal_chunks_reused > 0);
-    }
-    assert_eq!(tracker.live_chunks(), 0);
-    assert_eq!(tracker.live_bytes(), 0);
-}
-
-#[cfg(feature = "dst")]
-#[test]
-fn dst_metadata_layouts_and_lifetimes() {
-    let tracker = common::SendTrackingAllocator::new();
-    let lengths: &[usize] = if cfg!(miri) { &[0, 1, 3, 513] } else { &[0, 1, 3, 8192] };
-    for &len in lengths {
-        let arena = if cfg!(miri) {
-            Arena::builder_in(tracker.clone()).max_normal_alloc(4096).build()
-        } else {
-            Arena::new_in(tracker.clone())
-        };
-        let source: Vec<u64> = (0..len).map(|index| u64::try_from(index + 17).unwrap()).collect();
-        let layout = Layout::array::<u64>(len).unwrap();
-        let initialize = |ptr: *mut [u64]| {
-            // SAFETY: each caller below supplies the exact slice layout and metadata.
-            unsafe { ptr.cast::<u64>().copy_from_nonoverlapping(source.as_ptr(), len) };
-        };
-        // SAFETY: layout, metadata, and initializer describe exactly source.
-        let boxed = unsafe { arena.alloc_dst_box::<[u64]>(layout, len, initialize) };
-        // SAFETY: layout, metadata, and initializer describe exactly source.
-        let rc = unsafe { arena.alloc_dst_rc::<[u64]>(layout, len, initialize) };
-        // SAFETY: layout, metadata, and initializer describe exactly source.
-        let arc = unsafe { arena.alloc_dst_arc::<[u64]>(layout, len, initialize) };
-        let initialize_scalar = |ptr: *mut u64| {
-            // SAFETY: the caller supplies a fresh exclusive u64 reservation.
-            unsafe { ptr.write(913) };
-        };
-        // SAFETY: u64 uses unit metadata; the initializer writes one valid u64.
-        let scalar = unsafe { arena.alloc_dst_box::<u64>(Layout::new::<u64>(), (), initialize_scalar) };
-        drop(arena);
-        assert_eq!(*scalar, 913);
-        assert_eq!(&*boxed, source);
-        assert_eq!(&*rc, source);
-        assert_eq!(&*arc, source);
-    }
-    assert_eq!(tracker.live_chunks(), 0);
-    assert_eq!(tracker.live_bytes(), 0);
-    let failing = Arena::new_in(common::SendFailingAllocator::new(0));
-    let layout = Layout::array::<u64>(3).unwrap();
-    // SAFETY: all requests describe a [u64] of length three; no reservation succeeds.
-    let boxed = unsafe { failing.try_alloc_dst_box::<[u64]>(layout, 3, |_| panic!("initializer ran on failure")) };
-    // SAFETY: all requests describe a [u64] of length three; no reservation succeeds.
-    let rc = unsafe { failing.try_alloc_dst_rc::<[u64]>(layout, 3, |_| panic!("initializer ran on failure")) };
-    // SAFETY: all requests describe a [u64] of length three; no reservation succeeds.
-    let arc = unsafe { failing.try_alloc_dst_arc::<[u64]>(layout, 3, |_| panic!("initializer ran on failure")) };
-    expect_error(boxed);
-    expect_error(rc);
-    expect_error(arc);
-}
-
-#[cfg(feature = "bytesbuf")]
-#[test]
-fn bytesbuf_reservation_and_shared_lifetime() {
-    use bytesbuf::mem::Memory;
-
-    let tracker = common::SendTrackingAllocator::new();
-    let arena = Arena::new_in(tracker.clone());
-    let mut empty = arena.reserve(0);
-    assert!(empty.consume_all().is_empty());
-    assert_eq!(tracker.live_chunks(), 0);
-    assert_eq!(tracker.live_bytes(), 0);
-    let mut buffer = arena.reserve(7);
-    buffer.put_slice(*b"payload");
-    let value = buffer.consume_all();
-    let clone = value.clone();
-    drop(value);
-    drop(arena);
-    assert_eq!(clone, b"payload");
-    drop(clone);
-    drop(buffer);
-    assert_eq!(tracker.live_chunks(), 0);
-    assert_eq!(tracker.live_bytes(), 0);
-}
-
-#[cfg(feature = "stats")]
-#[test]
-fn exact_chunk_tail_boundary() {
-    let tracker = common::TrackingAllocator::new();
-    let arena = Arena::builder_in(tracker.clone()).byte_budget(512).with_capacity(512).build();
-    let first = arena.alloc(19_u8);
-    let remaining = usize::try_from(arena.stats().wasted_tail_bytes).unwrap();
-    assert!(remaining > 0);
-    let tail = arena.try_alloc_uninit_slice::<u8>(remaining).unwrap();
-    assert_eq!(tail.len(), remaining);
-    assert_eq!(arena.stats().wasted_tail_bytes, 0);
-    assert_eq!(*first, 19);
-    expect_error(arena.try_alloc(20_u8));
-    assert_eq!(tracker.live_bytes(), 512);
 }
 
 #[test]
@@ -1065,25 +711,6 @@ fn warm_chunk_budget_reservation_families() {
             _ => assert_eq!(&*arena.try_alloc_str("text").unwrap(), "text"),
         }
     }
-    #[cfg(feature = "dst")]
-    {
-        let arena = Arena::builder().byte_budget(512).with_capacity(512).build();
-        let initialize_scalar = |ptr: *mut u64| {
-            // SAFETY: the caller supplies a fresh exclusive u64 reservation.
-            unsafe { ptr.write(17) };
-        };
-        // SAFETY: layout and unit metadata describe one u64, fully written by init.
-        let scalar = unsafe { arena.try_alloc_dst_rc::<u64>(Layout::new::<u64>(), (), initialize_scalar) }.unwrap();
-        assert_eq!(*scalar, 17);
-        let layout = Layout::array::<u64>(3).unwrap();
-        let initialize = |ptr: *mut [u64]| {
-            // SAFETY: the caller supplies the exact [u64] layout and length three.
-            unsafe { ptr.cast::<u64>().copy_from_nonoverlapping([17, 18, 19].as_ptr(), 3) };
-        };
-        // SAFETY: layout, metadata and initializer describe exactly three u64s.
-        let slice = unsafe { arena.try_alloc_dst_box::<[u64]>(layout, 3, initialize) }.unwrap();
-        assert_eq!(&*slice, &[17, 18, 19]);
-    }
 }
 
 #[test]
@@ -1116,125 +743,6 @@ fn expect_error<T, E>(result: Result<T, E>) {
         panic!("the fixture requires this operation to return its injected error");
     };
     drop(result);
-}
-
-#[cfg(feature = "dst")]
-fn empty_dst_owner(arena: &Arena, family: usize, address: &std::cell::Cell<usize>) -> std::boxed::Box<dyn core::fmt::Debug> {
-    let sized = |pointer: *mut ()| address.set(pointer.addr());
-    let slice = |pointer: *mut [u8]| address.set(pointer.cast::<u8>().addr());
-    match family {
-        // SAFETY: () is a zero-sized inhabited type and needs no storage initialization.
-        0 => std::boxed::Box::new(unsafe { arena.alloc_dst_box::<()>(Layout::new::<()>(), (), sized) }),
-        // SAFETY: () is a zero-sized inhabited type and needs no storage initialization.
-        1 => std::boxed::Box::new(unsafe { arena.alloc_dst_rc::<()>(Layout::new::<()>(), (), sized) }),
-        // SAFETY: () is a zero-sized inhabited type and needs no storage initialization.
-        2 => std::boxed::Box::new(unsafe { arena.alloc_dst_arc::<()>(Layout::new::<()>(), (), sized) }),
-        // SAFETY: the zero-length u8 slice has no elements to initialize.
-        3 => std::boxed::Box::new(unsafe { arena.alloc_dst_box::<[u8]>(Layout::new::<()>(), 0, slice) }),
-        // SAFETY: the zero-length u8 slice has no elements to initialize.
-        4 => std::boxed::Box::new(unsafe { arena.alloc_dst_rc::<[u8]>(Layout::new::<()>(), 0, slice) }),
-        // SAFETY: the zero-length u8 slice has no elements to initialize.
-        _ => std::boxed::Box::new(unsafe { arena.alloc_dst_arc::<[u8]>(Layout::new::<()>(), 0, slice) }),
-    }
-}
-
-#[cfg(feature = "dst")]
-#[test]
-fn empty_dst_exact_interior_byte_alignment_and_cold_routing() {
-    #[derive(Debug)]
-    #[repr(align(2048))]
-    struct AlignedNonzero {
-        _storage: [u8; 2048],
-    }
-
-    let word = core::mem::size_of::<usize>();
-    for family in 0..6 {
-        let arena = Arena::builder().with_capacity(512).build();
-        let first = arena.alloc(3_u8);
-        let cursor = (&raw const *first).addr() + 1;
-        let address = std::cell::Cell::new(0);
-        let allocation = empty_dst_owner(&arena, family, &address);
-        let expected = match family {
-            0 => cursor,
-            1 => cursor + 4,
-            2 => cursor.div_ceil(4) * 4 + 4,
-            3 => cursor + word,
-            4 => cursor + 4 + word,
-            _ => cursor.div_ceil(4) * 4 + 4 + word,
-        };
-        assert_eq!(address.get(), expected, "family {family}");
-        let next = arena.alloc(5_u8);
-        assert_eq!((&raw const *next).addr(), expected + 1);
-        drop(allocation);
-    }
-    for family in 0..3 {
-        let arena = Arena::builder().max_normal_alloc(4096).build();
-        let init = |pointer: *mut [AlignedNonzero]| {
-            assert_eq!(pointer.cast::<u8>().addr() % 2048, 0);
-        };
-        let layout = Layout::from_size_align(0, 2048).unwrap();
-        let allocation: std::boxed::Box<dyn core::fmt::Debug> = match family {
-            // SAFETY: the layout/metadata describe an empty aligned slice, with no elements to initialize.
-            0 => std::boxed::Box::new(unsafe { arena.alloc_dst_box::<[AlignedNonzero]>(layout, 0, init) }),
-            // SAFETY: the layout/metadata describe an empty aligned slice, with no elements to initialize.
-            1 => std::boxed::Box::new(unsafe { arena.alloc_dst_rc::<[AlignedNonzero]>(layout, 0, init) }),
-            // SAFETY: the layout/metadata describe an empty aligned slice, with no elements to initialize.
-            _ => std::boxed::Box::new(unsafe { arena.alloc_dst_arc::<[AlignedNonzero]>(layout, 0, init) }),
-        };
-        #[cfg(feature = "stats")]
-        {
-            assert_eq!(arena.stats().normal_chunks_allocated, 0);
-            assert_eq!(arena.stats().oversized_chunks_allocated, 1);
-        }
-        drop(allocation);
-    }
-}
-
-#[cfg(feature = "stats")]
-#[test]
-fn nonfreezable_nonzero_vector_exact_reservation() {
-    #[repr(align(32768))]
-    struct AlignedNonzero {
-        _storage: [u8; 32768],
-    }
-
-    let arena = Arena::builder().max_normal_alloc(4096).build();
-    let values = arena.alloc_vec_with_capacity::<AlignedNonzero>(1);
-    assert_eq!(values.len(), 0);
-    assert_eq!(values.capacity(), 1);
-    assert_eq!(values.as_ptr().addr() % 32768, 0);
-    let word = core::mem::size_of::<usize>();
-    let header = 5 * word + core::mem::size_of::<u32>();
-    let hint = 65536_usize;
-    let expected = (header + (hint + word - 1).div_ceil(word) * word).div_ceil(word) * word;
-    assert_eq!(arena.stats().total_bytes_allocated, u64::try_from(expected).unwrap());
-    assert_eq!(arena.stats().oversized_chunks_allocated, 1);
-    let mut empty = arena.alloc_vec::<AlignedNonzero>();
-    expect_error(empty.try_reserve(usize::MAX / core::mem::size_of::<AlignedNonzero>()));
-    assert_eq!(empty.capacity(), 0);
-}
-
-#[cfg(feature = "stats")]
-#[test]
-fn vector_relocation_counts_exclude_initial_and_in_place_reservations() {
-    for block_growth in [false, true] {
-        let arena = Arena::builder().with_capacity(4096).build();
-        let mut values = arena.alloc_vec_with_capacity::<u64>(1);
-        values.push(17);
-        assert_eq!(arena.stats().relocations, 0);
-        assert_eq!(arena.stats().relocations_since_reset, 0);
-        let before = values.as_ptr();
-        let blocker = block_growth.then(|| arena.alloc(197_u8));
-        values.try_reserve_exact(1).unwrap();
-        assert_eq!(values.capacity(), 2);
-        assert_eq!(values.as_ptr() != before, block_growth);
-        assert_eq!(arena.stats().relocations, u64::from(block_growth));
-        assert_eq!(arena.stats().relocations_since_reset, u64::from(block_growth));
-        assert_eq!(values.as_slice(), &[17]);
-        if let Some(blocker) = blocker {
-            assert_eq!(*blocker, 197);
-        }
-    }
 }
 
 #[test]
@@ -1276,27 +784,4 @@ fn split_routing_preserves_empty_tail_and_zst_capacities() {
     assert_eq!(tail.len(), 5);
     assert_eq!(units.capacity(), usize::MAX);
     assert_eq!(tail.capacity(), usize::MAX);
-}
-
-#[cfg(feature = "dst")]
-#[test]
-fn dst_nonzero_alignment_is_checked_before_initialization() {
-    for family in 0..3 {
-        let arena = Arena::builder().with_capacity(512).build();
-        let _first = arena.alloc(1_u8);
-        let init = |pointer: *mut u128| {
-            assert_eq!(pointer.addr() % core::mem::align_of::<u128>(), 0);
-            // SAFETY: the preceding assertion establishes alignment and the callback owns a full u128 slot.
-            unsafe { pointer.write(197) };
-        };
-        let allocation: std::boxed::Box<dyn core::fmt::Debug> = match family {
-            // SAFETY: the layout matches u128 and init fully initializes the fresh reservation.
-            0 => std::boxed::Box::new(unsafe { arena.alloc_dst_box::<u128>(Layout::new::<u128>(), (), init) }),
-            // SAFETY: the layout matches u128 and init fully initializes the fresh reservation.
-            1 => std::boxed::Box::new(unsafe { arena.alloc_dst_rc::<u128>(Layout::new::<u128>(), (), init) }),
-            // SAFETY: the layout matches u128 and init fully initializes the fresh reservation.
-            _ => std::boxed::Box::new(unsafe { arena.alloc_dst_arc::<u128>(Layout::new::<u128>(), (), init) }),
-        };
-        drop(allocation);
-    }
 }

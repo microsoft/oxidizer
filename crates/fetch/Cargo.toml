@@ -329,6 +329,10 @@ name = "connection_telemetry"
 required-features = ["tokio", "rustls", "test-util"]
 
 [[test]]
+name = "memory_fake"
+required-features = ["test-util"]
+
+[[test]]
 name = "uri_handling"
 required-features = ["test-util"]
 
