@@ -4,8 +4,8 @@
 //! Destination-aware builder for an [`observed::Sink`].
 //!
 //! [`Builder`] wraps a [`ProcessorBuilder`] and adds sink-level knobs
-//! (`id`, `isolated_enrichment`, `event_sampler`). Use when the goal is a
-//! ready-to-use [`Sink`]. Construct via [`builder`].
+//! (`id`, `isolated_enrichment`). Use when the goal is a ready-to-use
+//! [`Sink`]. Construct via [`builder`].
 //!
 //! Internally, [`Builder::build`] runs [`ProcessorBuilder::build`] to get
 //! the processor list, then constructs the [`Sink`] via
@@ -13,12 +13,13 @@
 //! and flushes it on demand. See each processor's documentation for shutdown.
 
 use observed::processing::EventProcessor;
-use observed::{EventSampler, Sink, SinkId};
+use observed::{Sink, SinkId};
 use observed_destination_core::DestinationResult;
 use opentelemetry_sdk::Resource;
 use performables::arc::Arc;
 use tick::SimpleClock;
 
+use crate::sampling::EventSampler;
 use crate::{ErasedLogDestination, ErasedMetricDestination, ProcessorBuilder, RedactionPolicy, processor_builder};
 
 /// The id of every sink built without [`Builder::id`].
@@ -31,17 +32,16 @@ pub fn builder() -> Builder {
         id: None,
         isolated_enrichment: false,
         clock: None,
-        event_sampler: None,
     }
 }
 
 /// Destination-aware builder for an [`observed::Sink`].
 ///
-/// Wraps a [`ProcessorBuilder`] and adds sink-level knobs ([`id`](Self::id),
-/// [`isolated_enrichment`](Self::isolated_enrichment), and
-/// [`event_sampler`](Self::event_sampler)). All
-/// pipeline-configuration methods (`log`, `metric`, `processor`, `processors`,
-/// `redaction`, `resource`) are forwarded to the inner pipeline builder.
+/// Wraps a [`ProcessorBuilder`] and adds sink-level knobs ([`id`](Self::id)
+/// and [`isolated_enrichment`](Self::isolated_enrichment)). All
+/// pipeline-configuration methods (`log`, `metric`, `sampled`,
+/// `processor`, `processors`, `redaction`, `resource`) are forwarded to the
+/// inner pipeline builder.
 ///
 /// The sink's optional [`SinkId`] is an identity token used by
 /// `enrich_for(ID, …)` to target enrichments.
@@ -62,7 +62,6 @@ pub struct Builder {
     id: Option<SinkId>,
     isolated_enrichment: bool,
     clock: Option<SimpleClock>,
-    event_sampler: Option<Box<dyn EventSampler>>,
 }
 
 impl std::fmt::Debug for Builder {
@@ -122,6 +121,15 @@ impl Builder {
         self
     }
 
+    /// Adds `pipeline`, whose destinations and processors get an event only if
+    /// `sampler` decides to send it (forwards to
+    /// [`ProcessorBuilder::sampled`](ProcessorBuilder::sampled)). Each call
+    /// adds a separate sampler.
+    pub fn sampled(mut self, sampler: impl EventSampler, pipeline: ProcessorBuilder) -> Self {
+        self.pipeline = self.pipeline.sampled(sampler, pipeline);
+        self
+    }
+
     /// Sets the sink-level baseline [`RedactionPolicy`] (forwards to
     /// [`ProcessorBuilder::redaction`](ProcessorBuilder::redaction)).
     pub fn redaction(mut self, redaction: RedactionPolicy) -> Self {
@@ -148,19 +156,11 @@ impl Builder {
         self
     }
 
-    /// Sets the [`EventSampler`] that decides which events reach the sink's
-    /// processors (attached with [`observed::SinkBuilder::event_sampler`]).
-    pub fn event_sampler(mut self, sampler: impl EventSampler) -> Self {
-        self.event_sampler = Some(Box::new(sampler));
-        self
-    }
-
     /// Builds the processor list via [`ProcessorBuilder::build`] and
     /// constructs the [`Sink`]. If a [`clock`](Self::clock) was set it is
     /// used to stamp event timestamps; otherwise the system clock is used.
-    /// Applies [`isolated_enrichment`](Self::isolated_enrichment) and
-    /// [`event_sampler`](Self::event_sampler) to the [`Sink::builder`] when
-    /// requested.
+    /// Applies [`isolated_enrichment`](Self::isolated_enrichment) to the
+    /// [`Sink::builder`] when requested.
     ///
     /// # Errors
     ///
@@ -176,7 +176,6 @@ impl Builder {
             id,
             isolated_enrichment,
             clock,
-            event_sampler,
         } = self;
         let processors = pipeline.build()?.into_iter().map(Arc::into_std_arc).collect();
         let id = id.unwrap_or(FALLBACK_SINK_ID);
@@ -185,10 +184,7 @@ impl Builder {
         if isolated_enrichment {
             builder = builder.isolated_enrichment();
         }
-        Ok(match event_sampler {
-            Some(sampler) => builder.event_sampler(sampler).build(),
-            None => builder.build(),
-        })
+        Ok(builder.build())
     }
 }
 

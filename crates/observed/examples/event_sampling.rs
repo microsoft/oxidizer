@@ -1,7 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Implements and attaches an event sampler while preserving borrowed events.
+//! Samples two log processors with one decision, while the metric processor
+//! receives every event.
 //!
 //! Run with:
 //! ```sh
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use data_privacy::{DataClass, Sensitive};
 use observed::metadata::EventDescription;
 use observed::processing::{EventProcessor, EventView};
-use observed::{EventSampler, EventSamplingContext, EventSamplingDecision, FlushError, Sink, emit, event};
+use observed::{FlushError, Sink, SinkFlushError, emit, event};
 
 const PUBLIC_DATA: DataClass = DataClass::new("example", "public");
 
@@ -37,17 +38,22 @@ enum Signal {
     Metric,
 }
 
-impl Signal {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Log => "log",
-            Self::Metric => "metric",
-        }
-    }
+struct PrintingProcessor {
+    name: &'static str,
+    signal: Signal,
 }
 
-struct PrintingProcessor {
-    signal: Signal,
+impl PrintingProcessor {
+    fn log(name: &'static str) -> Self {
+        Self { name, signal: Signal::Log }
+    }
+
+    fn metric(name: &'static str) -> Self {
+        Self {
+            name,
+            signal: Signal::Metric,
+        }
+    }
 }
 
 impl EventProcessor for PrintingProcessor {
@@ -59,7 +65,7 @@ impl EventProcessor for PrintingProcessor {
     }
 
     fn process(&self, event: &EventView<'_>) {
-        println!("{} {}", self.signal.label(), event.name());
+        println!("{} {}", self.name, event.name());
     }
 
     fn flush(&self) -> Result<(), FlushError> {
@@ -67,29 +73,45 @@ impl EventProcessor for PrintingProcessor {
     }
 }
 
-struct DropHealthChecks;
+/// Drops health checks for the processors it wraps. It decides before the
+/// event is built, but the sink still builds it for the metric processor.
+struct DropHealthChecks(Vec<Arc<dyn EventProcessor>>);
 
-impl EventSampler for DropHealthChecks {
-    fn sample(&self, context: &EventSamplingContext<'_>) -> EventSamplingDecision {
-        let decision = if context.description().name() == "health.check" {
-            EventSamplingDecision::Drop
+impl EventProcessor for DropHealthChecks {
+    fn is_interested(&self, description: &EventDescription) -> bool {
+        description.name() != "health.check" && self.0.iter().any(|processor| processor.is_interested(description))
+    }
+
+    fn process(&self, event: &EventView<'_>) {
+        let description = event.description();
+        for processor in &self.0 {
+            if processor.is_interested(&description) {
+                processor.process(event);
+            }
+        }
+    }
+
+    fn flush(&self) -> Result<(), FlushError> {
+        let failures: Vec<FlushError> = self.0.iter().filter_map(|processor| processor.flush().err()).collect();
+        if failures.is_empty() {
+            Ok(())
         } else {
-            EventSamplingDecision::Continue
-        };
-        println!("sample {} -> {decision:?}", context.description().name());
-
-        decision
+            Err(FlushError::new("drop health checks", SinkFlushError::from_failures(failures)))
+        }
     }
 }
 
 fn main() {
-    let processors: Vec<Arc<dyn EventProcessor>> = vec![
-        Arc::new(PrintingProcessor { signal: Signal::Log }),
-        Arc::new(PrintingProcessor { signal: Signal::Metric }),
+    // One sampler decides for both log processors.
+    let logs: Vec<Arc<dyn EventProcessor>> = vec![
+        Arc::new(PrintingProcessor::log("console log")),
+        Arc::new(PrintingProcessor::log("file log")),
     ];
     let sink = Sink::builder("service")
-        .processors(processors)
-        .event_sampler(DropHealthChecks)
+        .processors(vec![
+            Arc::new(DropHealthChecks(logs)) as Arc<dyn EventProcessor>,
+            Arc::new(PrintingProcessor::metric("metric")),
+        ])
         .build();
 
     let route = String::from("/users");

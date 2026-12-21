@@ -6,11 +6,8 @@ use std::ops::ControlFlow;
 use observed::FlushError;
 use observed::metadata::EventDescription;
 use observed::processing::{EventProcessor, EventView};
-use opentelemetry::Context;
 use opentelemetry::logs::{Logger, LoggerProvider};
 use opentelemetry_sdk::logs::{SdkLogger, SdkLoggerProvider};
-
-use crate::sampling::{LogSampler, LogSamplingContext, SamplingBatch};
 
 const DEFAULT_LOGGER_NAME: &str = "observed_logger";
 
@@ -28,54 +25,28 @@ const DEFAULT_LOGGER_NAME: &str = "observed_logger";
 ///   the event's severity and log name. The destination's `.level(...)` filter
 ///   applies at this step.
 ///
-/// This processor creates enriched and redacted log records from events.
-/// If a sampler is supplied, the processor sends the records returned by that
-/// sampler. Without a sampler, it sends each record directly to OpenTelemetry.
-/// See [`LogSampler::flush`] for when the processor sends records that a sampler saves.
+/// This processor creates enriched and redacted log records from events and
+/// sends each record to OpenTelemetry.
 ///
 /// Dropping this processor does not call [`SdkLoggerProvider::shutdown`].
 /// Other logger or provider handles remain usable. OpenTelemetry shuts down
 /// the provider when its last logger or provider handle is dropped.
-///
-/// Captured contexts can keep spans and application-owned values alive.
 pub struct LogEventProcessor {
     provider: SdkLoggerProvider,
     logger: SdkLogger,
     redaction_engine: data_privacy::RedactionEngine,
-    sampler: Option<Box<dyn LogSampler>>,
 }
 
 impl LogEventProcessor {
-    /// Creates a log processor with an optional destination-specific sampler.
-    ///
-    /// Pass `None` to send logs through this provider without sampling.
+    /// Creates a log processor that sends log records through this provider.
     #[must_use]
-    pub(crate) fn new(
-        provider: SdkLoggerProvider,
-        redaction_engine: data_privacy::RedactionEngine,
-        sampler: Option<Box<dyn LogSampler>>,
-    ) -> Self {
+    pub(crate) fn new(provider: SdkLoggerProvider, redaction_engine: data_privacy::RedactionEngine) -> Self {
         let logger = provider.logger(DEFAULT_LOGGER_NAME);
         Self {
             provider,
             logger,
             redaction_engine,
-            sampler,
         }
-    }
-
-    fn emit_batch(&self, batch: SamplingBatch<LogSamplingContext>) {
-        for LogSamplingContext { record, context } in batch {
-            let _context_guard = context.attach();
-            self.logger.emit(record);
-        }
-    }
-}
-
-impl Drop for LogEventProcessor {
-    fn drop(&mut self) {
-        // Release the sampler before this processor's logger and provider handles.
-        drop(self.sampler.take());
     }
 }
 
@@ -148,18 +119,10 @@ impl EventProcessor for LogEventProcessor {
             record.add_attribute(KEY_CODE_LINE_NUMBER.clone(), AnyValue::Int(i64::from(line)));
         }
 
-        if let Some(sampler) = &self.sampler {
-            let sampling_context = LogSamplingContext::new(record, Context::current());
-            self.emit_batch(sampler.sample(sampling_context));
-        } else {
-            self.logger.emit(record);
-        }
+        self.logger.emit(record);
     }
 
     fn flush(&self) -> Result<(), FlushError> {
-        if let Some(sampler) = &self.sampler {
-            self.emit_batch(sampler.flush());
-        }
         self.provider.force_flush().map_err(|e| FlushError::new("otel-logs", e))
     }
 }
@@ -261,7 +224,7 @@ mod tests {
         let provider = SdkLoggerProvider::builder()
             .with_log_processor(SeverityFilter::new(severity_of_level(level), SimpleLogProcessor::new(exporter)))
             .build();
-        LogEventProcessor::new(provider, RedactionEngine::builder().build(), None)
+        LogEventProcessor::new(provider, RedactionEngine::builder().build())
     }
 
     fn attribute<'a>(record: &'a SdkLogRecord, key: &str) -> &'a AnyValue {
@@ -363,7 +326,7 @@ mod tests {
     #[test]
     fn log_processor_drop_preserves_retained_provider() {
         let provider = SdkLoggerProvider::builder().build();
-        let processor = LogEventProcessor::new(provider.clone(), RedactionEngine::builder().build(), None);
+        let processor = LogEventProcessor::new(provider.clone(), RedactionEngine::builder().build());
 
         drop(processor);
 
@@ -381,7 +344,7 @@ mod tests {
             .with_resource(Resource::builder_empty().build())
             .with_simple_exporter(exporter.clone())
             .build();
-        let processor = LogEventProcessor::new(provider.clone(), RedactionEngine::builder().build(), None);
+        let processor = LogEventProcessor::new(provider.clone(), RedactionEngine::builder().build());
 
         drop(processor);
 
@@ -410,7 +373,7 @@ mod tests {
         let provider = SdkLoggerProvider::builder()
             .with_batch_exporter(InMemoryLogExporter::default())
             .build();
-        let processor = LogEventProcessor::new(provider.clone(), RedactionEngine::builder().build(), None);
+        let processor = LogEventProcessor::new(provider.clone(), RedactionEngine::builder().build());
         assert!(format!("{processor:?}").contains("LogEventProcessor"));
 
         // Stopping the worker makes subsequent flushes fail without a custom exporter.

@@ -302,7 +302,7 @@ fn borrowed_classified_fields() {
 /// Telemetry emitted while an event's fields are being built must still reach
 /// its own sink.
 ///
-/// The reentrancy guard exists to stop a sampler or processor re-entering the
+/// The reentrancy guard exists to stop a processor re-entering the
 /// pipeline. A field initializer is ordinary user code that may call a helper
 /// which emits telemetry of its own, so the guard is released while the event
 /// is built -- holding it would silently drop that helper's events, even when
