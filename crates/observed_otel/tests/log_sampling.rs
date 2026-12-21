@@ -20,7 +20,7 @@ use observed::processing::{EventProcessor, EventView};
 use observed::{Enrichment, FlushError, Sink, emit, event};
 use observed_destination_core::{DestinationResult, LogDestination};
 use observed_otel::sampling::{LogSampler, LogSamplingContext, SamplingBatch};
-use observed_otel::{LogDestinationExt, RedactionPolicy, builder, processor_builder};
+use observed_otel::{RedactionPolicy, builder, processor_builder};
 use opentelemetry::baggage::BaggageExt;
 use opentelemetry::logs::{AnyValue, LogRecord, Severity};
 use opentelemetry::trace::{SpanContext, TraceContextExt, TraceState};
@@ -288,7 +288,8 @@ fn continued_log_preserves_otel_context() {
     });
     let sink = builder()
         .resource(Resource::builder_empty().build())
-        .log(probe.clone().with_sampler(sampler))
+        .log(probe.clone())
+        .log_sampler(sampler)
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -344,15 +345,17 @@ impl LogSampler for Discard {
     miri,
     ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
-fn empty_log_batch_discards_one_destination() {
+fn empty_log_batch_discards_logs_for_sampled_sink() {
     let sampled = LogProbe::default();
     let unsampled = LogProbe::default();
-    let sink = builder()
-        .log(sampled.clone().with_sampler(Discard))
-        .log(unsampled.clone())
+    let sampled_sink = builder()
+        .log(sampled.clone())
+        .log_sampler(Discard)
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
+    let unsampled_sink = builder().log(unsampled.clone()).clock(SimpleClock::new_frozen()).build().unwrap();
+    let sink = Sink::composite([sampled_sink, unsampled_sink]);
 
     emit!(sink, Message { value: 42 });
 
@@ -373,10 +376,11 @@ fn log_sampler_receives_complete_record_before_processors() {
     let captured = Arc::clone(&sampled);
     let event_time = SystemTime::UNIX_EPOCH + Duration::from_secs(42);
     let sink = builder()
-        .log(probe.clone().with_sampler(SampleFn(move |log: LogSamplingContext| {
+        .log(probe.clone())
+        .log_sampler(SampleFn(move |log: LogSamplingContext| {
             captured.lock().push(log.record().clone());
             SamplingBatch::one(log)
-        })))
+        }))
         .clock(SimpleClock::new_frozen_at(event_time))
         .build()
         .unwrap();
@@ -421,7 +425,8 @@ fn saved_log_preserves_context_across_suppression_changes() {
     });
     let probe = LogProbe::default();
     let processor = processor_builder()
-        .log(probe.clone().with_sampler(sampler))
+        .log(probe.clone())
+        .log_sampler(sampler)
         .build()
         .unwrap()
         .pop()
@@ -491,12 +496,14 @@ fn many_log_batch_preserves_contexts_across_threads() {
             SamplingBatch::many(mem::take(&mut *pending))
         }
     });
-    let sink = builder()
-        .log(sampled.clone().with_sampler(policy))
-        .log(unsampled.clone())
+    let sampled_sink = builder()
+        .log(sampled.clone())
+        .log_sampler(policy)
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
+    let unsampled_sink = builder().log(unsampled.clone()).clock(SimpleClock::new_frozen()).build().unwrap();
+    let sink = Sink::composite([sampled_sink, unsampled_sink]);
 
     for (value, request) in [(10, "first"), (20, "second"), (30, "third")] {
         thread::scope(|scope| {
@@ -526,20 +533,18 @@ fn many_log_batch_preserves_contexts_across_threads() {
     miri,
     ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
-fn destination_sampler_replacement_reaches_both_builders() {
+fn log_sampler_replacement_reaches_both_builders() {
     for processors_only in [false, true] {
         let probe = LogProbe::default();
-        let destination = probe
-            .clone()
-            .extend_resource(Resource::builder_empty().build())
-            .with_sampler(Discard)
-            .extend_redaction(RedactionPolicy::new())
-            .with_sampler(SampleFn(SamplingBatch::one));
         let sink = if processors_only {
             Sink::builder("sampling.processors")
                 .processors(
                     processor_builder()
-                        .log(destination)
+                        .resource(Resource::builder_empty().build())
+                        .redaction(RedactionPolicy::new())
+                        .log(probe.clone())
+                        .log_sampler(Discard)
+                        .log_sampler(SampleFn(SamplingBatch::one))
                         .build()
                         .unwrap()
                         .into_iter()
@@ -549,7 +554,15 @@ fn destination_sampler_replacement_reaches_both_builders() {
                 .clock(SimpleClock::new_frozen())
                 .build()
         } else {
-            builder().log(destination).clock(SimpleClock::new_frozen()).build().unwrap()
+            builder()
+                .resource(Resource::builder_empty().build())
+                .redaction(RedactionPolicy::new())
+                .log(probe.clone())
+                .log_sampler(Discard)
+                .log_sampler(SampleFn(SamplingBatch::one))
+                .clock(SimpleClock::new_frozen())
+                .build()
+                .unwrap()
         };
 
         emit!(sink, Message { value: 42 });
@@ -577,19 +590,22 @@ fn log_sampler_receives_complete_redacted_record() {
         })
     };
     let baseline = LogProbe::default();
-    let overlay = LogProbe::default();
-    let sink = builder()
+    let custom = LogProbe::default();
+    let baseline_sink = builder()
         .redaction(RedactionPolicy::new().class(PRIVATE, FixedRedactor("baseline")))
-        .log(baseline.clone().with_sampler(sampler("baseline")))
-        .log(
-            overlay
-                .clone()
-                .extend_redaction(RedactionPolicy::new().class(PRIVATE, FixedRedactor("overlay")))
-                .with_sampler(sampler("overlay")),
-        )
+        .log(baseline.clone())
+        .log_sampler(sampler("baseline"))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
+    let custom_sink = builder()
+        .redaction(RedactionPolicy::new().class(PRIVATE, FixedRedactor("custom")))
+        .log(custom.clone())
+        .log_sampler(sampler("custom"))
+        .clock(SimpleClock::new_frozen())
+        .build()
+        .unwrap();
+    let sink = Sink::composite([baseline_sink, custom_sink]);
     let secret = String::from("borrowed private value");
 
     (|| {
@@ -600,7 +616,7 @@ fn log_sampler_receives_complete_redacted_record() {
             }
         );
         assert!(baseline.observations.lock().is_empty());
-        assert!(overlay.observations.lock().is_empty());
+        assert!(custom.observations.lock().is_empty());
         emit!(
             sink,
             SecretMessage {
@@ -616,7 +632,7 @@ fn log_sampler_receives_complete_redacted_record() {
     )();
     drop(secret);
 
-    for (probe, expected) in [(baseline, "baseline"), (overlay, "overlay")] {
+    for (probe, expected) in [(baseline, "baseline"), (custom, "custom")] {
         let observations = probe.observations.lock();
         assert_eq!(observations.len(), 1);
         for key in ["secret", "enrichment"] {
@@ -629,7 +645,8 @@ fn log_sampler_receives_complete_redacted_record() {
 fn sink_drop_discards_saved_records_before_provider_shutdown() {
     let probe = LogProbe::default();
     let sink = builder()
-        .log(probe.clone().with_sampler(SaveUntilFlush::new(&probe)))
+        .log(probe.clone())
+        .log_sampler(SaveUntilFlush::new(&probe))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -650,10 +667,11 @@ fn saved_record_does_not_keep_provider_alive() {
     let sampler_saved = Arc::clone(&saved);
     let probe = LogProbe::default();
     let sink = builder()
-        .log(probe.clone().with_sampler(SampleFn(move |log: LogSamplingContext| {
+        .log(probe.clone())
+        .log_sampler(SampleFn(move |log: LogSamplingContext| {
             *sampler_saved.lock() = Some(log);
             SamplingBatch::empty()
-        })))
+        }))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -676,7 +694,8 @@ fn late_log_sampling_does_not_change_metric_delivery() {
     let logs = LogProbe::default();
     let metrics = InMemoryMetricExporter::default();
     let sink = builder()
-        .log(logs.clone().with_sampler(Discard))
+        .log(logs.clone())
+        .log_sampler(Discard)
         .metric(FlushedMetrics(metrics.clone()))
         .clock(SimpleClock::new_frozen())
         .build()
@@ -710,7 +729,8 @@ fn late_log_sampling_does_not_change_metric_delivery() {
 fn processor_mutation_reaches_later_processor() {
     let probe = LogProbe::default();
     let sink = builder()
-        .log(TaggingDestination(probe.clone()).with_sampler(SampleFn(SamplingBatch::one)))
+        .log(TaggingDestination(probe.clone()))
+        .log_sampler(SampleFn(SamplingBatch::one))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -731,7 +751,8 @@ fn processor_mutation_reaches_later_processor() {
 fn flush_sends_saved_records_in_order() {
     let probe = LogProbe::default();
     let sink = builder()
-        .log(probe.clone().with_sampler(SaveUntilFlush::new(&probe)))
+        .log(probe.clone())
+        .log_sampler(SaveUntilFlush::new(&probe))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -771,7 +792,8 @@ fn flush_sends_saved_records_in_order() {
 fn flush_with_suppressed_telemetry_sends_saved_records() {
     let probe = LogProbe::default();
     let sink = builder()
-        .log(probe.clone().with_sampler(SaveUntilFlush::new(&probe)))
+        .log(probe.clone())
+        .log_sampler(SaveUntilFlush::new(&probe))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -794,7 +816,8 @@ fn flush_with_suppressed_telemetry_sends_saved_records() {
 fn flush_with_no_saved_records_flushes_provider() {
     let probe = LogProbe::default();
     let sink = builder()
-        .log(probe.clone().with_sampler(SaveUntilFlush::new(&probe)))
+        .log(probe.clone())
+        .log_sampler(SaveUntilFlush::new(&probe))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -815,7 +838,8 @@ fn flush_sends_saved_records_before_returning_provider_error() {
         ..LogProbe::default()
     };
     let sink = builder()
-        .log(probe.clone().with_sampler(SaveUntilFlush::new(&probe)))
+        .log(probe.clone())
+        .log_sampler(SaveUntilFlush::new(&probe))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -866,7 +890,8 @@ fn sample_runs_while_sampler_flush_runs() {
         resume_receiver: Mutex::<_>::new(Some(resume_receiver)),
     };
     let sink = builder()
-        .log(probe.clone().with_sampler(sampler))
+        .log(probe.clone())
+        .log_sampler(sampler)
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();

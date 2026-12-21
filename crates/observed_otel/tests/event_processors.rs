@@ -728,7 +728,7 @@ fn metric_only_fields_and_enrichments_are_excluded_from_logs() {
     );
 }
 
-/// `metric_dest.with_scope(InstrumentationScope)` flows through to the
+/// `builder.metric_scope(InstrumentationScope)` flows through to the
 /// `OTel` meter, surfacing on exported metrics' `InstrumentationScope`.
 #[test]
 #[cfg_attr(
@@ -736,8 +736,6 @@ fn metric_only_fields_and_enrichments_are_excluded_from_logs() {
     ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn metric_with_scope_propagates_to_meter() {
-    use observed_otel::MetricDestinationExt;
-
     let exporter = InMemoryMetricExporter::default();
     let exporter_clone = exporter.clone();
 
@@ -746,7 +744,8 @@ fn metric_with_scope_propagates_to_meter() {
         .build();
 
     let sink = observed_otel::builder()
-        .metric(FlushedMetrics(exporter).with_scope(scope))
+        .metric(FlushedMetrics(exporter))
+        .metric_scope(scope)
         .clock(tick::SimpleClock::new_frozen())
         .build()
         .expect("build");
@@ -766,21 +765,19 @@ fn metric_with_scope_propagates_to_meter() {
     );
 }
 
-/// `metric_dest.with_scope("name")` accepts a string via
-/// [`IntoInstrumentationScope`] and produces a meter scope with just the
-/// given name.
+/// `builder.metric_scope("name")` accepts a string via
+/// [`IntoInstrumentationScope`] and a later call replaces the earlier scope.
 #[test]
 #[cfg_attr(
     miri,
     ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn metric_with_scope_accepts_string_name() {
-    use observed_otel::MetricDestinationExt;
-
     let exporter = InMemoryMetricExporter::default();
-    let destination = FlushedMetrics(exporter.clone()).with_scope("original.library");
     let sink = observed_otel::builder()
-        .metric(destination.with_scope("name.only.library"))
+        .metric(FlushedMetrics(exporter.clone()))
+        .metric_scope("original.library")
+        .metric_scope("name.only.library")
         .clock(tick::SimpleClock::new_frozen())
         .build()
         .expect("build");

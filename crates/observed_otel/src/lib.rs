@@ -96,13 +96,13 @@
 //! Log sampling lets your application choose which log records to send. For
 //! example, you can keep error logs while sending fewer routine progress logs.
 //!
-//! Implement [`sampling::LogSampler`] and attach it per log destination with
-//! [`LogDestinationExt::with_sampler`]. Your sampler receives enriched and
-//! redacted log records.
+//! Implement [`sampling::LogSampler`] and attach it to the sink with
+//! [`Builder::log_sampler`] (or [`ProcessorBuilder::log_sampler`]). Your
+//! sampler receives enriched and redacted log records.
 //!
-//! Return records in a [`sampling::SamplingBatch`] to send them to that
-//! destination. Return an empty batch to send nothing. A sampler can also save
-//! records and return them on a later call.
+//! Return records in a [`sampling::SamplingBatch`] to send them to the
+//! sink's log destinations. Return an empty batch to send nothing. A sampler
+//! can also save records and return them on a later call.
 //!
 //! Each log keeps the OpenTelemetry context captured before sampling; later
 //! delivery uses that context rather than the caller's. See
@@ -112,8 +112,6 @@
 //! [`sampling::LogSampler::flush`] returns. See that method for flush and drop rules.
 
 mod builder;
-mod destination_ext;
-mod destination_overlay;
 mod inst_scope_helpers;
 mod instrument_cache;
 mod log_event_processor;
@@ -123,9 +121,7 @@ mod redaction_policy;
 
 pub mod sampling;
 
-pub use builder::{Builder, builder};
-pub use destination_ext::{LogDestinationExt, MetricDestinationExt};
-pub use destination_overlay::DestinationOverlay;
+pub use builder::{Builder, SinkWithProviders, builder};
 pub use inst_scope_helpers::IntoInstrumentationScope;
 pub use log_event_processor::LogEventProcessor;
 pub use metric_event_processor::MetricEventProcessor;
