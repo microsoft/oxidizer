@@ -996,6 +996,48 @@ fn rio_honors_custom_recv_pool_on_tcp_and_udp() {
 
 #[cfg(windows)]
 #[test]
+fn rio_single_rx_slot_read_exactly_larger_than_pool_does_not_deadlock() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            configure(&cx, IoConfig::new().net(NetBackend::Rio).rx_slab_pool(65536, 1)).unwrap();
+
+            let mut listener = TcpListener::bind(&cx, localhost_any()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let payload: Vec<u8> = (0..131_072_usize).map(|i| u8::try_from((i * 31) % 251).unwrap()).collect();
+            let expected = payload.clone();
+
+            let server = cx.scheduler().spawn(move |_| async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                s.write(BytesBuf::from_slice(&payload).into_view()).await.unwrap();
+                s.write(BytesView::from_static(b"tail-while-held")).await.unwrap();
+                s.shutdown().await.unwrap();
+            });
+
+            let mut client = TcpStream::connect(&cx, addr).await.unwrap();
+            // Retains the single 64 KiB RX slot in `read_exactly`'s accumulating buffer;
+            // subsequent reads must stage through the kernel-only RX pool without deadlocking.
+            let got = client.read_exactly(expected.len()).await.unwrap();
+            assert_eq!(got.to_vec(), expected);
+
+            // While `got` still holds the sole RX slot, reading into an unregistered Global
+            // buffer must also complete via the kernel-only RX staging pool.
+            let mut tail = BytesBuf::with_capacity(64);
+            while tail.len() < b"tail-while-held".len() {
+                let (n, buf) = client.read_at_most_into(b"tail-while-held".len() - tail.len(), tail).await.unwrap();
+                tail = buf;
+                assert!(n > 0);
+            }
+            assert_eq!(tail.into_view().to_vec(), b"tail-while-held");
+            drop(got);
+            server.await.unwrap();
+        })
+        .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
 fn rio_single_tx_slot_handles_large_unregistered_write() {
     let runtime = Runtime::builder().build().unwrap();
     runtime

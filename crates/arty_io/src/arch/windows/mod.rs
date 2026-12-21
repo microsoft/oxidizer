@@ -198,12 +198,20 @@ pub(crate) struct RioEngine {
     staging_base: usize,
     staging_end: usize,
     staging_buf_id: RIO_BUFFERID,
+    rx_staging_base: usize,
+    rx_staging_end: usize,
+    rx_staging_buf_id: RIO_BUFFERID,
     pub(crate) recv_pool: RecvPool,
     pub(crate) tx_staging_pool: RecvPool,
-    /// Private kernel-only staging pool never exposed to user `tx_allocator()`.
+    /// Private kernel-only TX staging pool never exposed to user `tx_allocator()`.
     /// Slots are held strictly for in-flight `RIOSend`s, so awaiting a slot here
     /// is guaranteed deadlock-free even if user code holds 100% of `tx_pool`.
     private_staging_pool: RecvPool,
+    /// Private kernel-only RX staging pool never exposed to caller `BytesBuf`/`BytesView`s.
+    /// Slots are held strictly for in-flight fallback `RIOReceive`s in `read_at_most_into`
+    /// and copied into the caller's destination buffer before returning, so `read_exactly`
+    /// and `read_at_most_into` cannot self-deadlock when the caller holds 100% of `rx_pool`.
+    private_rx_staging_pool: RecvPool,
     pub(crate) registry: Arc<SlabRegistry<RIO_BUFFERID>>,
     register_lock: Mutex<()>,
     pub(crate) stats: RioStatsAtomic,
@@ -254,6 +262,9 @@ impl RioEngine {
         let staging_slots = tx_pool.slot_count().clamp(1, 16);
         let staging_slab = PinnedSlabPool::new(tx_pool.slot_size(), staging_slots)?;
         let staging_buf_id = register_region_with_fns(&fns, staging_slab.region())?;
+        let rx_staging_slots = rx_pool.slot_count().clamp(1, 16);
+        let rx_staging_slab = PinnedSlabPool::new(rx_pool.slot_size(), rx_staging_slots)?;
+        let rx_staging_buf_id = register_region_with_fns(&fns, rx_staging_slab.region())?;
 
         // SAFETY: `OVERLAPPED` is valid when zeroed; pinned for the lifetime of `RIO_CQ`.
         let notify_overlapped = Box::pin(unsafe { std::mem::zeroed::<OVERLAPPED>() });
@@ -287,6 +298,9 @@ impl RioEngine {
         let _ = registry
             .register_pool(&staging_slab, staging_buf_id)
             .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
+        let _ = registry
+            .register_pool(&rx_staging_slab, rx_staging_buf_id)
+            .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
 
         let rx_base = rx_pool.base().as_ptr().addr();
         let rx_end = rx_base + rx_pool.region().len();
@@ -294,8 +308,11 @@ impl RioEngine {
         let tx_end = tx_base + tx_pool.region().len();
         let staging_base = staging_slab.base().as_ptr().addr();
         let staging_end = staging_base + staging_slab.region().len();
+        let rx_staging_base = rx_staging_slab.base().as_ptr().addr();
+        let rx_staging_end = rx_staging_base + rx_staging_slab.region().len();
         let tx_staging_pool = RecvPool::new(tx_pool.clone());
         let private_staging_pool = RecvPool::new(staging_slab);
+        let private_rx_staging_pool = RecvPool::new(rx_staging_slab);
         Ok(Arc::new(Self {
             fns,
             cq_lock: Mutex::new(CqState {
@@ -315,9 +332,13 @@ impl RioEngine {
             staging_base,
             staging_end,
             staging_buf_id,
+            rx_staging_base,
+            rx_staging_end,
+            rx_staging_buf_id,
             recv_pool,
             tx_staging_pool,
             private_staging_pool,
+            private_rx_staging_pool,
             registry,
             register_lock: Mutex::new(()),
             stats: RioStatsAtomic::default(),
@@ -360,8 +381,8 @@ impl RioEngine {
         register_region_with_fns(&self.fns, region)
     }
 
-    /// Direct O(1) `RIO_BUF` lookup for a freshly popped receive slot (falls back to
-    /// `SlabRegistry` only for custom user-supplied `RecvPool`s).
+    /// Direct O(1) `RIO_BUF` lookup for a freshly popped receive or RX staging slot
+    /// (falls back to `SlabRegistry` only for custom user-supplied `RecvPool`s).
     #[inline]
     pub(crate) fn rio_buf_for_rx_slot(&self, ptr: *const u8, len: usize) -> io::Result<RIO_BUF> {
         let addr = ptr.addr();
@@ -370,6 +391,13 @@ impl RioEngine {
                 BufferId: self.rx_buf_id,
                 Offset: u32::try_from(addr - self.rx_base).expect("slab offset fits u32"),
                 Length: u32::try_from(len).expect("recv len fits u32"),
+            });
+        }
+        if addr >= self.rx_staging_base && addr.checked_add(len).is_some_and(|end| end <= self.rx_staging_end) {
+            return Ok(RIO_BUF {
+                BufferId: self.rx_staging_buf_id,
+                Offset: u32::try_from(addr - self.rx_staging_base).expect("rx staging offset fits u32"),
+                Length: u32::try_from(len).expect("rx staging len fits u32"),
             });
         }
         let m = self
@@ -381,6 +409,34 @@ impl RioEngine {
             Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
             Length: u32::try_from(len).expect("recv len fits u32"),
         })
+    }
+
+    #[inline]
+    pub(crate) fn try_acquire_rx_staging_buf(&self, recv_pool: &RecvPool) -> Option<BytesBuf> {
+        recv_pool
+            .try_acquire_buf()
+            .or_else(|| self.private_rx_staging_pool.try_acquire_buf())
+    }
+
+    pub(crate) async fn acquire_rx_staging_buf_async(&self, recv_pool: &RecvPool) -> BytesBuf {
+        if let Some(buf) = self.try_acquire_rx_staging_buf(recv_pool) {
+            return buf;
+        }
+        // Wake as soon as either `recv_pool` or the kernel-only `private_rx_staging_pool`
+        // frees a slot; because `private_rx_staging_pool` is never exposed to callers,
+        // user-held `rx_pool` slots (e.g. inside `ReadExt::read_exactly`) cannot self-deadlock.
+        std::future::poll_fn(|cx| {
+            if let Some(buf) = self.try_acquire_rx_staging_buf(recv_pool) {
+                return std::task::Poll::Ready(buf);
+            }
+            recv_pool.pool().register_waiter(cx.waker());
+            self.private_rx_staging_pool.pool().register_waiter(cx.waker());
+            if let Some(buf) = self.try_acquire_rx_staging_buf(recv_pool) {
+                return std::task::Poll::Ready(buf);
+            }
+            std::task::Poll::Pending
+        })
+        .await
     }
 
     /// Direct O(1) `RIO_BUF` construction for a freshly popped slot from either
@@ -467,10 +523,11 @@ impl RioEngine {
         &self,
         buf: &mut BytesBuf<A>,
         max_len: usize,
-    ) -> io::Result<(RIO_BUF, MemoryGuard, BorrowedLocks)> {
-        let want = max_len.min(self.rx_pool.slot_size());
+        recv_pool: &PinnedSlabPool,
+    ) -> Option<(RIO_BUF, MemoryGuard, BorrowedLocks)> {
+        let want = max_len.min(recv_pool.slot_size());
         if buf.remaining_capacity() == 0 {
-            buf.reserve_in(want, &self.rx_pool);
+            buf.reserve_in(want, recv_pool);
         }
         let (ptr, cap) = {
             let unfilled = buf.first_unfilled_slice();
@@ -484,13 +541,10 @@ impl RioEngine {
                     Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
                     Length: u32::try_from(cap).expect("recv len fits u32"),
                 };
-                return Ok((rio_buf, buf.extend_lifetime(), locks));
+                return Some((rio_buf, buf.extend_lifetime(), locks));
             }
         }
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "pre-allocated unregistered BytesBuf passed to direct prepare_recv_buf",
-        ))
+        None
     }
 
     /// Non-blocking user-space `RIODequeueCompletion` drain without touching `RIONotify`.

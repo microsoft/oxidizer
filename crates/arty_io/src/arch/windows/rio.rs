@@ -653,14 +653,11 @@ fn submit_rio_recv_buf<'a, A: Allocator + Clone + Send + 'static>(
     inner: &'a RioSocketInner,
     buf: &mut BytesBuf<A>,
     max_len: usize,
-) -> io::Result<RioBorrowOpFuture<'a>> {
+) -> io::Result<Option<RioBorrowOpFuture<'a>>> {
     inner.rio.try_begin_op()?;
-    let (rio_buf, guard, locks) = match inner.rio.prepare_recv_buf(buf, max_len) {
-        Ok(prepared) => prepared,
-        Err(err) => {
-            inner.rio.end_op();
-            return Err(err);
-        }
+    let Some((rio_buf, guard, locks)) = inner.rio.prepare_recv_buf(buf, max_len, inner.recv_pool.pool()) else {
+        inner.rio.end_op();
+        return Ok(None);
     };
     let Some(recv_fn) = inner.rio.fns.0.RIOReceive else {
         inner.rio.end_op();
@@ -671,6 +668,35 @@ fn submit_rio_recv_buf<'a, A: Allocator + Clone + Send + 'static>(
     let ok = {
         let rq = inner.rq.lock();
         // SAFETY: `rio_buf` references a registered, exclusively locked slot pinned by `guard`.
+        unsafe { recv_fn(*rq, &raw const rio_buf, 1, 0, ctx_ptr) }
+    };
+    if ok == 0 {
+        let err = io::Error::last_os_error();
+        // SAFETY: Submission rejected; sole owner recycles `op`.
+        unsafe {
+            RioOpState::recycle_sole_owner(op);
+        }
+        inner.rio.end_op();
+        return Err(err);
+    }
+    Ok(Some(RioBorrowOpFuture::new(op, &inner.rio)))
+}
+
+fn submit_rio_recv_exclusive_slot<'a>(inner: &'a RioSocketInner, buf: &mut BytesBuf, max_len: usize) -> io::Result<RioBorrowOpFuture<'a>> {
+    let (ptr, cap) = {
+        let unfilled = buf.first_unfilled_slice();
+        (unfilled.as_ptr().cast::<u8>(), unfilled.len().min(max_len))
+    };
+    let rio_buf = inner.rio.rio_buf_for_rx_slot(ptr, cap)?;
+    let recv_fn = inner.rio.fns.0.RIOReceive.ok_or_else(|| io::Error::other("RIOReceive missing"))?;
+    inner.rio.try_begin_op()?;
+    // Freshly popped from `recv_pool` or `private_rx_staging_pool` exclusively for this op;
+    // skip redundant atomic slot lock.
+    let op = RioOpState::acquire(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty);
+    let ctx_ptr = op.as_ptr().cast::<c_void>();
+    let ok = {
+        let rq = inner.rq.lock();
+        // SAFETY: `rio_buf` references an exclusively owned registered slot pinned by `op`.
         unsafe { recv_fn(*rq, &raw const rio_buf, 1, 0, ctx_ptr) }
     };
     if ok == 0 {
@@ -693,22 +719,18 @@ async fn read_at_most_impl<A: Allocator + Clone + Send + 'static>(
     if len == 0 {
         return Ok((0, into));
     }
-    match submit_rio_recv_buf(inner, &mut into, len) {
-        Ok(fut) => {
-            let n = fut.await? as usize;
-            // SAFETY: Kernel initialized `n` bytes in `into`.
-            unsafe {
-                into.advance(n);
-            }
-            return Ok((n, into));
+    if let Some(fut) = submit_rio_recv_buf(inner, &mut into, len)? {
+        let n = fut.await? as usize;
+        // SAFETY: Kernel initialized `n` bytes in `into`.
+        unsafe {
+            into.advance(n);
         }
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => return Err(err),
-        Err(_) => {}
+        return Ok((n, into));
     }
 
-    let mut staging = inner.recv_pool.acquire_buf_async().await;
+    let mut staging = inner.rio.acquire_rx_staging_buf_async(&inner.recv_pool).await;
     let want = len.min(staging.remaining_capacity());
-    let fut = submit_rio_recv_buf(inner, &mut staging, want)?;
+    let fut = submit_rio_recv_exclusive_slot(inner, &mut staging, want)?;
     let n = fut.await? as usize;
     // SAFETY: Kernel initialized `n` bytes in `staging`.
     unsafe {
@@ -725,37 +747,14 @@ async fn read_more_impl<A: Allocator + Clone + Send + 'static>(
     inner: &RioSocketInner,
     into: BytesBuf<A>,
 ) -> io::Result<(usize, BytesBuf<A>)> {
-    let want = inner.rio.rx_pool.slot_size();
+    let want = inner.recv_pool.slot_size();
     read_at_most_impl(inner, want, into).await
 }
 
 async fn read_any_impl(inner: &RioSocketInner) -> io::Result<BytesBuf> {
     let mut buf = inner.recv_pool.acquire_buf_async().await;
-    let (ptr, cap) = {
-        let unfilled = buf.first_unfilled_slice();
-        (unfilled.as_ptr().cast::<u8>(), unfilled.len())
-    };
-    let rio_buf = inner.rio.rio_buf_for_rx_slot(ptr, cap)?;
-    let recv_fn = inner.rio.fns.0.RIOReceive.ok_or_else(|| io::Error::other("RIOReceive missing"))?;
-    inner.rio.try_begin_op()?;
-    // Freshly popped from `recv_pool` exclusively for this op; skip redundant atomic slot lock.
-    let op = RioOpState::acquire(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty);
-    let ctx_ptr = op.as_ptr().cast::<c_void>();
-    let ok = {
-        let rq = inner.rq.lock();
-        // SAFETY: `rio_buf` references an exclusively owned registered slot pinned by `op`.
-        unsafe { recv_fn(*rq, &raw const rio_buf, 1, 0, ctx_ptr) }
-    };
-    if ok == 0 {
-        let err = io::Error::last_os_error();
-        // SAFETY: Submission rejected; sole owner recycles `op`.
-        unsafe {
-            RioOpState::recycle_sole_owner(op);
-        }
-        inner.rio.end_op();
-        return Err(err);
-    }
-    let n = RioBorrowOpFuture::new(op, &inner.rio).await? as usize;
+    let cap = buf.remaining_capacity();
+    let n = submit_rio_recv_exclusive_slot(inner, &mut buf, cap)?.await? as usize;
     // SAFETY: Kernel initialized `n` bytes in `buf`.
     unsafe {
         buf.advance(n);
@@ -1086,7 +1085,10 @@ impl RioUdpSocket {
 
     fn post_recv_slot_with_buf(&mut self, addr_slot: usize, mut buf: BytesBuf) -> io::Result<()> {
         let cap = buf.remaining_capacity();
-        let (data_rio, guard, locks) = self.rio.prepare_recv_buf(&mut buf, cap)?;
+        let (data_rio, guard, locks) = self
+            .rio
+            .prepare_recv_buf(&mut buf, cap, self.recv_pool.pool())
+            .ok_or_else(|| io::Error::other("fresh RecvPool slot missing from RIO registry"))?;
         let addr_rio = RIO_BUF {
             BufferId: self.addr_buf_id,
             Offset: u32::try_from(addr_slot * UDP_ADDR_SLOT_STRIDE).expect("addr offset fits u32"),
