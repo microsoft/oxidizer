@@ -4,9 +4,11 @@
 //! I/O completion events across recording restarts.
 
 use std::cell::Cell;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Barrier, Mutex, MutexGuard, PoisonError};
+use std::thread;
 
-use seismograph::recorder::event::EventKind;
+use seismograph::recorder::event::{Event, EventKind};
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use seismograph::snapshot::SnapshotOptions;
 use seismograph_io::{BufferState, IoOutcome, IoResourceKind, Operation, Resource};
@@ -102,4 +104,50 @@ fn completion_after_restart_keeps_its_identity_without_a_retained_start() {
             ],
         )
     );
+}
+
+#[test]
+fn concurrent_first_recording_assigns_single_resource_identity() {
+    // This smallest concurrent worker set provides simultaneous initialization attempts while minimizing
+    // thread ring initialization and retirement work under Miri.
+    const THREADS: usize = 2;
+
+    let _recording = Recording::acquire();
+    seismograph::recorder(
+        Configuration::default()
+            .io(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(64)),
+    );
+    let resource = Arc::new(Resource::new(IoResourceKind::File));
+    let barrier = Arc::new(Barrier::new(THREADS));
+
+    thread::scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn({
+                let resource = Arc::clone(&resource);
+                let barrier = Arc::clone(&barrier);
+                move || {
+                    barrier.wait();
+                    Operation::read_started(&resource, 16, BufferState::none).finish_without_buffer(16, IoOutcome::Success);
+                }
+            });
+        }
+    });
+
+    let captured = seismograph::snapshot(SnapshotOptions::default()).unwrap();
+    let decoded = seismograph::snapshot::decode(captured.as_bytes()).unwrap();
+    let events = decoded.events.events.iter().filter_map(Event::io).collect::<Vec<_>>();
+    let resource_ids = events.iter().map(|event| event.resource_id).collect::<HashSet<_>>();
+    let operation_event_counts = events.iter().fold(HashMap::new(), |mut counts, event| {
+        *counts.entry(event.operation_id).or_insert(0_usize) += 1;
+        counts
+    });
+
+    // Each worker records one operation start and finish.
+    assert_eq!(events.len(), THREADS * 2);
+    // Every worker races to initialize the same shared resource identity.
+    assert_eq!(resource_ids.len(), 1);
+    // Every operation has one start event and one finish event.
+    assert_eq!(operation_event_counts.len(), THREADS);
+    assert!(operation_event_counts.values().all(|count| *count == 2));
 }
