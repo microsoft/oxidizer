@@ -1348,11 +1348,6 @@ fn lock_retired_rings(storage: &Mutex<RetiredRings>) -> std::sync::MutexGuard<'_
     storage.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-#[cfg(test)]
-fn retired_rings() -> std::sync::MutexGuard<'static, RetiredRings> {
-    lock_retired_rings(&RETIRED_RINGS)
-}
-
 fn register_retired_ring(storage: &Mutex<RetiredRings>, recorder: &'static ThreadRecorder, ring_bytes: usize) {
     // #[gamma::skip(call_result.default, tag = "equivalent", reason = "register_retired_ring_with_budget returns unit.")]
     register_retired_ring_with_budget(
@@ -3351,10 +3346,10 @@ mod tests {
         let _test = TEST_LOCK.lock().unwrap();
         configure(timeout_configuration());
         clear_buffers().unwrap();
-        let retired_table = Arc::new(Mutex::new(RetiredRings::empty()));
+        let retired_table = std::sync::Arc::new(Mutex::new(RetiredRings::empty()));
         let emit_classes = || {
             std::thread::spawn({
-                let retired_table = Arc::clone(&retired_table);
+                let retired_table = std::sync::Arc::clone(&retired_table);
                 move || {
                     for (class, kind) in ACTIVITY_CLASSES {
                         record(class, || Some(Record::object(kind, ObjectId::new(1))));
@@ -5043,11 +5038,11 @@ mod tests {
                 .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
         );
         let _initial = snapshot(crate::snapshot::EventBufferDisposition::Release);
-        let retired_table = Arc::new(Mutex::new(RetiredRings::empty()));
+        let retired_table = std::sync::Arc::new(Mutex::new(RetiredRings::empty()));
 
         let recorders = [1, 2].map(|object_id| {
             std::thread::spawn({
-                let retired_table = Arc::clone(&retired_table);
+                let retired_table = std::sync::Arc::clone(&retired_table);
                 move || {
                     record(EventClass::ArcDereference, || {
                         Some(Record::object(EventKind::ArcDeref, ObjectId::new(object_id)))
