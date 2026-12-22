@@ -39,14 +39,8 @@ pub(crate) const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 /// a flush request.
 pub(crate) const DEFAULT_FLUSH_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 
-// Native coverage retains the production batch bound.
-#[cfg(not(miri))]
+// Limits each ready-log drain so control messages and flush deadlines remain responsive.
 const MAX_LOG_DRAIN_PER_TICK: usize = 256;
-
-// Miri needs enough records to preserve the batch and trailing-record transitions
-// without repeatedly constructing SDK records for an otherwise identical case.
-#[cfg(miri)]
-const MAX_LOG_DRAIN_PER_TICK: usize = 2;
 
 /// The automatic flush interval must be nonzero.
 #[ohno::error]
@@ -1381,13 +1375,15 @@ mod tests {
 
     #[test]
     fn drain_ready_logs_stops_at_configured_batch_size() {
+        // Miri uses a small batch to preserve the boundary transition without repeatedly formatting SDK records.
+        let batch_size = if cfg!(miri) { 2 } else { MAX_LOG_DRAIN_PER_TICK };
         let (log_tx, log_rx) = unbounded();
-        for _ in 0..=MAX_LOG_DRAIN_PER_TICK {
+        for _ in 0..=batch_size {
             log_tx.send(queued_log("hello")).unwrap();
         }
 
         let mut worker = worker_with_writer(Box::new(Vec::new()), log_rx);
-        worker.drain_ready_logs(MAX_LOG_DRAIN_PER_TICK);
+        worker.drain_ready_logs(batch_size);
 
         assert_eq!(worker.log_rx.len(), 1);
     }
