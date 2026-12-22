@@ -182,7 +182,7 @@ struct RingGuard {
     ring: HioRing,
     fns: IoRingFns,
     closed: bool,
-    in_flight: std::collections::HashSet<usize>,
+    in_flight: std::collections::HashMap<usize, NonNull<IoRingOpState>>,
 }
 
 // SAFETY: Access to `HioRing` is serialized under `Mutex<RingGuard>`.
@@ -198,11 +198,8 @@ impl Drop for RingGuard {
             }
         }
         // Retire any remaining kernel-referenced operations after `CloseIoRing`.
-        for addr in self.in_flight.drain() {
-            let op_ptr: *mut IoRingOpState = ptr::with_exposed_provenance_mut(addr);
+        for (_, op) in self.in_flight.drain() {
             // SAFETY: Every entry in `in_flight` holds one live kernel ref on `IoRingOpState`.
-            let op = unsafe { NonNull::new_unchecked(op_ptr) };
-            // SAFETY: Kernel ref keeps `op` valid through `complete`.
             let op_ref = unsafe { &*op.as_ptr() };
             op_ref.complete(Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
@@ -288,12 +285,47 @@ thread_local! {
     static IORING_OP_POOL: RefCell<PooledBoxes<IoRingOpState>> = const { RefCell::new(PooledBoxes(Vec::new())) };
 }
 
+struct OwnedFileHandle(HANDLE);
+
+// SAFETY: Win32 overlapped file `HANDLE` is `Send + Sync` and closed once on final `Arc` drop.
+unsafe impl Send for OwnedFileHandle {}
+// SAFETY: See `Send` impl above.
+unsafe impl Sync for OwnedFileHandle {}
+
+impl std::fmt::Debug for OwnedFileHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("OwnedFileHandle").field(&self.0).finish()
+    }
+}
+
+impl OwnedFileHandle {
+    #[inline]
+    fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for OwnedFileHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: Closing owned Win32 file handle once on final `Arc` drop after every
+            // queued or in-flight `IoRing` operation referencing it has completed or retired.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+type PoppedCqe = (IoRingCqe, Option<NonNull<IoRingOpState>>);
+
 struct IoRingOpState {
     state: AtomicU8,
     refs: AtomicU8,
     result: UnsafeCell<Option<io::Result<usize>>>,
     waker: UnsafeCell<Option<Waker>>,
     guard: UnsafeCell<Option<MemoryGuard>>,
+    file_handle: UnsafeCell<Option<Arc<OwnedFileHandle>>>,
 }
 
 // SAFETY: Synchronized via the 4-state `state` atomic protocol and 2-ref `refs` lifetime count.
@@ -303,7 +335,7 @@ unsafe impl Sync for IoRingOpState {}
 
 impl IoRingOpState {
     #[inline]
-    fn acquire(guard: MemoryGuard) -> NonNull<Self> {
+    fn acquire(guard: MemoryGuard, file_handle: Arc<OwnedFileHandle>) -> NonNull<Self> {
         let ptr = IORING_OP_POOL
             .try_with(|pool| pool.borrow_mut().0.pop())
             .ok()
@@ -315,6 +347,7 @@ impl IoRingOpState {
                     result: UnsafeCell::new(None),
                     waker: UnsafeCell::new(None),
                     guard: UnsafeCell::new(None),
+                    file_handle: UnsafeCell::new(None),
                 });
                 NonNull::from(Box::leak(boxed))
             });
@@ -322,11 +355,11 @@ impl IoRingOpState {
         // SAFETY: Sole owner after popping from TLS freelist (or fresh allocation).
         let state = unsafe { &mut *ptr.as_ptr() };
         *state.guard.get_mut() = Some(guard);
+        *state.file_handle.get_mut() = Some(file_handle);
         *state.result.get_mut() = None;
         *state.waker.get_mut() = None;
         state.state.store(IORING_EMPTY, Ordering::Relaxed);
         state.refs.store(2, Ordering::Release);
-        let _ = ptr.as_ptr().expose_provenance();
         ptr
     }
 
@@ -335,6 +368,7 @@ impl IoRingOpState {
         // SAFETY: Sole owner of `op`.
         let state = unsafe { &mut *op.as_ptr() };
         *state.guard.get_mut() = None;
+        *state.file_handle.get_mut() = None;
         *state.result.get_mut() = None;
         *state.waker.get_mut() = None;
         let recycled = IORING_OP_POOL
@@ -367,8 +401,11 @@ impl IoRingOpState {
 
     #[inline]
     fn complete(&self, result: io::Result<usize>) {
-        // SAFETY: Completion path holds exclusive ownership of `guard` and `result` until `IORING_COMPLETED`.
+        // SAFETY: Completion path holds exclusive ownership of `guard`, `file_handle`,
+        // and `result` until `IORING_COMPLETED`.
         unsafe { *self.guard.get() = None };
+        // SAFETY: See above.
+        unsafe { *self.file_handle.get() = None };
         // SAFETY: See above.
         unsafe { *self.result.get() = Some(result) };
         let prev = self.state.swap(IORING_COMPLETED, Ordering::AcqRel);
@@ -381,13 +418,14 @@ impl IoRingOpState {
     }
 }
 
+#[derive(Debug)]
 struct IoRingOpFuture {
     op: Option<NonNull<IoRingOpState>>,
     engine: Arc<IoRingEngine>,
-    file_handle: usize,
+    file_handle: Arc<OwnedFileHandle>,
 }
 
-// SAFETY: `IoRingOpState` is synchronized via atomic `state` + `refs`; `IoRingEngine` is `Send + Sync`.
+// SAFETY: `IoRingOpState` is synchronized via atomic `state` + `refs`; `IoRingEngine` and `OwnedFileHandle` are `Send + Sync`.
 unsafe impl Send for IoRingOpFuture {}
 
 impl Drop for IoRingOpFuture {
@@ -396,12 +434,9 @@ impl Drop for IoRingOpFuture {
             // SAFETY: `self.op` held one ref keeping `op_ptr` live until `release` below.
             let already_done = unsafe { (*op_ptr.as_ptr()).state.load(Ordering::Acquire) == IORING_COMPLETED };
             if !already_done {
-                self.engine.cancel_best_effort(
-                    ptr::with_exposed_provenance_mut(self.file_handle),
-                    op_ptr.as_ptr().expose_provenance(),
-                );
+                self.engine.cancel_best_effort(self.file_handle.raw(), op_ptr.as_ptr().addr());
             }
-            // SAFETY: Releasing caller's ref; kernel keeps its ref + `MemoryGuard` until the CQE arrives.
+            // SAFETY: Releasing caller's ref; kernel keeps its ref + `MemoryGuard` + `OwnedFileHandle` until the CQE arrives.
             unsafe {
                 IoRingOpState::release(op_ptr);
             }
@@ -538,7 +573,7 @@ impl IoRingEngine {
             ring,
             fns,
             closed: false,
-            in_flight: std::collections::HashSet::new(),
+            in_flight: std::collections::HashMap::new(),
         };
 
         let rx_count = rx_pool.slot_count();
@@ -638,7 +673,7 @@ impl IoRingEngine {
 
     /// Non-blocking opportunistic CQ drain used on `IoRingOpFuture::poll()` fast path.
     pub(crate) fn try_drain_cq(&self) -> bool {
-        let mut batch: [MaybeUninit<IoRingCqe>; 64] = [const { MaybeUninit::uninit() }; 64];
+        let mut batch: [MaybeUninit<PoppedCqe>; 64] = [const { MaybeUninit::uninit() }; 64];
         let count = {
             let Some(mut guard) = self.ring.try_lock() else {
                 return false;
@@ -647,7 +682,7 @@ impl IoRingEngine {
         };
         if count > 0 {
             // SAFETY: `pop_batch` initialized the first `count` entries.
-            let slice = unsafe { std::slice::from_raw_parts(batch.as_ptr().cast::<IoRingCqe>(), count) };
+            let slice = unsafe { std::slice::from_raw_parts(batch.as_ptr().cast::<PoppedCqe>(), count) };
             Self::dispatch_cqes(slice);
             true
         } else {
@@ -669,7 +704,7 @@ impl IoRingEngine {
 
     /// Drains all available CQEs after IOCP receives `IORING_CQ_KEY`.
     pub(crate) fn drain_cq(&self) -> bool {
-        let mut batch: [MaybeUninit<IoRingCqe>; 64] = [const { MaybeUninit::uninit() }; 64];
+        let mut batch: [MaybeUninit<PoppedCqe>; 64] = [const { MaybeUninit::uninit() }; 64];
         let mut woke_any = false;
         loop {
             let count = {
@@ -678,7 +713,7 @@ impl IoRingEngine {
             };
             if count > 0 {
                 // SAFETY: `pop_batch` initialized the first `count` entries.
-                let slice = unsafe { std::slice::from_raw_parts(batch.as_ptr().cast::<IoRingCqe>(), count) };
+                let slice = unsafe { std::slice::from_raw_parts(batch.as_ptr().cast::<PoppedCqe>(), count) };
                 if Self::dispatch_cqes(slice) {
                     woke_any = true;
                 }
@@ -690,15 +725,12 @@ impl IoRingEngine {
         woke_any
     }
 
-    fn dispatch_cqes(cqes: &[IoRingCqe]) -> bool {
+    fn dispatch_cqes(cqes: &[PoppedCqe]) -> bool {
         let mut woke_any = false;
-        for cqe in cqes {
-            if cqe.user_data == 0 {
+        for &(cqe, op) in cqes {
+            let Some(op) = op else {
                 continue;
-            }
-            let op_ptr: *mut IoRingOpState = ptr::with_exposed_provenance_mut(cqe.user_data);
-            // SAFETY: Every submitted read/write SQE passed a live `NonNull<IoRingOpState>` holding one kernel ref.
-            let op = unsafe { NonNull::new_unchecked(op_ptr) };
+            };
             let res = if cqe.result_code.cast_unsigned() == HRESULT_ERROR_HANDLE_EOF {
                 Ok(0)
             } else if cqe.result_code >= 0 {
@@ -706,7 +738,7 @@ impl IoRingEngine {
             } else {
                 Err(io::Error::from_raw_os_error(cqe.result_code))
             };
-            // SAFETY: Kernel ref keeps `op` valid through `complete`.
+            // SAFETY: Kernel ref removed from `in_flight` keeps `op` valid through `complete`.
             let op_ref = unsafe { &*op.as_ptr() };
             op_ref.complete(res);
             // SAFETY: Releasing kernel ref immediately after completion.
@@ -735,14 +767,14 @@ impl IoRingEngine {
 
     fn submit_read(
         self: &Arc<Self>,
-        handle: HANDLE,
+        handle: &Arc<OwnedFileHandle>,
         buf_ref: IoRingBufferRef,
         len: u32,
         offset: u64,
         guard: MemoryGuard,
     ) -> io::Result<IoRingOpFuture> {
         self.submit_op(handle, guard, |ring_guard, handle_ref, user_data| {
-            // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE
+            // SAFETY: Buffer and file handle stay pinned inside `op` until kernel delivers the CQE
             // or `CloseIoRing` tears down the ring.
             unsafe { (ring_guard.fns.build_read_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, user_data, 0) }
         })
@@ -750,14 +782,14 @@ impl IoRingEngine {
 
     fn submit_write(
         self: &Arc<Self>,
-        handle: HANDLE,
+        handle: &Arc<OwnedFileHandle>,
         buf_ref: IoRingBufferRef,
         len: u32,
         offset: u64,
         guard: MemoryGuard,
     ) -> io::Result<IoRingOpFuture> {
         self.submit_op(handle, guard, |ring_guard, handle_ref, user_data| {
-            // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE
+            // SAFETY: Buffer and file handle stay pinned inside `op` until kernel delivers the CQE
             // or `CloseIoRing` tears down the ring.
             unsafe { (ring_guard.fns.build_write_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, 0, user_data, 0) }
         })
@@ -765,7 +797,7 @@ impl IoRingEngine {
 
     fn submit_op(
         self: &Arc<Self>,
-        handle: HANDLE,
+        handle: &Arc<OwnedFileHandle>,
         guard: MemoryGuard,
         build_sqe: impl FnOnce(&RingGuard, IoRingHandleRef, usize) -> HResult,
     ) -> io::Result<IoRingOpFuture> {
@@ -777,11 +809,11 @@ impl IoRingEngine {
             Queued(io::Error),
         }
 
-        let op = IoRingOpState::acquire(guard);
-        let user_data = op.as_ptr().expose_provenance();
+        let op = IoRingOpState::acquire(guard, Arc::clone(handle));
+        let user_data = op.as_ptr().addr();
         let handle_ref = IoRingHandleRef {
             kind: IORING_REF_RAW,
-            handle: IoRingHandleRefUnion { handle },
+            handle: IoRingHandleRefUnion { handle: handle.raw() },
         };
         let submit_res = {
             let mut ring_guard = self.ring.lock();
@@ -795,10 +827,10 @@ impl IoRingEngine {
                 if build_hr < 0 {
                     Err(SubmitError::NotQueued(io::Error::from_raw_os_error(build_hr)))
                 } else {
-                    // Once `build_sqe` succeeds, the ring's submission queue references `op`
-                    // and its `MemoryGuard`, so record `user_data` in `in_flight` unconditionally
-                    // even if `SubmitIoRing` returns an error with `submitted == 0`.
-                    ring_guard.in_flight.insert(user_data);
+                    // Once `build_sqe` succeeds, the ring's submission queue references `op`,
+                    // its `MemoryGuard`, and its `OwnedFileHandle`, so record `(user_data, op)` in
+                    // `in_flight` unconditionally even if `SubmitIoRing` fails with `submitted == 0`.
+                    ring_guard.in_flight.insert(user_data, op);
                     let mut submitted: u32 = 0;
                     // SAFETY: Non-blocking `SubmitIoRing(0, 0)` submits SQE without blocking the worker thread.
                     let sub_hr = unsafe { (ring_guard.fns.submit_io_ring)(ring_guard.ring, 0, 0, &raw mut submitted) };
@@ -814,7 +846,7 @@ impl IoRingEngine {
             Ok(()) => Ok(IoRingOpFuture {
                 op: Some(op),
                 engine: Arc::clone(self),
-                file_handle: handle.expose_provenance(),
+                file_handle: Arc::clone(handle),
             }),
             Err(SubmitError::NotQueued(e)) => {
                 // SAFETY: Submission never entered the ring; we are sole owner of `op`.
@@ -824,8 +856,8 @@ impl IoRingEngine {
                 Err(e)
             }
             Err(SubmitError::Queued(e)) => {
-                // SAFETY: Release only the caller's ref; the ring keeps its ref and `MemoryGuard`
-                // tracked in `in_flight` until completion or `CloseIoRing`.
+                // SAFETY: Release only the caller's ref; the ring keeps its ref, `MemoryGuard`,
+                // and `OwnedFileHandle` tracked in `in_flight` until completion or `CloseIoRing`.
                 unsafe {
                     IoRingOpState::release(op);
                 }
@@ -861,7 +893,7 @@ impl IoRingEngine {
     }
 }
 
-fn pop_batch(guard: &mut RingGuard, out: &mut [MaybeUninit<IoRingCqe>]) -> usize {
+fn pop_batch(guard: &mut RingGuard, out: &mut [MaybeUninit<PoppedCqe>]) -> usize {
     let mut n = 0;
     while n < out.len() {
         let mut cqe = IoRingCqe {
@@ -874,10 +906,12 @@ fn pop_batch(guard: &mut RingGuard, out: &mut [MaybeUninit<IoRingCqe>]) -> usize
         if hr != S_OK {
             break;
         }
-        if cqe.user_data != 0 {
-            guard.in_flight.remove(&cqe.user_data);
-        }
-        out[n].write(cqe);
+        let op = if cqe.user_data != 0 {
+            guard.in_flight.remove(&cqe.user_data)
+        } else {
+            None
+        };
+        out[n].write((cqe, op));
         n += 1;
     }
     n
@@ -903,23 +937,7 @@ fn pop_one_cqe(guard: &RingGuard) -> io::Result<IoRingCqe> {
 #[derive(Debug)]
 pub(crate) struct IoRingFile {
     engine: Arc<IoRingEngine>,
-    handle: HANDLE,
-}
-
-// SAFETY: `IoRingEngine` serializes ring access under `Mutex` and Win32 overlapped `HANDLE` is `Send + Sync`.
-unsafe impl Send for IoRingFile {}
-// SAFETY: See `Send` impl above.
-unsafe impl Sync for IoRingFile {}
-
-impl Drop for IoRingFile {
-    fn drop(&mut self) {
-        if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
-            // SAFETY: Closing owned Win32 file handle once on drop.
-            unsafe {
-                CloseHandle(self.handle);
-            }
-        }
-    }
+    handle: Arc<OwnedFileHandle>,
 }
 
 impl IoRingFile {
@@ -958,7 +976,10 @@ impl IoRingFile {
         if handle == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { engine, handle })
+        Ok(Self {
+            engine,
+            handle: Arc::new(OwnedFileHandle(handle)),
+        })
     }
 
     pub(crate) async fn read_into_slab(&self, offset: u64, len: usize) -> io::Result<BytesBuf> {
@@ -994,7 +1015,7 @@ impl IoRingFile {
             };
             let guard = buf.extend_lifetime();
             self.engine
-                .submit_read(self.handle, buf_ref, u32::try_from(want).expect("want fits u32"), offset, guard)?
+                .submit_read(&self.handle, buf_ref, u32::try_from(want).expect("want fits u32"), offset, guard)?
         };
         let bytes_read = fut.await?;
         // SAFETY: `IoRing` wrote `bytes_read` bytes into `buf`'s registered slab slot.
@@ -1024,7 +1045,7 @@ impl IoRingFile {
             let buf_ref = self.engine.buffer_ref(ptr, cap);
             let guard = into.extend_lifetime();
             self.engine
-                .submit_read(self.handle, buf_ref, u32::try_from(cap).expect("cap fits u32"), offset, guard)?
+                .submit_read(&self.handle, buf_ref, u32::try_from(cap).expect("cap fits u32"), offset, guard)?
         };
         let bytes_read = fut.await?;
         // SAFETY: `IoRing` initialized `bytes_read` bytes in `into`.
@@ -1050,7 +1071,7 @@ impl IoRingFile {
                     let buf_ref = self.engine.buffer_ref(ptr, remaining);
                     let guard = data.extend_lifetime();
                     self.engine.submit_write(
-                        self.handle,
+                        &self.handle,
                         buf_ref,
                         u32::try_from(remaining).expect("clamped to u32::MAX"),
                         offset,
@@ -1067,5 +1088,208 @@ impl IoRingFile {
             }
         }
         Ok(total)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Weak;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    use super::*;
+
+    const E_FAIL: HResult = -2_147_467_259; // 0x8000_4005
+    const S_FALSE: HResult = 1;
+
+    static LAST_QUEUED_USER_DATA: AtomicUsize = AtomicUsize::new(0);
+    static POP_ONCE_PENDING: AtomicBool = AtomicBool::new(false);
+    static CLOSE_CALLED: AtomicBool = AtomicBool::new(false);
+    static HANDLE_ALIVE_ON_CLOSE: AtomicBool = AtomicBool::new(false);
+
+    struct StubRingState {
+        handle_weak: Weak<OwnedFileHandle>,
+    }
+
+    unsafe extern "system" fn stub_query_caps(_: *mut IoRingCapabilities) -> HResult {
+        S_OK
+    }
+
+    unsafe extern "system" fn stub_create_ring(_: u32, _: IoRingCreateFlags, _: u32, _: u32, _: *mut HioRing) -> HResult {
+        S_OK
+    }
+
+    unsafe extern "system" fn stub_close_ring(ring: HioRing) -> HResult {
+        CLOSE_CALLED.store(true, Ordering::SeqCst);
+        if !ring.is_null() {
+            // SAFETY: Test passed a boxed `StubRingState` pointer as the fake `HioRing`.
+            let state = unsafe { &*ring.cast::<StubRingState>() };
+            HANDLE_ALIVE_ON_CLOSE.store(state.handle_weak.strong_count() > 0, Ordering::SeqCst);
+        }
+        S_OK
+    }
+
+    unsafe extern "system" fn stub_set_event(_: HioRing, _: HANDLE) -> HResult {
+        S_OK
+    }
+
+    unsafe extern "system" fn stub_register_buffers(_: HioRing, _: u32, _: *const IoRingBufferInfo, _: usize) -> HResult {
+        S_OK
+    }
+
+    unsafe extern "system" fn stub_cancel(_: HioRing, _: IoRingHandleRef, _: usize, _: usize) -> HResult {
+        S_OK
+    }
+
+    unsafe extern "system" fn stub_build_read(
+        _: HioRing,
+        _: IoRingHandleRef,
+        _: IoRingBufferRef,
+        _: u32,
+        _: u64,
+        _: usize,
+        _: u32,
+    ) -> HResult {
+        S_OK
+    }
+
+    unsafe extern "system" fn stub_build_write(
+        _: HioRing,
+        _: IoRingHandleRef,
+        _: IoRingBufferRef,
+        _: u32,
+        _: u64,
+        _: u32,
+        _: usize,
+        _: u32,
+    ) -> HResult {
+        S_OK
+    }
+
+    unsafe extern "system" fn stub_submit_fail(_: HioRing, _: u32, _: u32, submitted: *mut u32) -> HResult {
+        // SAFETY: `submit_op` passes a valid stack `&raw mut submitted`.
+        unsafe { *submitted = 0 };
+        E_FAIL
+    }
+
+    unsafe extern "system" fn stub_pop_cqe(_: HioRing, out: *mut IoRingCqe) -> HResult {
+        if POP_ONCE_PENDING.swap(false, Ordering::SeqCst) {
+            let user_data = LAST_QUEUED_USER_DATA.load(Ordering::SeqCst);
+            // SAFETY: `pop_batch` passes a valid stack `&raw mut cqe`.
+            unsafe {
+                *out = IoRingCqe {
+                    user_data,
+                    result_code: S_OK,
+                    information: 0,
+                };
+            }
+            S_OK
+        } else {
+            S_FALSE
+        }
+    }
+
+    fn make_stub_engine(fake_ring: HioRing) -> Arc<IoRingEngine> {
+        let rx_pool = PinnedSlabPool::new(4096, 1).unwrap();
+        let tx_pool = PinnedSlabPool::new(4096, 1).unwrap();
+        Arc::new(IoRingEngine {
+            _wait_bridge: IoRingWaitBridge {
+                wait: 0,
+                event: ptr::null_mut(),
+                ctx: ptr::null_mut(),
+            },
+            ring: Mutex::new(RingGuard {
+                ring: fake_ring,
+                fns: IoRingFns {
+                    query_capabilities: stub_query_caps,
+                    create_io_ring: stub_create_ring,
+                    close_io_ring: stub_close_ring,
+                    set_completion_event: stub_set_event,
+                    build_register_buffers: stub_register_buffers,
+                    build_cancel_request: stub_cancel,
+                    build_read_file: stub_build_read,
+                    build_write_file: stub_build_write,
+                    submit_io_ring: stub_submit_fail,
+                    pop_completion: stub_pop_cqe,
+                },
+                closed: false,
+                in_flight: std::collections::HashMap::new(),
+            }),
+            recv_pool: RecvPool::new(rx_pool),
+            tx_pool,
+            registry: SlabRegistry::new(),
+        })
+    }
+
+    #[test]
+    fn queued_submit_error_retains_file_handle_until_ring_teardown_or_completion() {
+        // Guard against parallel execution touching the stub test statics.
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _lock = TEST_LOCK.lock();
+
+        // Case 1: `SubmitError::Queued` keeps `OwnedFileHandle` alive after `IoRingFile`
+        // drops, until `RingGuard::drop` runs `CloseIoRing` and retires `in_flight`.
+        CLOSE_CALLED.store(false, Ordering::SeqCst);
+        HANDLE_ALIVE_ON_CLOSE.store(false, Ordering::SeqCst);
+        POP_ONCE_PENDING.store(false, Ordering::SeqCst);
+
+        let handle = Arc::new(OwnedFileHandle(ptr::null_mut()));
+        let weak = Arc::downgrade(&handle);
+        let stub_state = Box::new(StubRingState {
+            handle_weak: Weak::clone(&weak),
+        });
+        let stub_ptr = Box::into_raw(stub_state);
+        let engine = make_stub_engine(stub_ptr.cast());
+
+        let err = engine
+            .submit_op(&handle, MemoryGuard::default(), |_, _, user_data| {
+                LAST_QUEUED_USER_DATA.store(user_data, Ordering::SeqCst);
+                S_OK
+            })
+            .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(E_FAIL));
+        assert!(engine.has_in_flight());
+
+        // Caller drops its `File`/`OwnedFileHandle`, but the queued SQE still pins it.
+        drop(handle);
+        assert_eq!(weak.strong_count(), 1);
+
+        // Ring teardown calls `CloseIoRing` while handle is STILL live, then releases it.
+        drop(engine);
+        assert!(CLOSE_CALLED.load(Ordering::SeqCst));
+        assert!(HANDLE_ALIVE_ON_CLOSE.load(Ordering::SeqCst));
+        assert_eq!(weak.strong_count(), 0);
+        // SAFETY: `stub_ptr` was created via `Box::into_raw` above and `engine` has dropped.
+        drop(unsafe { Box::from_raw(stub_ptr) });
+
+        // Case 2: `SubmitError::Queued` releases `OwnedFileHandle` when the queued SQE
+        // completes via `drain_cq`.
+        let handle = Arc::new(OwnedFileHandle(ptr::null_mut()));
+        let weak = Arc::downgrade(&handle);
+        let engine = make_stub_engine(ptr::null_mut());
+        let err = engine
+            .submit_op(&handle, MemoryGuard::default(), |_, _, user_data| {
+                LAST_QUEUED_USER_DATA.store(user_data, Ordering::SeqCst);
+                S_OK
+            })
+            .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(E_FAIL));
+        drop(handle);
+        assert_eq!(weak.strong_count(), 1);
+
+        POP_ONCE_PENDING.store(true, Ordering::SeqCst);
+        assert!(engine.drain_cq());
+        assert!(!engine.has_in_flight());
+        assert_eq!(weak.strong_count(), 0);
+        drop(engine);
+
+        // Case 3: `SubmitError::NotQueued` drops `OwnedFileHandle` immediately.
+        let handle = Arc::new(OwnedFileHandle(ptr::null_mut()));
+        let weak = Arc::downgrade(&handle);
+        let engine = make_stub_engine(ptr::null_mut());
+        let err = engine.submit_op(&handle, MemoryGuard::default(), |_, _, _| E_FAIL).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(E_FAIL));
+        assert!(!engine.has_in_flight());
+        drop(handle);
+        assert_eq!(weak.strong_count(), 0);
     }
 }
