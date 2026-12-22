@@ -356,50 +356,50 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbM7laMPsyI08bCRYctyLhUZQbprbxfu47ROYbhIRijCBbQAphZIeCaGJ5dGVzYnVmZjAuMTYuMYNpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMYJuaHR0cF90ZWxlbWV0cnllMC4zLjGCZ2xheWVyZWRmMC4zLjEygmhvYnNlcnZlZGYwLjMyLjGCbXRlbXBsYXRlZF91cmllMC44LjE
- [__link0]: https://crates.io/crates/observed/0.32.1
- [__link1]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=Telemetry
- [__link10]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
- [__link11]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link12]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link13]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link14]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link15]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link16]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link17]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link18]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link19]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbM7laMPsyI08bCRYctyLhUZQbprbxfu47ROYbhIRijCBbQAphZIeCaGJ5dGVzYnVmZjAuMTYuMoNpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMoJuaHR0cF90ZWxlbWV0cnllMC4zLjKCZ2xheWVyZWRmMC4zLjEygmhvYnNlcnZlZGYwLjMyLjKCbXRlbXBsYXRlZF91cmllMC44LjE
+ [__link0]: https://crates.io/crates/observed/0.32.2
+ [__link1]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=Telemetry
+ [__link10]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
+ [__link11]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link12]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link13]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link14]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link15]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link16]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link17]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link18]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link19]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
  [__link2]: https://docs.rs/layered/0.3.12/layered/?search=Layer
- [__link20]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer::route_resolver
- [__link21]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpError
+ [__link20]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer::route_resolver
+ [__link21]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpError
  [__link22]: https://docs.rs/http-body/1.1.0/http_body/?search=Body::is_end_stream
- [__link23]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link24]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link25]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpBody::into_bytes
- [__link26]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
- [__link27]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer::excluded_paths
+ [__link23]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link24]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link25]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpBody::into_bytes
+ [__link26]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=BytesBuf
+ [__link27]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer::excluded_paths
  [__link28]: https://docs.rs/fetch
- [__link29]: https://docs.rs/observed/0.32.1/observed/?search=Sink
- [__link3]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=Telemetry::server
- [__link30]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer::report_total_duration
+ [__link29]: https://docs.rs/observed/0.32.2/observed/?search=Sink
+ [__link3]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=Telemetry::server
+ [__link30]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer::report_total_duration
  [__link31]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=BaseUri
  [__link32]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=templated
  [__link33]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri::DATA_CLASS
  [__link34]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Origin
- [__link35]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link36]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link37]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link38]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link39]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer
- [__link4]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=Telemetry::client
- [__link40]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=UriTemplateLabel
+ [__link35]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link36]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link37]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link38]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link39]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
+ [__link4]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=Telemetry::client
+ [__link40]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=UriTemplateLabel
  [__link41]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=templated
- [__link42]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpError
- [__link43]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer::error_labels_with
+ [__link42]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpError
+ [__link43]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer::error_labels_with
  [__link44]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=templated
- [__link45]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=UriTemplateLabel
- [__link5]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer::report_total_duration
- [__link6]: https://docs.rs/observed/0.32.1/observed/?search=Sink
- [__link7]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer::route_resolver
- [__link8]: https://docs.rs/http_telemetry/0.3.1/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
+ [__link45]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=UriTemplateLabel
+ [__link5]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer::report_total_duration
+ [__link6]: https://docs.rs/observed/0.32.2/observed/?search=Sink
+ [__link7]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer::route_resolver
+ [__link8]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
  [__link9]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri::DATA_CLASS
