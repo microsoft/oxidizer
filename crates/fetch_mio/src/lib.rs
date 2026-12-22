@@ -24,11 +24,11 @@
 //! Unset buffer sizes keep the operating-system defaults.
 //!
 //! A connector supports `ThreadAware` relocation to another worker in the same
-//! runtime. Each socket remains registered with the Mio driver to which its
-//! [`MioConnector`] was bound when it registered the socket. Moving the
-//! connector without relocation does not rebind it, and moving an
-//! [`MioStream`] value does not migrate the socket registration. Relocating the
-//! connector through `ThreadAware::relocate` rebinds it for future connections.
+//! runtime. The runtime invokes `ThreadAware::relocate` on the destination
+//! worker after moving the connector. Relocation changes only which worker
+//! registers future sockets. Existing streams keep their original
+//! registration, and moving an [`MioStream`] value does not migrate that
+//! registration.
 //!
 //! # Examples
 //!
@@ -54,34 +54,31 @@
 //! `Spawner::new_arty(context.scheduler().clone())`, then call
 //! `.build(tls_backend)` to select the TLS backend and create the transport.
 //! See the [`fetch_mio_http_loopback` example] for a complete setup.
+//! [`TransportOptions`] defaults to HTTPS-only requests
+//! ([`RequestFilter::Https`]). Callers that send plain HTTP requests must set
+//! `options.request_filter = RequestFilter::HttpAndHttps`.
 //!
 //! [`fetch_hyper`]: https://docs.rs/fetch_hyper/latest/fetch_hyper/
 //! [`HyperTransportBuilder`]: https://docs.rs/fetch_hyper/latest/fetch_hyper/struct.HyperTransportBuilder.html
+//! [`TransportOptions`]: https://docs.rs/fetch_options/latest/fetch_options/struct.TransportOptions.html
+//! [`RequestFilter::Https`]: https://docs.rs/fetch_options/latest/fetch_options/enum.RequestFilter.html#variant.Https
 //! [`fetch_mio_http_loopback` example]: https://github.com/microsoft/oxidizer/blob/main/crates/fetch_mio/examples/fetch_mio_http_loopback.rs
+
+extern crate self as fetch_mio;
 
 mod connector;
 mod error;
 mod stream;
+#[cfg(any(test, feature = "private-test-util"))]
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[doc(hidden)]
+pub mod testing;
 
 #[cfg(feature = "private-test-util")]
 #[doc(hidden)]
 pub use connector::benchmark;
 pub use connector::{MioConnector, MioConnectorOptions};
 pub use stream::MioStream;
-
-#[cfg(test)]
-pub(crate) fn manual_driver() -> (arty_mio::MioContext, <arty_mio::MioContext as arty_io_core::IoContext>::Driver) {
-    use std::task::Waker;
-    use std::thread::current;
-
-    use arty_io_core::{DriverOptions, DriverRole, IoContext};
-    use arty_mio::{MioContext, MioOptions};
-    use thread_aware::ThreadBuilder;
-
-    let mut context = MioContext::new(MioOptions::default());
-    let worker = ThreadBuilder::default().build(current().id());
-    let driver = context
-        .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
-        .unwrap();
-    (context, driver)
-}
+#[cfg(feature = "private-test-util")]
+#[doc(hidden)]
+pub use stream::{StreamCore, StreamIo};

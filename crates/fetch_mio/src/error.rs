@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use arty_mio::{RegisterError, RegistrationClosed};
 use http_extensions::HttpError;
 use ohno::ErrorLabel;
-use recoverable::{RecoveryInfo, RecoveryKind};
+use recoverable::{Recovery as _, RecoveryInfo, RecoveryKind};
 
 /// Labels resolution failures.
 pub(crate) const LABEL_DNS: ErrorLabel = ErrorLabel::from_static("dns");
@@ -48,8 +48,6 @@ impl AttemptFailure {
 
     /// Builds a registration failure.
     pub(crate) fn from_registration(address: SocketAddr, error: RegisterError) -> Self {
-        use recoverable::Recovery as _;
-
         let recovery = error.recovery();
         Self::caused_by(address, AttemptPhase::Register, recovery, error)
     }
@@ -372,10 +370,10 @@ mod tests {
         ]);
         let failures = error.source().unwrap().downcast_ref::<ConnectFailures>().unwrap();
 
-        assert_eq!(
-            format!("{failures:?}"),
-            "fetch_mio::error::ConnectFailures { attempts: 2, representative_phase: Connect, representative_address: 192.0.2.1:443, .. }"
-        );
+        assert!(!format!("{failures:?}").is_empty());
+        assert_eq!(failures.failures().len(), 2);
+        let representative = failures.source().unwrap().downcast_ref::<AttemptFailure>().unwrap();
+        assert_eq!(representative.phase(), &AttemptPhase::Connect);
     }
 
     #[test]

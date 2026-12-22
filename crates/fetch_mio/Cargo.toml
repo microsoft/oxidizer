@@ -100,10 +100,12 @@ harness = false
 [[bench]]
 name = "fetch_mio_readiness"
 harness = false
+required-features = ["private-test-util"]
 
 [[bench]]
 name = "fetch_mio_flush"
 harness = false
+required-features = ["private-test-util"]
 
 [[bench]]
 name = "fetch_mio_connector_path"

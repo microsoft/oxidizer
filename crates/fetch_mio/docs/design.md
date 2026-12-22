@@ -19,9 +19,10 @@ using the Mio I/O API. These connections are exposed as Hyper asynchronous strea
 - **Mio**: The readiness-based I/O API that `arty_mio` uses for socket
   registration and notifications.
 - **Registration**: The association between a socket and an Arty worker's
-  `arty_mio` event driver. Moving the connector within the runtime affects new
-  connections only. Existing socket registrations stay with their original
-  worker's Mio driver. See [worker-bound construction and
+  `arty_mio` event driver. Relocating the connector with
+  `ThreadAware::relocate` binds future connections to the destination worker's
+  driver. Existing socket registrations stay with their original worker's Mio
+  driver. See [worker-bound construction and
   testability](implementation.md#worker-bound-construction-and-testability)
   for the mechanics.
 
@@ -45,6 +46,12 @@ scenario is not supported. This API is permanently unstable (`0.x`).
 `fetch_mio` can connect to both DNS names and IP addresses.
 Any necessary DNS resolution is performed by `fetch_mio`.
 
+For host names that resolve to multiple addresses, `fetch_mio` staggers
+connection attempts so it can try a later address while an earlier attempt is
+still pending. See [Staggered Happy Eyeballs loop and immediate
+cancellation](implementation.md#staggered-happy-eyeballs-loop-and-immediate-cancellation)
+for the pacing rules.
+
 ## Scheme validation
 
 `MioConnector` accepts only `http` and `https` URIs. It rejects another scheme
@@ -66,7 +73,11 @@ dispatch over Nagle coalescing.
 
 ## Closed event driver
 
-When an `arty_mio` event driver shuts down before an operation can use its
-registration, the connector reports `io::ErrorKind::BrokenPipe`. Callers can
-rely on that error kind. The concrete wrapped source type is not part of the
-public error contract.
+A direct `MioStream` operation that encounters a closed registration reports
+`io::ErrorKind::BrokenPipe`. During connection establishment, encountering an
+existing registration that has closed records a `BrokenPipe` attempt cause.
+Shutdown that prevents initial registration instead produces a registration
+error. For connection establishment, the connector exposes the representative
+attempt's `registration` label and non-recoverable recovery when it selects a
+registration failure as the representative; the public `HttpError` does not
+guarantee a nested `BrokenPipe` `io::Error` in that case.

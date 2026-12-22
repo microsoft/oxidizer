@@ -1,6 +1,21 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#![cfg_attr(
+    all(test, feature = "private-test-util"),
+    expect(
+        clippy::allow_attributes,
+        reason = "stream source is also compiled by harness-free benchmarks with different test-import lints"
+    )
+)]
+#![cfg_attr(
+    not(feature = "private-test-util"),
+    expect(
+        unreachable_pub,
+        reason = "the benchmark feature re-exports the stream seam while normal builds keep it private"
+    )
+)]
+
 use std::any::type_name;
 use std::fmt;
 use std::io::{self, IoSlice, Write as _};
@@ -34,8 +49,9 @@ use socket2::SockRef;
 /// as flushes or zero-capacity reads can complete without consulting that
 /// state.
 ///
-/// `poll_shutdown` performs a TCP write half-close with `Shutdown::Write`. The
-/// stream remains readable afterward until the peer closes its write side.
+/// A successful `poll_shutdown` closes the local write half with
+/// `Shutdown::Write` without shutting down the read half. Subsequent reads may
+/// return pending data, EOF, or an error according to the peer and socket state.
 pub struct MioStream {
     /// Drives the registered socket.
     core: StreamCore<RegisteredIo>,
@@ -102,14 +118,20 @@ impl Connection for MioStream {
 /// Bridges endpoint I/O through an eager readiness loop.
 ///
 /// Ref: `docs/implementation.md`, "Stream readiness loop, closure mapping, and buffer safety".
-pub(crate) struct StreamCore<I> {
+pub struct StreamCore<I> {
     /// Performs endpoint I/O and readiness polling.
     io: I,
 }
 
+impl<I> fmt::Debug for StreamCore<I> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(type_name::<Self>()).finish_non_exhaustive()
+    }
+}
+
 impl<I> StreamCore<I> {
     /// Wraps an endpoint in the readiness loop.
-    pub(crate) fn new(io: I) -> Self {
+    pub fn new(io: I) -> Self {
         Self { io }
     }
 }
@@ -118,7 +140,7 @@ impl<I: StreamIo> StreamCore<I> {
     /// Retries a blocked read after read readiness.
     ///
     /// A zero-capacity destination completes without endpoint access.
-    pub(crate) fn poll_read(&mut self, cx: &mut Context<'_>, mut buf: ReadBufCursor<'_>) -> Poll<io::Result<()>> {
+    pub fn poll_read(&mut self, cx: &mut Context<'_>, mut buf: ReadBufCursor<'_>) -> Poll<io::Result<()>> {
         loop {
             if buf.remaining() == 0 {
                 return Poll::Ready(Ok(()));
@@ -137,6 +159,10 @@ impl<I: StreamIo> StreamCore<I> {
                     }
                     return Poll::Ready(Ok(()));
                 }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    debug_assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+                    continue;
+                }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Poll::Ready(Err(error)),
             }
@@ -150,7 +176,7 @@ impl<I: StreamIo> StreamCore<I> {
     }
 
     /// Retries a blocked scalar write after write readiness.
-    pub(crate) fn poll_write(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    pub fn poll_write(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         self.poll_write_with(cx, |io| io.write(buf))
     }
 
@@ -159,6 +185,10 @@ impl<I: StreamIo> StreamCore<I> {
         loop {
             match write(&mut self.io) {
                 Ok(length) => return Poll::Ready(Ok(length)),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    debug_assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+                    continue;
+                }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Poll::Ready(Err(error)),
             }
@@ -172,18 +202,32 @@ impl<I: StreamIo> StreamCore<I> {
     }
 
     /// Completes a raw TCP flush immediately.
-    pub(crate) const fn poll_flush() -> Poll<io::Result<()>> {
+    pub const fn poll_flush() -> Poll<io::Result<()>> {
         // Raw TCP writes go directly to the socket. There is no user-space buffer to flush.
         Poll::Ready(Ok(()))
     }
 
     /// Shuts down endpoint writing.
     fn poll_shutdown(&self) -> Poll<io::Result<()>> {
-        Poll::Ready(self.io.shutdown())
+        loop {
+            match self.io.shutdown() {
+                Ok(()) => return Poll::Ready(Ok(())),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    debug_assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+                    // #[gamma::skip(loop.delete_continue, reason = "This final arm statement naturally reaches the next iteration; deleting it preserves the immediate retry.")]
+                    #[expect(
+                        clippy::needless_continue,
+                        reason = "the explicit retry arm documents and tests interruption behavior"
+                    )]
+                    continue;
+                }
+                Err(error) => return Poll::Ready(Err(error)),
+            }
+        }
     }
 
     /// Retries a blocked vectored write after write readiness.
-    pub(crate) fn poll_write_vectored(&mut self, cx: &mut Context<'_>, bufs: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
+    pub fn poll_write_vectored(&mut self, cx: &mut Context<'_>, bufs: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
         self.poll_write_with(cx, |io| io.write_vectored(bufs))
     }
 }
@@ -198,14 +242,30 @@ impl<I: StreamIo> StreamCore<I> {
 /// slot that was initialized on entry on any return path. On `Ok(length)`,
 /// `length` must not exceed `buffer.len()`, and the first `length` entries must
 /// be initialized.
-pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
+pub unsafe trait StreamIo: Send + Unpin + 'static {
     /// Performs one nonblocking read.
+    ///
+    /// # Errors
+    ///
+    /// Returns endpoint I/O errors, including `WouldBlock`.
     fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize>;
     /// Performs one nonblocking scalar write.
+    ///
+    /// # Errors
+    ///
+    /// Returns endpoint I/O errors, including `WouldBlock`.
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize>;
     /// Performs one nonblocking vectored write.
+    ///
+    /// # Errors
+    ///
+    /// Returns endpoint I/O errors, including `WouldBlock`.
     fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> io::Result<usize>;
     /// Shuts down endpoint writing.
+    ///
+    /// # Errors
+    ///
+    /// Returns endpoint I/O errors.
     fn shutdown(&self) -> io::Result<()>;
     /// Polls read readiness.
     fn poll_read_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
@@ -295,16 +355,24 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::task::{Wake, Waker};
 
+    #[cfg(feature = "private-test-util")]
+    #[allow(
+        unused_imports,
+        reason = "harness-free benchmarks lint the reused stream source without retaining test function bodies"
+    )]
+    use fetch_mio::testing::manual_driver;
     use hyper::rt::ReadBuf;
 
     use super::*;
+    #[cfg(not(feature = "private-test-util"))]
+    use crate::testing::manual_driver;
 
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn registered_io_write_readiness_maps_driver_shutdown_to_broken_pipe() {
         use mio::Interest;
 
-        let (context, driver) = crate::manual_driver();
+        let (context, driver) = manual_driver();
         let mut io = RegisteredIo {
             registration: context.register(FakeSource, Interest::WRITABLE).unwrap(),
         };
@@ -320,7 +388,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn registered_io_trait_write_readiness_maps_driver_shutdown_to_broken_pipe() {
-        let (context, driver) = crate::manual_driver();
+        let (context, driver) = manual_driver();
         let (source, _peer) = connected_mio_stream();
         let mut io = RegisteredIo {
             registration: context.register(source, mio::Interest::WRITABLE).unwrap(),
@@ -339,7 +407,7 @@ mod tests {
     fn registered_io_read_readiness_maps_driver_shutdown_to_broken_pipe() {
         use mio::Interest;
 
-        let (context, driver) = crate::manual_driver();
+        let (context, driver) = manual_driver();
         let mut io = RegisteredIo {
             registration: context.register(FakeSource, Interest::READABLE).unwrap(),
         };
@@ -369,6 +437,13 @@ mod tests {
     }
 
     #[test]
+    fn stream_core_debug_representation_is_nonempty() {
+        let core = StreamCore::new(ScriptedIo::new(Vec::new(), Vec::new()));
+
+        assert!(!format!("{core:?}").is_empty());
+    }
+
+    #[test]
     fn spurious_write_readiness_retries_io_before_waiting_again() {
         let io = ScriptedIo::new(vec![], vec![WriteStep::WouldBlock, WriteStep::WouldBlock, WriteStep::Count(2)]);
         io.writable.signal();
@@ -377,6 +452,53 @@ mod tests {
         assert!(poll_write(&mut core, Waker::noop(), b"ok").is_pending());
         io.writable.signal();
         assert!(matches!(poll_write(&mut core, Waker::noop(), b"ok"), Poll::Ready(Ok(2))));
+    }
+
+    #[test]
+    fn interrupted_read_retries_without_waiting_for_readiness() {
+        let io = ScriptedIo::new(
+            vec![ReadStep::Error(io::ErrorKind::Interrupted), ReadStep::Data(b"x".to_vec())],
+            vec![],
+        );
+        let mut core = StreamCore::new(io.clone());
+        let mut bytes = [0; 1];
+        let mut bytes = ReadBuf::new(&mut bytes);
+
+        assert!(poll_read(&mut core, Waker::noop(), &mut bytes).is_ready());
+        assert_eq!(bytes.filled(), b"x");
+        assert_eq!(io.read_calls(), 2);
+    }
+
+    #[test]
+    fn interrupted_scalar_write_retries_without_waiting_for_write_readiness() {
+        let mut core = StreamCore::new(ScriptedIo::new(
+            vec![],
+            vec![WriteStep::Error(io::ErrorKind::Interrupted), WriteStep::Count(1)],
+        ));
+
+        assert!(matches!(poll_write(&mut core, Waker::noop(), b"x"), Poll::Ready(Ok(1))));
+    }
+
+    #[test]
+    fn interrupted_vectored_write_retries_without_waiting_for_write_readiness() {
+        let mut core = StreamCore::new(ScriptedIo::new(
+            vec![],
+            vec![WriteStep::Error(io::ErrorKind::Interrupted), WriteStep::Count(2)],
+        ));
+
+        assert!(matches!(
+            poll_write_vectored(&mut core, Waker::noop(), &[IoSlice::new(b"x"), IoSlice::new(b"y")]),
+            Poll::Ready(Ok(2))
+        ));
+    }
+
+    #[test]
+    fn interrupted_shutdown_retries_immediately() {
+        let io = ScriptedIo::new(vec![], vec![]).shutdowns(vec![ShutdownStep::Error(io::ErrorKind::Interrupted), ShutdownStep::Success]);
+        let core = StreamCore::new(io.clone());
+
+        assert!(matches!(core.poll_shutdown(), Poll::Ready(Ok(()))));
+        assert_eq!(io.shutdown_calls(), 2);
     }
 
     #[test]
@@ -650,12 +772,14 @@ mod tests {
         }
 
         fn poll_read_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-            self.calls.lock().unwrap().reads.push(context.waker().clone());
+            let waker = context.waker().clone();
+            self.calls.lock().unwrap().reads.push(waker);
             Poll::Pending
         }
 
         fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-            self.calls.lock().unwrap().writes.push(context.waker().clone());
+            let waker = context.waker().clone();
+            self.calls.lock().unwrap().writes.push(waker);
             Poll::Pending
         }
     }
@@ -678,6 +802,10 @@ mod tests {
         writable: Signal,
         /// Endpoint drop count.
         drops: Arc<AtomicUsize>,
+        /// Queued shutdown results.
+        shutdowns: Arc<Mutex<VecDeque<ShutdownStep>>>,
+        /// Shutdown call count.
+        shutdown_calls: Arc<AtomicUsize>,
     }
 
     impl ScriptedIo {
@@ -689,11 +817,24 @@ mod tests {
                 readable: Signal::default(),
                 writable: Signal::default(),
                 drops: Arc::new(AtomicUsize::new(0)),
+                shutdowns: Arc::new(Mutex::new(VecDeque::new())),
+                shutdown_calls: Arc::new(AtomicUsize::new(0)),
             }
         }
 
         fn read_calls(&self) -> usize {
             self.read_calls.load(Ordering::Relaxed)
+        }
+
+        /// Replaces the scripted shutdown results.
+        fn shutdowns(self, steps: Vec<ShutdownStep>) -> Self {
+            *self.shutdowns.lock().unwrap() = steps.into();
+            self
+        }
+
+        /// Returns the number of shutdown calls.
+        fn shutdown_calls(&self) -> usize {
+            self.shutdown_calls.load(Ordering::Relaxed)
         }
     }
 
@@ -732,7 +873,12 @@ mod tests {
         }
 
         fn shutdown(&self) -> io::Result<()> {
-            Ok(())
+            self.shutdown_calls.fetch_add(1, Ordering::Relaxed);
+            let step = self.shutdowns.lock().unwrap().pop_front();
+            match step.unwrap_or(ShutdownStep::Success) {
+                ShutdownStep::Success => Ok(()),
+                ShutdownStep::Error(kind) => Err(kind.into()),
+            }
         }
 
         fn poll_read_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -773,6 +919,14 @@ mod tests {
         Count(usize),
         /// Requires another readiness wait.
         WouldBlock,
+        /// Produces an error.
+        Error(io::ErrorKind),
+    }
+
+    /// Selects one scripted shutdown result.
+    enum ShutdownStep {
+        /// Completes the shutdown.
+        Success,
         /// Produces an error.
         Error(io::ErrorKind),
     }
@@ -828,11 +982,12 @@ mod tests {
         }
 
         fn poll_ready(&self, context: &Context<'_>) -> Poll<io::Result<()>> {
+            let incoming = context.waker().clone();
             let (result, displaced) = {
                 let mut state = self.state.lock().unwrap();
                 match replace(&mut *state, SignalState::Waiting(None)) {
                     SignalState::Waiting(existing) => {
-                        *state = SignalState::Waiting(Some(context.waker().clone()));
+                        *state = SignalState::Waiting(Some(incoming));
                         (Poll::Pending, existing)
                     }
                     SignalState::Ready(result) => (Poll::Ready(result.map_err(io::Error::from)), None),

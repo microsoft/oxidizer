@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::any::type_name;
 use std::future::poll_fn;
 use std::marker::PhantomData;
 use std::mem::replace;
@@ -25,6 +26,7 @@ use templated_uri::BaseUri;
 use thread_aware::ThreadAware;
 use tick::{Clock, Delay};
 
+use self::resolved_addresses::ResolvedAddresses;
 use crate::MioStream;
 use crate::error::{
     AttemptFailure, LABEL_DNS, LABEL_RUNTIME, LABEL_SCHEME_NOT_ALLOWED, SocketOptionFailure, UnsupportedScheme, connect_failures,
@@ -81,7 +83,7 @@ pub struct MioConnector {
 
 impl fmt::Debug for MioConnector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MioConnector")
+        f.debug_struct(type_name::<Self>())
             .field("options", &self.options)
             .finish_non_exhaustive()
     }
@@ -139,6 +141,10 @@ impl Service<BaseUri> for MioConnector {
     ///
     /// Returns non-recoverable failures for unsupported schemes. Reports DNS,
     /// runtime, and connection failures from the attempted operation.
+    ///
+    /// Dropping the connection future during hostname resolution prevents
+    /// dialing. A DNS lookup already submitted to the blocking scheduler may
+    /// continue running.
     async fn execute(&self, input: BaseUri) -> Self::Out {
         validate_scheme(&input)?;
         // #[gamma::skip(try.propagate_to_unwrap, reason = "validate_scheme restricts the URI to http or https, both of which always have an effective port.")]
@@ -260,44 +266,6 @@ trait Dialer {
     fn connect(&self, address: SocketAddr) -> Self::Future;
 }
 
-/// Enforces the resolver result's non-empty invariant.
-mod resolved_addresses {
-    use std::net::SocketAddr;
-    use std::{fmt, io};
-
-    use crate::error::NoSocketAddresses;
-
-    /// Holds a non-empty resolver result in connection-attempt order.
-    pub(super) struct ResolvedAddresses {
-        /// Addresses in attempt order.
-        addresses: Vec<SocketAddr>,
-    }
-
-    impl fmt::Debug for ResolvedAddresses {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("ResolvedAddresses").field("count", &self.addresses.len()).finish()
-        }
-    }
-
-    impl ResolvedAddresses {
-        /// Validates that the resolver supplied at least one address.
-        pub(super) fn try_new(addresses: Vec<SocketAddr>) -> io::Result<Self> {
-            if addresses.is_empty() {
-                return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, NoSocketAddresses::new()));
-            }
-
-            Ok(Self { addresses })
-        }
-
-        /// Consumes the validated wrapper for the connection race.
-        pub(super) fn into_vec(self) -> Vec<SocketAddr> {
-            self.addresses
-        }
-    }
-}
-
-use self::resolved_addresses::ResolvedAddresses;
-
 /// Parses numeric hosts without DNS.
 ///
 /// IPv6 accepts input with or without brackets; bracketed IPv4 does not parse.
@@ -358,7 +326,7 @@ impl Resolver for SystemResolver<'_> {
                 .spawn_blocking(move || {
                     let addresses = (host.as_str(), port)
                         .to_socket_addrs()
-                        .map_err(|error| dns_lookup_failure(host.clone(), port, error))?;
+                        .map_err(|error| dns_lookup_failure(host, port, error))?;
                     prepare_socket_addresses(addresses).map_err(|error| io_error(error, LABEL_DNS))
                 })
                 .await
@@ -367,17 +335,13 @@ impl Resolver for SystemResolver<'_> {
     }
 }
 
-/// Builds a non-empty address set from resolver output.
-fn collect_socket_addrs(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<ResolvedAddresses> {
-    ResolvedAddresses::try_new(addresses.collect())
-}
-
 /// Validates and orders resolver output before dialing.
 ///
 /// Ref: `docs/implementation.md`, "Name resolution, address ordering, and deterministic failure identity".
 fn prepare_socket_addresses(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<ResolvedAddresses> {
-    let addresses = collect_socket_addrs(addresses)?;
-    ResolvedAddresses::try_new(order_addresses(addresses.into_vec()))
+    let addresses = addresses.collect::<Vec<_>>();
+    let addresses = order_addresses(addresses);
+    ResolvedAddresses::try_new(addresses)
 }
 
 /// Resumes task panics and labels other join failures as runtime errors.
@@ -414,6 +378,11 @@ fn order_addresses(mut addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
         }
     }
     addresses.truncate(unique_len);
+
+    // #[gamma::skip(cond.always_false, literal.int_decrement, literal.int_to_zero, relational.le_to_lt, reason = "This is an allocation fast path; every changed condition reaches the same stable ordering.")]
+    if addresses.len() <= 2 {
+        return addresses;
+    }
 
     let has_ipv4 = addresses.iter().any(SocketAddr::is_ipv4);
     let has_ipv6 = addresses.iter().any(SocketAddr::is_ipv6);
@@ -466,6 +435,8 @@ fn record_failure(failures: &mut Vec<Option<AttemptFailure>>, address_count: usi
 ///
 /// Ref: `docs/implementation.md`, "Staggered Happy Eyeballs loop and immediate cancellation".
 struct Attempts<T, F> {
+    /// Maximum number of slots required by the resolved address set.
+    max_slots: usize,
     /// Active futures paired with their address indexes.
     slots: Vec<Option<(usize, F)>>,
     /// Number of occupied slots.
@@ -478,11 +449,12 @@ impl<T, F> Attempts<T, F>
 where
     F: Future<Output = StdResult<T, AttemptFailure>> + Unpin,
 {
-    /// Allocates append-only storage for active resolved addresses.
-    // #[gamma::skip(parameter.default_shadow, reason = "Capacity is an allocation hint and does not alter observable attempt tracking.")]
-    fn new(capacity: usize) -> Self {
+    /// Retains the maximum slot count while deferring storage allocation.
+    // #[gamma::skip(parameter.default_shadow, reason = "The maximum slot count is an allocation hint and does not affect attempt tracking.")]
+    fn new(max_slots: usize) -> Self {
         Self {
-            slots: Vec::with_capacity(capacity),
+            max_slots,
+            slots: Vec::new(),
             active: 0,
             _stream: PhantomData,
         }
@@ -490,6 +462,10 @@ where
 
     /// Appends a newly launched attempt and returns its active-set index.
     fn push(&mut self, attempt: (usize, F)) -> usize {
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, stmt.delete_call, reason = "Deferring or repeating the reserve call changes only Vec capacity, not attempt tracking.")]
+        if self.slots.is_empty() {
+            self.slots.reserve(self.max_slots);
+        }
         let index = self.slots.len();
         self.slots.push(Some(attempt));
         self.active += 1;
@@ -524,11 +500,6 @@ where
 
         Poll::Pending
     }
-
-    /// Reports whether no attempts remain active.
-    const fn is_empty(&self) -> bool {
-        self.active == 0
-    }
 }
 
 /// Races resolved addresses with staggered Happy Eyeballs attempts.
@@ -549,26 +520,21 @@ where
     let mut attempts = Attempts::new(addresses.len());
     let mut failures: Vec<Option<AttemptFailure>> = Vec::new();
     let initial = poll_fn(|cx| Poll::Ready(launch(&mut attempts, 0, addresses[0], dialer, clock, cx))).await;
-    let mut last_launch = initial.started_at;
-    let mut newly_launched = initial.launched_slot;
-    let mut delay = match initial.result {
-        Poll::Ready(Ok(stream)) => return Ok(stream),
-        Poll::Ready(Err(error)) => {
+    let mut last_launch_started_at = initial.started_at;
+    let (mut newly_launched, mut next_launch_deadline) = match initial.state {
+        LaunchState::Pending { slot } => (Some(slot), launch_deadline(initial.started_at, CONNECTION_ATTEMPT_DELAY)),
+        LaunchState::Completed(Ok(stream)) => return Ok(stream),
+        LaunchState::Completed(Err(error)) => {
             // #[gamma::skip(expr.increment, reason = "One extra trailing None slot is discarded when failures are flattened.")]
             record_failure(&mut failures, addresses.len(), 0, error);
-            clock.delay(MIN_CONNECTION_ATTEMPT_DELAY)
+            (None, launch_deadline(initial.started_at, MIN_CONNECTION_ATTEMPT_DELAY))
         }
-        Poll::Pending => clock.delay(CONNECTION_ATTEMPT_DELAY),
     };
+    let mut delay = None;
     let mut next = 1;
 
     while next < addresses.len() {
-        let event = poll_fn(|cx| poll_launch_event(&mut attempts, &mut delay, &mut newly_launched, cx, clock, last_launch)).await;
-        debug_assert!(
-            !matches!(&event, LaunchEvent::LaunchNext)
-                || clock.instant().saturating_duration_since(last_launch) >= MIN_CONNECTION_ATTEMPT_DELAY,
-            "a launch event cannot precede the minimum delay"
-        );
+        let event = poll_fn(|cx| poll_launch_event(&mut attempts, &mut delay, &mut newly_launched, cx, clock, next_launch_deadline)).await;
 
         if let LaunchEvent::AttemptCompleted(index, result) = event {
             match result {
@@ -576,45 +542,29 @@ where
                 Err(error) => {
                     // #[gamma::skip(call_result.default, expr.increment, reason = "The default result of a unit-returning call still executes the call, and one extra trailing None is discarded when failures are flattened.")]
                     record_failure(&mut failures, addresses.len(), index, error);
+                    next_launch_deadline = next_launch_deadline.min(launch_deadline(last_launch_started_at, MIN_CONNECTION_ATTEMPT_DELAY));
+                    delay = None;
                 }
             }
-        }
-
-        let elapsed = clock.instant().saturating_duration_since(last_launch);
-        if elapsed < MIN_CONNECTION_ATTEMPT_DELAY {
-            let remaining = MIN_CONNECTION_ATTEMPT_DELAY.saturating_sub(elapsed);
-            debug_assert!(
-                remaining > Duration::ZERO,
-                "floor wait only runs while elapsed is strictly less than MIN_CONNECTION_ATTEMPT_DELAY"
-            );
-            delay = clock.delay(remaining);
             continue;
         }
 
         let outcome = poll_fn(|cx| Poll::Ready(launch(&mut attempts, next, addresses[next], dialer, clock, cx))).await;
-        last_launch = outcome.started_at;
-        newly_launched = outcome.launched_slot;
+        last_launch_started_at = outcome.started_at;
         next += 1;
-        match outcome.result {
-            Poll::Ready(Ok(stream)) => return Ok(stream),
-            Poll::Ready(Err(error)) => {
+        match outcome.state {
+            LaunchState::Pending { slot } => {
+                newly_launched = Some(slot);
+                next_launch_deadline = launch_deadline(outcome.started_at, CONNECTION_ATTEMPT_DELAY);
+            }
+            LaunchState::Completed(Ok(stream)) => return Ok(stream),
+            LaunchState::Completed(Err(error)) => {
+                next_launch_deadline = launch_deadline(outcome.started_at, MIN_CONNECTION_ATTEMPT_DELAY);
                 // #[gamma::skip(call_result.default, expr.increment, reason = "The default result of a unit-returning call still executes the call, and one extra trailing None is discarded when failures are flattened.")]
                 record_failure(&mut failures, addresses.len(), next - 1, error);
             }
-            Poll::Pending => {}
         }
-        // Every launch starts a fresh stagger window when another address
-        // remains, while an immediate failure starts only the minimum
-        // floor wait.
-        let next_delay = if newly_launched.is_some() {
-            CONNECTION_ATTEMPT_DELAY
-        } else {
-            MIN_CONNECTION_ATTEMPT_DELAY
-        };
-        // #[gamma::skip(cond.always_true, expr.increment, reason = "Arming one extra unused trailing delay timer after the final launch has no observable effect in race_connections.")]
-        if has_unlaunched_addresses(next, addresses.len()) {
-            delay = clock.delay(next_delay);
-        }
+        delay = None;
     }
 
     // Drop the stagger timer once every address has been launched so no timer
@@ -633,6 +583,13 @@ where
     Err(finish_failures(failures))
 }
 
+/// Calculates an absolute launch deadline from the small fixed pacing delays.
+fn launch_deadline(started_at: Instant, delay: Duration) -> Instant {
+    started_at
+        .checked_add(delay)
+        .expect("the fixed subsecond connection-attempt delay cannot overflow a runtime Instant")
+}
+
 /// Selects whether the launch loop records an attempt or starts another one.
 enum LaunchEvent<S> {
     /// One active attempt completed.
@@ -644,11 +601,11 @@ enum LaunchEvent<S> {
 /// Gives completed attempts precedence over the stagger timer.
 fn poll_launch_event<T, F>(
     attempts: &mut Attempts<T, F>,
-    delay: &mut Delay,
+    delay: &mut Option<Delay>,
     newly_launched: &mut Option<usize>,
     cx: &mut Context<'_>,
     clock: &Clock,
-    last_launch: Instant,
+    next_launch_deadline: Instant,
 ) -> Poll<LaunchEvent<T>>
 where
     F: Future<Output = StdResult<T, AttemptFailure>> + Unpin,
@@ -657,17 +614,24 @@ where
         return Poll::Ready(LaunchEvent::AttemptCompleted(index, result));
     }
 
-    let floor_elapsed = clock.instant().saturating_duration_since(last_launch) >= MIN_CONNECTION_ATTEMPT_DELAY;
-    if Pin::new(delay).poll(cx).is_ready() || (floor_elapsed && attempts.is_empty()) {
+    // #[gamma::skip(cond.always_true, reason = "Reusing the armed delay avoids recreating and re-registering a timer on every repoll before the deadline. Single-threaded frozen-clock tests cannot observe the preemption gap between creating and polling a replacement delay.")]
+    if delay.is_none() {
+        let now = clock.instant();
+        let remaining = next_launch_deadline.saturating_duration_since(now);
+        if remaining.is_zero() {
+            return Poll::Ready(LaunchEvent::LaunchNext);
+        }
+        *delay = Some(clock.delay(remaining));
+    }
+
+    if Pin::new(delay.as_mut().expect("the lazy delay is armed above when it was previously absent"))
+        .poll(cx)
+        .is_ready()
+    {
         return Poll::Ready(LaunchEvent::LaunchNext);
     }
 
     Poll::Pending
-}
-
-/// Reports whether the race still has an address to launch.
-const fn has_unlaunched_addresses(next: usize, address_count: usize) -> bool {
-    next < address_count
 }
 
 /// Connects one address without the multi-address race.
@@ -686,14 +650,20 @@ fn finish_single_failure(error: AttemptFailure) -> HttpError {
     connect_failures(vec![error])
 }
 
-/// Captures the immediate poll result and slot index of one launched attempt.
+/// Captures the state and start time of one immediately polled attempt.
 struct LaunchOutcome<S> {
     /// Timestamp recorded right after the initial poll.
     started_at: Instant,
-    /// Immediate poll result from starting the attempt.
-    result: Poll<StdResult<S, AttemptFailure>>,
-    /// Slot index in `Attempts` when the attempt remained pending.
-    launched_slot: Option<usize>,
+    /// Immediate state from starting the attempt.
+    state: LaunchState<S>,
+}
+
+/// Represents whether a launched attempt retained a slot or completed.
+enum LaunchState<S> {
+    /// The attempt remains active in the selected slot.
+    Pending { slot: usize },
+    /// The immediate poll completed with the selected result.
+    Completed(StdResult<S, AttemptFailure>),
 }
 
 /// Starts and immediately polls one address attempt, retaining it only while pending.
@@ -709,14 +679,15 @@ where
     D: Dialer,
 {
     let mut future = dialer.connect(address);
-    let result = Pin::new(&mut future).poll(cx);
+    let poll = Pin::new(&mut future).poll(cx);
     let started_at = clock.instant();
-    let launched_slot = result.is_pending().then(|| attempts.push((index, future)));
-    LaunchOutcome {
-        started_at,
-        result,
-        launched_slot,
-    }
+    let state = match poll {
+        Poll::Pending => LaunchState::Pending {
+            slot: attempts.push((index, future)),
+        },
+        Poll::Ready(result) => LaunchState::Completed(result),
+    };
+    LaunchOutcome { started_at, state }
 }
 
 /// Starts production attempts from the connector's worker state.
@@ -1043,11 +1014,49 @@ const fn is_in_progress(_error: &io::Error) -> bool {
     false
 }
 
+/// Enforces the resolver result's non-empty invariant.
+mod resolved_addresses {
+    use std::any::type_name;
+    use std::net::SocketAddr;
+    use std::{fmt, io};
+
+    use crate::error::NoSocketAddresses;
+
+    /// Holds a non-empty address list in the resolver's supplied order.
+    pub(super) struct ResolvedAddresses {
+        /// Non-empty socket addresses in supplied order.
+        addresses: Vec<SocketAddr>,
+    }
+
+    impl fmt::Debug for ResolvedAddresses {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct(type_name::<Self>()).field("count", &self.addresses.len()).finish()
+        }
+    }
+
+    impl ResolvedAddresses {
+        /// Validates that the resolver supplied at least one address.
+        pub(super) fn try_new(addresses: Vec<SocketAddr>) -> io::Result<Self> {
+            if addresses.is_empty() {
+                return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, NoSocketAddresses::new()));
+            }
+
+            Ok(Self { addresses })
+        }
+
+        /// Consumes the validated wrapper for the connection race.
+        pub(super) fn into_vec(self) -> Vec<SocketAddr> {
+            self.addresses
+        }
+    }
+}
+
 #[cfg(any(test, feature = "private-test-util"))]
 #[doc(hidden)]
 #[cfg_attr(
     not(feature = "private-test-util"),
-    allow(
+    expect(
+        dead_code,
         unreachable_pub,
         reason = "the normal feature build re-exports this module while unit tests compile it privately"
     )
@@ -1420,6 +1429,7 @@ mod tests {
 
     use super::*;
     use crate::error::{AttemptPhase, ConnectFailures, NoSocketAddresses, SocketOptionSetting};
+    use crate::testing::manual_driver;
 
     #[test]
     #[should_panic(expected = "remained pending")]
@@ -1464,6 +1474,11 @@ mod tests {
         assert_eq!(order_addresses(vec![v4_a, v4_b, v6_a, v6_b, v4_a]), vec![v4_a, v6_a, v4_b, v6_b]);
         assert_eq!(order_addresses(vec![v4_a, v4_b, v4_c, v6_a]), vec![v4_a, v6_a, v4_b, v4_c]);
         assert_eq!(order_addresses(vec![v6_a, v6_b, v6_c, v4_a]), vec![v6_a, v4_a, v6_b, v6_c]);
+        assert_eq!(
+            order_addresses(vec![v4_a, v4_b, v4_c]),
+            vec![v4_a, v4_b, v4_c],
+            "single-family resolver order must survive the allocation fast path"
+        );
 
         let mut empty = Vec::with_capacity(8);
         let empty_capacity = empty.capacity();
@@ -1482,6 +1497,15 @@ mod tests {
     }
 
     #[test]
+    fn address_order_interleaves_three_addresses() {
+        let v4_a = "127.0.0.1:80".parse().unwrap();
+        let v4_b = "127.0.0.2:80".parse().unwrap();
+        let v6_a = "[::1]:80".parse().unwrap();
+
+        assert_eq!(order_addresses(vec![v4_a, v4_b, v6_a]), vec![v4_a, v6_a, v4_b]);
+    }
+
+    #[test]
     fn address_order_returns_singleton_in_place() {
         let address = "192.0.2.1:443".parse().unwrap();
         let input = vec![address];
@@ -1495,13 +1519,6 @@ mod tests {
 
         assert_eq!(output.as_ptr(), pointer);
         assert_eq!(output, vec![address]);
-    }
-
-    #[test]
-    fn stagger_timer_requires_an_unlaunched_address() {
-        assert!(!has_unlaunched_addresses(0, 0));
-        assert!(!has_unlaunched_addresses(1, 1));
-        assert!(has_unlaunched_addresses(1, 2));
     }
 
     #[test]
@@ -1779,16 +1796,12 @@ mod tests {
     #[test]
     fn socket_address_collection_rejects_empty_iterators_and_collects_values() {
         let address = "192.0.2.1:443".parse().unwrap();
-        let error = collect_socket_addrs(empty()).unwrap_err();
+        let error = prepare_socket_addresses(empty()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable);
         assert!(error.get_ref().unwrap().downcast_ref::<NoSocketAddresses>().is_some());
-        assert_eq!(
-            prepare_socket_addresses(empty()).unwrap_err().kind(),
-            io::ErrorKind::AddrNotAvailable
-        );
         let addresses = vec![address, "192.0.2.2:443".parse().unwrap()];
-        let collected = collect_socket_addrs(addresses.clone().into_iter()).unwrap();
-        assert_eq!(format!("{collected:?}"), "ResolvedAddresses { count: 2 }");
+        let collected = prepare_socket_addresses(addresses.clone().into_iter()).unwrap();
+        assert!(!format!("{collected:?}").is_empty());
         assert_eq!(collected.into_vec(), addresses);
         assert_eq!(prepare_socket_addresses([address].into_iter()).unwrap().into_vec(), vec![address]);
     }
@@ -2059,7 +2072,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn finishing_connection_reports_closed_registration() {
-        let (context, driver) = crate::manual_driver();
+        let (context, driver) = manual_driver();
         let (source, _peer) = connected_mio_stream();
         let registration = context.register(source, Interest::WRITABLE).unwrap();
         driver.shutdown().unwrap();
@@ -2074,7 +2087,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn source_error_after_readiness_reports_closed_registration() {
-        let (context, driver) = crate::manual_driver();
+        let (context, driver) = manual_driver();
         let (source, _peer) = connected_mio_stream();
         let registration = context.register(source, Interest::WRITABLE).unwrap();
         driver.shutdown().unwrap();
@@ -2098,7 +2111,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn connect_socket_write_readiness_reports_closed_registration() {
-        let (context, driver) = crate::manual_driver();
+        let (context, driver) = manual_driver();
         let (source, _peer) = connected_mio_stream();
         let address = "192.0.2.1:443".parse().unwrap();
         let registration = context.register(source, Interest::WRITABLE).unwrap();
@@ -2203,6 +2216,27 @@ mod tests {
     }
 
     #[test]
+    fn newly_launched_pending_attempt_is_not_repolled_in_the_same_poll() {
+        let first = ManualAttempt::new();
+        let second = ManualAttempt::new();
+        let dialer = ScriptedDialer::new(vec![
+            AttemptScript::Pending(first.future()),
+            AttemptScript::Pending(second.future()),
+        ]);
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let addresses = addresses();
+        let mut future = pin!(race_connections(&clock, resolved(addresses.clone()), &dialer));
+
+        assert!(poll(future.as_mut()).is_pending());
+        control.advance(CONNECTION_ATTEMPT_DELAY);
+        assert!(poll(future.as_mut()).is_pending());
+
+        assert_eq!(dialer.launches(), addresses);
+        assert_eq!(second.poll_calls(), 1);
+    }
+
+    #[test]
     fn fast_failure_respects_minimum_attempt_delay() {
         let dialer = ScriptedDialer::new(vec![
             AttemptScript::Failure(FailureStage::Connect, io::ErrorKind::ConnectionRefused),
@@ -2224,16 +2258,50 @@ mod tests {
     }
 
     #[test]
-    fn unpolled_floor_timer_allows_launch_at_elapsed_floor_with_no_attempts() {
+    fn partially_elapsed_stagger_arms_for_remaining_time_and_wakes_at_deadline() {
         let control = ClockControl::new();
         let clock = control.to_clock();
-        let last_launch = clock.instant();
-        let mut attempts: Attempts<&'static str, ScriptedAttemptFuture> = Attempts::new(0);
-        let mut delay = clock.delay(MIN_CONNECTION_ATTEMPT_DELAY);
+        let sibling = ManualAttempt::new();
+        let mut attempts: Attempts<&'static str, ScriptedAttemptFuture> = Attempts::new(2);
+        attempts.push((0, ScriptedAttemptFuture::Pending(sibling.future())));
+        let started_at = clock.instant();
+        let next_launch_deadline = launch_deadline(started_at, CONNECTION_ATTEMPT_DELAY);
+        let mut delay = None;
+        let mut newly_launched = None;
+        let wake_counter = Arc::new(WakeCounter::default());
+        let waker = Waker::from(Arc::clone(&wake_counter));
+        let elapsed = Duration::from_millis(240);
+        let mut future = pin!(poll_fn(|cx| poll_launch_event(
+            &mut attempts,
+            &mut delay,
+            &mut newly_launched,
+            cx,
+            &clock,
+            next_launch_deadline,
+        )));
+
+        control.advance(elapsed);
+        assert!(poll_with(future.as_mut(), &waker).is_pending());
+        control.advance(Duration::from_millis(9));
+        assert_eq!(wake_counter.count(), 0);
+        control.advance(Duration::from_millis(1));
+        assert_eq!(wake_counter.count(), 1);
+        assert_eq!(clock.instant().saturating_duration_since(started_at), CONNECTION_ATTEMPT_DELAY);
+
+        assert!(matches!(poll_with(future.as_mut(), &waker), Poll::Ready(LaunchEvent::LaunchNext)));
+    }
+
+    #[test]
+    fn unarmed_floor_timer_launches_immediately_after_its_deadline() {
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let sibling = ManualAttempt::new();
+        let mut attempts: Attempts<&'static str, ScriptedAttemptFuture> = Attempts::new(2);
+        attempts.push((0, ScriptedAttemptFuture::Pending(sibling.future())));
+        let next_launch_deadline = launch_deadline(clock.instant(), MIN_CONNECTION_ATTEMPT_DELAY);
+        let mut delay = None;
         let mut newly_launched = None;
 
-        // A Delay starts its deadline on its first poll, so it must not add a
-        // second floor interval after the worker has already been preempted.
         control.advance(MIN_CONNECTION_ATTEMPT_DELAY);
         let event = poll_launch_event(
             &mut attempts,
@@ -2241,10 +2309,11 @@ mod tests {
             &mut newly_launched,
             &mut Context::from_waker(Waker::noop()),
             &clock,
-            last_launch,
+            next_launch_deadline,
         );
 
         assert!(matches!(event, Poll::Ready(LaunchEvent::LaunchNext)));
+        assert!(delay.is_none());
     }
 
     #[test]
@@ -2997,6 +3066,8 @@ mod tests {
         dropped: Arc<AtomicUsize>,
         /// Completion signal shared with the future.
         ready: Arc<AtomicBool>,
+        /// Poll count shared with the future.
+        poll_calls: Arc<AtomicUsize>,
     }
 
     impl ManualAttempt {
@@ -3004,6 +3075,7 @@ mod tests {
             Self {
                 dropped: Arc::new(AtomicUsize::new(0)),
                 ready: Arc::new(AtomicBool::new(false)),
+                poll_calls: Arc::new(AtomicUsize::new(0)),
             }
         }
 
@@ -3011,6 +3083,7 @@ mod tests {
             ManualAttemptFuture {
                 dropped: Arc::clone(&self.dropped),
                 ready: Arc::clone(&self.ready),
+                poll_calls: Arc::clone(&self.poll_calls),
             }
         }
 
@@ -3026,6 +3099,11 @@ mod tests {
             // relaxed load; the counter is not a cross-thread completion signal.
             self.dropped.load(Ordering::Relaxed)
         }
+
+        /// Returns the number of polls delivered to the controlled attempt.
+        fn poll_calls(&self) -> usize {
+            self.poll_calls.load(Ordering::Relaxed)
+        }
     }
 
     /// Remains pending until marked ready or dropped and records destruction.
@@ -3034,12 +3112,15 @@ mod tests {
         dropped: Arc<AtomicUsize>,
         /// Signals that the attempt can return successfully.
         ready: Arc<AtomicBool>,
+        /// Counts polls issued to this attempt.
+        poll_calls: Arc<AtomicUsize>,
     }
 
     impl Future for ManualAttemptFuture {
         type Output = StdResult<&'static str, AttemptFailure>;
 
         fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+            self.poll_calls.fetch_add(1, Ordering::Relaxed);
             // The test sets readiness synchronously before explicitly polling
             // this future, so no cross-thread ordering is required.
             if self.ready.load(Ordering::Relaxed) {

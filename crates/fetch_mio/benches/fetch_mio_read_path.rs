@@ -40,6 +40,8 @@ const LOW_CAPACITY: NonZeroUsize = NonZeroUsize::new(1_024).unwrap();
 const HIGH_CAPACITY: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
 /// Defines the parameterized buffer cases.
 const CASES: [(&str, NonZeroUsize); 2] = [("low", LOW_CAPACITY), ("high", HIGH_CAPACITY)];
+/// Bounds retry diagnosis without including elapsed time in the measured poll.
+const BENCHMARK_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Retains a stream and reusable read buffer.
 struct ReadState {
@@ -74,6 +76,7 @@ impl ReadState {
             .unwrap()
             .unwrap();
         let peer = server.join().unwrap();
+        peer.set_nodelay(true).unwrap();
 
         Self {
             runtime: Some(runtime),
@@ -99,11 +102,16 @@ impl ReadState {
     /// Reads one peer byte.
     fn read_one(&mut self) -> Poll<io::Result<usize>> {
         self.prefill();
+        let deadline_started = Instant::now();
         loop {
             let result = self.poll_read();
             if result.is_ready() {
                 return result;
             }
+            assert!(
+                deadline_started.elapsed() < BENCHMARK_READ_TIMEOUT,
+                "ReadState::read_one exceeded its diagnostic retry deadline"
+            );
             yield_now();
         }
     }
@@ -141,11 +149,16 @@ fn time_small_reads(state: &mut ReadState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
         state.prefill();
+        let deadline_started = Instant::now();
         loop {
             let start = Instant::now();
             let result = state.poll_read();
             let poll_elapsed = start.elapsed();
             if matches!(&result, Poll::Pending) {
+                assert!(
+                    deadline_started.elapsed() < BENCHMARK_READ_TIMEOUT,
+                    "time_small_reads exceeded its diagnostic retry deadline"
+                );
                 yield_now();
                 continue;
             }

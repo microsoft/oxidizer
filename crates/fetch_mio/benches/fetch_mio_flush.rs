@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures the immediate raw-TCP flush path.
+//! Measures the no-op core flush and benchmark harness overhead baseline.
 
 #![allow(
     missing_docs,
@@ -19,7 +19,7 @@ use std::mem::MaybeUninit;
 use std::task::{Context, Poll};
 
 use criterion::{BenchmarkId, Criterion};
-use production::{StreamCore, StreamIo};
+use fetch_mio::{StreamCore, StreamIo};
 
 /// Names the flush benchmark group.
 const FLUSH_GROUP: &str = "fetch_mio_flush/raw_tcp";
@@ -38,8 +38,12 @@ fn poll_flush(io: RawTcpIo) -> RawTcpIo {
     io
 }
 
+/// Measures the immediate no-op core return, including Criterion harness overhead.
 fn criterion_benchmarks(criterion: &mut Criterion) {
+    _ = poll_flush(flush_input());
     let mut group = criterion.benchmark_group(FLUSH_GROUP);
+    // This criterion group measures the core no-op return and harness overhead;
+    // it does not call a Hyper stream adapter or perform socket I/O.
     group.bench_function(BenchmarkId::new(POLL_FLUSH.benchmark_name(), "immediate"), |bencher| {
         bencher.iter(|| black_box(StreamCore::<RawTcpIo>::poll_flush()));
     });
@@ -78,7 +82,3 @@ unsafe impl StreamIo for RawTcpIo {
 }
 
 metabench::main!(criterion = criterion_benchmarks, benchmarks = [POLL_FLUSH],);
-
-#[expect(dead_code, unreachable_pub, reason = "the benchmark reuses the production stream core")]
-#[path = "../src/stream.rs"]
-mod production;

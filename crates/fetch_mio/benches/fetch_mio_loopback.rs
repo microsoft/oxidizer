@@ -16,12 +16,12 @@
 use std::borrow::BorrowMut;
 use std::future::poll_fn;
 use std::hint::black_box;
-use std::io::{self, IoSlice, Read as _, Write as _};
+use std::io::{ErrorKind, IoSlice, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::num::NonZeroUsize;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::{JoinHandle, spawn};
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,8 @@ const LOW_PAYLOAD: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 const HIGH_PAYLOAD: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
 /// Selects the slice count for vectored writes.
 const VECTORED_SLICE_COUNT: usize = 4;
+/// Bounds teardown while the accept worker acknowledges its final wake connection.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Defines the parameterized transfer cases.
 const TRANSFER_CASES: [(&str, NonZeroUsize); 2] = [("low", LOW_PAYLOAD), ("high", HIGH_PAYLOAD)];
@@ -248,6 +250,8 @@ struct AcceptPeer {
     address: SocketAddr,
     /// Joins the accept thread.
     thread: Option<JoinHandle<()>>,
+    /// Reports that the worker observed a wake connection and exited.
+    stopped: mpsc::Receiver<()>,
 }
 
 impl AcceptPeer {
@@ -255,20 +259,25 @@ impl AcceptPeer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
+        let (stopped_sender, stopped_receiver) = mpsc::channel();
         let thread = spawn({
             let stop = Arc::clone(&stop);
             move || {
                 loop {
+                    // Teardown publishes `stop` before its wake connection. The
+                    // worker must accept that connection before it can block
+                    // again; once the wake is consumed, it exits on `stop`.
                     match listener.accept() {
                         Ok((stream, _)) => {
                             // The flag only signals teardown, so it has no
                             // associated state that requires ordering.
                             if stop.load(Ordering::Relaxed) {
+                                stopped_sender.send(()).unwrap();
                                 return;
                             }
                             drop(stream);
                         }
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) if error.kind() == ErrorKind::Interrupted => {}
                         Err(error) => panic!("loopback accept peer failed: {error}"),
                     }
                 }
@@ -280,6 +289,7 @@ impl AcceptPeer {
                 stop,
                 address,
                 thread: Some(thread),
+                stopped: stopped_receiver,
             },
             uri,
         )
@@ -288,16 +298,21 @@ impl AcceptPeer {
 
 impl Drop for AcceptPeer {
     fn drop(&mut self) {
-        // The flag only signals teardown, so it has no associated state that
-        // requires ordering. The connection wakes the blocking accept call.
+        // The flag only signals teardown. The wake connection prevents a lost
+        // stop notification when the worker is already blocked in `accept`;
+        // observing it before another `accept` is the progress invariant above.
         self.stop.store(true, Ordering::Relaxed);
-        match TcpStream::connect(self.address) {
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        match TcpStream::connect_timeout(&self.address, deadline.saturating_duration_since(Instant::now())) {
             Ok(_) => {}
             // The peer may already have exited after accepting a queued client
             // and observing the stop flag, which drops the listener.
-            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {}
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => {}
             Err(error) => panic!("failed to wake loopback accept peer: {error}"),
         }
+        self.stopped
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("loopback accept peer did not observe teardown before the deadline");
         self.thread.take().unwrap().join().unwrap();
     }
 }
@@ -320,7 +335,7 @@ impl EchoPeer {
             loop {
                 match stream.read_exact(&mut buffer) {
                     Ok(()) => stream.write_all(&buffer).unwrap(),
-                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return,
+                    Err(error) if error.kind() == ErrorKind::UnexpectedEof => return,
                     Err(error) => panic!("loopback echo peer failed to read: {error}"),
                 }
             }

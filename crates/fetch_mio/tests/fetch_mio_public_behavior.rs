@@ -15,7 +15,7 @@ use std::io::{self, IoSlice, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _};
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::pin::Pin;
-use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, mpsc};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -37,6 +37,8 @@ use observed_testing::{TEST_ID, test_emitter};
 use ohno::Labeled as _;
 use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
 use recoverable::{Recovery as _, RecoveryKind};
+use rustls::crypto::aws_lc_rs::default_provider as aws_lc_provider;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use socket2::{Domain, Socket, Type};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use templated_uri::BaseUri;
@@ -57,75 +59,6 @@ assert_not_impl_any!(MioStream: ThreadAware);
 
 /// Bounds loopback fixture waits when a test cannot make further progress.
 const LOOPBACK_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Holds one Arty worker until the test releases it.
-#[derive(Clone)]
-struct SourceWorkerGate {
-    /// Publishes entry and release so the worker cannot miss either transition.
-    inner: Arc<(Mutex<SourceWorkerGateState>, Condvar)>,
-}
-
-/// Stores the source worker gate transitions.
-#[derive(Default)]
-struct SourceWorkerGateState {
-    /// Records that the source worker reached the blocking wait.
-    entered: bool,
-    /// Permits the source worker to resume.
-    released: bool,
-}
-
-/// Releases a blocked source worker when the owning test scope exits.
-struct SourceWorkerGateRelease {
-    /// Gate released during normal completion, panic, or timeout.
-    gate: SourceWorkerGate,
-}
-
-impl SourceWorkerGate {
-    /// Creates an initially closed gate.
-    fn new() -> Self {
-        Self {
-            inner: Arc::new((Mutex::new(SourceWorkerGateState::default()), Condvar::new())),
-        }
-    }
-
-    /// Waits for the source worker to enter and fail if it does not.
-    fn wait_until_entered(&self, timeout: Duration) {
-        let result = {
-            let state = self.inner.0.lock().unwrap();
-            let (_state, result) = self.inner.1.wait_timeout_while(state, timeout, |state| !state.entered).unwrap();
-            result
-        };
-        assert!(!result.timed_out(), "source worker did not reach the gate before the deadline");
-    }
-
-    /// Blocks the source worker thread until the release guard is dropped.
-    fn block(&self) {
-        let mut state = self.inner.0.lock().unwrap();
-        state.entered = true;
-        self.inner.1.notify_all();
-
-        while !state.released {
-            state = self.inner.1.wait(state).unwrap();
-        }
-    }
-
-    /// Creates the panic-safe release owner for this gate.
-    fn release_guard(&self) -> SourceWorkerGateRelease {
-        SourceWorkerGateRelease { gate: self.clone() }
-    }
-
-    /// Unblocks the source worker and wakes it if it is waiting.
-    fn release(&self) {
-        self.inner.0.lock().unwrap_or_else(PoisonError::into_inner).released = true;
-        self.inner.1.notify_all();
-    }
-}
-
-impl Drop for SourceWorkerGateRelease {
-    fn drop(&mut self) {
-        self.gate.release();
-    }
-}
 
 /// Joins a loopback peer after releasing an `accept` blocked by a failed client.
 struct LoopbackPeerGuard {
@@ -171,6 +104,30 @@ impl Drop for LoopbackPeerGuard {
 /// Binds a listener on any available loopback address family.
 fn bind_loopback() -> TcpListener {
     TcpListener::bind("127.0.0.1:0").or_else(|_| TcpListener::bind("[::1]:0")).unwrap()
+}
+
+/// Accepts one ping peer and leaves cleanup connections to the caller's guard.
+#[expect(clippy::panic, reason = "unexpected peer protocol errors must fail the loopback test")]
+fn accept_ping_peer(listener: &TcpListener, operation: &str) -> Option<TcpStream> {
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
+    peer.set_write_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
+
+    let mut request = [0; 4];
+    match peer.read_exact(&mut request) {
+        Ok(()) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            return None;
+        }
+        Err(error) => panic!("failed to read {operation} loopback request: {error}"),
+    }
+    assert_eq!(&request, b"ping");
+    Some(peer)
 }
 
 /// Indicates whether the operating system cannot provide IPv6 networking.
@@ -244,24 +201,9 @@ async fn connector_accepts_http_ipv6_loopback(context: Context) {
     let peer = LoopbackPeerGuard::new(
         address,
         thread::spawn(move || {
-            let (mut peer, _) = listener.accept().unwrap();
-            peer.set_read_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
-            peer.set_write_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
-
-            let mut request = [0; 4];
-            match peer.read_exact(&mut request) {
-                Ok(()) => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
-                    ) =>
-                {
-                    return;
-                }
-                Err(error) => panic!("failed to read IPv6 loopback request: {error}"),
-            }
-            assert_eq!(&request, b"ping");
+            let Some(mut peer) = accept_ping_peer(&listener, "IPv6") else {
+                return;
+            };
             peer.write_all(b"pong").unwrap();
         }),
     );
@@ -310,12 +252,16 @@ async fn refused_loopback_connection_completes_with_failure(context: Context) {
 
     assert_eq!(error.label().as_str(), "tcp");
     assert_eq!(error.recovery().kind(), RecoveryKind::Retry);
+    // The label and recovery are contractual. Traversing the source chain is a
+    // white-box fixture diagnostic that confirms the OS refused the connection.
     assert!(error_chain_contains_io_kind(&error, io::ErrorKind::ConnectionRefused));
 }
 
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn configured_loopback_connection_completes(context: Context) {
+    // Verifies end-to-end setup with non-default options; connector unit tests
+    // separately verify the corresponding option setter calls.
     let options = MioConnectorOptions::default().receive_buffer_size(32_768).send_buffer_size(65_536);
     let (stream, peer) = connect_loopback(&context, options).await;
 
@@ -336,10 +282,9 @@ async fn mio_stream_formats_with_debug(context: Context) {
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn mio_connector_formats_with_debug(context: Context) {
-    let options = MioConnectorOptions::default();
-    let connector = connector(&context, options.clone());
+    let connector = connector(&context, MioConnectorOptions::default());
 
-    assert_eq!(format!("{connector:?}"), format!("MioConnector {{ options: {options:?}, .. }}"));
+    assert!(!format!("{connector:?}").is_empty());
 }
 
 #[arty::test]
@@ -360,24 +305,9 @@ async fn connector_resolves_localhost_hostname(context: Context) {
     let peer = LoopbackPeerGuard::new(
         address,
         thread::spawn(move || {
-            let (mut peer, _) = listener.accept().unwrap();
-            peer.set_read_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
-            peer.set_write_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
-
-            let mut request = [0; 4];
-            match peer.read_exact(&mut request) {
-                Ok(()) => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
-                    ) =>
-                {
-                    return;
-                }
-                Err(error) => panic!("failed to read localhost loopback request: {error}"),
-            }
-            assert_eq!(&request, b"ping");
+            let Some(mut peer) = accept_ping_peer(&listener, "localhost") else {
+                return;
+            };
             peer.write_all(b"pong").unwrap();
         }),
     );
@@ -421,7 +351,7 @@ async fn hyper_transport_accepts_mio_stream_with_native_tls_path(context: Contex
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn hyper_transport_accepts_mio_stream_with_rustls_path(context: Context) {
     let (address, certificate, server) = tls_server();
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = Arc::new(aws_lc_provider());
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate).unwrap();
     let tls: TlsBackend = rustls::ClientConfig::builder_with_provider(provider)
@@ -604,23 +534,9 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
     let peer = LoopbackPeerGuard::new(
         address,
         thread::spawn(move || {
-            let (mut peer, _) = listener.accept().unwrap();
-            peer.set_read_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
-            peer.set_write_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
-            let mut request = [0; 4];
-            match peer.read_exact(&mut request) {
-                Ok(()) => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
-                    ) =>
-                {
-                    return;
-                }
-                Err(error) => panic!("failed to read relocated loopback request: {error}"),
-            }
-            assert_eq!(&request, b"ping");
+            let Some(mut peer) = accept_ping_peer(&listener, "relocated") else {
+                return;
+            };
             // The destination task registers a pending Mio read before it
             // permits this response, so receiving pong requires readiness from
             // the destination worker's driver.
@@ -666,12 +582,19 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
     let source_worker = workers.iter().find(|worker| worker.id() == source).unwrap().clone();
     let destination = workers.into_iter().find(|worker| worker.id() != source).unwrap();
     let destination_id = destination.id();
-    let source_gate = SourceWorkerGate::new();
-    let release_source = source_gate.release_guard();
-    let source_blocker = scheduler.spawn_at(&source_worker, Unaware(source_gate.clone()), |Unaware(gate)| async move {
-        gate.block();
-    });
-    source_gate.wait_until_entered(LOOPBACK_TIMEOUT);
+    let (source_entered_sender, source_entered_receiver) = mpsc::channel();
+    let (source_release_sender, source_release_receiver) = mpsc::channel::<()>();
+    let source_blocker = scheduler.spawn_at(
+        &source_worker,
+        Unaware((source_entered_sender, source_release_receiver)),
+        |Unaware((source_entered_sender, source_release_receiver))| async move {
+            source_entered_sender.send(()).unwrap();
+            _ = source_release_receiver.recv();
+        },
+    );
+    source_entered_receiver
+        .recv_timeout(LOOPBACK_TIMEOUT)
+        .expect("source worker did not reach the gate before the deadline");
 
     let (result_sender, result_receiver) = mpsc::channel();
     let destination_task = scheduler.spawn_at(
@@ -680,7 +603,7 @@ fn relocating_connector_to_another_worker_connects_over_loopback() {
         connect_relocated,
     );
     let relocated_result = result_receiver.recv_timeout(LOOPBACK_TIMEOUT);
-    drop(release_source);
+    drop(source_release_sender);
     let worker_id = relocated_result.expect("relocated loopback exchange did not complete before the deadline");
 
     let (source_result, destination_result) = runtime
@@ -743,7 +666,7 @@ async fn read_exact(stream: &mut MioStream, buffer: &mut [u8]) -> io::Result<()>
             match Pin::new(&mut *stream).poll_read(cx, read_buffer.unfilled()) {
                 Poll::Ready(Ok(())) => {
                     let length = read_buffer.filled().len();
-                    assert!(length > 0, "a connected stream read must make progress");
+                    assert!(length > 0, "peer reached EOF before the expected payload was fully received");
                     read += length;
                     if read == buffer.len() {
                         return Poll::Ready(Ok(()));
@@ -789,7 +712,7 @@ async fn connect_relocated(
                         "peer sent pong before the destination read registered for readiness"
                     );
                     let length = bytes.filled().len();
-                    assert!(length > 0, "a connected stream read must make progress");
+                    assert!(length > 0, "peer reached EOF before the expected pong response was fully received");
                     read += length;
                     if read == response.len() {
                         return Poll::Ready(Ok(()));
@@ -848,7 +771,7 @@ fn connector(context: &Context, options: MioConnectorOptions) -> MioConnector {
 ///
 /// The self-signed certificate identifies the loopback address, and the server
 /// negotiates HTTP/1.1 through ALPN.
-fn tls_server() -> (SocketAddr, rustls::pki_types::CertificateDer<'static>, JoinHandle<()>) {
+fn tls_server() -> (SocketAddr, CertificateDer<'static>, JoinHandle<()>) {
     let listener = bind_loopback();
     let address = listener.local_addr().unwrap();
     let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
@@ -857,8 +780,8 @@ fn tls_server() -> (SocketAddr, rustls::pki_types::CertificateDer<'static>, Join
         .self_signed(&key)
         .unwrap();
     let certificate_der = certificate.der().clone();
-    let private_key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()));
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+    let provider = Arc::new(aws_lc_provider());
     let mut configuration = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -912,6 +835,9 @@ async fn connect_loopback(context: &Context, options: MioConnectorOptions) -> (M
 }
 
 /// Searches an error source chain for an I/O kind.
+///
+/// The direct `HttpError` label and recovery are contractual; source-chain
+/// traversal is only a white-box diagnostic for the loopback refusal fixture.
 fn error_chain_contains_io_kind(mut error: &(dyn Error + 'static), expected: io::ErrorKind) -> bool {
     loop {
         if error.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == expected) {

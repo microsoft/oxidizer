@@ -40,8 +40,14 @@ async fn main(cx: Context) -> Result<(), AppError> {
         .into_app_err("failed to initialize the example TLS backend")?
         .into();
     let (status, body) = request(&cx, server.uri(), tls).await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, BODY);
+    if status != StatusCode::OK {
+        return Err(AppError::new(format!(
+            "the loopback server returned unexpected HTTP status {status}"
+        )));
+    }
+    if body != BODY {
+        return Err(AppError::new(format!("the loopback server returned unexpected body {body:?}")));
+    }
 
     println!("received a {status} response with body: {body}");
     Ok(())
@@ -60,8 +66,9 @@ async fn request(cx: &Context, uri: String, tls: TlsBackend) -> Result<(StatusCo
     let body_builder = HttpBodyBuilder::new(GlobalPool::new(), cx.clock());
     let mut options = TransportOptions::default();
     options.request_filter = RequestFilter::HttpAndHttps;
+    // This outer timeout budgets the whole local request. The transport keeps
+    // its own default connect timeout for the connection stage.
     let request_timeout = Duration::from_secs(5);
-    options.connect_timeout = request_timeout;
     options.supported_http_versions = vec![Version::HTTP_11];
     let transport = HyperTransportBuilder::new(
         connector,

@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Compares boxed readiness waits with eager direct retries.
+//! Compares boxed and direct readiness polling for blocked reads and writes followed by a successful eager retry.
 
 #![allow(
     missing_docs,
@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use criterion::{BatchSize, BenchmarkId, Criterion};
+use fetch_mio::{StreamCore, StreamIo};
 use hyper::rt::{ReadBuf, ReadBufCursor};
-use production::{StreamCore, StreamIo};
 
 /// Names the read-readiness benchmark group.
 const READ_GROUP: &str = "fetch_mio_readiness/read";
@@ -113,7 +113,7 @@ fn read_boxed(mut input: ReadInput<BoxedCore<ScriptedIo>>) -> ReadOutput<BoxedCo
         let mut buffer = ReadBuf::new(&mut input.destination);
         let mut context = Context::from_waker(Waker::noop());
         assert!(input.core.poll_read(&mut context, buffer.unfilled()).is_pending());
-        input.signal.signal();
+        assert!(input.signal.signal(), "initial Pending poll must register a readiness waiter");
         assert!(input.core.poll_read(&mut context, buffer.unfilled()).is_ready());
         assert_eq!(buffer.filled(), &[42]);
     }
@@ -127,7 +127,7 @@ fn read_direct(mut input: ReadInput<StreamCore<ScriptedIo>>) -> ReadOutput<Strea
         let mut buffer = ReadBuf::new(&mut input.destination);
         let mut context = Context::from_waker(Waker::noop());
         assert!(input.core.poll_read(&mut context, buffer.unfilled()).is_pending());
-        input.signal.signal();
+        assert!(input.signal.signal(), "initial Pending poll must register a readiness waiter");
         assert!(input.core.poll_read(&mut context, buffer.unfilled()).is_ready());
         assert_eq!(buffer.filled(), &[42]);
     }
@@ -139,7 +139,7 @@ fn read_direct(mut input: ReadInput<StreamCore<ScriptedIo>>) -> ReadOutput<Strea
 fn write_boxed(mut input: WriteInput<BoxedCore<ScriptedIo>>) -> WriteOutput<BoxedCore<ScriptedIo>> {
     let mut context = Context::from_waker(Waker::noop());
     assert!(input.core.poll_write(&mut context, &[42]).is_pending());
-    input.signal.signal();
+    assert!(input.signal.signal(), "initial Pending poll must register a readiness waiter");
     let Poll::Ready(Ok(bytes_written)) = input.core.poll_write(&mut context, &[42]) else {
         panic!("the scripted write must complete after readiness");
     };
@@ -155,7 +155,7 @@ fn write_boxed(mut input: WriteInput<BoxedCore<ScriptedIo>>) -> WriteOutput<Boxe
 fn write_direct(mut input: WriteInput<StreamCore<ScriptedIo>>) -> WriteOutput<StreamCore<ScriptedIo>> {
     let mut context = Context::from_waker(Waker::noop());
     assert!(input.core.poll_write(&mut context, &[42]).is_pending());
-    input.signal.signal();
+    assert!(input.signal.signal(), "initial Pending poll must register a readiness waiter");
     let Poll::Ready(Ok(bytes_written)) = input.core.poll_write(&mut context, &[42]) else {
         panic!("the scripted write must complete after readiness");
     };
@@ -172,7 +172,7 @@ fn write_vectored_direct(mut input: WriteInput<StreamCore<ScriptedIo>>) -> Write
     let mut context = Context::from_waker(Waker::noop());
     let buffers = [IoSlice::new(&[42])];
     assert!(input.core.poll_write_vectored(&mut context, &buffers).is_pending());
-    input.signal.signal();
+    assert!(input.signal.signal(), "initial Pending poll must register a readiness waiter");
     let Poll::Ready(Ok(bytes_written)) = input.core.poll_write_vectored(&mut context, &buffers) else {
         panic!("the scripted vectored write must complete after readiness");
     };
@@ -471,7 +471,7 @@ impl Signal {
         }
     }
 
-    fn signal(&self) {
+    fn signal(&self) -> bool {
         let waker = {
             let mut state = self
                 .state
@@ -484,6 +484,9 @@ impl Signal {
         };
         if let Some(waker) = waker {
             waker.wake();
+            true
+        } else {
+            false
         }
     }
 }
@@ -527,7 +530,3 @@ metabench::main!(
     criterion = criterion_benchmarks,
     benchmarks = [READ_BOXED, READ_DIRECT, WRITE_BOXED, WRITE_DIRECT, WRITE_VECTORED_DIRECT],
 );
-
-#[expect(dead_code, unreachable_pub, reason = "the benchmark reuses the production stream core")]
-#[path = "../src/stream.rs"]
-mod production;
