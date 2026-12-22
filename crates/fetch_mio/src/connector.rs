@@ -1023,10 +1023,10 @@ const fn is_in_progress(_error: &io::Error) -> bool {
     false
 }
 
-#[cfg(any(test, feature = "benchmark"))]
+#[cfg(any(test, feature = "private-test-util"))]
 #[doc(hidden)]
 #[cfg_attr(
-    not(feature = "benchmark"),
+    not(feature = "private-test-util"),
     allow(
         unreachable_pub,
         reason = "the normal feature build re-exports this module while unit tests compile it privately"

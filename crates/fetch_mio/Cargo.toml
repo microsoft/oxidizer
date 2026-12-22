@@ -43,7 +43,7 @@ ignored = ["ctor"]
 
 [features]
 default = []
-benchmark = ["tick/test-util"]
+private-test-util = ["tick/test-util"]
 
 [dependencies]
 # internal
@@ -113,7 +113,7 @@ harness = false
 [[bench]]
 name = "fetch_mio_connector_path"
 harness = false
-required-features = ["benchmark"]
+required-features = ["private-test-util"]
 
 [[bench]]
 name = "fetch_mio_loopback"

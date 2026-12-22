@@ -63,7 +63,7 @@ mod connector;
 mod error;
 mod stream;
 
-#[cfg(feature = "benchmark")]
+#[cfg(feature = "private-test-util")]
 #[doc(hidden)]
 pub use connector::benchmark;
 pub use connector::{MioConnector, MioConnectorOptions};

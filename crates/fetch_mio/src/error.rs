@@ -120,9 +120,10 @@ impl fmt::Debug for ConnectFailures {
 ///
 /// The last indexed attempt selects the representative cause and recovery.
 pub(crate) fn connect_failures(failures: Vec<AttemptFailure>) -> HttpError {
-    let Some(last) = failures.last().cloned() else {
-        return HttpError::other(ConnectionAttemptsMissingResult::new(), RecoveryInfo::unavailable(), LABEL_RUNTIME);
-    };
+    let last = failures
+        .last()
+        .cloned()
+        .expect("connect_failures is only called after at least one connection attempt failed");
     let recovery = last.recovery().clone();
     let label = match last.phase() {
         AttemptPhase::Connect => last.phase().label(),
@@ -258,11 +259,6 @@ pub(crate) struct UnsupportedScheme {
 #[ohno::error]
 #[display("DNS resolution returned no socket addresses")]
 pub(crate) struct NoSocketAddresses;
-
-/// Reports a missing connection-attempt result.
-#[ohno::error]
-#[display("connection attempts ended without a result")]
-pub(crate) struct ConnectionAttemptsMissingResult;
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -430,15 +426,6 @@ mod tests {
             SocketOptionFailure::no_delay(io::ErrorKind::InvalidInput.into()),
         )]);
         assert_eq!(socket_option.label().as_str(), "connect.socket_option");
-    }
-
-    #[test]
-    fn aggregate_without_failures_reports_the_missing_result() {
-        let error = connect_failures(Vec::new());
-
-        assert_eq!(error.label().as_str(), "runtime");
-        assert_eq!(error.recovery().kind(), RecoveryKind::Unavailable);
-        assert!(error.source().unwrap().downcast_ref::<ConnectionAttemptsMissingResult>().is_some());
     }
 
     #[test]
