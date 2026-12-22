@@ -452,23 +452,35 @@ impl OwnedBackend {
     pub(crate) fn allocate(&mut self, size: usize) -> usize {
         let global = &mut self.global;
         let reservations = &mut self.reservations;
-        self.local.alloc_with(size, |size| {
-            // Capacity is prepared before reserving address space, so retaining
-            // the reservation cannot itself allocate during this critical step.
-            reservations.reserve(1);
-            let previously_requested = global.requested;
-            let address = global_alloc_reserved(global, size);
-            if address == 0 {
-                return 0;
-            }
-            if global.requested != previously_requested {
-                reservations.push(OwnedReservation {
-                    address,
-                    size: global.requested - previously_requested,
-                });
-            }
-            commit_owned(global, address, size)
+        self.local.alloc_with(size, |size| Self::refill(global, reservations, size))
+    }
+
+    /// Allocates metadata from only this instance's global and local caches.
+    pub(crate) fn allocate_meta(&mut self, size: usize) -> usize {
+        let global = &mut self.global;
+        let reservations = &mut self.reservations;
+        self.local.alloc_meta_with(size, |local, size| {
+            local.alloc_with(size, |size| Self::refill(global, reservations, size))
         })
+    }
+
+    /// Obtains and commits a range without consulting the process-global backend.
+    fn refill(global: &mut Global, reservations: &mut Vec<OwnedReservation>, size: usize) -> usize {
+        // Capacity is prepared before reserving address space, so retaining
+        // the reservation cannot itself allocate during this critical step.
+        reservations.reserve(1);
+        let previously_requested = global.requested;
+        let address = global_alloc_reserved(global, size);
+        if address == 0 {
+            return 0;
+        }
+        if global.requested != previously_requested {
+            reservations.push(OwnedReservation {
+                address,
+                size: global.requested - previously_requested,
+            });
+        }
+        commit_owned(global, address, size)
     }
 
     /// # Safety
@@ -487,6 +499,23 @@ impl OwnedBackend {
         };
         // SAFETY: The caller transfers complete, exclusively owned ranges from this backend.
         unsafe { self.local.free_with(address, size, release) };
+    }
+
+    /// # Safety
+    /// The complete metadata range came from this backend and contains no live metadata.
+    pub(crate) unsafe fn deallocate_meta(&mut self, address: usize, size: usize, decommit: impl FnOnce(usize, usize) -> bool) {
+        if size >= CHUNK {
+            // SAFETY: The caller transfers a complete block owned by this backend.
+            unsafe { self.deallocate(address, size, decommit) };
+            return;
+        }
+
+        // SAFETY: The caller transfers an aligned block into this backend's inline metadata buddy.
+        let overflow = unsafe { self.local.metadata.add(Nodes::Inline, address, size.trailing_zeros() as usize) };
+        if overflow != 0 {
+            // SAFETY: A coalesced metadata chunk is exclusively owned by this backend.
+            unsafe { self.deallocate(overflow, CHUNK, decommit) };
+        }
     }
 
     /// Observes only this backend's global accounting.
@@ -541,6 +570,13 @@ fn split_metadata_with(address: usize, size: usize, mut donate: impl FnMut(usize
         offset *= 2;
     }
     address
+}
+
+/// Requests reclamation for a caller-owned range.
+#[cfg(test)]
+fn decommit(address: usize, size: usize) -> bool {
+    // SAFETY: Callers transfer backend-owned ranges with no surviving accesses.
+    unsafe { hal::decommit(address as *mut u8, size) }
 }
 
 #[cfg(test)]
@@ -983,17 +1019,15 @@ mod tests {
 
     #[test]
     fn metadata_refill_commit_failure_can_be_retried() {
-        let map = map().unwrap();
-        // SAFETY: This handle comes from the backend's unique global map.
-        let mut local = unsafe { Local::new(map) };
+        let mut backend = OwnedBackend::new();
         hal::fail_next(hal::Failure::Commit);
-        assert_eq!(local.alloc_meta(16), 0);
-        assert_eq!(local.requested, 0);
-        let address = local.alloc_meta(16);
+        assert_eq!(backend.allocate_meta(16), 0);
+        assert_eq!(backend.local.requested, 0);
+        let address = backend.allocate_meta(16);
         assert_ne!(address, 0);
-        // SAFETY: The unpublished metadata allocation is returned once.
-        unsafe { local.free_meta(address, 16) };
-        local.validate();
+        // SAFETY: The unpublished metadata allocation is returned to its owning backend once.
+        unsafe { backend.deallocate_meta(address, 16, decommit) };
+        backend.local.validate();
     }
 
     #[test]
@@ -1081,24 +1115,23 @@ mod tests {
 
     #[test]
     fn commit_and_decommit_failures_leave_backend_reusable() {
-        let map = map().unwrap();
-        // SAFETY: The handle comes from this backend's unique global map.
-        let mut local = unsafe { Local::new(map) };
+        let mut backend = OwnedBackend::new();
         let size = 1 << LOCAL_BITS;
 
-        crate::backend::snmalloc::hal::fail_next(crate::backend::snmalloc::hal::Failure::Commit);
-        assert_eq!(local.alloc(size), 0);
-        let address = local.alloc(size);
+        hal::fail_next(hal::Failure::Commit);
+        assert_eq!(backend.allocate(size), 0);
+        let address = backend.allocate(size);
         assert_ne!(address, 0);
         // SAFETY: The checked committed block is exclusively owned.
         unsafe { (address as *mut usize).write(0x1234_5678) };
 
-        crate::backend::snmalloc::hal::fail_next(crate::backend::snmalloc::hal::Failure::Decommit);
-        // SAFETY: The complete unpublished block is exclusively retired.
-        unsafe { local.free(address, size) };
-        let reused = local.alloc(size);
+        hal::fail_next(hal::Failure::Decommit);
+        // SAFETY: The complete unpublished block is exclusively retired to its owning backend.
+        unsafe { backend.deallocate(address, size, decommit) };
+        let reused = backend.allocate(size);
         assert_ne!(reused, 0);
-        // SAFETY: The test retires its final unpublished block.
-        unsafe { local.free(reused, size) };
+        // SAFETY: The test retires its final unpublished block to its owning backend.
+        unsafe { backend.deallocate(reused, size, decommit) };
+        backend.release();
     }
 }
