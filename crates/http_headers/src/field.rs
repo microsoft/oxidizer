@@ -26,7 +26,7 @@ use crate::{DecodeError, FieldName, FieldValue, FieldValueRef};
 /// - UTF-8 internationalized `Host` names that pass IDNA conversion; and
 /// - non-authority-altering backslashes normalized to slashes while validating
 ///   `Location` (raw wire bytes are retained by `LocationOwned::to_str`,
-///   `LocationView::as_str`, and forwarding, while
+///   `LocationView::to_str`, and forwarding, while
 ///   `uri_reference` exposes the slash-normalized spelling; mixed `/\`/`\/`
 ///   authority delimiters and `\@` authority/path splits are rejected).
 ///

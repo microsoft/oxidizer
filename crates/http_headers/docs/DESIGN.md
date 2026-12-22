@@ -394,7 +394,7 @@ and round-trip behavior. Callers that only inspect a value should use `view`
 to borrow source storage instead.
 
 **Accessors keep re-validating UTF-8; views keep returning `Result`.**
-`LocationView::as_str` and the equivalent per-item CORS,
+`LocationView::to_str` and the equivalent per-item CORS,
 `AcceptRanges`, and security-header accessors keep re-running
 `str::from_utf8` over bytes the decoder already proved to be ASCII, rather
 than carrying a pre-validated `&str` in the view and dropping the `Result`
