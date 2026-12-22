@@ -141,18 +141,22 @@ impl AbortableTask for RuntimeTask {
     }
 }
 
-/// Runs developer-credential commands (e.g. the Azure CLI) on the blocking
-/// pool of the [`Spawner`], so credentials like `DeveloperToolsCredential`
-/// work on the same runtime as the rest of the SDK.
+/// Runs Azure developer credential commands on the blocking pool of the
+/// [`Spawner`].
+///
+/// Credentials like `DeveloperToolsCredential` run tools such as the Azure
+/// CLI, and this lets them work on the same runtime as the rest of the SDK.
 ///
 /// Each command runs in its own process tree container. The processes still in
-/// the container stop when the command exits, or when the future of `run` is
-/// dropped first. A process that left the container, for example with `setsid`
-/// on Unix, keeps running.
+/// the container stop when the command exits. Dropping the future of `run`
+/// before the command exits requests asynchronous cleanup of the container. A
+/// process that left the container, for example with `setsid` on Unix, keeps
+/// running.
 ///
 /// Unlike [`std::process::Command`], the output of a command is bounded: if
-/// stdout or stderr is longer than 16 MiB, or a process that left the
-/// container keeps it open, `run` returns an error instead of the output.
+/// stdout or stderr is longer than 16 MiB or cannot be read to completion, for
+/// example because a process that left the container keeps it open, `run`
+/// returns an [`std::io::ErrorKind::Other`] error instead of partial output.
 ///
 /// The program is looked up by the rules of [`offspring`], not those of
 /// [`std::process::Command`]. A program name is looked up only in the nonempty
@@ -166,7 +170,7 @@ impl AbortableTask for RuntimeTask {
 /// the kind that the operating system reports.
 ///
 /// On Unix, when a signal terminates a command, the returned status never
-/// reports a core dump. Error messages show the arguments as `***`.
+/// reports a core dump. Error messages do not show the arguments.
 #[cfg(any(test, feature = "azure-identity"))]
 #[async_trait::async_trait]
 impl azure_identity::Executor for Runtime {
