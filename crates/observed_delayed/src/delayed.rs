@@ -301,6 +301,8 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::sync::{Arc as StdArc, Weak};
 
     use data_privacy::DataClass;
     use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
@@ -341,6 +343,35 @@ mod tests {
         value: InitializingValue,
         #[data_class(SECRET)]
         user: &'static str,
+    }
+
+    /// Pauses the first replayed event while exposing normal processor behavior.
+    struct PausingReplayProcessor {
+        /// Records replayed events and handles flushes for the assertion.
+        events: MockProcessor,
+        /// Signals that initialization entered this processor and then moves out of the fixture.
+        paused: performables::sync::mutex::Mutex<Option<Weak<Sender<()>>>>,
+        /// Releases the replay only after the test observes flush contention.
+        release: performables::sync::mutex::Mutex<Option<Receiver<()>>>,
+    }
+
+    impl EventProcessor for PausingReplayProcessor {
+        fn is_interested(&self, _description: &EventDescription) -> bool {
+            true
+        }
+
+        fn process(&self, event: &EventView<'_>) {
+            self.events.process(event);
+            let paused = self.paused.lock().take().expect("replay pauses once");
+            let paused = paused.upgrade().expect("the initializer owns the pause sender");
+            paused.send(()).expect("the test observes the replay pause");
+            let release = self.release.lock().take().expect("replay releases once");
+            testing::recv_with_watchdog(&release).expect("the test releases the replay");
+        }
+
+        fn flush(&self) -> Result<(), FlushError> {
+            self.events.flush()
+        }
     }
 
     #[test]
@@ -435,32 +466,71 @@ mod tests {
     }
 
     #[test]
-    fn flush_observes_contention_before_waiting_for_replay() {
+    fn flush_waits_for_initialization_replay_to_finish() {
         let (processor, init) = DelayedEventProcessor::new(2, RedactionEngine::builder().build());
-        let mock = MockProcessor::new();
-        init.initialize([Arc::new(mock).coerce::<dyn EventProcessor>(|arc| arc)]);
-        let replay = lock_or_recover(&processor.shared.replay);
-        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let processor = Arc::new(processor);
+        let sink = Sink::builder(SinkId::new("delayed-flush-during-initialization"))
+            .processors(vec![Arc::into_std_arc(
+                Arc::clone(&processor).coerce::<dyn EventProcessor>(|arc| arc),
+            )])
+            .clock(tick::SimpleClock::new_frozen())
+            .build();
+        emit!(sink, BufferedEvent { value: 1 });
 
-        std::thread::scope(|scope| {
-            let processor = &processor;
-            let flusher = scope.spawn(move || {
-                processor
-                    .flush_with_replay_lock(|replay| {
-                        assert!(replay.try_lock().is_none());
-                        waiting_tx.send(()).unwrap();
-                        lock_or_recover(replay)
-                    })
-                    .unwrap();
-                done_tx.send(()).unwrap();
+        let events = MockProcessor::new();
+        let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+        let paused_tx = StdArc::new(paused_tx);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let inner = Arc::new(PausingReplayProcessor {
+            events: events.clone(),
+            paused: Mutex::new(Some(StdArc::downgrade(&paused_tx))),
+            release: Mutex::new(Some(release_rx)),
+        });
+        let inner = inner.coerce::<dyn EventProcessor>(|arc| arc);
+
+        std::thread::scope(move |scope| {
+            // Keep release ownership inside the scope call frame so unwinding disconnects the
+            // initializer before `thread::scope` waits for its threads.
+            let release_tx = release_tx;
+            let (initialized_tx, initialized_rx) = std::sync::mpsc::channel();
+            let initializer = scope.spawn(move || {
+                // The published processor keeps only a weak sender, so a skipped replay cannot
+                // retain the pause channel indefinitely after initialization exits.
+                let _paused_tx = paused_tx;
+                let report = init.initialize(std::iter::once(inner));
+                initialized_tx.send(report).unwrap();
             });
 
-            testing::recv_with_watchdog(&waiting_rx).unwrap();
-            assert!(matches!(done_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
-            drop(replay);
+            testing::recv_with_watchdog(&paused_rx).unwrap();
+
+            let (contending_tx, contending_rx) = std::sync::mpsc::channel();
+            let (flushed_tx, flushed_rx) = std::sync::mpsc::channel();
+            let flusher = scope.spawn({
+                let processor = Arc::clone(&processor);
+                move || {
+                    processor
+                        .flush_with_replay_lock(|replay| {
+                            assert!(replay.try_lock().is_none());
+                            contending_tx.send(()).unwrap();
+                            lock_or_recover(replay)
+                        })
+                        .unwrap();
+                    flushed_tx.send(()).unwrap();
+                }
+            });
+
+            testing::recv_with_watchdog(&contending_rx).unwrap();
+            assert!(matches!(initialized_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            assert!(matches!(flushed_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+
+            release_tx.send(()).unwrap();
+            let report = testing::recv_with_watchdog(&initialized_rx).unwrap();
+            assert_eq!((report.replayed, report.dropped), (1, 0));
+            testing::recv_with_watchdog(&flushed_rx).unwrap();
+            initializer.join().unwrap();
             flusher.join().unwrap();
         });
-        testing::recv_with_watchdog(&done_rx).unwrap();
+
+        assert_eq!(events.len(), 1);
     }
 }

@@ -1789,6 +1789,7 @@ dependencies = [
  "ohno 0.5.4",
  "performables",
  "static_assertions",
+ "testing",
  "thread_aware",
  "tick",
 ]

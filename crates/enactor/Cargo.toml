@@ -60,6 +60,7 @@ benchmarking = { path = "../benchmarking" }
 criterion = { workspace = true }
 futures = { workspace = true, features = ["std", "executor", "async-await"] }
 static_assertions = { workspace = true }
+testing = { path = "../testing" }
 tick = { path = "../tick", features = ["test-util"] }
 
 [target.'cfg(fuzzing)'.dev-dependencies]
