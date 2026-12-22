@@ -11,7 +11,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use routerama_build::Generator;
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 use super::http_rule::HttpRule;
 use super::route::Route;
 
@@ -33,7 +33,7 @@ fn route_to_routerama(route: &Route) -> routerama_build::Route {
 
 /// Generates a standalone router for unit tests that exercise bare route emission.
 #[must_use]
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 fn generate_router(rules: impl IntoIterator<Item = HttpRule>) -> TokenStream {
     let routes: Vec<Route> = rules.into_iter().flat_map(HttpRule::lower).collect();
     generate_router_with_visibility(&routes, true)
