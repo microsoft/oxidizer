@@ -141,7 +141,9 @@ mod tests {
                 .iter()
                 .find(|(expected_kind, _)| *expected_kind == kind)
                 .unwrap_or_else(|| panic!("missing I/O error kind expectation: {kind:?}"));
-            assert_eq!(RecoveryInfo::from(kind).kind(), *classification, "{kind:?}");
+            let recovery = RecoveryInfo::from(kind);
+            assert_eq!(recovery.kind(), *classification, "{kind:?}");
+            assert_eq!(recovery.get_delay(), None, "{kind:?}");
         }
     }
 }

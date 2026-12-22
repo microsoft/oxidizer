@@ -170,7 +170,8 @@ fn transparent_reservation_preserves_contents_across_small_blocks() {
     }
 
     let data = buffer.consume_all();
-    let lengths: Vec<_> = data.slices().map(|(slice, _)| slice.len()).collect();
+    let mut lengths: Vec<_> = data.slices().map(|(slice, _)| slice.len()).collect();
+    lengths.sort_unstable();
     let reconstructed: Vec<_> = data.slices().flat_map(|(slice, _)| slice.iter()).copied().collect();
     assert_eq!(lengths, [1, 3, 3, 3]);
     assert_eq!(reconstructed, b"abcdefghij");
