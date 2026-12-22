@@ -148,7 +148,7 @@ Effects caused by one test must never be visible in another test.
 
 Ideally, this is achieved by the system under test taking test-specific unique inputs and generating unique outputs, with no shared state involved. Achieving this may require a redesign of APIs that are not designed for good testability (e.g. lacking mocks/fakes support). See also, [M-MOCKABLE-SYSCALLS](https://microsoft.github.io/rust-guidelines/guidelines/libs/resilience/#M-MOCKABLE-SYSCALLS).
 
-When shared state cannot be avoided (e.g. dependency on true shared resources like network sockets, filesystem state or global state owned by a 3rd party library), tests must explicitly coordinate to achieve mutual exclusion, ensuring that only one test interacts with the shared state at a time (e.g. by using a process-level mutex, `#[serial]` on the test, a filesystem-level mutex or by simply moving each such test to a separate Cargo integration test binary).
+When shared state cannot be avoided (e.g. dependency on true shared resources like network sockets, filesystem state or global state owned by a 3rd party library), tests must explicitly coordinate to achieve mutual exclusion, ensuring that only one test interacts with the shared state at a time. For process-local global state, use a process-level mutex, `#[serial]` on the test, or move each such test to a separate Cargo integration test binary. For shared external resources accessible across processes (such as shared files or network sockets), every reader and writer must hold a common cross-process lock (such as a filesystem-level mutex) through restoration.
 
 Tests must restore any shared state they modify to its original condition before the test ends. This applies both on test success and failure.
 
