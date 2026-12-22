@@ -554,16 +554,15 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             deficit
         };
 
-        // #[gamma::skip(expr.decrement, expr.increment, tag = "boundary-unreachable", reason = "Clamping single span capacity at BlockSize::MAX (4 GiB) is unreachable in tests.")]
-        let max_span = preferred_block_size_of(alloc).map_or(BlockSize::MAX as usize, |limit| limit.min(BlockSize::MAX as usize));
+        let preferred_limit = preferred_block_size_of(alloc);
         let mut new_builders: SmallVec<[SpanBuilder; 4]> = SmallVec::new_const();
         let mut added = 0usize;
 
         // #[gamma::skip(literal.int_increment, tag = "non-contractual", reason = "Single-block allocations round up to >= 1 KiB so target never finishes at exactly 1 unless capped.")]
         while target > 0 {
-            let chunk = target.min(max_span);
-            #[expect(clippy::cast_possible_truncation, reason = "clamped to BlockSize::MAX above")]
-            let chunk_nz = NonZero::new(chunk as BlockSize).expect("target > 0");
+            let chunk = preferred_limit.map_or(target, |limit| target.min(limit));
+            let chunk_u32 = BlockSize::try_from(chunk).unwrap_or(BlockSize::MAX);
+            let chunk_nz = NonZero::new(chunk_u32).expect("target > 0");
             let builder = allocate_span_builder(chunk_nz, align, alloc);
             let got = builder.remaining_capacity();
             added = added.checked_add(got).expect("buffer capacity cannot exceed usize::MAX");
