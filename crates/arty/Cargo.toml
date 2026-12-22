@@ -126,7 +126,7 @@ path = "tests/rt/main.rs"
 
 [[test]]
 name = "rt_io"
-required-features = ["rt", "macros"]
+required-features = ["rt"]
 path = "tests/rt_io/main.rs"
 
 [[test]]

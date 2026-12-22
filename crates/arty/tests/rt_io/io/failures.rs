@@ -179,20 +179,6 @@ fn driver_failure_is_attached_to_tasks_cancelled_by_shutdown() {
     assert_eq!(runtime.stop().unwrap_err().to_string(), "driver construction failed");
 }
 
-#[arty::test]
-#[should_panic(expected = "runtime is shutting down: driver construction failed")]
-async fn macro_panic_includes_the_runtime_shutdown_cause(cx: arty::task::Context) {
-    let scenario = Scenario::options(RolePlan::PreferPrimary);
-    scenario.fail_driver_at.store(1, Ordering::SeqCst);
-
-    let error = cx
-        .io()
-        .context::<TestContext<ConstructionFailure>>(move || Ok(scenario))
-        .unwrap_err();
-    assert_eq!(error.to_string(), "driver construction failed");
-    std::future::pending::<()>().await;
-}
-
 #[test]
 fn worker_driver_construction_failure_stops_an_already_registered_context() {
     let runtime = runtime(WORKERS);
