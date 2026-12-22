@@ -4,7 +4,7 @@
 //! End-to-end UX integration tests for `arty_io`.
 //!
 //! Exercises live OS `TCP`, `UDP`, file, `IOCP`, `RIO`, `IoRing`, and `io_uring` syscalls unsupported by Miri;
-//! unsafe slab, Treiber freelist, TLS magazine, `RecvPool`, and `SlabRegistry` invariants
+//! unsafe slab, lock-free bitmap freelist, TLS magazine, `RecvPool`, and `SlabRegistry` invariants
 //! remain covered under Miri via `arty_io --lib`.
 
 #![cfg(not(miri))]

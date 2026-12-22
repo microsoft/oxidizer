@@ -13,7 +13,7 @@
 //! (`IORING_REGISTER_BUFFERS` / `PBUF_RING`).
 //!
 //! [`PinnedSlabPool`] partitions a [`PinnedRegion`] into fixed power-of-two
-//! slots managed by an ABA-safe tagged lock-free Treiber stack. It implements
+//! slots managed by an ABA-free lock-free atomic bitmap. It implements
 //! [`std::alloc::Allocator`] + [`Clone`] + [`Send`] + [`Sync`] + `'static`
 //! (falling back to [`Global`] when exhausted or when a request exceeds slot
 //! geometry) and also exposes a zero-allocation slot API ([`PinnedSlot`],
@@ -29,7 +29,7 @@ use std::ptr::NonNull;
 use std::slice;
 #[cfg(windows)]
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(windows)]
 use std::task::Waker;
@@ -42,8 +42,8 @@ pub(crate) type DeregisterHook = Box<dyn FnOnce(NonNull<u8>, usize) + Send + Syn
 /// Monotonic identifier generator for [`PinnedSlabPool`] instances.
 static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Sentinel index for an empty lock-free Treiber freelist.
-const EMPTY_SLOT: u32 = u32::MAX;
+/// Exclusive upper bound on `slot_count` so all indices fit in `u32` (reserving `u32::MAX`).
+const MAX_SLOT_COUNT_EXCLUSIVE: usize = u32::MAX as usize;
 
 /// Minimum slot size supported by [`PinnedSlabPool`] (one 4 KiB page).
 pub(crate) const MIN_SLOT_SIZE: usize = 4096;
@@ -177,10 +177,14 @@ struct PinnedSlabPoolInner {
     slot_count: usize,
     base_addr: usize,
     end_addr: usize,
-    /// ABA-safe tagged Treiber stack head: `(tag: u32) << 32 | (index: u32)`.
-    head: AtomicU64,
-    /// Out-of-band next-slot links so free-list links never touch slot memory.
-    next: Box<[AtomicU32]>,
+    /// Lock-free free-slot bitmap (`1` = free, `0` = allocated).
+    ///
+    /// Each slot owns a dedicated bit rather than sharing a freelist head
+    /// pointer with a wrapping generation tag, so ABA aliasing is structurally
+    /// impossible regardless of operation count or thread preemption length.
+    free_bits: Box<[AtomicU64]>,
+    /// Starting word hint for multi-word pools (`free_bits.len() > 1`).
+    hint: AtomicUsize,
     /// Fast-path flag indicating whether any async tasks are waiting for a free slot.
     #[cfg(windows)]
     has_waiters: AtomicBool,
@@ -218,43 +222,55 @@ impl PinnedSlabPoolInner {
 
     #[inline]
     fn pop_slot_index(&self) -> Option<u32> {
-        let mut head = self.head.load(Ordering::Acquire);
-        loop {
-            #[expect(clippy::cast_possible_truncation, reason = "low 32 bits store slot index")]
-            let index = head as u32;
-            if index == EMPTY_SLOT {
-                return None;
-            }
-            let tag = (head >> 32) as u32;
-            let next_idx = self.next[index as usize].load(Ordering::Relaxed);
-            let new_head = (u64::from(tag.wrapping_add(1)) << 32) | u64::from(next_idx);
-            match self.head.compare_exchange_weak(head, new_head, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return Some(index),
-                Err(actual) => head = actual,
+        let len = self.free_bits.len();
+        let start = if len == 1 {
+            0
+        } else {
+            let h = self.hint.load(Ordering::Relaxed);
+            if h < len { h } else { 0 }
+        };
+        for step in 0..len {
+            let word_idx = start + step;
+            let word_idx = if word_idx < len { word_idx } else { word_idx - len };
+            let word = &self.free_bits[word_idx];
+            let mut bits = word.load(Ordering::Acquire);
+            while bits != 0 {
+                let bit = bits.trailing_zeros();
+                let mask = 1u64 << bit;
+                let prev = word.fetch_and(!mask, Ordering::Acquire);
+                if (prev & mask) != 0 {
+                    if len > 1 && word_idx != start {
+                        self.hint.store(word_idx, Ordering::Relaxed);
+                    }
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "slot_count is validated to be < u32::MAX at construction"
+                    )]
+                    let index = ((word_idx << 6) | (bit as usize)) as u32;
+                    return Some(index);
+                }
+                bits = prev & !mask;
             }
         }
+        None
     }
 
     #[inline]
     fn push_slot_index(&self, index: u32) {
         debug_assert!((index as usize) < self.slot_count);
-        let mut head = self.head.load(Ordering::Relaxed);
-        loop {
-            #[expect(clippy::cast_possible_truncation, reason = "low 32 bits store old head index")]
-            let old_idx = head as u32;
-            let tag = (head >> 32) as u32;
-            self.next[index as usize].store(old_idx, Ordering::Relaxed);
-            let new_head = (u64::from(tag.wrapping_add(1)) << 32) | u64::from(index);
-            match self.head.compare_exchange_weak(head, new_head, Ordering::SeqCst, Ordering::Relaxed) {
-                Ok(_) => {
-                    #[cfg(windows)]
-                    if self.has_waiters.load(Ordering::SeqCst) {
-                        self.wake_waiters();
-                    }
-                    return;
-                }
-                Err(actual) => head = actual,
-            }
+        let word_idx = (index as usize) >> 6;
+        let mask = 1u64 << (index & 63);
+        #[cfg(windows)]
+        let prev = self.free_bits[word_idx].fetch_or(mask, Ordering::SeqCst);
+        #[cfg(not(windows))]
+        let prev = self.free_bits[word_idx].fetch_or(mask, Ordering::Release);
+        debug_assert_eq!(prev & mask, 0, "double free of PinnedSlabPool slot {index}");
+        if self.free_bits.len() > 1 && prev == 0 {
+            self.hint.store(word_idx, Ordering::Relaxed);
+        }
+        #[cfg(windows)]
+        if self.has_waiters.load(Ordering::SeqCst) {
+            self.wake_waiters();
         }
     }
 
@@ -279,6 +295,10 @@ impl PinnedSlabPoolInner {
             guard.push(waker.clone());
         }
         self.has_waiters.store(true, Ordering::SeqCst);
+        // Pair with `push_slot_index`'s `fetch_or(SeqCst)` + `has_waiters.load(SeqCst)` so
+        // the caller's subsequent `pop_slot_index` (`Acquire` loads) cannot be ordered
+        // before `has_waiters = true` on weakly ordered architectures (e.g. ARM64).
+        std::sync::atomic::fence(Ordering::SeqCst);
     }
 }
 
@@ -327,7 +347,7 @@ impl PinnedSlabPool {
                 "slot_size must be a power of two >= 4096",
             ));
         }
-        if slot_count == 0 || slot_count >= EMPTY_SLOT as usize {
+        if slot_count == 0 || slot_count >= MAX_SLOT_COUNT_EXCLUSIVE {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "slot_count must be in 1..u32::MAX"));
         }
         let total_len = slot_size
@@ -341,12 +361,15 @@ impl PinnedSlabPool {
         let base_align = 1usize << base_addr.trailing_zeros();
         let slot_align = slot_size.min(base_align);
 
-        // Initialize the freelist: 0 -> 1 -> ... -> slot_count - 1 -> EMPTY_SLOT.
-        let next: Box<[AtomicU32]> = (0..slot_count)
-            .map(|i| {
-                #[expect(clippy::cast_possible_truncation, reason = "slot_count < u32::MAX")]
-                let next_idx = if i + 1 < slot_count { (i + 1) as u32 } else { EMPTY_SLOT };
-                AtomicU32::new(next_idx)
+        // Initialize the free-slot bitmap: bits `0..slot_count` start set (`1` = free),
+        // and any unused tail bits in the final word remain `0` forever.
+        let word_count = slot_count.div_ceil(64);
+        let full_words = slot_count / 64;
+        let rem = slot_count % 64;
+        let free_bits: Box<[AtomicU64]> = (0..word_count)
+            .map(|w| {
+                let mask = if w < full_words { u64::MAX } else { (1u64 << rem) - 1 };
+                AtomicU64::new(mask)
             })
             .collect();
 
@@ -360,8 +383,8 @@ impl PinnedSlabPool {
                 slot_count,
                 base_addr,
                 end_addr,
-                head: AtomicU64::new(0),
-                next,
+                free_bits,
+                hint: AtomicUsize::new(0),
                 #[cfg(windows)]
                 has_waiters: AtomicBool::new(false),
                 #[cfg(windows)]
@@ -780,8 +803,6 @@ unsafe fn os_free_committed(base: NonNull<u8>, len: usize) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
-
     use super::*;
 
     #[test]
@@ -919,5 +940,105 @@ mod tests {
             slots.push(slot);
         }
         assert_eq!(slots.len(), 32);
+    }
+
+    #[test]
+    fn pinned_slab_pool_stale_observation_cannot_alias_live_slots() {
+        let pool = PinnedSlabPool::new(4096, 3).unwrap();
+
+        // Thread 1 observes the initial free state (A=0, B=1, C=2) and pauses right before
+        // claiming A=0.
+        let observed = pool.inner.free_bits[0].load(Ordering::Acquire);
+        assert_eq!(observed, 0b111);
+        let slot_a_bit = observed.trailing_zeros();
+        let slot_a_mask = 1u64 << slot_a_bit;
+        assert_eq!(slot_a_bit, 0);
+
+        // Meanwhile Thread 2 checks out A, B, and C, returns A, and repeatedly pops/pushes A
+        // while keeping B and C live and owned (the classic Treiber ABA wraparound interleaving).
+        let a = pool.try_acquire_slot().unwrap();
+        let mut b = pool.try_acquire_slot().unwrap();
+        let mut c = pool.try_acquire_slot().unwrap();
+        assert_eq!((a.index, b.index, c.index), (0, 1, 2));
+        assert!(pool.try_acquire_slot().is_none());
+        b.as_slice_mut()[0].write(0xBB);
+        c.as_slice_mut()[0].write(0xCC);
+        drop(a);
+
+        let churn_iters = if cfg!(miri) { 32 } else { 1024 };
+        for _ in 0..churn_iters {
+            let reacquired_a = pool.try_acquire_slot().unwrap();
+            assert_eq!(reacquired_a.index, 0);
+            drop(reacquired_a);
+        }
+
+        // Case 1: Thread 2 currently owns A, B, and C; Thread 1 resumes its stale claim on A.
+        let held_a = pool.try_acquire_slot().unwrap();
+        assert_eq!(held_a.index, 0);
+        let prev_while_held = pool.inner.free_bits[0].fetch_and(!slot_a_mask, Ordering::Acquire);
+        assert_eq!(prev_while_held & slot_a_mask, 0);
+        assert_eq!(pool.inner.free_bits[0].load(Ordering::Acquire), 0);
+        assert!(pool.try_acquire_slot().is_none());
+
+        // Case 2: Thread 2 returns A while B and C remain live; Thread 1's resumed claim takes
+        // ONLY A and never publishes still-allocated B or C as free.
+        drop(held_a);
+        let prev_after_return = pool.inner.free_bits[0].fetch_and(!slot_a_mask, Ordering::Acquire);
+        assert_ne!(prev_after_return & slot_a_mask, 0);
+        assert_eq!(pool.inner.free_bits[0].load(Ordering::Acquire), 0);
+        assert!(pool.try_acquire_slot().is_none());
+
+        // SAFETY: Thread 1 exclusively claimed slot `slot_a_bit` via `fetch_and` above.
+        unsafe {
+            pool.release_raw_index(slot_a_bit);
+        }
+        drop(b);
+        drop(c);
+
+        // All 3 unique slots must be recoverable with no duplicates.
+        let mut recovered = Vec::new();
+        while let Some(slot) = pool.try_acquire_slot() {
+            recovered.push(slot);
+        }
+        let mut indices: Vec<u32> = recovered.iter().map(|s| s.index).collect();
+        indices.sort_unstable();
+        assert_eq!(indices, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn pinned_slab_pool_multi_word_bitmap_tracks_partial_tail_and_hint() {
+        let count = if cfg!(miri) { 66 } else { 130 };
+        let pool = PinnedSlabPool::new(4096, count).unwrap();
+        assert_eq!(pool.inner.free_bits.len(), count.div_ceil(64));
+
+        // Every slot `0..count` must be acquired exactly once; unused high bits in the final
+        // partial word must never be handed out.
+        let mut slots = Vec::with_capacity(count);
+        for _ in 0..count {
+            slots.push(pool.try_acquire_slot().unwrap());
+        }
+        assert!(pool.try_acquire_slot().is_none());
+
+        let mut indices: Vec<usize> = slots.iter().map(|s| s.index as usize).collect();
+        indices.sort_unstable();
+        assert_eq!(indices, (0..count).collect::<Vec<_>>());
+
+        // Release only the final slot (in the partial tail word) while earlier words remain full,
+        // exercising the `prev == 0` hint jump and wraparound scan.
+        let tail_slot = slots.pop().unwrap();
+        let tail_index = tail_slot.index;
+        drop(tail_slot);
+        let reacquired = pool.try_acquire_slot().unwrap();
+        assert_eq!(reacquired.index, tail_index);
+        assert!(pool.try_acquire_slot().is_none());
+
+        slots.push(reacquired);
+        drop(slots);
+
+        let mut all_again = Vec::with_capacity(count);
+        while let Some(slot) = pool.try_acquire_slot() {
+            all_again.push(slot);
+        }
+        assert_eq!(all_again.len(), count);
     }
 }

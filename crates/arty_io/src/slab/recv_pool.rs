@@ -33,7 +33,7 @@ struct RecvPoolInner {
 
 /// Intrusive receive buffer pool over a [`PinnedSlabPool`].
 ///
-/// Acquiring a buffer pops one slot index from the lock-free Treiber stack,
+/// Acquiring a buffer claims one slot index from the lock-free bitmap,
 /// resets the pre-allocated [`RawBlockHeader`], and constructs a [`BytesBuf`]
 /// with **zero heap allocations**. Dropping the resulting [`BytesBuf`] or
 /// [`BytesView`](bytesbuf::BytesView) automatically returns the slot directly
