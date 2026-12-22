@@ -45,6 +45,15 @@ impl DescriptorOptions {
     /// Use this for well-known types or messages generated in another crate, e.g.
     /// `.extern_path(".google.protobuf.Empty", "::prost_types::Empty")` or a whole
     /// package `.extern_path(".google.protobuf", "::prost_types")`.
+    ///
+    /// External request types must accept the descriptor's JSON field names
+    /// when deserializing query parameters, even without a request body.
+    /// For example, the dispatcher now passes `?book_id=7` to Serde as `bookId`
+    /// by default. If a Rust field accepts only `book_id`, Serde may reject
+    /// the request or ignore the value. Add `#[serde(alias = "bookId")]` to
+    /// accept both spellings. If the proto specifies a custom `json_name`,
+    /// use that name as the alias instead. Map keys remain literal.
+    ///
     /// The dispatcher preserves explicit `self::` request and enum paths.
     /// A request type named `self::SharedInput` must also be in scope in the
     /// service module, which can import it privately.
