@@ -74,6 +74,60 @@ fn dynamic_raw_identifiers_retain_exact_owned_and_parsed_capture_keys() {
     }
 }
 
+fn resolver_resolve_tail(file: &syn::File) -> Option<String> {
+    let implementation = file.items.iter().find_map(|item| match item {
+        syn::Item::Impl(item)
+            if item
+                .trait_
+                .as_ref()
+                .is_some_and(|(path, _)| path.segments.last().is_some_and(|segment| segment.ident == "Resolver")) =>
+        {
+            Some(item)
+        }
+        _ => None,
+    })?;
+    let tail = implementation.items.iter().find_map(|item| match item {
+        syn::ImplItem::Fn(item) if item.sig.ident == "resolve" => item.block.stmts.last(),
+        _ => None,
+    })?;
+    Some(quote!(#tail).to_string().split_whitespace().collect())
+}
+
+fn count_calls_named(file: &syn::File, qualifier: Option<&str>, name: &str) -> usize {
+    struct CallCounter<'a> {
+        qualifier: Option<&'a str>,
+        name: &'a str,
+        count: usize,
+    }
+
+    impl syn::visit::Visit<'_> for CallCounter<'_> {
+        fn visit_expr_call(&mut self, i: &syn::ExprCall) {
+            if let syn::Expr::Path(path) = &*i.func {
+                let segments: Vec<_> = path.path.segments.iter().collect();
+                let name_matches = segments.last().is_some_and(|segment| segment.ident == self.name);
+                let qualifier_matches = self
+                    .qualifier
+                    .is_none_or(|expected| segments.len() >= 2 && segments[segments.len() - 2].ident == expected);
+                if name_matches && qualifier_matches {
+                    self.count += 1;
+                }
+            }
+            syn::visit::visit_expr_call(self, i);
+        }
+
+        fn visit_expr_method_call(&mut self, i: &syn::ExprMethodCall) {
+            if self.qualifier.is_none() && i.method == self.name {
+                self.count += 1;
+            }
+            syn::visit::visit_expr_method_call(self, i);
+        }
+    }
+
+    let mut counter = CallCounter { qualifier, name, count: 0 };
+    syn::visit::visit_file(&mut counter, file);
+    counter.count
+}
+
 #[test]
 fn resolver_topologies_emit_only_the_required_static_dynamic_and_fallback_functions() {
     for (item, expected_static, expected_dynamic, expected_raw, expected_fallback) in [
@@ -127,44 +181,40 @@ fn resolver_topologies_emit_only_the_required_static_dynamic_and_fallback_functi
         let file = syn::parse2::<syn::File>(output.clone()).unwrap();
         let compact = output.to_string().split_whitespace().collect::<String>();
         assert!(!compact.contains("compile_error"), "{compact}");
-        assert_eq!(compact.contains("fn__static_resolve"), expected_static, "{compact}");
-        assert_eq!(compact.contains("fn__dynamic_resolve"), expected_dynamic, "{compact}");
+        if expected_fallback {
+            // Hybrid resolvers must prepare one shared scan per lookup (once in `resolve`,
+            // once in `RouteTable::match_route`) and pass it to the dynamic fallback instead
+            // of invoking an un-scanned dynamic lookup that would rescan the path.
+            assert_eq!(count_calls_named(&file, None, "with_scanned_path"), 2, "{compact}");
+            assert_eq!(
+                count_calls_named(&file, Some("RawResolver"), "resolve_with_scanned"),
+                1,
+                "{compact}"
+            );
+            assert_eq!(
+                count_calls_named(&file, Some("RawResolver"), "match_route_with_scanned"),
+                1,
+                "{compact}"
+            );
+            assert_eq!(count_calls_named(&file, Some("RawResolver"), "resolve"), 0, "{compact}");
+            assert_eq!(count_calls_named(&file, Some("RawResolver"), "match_route"), 0, "{compact}");
+        } else {
+            assert_eq!(compact.contains("fn__static_resolve"), expected_static, "{compact}");
+            assert_eq!(compact.contains("fn__dynamic_resolve"), expected_dynamic, "{compact}");
+            assert_eq!(
+                count_calls_named(&file, Some("RawResolver"), "resolve_with_scanned"),
+                0,
+                "{compact}"
+            );
+        }
         assert_eq!(compact.contains("fn__convert_static"), expected_raw, "{compact}");
-        assert_eq!(
-            compact.contains("match__static_resolve(__method,__path)"),
-            expected_fallback,
-            "{compact}"
-        );
         if expected_raw {
             assert!(
                 compact.contains("\"ready\""),
                 "the actual ready route must reach static generation: {compact}"
             );
         }
-        let implementation = file
-            .items
-            .iter()
-            .find_map(|item| match item {
-                syn::Item::Impl(item)
-                    if item
-                        .trait_
-                        .as_ref()
-                        .is_some_and(|(path, _)| path.segments.last().unwrap().ident == "Resolver") =>
-                {
-                    Some(item)
-                }
-                _ => None,
-            })
-            .unwrap();
-        let tail = implementation
-            .items
-            .iter()
-            .find_map(|item| match item {
-                syn::ImplItem::Fn(item) if item.sig.ident == "resolve" => item.block.stmts.last(),
-                _ => None,
-            })
-            .unwrap();
-        let tail = quote!(#tail).to_string().split_whitespace().collect::<String>();
+        let tail = resolver_resolve_tail(&file).unwrap();
         if !expected_fallback {
             assert_eq!(
                 tail,

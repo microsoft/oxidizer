@@ -29,7 +29,7 @@ pub enum ErrorKind {
     InvalidValue,
     /// An unknown parameter was rejected by the schema.
     UnknownParameter,
-    /// More than one flattened field recognized the same parameter.
+    /// More than one direct or flattened field recognized the same parameter.
     AmbiguousParameter,
     /// The encoded output exceeded its configured length limit.
     TooLong,
@@ -53,7 +53,7 @@ impl fmt::Display for ErrorKind {
             Self::Duplicate => "parameter occurs more than once",
             Self::InvalidValue => "parameter value is invalid",
             Self::UnknownParameter => "parameter is not recognized by the schema",
-            Self::AmbiguousParameter => "parameter is claimed by multiple flattened fields",
+            Self::AmbiguousParameter => "parameter is claimed by multiple fields",
             Self::TooLong => "encoded output exceeds the configured length limit",
             Self::Output => "destination writer rejected output",
             Self::Format => "field formatting failed",
@@ -84,7 +84,7 @@ mod tests {
             (ErrorKind::Duplicate, "parameter occurs more than once"),
             (ErrorKind::InvalidValue, "parameter value is invalid"),
             (ErrorKind::UnknownParameter, "parameter is not recognized by the schema"),
-            (ErrorKind::AmbiguousParameter, "parameter is claimed by multiple flattened fields"),
+            (ErrorKind::AmbiguousParameter, "parameter is claimed by multiple fields"),
             (ErrorKind::TooLong, "encoded output exceeds the configured length limit"),
             (ErrorKind::Output, "destination writer rejected output"),
             (ErrorKind::Format, "field formatting failed"),
