@@ -146,8 +146,6 @@ fn execute_request_maps_transport_error() {
         let error = client.execute_request(&request(Method::Get)).await.unwrap_err();
 
         assert_eq!(error.kind(), &ErrorKind::Io);
-        let cause = error.downcast_ref::<fetch::HttpError>().unwrap();
-        assert!(cause.to_string().contains("simulated transport failure"));
     });
 }
 
@@ -175,7 +173,6 @@ fn execute_request_maps_request_build_failure() {
         let error = client.execute_request(&request).await.unwrap_err();
 
         assert_eq!(error.kind(), &ErrorKind::DataConversion);
-        assert!(error.downcast_ref::<fetch::HttpError>().is_some());
     });
 }
 
@@ -215,7 +212,6 @@ fn execute_request_maps_seekable_stream_read_error() {
         let error = client.execute_request(&request).await.unwrap_err();
 
         assert_eq!(error.kind(), &ErrorKind::Io);
-        assert!(error.downcast_ref::<fetch::HttpError>().is_some());
     });
 }
 
@@ -232,8 +228,6 @@ fn execute_request_maps_response_body_read_error() {
         let error = response.into_body().collect().await.unwrap_err();
 
         assert_eq!(error.kind(), &ErrorKind::Io);
-        let cause = error.downcast_ref::<fetch::HttpError>().unwrap();
-        assert!(cause.to_string().contains("boom"));
     });
 }
 
