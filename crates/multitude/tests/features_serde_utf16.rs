@@ -25,13 +25,17 @@
 use multitude_testing as common;
 
 mod local_serde_coverage {
-    use allocator_api2::alloc::{AllocError, Allocator};
     use core::alloc::Layout;
     use core::cell::{Cell, RefCell};
     use core::cmp::Reverse;
     use core::fmt;
     use core::marker::PhantomData;
     use core::ptr::NonNull;
+    use std::alloc::{GlobalAlloc, Layout as StdLayout, System as StdSystem};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::rc::Rc;
+
+    use allocator_api2::alloc::{AllocError, Allocator};
     use multitude::de::__local_private::LocalTaggedContent;
     use multitude::de::*;
     use multitude::strings::{LocalUtf16String, Utf16Str};
@@ -39,12 +43,8 @@ mod local_serde_coverage {
     use multitude::{Arena, Box as ArenaBox, LocalArena, LocalBox, LocalCow, LocalRc};
     use multitude_testing::FailingAllocator;
     use serde::Deserialize;
-    use serde::de::value::Error as ValueError;
-    use serde::de::value::*;
+    use serde::de::value::{Error as ValueError, *};
     use serde::de::{DeserializeSeed, Deserializer, EnumAccess, IgnoredAny, MapAccess, SeqAccess, VariantAccess, Visitor};
-    use std::alloc::{GlobalAlloc, Layout as StdLayout, System as StdSystem};
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::rc::Rc;
     #[test]
     fn local_utf16_adapters_cover_all_string_callbacks() {
         let arena = LocalArena::new();

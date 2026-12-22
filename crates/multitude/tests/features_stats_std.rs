@@ -25,11 +25,12 @@
 use multitude_testing as common;
 
 mod chunk_footprint {
-    use allocator_api2::alloc::{AllocError, Allocator, Global};
-    use multitude::Arena;
     use std::alloc::Layout;
     use std::ptr::NonNull;
     use std::sync::{Arc, Mutex};
+
+    use allocator_api2::alloc::{AllocError, Allocator, Global};
+    use multitude::Arena;
 
     const CHUNK_ALIGN: usize = 65_536;
     type RequestLog = Arc<Mutex<Vec<(usize, usize)>>>;

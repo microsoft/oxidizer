@@ -4298,7 +4298,6 @@ mod string_slice_utf16_behavior {
     #![allow(clippy::assertions_on_result_states, reason = "tests deliberately assert error returns")]
     #[expect(unused_imports, reason = "documentation of test target types")]
     use multitude::strings::String as ArenaString;
-
     use multitude::vec::Vec as ArenaVec;
     use multitude::{Arc, Arena};
 

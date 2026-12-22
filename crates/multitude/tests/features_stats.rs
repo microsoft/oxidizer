@@ -25,6 +25,7 @@
 use multitude_testing as common;
 mod arena_vec {
     use core::cmp::Ordering;
+
     use multitude::Arena;
     use multitude::vec::{CollectIn, Vec};
     use multitude_testing::{FailingAllocator, hash_of};
@@ -51,15 +52,16 @@ mod arena_vec {
 }
 
 mod local_arena_coverage {
-    use allocator_api2::alloc::{Allocator, Global};
     use core::alloc::Layout;
     use core::cell::{Cell, RefCell};
     use core::mem::ManuallyDrop;
     use core::ops::Deref;
-    use multitude::LocalArena;
-    use multitude_testing::{FailingAllocator, TrackingAllocator};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
+
+    use allocator_api2::alloc::{Allocator, Global};
+    use multitude::LocalArena;
+    use multitude_testing::{FailingAllocator, TrackingAllocator};
     #[test]
     fn empty_prefixed_box_refills_instead_of_ending_at_chunk_boundary() {
         let arena = LocalArena::builder().with_capacity(65_536).max_normal_alloc(60_000).build();
@@ -302,15 +304,16 @@ mod local_vec_coverage {
     use core::cmp::Ordering;
     use core::ops::Bound;
     use core::ptr::NonNull;
-    use multitude::vec::{LocalCollectIn as _, LocalFromIteratorIn, LocalVec};
-    use multitude::{LocalArena, LocalFromIn as _};
-    use multitude_testing::FailingAllocator;
     use std::borrow::Cow;
     use std::cell::Cell;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
+
+    use multitude::vec::{LocalCollectIn as _, LocalFromIteratorIn, LocalVec};
+    use multitude::{LocalArena, LocalFromIn as _};
+    use multitude_testing::FailingAllocator;
     #[test]
     fn growth_covers_in_place_relocation_and_oversized_storage() {
         #[derive(Clone, Copy)]
@@ -1094,13 +1097,14 @@ mod multitude_arena {
     }
 }
 mod multitude_arena_collections {
-    use allocator_api2::alloc::Allocator;
     use core::alloc::Layout;
     use core::cmp::Ordering;
-    use multitude::{Arena, Cow};
-    use multitude_testing as common;
     use std::sync::Arc as Shared;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    use allocator_api2::alloc::Allocator;
+    use multitude::{Arena, Cow};
+    use multitude_testing as common;
 
     fn expect_error<T, E: core::fmt::Debug>(result: Result<T, E>) {
         assert!(result.is_err());

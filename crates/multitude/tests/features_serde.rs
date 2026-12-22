@@ -28,13 +28,14 @@ fn assert_unwind_safe<T: core::panic::UnwindSafe>() {}
 fn assert_ref_unwind_safe<T: core::panic::RefUnwindSafe>() {}
 
 mod local_handles_views_coverage {
-    use allocator_api2::alloc::{AllocError, Allocator};
-    use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
     use std::borrow::{Borrow, BorrowMut};
     use std::cmp::Ordering;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     use std::pin::Pin;
+
+    use allocator_api2::alloc::{AllocError, Allocator};
+    use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
     #[test]
     fn local_box_serializes_the_pointee() {
         let arena = LocalArena::new();
@@ -72,15 +73,16 @@ mod local_vec_coverage {
     use core::cmp::Ordering;
     use core::ops::Bound;
     use core::ptr::NonNull;
-    use multitude::vec::{LocalCollectIn as _, LocalFromIteratorIn, LocalVec};
-    use multitude::{LocalArena, LocalFromIn as _};
-    use multitude_testing::FailingAllocator;
     use std::borrow::Cow;
     use std::cell::Cell;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
+
+    use multitude::vec::{LocalCollectIn as _, LocalFromIteratorIn, LocalVec};
+    use multitude::{LocalArena, LocalFromIn as _};
+    use multitude_testing::FailingAllocator;
     #[test]
     fn serde_serialize_trait_uses_slice_representation() {
         let arena = LocalArena::new();
@@ -93,8 +95,9 @@ mod local_vec_coverage {
 mod multitude_arena_rc {
     use core::cell::Cell;
     use core::pin::Pin;
-    use multitude::{Arena, Rc};
     use std::rc::Rc as StdRc;
+
+    use multitude::{Arena, Rc};
     #[test]
     fn rc_str_serialize() {
         let arena = Arena::new();
@@ -103,14 +106,15 @@ mod multitude_arena_rc {
     }
 }
 mod send_sync {
-    use allocator_api2::alloc::{Allocator, Global};
     use core::alloc::Layout;
     use core::cell::Cell;
     use core::ptr::NonNull;
+    use std::thread;
+
+    use allocator_api2::alloc::{Allocator, Global};
     use multitude::strings::{LocalDrain, LocalString};
     use multitude::vec::{LocalDrain as LocalVecDrain, LocalIntoIter, LocalSplice, LocalVec};
     use multitude::{Alloc, Arc, Arena, Box, LocalArena, LocalBox, LocalCow, LocalRc, Rc};
-    use std::thread;
     #[test]
     fn deserialize_in_seed_is_not_send_or_sync() {
         use allocator_api2::alloc::Global;
@@ -124,16 +128,18 @@ mod send_sync {
     }
 }
 mod unwind_safe {
-    use crate::{assert_ref_unwind_safe, assert_unwind_safe};
-    use allocator_api2::alloc::{Allocator, Global};
     use core::alloc::Layout;
     use core::cell::Cell;
     use core::panic::{RefUnwindSafe, UnwindSafe};
     use core::ptr::NonNull;
+    use std::panic::catch_unwind;
+
+    use allocator_api2::alloc::{Allocator, Global};
     use multitude::strings::{Drain, String};
     use multitude::vec::{Drain as VecDrain, IntoIter as VecIntoIter, Splice as VecSplice, Vec as ArenaVec};
     use multitude::{Alloc, Arc, Arena, ArenaBuilder, Box, Cow, LocalArena, LocalArenaBuilder, LocalBox, LocalCow, LocalRc, Rc};
-    use std::panic::catch_unwind;
+
+    use crate::{assert_ref_unwind_safe, assert_unwind_safe};
     #[test]
     fn deserialize_seed_unwind_safety_is_independent_of_output() {
         use multitude::de::{DeserializeInSeed, LocalDeserializeInSeed};

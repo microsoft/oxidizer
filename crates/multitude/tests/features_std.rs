@@ -26,9 +26,10 @@ use multitude_testing as common;
 
 #[test]
 fn local_string_exposes_standard_path_traits() {
-    use multitude::LocalArena;
     use std::ffi::OsStr;
     use std::path::Path;
+
+    use multitude::LocalArena;
 
     let arena = LocalArena::new();
     let mut text = arena.alloc_string();
@@ -41,6 +42,7 @@ fn local_string_exposes_standard_path_traits() {
 }
 mod arena_vec {
     use core::cmp::Ordering;
+
     use multitude::Arena;
     use multitude::vec::{CollectIn, Vec};
     use multitude_testing::{FailingAllocator, hash_of};
@@ -154,15 +156,16 @@ mod local_vec_coverage {
     use core::cmp::Ordering;
     use core::ops::Bound;
     use core::ptr::NonNull;
-    use multitude::vec::{LocalCollectIn as _, LocalFromIteratorIn, LocalVec};
-    use multitude::{LocalArena, LocalFromIn as _};
-    use multitude_testing::FailingAllocator;
     use std::borrow::Cow;
     use std::cell::Cell;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
+
+    use multitude::vec::{LocalCollectIn as _, LocalFromIteratorIn, LocalVec};
+    use multitude::{LocalArena, LocalFromIn as _};
+    use multitude_testing::FailingAllocator;
     #[test]
     fn std_write_trait_appends_flushes_and_accepts_empty_input() {
         use std::io::Write as _;

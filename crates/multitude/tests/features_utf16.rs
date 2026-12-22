@@ -24,15 +24,16 @@
 )]
 use multitude_testing as common;
 mod local_arena_coverage {
-    use allocator_api2::alloc::{Allocator, Global};
     use core::alloc::Layout;
     use core::cell::{Cell, RefCell};
     use core::mem::ManuallyDrop;
     use core::ops::Deref;
-    use multitude::LocalArena;
-    use multitude_testing::{FailingAllocator, TrackingAllocator};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
+
+    use allocator_api2::alloc::{Allocator, Global};
+    use multitude::LocalArena;
+    use multitude_testing::{FailingAllocator, TrackingAllocator};
     #[test]
     fn utf16_owners_and_growable_strings_cover_normal_and_oversized_paths() {
         let arena = LocalArena::builder().max_normal_alloc(4096).build();
@@ -73,13 +74,14 @@ mod local_arena_coverage {
     }
 }
 mod local_handles_views_coverage {
-    use allocator_api2::alloc::{AllocError, Allocator};
-    use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
     use std::borrow::{Borrow, BorrowMut};
     use std::cmp::Ordering;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     use std::pin::Pin;
+
+    use allocator_api2::alloc::{AllocError, Allocator};
+    use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
     #[test]
     fn local_utf16_smart_allocations_transcode_and_preserve_capacity() {
         let arena = LocalArena::new();
@@ -127,8 +129,9 @@ mod multitude_arena {
     }
 
     mod supplemental {
-        use allocator_api2::alloc::Global;
         use core::panic::{RefUnwindSafe, UnwindSafe};
+
+        use allocator_api2::alloc::Global;
         use static_assertions::assert_not_impl_any;
 
         fn assert_ref_unwind_safe<T: RefUnwindSafe>() {}
@@ -160,7 +163,6 @@ mod multitude_arena {
         fn utf16_allocation_failure_reaches_the_api() {
             use allocator_api2::alloc::Global;
             use multitude::Arena;
-
             use multitude_testing::SendFailingAllocator;
 
             let arena = Arena::builder_in(SendFailingAllocator::new(0)).max_normal_alloc(4096).build();
@@ -234,13 +236,14 @@ mod multitude_arena {
     }
 }
 mod multitude_arena_collections {
-    use allocator_api2::alloc::Allocator;
     use core::alloc::Layout;
     use core::cmp::Ordering;
-    use multitude::{Arena, Cow};
-    use multitude_testing as common;
     use std::sync::Arc as Shared;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    use allocator_api2::alloc::Allocator;
+    use multitude::{Arena, Cow};
+    use multitude_testing as common;
     #[test]
     fn utf16_surrogate_boundaries_and_editing() {
         let arena = Arena::new();
@@ -283,8 +286,9 @@ mod multitude_arena_collections {
 mod multitude_arena_rc {
     use core::cell::Cell;
     use core::pin::Pin;
-    use multitude::{Arena, Rc};
     use std::rc::Rc as StdRc;
+
+    use multitude::{Arena, Rc};
     #[test]
     fn rc_utf16_coverage() {
         use widestring::utf16str;
@@ -315,14 +319,15 @@ mod multitude_arena_rc {
     }
 }
 mod send_sync {
-    use allocator_api2::alloc::{Allocator, Global};
     use core::alloc::Layout;
     use core::cell::Cell;
     use core::ptr::NonNull;
+    use std::thread;
+
+    use allocator_api2::alloc::{Allocator, Global};
     use multitude::strings::{LocalDrain, LocalString};
     use multitude::vec::{LocalDrain as LocalVecDrain, LocalIntoIter, LocalSplice, LocalVec};
     use multitude::{Alloc, Arc, Arena, Box, LocalArena, LocalBox, LocalCow, LocalRc, Rc};
-    use std::thread;
     #[test]
     fn local_utf16_containers_are_thread_confined() {
         use allocator_api2::alloc::Global;
@@ -335,16 +340,16 @@ mod send_sync {
     }
 }
 mod unwind_safe {
-    use allocator_api2::alloc::{Allocator, Global};
     use core::alloc::Layout;
     use core::cell::Cell;
     use core::panic::{RefUnwindSafe, UnwindSafe};
     use core::ptr::NonNull;
-    use multitude::strings::{Drain, String};
-    use multitude::strings::{Utf16Drain, Utf16String};
+    use std::panic::catch_unwind;
+
+    use allocator_api2::alloc::{Allocator, Global};
+    use multitude::strings::{Drain, String, Utf16Drain, Utf16String};
     use multitude::vec::{Drain as VecDrain, IntoIter as VecIntoIter, Splice as VecSplice, Vec as ArenaVec};
     use multitude::{Alloc, Arc, Arena, ArenaBuilder, Box, Cow, LocalArena, LocalArenaBuilder, LocalBox, LocalCow, LocalRc, Rc};
-    use std::panic::catch_unwind;
 }
 
 mod local_strings_coverage {

@@ -25,18 +25,18 @@
 use multitude_testing as common;
 
 mod local_serde {
+    use core::fmt;
+    use std::collections::BTreeMap;
+
     use allocator_api2::alloc::Allocator;
     use bolero::TypeGenerator;
-    use core::fmt;
     use multitude::de::{DeserializationLimits, JsonEachError, LocalDeserializeIn};
-    use multitude::strings::LocalString;
-    use multitude::strings::{LocalUtf16String, Utf16Str};
+    use multitude::strings::{LocalString, LocalUtf16String, Utf16Str};
     use multitude::vec::LocalVec;
     use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
     use serde::Deserializer;
     use serde::de::value::{BorrowedStrDeserializer, Error, U64Deserializer};
     use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
-    use std::collections::BTreeMap;
     #[test]
     fn local_utf16_deserializes_from_json() {
         let arena = LocalArena::new();

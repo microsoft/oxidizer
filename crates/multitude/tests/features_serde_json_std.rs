@@ -26,9 +26,10 @@ use multitude_testing as common;
 
 #[test]
 fn std_json_errors_include_captured_backtraces() {
+    use std::error::Error as _;
+
     use multitude::Arena;
     use multitude::de::{DeserializationLimits, JsonEachError, JsonError};
-    use std::error::Error as _;
 
     #[derive(Debug, Eq, PartialEq)]
     struct CallbackFailure;
@@ -53,6 +54,8 @@ fn std_json_errors_include_captured_backtraces() {
 }
 
 mod multitude_serialization {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use allocator_api2::alloc::Allocator;
     use multitude::de::*;
     use multitude::{Arc, Arena, Box, Cow, Rc};
@@ -60,7 +63,6 @@ mod multitude_serialization {
     use serde::Deserialize as _;
     use serde::de::value::*;
     use serde::de::{DeserializeSeed as _, Deserializer, EnumAccess, IntoDeserializer, VariantAccess, Visitor};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     #[test]
     #[cfg_attr(miri, ignore)] // std backtrace capture calls readlink, unsupported under Miri isolation
     fn limited_json_error_captures_an_enabled_backtrace() {

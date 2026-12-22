@@ -42,13 +42,14 @@ mod multitude_arena {
     }
 }
 mod multitude_arena_collections {
-    use allocator_api2::alloc::Allocator;
     use core::alloc::Layout;
     use core::cmp::Ordering;
-    use multitude::{Arena, Cow};
-    use multitude_testing as common;
     use std::sync::Arc as Shared;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    use allocator_api2::alloc::Allocator;
+    use multitude::{Arena, Cow};
+    use multitude_testing as common;
     #[test]
     fn bytesbuf_reservation_and_shared_lifetime() {
         use bytesbuf::mem::Memory;

@@ -24,15 +24,16 @@
 )]
 use multitude_testing as common;
 mod local_arena_coverage {
-    use allocator_api2::alloc::{Allocator, Global};
     use core::alloc::Layout;
     use core::cell::{Cell, RefCell};
     use core::mem::ManuallyDrop;
     use core::ops::Deref;
-    use multitude::LocalArena;
-    use multitude_testing::{FailingAllocator, TrackingAllocator};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
+
+    use allocator_api2::alloc::{Allocator, Global};
+    use multitude::LocalArena;
+    use multitude_testing::{FailingAllocator, TrackingAllocator};
     #[test]
     fn unsized_owners_cover_direct_dst_pinning_coercion_and_failures() {
         use core::fmt::Display;
@@ -149,13 +150,14 @@ mod local_arena_coverage {
     }
 }
 mod local_handles_views_coverage {
-    use allocator_api2::alloc::{AllocError, Allocator};
-    use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
     use std::borrow::{Borrow, BorrowMut};
     use std::cmp::Ordering;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     use std::pin::Pin;
+
+    use allocator_api2::alloc::{AllocError, Allocator};
+    use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
     #[test]
     fn local_rc_unsizes_pinned_trait_objects_without_moving_the_value() {
         #[multitude::dst::pointee]
@@ -384,6 +386,7 @@ mod supplemental {
 
     mod collection_supplemental {
         use core::alloc::Layout;
+
         use multitude::Arena;
 
         #[test]
@@ -406,6 +409,7 @@ mod supplemental {
 mod multitude_arena_box {
     use core::mem::MaybeUninit;
     use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
     use multitude::{Arena, Box};
     use multitude_testing::TrackingAllocator;
 
@@ -453,13 +457,14 @@ mod multitude_arena_box {
     }
 }
 mod multitude_arena_collections {
-    use allocator_api2::alloc::Allocator;
     use core::alloc::Layout;
     use core::cmp::Ordering;
-    use multitude::{Arena, Cow};
-    use multitude_testing as common;
     use std::sync::Arc as Shared;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    use allocator_api2::alloc::Allocator;
+    use multitude::{Arena, Cow};
+    use multitude_testing as common;
 
     fn expect_error<T, E>(result: Result<T, E>) {
         assert!(result.is_err());
@@ -556,8 +561,9 @@ mod multitude_arena_collections {
 mod multitude_arena_rc {
     use core::cell::Cell;
     use core::pin::Pin;
-    use multitude::{Arena, Rc};
     use std::rc::Rc as StdRc;
+
+    use multitude::{Arena, Rc};
     #[test]
     fn rc_dst_coverage() {
         use core::alloc::Layout;
@@ -592,6 +598,7 @@ mod multitude_arena_rc {
 
 mod alignment_coverage {
     use core::alloc::Layout;
+
     use multitude::Arena;
     fn empty_dst_owner(arena: &Arena, family: usize, address: &std::cell::Cell<usize>) -> std::boxed::Box<dyn core::fmt::Debug> {
         let sized = |pointer: *mut ()| address.set(pointer.addr());

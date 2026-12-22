@@ -13,7 +13,6 @@ use std::panic::catch_unwind;
 
 use allocator_api2::alloc::{Allocator, Global};
 use multitude::strings::{Drain, String};
-
 use multitude::vec::{Drain as VecDrain, IntoIter as VecIntoIter, Splice as VecSplice, Vec as ArenaVec};
 use multitude::{Alloc, Arc, Arena, ArenaBuilder, Box, Cow, LocalArena, LocalArenaBuilder, LocalBox, LocalCow, LocalRc, Rc};
 

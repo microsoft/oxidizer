@@ -24,15 +24,16 @@
 )]
 use multitude_testing as common;
 mod local_arena_coverage {
-    use allocator_api2::alloc::{Allocator, Global};
     use core::alloc::Layout;
     use core::cell::{Cell, RefCell};
     use core::mem::ManuallyDrop;
     use core::ops::Deref;
-    use multitude::LocalArena;
-    use multitude_testing::{FailingAllocator, TrackingAllocator};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
+
+    use allocator_api2::alloc::{Allocator, Global};
+    use multitude::LocalArena;
+    use multitude_testing::{FailingAllocator, TrackingAllocator};
     #[test]
     fn hashbrown_constructors_accept_capacity_and_store_local_entries() {
         let arena = LocalArena::new();
@@ -52,13 +53,14 @@ mod local_arena_coverage {
     }
 }
 mod local_handles_views_coverage {
-    use allocator_api2::alloc::{AllocError, Allocator};
-    use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
     use std::borrow::{Borrow, BorrowMut};
     use std::cmp::Ordering;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     use std::pin::Pin;
+
+    use allocator_api2::alloc::{AllocError, Allocator};
+    use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
     #[test]
     fn local_hash_collections_preserve_requested_capacity() {
         let arena = LocalArena::new();

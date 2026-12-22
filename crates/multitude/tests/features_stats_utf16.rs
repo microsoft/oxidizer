@@ -86,13 +86,14 @@ mod utf16_stats_coverage {
 }
 
 mod multitude_arena_collections {
-    use allocator_api2::alloc::Allocator;
     use core::alloc::Layout;
     use core::cmp::Ordering;
-    use multitude::{Arena, Cow};
-    use multitude_testing as common;
     use std::sync::Arc as Shared;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    use allocator_api2::alloc::Allocator;
+    use multitude::{Arena, Cow};
+    use multitude_testing as common;
     #[test]
     fn cold_small_families_use_normal_not_oversized_chunks() {
         for family in 0..11 {
@@ -117,13 +118,14 @@ mod multitude_arena_collections {
 }
 
 mod allocation_hint_coverage {
-    use allocator_api2::alloc::Allocator;
     use core::alloc::Layout;
     use core::cmp::Ordering;
-    use multitude::{Arena, Cow};
-    use multitude_testing as common;
     use std::sync::Arc as Shared;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    use allocator_api2::alloc::Allocator;
+    use multitude::{Arena, Cow};
+    use multitude_testing as common;
     fn check_allocation_hint_boundary<const N: usize>() {
         use std::boxed::Box as HostBox;
 

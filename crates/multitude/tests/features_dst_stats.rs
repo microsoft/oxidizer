@@ -24,15 +24,16 @@
 )]
 use multitude_testing as common;
 mod local_arena_coverage {
-    use allocator_api2::alloc::{Allocator, Global};
     use core::alloc::Layout;
     use core::cell::{Cell, RefCell};
     use core::mem::ManuallyDrop;
     use core::ops::Deref;
-    use multitude::LocalArena;
-    use multitude_testing::{FailingAllocator, TrackingAllocator};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
+
+    use allocator_api2::alloc::{Allocator, Global};
+    use multitude::LocalArena;
+    use multitude_testing::{FailingAllocator, TrackingAllocator};
     #[test]
     fn strong_prefixed_dst_refill_hint_honors_the_normal_allocation_cutoff() {
         let arena = LocalArena::builder().max_normal_alloc(4096).build();
@@ -53,13 +54,14 @@ mod local_arena_coverage {
     }
 }
 mod multitude_arena_collections {
-    use allocator_api2::alloc::Allocator;
     use core::alloc::Layout;
     use core::cmp::Ordering;
-    use multitude::{Arena, Cow};
-    use multitude_testing as common;
     use std::sync::Arc as Shared;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    use allocator_api2::alloc::Allocator;
+    use multitude::{Arena, Cow};
+    use multitude_testing as common;
 
     #[test]
     fn empty_dst_cold_routing() {

@@ -26,13 +26,17 @@
 )]
 use multitude_testing as common;
 mod local_serde_coverage {
-    use allocator_api2::alloc::{AllocError, Allocator};
     use core::alloc::Layout;
     use core::cell::{Cell, RefCell};
     use core::cmp::Reverse;
     use core::fmt;
     use core::marker::PhantomData;
     use core::ptr::NonNull;
+    use std::alloc::{GlobalAlloc, Layout as StdLayout, System as StdSystem};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::rc::Rc;
+
+    use allocator_api2::alloc::{AllocError, Allocator};
     use multitude::de::__local_private::LocalTaggedContent;
     use multitude::de::*;
     use multitude::vec::LocalVec;
@@ -41,9 +45,6 @@ mod local_serde_coverage {
     use serde::Deserialize;
     use serde::de::value::*;
     use serde::de::{DeserializeSeed, Deserializer, EnumAccess, IgnoredAny, MapAccess, SeqAccess, VariantAccess, Visitor};
-    use std::alloc::{GlobalAlloc, Layout as StdLayout, System as StdSystem};
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::rc::Rc;
 
     fn unlimited() -> DeserializationLimits {
         DeserializationLimits::unlimited()
@@ -454,6 +455,8 @@ mod local_serde_coverage {
     }
 }
 mod multitude_serialization {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use allocator_api2::alloc::Allocator;
     use multitude::de::*;
     use multitude::{Arc, Arena, Box, Cow, Rc};
@@ -461,7 +464,6 @@ mod multitude_serialization {
     use serde::Deserialize as _;
     use serde::de::value::*;
     use serde::de::{DeserializeSeed as _, Deserializer, EnumAccess, IntoDeserializer, VariantAccess, Visitor};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     #[test]
     fn deserialize_json_each_streams_borrowed_raw_values_without_materializing_them() {
         let arena = Arena::new();

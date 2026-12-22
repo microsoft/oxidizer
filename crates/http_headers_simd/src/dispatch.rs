@@ -1557,6 +1557,7 @@ mod tests {
     }
 
     #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(target_feature = "ssse3")))]
+    #[cfg_attr(miri, ignore = "calls x86 cpuid inline assembly, unsupported under Miri")]
     #[test]
     fn no_std_ssse3_detection_is_stable_after_caching() {
         let expected = arch::is_x86_feature_detected!("ssse3");
@@ -1567,6 +1568,7 @@ mod tests {
     }
 
     #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(target_feature = "sse4.2")))]
+    #[cfg_attr(miri, ignore = "calls x86 cpuid inline assembly, unsupported under Miri")]
     #[test]
     fn no_std_sse42_detection_is_stable_after_caching() {
         let expected = arch::is_x86_feature_detected!("sse4.2");
