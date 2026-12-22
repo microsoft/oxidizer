@@ -14,16 +14,6 @@ pub use crate::probe::{ProbeBenchmark, ProbeGroup, run_probe_groups, run_probe_g
 pub use crate::runner::{EngineSet, run};
 pub use crate::vtune::begin as begin_vtune_measurement;
 
-/// Consumes the internal worker authorization token through the production runner seam.
-///
-/// # Errors
-///
-/// Returns an error string when the worker token is missing, malformed, or cannot be consumed.
-#[doc(hidden)]
-pub fn consume_worker_token() -> Result<(), String> {
-    crate::runner::consume_worker_token().map_err(|error| error.to_string())
-}
-
 #[must_use]
 // #[gamma::skip(fn_value.default, reason = "Both the original and the mutation call Criterion::default()")]
 pub fn default_criterion() -> criterion::Criterion {

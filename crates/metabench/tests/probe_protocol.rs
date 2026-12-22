@@ -212,7 +212,6 @@ mod fixture {
         (input, output)
     }
 
-    #[expect(dead_code, reason = "the child branch executes probe adapters without Criterion registration")]
     #[expect(clippy::panic, reason = "process fixture fails if a probe executes Criterion registration")]
     fn criterion_benchmarks(_: &mut criterion::Criterion) {
         panic!("native probes must not execute Criterion registration");
@@ -233,14 +232,7 @@ mod fixture {
 
 fn main() {
     if std::env::var_os("METABENCH_TEST_PROBE_CHILD").is_some() {
-        if let Err(error) = metabench::__private::consume_worker_token() {
-            eprintln!("metabench: native benchmark worker authorization failed: {error}");
-            std::process::exit(2);
-        }
-        if let Err(error) = fixture::__metabench_run_probe() {
-            eprintln!("metabench: native benchmark probe failed: {error}");
-            std::process::exit(2);
-        }
+        fixture::main();
     } else {
         run_parent();
     }
