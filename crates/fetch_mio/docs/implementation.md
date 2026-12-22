@@ -55,10 +55,14 @@ own TLS.
 The race delays failure-slot allocation until an attempt fails, then creates
 one slot for each attempt-order index. Each failed future writes only to its
 own slot. When all attempts fail, `finish_failures` removes empty slots but
-preserves attempt order. `connect_failures` selects the last populated slot as
-the representative source, label phase, and recovery classification. This
-alignment makes failure reporting independent of completion order without
-discarding the other attempt failures.
+preserves attempt order. `connect_failures` and the aggregate `Debug` output use
+the same deterministic representative: a registration failure takes
+precedence, with the earliest such attempt winning a tie; otherwise, the
+attempt with the highest recoverability is selected in the order `Retry`,
+`Unavailable`, `Unknown`, and `Never`, with the earliest attempt winning a
+tie. The representative supplies the source, label phase, and recovery
+classification. Failure reporting is therefore independent of completion
+order without discarding the other attempt failures.
 
 Zero- and one-address preparation does not allocate ordering buffers. A
 single address uses `dial_single`, avoiding attempt and failure-slot
@@ -171,9 +175,10 @@ initialized by earlier partial reads.
 ## Error labels and recovery propagation
 
 The connector attaches labels while constructing each public `HttpError`:
-`scheme_not_allowed`, `dns`, `runtime`, `connect`,
-`connect.registration`, and `connect.socket_option`. It computes
-`RecoveryInfo` while the concrete cause remains available:
+`scheme_not_allowed`, `dns`, `runtime`, `tcp`, `registration`, and
+`socket_option`. These single-segment labels combine with an upper TLS
+connector's `connect` label. It computes `RecoveryInfo` while the concrete
+cause remains available:
 
 - An unsupported scheme uses non-recoverable classification.
 - Direct I/O errors classify from their `ErrorKind`.

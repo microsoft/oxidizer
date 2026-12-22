@@ -9,10 +9,8 @@ use std::net::SocketAddr;
 use arty_mio::{RegisterError, RegistrationClosed};
 use http_extensions::HttpError;
 use ohno::ErrorLabel;
-use seatbelt::RecoveryInfo;
+use recoverable::{RecoveryInfo, RecoveryKind};
 
-/// Labels connection failures.
-pub(crate) const LABEL_CONNECT: ErrorLabel = ErrorLabel::from_static("connect");
 /// Labels resolution failures.
 pub(crate) const LABEL_DNS: ErrorLabel = ErrorLabel::from_static("dns");
 /// Labels registration failures.
@@ -23,6 +21,8 @@ pub(crate) const LABEL_RUNTIME: ErrorLabel = ErrorLabel::from_static("runtime");
 pub(crate) const LABEL_SCHEME_NOT_ALLOWED: ErrorLabel = ErrorLabel::from_static("scheme_not_allowed");
 /// Labels socket-option failures.
 pub(crate) const LABEL_SOCKET_OPTION: ErrorLabel = ErrorLabel::from_static("socket_option");
+/// Labels TCP connection failures.
+pub(crate) const LABEL_TCP: ErrorLabel = ErrorLabel::from_static("tcp");
 
 /// Records one failed address attempt.
 ///
@@ -48,7 +48,7 @@ impl AttemptFailure {
 
     /// Builds a registration failure.
     pub(crate) fn from_registration(address: SocketAddr, error: RegisterError) -> Self {
-        use seatbelt::Recovery as _;
+        use recoverable::Recovery as _;
 
         let recovery = error.recovery();
         Self::caused_by(address, AttemptPhase::Register, recovery, error)
@@ -83,7 +83,9 @@ impl AttemptFailure {
 
 /// Retains failed attempts in attempt order.
 ///
-/// The final indexed attempt supplies the aggregate source. Ref:
+/// The deterministic representative supplies the aggregate source. Registration
+/// failures take precedence; otherwise, greater recoverability takes precedence.
+/// Earlier attempts win ties. Ref:
 /// `docs/implementation.md`, "Name resolution, address ordering, and
 /// deterministic failure identity".
 #[ohno::error]
@@ -105,10 +107,7 @@ impl fmt::Debug for ConnectFailures {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let mut debug = f.debug_struct(type_name::<Self>());
         debug.field("attempts", &self.failures.len());
-        let representative = self
-            .failures
-            .last()
-            .expect("ConnectFailures is only constructed with at least one failed attempt");
+        let representative = select_representative(&self.failures);
         debug
             .field("representative_phase", &representative.phase)
             .field("representative_address", &representative.address);
@@ -118,18 +117,57 @@ impl fmt::Debug for ConnectFailures {
 
 /// Builds the public aggregate connection error.
 ///
-/// The last indexed attempt selects the representative cause and recovery.
+/// The selected representative supplies the cause, label, and recovery.
 pub(crate) fn connect_failures(failures: Vec<AttemptFailure>) -> HttpError {
-    let last = failures
-        .last()
-        .cloned()
-        .expect("connect_failures is only called after at least one connection attempt failed");
-    let recovery = last.recovery().clone();
-    let label = match last.phase() {
-        AttemptPhase::Connect => last.phase().label(),
-        phase => ErrorLabel::from_parts([LABEL_CONNECT, phase.label()]),
-    };
-    HttpError::other(ConnectFailures::caused_by(failures, last), recovery, label)
+    let representative = select_representative(&failures).clone();
+    let recovery = representative.recovery().clone();
+    let label = representative.phase().label();
+    HttpError::other(ConnectFailures::caused_by(failures, representative), recovery, label)
+}
+
+/// Orders attempt stages and recovery classifications for failure reporting.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum RepresentativePriority {
+    /// The operation should not be retried.
+    Never,
+    /// Recovery is unknown.
+    Unknown,
+    /// The operation is temporarily unavailable.
+    Unavailable,
+    /// The operation may succeed when retried.
+    Retry,
+    /// Registration failed before readiness could complete.
+    Register,
+}
+
+/// Selects the deterministic failure representative in attempt order.
+fn select_representative(failures: &[AttemptFailure]) -> &AttemptFailure {
+    let mut failures = failures.iter();
+    let mut representative = failures
+        .next()
+        .expect("failure representatives require at least one failed connection attempt");
+
+    for failure in failures {
+        if representative_priority(failure) > representative_priority(representative) {
+            representative = failure;
+        }
+    }
+
+    representative
+}
+
+/// Derives the representative priority from stage and recovery.
+fn representative_priority(failure: &AttemptFailure) -> RepresentativePriority {
+    if failure.phase() == &AttemptPhase::Register {
+        return RepresentativePriority::Register;
+    }
+
+    match failure.recovery().kind() {
+        RecoveryKind::Never => RepresentativePriority::Never,
+        RecoveryKind::Unavailable => RepresentativePriority::Unavailable,
+        RecoveryKind::Retry => RepresentativePriority::Retry,
+        _ => RepresentativePriority::Unknown,
+    }
 }
 
 /// Builds a labeled public error from an I/O cause.
@@ -153,7 +191,7 @@ impl AttemptPhase {
     /// Selects the stage's label component.
     const fn label(&self) -> ErrorLabel {
         match self {
-            Self::Connect => LABEL_CONNECT,
+            Self::Connect => LABEL_TCP,
             Self::Register => LABEL_REGISTRATION,
             Self::SocketOption => LABEL_SOCKET_OPTION,
         }
@@ -242,9 +280,9 @@ pub(crate) struct DnsLookupFailure {
 }
 
 /// Wraps a native DNS failure without changing its recovery classification.
-pub(crate) fn dns_lookup_failure(host: String, port: u16, error: io::Error) -> io::Error {
-    let kind = error.kind();
-    io::Error::new(kind, DnsLookupFailure::caused_by(host, port, error))
+pub(crate) fn dns_lookup_failure(host: String, port: u16, error: io::Error) -> HttpError {
+    let recovery = RecoveryInfo::from(error.kind());
+    HttpError::other(DnsLookupFailure::caused_by(host, port, error), recovery, LABEL_DNS)
 }
 
 /// Reports an unsupported endpoint scheme.
@@ -270,7 +308,7 @@ mod tests {
     use mio::event::Source;
     use mio::{Interest, Registry, Token};
     use ohno::Labeled as _;
-    use seatbelt::{Recovery as _, RecoveryKind};
+    use recoverable::Recovery as _;
 
     use super::*;
 
@@ -309,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_preserves_all_failures_and_exposes_last_cause() {
+    fn aggregate_preserves_all_failures_and_exposes_representative_cause() {
         let address = "192.0.2.1:443".parse().unwrap();
         let error = connect_failures(vec![
             AttemptFailure::from_connect_io(address, io::Error::from(io::ErrorKind::TimedOut)),
@@ -318,18 +356,10 @@ mod tests {
 
         let failures = error.source().unwrap().downcast_ref::<ConnectFailures>().unwrap();
         assert_eq!(failures.failures.len(), 2);
-        let last = failures.source().unwrap().downcast_ref::<AttemptFailure>().unwrap();
-        assert_eq!(last.phase(), &AttemptPhase::SocketOption);
-        let cause = last
-            .source()
-            .unwrap()
-            .downcast_ref::<SocketOptionFailure>()
-            .unwrap()
-            .source()
-            .unwrap()
-            .downcast_ref::<io::Error>()
-            .unwrap();
-        assert_eq!(cause.kind(), io::ErrorKind::BrokenPipe);
+        let representative = failures.source().unwrap().downcast_ref::<AttemptFailure>().unwrap();
+        assert_eq!(representative.phase(), &AttemptPhase::Connect);
+        let cause = representative.source().unwrap().downcast_ref::<io::Error>().unwrap();
+        assert_eq!(cause.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]
@@ -344,8 +374,69 @@ mod tests {
 
         assert_eq!(
             format!("{failures:?}"),
-            "fetch_mio::error::ConnectFailures { attempts: 2, representative_phase: SocketOption, representative_address: 192.0.2.2:443, .. }"
+            "fetch_mio::error::ConnectFailures { attempts: 2, representative_phase: Connect, representative_address: 192.0.2.1:443, .. }"
         );
+    }
+
+    #[test]
+    fn representative_prefers_registration_and_earliest_registration_attempt() {
+        let retry = attempt_failure("192.0.2.1:443", AttemptPhase::Connect, RecoveryInfo::retry());
+        let unavailable = attempt_failure("[2001:db8::1]:443", AttemptPhase::Connect, RecoveryInfo::unavailable());
+        let never = attempt_failure("192.0.2.2:443", AttemptPhase::Connect, RecoveryInfo::never());
+        let first_registration = attempt_failure("[2001:db8::2]:443", AttemptPhase::Register, RecoveryInfo::never());
+        let second_registration = attempt_failure("192.0.2.3:443", AttemptPhase::Register, RecoveryInfo::never());
+
+        let failures = vec![retry, unavailable, never, first_registration.clone(), second_registration];
+        assert_eq!(select_representative(&failures).address, first_registration.address);
+        assert_eq!(connect_representative(&failures).address, first_registration.address);
+    }
+
+    #[test]
+    fn representative_prefers_recoverability_and_earliest_attempt_ties() {
+        let retry_ipv4 = attempt_failure("192.0.2.1:443", AttemptPhase::Connect, RecoveryInfo::retry());
+        let unavailable_ipv6 = attempt_failure("[2001:db8::1]:443", AttemptPhase::Connect, RecoveryInfo::unavailable());
+        let unknown_ipv6 = attempt_failure("[2001:db8::2]:443", AttemptPhase::Connect, RecoveryInfo::unknown());
+        let never_ipv6 = attempt_failure("[2001:db8::3]:443", AttemptPhase::Connect, RecoveryInfo::never());
+
+        for lower in [unavailable_ipv6, unknown_ipv6.clone(), never_ipv6.clone()] {
+            for failures in [vec![retry_ipv4.clone(), lower.clone()], vec![lower.clone(), retry_ipv4.clone()]] {
+                assert_eq!(select_representative(&failures).address, retry_ipv4.address);
+            }
+        }
+
+        let unavailable_ipv4 = attempt_failure("192.0.2.2:443", AttemptPhase::Connect, RecoveryInfo::unavailable());
+        assert_eq!(
+            select_representative(&[attempt_from(&never_ipv6), unknown_ipv6.clone(), unavailable_ipv4.clone(),]).address,
+            unavailable_ipv4.address
+        );
+        assert_eq!(
+            select_representative(&[unknown_ipv6.clone(), never_ipv6]).address,
+            unknown_ipv6.address
+        );
+        let never = attempt_failure("192.0.2.4:443", AttemptPhase::Connect, RecoveryInfo::never());
+        assert_eq!(select_representative(std::slice::from_ref(&never)).address, never.address);
+        assert_eq!(select_representative(&[never, unknown_ipv6.clone()]).address, unknown_ipv6.address);
+
+        let second_retry = attempt_failure("192.0.2.3:443", AttemptPhase::Connect, RecoveryInfo::retry());
+        assert_eq!(
+            select_representative(&[retry_ipv4.clone(), second_retry]).address,
+            retry_ipv4.address
+        );
+    }
+
+    #[test]
+    fn debug_reports_the_aggregate_representative() {
+        let first = attempt_failure("192.0.2.1:443", AttemptPhase::Connect, RecoveryInfo::unavailable());
+        let representative = attempt_failure("[2001:db8::1]:443", AttemptPhase::SocketOption, RecoveryInfo::retry());
+        let error = connect_failures(vec![first, representative.clone()]);
+        let failures = error.source().unwrap().downcast_ref::<ConnectFailures>().unwrap();
+        let aggregate_representative = connect_representative(failures.failures());
+        let debug = format!("{failures:?}");
+
+        assert_eq!(aggregate_representative.phase(), representative.phase());
+        assert_eq!(aggregate_representative.address, representative.address);
+        assert!(debug.contains("representative_phase: SocketOption"));
+        assert!(debug.contains("representative_address: [2001:db8::1]:443"));
     }
 
     #[test]
@@ -413,41 +504,82 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_labels_include_the_final_attempt_phase() {
+    fn aggregate_labels_include_the_representative_attempt_phase() {
         let address = "192.0.2.1:443".parse().unwrap();
         let context = MioContext::new(MioOptions::default());
 
         let registration_error = context.register(DummySource, Interest::READABLE).err().unwrap();
         let registration = connect_failures(vec![AttemptFailure::from_registration(address, registration_error)]);
-        assert_eq!(registration.label().as_str(), "connect.registration");
+        assert_eq!(registration.label().as_str(), "registration");
 
         let socket_option = connect_failures(vec![AttemptFailure::from_socket_option(
             address,
             SocketOptionFailure::no_delay(io::ErrorKind::InvalidInput.into()),
         )]);
-        assert_eq!(socket_option.label().as_str(), "connect.socket_option");
+        assert_eq!(socket_option.label().as_str(), "socket_option");
+
+        let tcp = connect_failures(vec![AttemptFailure::from_connect_io(address, io::ErrorKind::TimedOut.into())]);
+        assert_eq!(tcp.label().as_str(), "tcp");
     }
 
     #[test]
     fn dns_lookup_failure_preserves_endpoint_context_and_recovery() {
-        let wrapped = dns_lookup_failure(
+        let error = dns_lookup_failure(
             "db.example.test".to_owned(),
             5432,
             io::Error::new(io::ErrorKind::TimedOut, "native lookup failure"),
         );
-        let error = io_error(wrapped, LABEL_DNS);
 
         assert_eq!(error.label().as_str(), "dns");
         assert_eq!(error.recovery().kind(), RecoveryKind::Retry);
-        let wrapped = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
-        assert_eq!(wrapped.kind(), io::ErrorKind::TimedOut);
-        let failure = wrapped.get_ref().unwrap().downcast_ref::<DnsLookupFailure>().unwrap();
+        let failure = error.source().unwrap().downcast_ref::<DnsLookupFailure>().unwrap();
         assert_eq!(failure.host, "db.example.test");
         assert_eq!(failure.port, 5432);
+        assert!(failure.to_string().contains("db.example.test:5432"));
         assert_eq!(
             failure.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
             io::ErrorKind::TimedOut
         );
+
+        let mut source = Some(error.source().unwrap());
+        let mut io_errors = 0;
+        while let Some(error) = source {
+            if error.downcast_ref::<io::Error>().is_some() {
+                io_errors += 1;
+            }
+            source = error.source();
+        }
+        assert_eq!(io_errors, 1);
+    }
+
+    /// Constructs a failure with controlled representative-selection input.
+    fn attempt_failure(address: &str, phase: AttemptPhase, recovery: RecoveryInfo) -> AttemptFailure {
+        AttemptFailure::caused_by(
+            address.parse::<SocketAddr>().unwrap(),
+            phase,
+            recovery,
+            io::Error::other("controlled attempt failure"),
+        )
+    }
+
+    /// Clones an existing controlled failure.
+    fn attempt_from(failure: &AttemptFailure) -> AttemptFailure {
+        failure.clone()
+    }
+
+    /// Extracts the representative retained by an aggregate error.
+    fn connect_representative(failures: &[AttemptFailure]) -> AttemptFailure {
+        let error = connect_failures(failures.to_vec());
+        error
+            .source()
+            .unwrap()
+            .downcast_ref::<ConnectFailures>()
+            .unwrap()
+            .source()
+            .unwrap()
+            .downcast_ref::<AttemptFailure>()
+            .unwrap()
+            .clone()
     }
 
     #[arty::test]

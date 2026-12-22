@@ -19,7 +19,7 @@ use http_extensions::{HttpError, Result};
 use layered::Service;
 use mio::Interest;
 use mio::net::TcpStream;
-use seatbelt::RecoveryInfo;
+use recoverable::RecoveryInfo;
 use socket2::SockRef;
 use templated_uri::BaseUri;
 use thread_aware::ThreadAware;
@@ -354,17 +354,15 @@ impl Resolver for SystemResolver<'_> {
     fn resolve(&self, host: String, port: u16) -> impl Future<Output = Result<ResolvedAddresses>> + Send + 'static {
         let scheduler = self.scheduler.clone();
         async move {
-            let result = scheduler
+            scheduler
                 .spawn_blocking(move || {
                     let addresses = (host.as_str(), port)
                         .to_socket_addrs()
                         .map_err(|error| dns_lookup_failure(host.clone(), port, error))?;
-                    prepare_socket_addresses(addresses)
+                    prepare_socket_addresses(addresses).map_err(|error| io_error(error, LABEL_DNS))
                 })
                 .await
-                .map_err(blocking_join_error)?;
-
-            result.map_err(|error| io_error(error, LABEL_DNS))
+                .map_err(blocking_join_error)?
         }
     }
 }
@@ -902,7 +900,29 @@ impl ConnectSocket for Registered<TcpStream> {
             Ok(source) => source,
             Err(error) => return ConnectStep::Fail(ConnectError::RegistrationClosed(error)),
         };
-        evaluate_connect_step(source.take_error(), || source.peer_addr())
+
+        check_connect_with_try_io(
+            |operation| source.try_io(operation),
+            || evaluate_connect_step(source.take_error(), || source.peer_addr()),
+        )
+    }
+}
+
+/// Runs a connection check through Mio so readiness can be re-armed.
+///
+/// `Wait` becomes `WouldBlock`, which makes Mio re-arm stateful selectors.
+/// A non-`WouldBlock` error from Mio propagates as a connection failure.
+fn check_connect_with_try_io(
+    try_io: impl FnOnce(&mut dyn FnMut() -> io::Result<ConnectStep>) -> io::Result<ConnectStep>,
+    mut evaluate: impl FnMut() -> ConnectStep,
+) -> ConnectStep {
+    match try_io(&mut || match evaluate() {
+        ConnectStep::Wait => Err(io::ErrorKind::WouldBlock.into()),
+        step => Ok(step),
+    }) {
+        Ok(step) => step,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => ConnectStep::Wait,
+        Err(error) => ConnectStep::Fail(ConnectError::Io(error)),
     }
 }
 
@@ -1395,7 +1415,7 @@ mod tests {
     use future_assert::FutureTestExt as _;
     use futures::executor::block_on;
     use ohno::Labeled as _;
-    use seatbelt::{Recovery as _, RecoveryKind};
+    use recoverable::{Recovery as _, RecoveryKind};
     use tick::ClockControl;
 
     use super::*;
@@ -1597,6 +1617,59 @@ mod tests {
             evaluate_connect_step(Ok(None), || Err(io::ErrorKind::ConnectionRefused.into())),
             ConnectStep::Fail(_)
         ));
+    }
+
+    #[test]
+    fn connect_try_io_converts_wait_to_would_block() {
+        let step = check_connect_with_try_io(
+            |operation| {
+                let result = operation();
+                assert!(matches!(
+                    &result,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock
+                ));
+                result
+            },
+            || ConnectStep::Wait,
+        );
+
+        assert!(matches!(step, ConnectStep::Wait));
+    }
+
+    #[test]
+    fn connect_try_io_propagates_selector_errors() {
+        let step = check_connect_with_try_io(
+            |operation| {
+                assert!(operation().is_err());
+                Err(io::ErrorKind::PermissionDenied.into())
+            },
+            || ConnectStep::Wait,
+        );
+
+        let ConnectStep::Fail(ConnectError::Io(error)) = step else {
+            panic!("expected an I/O failure")
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn connect_try_io_preserves_ready_step() {
+        let step = check_connect_with_try_io(|operation| operation(), || ConnectStep::Ready);
+
+        assert!(matches!(step, ConnectStep::Ready));
+    }
+
+    #[test]
+    fn connect_try_io_preserves_failure_step() {
+        let step = check_connect_with_try_io(
+            |operation| operation(),
+            || ConnectStep::Fail(ConnectError::Io(io::ErrorKind::ConnectionRefused.into())),
+        );
+
+        let ConnectStep::Fail(ConnectError::Io(error)) = step else {
+            panic!("expected an I/O failure")
+        };
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
     }
 
     #[test]
@@ -2017,7 +2090,7 @@ mod tests {
         assert_eq!(failure.phase(), &AttemptPhase::Register);
         assert_eq!(failure.recovery(), &RecoveryInfo::never());
         let error = connect_failures(vec![failure]);
-        assert_eq!(error.label().as_str(), "connect.registration");
+        assert_eq!(error.label().as_str(), "registration");
         assert_eq!(error.recovery(), RecoveryInfo::never());
         socket.assert_exhausted();
     }
@@ -2041,7 +2114,7 @@ mod tests {
         assert_eq!(failure.phase(), &AttemptPhase::Register);
         assert_eq!(failure.recovery(), &RecoveryInfo::never());
         let error = connect_failures(vec![failure]);
-        assert_eq!(error.label().as_str(), "connect.registration");
+        assert_eq!(error.label().as_str(), "registration");
         assert_eq!(error.recovery(), RecoveryInfo::never());
     }
 
@@ -2422,7 +2495,7 @@ mod tests {
     }
 
     #[test]
-    fn all_address_failures_select_last_indexed_result_after_reversed_completion() {
+    fn all_address_failures_select_highest_recoverability_after_reversed_completion() {
         let dialer = ScriptedDialer::new(vec![
             AttemptScript::FailureAfterPolls(2, FailureStage::SocketOption, io::ErrorKind::BrokenPipe),
             AttemptScript::Failure(FailureStage::Connect, io::ErrorKind::NetworkUnreachable),
@@ -2435,14 +2508,23 @@ mod tests {
         control.advance(CONNECTION_ATTEMPT_DELAY);
         let error = poll(future.as_mut()).unwrap_ready().unwrap_err();
 
-        assert_eq!(error.label().as_str(), "connect");
-        assert_eq!(error.recovery().kind(), RecoveryKind::Unavailable);
+        assert_eq!(error.label().as_str(), "socket_option");
+        assert_eq!(error.recovery().kind(), RecoveryKind::Retry);
         let aggregate = error.source().unwrap().downcast_ref::<ConnectFailures>().unwrap();
         let representative = aggregate.source().unwrap().downcast_ref::<AttemptFailure>().unwrap();
-        assert_eq!(representative.phase(), &AttemptPhase::Connect);
+        assert_eq!(representative.phase(), &AttemptPhase::SocketOption);
         assert_eq!(
-            representative.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
-            io::ErrorKind::NetworkUnreachable
+            representative
+                .source()
+                .unwrap()
+                .downcast_ref::<SocketOptionFailure>()
+                .unwrap()
+                .source()
+                .unwrap()
+                .downcast_ref::<io::Error>()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::BrokenPipe
         );
     }
 
@@ -2495,7 +2577,7 @@ mod tests {
             .unwrap_ready()
             .unwrap_err();
 
-        assert_eq!(error.label().as_str(), "connect.socket_option");
+        assert_eq!(error.label().as_str(), "socket_option");
         assert_eq!(error.recovery().kind(), RecoveryKind::Retry);
         let failure = error.source().unwrap().source().unwrap().downcast_ref::<AttemptFailure>().unwrap();
         assert_eq!(failure.phase(), &AttemptPhase::SocketOption);

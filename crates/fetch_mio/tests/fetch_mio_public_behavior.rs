@@ -8,8 +8,6 @@
     reason = "fixture setup, loopback connections, and teardown are test prerequisites whose unexpected failure should panic and fail the test immediately"
 )]
 
-testing_aids::init_tracing!();
-
 use std::collections::HashSet;
 use std::error::Error;
 use std::future::poll_fn;
@@ -38,7 +36,7 @@ use observed::Sink;
 use observed_testing::{TEST_ID, test_emitter};
 use ohno::Labeled as _;
 use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
-use seatbelt::{Recovery as _, RecoveryKind};
+use recoverable::{Recovery as _, RecoveryKind};
 use socket2::{Domain, Socket, Type};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use templated_uri::BaseUri;
@@ -310,7 +308,7 @@ async fn refused_loopback_connection_completes_with_failure(context: Context) {
         .expect("refused loopback connection did not complete before the deadline")
         .unwrap_err();
 
-    assert_eq!(error.label().as_str(), "connect");
+    assert_eq!(error.label().as_str(), "tcp");
     assert_eq!(error.recovery().kind(), RecoveryKind::Retry);
     assert!(error_chain_contains_io_kind(&error, io::ErrorKind::ConnectionRefused));
 }

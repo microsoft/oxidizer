@@ -18,7 +18,7 @@ use std::io::{self, IoSlice};
 use std::mem::MaybeUninit;
 use std::task::{Context, Poll};
 
-use criterion::Criterion;
+use criterion::{BenchmarkId, Criterion};
 use production::{StreamCore, StreamIo};
 
 /// Names the flush benchmark group.
@@ -40,7 +40,7 @@ fn poll_flush(io: RawTcpIo) -> RawTcpIo {
 
 fn criterion_benchmarks(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group(FLUSH_GROUP);
-    group.bench_function(POLL_FLUSH.benchmark_name(), |bencher| {
+    group.bench_function(BenchmarkId::new(POLL_FLUSH.benchmark_name(), "immediate"), |bencher| {
         bencher.iter(|| black_box(StreamCore::<RawTcpIo>::poll_flush()));
     });
     group.finish();

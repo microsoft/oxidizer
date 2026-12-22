@@ -20,7 +20,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use criterion::{BatchSize, Criterion};
+use criterion::{BatchSize, BenchmarkId, Criterion};
 use hyper::rt::{ReadBuf, ReadBufCursor};
 use production::{StreamCore, StreamIo};
 
@@ -185,64 +185,79 @@ fn write_vectored_direct(mut input: WriteInput<StreamCore<ScriptedIo>>) -> Write
 
 fn criterion_benchmarks(criterion: &mut Criterion) {
     let mut read = criterion.benchmark_group(READ_GROUP);
-    read.bench_function(READ_BOXED.benchmark_name(), |bencher| {
-        bencher.iter_batched(
-            boxed_read_input,
-            |input| {
-                let output = read_boxed(input);
-                black_box(output.pending_polls);
-                output.input
-            },
-            BatchSize::PerIteration,
-        );
-    });
-    read.bench_function(READ_DIRECT.benchmark_name(), |bencher| {
-        bencher.iter_batched(
-            direct_read_input,
-            |input| {
-                let output = read_direct(input);
-                black_box(output.pending_polls);
-                output.input
-            },
-            BatchSize::PerIteration,
-        );
-    });
+    read.bench_function(
+        BenchmarkId::new(READ_BOXED.benchmark_name(), "pending_then_eager_retry"),
+        |bencher| {
+            bencher.iter_batched(
+                boxed_read_input,
+                |input| {
+                    let output = read_boxed(input);
+                    black_box(output.pending_polls);
+                    output.input
+                },
+                BatchSize::PerIteration,
+            );
+        },
+    );
+    read.bench_function(
+        BenchmarkId::new(READ_DIRECT.benchmark_name(), "pending_then_eager_retry"),
+        |bencher| {
+            bencher.iter_batched(
+                direct_read_input,
+                |input| {
+                    let output = read_direct(input);
+                    black_box(output.pending_polls);
+                    output.input
+                },
+                BatchSize::PerIteration,
+            );
+        },
+    );
     read.finish();
 
     let mut write = criterion.benchmark_group(WRITE_GROUP);
-    write.bench_function(WRITE_BOXED.benchmark_name(), |bencher| {
-        bencher.iter_batched(
-            boxed_write_input,
-            |input| {
-                let output = write_boxed(input);
-                black_box((output.pending_polls, output.bytes_written));
-                output.input
-            },
-            BatchSize::PerIteration,
-        );
-    });
-    write.bench_function(WRITE_DIRECT.benchmark_name(), |bencher| {
-        bencher.iter_batched(
-            direct_write_input,
-            |input| {
-                let output = write_direct(input);
-                black_box((output.pending_polls, output.bytes_written));
-                output.input
-            },
-            BatchSize::PerIteration,
-        );
-    });
-    write.bench_function(WRITE_VECTORED_DIRECT.benchmark_name(), |bencher| {
-        bencher.iter_batched(
-            direct_write_input,
-            |input| {
-                let output = write_vectored_direct(input);
-                black_box((output.pending_polls, output.bytes_written));
-                output.input
-            },
-            BatchSize::PerIteration,
-        );
-    });
+    write.bench_function(
+        BenchmarkId::new(WRITE_BOXED.benchmark_name(), "pending_then_eager_retry"),
+        |bencher| {
+            bencher.iter_batched(
+                boxed_write_input,
+                |input| {
+                    let output = write_boxed(input);
+                    black_box((output.pending_polls, output.bytes_written));
+                    output.input
+                },
+                BatchSize::PerIteration,
+            );
+        },
+    );
+    write.bench_function(
+        BenchmarkId::new(WRITE_DIRECT.benchmark_name(), "pending_then_eager_retry"),
+        |bencher| {
+            bencher.iter_batched(
+                direct_write_input,
+                |input| {
+                    let output = write_direct(input);
+                    black_box((output.pending_polls, output.bytes_written));
+                    output.input
+                },
+                BatchSize::PerIteration,
+            );
+        },
+    );
+    write.bench_function(
+        BenchmarkId::new(WRITE_VECTORED_DIRECT.benchmark_name(), "pending_then_eager_retry"),
+        |bencher| {
+            bencher.iter_batched(
+                direct_write_input,
+                |input| {
+                    let output = write_vectored_direct(input);
+                    black_box((output.pending_polls, output.bytes_written));
+                    output.input
+                },
+                BatchSize::PerIteration,
+            );
+        },
+    );
     write.finish();
 }
 
