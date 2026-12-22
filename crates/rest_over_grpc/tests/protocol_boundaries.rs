@@ -45,7 +45,13 @@ fn enum_lookup_uses_decoded_query_fields_and_charges_raw_bytes() {
     for (key, value, part) in [("genre%zz", "INF", "name"), ("genre", "%zz", "value")] {
         let error = decode_request_with_fields::<Value>(&[(key, value)], b"", RequestBodyKind::None, |_, key| key, |_, _| None, lookup)
             .unwrap_err();
-        assert!(error.to_string().contains(&format!("query parameter {part}")), "{error}");
+        assert_eq!(error.code(), Code::InvalidArgument);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "request did not match the expected message: query parameter {part} contains malformed percent encoding or invalid UTF-8"
+            )
+        );
     }
 }
 
@@ -113,6 +119,26 @@ fn repeated_aliases_share_a_query_field_before_and_after_indexing() {
         .unwrap();
         assert_eq!(result["book_ids"], ["first", "second", "third", "fourth"]);
         assert_eq!(result["new_ids"], ["fifth", "sixth"]);
+    }
+}
+
+#[test]
+fn nested_aliases_group_values_under_the_first_decoded_spelling() {
+    for (first, second, expected) in [
+        ("entry.book%5Fids", "entry.recordKeys", "book_ids"),
+        ("entry.recordKeys", "entry.book_ids", "recordKeys"),
+    ] {
+        let result = decode_request_with_fields::<BTreeMap<String, BTreeMap<String, Vec<String>>>>(
+            &[(first, "one"), (second, "two")],
+            br#"{"entry":{"recordKeys":["old"]}}"#,
+            RequestBodyKind::Whole,
+            |message, key| if message == 1 && key == "book_ids" { "recordKeys" } else { key },
+            |message, key| (message == 0 && key == "entry").then_some((1, false)),
+            |_, _, _| None,
+        )
+        .unwrap();
+        assert_eq!(result["entry"].len(), 1);
+        assert_eq!(result["entry"][expected], ["one", "two"]);
     }
 }
 

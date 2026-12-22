@@ -10,6 +10,7 @@
 //! the `grs_router_vs_matchit` benchmark and its smoke test, and a small table of
 //! tricky routing cases for the correctness tests.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::{env, fs};
 
@@ -57,7 +58,13 @@ fn main() {
     let proto_dir = manifest.join("proto");
     build_tonic_bridge(&proto_dir, &out_dir.join("tonic_bridge"));
     build_bridge_path_fixture(&proto_dir, &out_dir.join("bridge_path_fixture"));
-    build_custom(&proto_dir, &out_dir.join("custom"));
+    build_custom(
+        &proto_dir,
+        &out_dir.join("custom"),
+        "library.proto",
+        Some(OpenApiInfo::new("Library", "v1")),
+    );
+    build_width_fixture(&proto_dir, &out_dir.join("width"));
 
     println!("cargo:rerun-if-changed=bench_routes.rs");
     println!("cargo:rerun-if-changed=proto/greeter.proto");
@@ -128,18 +135,40 @@ fn build_tonic_bridge(proto_dir: &std::path::Path, out_dir: &std::path::Path) {
     compile_fds(&descriptor_bytes, out_dir).expect("the http annotations decode and the generated REST service code is written");
 }
 
-/// The custom-handler modality: the library service.
+/// Exercise generated alias lookups up to the query pair limit without
+/// changing the message sizes in the library benchmarks.
+fn build_width_fixture(proto_dir: &std::path::Path, out_dir: &std::path::Path) {
+    fs::create_dir_all(out_dir).expect("the width fixture output directory is created");
+    let mut proto = String::from(
+        r#"syntax = "proto3";
+        package library;
+        import "google/api/annotations.proto";
+        service Echo {
+            rpc Read(Input) returns (Input) { option (google.api.http) = { get: "/read" }; }
+        }
+        message Input { Options options = 1; }
+        message Options {
+        "#,
+    );
+    for i in 0..128 {
+        writeln!(proto, "uint32 field_{i} = {} [json_name = \"k{i}\"];", i + 1).expect("writing to a String cannot fail");
+    }
+    proto.push('}');
+    fs::write(out_dir.join("width.proto"), proto).expect("the width fixture schema is written");
+    build_custom(proto_dir, out_dir, "width.proto", None);
+}
+
+/// The custom-handler modality: the library service and width benchmark.
 ///
 /// `prost` generates only the message structs (no server); the generated REST
-/// service trait is implemented directly, so the `tonic` bridge is disabled. An
-/// OpenAPI 3.1 document is emitted alongside describing the transcoded surface.
-fn build_custom(proto_dir: &std::path::Path, out_dir: &std::path::Path) {
+/// service trait is implemented directly, so the `tonic` bridge is disabled.
+fn build_custom(proto_dir: &std::path::Path, out_dir: &std::path::Path, file: &str, openapi: Option<OpenApiInfo>) {
     fs::create_dir_all(out_dir).expect("the custom output directory is created");
 
-    let mut compiler = protox::Compiler::new([proto_dir]).expect("protox compiler initializes");
+    let mut compiler = protox::Compiler::new([proto_dir, out_dir]).expect("protox compiler initializes");
     compiler.include_imports(true);
     compiler.include_source_info(true);
-    compiler.open_file("library.proto").expect("the example proto compiles");
+    compiler.open_file(file).expect("the custom service proto compiles");
     let descriptor_bytes = compiler.encode_file_descriptor_set();
 
     prost_build::Config::new()
@@ -156,7 +185,7 @@ fn build_custom(proto_dir: &std::path::Path, out_dir: &std::path::Path) {
 
     Generator::builder()
         .emit_tonic_bridge(false)
-        .emit_openapi_spec(Some(OpenApiInfo::new("Library", "v1")))
+        .emit_openapi_spec(openapi)
         .build()
         .add_all(
             ServiceDefinition::from_fds(&descriptor_bytes, &DescriptorOptions::new().package(".library"))

@@ -524,7 +524,13 @@ enum QueryNode<'de> {
 
 struct QueryObject<'de> {
     keys: FieldKeys,
-    entries: Vec<(String, QueryNode<'de>)>,
+    entries: Vec<QueryEntry<'de>>,
+}
+
+struct QueryEntry<'de> {
+    key: Cow<'de, str>,
+    identity: Cow<'de, str>,
+    node: QueryNode<'de>,
 }
 
 /// The deepest `.`-separated field path a query parameter may name.
@@ -606,7 +612,7 @@ fn split_query_path(path: &str, is_map: bool) -> (&str, Option<&str>) {
 /// cannot recurse without bound.
 fn insert_query_node<'de>(
     map: &mut QueryObject<'de>,
-    path: &str,
+    path: &'de str,
     value: &'de str,
     remaining_depth: usize,
     lookup: QueryLookup,
@@ -616,12 +622,12 @@ fn insert_query_node<'de>(
     };
     let (segment, tail) = split_query_path(path, map.keys.is_map);
     let key = percent::decode_query(segment).ok_or_else(|| TranscodeError::invalid_encoding("query parameter name"))?;
-    let identity = map.keys.query_key(&key);
-    let (key, node) = if let Some(entry) = map
-        .entries
-        .iter_mut()
-        .find(|(existing, _)| map.keys.query_key(existing) == identity)
-    {
+    // The lookup can borrow its input. Only escaped segments need owned storage.
+    let identity = match &key {
+        Cow::Borrowed(name) => Cow::Borrowed(map.keys.query_key(name)),
+        Cow::Owned(name) => Cow::Owned(map.keys.query_key(name).to_owned()),
+    };
+    let entry = if let Some(entry) = map.entries.iter_mut().find(|entry| entry.identity == identity) {
         entry
     } else {
         let node = if tail.is_some() {
@@ -637,11 +643,11 @@ fn insert_query_node<'de>(
         } else {
             QueryNode::Leaf(SmallVec::new())
         };
-        map.entries.push_mut((key.into_owned(), node))
+        map.entries.push_mut(QueryEntry { key, identity, node })
     };
-    match (tail, node) {
+    match (tail, &mut entry.node) {
         (Some(rest), QueryNode::Map(children)) => insert_query_node(children, rest, value, remaining_depth, lookup)?,
-        (None, QueryNode::Leaf(values)) => values.push(lookup.scalar(map.keys.message, key, query_text(value)?)),
+        (None, QueryNode::Leaf(values)) => values.push(lookup.scalar(map.keys.message, &entry.key, query_text(value)?)),
         _ => return Err(TranscodeError::structure("query field conflicts with a nested field")),
     }
     Ok(())
@@ -659,12 +665,12 @@ impl<'de> Deserializer<'de> for TreeDeserializer<'de> {
         let mut entries = self.body;
         let keys = self.query.keys;
         let mut query = Vec::with_capacity(self.query.entries.len());
-        for (key, node) in self.query.entries {
+        for QueryEntry { key, identity, node } in self.query.entries {
             // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Searching an empty body also returns None but needlessly normalizes the query key")]
             let body = if entries.is_empty() {
                 None
             } else {
-                let normalized = keys.normalized(&key);
+                let normalized = if keys.json_name.is_some() { identity } else { normalized_key(&key) };
                 entries
                     .iter()
                     .position(|(body_key, _)| keys.normalized(body_key) == normalized)
@@ -697,7 +703,7 @@ enum TreePending<'de> {
 
 struct TreeMap<'de> {
     body: IntoIter<(String, &'de RawValue)>,
-    query: IntoIter<(String, QueryNode<'de>, Option<&'de RawValue>)>,
+    query: IntoIter<(Cow<'de, str>, QueryNode<'de>, Option<&'de RawValue>)>,
     pending: Option<TreePending<'de>>,
 }
 

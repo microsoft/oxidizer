@@ -84,7 +84,7 @@ fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
         let mut service = ServiceDefinition::new(name, None);
         service
             .set_module_name(module)
-            .add_method(mapping, "self :: Input", "self :: Input", None);
+            .add_method(mapping, "self :: Input", "self :: Output", None);
         generator.add(service);
     }
     let (dispatcher, outputs) = generator.generate().unwrap();
@@ -102,7 +102,16 @@ fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
         assert!(compact.contains(&format!("self.{field}.")), "{field}");
         assert!(dispatcher.contains(&format!("{module}::Input")));
         let bridge = prettyplease::unparse(&syn::parse2(output.tonic_bridge().unwrap().clone()).unwrap());
-        assert!(bridge.contains("super::Input"));
+        let signature: String = bridge.split_whitespace().collect();
+        let signature = signature
+            .split_once("asyncfnkeyword_service(")
+            .unwrap()
+            .1
+            .split_once('{')
+            .unwrap()
+            .0;
+        assert!(signature.starts_with("&self,request:super::Input,"), "{signature}");
+        assert!(signature.contains("->::core::result::Result<super::Output,"), "{signature}");
         assert!(bridge.contains(&format!("super::{name} for {name}RestBridge")), "{name}");
     }
 }
@@ -325,7 +334,7 @@ mod descriptor {
     #[test]
     fn compile_fds_rejects_a_package_named_like_the_dispatcher_before_writing() {
         let descriptor = descriptor_set(&PROTO.replace("package api;", "package transcoder;"));
-        let dir = super::ScratchDir::new("dispatcher_conflict");
+        let dir = tempfile::tempdir().unwrap();
         let error = compile_fds(&descriptor, &dir).unwrap_err();
         let source = std::error::Error::source(&error).unwrap().downcast_ref::<std::io::Error>().unwrap();
         assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);

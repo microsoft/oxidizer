@@ -21,7 +21,10 @@ use std::sync::LazyLock;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use futures::StreamExt as _;
 use futures::executor::block_on;
+use http::HeaderMap;
 use rest_over_grpc::codegen_helpers::{RequestBodyKind, StreamEncoding, decode_request, encode_frames};
+use rest_over_grpc::handling::{Context, Status};
+use rest_over_grpc::transcoding::{Transcode, TranscodeResponse};
 use rest_over_grpc_tests::custom::pb::SearchShelvesRequest;
 use serde::Serialize;
 use serde_json::Value;
@@ -135,6 +138,71 @@ fn decode_width<S: Borrow<TypedInput>>(owner: S) -> (WidthResult, S) {
         _ => WidthResult::Flat(typed(input)),
     };
     (black_box(result), owner)
+}
+
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::restriction,
+    unreachable_pub,
+    reason = "generated width fixture"
+)]
+mod library {
+    include!(concat!(env!("OUT_DIR"), "/width/library.rs"));
+    include!(concat!(env!("OUT_DIR"), "/width/library.serde.rs"));
+    include!(concat!(env!("OUT_DIR"), "/width/library.rest.rs"));
+}
+
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::restriction,
+    unreachable_pub,
+    reason = "generated width dispatcher"
+)]
+mod transcoder {
+    use super::library;
+    include!(concat!(env!("OUT_DIR"), "/width/transcoder.rest.rs"));
+}
+
+struct Echo;
+
+impl library::Echo for Echo {
+    async fn read(&self, request: library::Input, _: &mut Context) -> Result<library::Input, Status> {
+        Ok(request)
+    }
+}
+
+fn generated_input(width: usize) -> String {
+    let query = (0..width).map(|i| format!("options.field_{i}=42")).collect::<Vec<_>>().join("&");
+    format!("/read?{query}")
+}
+
+fn verified_generated(path: String) -> String {
+    let (TranscodeResponse::Unary(response), path) = generated_width(path) else {
+        panic!("expected a unary response");
+    };
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let body: Value = serde_json::from_slice(response.body()).unwrap();
+    let width = path.split('&').count();
+    assert_eq!(body["options"].as_object().unwrap().len(), width);
+    for i in 0..width {
+        assert_eq!(body["options"][format!("k{i}")], 42);
+    }
+    path
+}
+
+#[metabench::benchmark(GENERATED_WIDTH, OVERLAY, "generated_width", gungraun_setup = verified_generated)]
+#[bench::fields_1(generated_input(1))]
+#[bench::fields_8(generated_input(8))]
+#[bench::fields_9(generated_input(9))]
+#[bench::fields_64(generated_input(64))]
+#[bench::fields_128(generated_input(128))]
+fn generated_width<S: AsRef<str>>(path: S) -> (TranscodeResponse, S) {
+    let response = block_on(transcoder::Transcoder::new(Echo).transcode("GET", black_box(path.as_ref()), HeaderMap::new(), b""));
+    (black_box(response), path)
 }
 
 struct OverlayInput {
@@ -309,6 +377,12 @@ fn criterion_benchmarks(c: &mut Criterion) {
             });
         }
     }
+    for width in [1, 8, 9, 64, 128] {
+        let path = verified_generated(generated_input(width));
+        overlay.bench_function(BenchmarkId::new(GENERATED_WIDTH.benchmark_name(), format!("fields_{width}")), |b| {
+            b.iter(|| generated_width(&path));
+        });
+    }
     overlay.finish();
     let mut framing = c.benchmark_group(FRAMES.group_name());
     for (name, encoding) in [
@@ -337,5 +411,5 @@ fn criterion_benchmarks(c: &mut Criterion) {
 
 metabench::main!(
     criterion = criterion_benchmarks,
-    benchmarks = [DECODE, REPEATED, WIDTH, FRAMES, FIRST]
+    benchmarks = [DECODE, REPEATED, WIDTH, GENERATED_WIDTH, FRAMES, FIRST]
 );

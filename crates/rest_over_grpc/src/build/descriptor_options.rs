@@ -48,6 +48,12 @@ impl DescriptorOptions {
     /// The dispatcher preserves explicit `self::` request and enum paths.
     /// A request type named `self::SharedInput` must also be in scope in the
     /// service module, which can import it privately.
+    ///
+    /// Request overrides starting with `super::` resolve from the service
+    /// package. Enum overrides for path variables now resolve from the dispatcher
+    /// instead. For a service in `demo.api`, use `crate::demo::SharedState`
+    /// to keep the previous target of `super::SharedState` when `demo` is a
+    /// module at the crate root.
     #[must_use]
     pub fn extern_path(mut self, proto_path: impl Into<String>, rust_path: impl Into<String>) -> Self {
         self.extern_paths.push((proto_path.into(), rust_path.into()));
