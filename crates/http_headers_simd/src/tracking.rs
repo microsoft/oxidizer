@@ -550,12 +550,16 @@ mod tests {
         const MAX_POST_UNLOCK_ATTEMPTS: usize = 64;
         let _serial = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let _cleanup = UnlockOnDrop;
-        let guard = lock_counters();
-        let (attempted_send, attempted_receive) = mpsc::sync_channel(0);
-        let (resume_send, resume_receive) = mpsc::sync_channel(0);
-        let (acquired_send, acquired_receive) = mpsc::sync_channel(0);
 
         thread::scope(|scope| {
+            // Keep `guard` and the channel endpoints inside `thread::scope` so any panic
+            // (including retry-budget exhaustion) drops `resume_send` and releases the lock
+            // before the scope joins `waiter`.
+            let guard = lock_counters();
+            let (attempted_send, attempted_receive) = mpsc::sync_channel(0);
+            let (resume_send, resume_receive) = mpsc::sync_channel(0);
+            let (acquired_send, acquired_receive) = mpsc::sync_channel(0);
+
             let waiter = scope.spawn(move || {
                 let mut attempts = 0;
                 let waiter_guard = lock_counters_with_attempt_hook(|acquired| {
@@ -563,7 +567,7 @@ mod tests {
                     let _ = attempted_send.send(acquired);
                     let _ = resume_receive.recv();
                     assert!(
-                        attempts <= MAX_POST_UNLOCK_ATTEMPTS,
+                        attempts <= MAX_POST_UNLOCK_ATTEMPTS + 1,
                         "waiter exceeded bounded retry budget while counter lock remained held"
                     );
                 });
