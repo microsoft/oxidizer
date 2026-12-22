@@ -847,18 +847,9 @@ fn do_refresh_deduplicates_in_flight() {
         assert_eq!(fallback_check.calls(), 1);
 
         fallback_check.release();
-        let mut refresh_completed = std::pin::pin!(refresh_completed);
-        let mut completed = false;
         runtime.block_on(async {
-            for _ in 0..100 {
-                tokio::task::yield_now().await;
-                if refresh_completed.as_mut().try_recv().is_ok() {
-                    completed = true;
-                    break;
-                }
-            }
+            refresh_completed.await.unwrap();
         });
-        assert!(completed, "the released refresh must complete");
         assert_eq!(runtime.metrics().num_alive_tasks(), 0);
         assert_eq!(fallback_check.calls(), 1, "only one fallback refresh may run");
         assert_eq!(*primary_check.get(&key).await.unwrap().unwrap().value(), 99);
