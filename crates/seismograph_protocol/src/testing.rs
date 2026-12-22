@@ -607,6 +607,35 @@ mod unix_native_security_tests {
         fs::set_permissions(temporary.path(), permissions).unwrap();
         temporary
     }
+
+    /// Gives a fixture directory owner-only access after permission-mask filtering.
+    fn secure_directory(path: &Path) {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    /// Creates each missing fixture directory and secures it before creating a child.
+    fn create_secure_dir_all(path: &Path) -> io::Result<()> {
+        let mut directory = fs::DirBuilder::new();
+        directory.mode(0o700);
+
+        match directory.create(path) {
+            Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(0o700)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) else {
+                    return Err(error);
+                };
+                create_secure_dir_all(parent)?;
+                create_secure_dir_all(path)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Gives a fixture file owner read-write access after permission-mask filtering.
+    fn secure_file(path: &Path) {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
     use std::collections::BTreeMap;
     use std::io::{Read as _, Write as _};
     use std::os::fd::AsRawFd as _;
@@ -734,6 +763,7 @@ mod unix_native_security_tests {
         );
         let file = parent.join("file");
         fs::write(&file, []).unwrap();
+        secure_file(&file);
         let Err(Error::Registry { path, source }) = crate::discovery::Directory::open(&io, &file, &owner) else {
             panic!("a regular file must be rejected as a registry error");
         };
@@ -927,13 +957,11 @@ mod unix_native_security_tests {
     #[test]
     #[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
     fn dropping_native_listener_preserves_socket_when_parent_is_replaced() {
-        let fixture_root = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")
-            .unwrap();
+        let fixture_root = secure_tempdir_in_tmp();
         let registry = fixture_root.path().join("monitor");
         let owner = MonitorIo::new_native().current_owner().unwrap();
         fs::DirBuilder::new().mode(0o700).create(&registry).unwrap();
+        secure_directory(&registry);
         let directory = crate::discovery::Directory::open(&MonitorIo::new_native(), &registry, &owner).unwrap();
         let descriptor = crate::testing::Directory::new().descriptor();
         let mut descriptor = descriptor;
@@ -1017,7 +1045,10 @@ mod unix_native_security_tests {
             panic!("directory symlink must produce a registry error");
         };
         assert_eq!(path, link);
-        assert_eq!(source.kind(), io::ErrorKind::NotADirectory);
+        assert!(
+            source.raw_os_error() == Some(libc::ELOOP) || source.kind() == io::ErrorKind::NotADirectory,
+            "expected symlink rejection (ELOOP or NotADirectory), got {source:?}"
+        );
         let file = parent.join("file-2");
         fs::write(&file, []).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1183,6 +1214,7 @@ mod unix_native_security_tests {
         scan.socket_table(&temporary.path().join("missing"), 0);
         let invalid = temporary.path().join("invalid");
         fs::write(&invalid, b"\xff\n").unwrap();
+        secure_file(&invalid);
         scan.socket_table(&invalid, 0);
         let (_, errors) = scan.into_parts();
         assert_eq!(
@@ -1201,8 +1233,8 @@ mod unix_native_security_tests {
             panic!("Unix native I/O must return a Unix owner");
         };
         let registry = root.join(uid.to_string()).join("seismograph");
-        fs::create_dir_all(&registry).unwrap();
-        fs::create_dir_all(root.join("unrelated").join("seismograph")).unwrap();
+        create_secure_dir_all(&registry).unwrap();
+        create_secure_dir_all(&root.join("unrelated").join("seismograph")).unwrap();
         let mut scan = unix::NativeDiscovery::default();
         scan.runtime_users(&root, uid);
         let (paths, errors) = scan.into_parts();
@@ -1226,10 +1258,14 @@ mod unix_native_security_tests {
 
         let private = temporary.path().join(format!("seismograph-{uid}-fixture"));
         fs::create_dir(&private).unwrap();
+        secure_directory(&private);
         let private = fs::canonicalize(private).unwrap();
         fs::create_dir(temporary.path().join("seismograph-no-user-fixture")).unwrap();
+        secure_directory(&temporary.path().join("seismograph-no-user-fixture"));
         fs::create_dir(temporary.path().join(format!("seismograph-{uid}-"))).unwrap();
+        secure_directory(&temporary.path().join(format!("seismograph-{uid}-")));
         fs::write(temporary.path().join(format!("seismograph-{uid}-not-a-directory")), []).unwrap();
+        secure_file(&temporary.path().join(format!("seismograph-{uid}-not-a-directory")));
         let mut scan = unix::NativeDiscovery::default();
         scan.temporary(temporary.path(), uid);
         let (paths, errors) = scan.into_parts();
@@ -1244,6 +1280,7 @@ mod unix_native_security_tests {
         assert!(scan.into_parts().1.is_empty());
         let file = temporary.path().join("file");
         fs::write(&file, []).unwrap();
+        secure_file(&file);
         let mut scan = unix::NativeDiscovery::default();
         scan.runtime_users(&file, uid);
         scan.temporary(&file, uid);
@@ -1269,17 +1306,18 @@ mod unix_native_security_tests {
         let fallback = temporary.join(format!("seismograph-{uid}-fixture"));
 
         for path in [&explicit, &conventional, &fallback] {
-            fs::create_dir_all(path).unwrap();
+            create_secure_dir_all(path).unwrap();
         }
         let fallback = fs::canonicalize(fallback).unwrap();
         let unrelated = runtime_users.join(uid.wrapping_add(1).to_string());
         fs::write(&unrelated, []).unwrap();
+        secure_file(&unrelated);
 
         #[cfg(target_os = "linux")]
         let (socket_table, socket_registry) = {
             let socket_table = fixture.path().join("socket-table");
             let socket_registry = fixture.path().join("custom").join("seismograph");
-            fs::create_dir_all(&socket_registry).unwrap();
+            create_secure_dir_all(&socket_registry).unwrap();
             let line = format!(
                 "0000: 2 0 10000 1 01 1234 {}/42-01010101010101010101010101010101.sock\n",
                 socket_registry.display()
@@ -1287,6 +1325,7 @@ mod unix_native_security_tests {
             let mut rows = b"\xff\n".to_vec();
             rows.extend_from_slice(line.as_bytes());
             fs::write(&socket_table, rows).unwrap();
+            secure_file(&socket_table);
             (socket_table, socket_registry)
         };
 

@@ -1638,9 +1638,42 @@ fn write_json_with<W: io::Write>(
 mod native_admission_tests {
     use super::*;
 
+    /// Creates a fixture root that remains accessible under restrictive host permission masks.
+    fn admission_tempdir() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        directory
+    }
+
+    /// Makes a regular-file or FIFO fixture owner-readable and owner-writable.
+    fn secure_admission_file(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+    }
+
+    /// Creates one fixture directory with owner-only permissions on Unix.
+    #[cfg(unix)]
+    fn create_admission_dir(path: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fs::create_dir(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
     #[test]
     fn private_run_creation_creates_parents_and_rejects_existing_paths() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = admission_tempdir();
         let path = directory.path().join("runs").join("new-run");
 
         ArtifactDirectory::create_private_run(&path).unwrap();
@@ -1649,6 +1682,7 @@ mod native_admission_tests {
 
         let file = directory.path().join("file");
         fs::write(&file, b"preserve me").unwrap();
+        secure_admission_file(&file);
         ArtifactDirectory::create_private_run(&file.join("run")).unwrap_err();
         assert_eq!(fs::read(file).unwrap(), b"preserve me");
     }
@@ -1658,10 +1692,11 @@ mod native_admission_tests {
     fn json_admission_rejects_symlinks_without_following_them() {
         use std::os::unix::fs::symlink;
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = admission_tempdir();
         let path = directory.path().join("artifact.json");
         let link = directory.path().join("link.json");
         fs::write(&path, b"null").unwrap();
+        secure_admission_file(&path);
         symlink(&path, &link).unwrap();
 
         read_json::<serde_json::Value>(&link).unwrap_err();
@@ -1675,11 +1710,10 @@ mod native_admission_tests {
         use nix::sys::stat::Mode;
         use nix::unistd::mkfifo;
 
-        let directory = tempfile::tempdir().unwrap();
-        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let directory = admission_tempdir();
         let fifo = directory.path().join("artifact.json");
         mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
-        fs::set_permissions(&fifo, fs::Permissions::from_mode(0o600)).unwrap();
+        secure_admission_file(&fifo);
         assert_eq!(fs::metadata(&fifo).unwrap().permissions().mode() & 0o777, 0o600);
 
         let error = read_json::<serde_json::Value>(&fifo).unwrap_err().to_string();
@@ -1689,13 +1723,15 @@ mod native_admission_tests {
     #[cfg(unix)]
     #[test]
     fn opened_handle_limits_stream_growth_and_ignores_path_replacement() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = admission_tempdir();
         let path = directory.path().join("artifact.json");
         fs::write(&path, b"null").unwrap();
+        secure_admission_file(&path);
 
         let file = open_regular_file(&path).unwrap();
         assert_eq!(file.metadata().unwrap().length, 4);
         fs::write(&path, b"null      ").unwrap();
+        secure_admission_file(&path);
         assert!(
             read_bounded_stream(file, &path, 4, "JSON")
                 .unwrap_err()
@@ -1711,6 +1747,7 @@ mod native_admission_tests {
         let file = open_regular_file(&path).unwrap();
         fs::rename(&path, directory.path().join("original.json")).unwrap();
         fs::write(&path, b"not the opened artifact").unwrap();
+        secure_admission_file(&path);
         assert_eq!(read_bounded_file(file, &path, 4, "JSON").unwrap(), b"null");
     }
 
@@ -1735,7 +1772,7 @@ mod native_admission_tests {
     fn artifact_run_directories_are_private() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = admission_tempdir();
         let artifacts = ArtifactDirectory::create_with_homes(
             &directory.path().join("target"),
             Some(directory.path().join("criterion").into_os_string()),
@@ -1751,10 +1788,11 @@ mod native_admission_tests {
 
     #[test]
     fn hardware_artifact_admission_rejects_invalid_and_oversized_files() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = admission_tempdir();
         let path = directory.path().join("artifact");
         for csv in [false, true] {
             fs::write(&path, [0xff]).unwrap();
+            secure_admission_file(&path);
             let result = if csv {
                 parse_vtune(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
             } else {
@@ -1763,6 +1801,7 @@ mod native_admission_tests {
             result.unwrap_err();
 
             fs::File::create(&path).unwrap().set_len(MAX_ARTIFACT_JSON_BYTES + 1).unwrap();
+            secure_admission_file(&path);
             let result = if csv {
                 parse_vtune(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
             } else {
@@ -1780,7 +1819,7 @@ mod native_admission_tests {
     fn hardware_artifact_admission_rejects_symlinks_and_fifos() {
         use std::os::unix::fs::symlink;
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = admission_tempdir();
         for csv in [false, true] {
             let path = directory.path().join(if csv { "vtune.csv" } else { "perf.json" });
             let contents = if csv {
@@ -1789,6 +1828,7 @@ mod native_admission_tests {
                 b"{\"counter-value\":\"1\",\"event\":\"cycles:u\"}\n".as_slice()
             };
             fs::write(&path, contents).unwrap();
+            secure_admission_file(&path);
 
             let direct = if csv {
                 parse_vtune(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
@@ -1818,6 +1858,7 @@ mod native_admission_tests {
 
                 let fifo = directory.path().join(if csv { "vtune-fifo" } else { "perf-fifo" });
                 mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+                secure_admission_file(&fifo);
                 let result = if csv {
                     parse_vtune(&fifo, directory.path(), "group/case".to_owned(), "native/case".to_owned())
                 } else {
@@ -1833,11 +1874,13 @@ mod native_admission_tests {
     fn discovery_skips_symlinks_and_sorts_regular_summaries() {
         use std::os::unix::fs::symlink;
 
-        let directory = tempfile::tempdir().unwrap();
-        fs::create_dir_all(directory.path().join("b")).unwrap();
-        fs::create_dir_all(directory.path().join("a")).unwrap();
+        let directory = admission_tempdir();
+        create_admission_dir(&directory.path().join("b"));
+        create_admission_dir(&directory.path().join("a"));
         fs::write(directory.path().join("b/summary.json"), "{}").unwrap();
         fs::write(directory.path().join("a/summary.json"), "{}").unwrap();
+        secure_admission_file(&directory.path().join("b/summary.json"));
+        secure_admission_file(&directory.path().join("a/summary.json"));
         symlink(directory.path().join("a"), directory.path().join("linked")).unwrap();
 
         assert_eq!(
@@ -1848,9 +1891,10 @@ mod native_admission_tests {
 
     #[test]
     fn allocation_artifact_admission_rejects_oversized_json() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = admission_tempdir();
         let path = directory.path().join("allocation.json");
         fs::File::create(&path).unwrap().set_len(MAX_ARTIFACT_JSON_BYTES + 1).unwrap();
+        secure_admission_file(&path);
 
         assert!(
             crate::allocation::read_artifact(&path, "native/case".to_owned(), "allocation.json".to_owned())
