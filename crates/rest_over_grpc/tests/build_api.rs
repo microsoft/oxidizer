@@ -122,7 +122,7 @@ fn generator_renders_and_inspects_services() {
         rule("GetShelf", HttpMethod::GET, "/v1/shelves/{shelf}"),
         "crate::pb::GetShelfRequest",
         "crate::pb::Shelf",
-        None,
+        Some("Fetch a shelf by ID.".into()),
     );
 
     let mut generator = Generator::new();
@@ -133,6 +133,7 @@ fn generator_renders_and_inspects_services() {
     assert!(transcoder.to_string().contains("struct Transcoder"));
     let library = generated.iter().find(|g| g.trait_name() == "Library").expect("Library generated");
     assert_eq!(library.module_name(), "library");
+    assert!(library.service_trait().to_string().contains(r#"doc = "Fetch a shelf by ID.""#));
     assert!(library.service_trait().to_string().contains("get_shelf"));
     assert!(library.tonic_bridge().is_some());
     assert!(library.service_trait().to_string().contains("pub trait Library"));
@@ -261,6 +262,44 @@ mod descriptor {
         let services = ServiceDefinition::from_fds(&descriptor, &options).expect("services decode");
         assert_eq!(services.len(), 1);
         assert_eq!(services[0].trait_name(), "ThingService");
+    }
+
+    #[test]
+    fn dotted_json_names_are_allowed_only_below_repeated_fields() {
+        let decode = |extra_field: &str| {
+            let descriptor = descriptor_set(&format!(
+                r#"
+                syntax = "proto3";
+                import "google/api/annotations.proto";
+                message Metadata {{ string name = 1 [json_name = "metadata.name"]; }}
+                message Item {{ Metadata details = 1; Item next = 2; }}
+                message Request {{ repeated Item items = 1; {extra_field} }}
+                service Items {{ rpc Put(Request) returns (Request) {{ option (google.api.http) = {{ put: "/items" body: "*" }}; }} }}
+                "#
+            ));
+            ServiceDefinition::from_fds(descriptor, &DescriptorOptions::new())
+        };
+
+        decode("").unwrap();
+        let error = decode("Item primary = 2;").unwrap_err();
+        assert!(error.is_request_field_conflict(), "{error}");
+        assert!(error.to_string().contains("metadata.name"), "{error}");
+    }
+
+    #[test]
+    fn revisiting_a_message_does_not_skip_other_list_elements() {
+        let descriptor = descriptor_set(
+            r#"
+            syntax = "proto3";
+            import "google/api/annotations.proto";
+            message Item { string book_id = 1; string other = 2 [json_name = "book_id"]; }
+            message Request { repeated Item items = 1; repeated Request children = 2; }
+            service Items { rpc Put(Request) returns (Request) { option (google.api.http) = { put: "/items" body: "*" }; } }
+            "#,
+        );
+        let error = ServiceDefinition::from_fds(descriptor, &DescriptorOptions::new()).unwrap_err();
+        assert!(error.is_request_field_conflict(), "{error}");
+        assert!(error.to_string().contains("book_id"), "{error}");
     }
 
     #[test]

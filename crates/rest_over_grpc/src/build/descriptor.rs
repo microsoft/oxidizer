@@ -150,10 +150,10 @@ fn field_names(field: &FieldDescriptor) -> impl Iterator<Item = &str> + Clone {
     std::iter::once(field.name()).chain((field.name() != field.json_name()).then(|| field.json_name()))
 }
 
-fn validate_field_names(rpc: &str, message: &MessageDescriptor) -> Result<(), DescriptorError> {
+fn validate_field_names(rpc: &str, message: &MessageDescriptor, queryable: bool) -> Result<(), DescriptorError> {
     let mut fields = HashMap::new();
     for field in message.fields() {
-        if field.json_name().contains('.') {
+        if queryable && field.json_name().contains('.') {
             return Err(DescriptorError::request_field_conflict(
                 rpc,
                 format!(
@@ -180,6 +180,14 @@ fn validate_field_names(rpc: &str, message: &MessageDescriptor) -> Result<(), De
 }
 
 /// Message IDs let recursive and shared child types reuse the same mappings.
+fn enqueue_message(message: MessageDescriptor, ids: &mut HashMap<String, usize>, messages: &mut VecDeque<MessageDescriptor>) -> usize {
+    let next_id = ids.len();
+    *ids.entry(message.full_name().to_owned()).or_insert_with(|| {
+        messages.push_back(message);
+        next_id
+    })
+}
+
 fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFields, DescriptorError> {
     let mut table = QueryFields::default();
     let mut messages = VecDeque::from([input.clone()]);
@@ -187,7 +195,7 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFi
     let mut ids = HashMap::from_iter([(input.full_name().to_owned(), 0)]);
     while let Some(message) = messages.pop_front() {
         let id = ids[message.full_name()];
-        validate_field_names(rpc, &message)?;
+        validate_field_names(rpc, &message, true)?;
         for field in message.fields() {
             if field.name() != field.json_name() {
                 table.aliases.push((id, field.name().to_owned(), field.json_name().to_owned()));
@@ -198,11 +206,7 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFi
             match field.kind() {
                 Kind::Message(child) if field.is_list() => list_elements.push(child),
                 Kind::Message(child) => {
-                    let next_id = ids.len();
-                    let child_id = *ids.entry(child.full_name().to_owned()).or_insert_with(|| {
-                        messages.push_back(child);
-                        next_id
-                    });
+                    let child_id = enqueue_message(child, &mut ids, &mut messages);
                     table.messages.extend(names.map(|name| (id, name, child_id, field.is_map())));
                 }
                 Kind::Enum(enumeration) => {
@@ -220,16 +224,16 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFi
     }
     // Lists are not query paths. Walk their subtrees only after all queryable
     // messages have IDs, since an element type can also be a singular field.
-    while let Some(message) = list_elements.pop() {
-        if ids.contains_key(message.full_name()) {
-            continue;
+    for element in list_elements {
+        enqueue_message(element, &mut ids, &mut messages);
+    }
+    while let Some(message) = messages.pop_front() {
+        validate_field_names(rpc, &message, false)?;
+        for field in message.fields() {
+            if let Kind::Message(child) = field.kind() {
+                enqueue_message(child, &mut ids, &mut messages);
+            }
         }
-        ids.insert(message.full_name().to_owned(), ids.len());
-        validate_field_names(rpc, &message)?;
-        list_elements.extend(message.fields().filter_map(|field| match field.kind() {
-            Kind::Message(child) => Some(child),
-            _ => None,
-        }));
     }
     Ok(table)
 }

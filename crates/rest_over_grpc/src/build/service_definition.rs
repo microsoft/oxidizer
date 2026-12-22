@@ -30,7 +30,9 @@ use super::{DescriptorError, DescriptorOptions};
 ///
 /// [`from_fds`](Self::from_fds) matches exact proto and JSON names, checks
 /// for conflicting spellings in all nested request messages (including list
-/// elements), and treats protobuf map keys literally.
+/// elements), and treats protobuf map keys literally. It rejects `.` in JSON
+/// names only in messages reachable by a query path. A query path cannot
+/// enter a repeated field's elements.
 ///
 /// # Examples
 ///
