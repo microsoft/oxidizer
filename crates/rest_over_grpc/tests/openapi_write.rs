@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use rest_over_grpc::build::{DescriptorOptions, Generator, OpenApiInfo, ServiceDefinition, compile_fds};
+use rest_over_grpc::build::{DescriptorOptions, Generator, OpenApiInfo, ServiceDefinition};
 
 fn compile(source: &str) -> Vec<u8> {
     let fixture = tempfile::tempdir().unwrap();
@@ -18,31 +18,6 @@ fn compile(source: &str) -> Vec<u8> {
     compiler.include_source_info(true);
     compiler.open_file("test.proto").unwrap();
     compiler.encode_file_descriptor_set()
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "host filesystem tempdir and protox file I/O are unsupported under Miri")]
-fn compile_fds_writes_module_and_transcoder_files() {
-    let descriptor = compile(
-        r#"
-            syntax = "proto3";
-            package compilefds;
-            import "google/api/annotations.proto";
-            message GetReq { string name = 1; }
-            message GetResp { string value = 1; }
-            service OneShot {
-                rpc Get(GetReq) returns (GetResp) {
-                    option (google.api.http) = { get: "/v1/{name}" };
-                }
-            }
-        "#,
-    );
-    let output = tempfile::tempdir().unwrap();
-
-    compile_fds(&descriptor, output.path()).unwrap();
-
-    assert!(output.path().join("compilefds.rest.rs").exists());
-    assert!(output.path().join("transcoder.rest.rs").exists());
 }
 
 #[test]

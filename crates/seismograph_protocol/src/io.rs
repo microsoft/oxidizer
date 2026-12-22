@@ -707,6 +707,8 @@ mod tests {
         let path = cleanup.path().to_owned();
         std::fs::remove_dir(&path).unwrap();
         std::fs::write(&path, b"replacement").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
 
         drop(TemporaryDirectory::from_owned(cleanup));
 
