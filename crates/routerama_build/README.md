@@ -49,8 +49,8 @@ assert!(generated.contains("GetBook"));
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/routerama_build">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbhew8pv6r7HAblYEJpTRkXpAbADOjUkxD6robydXdnodrq0xhZIGCb3JvdXRlcmFtYV9idWlsZGUwLjMuNA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbhew8pv6r7HAblYEJpTRkXpAbADOjUkxD6robydXdnodrq0xhZIGCb3JvdXRlcmFtYV9idWlsZGUwLjMuNQ
  [__link0]: https://docs.rs/routerama
- [__link1]: https://docs.rs/routerama_build/0.3.4/routerama_build/?search=Route
+ [__link1]: https://docs.rs/routerama_build/0.3.5/routerama_build/?search=Route
  [__link2]: https://docs.rs/routerama_build/latest/routerama_build/?search=Generator
  [__link3]: https://docs.rs/proc-macro2/latest/proc_macro2/struct.TokenStream.html

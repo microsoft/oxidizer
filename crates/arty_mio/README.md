@@ -97,15 +97,15 @@ async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbMHwTiGdLCe0bAoYSut1-i4Yb6lHdq0nNUv4bWFfbh2fZTmNhZIGCaGFydHlfbWlvZTAuMi4w
- [__link0]: https://docs.rs/arty_mio/0.2.0/arty_mio/?search=MioContext
- [__link1]: https://docs.rs/arty_mio/0.2.0/arty_mio/?search=MioOptions
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbMHwTiGdLCe0bAoYSut1-i4Yb6lHdq0nNUv4bWFfbh2fZTmNhZIGCaGFydHlfbWlvZTAuMi4x
+ [__link0]: https://docs.rs/arty_mio/0.2.1/arty_mio/?search=MioContext
+ [__link1]: https://docs.rs/arty_mio/0.2.1/arty_mio/?search=MioOptions
  [__link10]: https://doc.rust-lang.org/stable/std/?search=io::ErrorKind::WouldBlock
  [__link2]: https://docs.rs/mio/latest/mio/event/trait.Source.html
- [__link3]: https://docs.rs/arty_mio/0.2.0/arty_mio/?search=MioContext
- [__link4]: https://docs.rs/arty_mio/0.2.0/arty_mio/?search=MioOptions
+ [__link3]: https://docs.rs/arty_mio/0.2.1/arty_mio/?search=MioContext
+ [__link4]: https://docs.rs/arty_mio/0.2.1/arty_mio/?search=MioOptions
  [__link5]: https://docs.rs/observed/latest/observed/struct.Sink.html
- [__link6]: https://docs.rs/arty_mio/0.2.0/arty_mio/?search=Registered
- [__link7]: https://docs.rs/arty_mio/0.2.0/arty_mio/?search=RegisterError
- [__link8]: https://docs.rs/arty_mio/0.2.0/arty_mio/?search=RegistrationClosed
+ [__link6]: https://docs.rs/arty_mio/0.2.1/arty_mio/?search=Registered
+ [__link7]: https://docs.rs/arty_mio/0.2.1/arty_mio/?search=RegisterError
+ [__link8]: https://docs.rs/arty_mio/0.2.1/arty_mio/?search=RegistrationClosed
  [__link9]: https://docs.rs/mio/latest/mio/struct.Interest.html
