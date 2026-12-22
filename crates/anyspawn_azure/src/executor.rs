@@ -4,6 +4,10 @@
 //! Runs the commands of [`azure_identity::Executor`] with [`offspring`].
 
 use std::ffi::OsStr;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use std::os::windows::process::ExitStatusExt;
 use std::{io, process};
 
 use anyspawn::Spawner;
@@ -71,12 +75,10 @@ fn into_std_output(output: &offspring::Output) -> io::Result<process::Output> {
     // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The stream name only labels the error, and FakeLauncher cannot leave stderr incomplete without stdout.")]
     for (name, captured) in [("stdout", output.stdout()), ("stderr", output.stderr())] {
         if !captured.is_complete() {
-            return Err(io::Error::other(format!("the {name} of the command was not read completely")));
+            return Err(io::Error::other(IncompleteOutputError::new(name)));
         }
         if captured.is_truncated() {
-            return Err(io::Error::other(format!(
-                "the {name} of the command is longer than {MAX_OUTPUT} bytes"
-            )));
+            return Err(io::Error::other(OutputTooLongError::new(name, MAX_OUTPUT)));
         }
     }
     Ok(process::Output {
@@ -86,10 +88,23 @@ fn into_std_output(output: &offspring::Output) -> io::Result<process::Output> {
     })
 }
 
+/// A stream of the command was not read to its end.
+#[ohno::error]
+#[display("the {stream} of the command was not read completely")]
+struct IncompleteOutputError {
+    stream: &'static str,
+}
+
+/// A stream of the command is longer than the capture limit.
+#[ohno::error]
+#[display("the {stream} of the command is longer than {limit} bytes")]
+struct OutputTooLongError {
+    stream: &'static str,
+    limit: usize,
+}
+
 #[cfg(unix)]
 fn into_std_status(status: offspring::ExitStatus) -> process::ExitStatus {
-    use std::os::unix::process::ExitStatusExt;
-
     // A wait status holds the low 8 bits of an exit code in bits 8 to 15, or a
     // signal number in bits 0 to 6.
     const EXIT_CODE_MASK: i32 = 0xff;
@@ -105,8 +120,6 @@ fn into_std_status(status: offspring::ExitStatus) -> process::ExitStatus {
 
 #[cfg(windows)]
 fn into_std_status(status: offspring::ExitStatus) -> process::ExitStatus {
-    use std::os::windows::process::ExitStatusExt;
-
     // Windows has no signals, so only a status made with `from_signal`, for
     // example by a fake launcher, has no exit code. Report the generic failure
     // code 1 for it.
@@ -147,8 +160,13 @@ mod tests {
 #[cfg(not(miri))]
 mod run_tests {
     use offspring::{FakeLauncher, FakeResponse, Stdin};
+    use ohno::ErrorExt;
 
     use super::*;
+
+    fn inner_error<E: std::error::Error + 'static>(error: &io::Error) -> &E {
+        error.get_ref().unwrap().downcast_ref::<E>().unwrap()
+    }
 
     async fn run_fake(fake: &FakeLauncher, args: &[&str]) -> io::Result<process::Output> {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
@@ -249,7 +267,9 @@ mod run_tests {
         let error = run_fake(&fake, &[]).await.unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::Other);
-        assert_eq!(error.to_string(), "the stdout of the command is longer than 16777216 bytes");
+        let inner = inner_error::<OutputTooLongError>(&error);
+        assert_eq!((inner.stream, inner.limit), ("stdout", MAX_OUTPUT));
+        assert_eq!(inner.message(), "the stdout of the command is longer than 16777216 bytes");
     }
 
     #[tokio::test]
@@ -263,7 +283,9 @@ mod run_tests {
         let error = run_fake(&fake, &[]).await.unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::Other);
-        assert_eq!(error.to_string(), "the stderr of the command is longer than 16777216 bytes");
+        let inner = inner_error::<OutputTooLongError>(&error);
+        assert_eq!((inner.stream, inner.limit), ("stderr", MAX_OUTPUT));
+        assert_eq!(inner.message(), "the stderr of the command is longer than 16777216 bytes");
     }
 
     #[test]
@@ -303,6 +325,8 @@ mod run_tests {
         let error = run_fake(&fake, &[]).await.unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::Other);
-        assert_eq!(error.to_string(), "the stdout of the command was not read completely");
+        let inner = inner_error::<IncompleteOutputError>(&error);
+        assert_eq!(inner.stream, "stdout");
+        assert_eq!(inner.message(), "the stdout of the command was not read completely");
     }
 }

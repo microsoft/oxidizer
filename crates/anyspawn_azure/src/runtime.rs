@@ -158,7 +158,8 @@ impl AbortableTask for RuntimeTask {
 /// example because a process that left the container keeps it open, `run`
 /// returns an [`std::io::ErrorKind::Other`] error instead of partial output.
 ///
-/// The program is looked up by the rules of [`offspring`], not those of
+/// The program is looked up by the rules of
+/// [`offspring`](https://docs.rs/offspring/latest/offspring/), not those of
 /// [`std::process::Command`]. A program name is looked up only in the nonempty
 /// entries of `PATH`. On Windows, the system directories are not searched
 /// first, so `cmd` starts the first `cmd.com` or `cmd.exe` in `PATH`. On Unix,
