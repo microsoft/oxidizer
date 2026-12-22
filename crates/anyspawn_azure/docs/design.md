@@ -16,8 +16,11 @@ The caller sees one of three results:
 - The command exits, and its complete stdout and stderr were read. `run`
   returns the exit status and both streams. A failing exit status is not an
   error: the credential reads it.
-- The command cannot start. `run` returns an I/O error. A program that is not
-  found is `NotFound`.
+- The command cannot start, or offspring cannot supervise it after the start
+  (start the stream readers, wait for the command or stop its process tree).
+  `run` returns an I/O error, so the command can already have run. A program
+  that is not found is `NotFound`; other errors keep the kind of their I/O
+  error source, or are `Other` without one.
 - A stream was not read to its end, or it is longer than 16 MiB. `run` returns
   an `Other` error and discards the partial output, because a truncated token
   response must not be parsed as a valid one.
