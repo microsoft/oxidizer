@@ -72,18 +72,6 @@ fn range_bound_matrix() {
 }
 
 #[test]
-fn small_range_keeps_metadata_inline() {
-    for length in [8, 80] {
-        let data = vec![37; length];
-        let view = segmented(&data, 1);
-        let range = view.range(1..7);
-        assert_eq!(range.len(), 6);
-        assert_eq!(range, [37; 6].as_slice());
-        assert_eq!(range.slices().count(), 6);
-    }
-}
-
-#[test]
 fn copy_numeric_equality_and_consumption() {
     let data: Vec<u8> = (0..40).collect();
     let widths: &[usize] = if cfg!(miri) { &[1, 4, 40] } else { &[1, 2, 4, 8, 13, 40] };
