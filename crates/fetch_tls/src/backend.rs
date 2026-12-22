@@ -3,13 +3,13 @@
 
 //! TLS backends for HTTP clients.
 
+use std::backtrace::Backtrace;
 #[cfg(any(feature = "native-tls", test))]
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 #[cfg(any(feature = "native-tls", test))]
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 #[cfg(any(feature = "native-tls", test))]
 use http::uri::Authority;
@@ -141,6 +141,16 @@ pub struct BackendError {
     enrichments: Vec<EnrichmentEntry>,
 }
 
+/// Marks backend errors safe to move across a caught panic.
+///
+/// Backend errors keep their diagnostic state valid after a panic.
+impl std::panic::UnwindSafe for BackendError {}
+
+/// Marks shared backend error references safe across a caught panic.
+///
+/// The stored upstream error is exposed only through a shared reference.
+impl std::panic::RefUnwindSafe for BackendError {}
+
 /// Stores a setup failure without allocating for fixed diagnostics.
 ///
 /// Genuine upstream failures use `OhnoCore`. The recoverable setup failures
@@ -157,11 +167,11 @@ enum BackendErrorKind {
     )]
     Other(OhnoCore),
     /// Automatic backend selection has no backend default.
-    MissingDefaultBackend(MissingDefaultBackend),
+    MissingDefaultBackend(MissingDefaultBackend, Backtrace),
     /// New rustls configuration has no crypto provider.
-    MissingRustlsCryptoProvider(MissingRustlsCryptoProvider),
+    MissingRustlsCryptoProvider(MissingRustlsCryptoProvider, Backtrace),
     /// New rustls configuration has no server verifier.
-    MissingRustlsServerVerifier(MissingRustlsServerVerifier),
+    MissingRustlsServerVerifier(MissingRustlsServerVerifier, Backtrace),
 }
 
 /// Identifies automatic TLS selection without a configured default backend.
@@ -176,8 +186,6 @@ impl fmt::Display for MissingDefaultBackend {
     }
 }
 
-impl Error for MissingDefaultBackend {}
-
 /// Identifies rustls configuration without a crypto provider.
 #[derive(Debug)]
 pub(crate) struct MissingRustlsCryptoProvider;
@@ -190,8 +198,6 @@ impl fmt::Display for MissingRustlsCryptoProvider {
     }
 }
 
-impl Error for MissingRustlsCryptoProvider {}
-
 /// Identifies rustls configuration without a server verifier.
 #[derive(Debug)]
 pub(crate) struct MissingRustlsServerVerifier;
@@ -203,8 +209,6 @@ impl fmt::Display for MissingRustlsServerVerifier {
         )
     }
 }
-
-impl Error for MissingRustlsServerVerifier {}
 
 impl BackendError {
     /// Wraps an error without classifying it as a recoverable setup condition.
@@ -230,7 +234,7 @@ impl BackendError {
     #[inline]
     #[must_use]
     pub const fn is_missing_default_backend(&self) -> bool {
-        matches!(self.kind, BackendErrorKind::MissingDefaultBackend(_))
+        matches!(self.kind, BackendErrorKind::MissingDefaultBackend(..))
     }
 
     /// Returns whether new rustls configuration needs a crypto provider.
@@ -241,7 +245,7 @@ impl BackendError {
     #[inline]
     #[must_use]
     pub const fn is_missing_rustls_crypto_provider(&self) -> bool {
-        matches!(self.kind, BackendErrorKind::MissingRustlsCryptoProvider(_))
+        matches!(self.kind, BackendErrorKind::MissingRustlsCryptoProvider(..))
     }
 
     /// Returns whether new rustls configuration needs a certificate verifier.
@@ -252,14 +256,14 @@ impl BackendError {
     #[inline]
     #[must_use]
     pub const fn is_missing_rustls_server_certificate_verifier(&self) -> bool {
-        matches!(self.kind, BackendErrorKind::MissingRustlsServerVerifier(_))
+        matches!(self.kind, BackendErrorKind::MissingRustlsServerVerifier(..))
     }
 }
 
 impl From<MissingDefaultBackend> for BackendError {
     fn from(error: MissingDefaultBackend) -> Self {
         Self {
-            kind: BackendErrorKind::MissingDefaultBackend(error),
+            kind: BackendErrorKind::MissingDefaultBackend(error, Backtrace::capture()),
             enrichments: Vec::new(),
         }
     }
@@ -268,7 +272,7 @@ impl From<MissingDefaultBackend> for BackendError {
 impl From<MissingRustlsCryptoProvider> for BackendError {
     fn from(error: MissingRustlsCryptoProvider) -> Self {
         Self {
-            kind: BackendErrorKind::MissingRustlsCryptoProvider(error),
+            kind: BackendErrorKind::MissingRustlsCryptoProvider(error, Backtrace::capture()),
             enrichments: Vec::new(),
         }
     }
@@ -277,7 +281,7 @@ impl From<MissingRustlsCryptoProvider> for BackendError {
 impl From<MissingRustlsServerVerifier> for BackendError {
     fn from(error: MissingRustlsServerVerifier) -> Self {
         Self {
-            kind: BackendErrorKind::MissingRustlsServerVerifier(error),
+            kind: BackendErrorKind::MissingRustlsServerVerifier(error, Backtrace::capture()),
             enrichments: Vec::new(),
         }
     }
@@ -302,9 +306,9 @@ impl fmt::Display for BackendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
             BackendErrorKind::Other(error) => error.fmt(f),
-            BackendErrorKind::MissingDefaultBackend(error) => error.fmt(f),
-            BackendErrorKind::MissingRustlsCryptoProvider(error) => error.fmt(f),
-            BackendErrorKind::MissingRustlsServerVerifier(error) => error.fmt(f),
+            BackendErrorKind::MissingDefaultBackend(error, _) => error.fmt(f),
+            BackendErrorKind::MissingRustlsCryptoProvider(error, _) => error.fmt(f),
+            BackendErrorKind::MissingRustlsServerVerifier(error, _) => error.fmt(f),
         }?;
 
         for entry in &self.enrichments {
@@ -319,9 +323,9 @@ impl Error for BackendError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match &self.kind {
             BackendErrorKind::Other(error) => error.source(),
-            BackendErrorKind::MissingDefaultBackend(error) => Some(error),
-            BackendErrorKind::MissingRustlsCryptoProvider(error) => Some(error),
-            BackendErrorKind::MissingRustlsServerVerifier(error) => Some(error),
+            BackendErrorKind::MissingDefaultBackend(..)
+            | BackendErrorKind::MissingRustlsCryptoProvider(..)
+            | BackendErrorKind::MissingRustlsServerVerifier(..) => None,
         }
     }
 }
@@ -330,9 +334,9 @@ impl Enrichable for BackendError {
     fn add_enrichment(&mut self, entry: EnrichmentEntry) {
         match &mut self.kind {
             BackendErrorKind::Other(error) => error.add_enrichment(entry),
-            BackendErrorKind::MissingDefaultBackend(_)
-            | BackendErrorKind::MissingRustlsCryptoProvider(_)
-            | BackendErrorKind::MissingRustlsServerVerifier(_) => self.enrichments.push(entry),
+            BackendErrorKind::MissingDefaultBackend(..)
+            | BackendErrorKind::MissingRustlsCryptoProvider(..)
+            | BackendErrorKind::MissingRustlsServerVerifier(..) => self.enrichments.push(entry),
         }
     }
 }
@@ -342,26 +346,20 @@ impl ErrorExt for BackendError {
         match &self.kind {
             // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "BackendError::other always constructs OhnoCore with a source error, so the Source::None fallback label is unreachable and makes no observable difference.")]
             BackendErrorKind::Other(error) => error.format_message("BackendError", None),
-            BackendErrorKind::MissingDefaultBackend(error) => error.to_string(),
-            BackendErrorKind::MissingRustlsCryptoProvider(error) => error.to_string(),
-            BackendErrorKind::MissingRustlsServerVerifier(error) => error.to_string(),
+            BackendErrorKind::MissingDefaultBackend(error, _) => error.to_string(),
+            BackendErrorKind::MissingRustlsCryptoProvider(error, _) => error.to_string(),
+            BackendErrorKind::MissingRustlsServerVerifier(error, _) => error.to_string(),
         }
     }
 
     fn backtrace(&self) -> &std::backtrace::Backtrace {
         match &self.kind {
             BackendErrorKind::Other(error) => error.backtrace(),
-            BackendErrorKind::MissingDefaultBackend(_)
-            | BackendErrorKind::MissingRustlsCryptoProvider(_)
-            | BackendErrorKind::MissingRustlsServerVerifier(_) => disabled_backtrace(),
+            BackendErrorKind::MissingDefaultBackend(_, backtrace)
+            | BackendErrorKind::MissingRustlsCryptoProvider(_, backtrace)
+            | BackendErrorKind::MissingRustlsServerVerifier(_, backtrace) => backtrace,
         }
     }
-}
-
-/// Returns a disabled backtrace for setup errors that stay allocation-free.
-fn disabled_backtrace() -> &'static std::backtrace::Backtrace {
-    static CORE: OnceLock<OhnoCore> = OnceLock::new();
-    CORE.get_or_init(|| OhnoCore::without_backtrace(MissingDefaultBackend)).backtrace()
 }
 
 #[cfg(test)]
@@ -371,7 +369,14 @@ mod tests {
 
     use super::*;
 
-    static_assertions::assert_impl_all!(BackendError: From<std::convert::Infallible>);
+    static_assertions::assert_impl_all!(
+        BackendError:
+            From<std::convert::Infallible>,
+            Send,
+            Sync,
+            std::panic::UnwindSafe,
+            std::panic::RefUnwindSafe
+    );
 
     /// Rejects formatting after a configured byte budget.
     struct FailingWriter {
@@ -433,6 +438,13 @@ mod tests {
     }
 
     #[test]
+    fn backend_error_debug_is_not_empty() {
+        let error = BackendError::other("generic error");
+
+        assert!(!format!("{error:?}").is_empty());
+    }
+
+    #[test]
     fn missing_default_backend_message_matches_display() {
         let error = BackendError::from(MissingDefaultBackend);
         let display = error.to_string();
@@ -481,15 +493,34 @@ mod tests {
     }
 
     #[test]
-    fn recoverable_backend_errors_expose_typed_sources() {
-        let missing_default = BackendError::from(MissingDefaultBackend);
-        assert!(missing_default.source().unwrap().is::<MissingDefaultBackend>());
+    fn recoverable_backend_errors_have_no_source() {
+        assert!(BackendError::from(MissingDefaultBackend).source().is_none());
+        assert!(BackendError::from(MissingRustlsCryptoProvider).source().is_none());
+        assert!(BackendError::from(MissingRustlsServerVerifier).source().is_none());
+    }
 
-        let missing_provider = BackendError::from(MissingRustlsCryptoProvider);
-        assert!(missing_provider.source().unwrap().is::<MissingRustlsCryptoProvider>());
+    #[test]
+    fn backend_error_other_forwards_ohno_source() {
+        let error = BackendError::other(std::io::Error::other("upstream error"));
 
-        let missing_verifier = BackendError::from(MissingRustlsServerVerifier);
-        assert!(missing_verifier.source().unwrap().is::<MissingRustlsServerVerifier>());
+        let source = error.source().unwrap();
+        assert!(source.is::<std::io::Error>());
+        assert_eq!(source.to_string(), "upstream error");
+    }
+
+    #[test]
+    fn backend_errors_expose_captured_backtraces() {
+        let errors = [
+            BackendError::other("generic error"),
+            BackendError::from(MissingDefaultBackend),
+            BackendError::from(MissingRustlsCryptoProvider),
+            BackendError::from(MissingRustlsServerVerifier),
+        ];
+
+        for error in errors {
+            let expected_status = Backtrace::capture().status();
+            assert_eq!(error.backtrace().status(), expected_status);
+        }
     }
 
     #[test]
@@ -565,5 +596,6 @@ mod tests {
     fn native_tls_connector_converts_to_backend_payload() {
         let backend: NativeTlsBackend = ::native_tls::TlsConnector::new().unwrap().into();
         assert!(backend.server_name_overrides.is_empty());
+        assert!(!format!("{:?}", backend.connector()).is_empty());
     }
 }
