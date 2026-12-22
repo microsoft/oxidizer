@@ -12,6 +12,11 @@ use http::{Extensions, HeaderMap, HeaderName, HeaderValue};
 /// Request headers are readable by the handler; response headers are merged
 /// into the HTTP response after the handler returns.
 ///
+/// Because [`request_extensions`](Self::request_extensions) can store arbitrary
+/// application state whose invariants are not guaranteed after a panic,
+/// `Context` intentionally does not implement [`core::panic::UnwindSafe`] or
+/// [`core::panic::RefUnwindSafe`].
+///
 /// # Examples
 ///
 /// ```
@@ -98,6 +103,7 @@ impl Context {
     /// let cx = Context::new(HeaderMap::new()).with_request_extensions(extensions);
     /// assert_eq!(cx.request_extensions().get::<u32>(), Some(&42));
     /// ```
+    #[inline]
     #[must_use]
     pub fn with_request_extensions(mut self, request_extensions: Extensions) -> Self {
         self.request_extensions = request_extensions;
@@ -117,12 +123,14 @@ impl Context {
     /// let cx = Context::new(HeaderMap::new()).with_request_extensions(extensions);
     /// assert_eq!(cx.request_extensions().get::<&str>(), Some(&"peer-id"));
     /// ```
+    #[inline]
     #[must_use]
     pub const fn request_extensions(&self) -> &Extensions {
         &self.request_extensions
     }
 
     /// Returns the incoming request [`Extensions`] for mutation.
+    #[inline]
     pub fn request_extensions_mut(&mut self) -> &mut Extensions {
         &mut self.request_extensions
     }
@@ -335,9 +343,17 @@ pub(crate) fn strip_uncontrolled_response_headers(headers: &mut HeaderMap) {
 
 #[cfg(test)]
 mod tests {
+    use core::panic::{RefUnwindSafe, UnwindSafe};
+
     use http::header;
+    use static_assertions::assert_not_impl_any;
 
     use super::*;
+
+    // Context carries an opaque `http::Extensions` map whose values have no
+    // unwind-safety guarantee, so `Context` must stay `!UnwindSafe` and
+    // `!RefUnwindSafe`.
+    assert_not_impl_any!(Context: UnwindSafe, RefUnwindSafe);
 
     #[test]
     fn new_starts_with_empty_response_headers() {

@@ -6,11 +6,15 @@
 //! via the generated guarded adapter, also a `rest_over_grpc` service whose
 //! `transcode` transcodes REST/JSON requests.
 
+use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::executor::block_on;
+use http_body_util::{BodyExt as _, Full};
+use rest_over_grpc::serving::RestService;
 use rest_over_grpc::transcoding::{HttpResponse, Transcode, TranscodeResponse};
 use rest_over_grpc_tests::tonic_bridge::greeter::__rest_over_grpc_bridge_Greeter::GreeterRestBridge;
 use rest_over_grpc_tests::tonic_bridge::{GreeterService, Transcoder};
+use tower_service::Service as _;
 
 // Both the protobuf message and the generated adapter must remain addressable.
 const _: Option<rest_over_grpc_tests::tonic_bridge::greeter::GreeterRestBridge> = None;
@@ -546,12 +550,9 @@ fn tonic_bridge_forwards_http_extensions_through_serve_http_and_rest_service() {
     use std::pin::Pin;
     use std::sync::Arc;
 
-    use bytes::Bytes;
     use futures::stream::{self, Stream};
-    use http_body_util::{BodyExt as _, Full};
-    use rest_over_grpc::serving::{RestService, serve_http};
+    use rest_over_grpc::serving::serve_http;
     use rest_over_grpc_tests::tonic_bridge::greeter::{HelloReply, HelloRequest, greeter_server};
-    use tower_service::Service as _;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct ValidatedIdentity {
@@ -660,17 +661,39 @@ fn tonic_bridge_forwards_http_extensions_through_serve_http_and_rest_service() {
 }
 
 #[test]
-fn from_tonic_builder_supports_with_guard_and_transcode_builder_trait() {
-    use bytes::Bytes;
-    use http_body_util::{BodyExt as _, Full};
-    use rest_over_grpc::serving::RestService;
+fn from_tonic_builder_supports_externally_authenticated_and_transcode_builder_trait() {
     use rest_over_grpc::transcoding::TranscodeBuilder;
-    use tower_service::Service as _;
 
     fn mount_externally_authenticated<B: TranscodeBuilder>(builder: B) -> RestService<B::Output> {
         RestService::new(builder.externally_authenticated())
     }
 
+    let request = || {
+        http::Request::builder()
+            .method(http::Method::GET)
+            .uri("/v1/greet/Builder")
+            .body(Full::new(Bytes::new()))
+            .unwrap()
+    };
+
+    // 1. Generic TranscodeBuilder consumer (zero turbofish, no bridge name) that
+    // assumes an upstream layer enforces authentication and authorization; this
+    // test deliberately omits that upstream layer.
+    let mut wrapped = mount_externally_authenticated(Transcoder::from_tonic(GreeterService));
+    let wrapped_resp = block_on(wrapped.call(request())).unwrap();
+    assert_eq!(wrapped_resp.status(), http::StatusCode::OK);
+    let wrapped_bytes = block_on(wrapped_resp.into_body().collect()).unwrap().to_bytes();
+    let wrapped_json: serde_json::Value = serde_json::from_slice(&wrapped_bytes).unwrap();
+    assert_eq!(wrapped_json["message"], "Hello, Builder!");
+
+    // 2. Direct inherent externally_authenticated() on the builder.
+    let mut direct = RestService::new(Transcoder::from_tonic(GreeterService).externally_authenticated());
+    let direct_resp = block_on(direct.call(request())).unwrap();
+    assert_eq!(direct_resp.status(), http::StatusCode::OK);
+}
+
+#[test]
+fn from_tonic_builder_with_guard_enforces_metadata_authorization() {
     let request = |authorized: bool| {
         let mut builder = http::Request::builder().method(http::Method::GET).uri("/v1/greet/Builder");
         if authorized {
@@ -679,20 +702,6 @@ fn from_tonic_builder_supports_with_guard_and_transcode_builder_trait() {
         builder.body(Full::new(Bytes::new())).unwrap()
     };
 
-    // 1. Generic auth-enforcing wrapper bounded on TranscodeBuilder (zero turbofish, no bridge name).
-    let mut wrapped = mount_externally_authenticated(Transcoder::from_tonic(GreeterService));
-    let wrapped_resp = block_on(wrapped.call(request(false))).unwrap();
-    assert_eq!(wrapped_resp.status(), http::StatusCode::OK);
-    let wrapped_bytes = block_on(wrapped_resp.into_body().collect()).unwrap().to_bytes();
-    let wrapped_json: serde_json::Value = serde_json::from_slice(&wrapped_bytes).unwrap();
-    assert_eq!(wrapped_json["message"], "Hello, Builder!");
-
-    // 2. Direct inherent externally_authenticated() on the builder.
-    let mut direct = RestService::new(Transcoder::from_tonic(GreeterService).externally_authenticated());
-    let direct_resp = block_on(direct.call(request(false))).unwrap();
-    assert_eq!(direct_resp.status(), http::StatusCode::OK);
-
-    // 3. Direct inherent with_guard() on the builder with concrete tonic MetadataMap/Status.
     let mut guarded = RestService::new(Transcoder::from_tonic(GreeterService).with_guard(authenticated));
     let unauth_resp = block_on(guarded.call(request(false))).unwrap();
     assert_eq!(unauth_resp.status(), http::StatusCode::UNAUTHORIZED);

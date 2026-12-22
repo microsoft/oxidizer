@@ -295,9 +295,13 @@ fn transcode_response_into_http(response: TranscodeResponse) -> Response<RestBod
 /// Serves any generated [`Transcode`] directly: it
 /// does the [`Uri`]→`target` / [`Method`]→`&str` / `body`→`&[u8]` conversion for
 /// you, so a raw handler (a `hyper` `service_fn`, one arm of an ad-hoc router)
-/// need not write the wiring closure by hand. Its closure-taking sibling is
-/// [`serve_http_fn`]. A body that fails to read yields `400 Bad Request`. This
-/// helper enforces [`DEFAULT_MAX_BODY_BYTES`] incrementally; use
+/// need not write the wiring closure by hand. Incoming request extensions are
+/// forwarded to [`Transcode::transcode_with_extensions`] (whose default
+/// implementation discards them and delegates to [`Transcode::transcode`]). Its
+/// closure-taking sibling [`serve_http_fn`] passes only the method, target,
+/// headers, and body to its callback and does not expose request extensions. A
+/// body that fails to read yields `400 Bad Request`. This helper enforces
+/// [`DEFAULT_MAX_BODY_BYTES`] incrementally; use
 /// [`serve_http_with_max_body_bytes`] for an explicit override.
 ///
 /// The response body is a [`RestBody`] (an [`http_body::Body`]), so the result

@@ -71,11 +71,13 @@ pub trait Transcode: Sync {
     /// The runnable [`basic_transcode` example] demonstrates both unary and
     /// streaming responses.
     ///
-    /// Types that override this method for custom fallback or response wrapping
-    /// remain invoked by [`transcode_with_extensions`](Self::transcode_with_extensions)
-    /// regardless of whether incoming requests carry [`http::Extensions`].
-    /// Override [`transcode_with_extensions`](Self::transcode_with_extensions)
-    /// as well if the type also needs to forward or inspect request extensions.
+    /// The default [`transcode_with_extensions`](Self::transcode_with_extensions)
+    /// implementation delegates to this method after discarding the extension
+    /// map, so custom `transcode` overrides for fallback or response wrapping
+    /// remain invoked regardless of incoming [`http::Extensions`]. Types that
+    /// override both `transcode` and `transcode_with_extensions` must
+    /// explicitly preserve any custom fallback or response-wrapping behavior on
+    /// both paths.
     ///
     /// [`basic_transcode` example]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/examples/transcoding/basic_transcode.rs
     fn transcode(
@@ -347,10 +349,16 @@ mod tests {
         };
         assert_eq!(unary.status(), http::StatusCode::ACCEPTED);
         assert_eq!(unary.body(), b"ext:verified");
+    }
 
-        let mut missing_ext = http::Extensions::new();
-        missing_ext.insert(Tag("unused"));
-        let missing = futures::executor::block_on(NoRoute.transcode_with_extensions("GET", "/x", http::HeaderMap::new(), missing_ext, b""));
+    #[test]
+    fn transcode_with_extensions_default_returns_404_for_unmatched_route() {
+        #[derive(Clone)]
+        struct Tag;
+
+        let mut extensions = http::Extensions::new();
+        extensions.insert(Tag);
+        let missing = futures::executor::block_on(NoRoute.transcode_with_extensions("GET", "/x", http::HeaderMap::new(), extensions, b""));
         assert_eq!(classify(missing), ("unary", http::StatusCode::NOT_FOUND));
     }
 

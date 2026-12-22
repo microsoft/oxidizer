@@ -341,8 +341,9 @@ impl ServiceDefinition {
             }
         });
 
-        let bridge = ident(&format!("{}RestBridge", self.trait_name));
-        let bridge_module = ident(&format!("__rest_over_grpc_bridge_{}", self.trait_name));
+        let (bridge_module_name, bridge_struct_name) = bridge_names(&self.trait_name);
+        let bridge = ident(&bridge_struct_name);
+        let bridge_module = ident(&bridge_module_name);
         let doc = format!(
             " Adapts `tonic`'s `{0}` server trait to REST. Tonic transport interceptors\n are not invoked: construct with `with_guard` or deliberately acknowledge external\n authorization with `externally_authenticated`. Route matching and bounded request\n decoding happen before the guard, so malformed requests can return `400` without\n invoking it.",
             self.trait_name
@@ -662,7 +663,8 @@ fn transcoder_tonic_builder(services: &[ServiceDefinition]) -> TokenStream {
     for (i, svc) in services.iter().enumerate() {
         let h_ty = &handler_generics[i];
         let h_field = &handler_fields[i];
-        let bridge_path = qualified_type_path(&format!("__rest_over_grpc_bridge_{0}::{0}RestBridge", svc.trait_name), &svc.module);
+        let (bridge_module_name, bridge_struct_name) = bridge_names(&svc.trait_name);
+        let bridge_path = qualified_type_path(&format!("{bridge_module_name}::{bridge_struct_name}"), &svc.module);
         let tonic_trait_name = prost_type_identifier(&svc.trait_name);
         let tonic_module = tonic_snake_case(&tonic_trait_name);
         let tonic_trait = qualified_type_path(&format!("{tonic_module}_server::{tonic_trait_name}"), &svc.module);
@@ -696,6 +698,51 @@ fn transcoder_tonic_builder(services: &[ServiceDefinition]) -> TokenStream {
         quote! { + ::core::clone::Clone }
     } else {
         quote! {}
+    };
+
+    let from_tonic_doc_lines: Vec<String> = if services.len() == 1 {
+        vec![
+            format!(
+                " Starts building a [`Transcoder`] around a `tonic` `{}` service implementation.",
+                services[0].trait_name
+            ),
+            String::new(),
+            format!(" Pass the handler for `{}` directly.", services[0].trait_name),
+            String::new(),
+            " Call [`TonicTranscoderBuilder::with_guard`] or".to_owned(),
+            " [`TonicTranscoderBuilder::externally_authenticated`] (or pass".to_owned(),
+            " the returned builder to a [`TranscodeBuilder`](::rest_over_grpc::transcoding::TranscodeBuilder)".to_owned(),
+            " consumer) to arm the transcoder.".to_owned(),
+        ]
+    } else {
+        let mut lines = vec![
+            " Starts building a [`Transcoder`] around `tonic` service implementations.".to_owned(),
+            String::new(),
+            " Pass a tuple of handlers in the same service order as [`Transcoder::new`]:".to_owned(),
+            String::new(),
+        ];
+        for (i, svc) in services.iter().enumerate() {
+            lines.push(format!(" - `{i}`: `{}`", svc.trait_name));
+        }
+        lines.extend([
+            String::new(),
+            " Call [`TonicTranscoderBuilder::with_guard`] or".to_owned(),
+            " [`TonicTranscoderBuilder::externally_authenticated`] (or pass".to_owned(),
+            " the returned builder to a [`TranscodeBuilder`](::rest_over_grpc::transcoding::TranscodeBuilder)".to_owned(),
+            " consumer) to arm the transcoder.".to_owned(),
+        ]);
+        lines
+    };
+
+    let with_guard_ownership_doc_lines: Vec<&str> = if services.len() == 1 {
+        vec![" Moves `guard` directly into the generated service bridge."]
+    } else {
+        vec![
+            " Each generated service bridge owns a guard: `guard` is cloned for",
+            " all but the last bridge and moved into the last, so `G` must",
+            " implement [`Clone`](::core::clone::Clone). Whether bridges share",
+            " underlying state depends on `G`'s `Clone` implementation.",
+        ]
     };
 
     quote! {
@@ -733,13 +780,7 @@ fn transcoder_tonic_builder(services: &[ServiceDefinition]) -> TokenStream {
         where
             #(#bounds,)*
         {
-            /// Starts building a [`Transcoder`] around `tonic` service
-            /// implementations.
-            ///
-            /// Call [`TonicTranscoderBuilder::with_guard`] or
-            /// [`TonicTranscoderBuilder::externally_authenticated`] (or pass
-            /// the returned builder to a [`TranscodeBuilder`](::rest_over_grpc::transcoding::TranscodeBuilder)
-            /// consumer) to arm the transcoder.
+            #(#[doc = #from_tonic_doc_lines])*
             #[must_use]
             pub fn from_tonic(#handlers_pat: #handlers_ty) -> TonicTranscoderBuilder<#(#handler_generics),*> {
                 TonicTranscoderBuilder { #(#handler_fields),* }
@@ -761,6 +802,8 @@ fn transcoder_tonic_builder(services: &[ServiceDefinition]) -> TokenStream {
         {
             /// Arms this builder with an explicit REST authorization guard that
             /// checks request metadata before invoking any `tonic` handler.
+            ///
+            #(#[doc = #with_guard_ownership_doc_lines])*
             #[must_use]
             pub fn with_guard<G>(self, guard: G) -> Transcoder<#(#guarded_bridge_types),*>
             where
@@ -774,6 +817,12 @@ fn transcoder_tonic_builder(services: &[ServiceDefinition]) -> TokenStream {
 
             /// Arms this builder by acknowledging that authorization is
             /// enforced externally before requests reach the transcoder.
+            ///
+            /// Tonic transport interceptors do not run on REST calls. Only call
+            /// this when an upstream REST layer enforces equivalent
+            /// authentication and authorization before requests reach the
+            /// transcoder. See
+            /// [`TranscodeBuilder::externally_authenticated`](::rest_over_grpc::transcoding::TranscodeBuilder::externally_authenticated).
             #[must_use]
             pub fn externally_authenticated(self) -> Transcoder<#(#ext_auth_bridge_types),*> {
                 Transcoder::new(#(#ext_auth_ctor_args),*)
@@ -803,9 +852,23 @@ fn transcoder_tonic_builder(services: &[ServiceDefinition]) -> TokenStream {
     }
 }
 
+/// Returns the generated `(module_name, struct_name)` pair for a service's
+/// tonic REST bridge so the declaration and `from_tonic` builder share one
+/// naming rule.
+fn bridge_names(trait_name: &str) -> (String, String) {
+    (format!("__rest_over_grpc_bridge_{trait_name}"), format!("{trait_name}RestBridge"))
+}
+
 /// The generated `Transcoder`'s
-/// [`Transcode`](::rest_over_grpc::transcoding::Transcode) impl (`try_transcode`,
-/// with `transcode` defaulted).
+/// [`Transcode`](::rest_over_grpc::transcoding::Transcode) impl
+/// (`try_transcode`, `try_transcode_with_extensions`, and
+/// `transcode_with_extensions`, with legacy `transcode` defaulted).
+///
+/// `transcode_with_extensions` is overridden explicitly because the trait's
+/// default implementation discards extensions and delegates to `transcode` to
+/// preserve custom legacy overrides, whereas the HTTP adapter calls
+/// `transcode_with_extensions` and needs generated transcoders to forward the
+/// extension map to `try_transcode_with_extensions`.
 fn transcoder_transcode_impl(try_transcode_method: &TokenStream, generic_params: &TokenStream, where_clause: &TokenStream) -> TokenStream {
     quote! {
         #[allow(
@@ -2182,8 +2245,9 @@ impl<
 where
     H0: library::library_server::Library,
 {
-    /// Starts building a [`Transcoder`] around `tonic` service
-    /// implementations.
+    /// Starts building a [`Transcoder`] around a `tonic` `Library` service implementation.
+    ///
+    /// Pass the handler for `Library` directly.
     ///
     /// Call [`TonicTranscoderBuilder::with_guard`] or
     /// [`TonicTranscoderBuilder::externally_authenticated`] (or pass
@@ -2209,6 +2273,8 @@ where
 {
     /// Arms this builder with an explicit REST authorization guard that
     /// checks request metadata before invoking any `tonic` handler.
+    ///
+    /// Moves `guard` directly into the generated service bridge.
     #[must_use]
     pub fn with_guard<G>(
         self,
@@ -2229,6 +2295,12 @@ where
     }
     /// Arms this builder by acknowledging that authorization is
     /// enforced externally before requests reach the transcoder.
+    ///
+    /// Tonic transport interceptors do not run on REST calls. Only call
+    /// this when an upstream REST layer enforces equivalent
+    /// authentication and authorization before requests reach the
+    /// transcoder. See
+    /// [`TranscodeBuilder::externally_authenticated`](::rest_over_grpc::transcoding::TranscodeBuilder::externally_authenticated).
     #[must_use]
     pub fn externally_authenticated(
         self,
@@ -2328,8 +2400,12 @@ where
     H0: library::library_server::Library,
     H1: books::books_server::Books,
 {
-    /// Starts building a [`Transcoder`] around `tonic` service
-    /// implementations.
+    /// Starts building a [`Transcoder`] around `tonic` service implementations.
+    ///
+    /// Pass a tuple of handlers in the same service order as [`Transcoder::new`]:
+    ///
+    /// - `0`: `Library`
+    /// - `1`: `Books`
     ///
     /// Call [`TonicTranscoderBuilder::with_guard`] or
     /// [`TonicTranscoderBuilder::externally_authenticated`] (or pass
@@ -2356,6 +2432,11 @@ where
 {
     /// Arms this builder with an explicit REST authorization guard that
     /// checks request metadata before invoking any `tonic` handler.
+    ///
+    /// Each generated service bridge owns a guard: `guard` is cloned for
+    /// all but the last bridge and moved into the last, so `G` must
+    /// implement [`Clone`](::core::clone::Clone). Whether bridges share
+    /// underlying state depends on `G`'s `Clone` implementation.
     #[must_use]
     pub fn with_guard<G>(
         self,
@@ -2383,6 +2464,12 @@ where
     }
     /// Arms this builder by acknowledging that authorization is
     /// enforced externally before requests reach the transcoder.
+    ///
+    /// Tonic transport interceptors do not run on REST calls. Only call
+    /// this when an upstream REST layer enforces equivalent
+    /// authentication and authorization before requests reach the
+    /// transcoder. See
+    /// [`TranscodeBuilder::externally_authenticated`](::rest_over_grpc::transcoding::TranscodeBuilder::externally_authenticated).
     #[must_use]
     pub fn externally_authenticated(
         self,
