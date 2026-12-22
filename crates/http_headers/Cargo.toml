@@ -201,9 +201,19 @@ path = "tests/http_api/main.rs"
 required-features = ["headers-all", "http"]
 
 [[test]]
-name = "http_serde_api"
-path = "tests/http_serde_api/main.rs"
-required-features = ["headers-all", "http", "serde"]
+name = "http_core"
+path = "tests/http_core/main.rs"
+required-features = ["http"]
+
+[[test]]
+name = "core_api"
+path = "tests/core_api/main.rs"
+required-features = ["headers-all"]
+
+[[test]]
+name = "serde_api"
+path = "tests/serde_api/main.rs"
+required-features = ["headers-all", "serde"]
 
 [[test]]
 name = "conformance_api"
@@ -211,6 +221,10 @@ required-features = ["headers-all"]
 
 [[test]]
 name = "content_type_identity"
+required-features = ["headers-content-type"]
+
+[[test]]
+name = "content_type_identity_serde"
 required-features = ["headers-content-type", "serde"]
 
 [[test]]
@@ -219,6 +233,10 @@ required-features = ["headers-cors"]
 
 [[test]]
 name = "cors_tokens"
+required-features = ["headers-cors"]
+
+[[test]]
+name = "cors_tokens_http"
 required-features = ["headers-cors", "http"]
 
 [[test]]
@@ -227,10 +245,14 @@ required-features = ["headers-all"]
 
 [[test]]
 name = "documentation_examples"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "duration_precision"
+required-features = ["headers-cors", "headers-cache-control", "headers-security"]
+
+[[test]]
+name = "duration_precision_http"
 required-features = ["headers-cors", "headers-cache-control", "headers-security", "http"]
 
 [[test]]
@@ -243,6 +265,9 @@ required-features = ["headers-conditional"]
 
 [[test]]
 name = "field_lines_iteration"
+
+[[test]]
+name = "field_lines_iteration_http"
 required-features = ["http"]
 
 [[test]]
@@ -255,15 +280,27 @@ required-features = ["headers-range", "headers-cache-control", "headers-websocke
 
 [[test]]
 name = "header_families"
-required-features = ["headers-all", "http"]
+required-features = ["headers-etag"]
+
+[[test]]
+name = "content_length_http"
+required-features = ["headers-content-length", "http"]
+
+[[test]]
+name = "set_cookie_http"
+required-features = ["headers-set-cookie", "http"]
 
 [[test]]
 name = "host_debug"
 required-features = ["headers-negotiation"]
 
 [[test]]
-name = "host_origin_components"
-required-features = ["headers-negotiation", "headers-cors"]
+name = "host_components"
+required-features = ["headers-negotiation"]
+
+[[test]]
+name = "origin_components"
+required-features = ["headers-cors"]
 
 [[test]]
 name = "hsts_syntax"
@@ -271,14 +308,28 @@ required-features = ["headers-security"]
 
 [[test]]
 name = "http_map"
-required-features = ["headers-all", "http"]
+required-features = [
+    "headers-content-type",
+    "headers-negotiation",
+    "headers-set-cookie",
+    "headers-user-agent",
+    "http",
+]
 
 [[test]]
 name = "http_messages"
-required-features = ["headers-all", "http"]
+required-features = ["headers-user-agent", "http"]
+
+[[test]]
+name = "user_agent_http"
+required-features = ["headers-user-agent", "http"]
 
 [[test]]
 name = "location"
+required-features = ["headers-location"]
+
+[[test]]
+name = "location_http"
 required-features = ["headers-location", "http"]
 
 [[test]]
@@ -286,11 +337,19 @@ name = "moved_public_api"
 required-features = ["headers-all", "http"]
 
 [[test]]
+name = "authorization_api"
+required-features = ["headers-authorization"]
+
+[[test]]
 name = "negotiation_semantics"
-required-features = ["headers-negotiation", "http"]
+required-features = ["headers-negotiation"]
 
 [[test]]
 name = "negotiation_source_stability"
+required-features = ["headers-negotiation"]
+
+[[test]]
+name = "negotiation_http"
 required-features = ["headers-negotiation", "http"]
 
 [[test]]
@@ -299,11 +358,15 @@ required-features = ["headers-negotiation"]
 
 [[test]]
 name = "range_invariants"
+required-features = ["headers-range"]
+
+[[test]]
+name = "range_invariants_serde"
 required-features = ["headers-range", "serde"]
 
 [[test]]
 name = "raw_source_validation"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "response_failures"
@@ -315,22 +378,33 @@ required-features = ["http", "headers-websocket"]
 
 [[test]]
 name = "serde"
-required-features = ["headers-all", "serde", "http"]
+required-features = ["headers-all", "serde"]
+
+[[test]]
+name = "serde_core"
+required-features = ["serde"]
+
+[[test]]
+name = "serde_http"
+required-features = ["http", "serde"]
 
 [[test]]
 name = "source_limits"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "support_api"
-required-features = ["headers-all", "http"]
 
 [[test]]
 name = "typed_tokens"
-required-features = ["headers-negotiation", "http"]
+required-features = ["headers-negotiation"]
 
 [[test]]
 name = "websocket_source_limits"
+required-features = ["headers-websocket"]
+
+[[test]]
+name = "websocket_source_limits_http"
 required-features = ["headers-websocket", "http"]
 
 # >>> anvil-managed: anvil-lints

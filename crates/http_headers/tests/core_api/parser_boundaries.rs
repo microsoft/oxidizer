@@ -3,14 +3,10 @@
 
 //! Public header parser boundaries.
 
-#![cfg(feature = "headers-all")]
-
 use std::fmt::Write;
 
 use http_headers::headers::*;
 use http_headers::source::FieldLines;
-#[cfg(feature = "http")]
-use http_headers::source::FieldSource;
 use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue};
 
 use crate::TestMap;
@@ -325,21 +321,6 @@ fn delimiters_only_treat_backslash_as_an_escape_inside_quotes() {
         lines.semicolon_items().collect::<Result<Vec<_>, _>>().unwrap(),
         [b"first\\".as_slice(), b"second", b"\"third\\\";fourth\"", b"last"]
     );
-}
-
-#[cfg(feature = "http")]
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "checks 1025-item trusted list budget; trusted http source parsing runs under Miri on smaller inputs"
-)]
-fn trusted_http_source_does_not_apply_custom_list_budget() {
-    let wire = std::iter::repeat_n("x", 1_025).collect::<Vec<_>>().join(",");
-    let mut map = http::HeaderMap::new();
-    map.insert(http::header::VARY, http::HeaderValue::from_str(&wire).unwrap());
-    let lines = FieldSource::lines(&map, &FieldName::Vary).unwrap();
-    let expected = vec![b"x".as_slice(); 1_025];
-    assert_eq!(lines.comma_items().collect::<Result<Vec<_>, _>>().unwrap(), expected);
 }
 
 #[test]

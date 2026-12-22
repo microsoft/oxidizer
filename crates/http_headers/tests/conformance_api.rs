@@ -3,8 +3,6 @@
 
 //! Coverage for public API conformance guarantees.
 
-#![cfg(feature = "headers-all")]
-
 use std::fmt::{self, Write as _};
 use std::time::Duration;
 

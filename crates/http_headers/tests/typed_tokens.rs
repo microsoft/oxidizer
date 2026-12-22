@@ -3,8 +3,6 @@
 
 //! Semantic method and selection-field APIs across owned and borrowed headers.
 
-#![cfg(feature = "headers-negotiation")]
-
 use std::collections::HashSet;
 
 use http_headers::headers::{Allow, AllowOwned, FieldNameView, MethodView, Vary, VaryEntryView, VaryOwned};
@@ -193,32 +191,4 @@ fn malformed_members_fail_decoding_instead_of_disappearing() {
         };
         assert_eq!(error.kind(), DecodeErrorKind::InvalidToken);
     }
-}
-
-#[cfg(feature = "http")]
-#[test]
-fn http_conversions_and_round_trips_preserve_typed_members() {
-    use http::HeaderMap;
-
-    assert_eq!(MethodView::GET.try_to_method().unwrap(), http::Method::GET);
-    assert_eq!(MethodView::new("CUSTOM").unwrap().try_to_method().unwrap().as_str(), "CUSTOM");
-    assert_eq!(
-        FieldNameView::new("X-Custom").unwrap().try_to_http_header_name().unwrap().as_str(),
-        "x-custom"
-    );
-    let mut map = HeaderMap::new();
-    Allow::insert(&mut map, AllowOwned::from_methods([MethodView::GET, MethodView::HEAD])).unwrap();
-    assert_eq!(
-        Allow::view(&map).unwrap().unwrap().methods().collect::<Vec<_>>(),
-        [MethodView::GET, MethodView::HEAD]
-    );
-    Vary::insert(
-        &mut map,
-        VaryOwned::from_field_names([FieldNameView::new("Accept-Encoding").unwrap()]),
-    )
-    .unwrap();
-    assert_eq!(
-        Vary::view(&map).unwrap().unwrap().entries().next().unwrap().as_str(),
-        "Accept-Encoding"
-    );
 }

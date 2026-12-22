@@ -3,8 +3,8 @@
 
 //! Public HTTP API integration tests.
 
-http_headers_simd_testing::define_test_map!();
-
-mod collection_traits;
-mod core_api;
-mod parser_boundaries;
+mod header_contracts;
+mod metadata_errors;
+mod raw_source_validation;
+mod source_limits;
+mod support_api;

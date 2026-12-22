@@ -3,8 +3,6 @@
 
 //! Sensitive Host diagnostics redact the complete authority.
 
-#![cfg(feature = "headers-negotiation")]
-
 use std::fmt::{self, Write as _};
 
 use http_headers::headers::{Host, HostKind};

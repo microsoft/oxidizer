@@ -3,12 +3,8 @@
 
 //! Collection-trait and hashing integration coverage.
 
-#![cfg(feature = "headers-all")]
-
 use std::collections::{HashMap, HashSet};
 
-#[cfg(feature = "http")]
-use http::{HeaderMap, HeaderValue, header};
 use http_headers::headers::{
     self, CacheControlOwned, ContentTypeOwned, ETagOwned, LocationOwned, SetCookie, SetCookieOwned, UserAgentOwned,
 };
@@ -16,20 +12,6 @@ use http_headers::sink::{EncodedValues, FieldSink};
 use http_headers::{DecodeError, Field, FieldSensitivity, FieldValue};
 
 use crate::TestMap;
-
-#[test]
-fn encoded_values_support_collection_iteration() {
-    let mut encoded: EncodedValues = [FieldValue::from_static("first"), FieldValue::from_static("second")]
-        .into_iter()
-        .collect();
-
-    assert_eq!((&encoded).into_iter().len(), 2);
-    for value in &mut encoded {
-        value.set_sensitivity(FieldSensitivity::Sensitive);
-    }
-    assert!(encoded.iter().all(FieldValue::is_sensitive));
-    assert_eq!(encoded.into_iter().len(), 2);
-}
 
 #[test]
 fn set_cookie_supports_safe_collection_iteration() {
@@ -73,17 +55,6 @@ fn set_cookie_public_helpers_cover_empty_invalid_and_view_states() {
         .expect("table accepts raw empty field value");
     SetCookie::view(&table).expect_err("empty cookie is invalid");
     SetCookie::owned(&table).expect_err("empty cookie is invalid");
-
-    #[cfg(feature = "http")]
-    {
-        let mut map = HeaderMap::new();
-        SetCookie::insert(&mut map, "b=2".parse::<SetCookieOwned>().expect("valid cookie")).expect("HTTP map accepts cookie");
-        assert!(SetCookie::view(&map).expect("valid HTTP view").is_some());
-        assert!(SetCookie::owned(&map).expect("valid HTTP value").is_some());
-        map.insert(header::SET_COOKIE, HeaderValue::from_static(""));
-        SetCookie::view(&map).expect_err("empty cookie is invalid");
-        SetCookie::owned(&map).expect_err("empty cookie is invalid");
-    }
 }
 
 #[test]

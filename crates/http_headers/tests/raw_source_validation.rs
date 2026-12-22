@@ -3,8 +3,6 @@
 
 //! Regression coverage for raw custom-source field lines.
 
-#![cfg(feature = "headers-all")]
-
 use http_headers::headers::{
     Accept, AcceptEncoding, AcceptLanguage, AcceptRanges, AccessControlAllowHeaders, AccessControlExposeHeaders,
     AccessControlRequestHeaders, Allow, Authorization, Basic, CacheControl, ContentSecurityPolicy, ETag, IfMatch, IfNoneMatch,
@@ -169,30 +167,4 @@ fn sensitive_borrowed_headers_override_source_classification() {
     let cookie_value = cookies.iter().next().unwrap();
     assert!(cookie_value.is_sensitive());
     assert!(cookie_value.try_to_field_value().unwrap().is_sensitive());
-
-    #[cfg(feature = "http")]
-    {
-        let authorization_value = http::HeaderValue::try_from(authorization_value).unwrap();
-        let cookie_value = http::HeaderValue::try_from(cookie_value).unwrap();
-        assert!(authorization_value.is_sensitive());
-        assert!(cookie_value.is_sensitive());
-    }
-}
-
-#[cfg(feature = "http")]
-#[test]
-fn sensitive_borrowed_headers_override_http_map_classification() {
-    let mut map = http::HeaderMap::new();
-    map.insert(http::header::AUTHORIZATION, http::HeaderValue::from_static("Basic dXNlcjpwYXNz"));
-    map.insert(http::header::SET_COOKIE, http::HeaderValue::from_static("session=secret"));
-
-    let authorization = Authorization::<Basic>::view(&map).unwrap().unwrap().as_field_value();
-    let cookie = SetCookie::view(&map).unwrap().unwrap().iter().next().unwrap();
-    for (value, secret) in [(authorization, "dXNlcjpwYXNz"), (cookie, "session=secret")] {
-        assert!(value.is_sensitive());
-        let owned = value.try_to_field_value().unwrap();
-        assert!(owned.is_sensitive());
-        assert!(!format!("{owned:?}").contains(secret));
-        assert!(http::HeaderValue::try_from(value).unwrap().is_sensitive());
-    }
 }

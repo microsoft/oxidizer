@@ -3,7 +3,7 @@
 
 //! Allocation-free round trips through retained HTTP header storage.
 
-#![cfg(all(feature = "http", not(miri)))]
+#![cfg(not(miri))]
 
 use alloc_tracker::{Allocator, Session};
 use http::HeaderValue;

@@ -3,52 +3,9 @@
 
 //! Error propagation and cached metadata boundaries.
 
-#![cfg(feature = "headers-all")]
-
 use http_headers::headers::*;
 use http_headers::source::{FieldLines, FieldSource};
 use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName};
-
-struct ObservedValues<'a> {
-    values: std::vec::IntoIter<http_headers::FieldValue>,
-    hints: &'a std::cell::RefCell<Vec<usize>>,
-    consumed: usize,
-}
-
-impl Iterator for ObservedValues<'_> {
-    type Item = http_headers::FieldValue;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let value = self.values.next()?;
-        self.consumed += 1;
-        Some(value)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.hints.borrow_mut().push(self.consumed);
-        self.values.size_hint()
-    }
-}
-
-#[test]
-fn encoded_values_consume_the_inline_first_item_before_reserving_the_remainder() {
-    let hints = std::cell::RefCell::new(Vec::new());
-    let iterator = ObservedValues {
-        values: ["first", "second", "third"]
-            .map(http_headers::FieldValue::from_static)
-            .to_vec()
-            .into_iter(),
-        hints: &hints,
-        consumed: 0,
-    };
-    let mut values = http_headers::sink::EncodedValues::new();
-    values.extend(iterator);
-    assert_eq!(hints.borrow().first(), Some(&1));
-    assert_eq!(
-        values.iter().map(http_headers::FieldValue::as_bytes).collect::<Vec<_>>(),
-        [b"first".as_slice(), b"second", b"third"]
-    );
-}
 
 struct RawLine<'a> {
     name: &'static FieldName,
@@ -77,31 +34,6 @@ fn rejected<H: Field>(wires: &[&str]) {
             assert_eq!(view.header(), H::name(), "{wire:?}/{mode:?}");
             assert_eq!(owned.header(), H::name(), "{wire:?}/{mode:?}");
             assert_eq!(view.kind(), owned.kind(), "{wire:?}/{mode:?}");
-            #[cfg(feature = "http")]
-            {
-                let mut trusted = http::HeaderMap::new();
-                trusted.insert(
-                    http::header::HeaderName::from_bytes(H::name().as_str().as_bytes())
-                        .expect("typed header names satisfy the HTTP name grammar"),
-                    http::HeaderValue::from_str(wire).expect("malformed grammar fixtures still contain legal field-value bytes"),
-                );
-                let view = H::view_with(&trusted, mode)
-                    .err()
-                    .expect("trusted storage does not make malformed header grammar valid");
-                let owned = H::owned_with(&trusted, mode)
-                    .err()
-                    .expect("trusted owned decoding must propagate malformed header grammar");
-                assert_eq!(view.header(), H::name());
-                assert_eq!(owned.header(), H::name());
-                assert_eq!(view.kind(), owned.kind(), "{wire:?}/{mode:?}");
-                if matches!(
-                    *H::name(),
-                    FieldName::Accept | FieldName::AcceptEncoding | FieldName::AcceptLanguage
-                ) && owned.kind() != DecodeErrorKind::UnterminatedQuote
-                {
-                    assert_eq!(owned.value_index(), None, "{wire:?}/{mode:?}");
-                }
-            }
         }
     }
 }
@@ -161,15 +93,6 @@ fn malformed_negotiation_and_media_parameters_propagate_errors() {
 }
 
 #[test]
-fn custom_field_names_are_lowercase_across_normalization_storage_boundaries() {
-    for wire in ["FRESHNAME".to_owned(), "x-fresh-name".to_owned(), "X".repeat(64), "X".repeat(65)] {
-        let name = FieldName::try_from_bytes(&wire).unwrap();
-        assert_eq!(name.as_str(), wire.to_ascii_lowercase());
-        assert_eq!(name.as_bytes(), wire.to_ascii_lowercase().as_bytes());
-    }
-}
-
-#[test]
 fn registered_request_methods_keep_their_canonical_storage_sensitivity_policy() {
     for (wire, retained_sensitive) in [("GET", false), ("POST", false), ("CUSTOM", true)] {
         let mut value = http_headers::FieldValue::from_str(wire).unwrap();
@@ -178,17 +101,6 @@ fn registered_request_methods_keep_their_canonical_storage_sensitivity_policy() 
         let encoded = http_headers::FieldValue::from(owned);
         assert_eq!(encoded.as_bytes(), wire.as_bytes());
         assert_eq!(encoded.is_sensitive(), retained_sensitive);
-        #[cfg(feature = "http")]
-        {
-            let mut source = http::HeaderMap::new();
-            let mut value = http::HeaderValue::from_str(wire).unwrap();
-            value.set_sensitive(true);
-            source.insert(http::header::ACCESS_CONTROL_REQUEST_METHOD, value);
-            let owned = AccessControlRequestMethod::owned(&source).unwrap().unwrap();
-            let encoded = http_headers::FieldValue::from(owned);
-            assert_eq!(encoded.as_bytes(), wire.as_bytes());
-            assert_eq!(encoded.is_sensitive(), retained_sensitive);
-        }
     }
 }
 
@@ -456,14 +368,6 @@ fn accept_ranges_preserves_custom_unit_wire_and_all_none_spellings() {
         };
         assert!(AcceptRanges::view(&source).unwrap().unwrap().is_none(), "{wire}");
         assert!(AcceptRanges::owned(&source).unwrap().unwrap().is_none(), "{wire}");
-    }
-    #[cfg(feature = "serde")]
-    for canonical in [AcceptRangesOwned::bytes(), AcceptRangesOwned::none()] {
-        let encoded = serde_json::to_value(&canonical).unwrap();
-        let restored: AcceptRangesOwned = serde_json::from_value(encoded).unwrap();
-        assert_eq!(restored.is_none(), canonical.is_none());
-        assert_eq!(restored.to_string(), canonical.to_string());
-        assert_eq!(restored.units().collect::<Vec<_>>(), canonical.units().collect::<Vec<_>>());
     }
 }
 

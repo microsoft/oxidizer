@@ -3,8 +3,6 @@
 
 //! Header list budgets and token boundaries.
 
-#![cfg(feature = "headers-all")]
-
 use std::cmp::Ordering;
 
 use http_headers::headers::*;
@@ -86,17 +84,6 @@ fn quality_compact_fraction_order_checks_each_decimal_place() {
             assert_ne!(compact, parsed);
         }
     }
-}
-
-#[test]
-fn string_left_equality_rejects_different_field_values() {
-    let value = FieldValue::from_static("actual");
-    let view = value.as_field_value_ref();
-    assert!(!<str as PartialEq<FieldValue>>::eq("different", &value));
-    assert!(!<&str as PartialEq<FieldValue>>::eq(&"different", &value));
-    assert!(!<str as PartialEq<FieldValueRef<'_>>>::eq("different", &view));
-    assert!(!<&str as PartialEq<FieldValueRef<'_>>>::eq(&"different", &view));
-    assert!(!FieldValue::from_owner(bytes::Bytes::from_static(b"owned")).unwrap().is_sensitive());
 }
 
 #[test]
@@ -244,21 +231,6 @@ fn websocket_sole_escaped_parameter_has_nonzero_decoded_length() {
 }
 
 #[test]
-fn forwarded_source_contains_uses_the_underlying_override() {
-    struct ContainsOnly;
-    impl FieldSource for ContainsOnly {
-        fn lines(&self, _name: &'static FieldName) -> Option<FieldLines<'_>> {
-            None
-        }
-        fn contains(&self, name: &'static FieldName) -> bool {
-            name == &FieldName::Vary
-        }
-    }
-    assert!(<&ContainsOnly as FieldSource>::contains(&&ContainsOnly, &FieldName::Vary));
-    assert!(!<&ContainsOnly as FieldSource>::contains(&&ContainsOnly, &FieldName::Allow));
-}
-
-#[test]
 fn deferred_sensitive_writes_replace_existing_values() {
     let auth_source = source::<Authorization<Bearer>>(&["Bearer token"]);
     let cookies_source = source::<SetCookie>(&["a=b", "c=d"]);
@@ -280,21 +252,6 @@ fn deferred_sensitive_writes_replace_existing_values() {
         let values = sink.get_all(name);
         assert_eq!(values.iter().map(FieldValue::as_bytes).collect::<Vec<_>>(), expected);
         assert!(values.iter().all(FieldValue::is_sensitive));
-    }
-}
-
-#[cfg(feature = "http")]
-#[test]
-fn borrowed_http_storage_preserves_both_sensitivity_states() {
-    for length in [1, 64, 65, 128] {
-        for sensitive in [false, true] {
-            let mut http = http::HeaderValue::from_bytes(&vec![b'a'; length]).unwrap();
-            http.set_sensitive(sensitive);
-            let value = FieldValue::from(&http);
-            assert_eq!(value.is_sensitive(), sensitive);
-            assert_eq!(value.as_bytes(), http.as_bytes());
-            assert_eq!(http::HeaderValue::try_from(value).unwrap().is_sensitive(), sensitive);
-        }
     }
 }
 
@@ -451,16 +408,6 @@ fn hsts_extensions_validate_reserved_names_and_invalid_values() {
     assert_eq!(StrictTransportSecurity::owned(&source).unwrap().unwrap().max_age().as_secs(), 7);
 }
 
-#[test]
-fn encoded_values_push_keeps_vec_backed_values_before_the_new_one() {
-    let mut values = EncodedValues::from_vec(vec![FieldValue::from_static("first"), FieldValue::from_static("second")]);
-    values.push(FieldValue::from_static("third"));
-    assert_eq!(
-        values.iter().map(FieldValue::as_bytes).collect::<Vec<_>>(),
-        [b"first".as_slice(), b"second", b"third"]
-    );
-}
-
 struct OverlongWrite;
 
 impl FieldEncoder for OverlongWrite {
@@ -481,19 +428,6 @@ fn writer_rejects_an_overlong_chunk_before_finish() {
         sink.set_encoded(&FieldName::Vary, OverlongWrite).unwrap_err().kind(),
         InsertErrorKind::InvalidEncoding
     );
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn serde_malformed_keys_sequences_and_field_name_are_errors_not_panics() {
-    for json in [
-        r#"{"bytes":[],"sensitivity":"NonSensitive", 1:0}"#,
-        r#"{"bytes":[],"sensitivity":"NonSensitive","#,
-        r"[[97], tru]",
-    ] {
-        assert!(serde_json::from_str::<FieldValue>(json).err().is_some(), "{json}");
-    }
-    assert!(serde_json::from_str::<FieldName>("true").err().is_some());
 }
 
 #[test]
@@ -617,28 +551,6 @@ fn encoder_push_value_retains_nonempty_payload() {
     assert_eq!(
         sink.lines(&FieldName::Vary).unwrap().repeated().next().unwrap().as_bytes(),
         b"retained"
-    );
-}
-
-#[cfg(feature = "serde")]
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "deserializes a 65536-element JSON array at the serde budget; malformed serde inputs run under Miri in serde_malformed_keys_sequences_and_field_name_are_errors_not_panics"
-)]
-fn serde_budget_end_still_propagates_malformed_trailing_elements() {
-    let field = r#"{"bytes":[97],"sensitivity":"NonSensitive"}"#;
-    let line_overflow = format!("[{},tru]", vec![field; 128].join(","));
-    assert!(serde_json::from_str::<SetCookieOwned>(&line_overflow).err().is_some());
-    let byte_overflow = format!(
-        r#"[{{"bytes":[{},tru],"sensitivity":"NonSensitive"}}]"#,
-        vec!["97"; 65_536].join(","),
-    );
-    assert!(serde_json::from_str::<SetCookieOwned>(&byte_overflow).err().is_some());
-    assert!(
-        serde_json::from_str::<SetCookieOwned>(r#"[{"bytes":[],"sensitivity":"NonSensitive"}]"#)
-            .err()
-            .is_some()
     );
 }
 

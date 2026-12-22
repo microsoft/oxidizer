@@ -3,7 +3,6 @@
 
 //! Strict/relaxed parity checks across every documented interoperability class.
 
-#![cfg(feature = "headers-all")]
 #![expect(
     clippy::too_many_lines,
     reason = "one exhaustive matrix keeps every relaxed-decoding class together"

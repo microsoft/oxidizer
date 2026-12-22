@@ -53,15 +53,6 @@ fn every_common_constructor_matches_raw_parsing_reconstruction_and_hash_set_look
             assert!(!values.insert(candidate));
         }
         assert_eq!(values.len(), 1);
-        #[cfg(feature = "serde")]
-        {
-            let json = serde_json::to_string(&constructed).unwrap();
-            let decoded: ContentTypeOwned = serde_json::from_str(&json).unwrap();
-            assert_eq!(decoded, constructed);
-            assert_eq!(fingerprint(&decoded), fingerprint(&constructed));
-            assert!(values.contains(&decoded));
-            assert_eq!(decoded.into_field_value(), field);
-        }
     }
 }
 
@@ -112,13 +103,5 @@ fn content_type_identity_keeps_case_parameters_order_and_quoting_distinct() {
         assert_eq!(values.len(), 2);
         assert!(values.contains(&left));
         assert!(values.contains(&right));
-        #[cfg(feature = "serde")]
-        for original in [&left, &right] {
-            let json = serde_json::to_string(original).unwrap();
-            let decoded: ContentTypeOwned = serde_json::from_str(&json).unwrap();
-            assert_eq!(&decoded, original);
-            assert_eq!(fingerprint(&decoded), fingerprint(original));
-            assert!(values.contains(&decoded));
-        }
     }
 }

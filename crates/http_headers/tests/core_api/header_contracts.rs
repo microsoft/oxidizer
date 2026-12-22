@@ -3,10 +3,8 @@
 
 //! Header parser, writer, and value contracts.
 
-#![cfg(feature = "headers-all")]
 #![cfg(not(miri))] // pure safe header contract matrix is covered natively and under cargo careful; http_headers::lib and http_headers_simd::lib cover Miri.
 
-use std::cmp::Ordering;
 use std::fmt::{self, Write as _};
 use std::hash::{Hash, Hasher};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -14,9 +12,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use base64::Engine as _;
 use http_headers::headers::*;
-use http_headers::sink::{
-    EncodedValues, FieldEncodeOutput, FieldEncoder, FieldSink, FieldSinkExt, FieldValueWriter, InsertError, InsertErrorKind,
-};
+use http_headers::sink::{FieldEncodeOutput, FieldEncoder, FieldSink, FieldSinkExt, FieldValueWriter, InsertError, InsertErrorKind};
 use http_headers::source::{FieldLines, FieldSource};
 use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldSensitivity, FieldValue, FieldValueRef};
 
@@ -67,90 +63,6 @@ fn hash_writes(value: impl Hash) -> HashWrites {
     let mut writes = HashWrites::default();
     value.hash(&mut writes);
     writes
-}
-
-#[test]
-fn names_and_values_have_distinct_equality_order_and_hashes() {
-    for name in FieldName::ALL_KNOWN {
-        let parsed = FieldName::try_from_bytes(name.as_bytes()).unwrap();
-        assert_eq!(parsed, *name);
-        assert_eq!(parsed.index(), name.index());
-        assert_eq!(
-            FieldName::try_from_bytes(name.as_str().to_ascii_uppercase().as_bytes()).unwrap(),
-            *name
-        );
-        assert_eq!(name.as_str(), name.to_string());
-    }
-    for length in [1, 8, 63, 64, 65, 127, 128, 129, 255] {
-        let text = format!("X{}", "a".repeat(length));
-        let name = FieldName::try_from_bytes(text.as_bytes()).unwrap();
-        assert_eq!(name.as_str(), text.to_ascii_lowercase());
-        assert_ne!(name, "unrelated");
-        assert!(!<FieldName as PartialEq<str>>::eq(&name, "unrelated"));
-        assert!(!<str as PartialEq<FieldName>>::eq("unrelated", &name));
-        let mut expected = HashWrites::default();
-        text.len().hash(&mut expected);
-        for byte in text.bytes() {
-            byte.to_ascii_lowercase().hash(&mut expected);
-        }
-        assert_eq!(hash_writes(&name), expected);
-    }
-    for length in [0, 1, 63, 64, 65, 128] {
-        let bytes = vec![b'a'; length];
-        let owned = FieldValue::try_from(bytes.clone()).unwrap();
-        let view = FieldValueRef::new(&bytes);
-        let other = FieldValue::from_static("z");
-        assert_eq!(owned.len(), length);
-        assert_eq!(owned.as_bytes(), bytes);
-        assert_eq!(owned, view);
-        assert_ne!(owned, other);
-        assert_ne!(view, other.as_field_value_ref());
-        assert_ne!(owned, other.as_field_value_ref());
-        assert_ne!(view, other);
-        assert_ne!(other.as_field_value_ref(), owned);
-        assert_ne!(other, view);
-        assert_eq!(owned.cmp(&owned), Ordering::Equal);
-        assert_eq!(view.cmp(&view), Ordering::Equal);
-        assert_eq!(owned.cmp(&other), Ordering::Less);
-        assert_eq!(other.cmp(&owned), Ordering::Greater);
-        assert_eq!(view.cmp(&other.as_field_value_ref()), Ordering::Less);
-        assert_eq!(other.as_field_value_ref().cmp(&view), Ordering::Greater);
-        assert_eq!(hash_writes(&owned), hash_writes(bytes.as_slice()));
-        assert_eq!(hash_writes(view), hash_writes(bytes.as_slice()));
-        assert!(!owned.is_sensitive());
-    }
-}
-
-#[test]
-fn encoded_values_extend_empty_and_nonempty_and_hash_contents() {
-    for count in 0..=5 {
-        let expected: Vec<_> = (0..count).map(|index| FieldValue::from_str(index.to_string()).unwrap()).collect();
-        let mut values = EncodedValues::new();
-        values.extend(expected.clone());
-        assert_eq!(values.len(), count);
-        assert_eq!(values.iter().cloned().collect::<Vec<_>>(), expected);
-        let mut manual = HashWrites::default();
-        count.hash(&mut manual);
-        for value in &expected {
-            value.hash(&mut manual);
-        }
-        assert_eq!(hash_writes(&values), manual);
-        let mut extended = values.clone();
-        extended.extend([FieldValue::from_static("z")]);
-        assert_ne!(extended, values);
-        assert_eq!(extended.cmp(&extended), Ordering::Equal);
-        assert_eq!(extended.cmp(&values), Ordering::Greater);
-        assert_eq!(extended.into_iter().count(), count + 1);
-    }
-    let value = FieldValue::from_static("retained");
-    assert_eq!(EncodedValues::from(value.clone()).iter().next(), Some(&value));
-    let mut pushed = EncodedValues::new();
-    pushed.push(FieldValue::from_static("first"));
-    pushed.extend([FieldValue::from_static("second")]);
-    assert_eq!(
-        pushed.iter().map(FieldValue::as_bytes).collect::<Vec<_>>(),
-        [b"first".as_slice(), b"second"]
-    );
 }
 
 #[test]
@@ -1215,108 +1127,6 @@ fn accept_component_builders_check_lengths_and_parameter_roles() {
     assert!(AcceptEntry::new(range, &[], None, &[flag]).err().is_some());
 }
 
-#[cfg(feature = "http")]
-#[test]
-fn http_adapter_sensitive_storage_and_announced_lengths() {
-    for length in [1, 63, 64, 65, 128] {
-        let mut value = http::HeaderValue::from_bytes(&vec![b'a'; length]).unwrap();
-        value.set_sensitive(true);
-        let owned = FieldValue::from(value.clone());
-        assert!(owned.is_sensitive());
-        assert_eq!(owned.as_bytes(), value.as_bytes());
-        let restored = http::HeaderValue::try_from(owned).unwrap();
-        assert_eq!(restored.as_bytes(), value.as_bytes());
-        assert!(restored.is_sensitive());
-        let mut map = http::HeaderMap::new();
-        map.set_encoded(
-            &FieldName::UserAgent,
-            WrongLength {
-                announced: length,
-                bytes: vec![b'a'; length],
-            },
-        )
-        .unwrap();
-        assert_eq!(map.get("user-agent").unwrap().as_bytes(), vec![b'a'; length]);
-        assert!(map.get("user-agent").unwrap().is_sensitive());
-    }
-    let mut map = http::HeaderMap::new();
-    map.set_values(
-        &FieldName::Vary,
-        ["Origin", "Accept"].into_iter().map(FieldValue::from_static).collect(),
-    )
-    .unwrap();
-    assert_eq!(
-        map.get_all("vary").iter().map(http::HeaderValue::as_bytes).collect::<Vec<_>>(),
-        [b"Origin".as_slice(), b"Accept"]
-    );
-    assert_eq!(
-        map.set_encoded(
-            &FieldName::Vary,
-            WrongLength {
-                announced: 1,
-                bytes: b"too long".to_vec()
-            }
-        )
-        .unwrap_err()
-        .kind(),
-        InsertErrorKind::InvalidEncoding
-    );
-    assert_eq!(map.get_all("vary").iter().count(), 2);
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn serde_error_messages_duplicates_missing_fields_and_payloads() {
-    for (json, message) in [
-        ("{}", "missing field `bytes`"),
-        (r#"{"bytes":[]}"#, "missing field `sensitivity`"),
-        (r#"{"bytes":[],"bytes":[],"sensitivity":"NonSensitive"}"#, "duplicate field `bytes`"),
-        (
-            r#"{"bytes":[],"sensitivity":"Sensitive","sensitivity":"NonSensitive"}"#,
-            "duplicate field `sensitivity`",
-        ),
-        (r#"{"bytes":"x","sensitivity":"NonSensitive"}"#, "field-value bytes"),
-        ("[]", "invalid length 0"),
-        ("[[]]", "invalid length 1"),
-        ("true", "a field value with bytes and sensitivity"),
-    ] {
-        assert!(
-            serde_json::from_str::<FieldValue>(json).unwrap_err().to_string().contains(message),
-            "{json}"
-        );
-    }
-    for json in [
-        r#"{"bytes":[1,],"sensitivity":"NonSensitive"}"#,
-        r#"{"bytes":[],"sensitivity":5}"#,
-        r#"{"unknown":}"#,
-    ] {
-        assert!(serde_json::from_str::<FieldValue>(json).err().is_some());
-    }
-    let value: FieldValue = serde_json::from_str(r#"{"unknown":0,"bytes":[97,98],"sensitivity":"Sensitive"}"#).unwrap();
-    assert_eq!(value.as_bytes(), b"ab");
-    assert!(value.is_sensitive());
-    assert!(
-        serde_json::from_str::<CacheControlOwned>("[]")
-            .unwrap_err()
-            .to_string()
-            .contains("an owned header must contain at least one field value")
-    );
-    assert!(
-        serde_json::from_str::<EncodedValues>("true")
-            .unwrap_err()
-            .to_string()
-            .contains("a sequence of field values")
-    );
-    let wire = std::iter::repeat_n("public", 1025).collect::<Vec<_>>().join(",");
-    let json = serde_json::to_string(&[FieldValue::from_str(&wire).unwrap()]).unwrap();
-    assert!(
-        serde_json::from_str::<CacheControlOwned>(&json)
-            .unwrap_err()
-            .to_string()
-            .contains("source limit exceeded")
-    );
-}
-
 #[test]
 fn conditional_tag_lists_keep_order_and_reject_partial_prefixes() {
     for count in 1..=5 {
@@ -1576,89 +1386,6 @@ fn cache_encoding_propagates_each_output_stage_failure() {
     }
 }
 
-#[cfg(feature = "http")]
-#[test]
-fn trusted_http_lists_report_error_indices_and_hash_each_line() {
-    let mut malformed_weight = http::HeaderMap::new();
-    malformed_weight.insert("accept-encoding", http::HeaderValue::from_static("gzip,identity;q="));
-    assert_eq!(
-        AcceptEncoding::view(&malformed_weight).unwrap_err().kind(),
-        DecodeErrorKind::InvalidSyntax
-    );
-    let mut map = http::HeaderMap::new();
-    map.append("allow", http::HeaderValue::from_static("GET"));
-    map.append("allow", http::HeaderValue::from_static("POST, PUT"));
-    let owned = Allow::owned(&map).unwrap().unwrap();
-    assert_eq!(owned.values().len(), 2);
-    assert_eq!(owned.methods().map(MethodView::as_str).collect::<Vec<_>>(), ["GET", "POST", "PUT"]);
-    let mut manual = HashWrites::default();
-    let stored: Vec<_> = owned.values().map(|value| value.try_to_field_value().unwrap()).collect();
-    stored.as_slice().hash(&mut manual);
-    assert_eq!(hash_writes(&owned), manual);
-    for index in 0..3 {
-        let mut map = http::HeaderMap::new();
-        for line in 0..3 {
-            map.append(
-                "allow",
-                http::HeaderValue::from_static(if line == index { "\"unfinished" } else { "GET" }),
-            );
-        }
-        assert_eq!(Allow::view(&map).unwrap_err().value_index(), Some(index));
-        assert_eq!(Allow::owned(&map).unwrap_err().value_index(), Some(index));
-    }
-    let mut map = http::HeaderMap::new();
-    map.insert("allow", http::HeaderValue::from_static("bad method"));
-    assert_eq!(Allow::owned(&map).unwrap_err().kind(), DecodeErrorKind::InvalidToken);
-    let mut empty = http::HeaderMap::new();
-    empty.append_values(&FieldName::Allow, EncodedValues::new()).unwrap();
-    assert!(empty.is_empty());
-    let mut recognized = http::HeaderMap::new();
-    recognized.insert("allow", http::HeaderValue::from_static("GET, POST"));
-    assert_eq!(
-        Allow::owned(&recognized)
-            .unwrap()
-            .unwrap()
-            .methods()
-            .map(MethodView::as_str)
-            .collect::<Vec<_>>(),
-        ["GET", "POST"]
-    );
-}
-
-#[cfg(feature = "serde")]
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "deserializes 1024-parameter and 65537-byte serde inputs; serde error handling runs under Miri on smaller inputs"
-)]
-fn serde_preflight_limits_win_over_a_malformed_later_value() {
-    macro_rules! early {
-        ($owned:ty, $wire:expr) => {
-            let first = serde_json::to_string(&FieldValue::from_str(&$wire).unwrap()).unwrap();
-            let json = format!("[{first},{{}}]");
-            let error = serde_json::from_str::<$owned>(&json).unwrap_err();
-            assert!(error.to_string().contains("source limit exceeded"), "{error}");
-        };
-    }
-    early!(CacheControlOwned, std::iter::repeat_n("public", 1025).collect::<Vec<_>>().join(","));
-    early!(ContentLengthOwned, std::iter::repeat_n("1", 1025).collect::<Vec<_>>().join(","));
-    early!(ContentTypeOwned, format!("text/plain{}", ";a=1".repeat(1024)));
-    early!(IfMatchOwned, std::iter::repeat_n("\"x\"", 1025).collect::<Vec<_>>().join(","));
-    early!(
-        SecWebSocketExtensionsOwned,
-        std::iter::repeat_n("x", 1025).collect::<Vec<_>>().join(",")
-    );
-    early!(SecWebSocketExtensionsOwned, format!("x{}", ";p".repeat(1024)));
-    early!(SetCookieOwned, "a".repeat(65537));
-    for invalid in [
-        r"[[1]]",
-        r#"[{"bytes":[97],"sensitivity":"NonSensitive"},true]"#,
-        r#"{"bytes":[97],"sensitivity":"Sensitive","unknown":[}"#,
-    ] {
-        assert!(serde_json::from_str::<EncodedValues>(invalid).err().is_some());
-    }
-}
-
 #[test]
 #[cfg_attr(
     miri,
@@ -1697,54 +1424,6 @@ fn padding_empty_quote_tails_and_opaque_policy_serde_contracts() {
     rejects::<AcceptEncoding>(&["gzip;q"]);
     let source = source::<AcceptRanges>(&[" ", "bytes"]);
     assert_eq!(AcceptRanges::view(&source).unwrap().unwrap().units().collect::<Vec<_>>(), ["bytes"]);
-    #[cfg(feature = "serde")]
-    {
-        let policy = ContentSecurityPolicyOwned::from_bytes(b"default-src 'self'").unwrap();
-        let roundtrip: ContentSecurityPolicyOwned = serde_json::from_str(&serde_json::to_string(&policy).unwrap()).unwrap();
-        assert_eq!(
-            roundtrip.policy_strs().map(Result::unwrap).collect::<Vec<_>>(),
-            ["default-src 'self'"]
-        );
-    }
-}
-
-#[cfg(feature = "http")]
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "parses a 65537-byte trusted Accept-Encoding value; weighted negotiation builders run under Miri on smaller inputs"
-)]
-fn trusted_oversized_weighted_member_cannot_reenter_a_bounded_builder() {
-    let mut source = http::HeaderMap::new();
-    source.insert("accept-encoding", http::HeaderValue::from_str(&"a".repeat(65537)).unwrap());
-    let header = AcceptEncoding::view(&source).unwrap().unwrap();
-    let entry = header.entries().next().unwrap();
-    assert_eq!(
-        AcceptEncodingOwned::from_entries([entry]).unwrap_err().kind(),
-        DecodeErrorKind::SourceLimitExceeded
-    );
-}
-
-#[cfg(feature = "http")]
-struct BeginOnly;
-
-#[cfg(feature = "http")]
-impl FieldEncoder for BeginOnly {
-    fn encode<O: FieldEncodeOutput>(self, output: &mut O) -> Result<(), InsertError> {
-        let _writer = output.begin_value(isize::MAX as usize, FieldSensitivity::NonSensitive)?;
-        Err(InsertError::new(InsertErrorKind::InvalidValue))
-    }
-}
-
-#[cfg(feature = "http")]
-#[test]
-fn http_announced_maximum_is_checked_without_allocating() {
-    let mut sink = http::HeaderMap::new();
-    assert_eq!(
-        sink.set_encoded(&FieldName::Allow, BeginOnly).unwrap_err().kind(),
-        InsertErrorKind::InvalidValue
-    );
-    assert!(sink.is_empty());
 }
 
 #[test]

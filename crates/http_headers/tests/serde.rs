@@ -3,8 +3,6 @@
 
 //! Serde round-trip and validation coverage for owned header data.
 
-#![cfg(feature = "headers-all")]
-#![cfg(feature = "serde")]
 #![expect(clippy::assertions_on_result_states, reason = "rejection is the complete contract under test")]
 #![expect(
     clippy::string_lit_as_bytes,
@@ -15,7 +13,7 @@
 use http_headers::headers::*;
 use http_headers::sink::EncodedValues;
 use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_FIELD_BYTES, MAX_CUSTOM_FIELD_LINES, MAX_CUSTOM_LIST_ITEMS};
-use http_headers::{Field, FieldName, FieldSensitivity, FieldValue};
+use http_headers::{Field, FieldName, FieldValue};
 use serde::de::value::{BorrowedBytesDeserializer, Error as ValueError};
 use serde::de::{DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, forward_to_deserialize_any};
@@ -95,39 +93,6 @@ fn every_owned_header_round_trips_through_validated_field_values() {
 }
 
 #[test]
-fn core_types_preserve_names_bytes_sensitivity_and_line_boundaries() {
-    let name = FieldName::try_from_bytes("X-Example").unwrap();
-    let decoded_name: FieldName = serde_json::from_str(&serde_json::to_string(&name).unwrap()).unwrap();
-    assert_eq!(decoded_name.as_str(), "x-example");
-
-    let binary = FieldValue::from_bytes(b"text\x80")
-        .unwrap()
-        .with_sensitivity(FieldSensitivity::Sensitive);
-    let decoded_binary: FieldValue = serde_json::from_str(&serde_json::to_string(&binary).unwrap()).unwrap();
-    assert_eq!(decoded_binary.as_bytes(), b"text\x80");
-    assert!(decoded_binary.is_sensitive());
-
-    let values = EncodedValues::from_vec(vec![
-        FieldValue::from_static("first"),
-        FieldValue::from_static("second").with_sensitivity(FieldSensitivity::Sensitive),
-    ]);
-    let decoded_values: EncodedValues = serde_json::from_str(&serde_json::to_string(&values).unwrap()).unwrap();
-    let decoded_values = decoded_values.into_iter().collect::<Vec<_>>();
-    assert_eq!(decoded_values.len(), 2);
-    assert_eq!(decoded_values[0].as_bytes(), b"first");
-    assert_eq!(decoded_values[1].as_bytes(), b"second");
-    assert!(decoded_values[1].is_sensitive());
-}
-
-#[cfg(feature = "http")]
-#[test]
-fn http_field_names_round_trip_through_serde() {
-    let name = FieldName::from(http::HeaderName::from_lowercase(b"x\"y").unwrap());
-    let decoded: FieldName = serde_json::from_str(&serde_json::to_string(&name).unwrap()).unwrap();
-    assert_eq!(decoded, name);
-}
-
-#[test]
 fn repeated_cache_and_range_lines_round_trip_without_collapsing() {
     for (name, values) in [
         (
@@ -193,31 +158,10 @@ fn empty_set_cookie_round_trips_without_becoming_absent() {
 
 #[test]
 fn fixed_payloads_pin_the_successful_serde_representation() {
-    const NAME: &str = r#""x-example""#;
-    const SENSITIVE_BINARY: &str = r#"{"bytes":[116,101,120,116,128],"sensitivity":"Sensitive"}"#;
-    const ENCODED_VALUES: &str =
-        r#"[{"bytes":[102,105,114,115,116],"sensitivity":"NonSensitive"},{"bytes":[115,101,99,111,110,100],"sensitivity":"Sensitive"}]"#;
     const USER_AGENT: &str =
         r#"[{"bytes":[101,120,97,109,112,108,101,45,99,108,105,101,110,116,47,49,46,48],"sensitivity":"NonSensitive"}]"#;
     const ACCEPT: &str = r#"[{"bytes":[116,101,120,116,47,104,116,109,108],"sensitivity":"NonSensitive"},{"bytes":[97,112,112,108,105,99,97,116,105,111,110,47,106,115,111,110],"sensitivity":"NonSensitive"}]"#;
     const SET_COOKIE: &str = r#"[{"bytes":[115,101,115,115,105,111,110,61,97,98,99],"sensitivity":"Sensitive"},{"bytes":[116,104,101,109,101,61,100,97,114,107],"sensitivity":"Sensitive"}]"#;
-
-    let name: FieldName = serde_json::from_str(NAME).unwrap();
-    assert_eq!(name.as_str(), "x-example");
-    assert_eq!(serde_json::to_string(&name).unwrap(), NAME);
-
-    let binary: FieldValue = serde_json::from_str(SENSITIVE_BINARY).unwrap();
-    assert_eq!(binary.as_bytes(), b"text\x80");
-    assert!(binary.is_sensitive());
-    assert_eq!(serde_json::to_string(&binary).unwrap(), SENSITIVE_BINARY);
-
-    let values: EncodedValues = serde_json::from_str(ENCODED_VALUES).unwrap();
-    let lines = values.iter().collect::<Vec<_>>();
-    assert_eq!(lines[0].as_bytes(), b"first");
-    assert_eq!(lines[1].as_bytes(), b"second");
-    assert!(!lines[0].is_sensitive());
-    assert!(lines[1].is_sensitive());
-    assert_eq!(serde_json::to_string(&values).unwrap(), ENCODED_VALUES);
 
     let user_agent: UserAgentOwned = serde_json::from_str(USER_AGENT).unwrap();
     assert_eq!(user_agent.as_bytes(), b"example-client/1.0");

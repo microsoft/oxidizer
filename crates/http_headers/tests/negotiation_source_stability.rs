@@ -3,7 +3,6 @@
 
 //! Retained negotiation views must not re-enter a stateful field source.
 
-#![cfg(feature = "headers-negotiation")]
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 
 use std::cell::Cell;
@@ -149,41 +148,4 @@ fn source_and_member_error_precedence_is_unchanged() {
     assert_precedence::<Accept>("text/plain", b"text/pl ain");
     assert_precedence::<AcceptEncoding>("gzip", b"bad coding");
     assert_precedence::<AcceptLanguage>("en", b"bad_range");
-}
-
-#[cfg(feature = "http")]
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "the retained HTTP adapter's real 64-KiB and 1,024-item exemptions are runtime-limit stress covered natively and by cargo careful"
-)]
-fn http_views_still_exempt_the_retained_adapter_from_all_custom_budgets() {
-    macro_rules! unlimited {
-        ($header:ty, $http_name:expr, $member:expr) => {{
-            let line_count = MAX_CUSTOM_FIELD_LINES + 1;
-            let per_line = if cfg!(miri) {
-                // Joining removes the final comma; still exceed the real byte budget.
-                (MAX_CUSTOM_FIELD_BYTES / line_count + 2).div_ceil($member.len() + 1)
-            } else {
-                128
-            };
-            let wire = iter::repeat_n($member, per_line).collect::<Vec<_>>().join(",");
-            assert!(wire.len() * line_count > MAX_CUSTOM_FIELD_BYTES);
-            assert!(per_line * line_count > MAX_CUSTOM_LIST_ITEMS);
-            let mut map = http::HeaderMap::new();
-            for _ in 0..line_count {
-                map.append($http_name, http::HeaderValue::from_str(&wire).unwrap());
-            }
-            let view = <$header>::view(&map).unwrap().unwrap();
-            for _ in 0..2 {
-                assert_eq!(view.entries().count(), per_line * line_count);
-                assert_eq!(view.items().count(), per_line * line_count);
-            }
-            let custom = vec![FieldValueRef::new(wire.as_bytes()); line_count];
-            assert_error::<$header>(&custom, DecodeErrorKind::SourceLimitExceeded);
-        }};
-    }
-    unlimited!(Accept, http::header::ACCEPT, "text/plain;q=1");
-    unlimited!(AcceptEncoding, http::header::ACCEPT_ENCODING, "gzip;q=1");
-    unlimited!(AcceptLanguage, http::header::ACCEPT_LANGUAGE, "en;q=1");
 }

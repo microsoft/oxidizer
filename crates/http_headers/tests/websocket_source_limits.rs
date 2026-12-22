@@ -3,8 +3,6 @@
 
 //! Source limits and error precedence across WebSocket fallback paths.
 
-#![cfg(feature = "headers-websocket")]
-
 use std::iter;
 
 use http_headers::headers::{SecWebSocketExtensions, SecWebSocketProtocol, SecWebSocketVersion};
@@ -146,20 +144,4 @@ fn websocket_fallback_errors_preserve_kind_and_physical_line_index() {
     check::<SecWebSocketExtensions>(&[b"x", b"x;p=\"a"], extension_quote, extension_quote);
     check::<SecWebSocketExtensions>(&[b"x;p=\"ab\"", b"x;p=\"a"], extension_quote, extension_quote);
     check::<SecWebSocketExtensions>(&[b"x", b"\"x"], extension_quote, extension_token);
-}
-
-#[cfg(feature = "http")]
-#[test]
-fn http_websocket_versions_are_not_subject_to_custom_source_limits() {
-    let mut map = http::HeaderMap::new();
-    for _ in 0..128 {
-        map.append(http::header::SEC_WEBSOCKET_VERSION, http::HeaderValue::from_static("13"));
-    }
-    map.append(http::header::SEC_WEBSOCKET_VERSION, http::HeaderValue::from_static("255"));
-    for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
-        let borrowed = SecWebSocketVersion::view_with(&map, mode).unwrap().unwrap();
-        let owned = SecWebSocketVersion::owned_with(&map, mode).unwrap().unwrap();
-        assert_eq!(borrowed.versions().collect::<Vec<_>>(), [13, 255]);
-        assert_eq!(owned.versions().collect::<Vec<_>>(), [13, 255]);
-    }
 }
