@@ -832,7 +832,9 @@ fn ssse3_available() -> bool {
 fn cached_ssse3_available() -> bool {
     use core::sync::atomic::{AtomicU8, Ordering};
 
+    const SSSE3_BIT: u32 = 1 << 9;
     static AVAILABLE: AtomicU8 = AtomicU8::new(0);
+
     let cached = AVAILABLE.load(Ordering::Relaxed);
     if cached != 0 {
         return cached == 2;
@@ -841,7 +843,6 @@ fn cached_ssse3_available() -> bool {
     let features = core::arch::x86::__cpuid(1);
     #[cfg(target_arch = "x86_64")]
     let features = core::arch::x86_64::__cpuid(1);
-    const SSSE3_BIT: u32 = 1 << 9;
     let available = features.ecx & SSSE3_BIT != 0;
     AVAILABLE.store(if available { 2 } else { 1 }, Ordering::Relaxed);
     available
@@ -878,7 +879,9 @@ pub(super) fn sse42_available() -> bool {
 fn cached_sse42_available() -> bool {
     use core::sync::atomic::{AtomicU8, Ordering};
 
+    const SSE42_BIT: u32 = 1 << 20;
     static AVAILABLE: AtomicU8 = AtomicU8::new(0);
+
     let cached = AVAILABLE.load(Ordering::Relaxed);
     if cached != 0 {
         return cached == 2;
@@ -887,7 +890,6 @@ fn cached_sse42_available() -> bool {
     let features = core::arch::x86::__cpuid(1);
     #[cfg(target_arch = "x86_64")]
     let features = core::arch::x86_64::__cpuid(1);
-    const SSE42_BIT: u32 = 1 << 20;
     let available = features.ecx & SSE42_BIT != 0;
     AVAILABLE.store(if available { 2 } else { 1 }, Ordering::Relaxed);
     available
