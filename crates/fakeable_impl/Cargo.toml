@@ -44,11 +44,6 @@ insta = { workspace = true }
 testing = { path = "../testing" }
 
 [[test]]
-name = "mockall_expansion"
-path = "tests/mockall_expansion.rs"
-required-features = ["mockall"]
-
-[[test]]
 name = "wrapper_expansion"
 path = "tests/wrapper_expansion.rs"
 
