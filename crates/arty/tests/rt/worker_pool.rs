@@ -722,7 +722,7 @@ fn block_on_is_rejected_inside_a_job_of_a_third_party_pool() {
         Runtime::builder()
             .monitor(MonitorPolicy::disabled())
             .thread_pool(WithBlocking {
-                workers: ThreadPool::new().async_workers(0),
+                workers: ThreadPool::new().async_workers(1),
                 execute: BlockingTask::run,
             })
             .build()
