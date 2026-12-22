@@ -112,25 +112,7 @@
 //! ```
 //!
 //! The obsolete `repeated` marker is rejected because a vector already represents a
-//! repeated parameter:
-//!
-//! ```compile_fail
-//! #[derive(routerama::query::FromQuery)]
-//! struct Unsupported {
-//!     #[query(repeated)]
-//!     values: Vec<String>,
-//! }
-//! ```
-//!
-//! Borrowed fields must use one query lifetime:
-//!
-//! ```compile_fail
-//! #[derive(routerama::query::FromQuery)]
-//! struct Unsupported<'a, 'b> {
-//!     first: &'a str,
-//!     second: &'b str,
-//! }
-//! ```
+//! repeated parameter. Borrowed fields must use one query lifetime.
 
 mod decode_fields;
 mod decoded;
@@ -165,3 +147,29 @@ pub use query_decoder::QueryDecoder;
 pub use query_limits::QueryLimits;
 pub use routerama_macros::{FromQuery, ToQuery};
 pub use to_query::ToQuery;
+
+/// Compile-fail checks for `FromQuery` macro restrictions.
+///
+/// The obsolete `repeated` marker is rejected because a vector already represents a
+/// repeated parameter:
+///
+/// ```compile_fail
+/// #[derive(routerama::query::FromQuery)]
+/// struct Unsupported {
+///     #[query(repeated)]
+///     values: Vec<String>,
+/// }
+/// ```
+///
+/// Borrowed fields must use one query lifetime:
+///
+/// ```compile_fail
+/// #[derive(routerama::query::FromQuery)]
+/// struct Unsupported<'a, 'b> {
+///     first: &'a str,
+///     second: &'b str,
+/// }
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+pub mod compile_fail_checks {}
