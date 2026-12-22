@@ -99,6 +99,10 @@ async fn main() -> Result<(), HttpError> {
 }
 ```
 
+`HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool
+and disables telemetry. Production services should create application-owned dependencies with
+`TokioDeps::new` and pass them to `HttpClient::builder_tokio`.
+
 ### Arty
 
 The bundled Arty transport runs directly on Arty and does not require Tokio. Enable the `arty`
@@ -508,6 +512,7 @@ A fake client can:
 [`FakeHandler`][__link58]:
 
 ```rust
+
 // Always return a 200 response.
 let client = HttpClient::new_fake(StatusCode::OK);
 
@@ -719,6 +724,9 @@ fetch = { version = "*", features = ["json", "tokio", "tls", "compression-gzip"]
   TLS feature even when the client permits HTTP.
 
 * `arty` enables the Arty runtime integration, running directly on Arty without Tokio.
+  Combining `arty` with a TLS backend exposes `HttpClient::builder_arty`,
+  `HttpClient::new_arty`, and the `arty` module. The bundled transport requires a TLS backend
+  even when the client permits plain HTTP.
 
 * `json` enables JSON serialization and deserialization. It provides methods such as
   `HttpRequestBuilder::json` and `HttpRequestBuilder::fetch_json`.
@@ -768,7 +776,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbKuSonvi5KAcbL4nGQNgW-SYbVUEz1Ov-j28brCIcHkJcY3dhZIOCZWZldGNoZjAuMjMuMYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMYJtdGVtcGxhdGVkX3VyaWUwLjguMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQboxWyeRjjpNQbEeO8sF282NMb0vZQYBpyN0wb6YgBfBWGf7dhZIOCZWZldGNoZjAuMjMuMYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMYJtdGVtcGxhdGVkX3VyaWUwLjguMQ
  [__link0]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient::put

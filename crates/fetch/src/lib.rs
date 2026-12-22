@@ -100,14 +100,10 @@
 //! }
 //! # }
 //! ```
-#![cfg_attr(
-    any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))),
-    doc = "[`HttpClient::new_tokio`] is for examples and demos. It creates an instance-local memory pool and disables telemetry. Production services should create application-owned dependencies with [`TokioDeps::new`](tokio::TokioDeps::new) and pass them to [`HttpClient::builder_tokio`]."
-)]
-#![cfg_attr(
-    not(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))),
-    doc = "`HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool and disables telemetry. Production services should create application-owned dependencies with `TokioDeps::new` and pass them to `HttpClient::builder_tokio`. Enable `tokio` and `rustls` or `native-tls` to use these APIs."
-)]
+//!
+//! `HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool
+//! and disables telemetry. Production services should create application-owned dependencies with
+//! `TokioDeps::new` and pass them to `HttpClient::builder_tokio`.
 //!
 //! ## Arty
 //!
@@ -848,14 +844,9 @@
 //!   TLS feature even when the client permits HTTP.
 //!
 //! - `arty` enables the Arty runtime integration, running directly on Arty without Tokio.
-#![cfg_attr(
-    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "  Combining `arty` with a TLS backend exposes [`HttpClient::builder_arty`], [`HttpClient::new_arty`], and the [`arty`] module. The bundled transport requires a TLS backend even when the client permits plain HTTP."
-)]
-#![cfg_attr(
-    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "  Combining `arty` with a TLS backend exposes `HttpClient::builder_arty`, `HttpClient::new_arty`, and the `arty` module. The bundled transport requires a TLS backend even when the client permits plain HTTP."
-)]
+//!   Combining `arty` with a TLS backend exposes `HttpClient::builder_arty`,
+//!   `HttpClient::new_arty`, and the `arty` module. The bundled transport requires a TLS backend
+//!   even when the client permits plain HTTP.
 //!
 //! - `json` enables JSON serialization and deserialization. It provides methods such as
 //!   `HttpRequestBuilder::json` and `HttpRequestBuilder::fetch_json`.
