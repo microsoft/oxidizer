@@ -4,7 +4,6 @@
 //! Adversarial request-path coverage for generated and runtime resolution.
 
 use std::fmt::Write as _;
-use std::process::Command;
 
 use http_path_template::{Grammar, PathTemplate};
 use routerama::__rt::{RawResolver, Route};
@@ -46,25 +45,6 @@ fn resolver() -> AdversarialRouteResolver {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn attacker_controlled_paths_remain_bounded_and_non_recursive() {
-    const CHILD_ENV: &str = "ROUTERAMA_ADVERSARIAL_PATH_CHILD";
-    if std::env::var_os(CHILD_ENV).is_none() {
-        let output = Command::new(std::env::current_exe().expect("current test executable is available"))
-            .args([
-                "--exact",
-                "attacker_controlled_paths_remain_bounded_and_non_recursive",
-                "--nocapture",
-            ])
-            .env(CHILD_ENV, "1")
-            .output()
-            .expect("adversarial-path child starts");
-        assert!(
-            output.status.success(),
-            "adversarial-path child failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-
     let resolver = resolver();
 
     let long_segment = "x".repeat(64 * 1024);

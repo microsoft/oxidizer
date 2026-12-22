@@ -5300,8 +5300,10 @@ name = "routerama_build"
 version = "0.3.5"
 dependencies = [
  "criterion",
+ "gungraun",
  "http_path_template",
  "insta",
+ "metabench",
  "prettyplease 0.3.0",
  "proc-macro-crate 3.5.0",
  "proc-macro2",

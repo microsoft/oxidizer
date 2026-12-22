@@ -83,7 +83,7 @@ pub use decode_fields::DecodeFields;
 #[doc(hidden)]
 pub use decoded::{Decoded, parse_borrowed, parse_cow, parse_owned, parse_value};
 #[doc(hidden)]
-pub use encode_fields::EncodeFields;
+pub use encode_fields::{EncodeFields, QuerySchema};
 #[doc(hidden)]
 pub use encoder::Encoder;
 pub use error::Error;

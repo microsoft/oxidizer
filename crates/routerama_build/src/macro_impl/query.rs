@@ -4,18 +4,19 @@
 //! Implementations of the direct query codec derives.
 
 use alloc::borrow::ToOwned as _;
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString as _};
 use alloc::vec::Vec;
 use std::collections::{HashMap, HashSet};
 
-use proc_macro2::{Group, Ident, Span, TokenStream, TokenTree};
+use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::ext::IdentExt as _;
 use syn::spanned::Spanned as _;
 use syn::{
-    Attribute, Data, DeriveInput, Expr, Field, Fields, GenericArgument, GenericParam, Generics, LitStr, PathArguments, Token, Type,
-    parenthesized,
+    Attribute, Data, DeriveInput, Expr, ExprPath, Field, Fields, GenericArgument, GenericParam, Generics, Item, LitStr, Path,
+    PathArguments, QSelf, Token, Type, parenthesized,
 };
 
 use super::resolver::runtime_path;
@@ -125,7 +126,7 @@ fn parse_attrs(attrs: &[Attribute], namespace: &str) -> syn::Result<RawAttrs> {
                 set_flag(&mut result.flatten, meta.path.span(), "flatten")
             } else if meta.path.is_ident("skip") {
                 set_flag(&mut result.skip, meta.path.span(), "skip")
-            } else if namespace == "query" && meta.path.is_ident("deny_unknown_fields") {
+            } else if meta.path.is_ident("deny_unknown_fields") {
                 set_flag(&mut result.deny_unknown_fields, meta.path.span(), "deny_unknown_fields")
             } else if namespace == "query" && meta.path.is_ident("repeated") {
                 Err(meta.error("unsupported query attribute `repeated`; Vec<T> fields are repeated automatically"))
@@ -186,7 +187,7 @@ fn merge_attrs(query: RawAttrs, serde: RawAttrs) -> syn::Result<RawAttrs> {
         default: merge_flag(query.default, serde.default),
         flatten: merge_flag(query.flatten, serde.flatten),
         skip: merge_flag(query.skip, serde.skip),
-        deny_unknown_fields: query.deny_unknown_fields,
+        deny_unknown_fields: merge_flag(query.deny_unknown_fields, serde.deny_unknown_fields),
     })
 }
 
@@ -233,6 +234,7 @@ struct QueryInput<'a> {
     fields: Vec<QueryField<'a>>,
     deny_unknown_fields: bool,
     query_lifetime: Option<syn::Lifetime>,
+    generic_types: HashSet<String>,
 }
 
 impl<'a> QueryInput<'a> {
@@ -311,6 +313,7 @@ impl<'a> QueryInput<'a> {
             fields,
             deny_unknown_fields: container.deny_unknown_fields.is_some(),
             query_lifetime,
+            generic_types,
         })
     }
 }
@@ -459,32 +462,56 @@ fn standard_path(path: &syn::Path, name: &str, generic_types: &HashSet<String>) 
     }
 }
 
-fn parse_value(kind: ValueKind<'_>, runtime: &TokenStream, name: &str) -> TokenStream {
+fn parse_value(
+    kind: ValueKind<'_>,
+    runtime: &TokenStream,
+    name: &str,
+    outer_type: &Type,
+    value_ident: &Ident,
+    pair_offset_ident: &Ident,
+) -> TokenStream {
     match kind {
-        ValueKind::Str => quote! { #runtime::query::parse_borrowed(&value, #name, pair_offset)? },
-        ValueKind::Cow => quote! { #runtime::query::parse_cow(value) },
-        ValueKind::String => quote! { #runtime::query::parse_owned(value) },
-        ValueKind::Other(ty) => quote! { #runtime::query::parse_value::<#ty>(&value, #name, pair_offset)? },
+        ValueKind::Str => quote! { #runtime::query::parse_borrowed(&#value_ident, #name, #pair_offset_ident)? },
+        ValueKind::Cow => quote! { #runtime::query::parse_cow(#value_ident) },
+        ValueKind::String => quote! { #runtime::query::parse_owned(#value_ident) },
+        ValueKind::Other(ty) => {
+            let ty = replace_self_in_type(ty, outer_type);
+            quote! { #runtime::query::parse_value::<#ty>(&#value_ident, #name, #pair_offset_ident)? }
+        }
     }
 }
 
-fn primitive_encoder(ty: &Type) -> Option<Ident> {
+fn primitive_encoder(ty: &Type, generic_types: &HashSet<String>) -> Option<Ident> {
     const PRIMITIVES: &[&str] = &[
         "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
     ];
     let Type::Path(path) = ty else { return None };
-    if path.qself.is_some() || path.path.segments.len() != 1 {
+    if path.qself.is_some() || path.path.leading_colon.is_some() || path.path.segments.len() != 1 {
         return None;
     }
-    let name = path.path.segments[0].ident.to_string();
+    let segment = &path.path.segments[0];
+    if !segment.arguments.is_empty() {
+        return None;
+    }
+    let name = segment.ident.to_string();
+    if generic_types.contains(&name) {
+        return None;
+    }
     PRIMITIVES.contains(&name.as_str()).then(|| format_ident!("pair_{name}"))
 }
 
-fn encode_other(ty: &Type, parameter: &str, encoded_parameter: &str, value: &TokenStream) -> TokenStream {
-    if let Some(method) = primitive_encoder(ty) {
-        quote! { encoder.#method(#parameter, #encoded_parameter, *#value)?; }
+fn encode_other(
+    ty: &Type,
+    generic_types: &HashSet<String>,
+    encoder_ident: &Ident,
+    parameter: &str,
+    encoded_parameter: &str,
+    value: &TokenStream,
+) -> TokenStream {
+    if let Some(method) = primitive_encoder(ty, generic_types) {
+        quote! { #encoder_ident.#method(#parameter, #encoded_parameter, *#value)?; }
     } else {
-        quote! { encoder.pair_display(#parameter, #encoded_parameter, #value)?; }
+        quote! { #encoder_ident.pair_display(#parameter, #encoded_parameter, #value)?; }
     }
 }
 
@@ -527,7 +554,6 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
     let (_, type_generics, _) = original_generics.split_for_impl();
     let outer_type: Type = syn::parse_quote!(#name #type_generics);
     let (mut generated_generics, query_lifetime) = decoding_generics(original_generics, parsed.query_lifetime.as_ref());
-    // #[gamma::skip(call_result.default, reason = "Bound insertion still executes and its result is unit")]
     add_from_query_bounds(&mut generated_generics, &parsed, &runtime, &query_lifetime);
     let (impl_generics, _, generated_where_clause) = generated_generics.split_for_impl();
     let deny_unknown_fields = parsed.deny_unknown_fields;
@@ -540,6 +566,26 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
     let marker = unique_lifetime_marker(&parsed);
     let mut generated_names = identifier_names(input);
     let state_name = unique_generic_ident("__RouteramaQueryState", &mut generated_names);
+    let key_ident = unique_generic_ident("__routerama_key", &mut generated_names);
+    let value_ident = unique_generic_ident("__routerama_value", &mut generated_names);
+    // #[gamma::skip(literal.str_to_xyzzy, reason = "Private hygienic local; unique_generic_ident guarantees uniqueness for any base name")]
+    let pair_offset_ident = unique_generic_ident("__routerama_pair_offset", &mut generated_names);
+    // #[gamma::skip(literal.str_to_xyzzy, reason = "Private hygienic local; unique_generic_ident guarantees uniqueness for any base name")]
+    let limits_ident = unique_generic_ident("__routerama_limits", &mut generated_names);
+    // #[gamma::skip(literal.str_to_xyzzy, reason = "Private hygienic local; unique_generic_ident guarantees uniqueness for any base name")]
+    let end_offset_ident = unique_generic_ident("__routerama_end_offset", &mut generated_names);
+    // #[gamma::skip(literal.str_to_xyzzy, reason = "Private hygienic local; unique_generic_ident guarantees uniqueness for any base name")]
+    let claimant_ident = unique_generic_ident("__routerama_claimant", &mut generated_names);
+    // #[gamma::skip(literal.str_to_xyzzy, reason = "Private hygienic local; unique_generic_ident guarantees uniqueness for any base name")]
+    let repeated_len_ident = unique_generic_ident("__routerama_repeated_len", &mut generated_names);
+    // #[gamma::skip(literal.str_to_xyzzy, reason = "Private hygienic local; unique_generic_ident guarantees uniqueness for any base name")]
+    let parsed_value_ident = unique_generic_ident("__routerama_parsed_value", &mut generated_names);
+    // #[gamma::skip(literal.str_to_xyzzy, reason = "Private hygienic local; unique_generic_ident guarantees uniqueness for any base name")]
+    let element_size_ident = unique_generic_ident("__routerama_element_size", &mut generated_names);
+    // #[gamma::skip(literal.str_to_xyzzy, reason = "Private hygienic local; unique_generic_ident guarantees uniqueness for any base name")]
+    let initial_capacity_ident = unique_generic_ident("__routerama_initial_capacity", &mut generated_names);
+    // #[gamma::skip(literal.str_to_xyzzy, reason = "Private hygienic local; unique_generic_ident guarantees uniqueness for any base name")]
+    let repeated_values_ident = unique_generic_ident("__routerama_values", &mut generated_names);
     let flatten_decoders = parsed
         .fields
         .iter()
@@ -560,7 +606,6 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
             GenericParam::Lifetime(_) => {}
         }
     }
-    // #[gamma::skip(call_result.default, reason = "Generic rewriting still executes and its result is unit")]
     replace_self_in_generics(&mut state_declaration_generics, &outer_type);
     let (_, _, state_where_clause) = state_declaration_generics.split_for_impl();
     let mut state_parameters = state_declaration_generics
@@ -584,7 +629,6 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
             #decoder: #runtime::query::QueryDecoder<#query_lifetime, Output = #ty>
         });
     }
-    // #[gamma::skip(call_result.default, reason = "Generic rewriting still executes and its result is unit")]
     replace_self_in_generics(&mut decoder_generics, &outer_type);
     let (decoder_impl_generics, _, decoder_where) = decoder_generics.split_for_impl();
 
@@ -593,11 +637,17 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
         let ident = field.ident;
         match &field.kind {
             FieldKind::Scalar(_) => {
-                let ty = &field.field.ty;
+                let ty = replace_self_in_type(&field.field.ty, &outer_type);
                 Some(quote! { #ident: ::core::option::Option<#ty> })
             }
-            FieldKind::Optional(_, inner) => Some(quote! { #ident: ::core::option::Option<#inner> }),
-            FieldKind::Repeated(_, inner) => Some(quote! { #ident: #runtime::query::Repeated<#inner> }),
+            FieldKind::Optional(_, inner) => {
+                let inner = replace_self_in_type(inner, &outer_type);
+                Some(quote! { #ident: ::core::option::Option<#inner> })
+            }
+            FieldKind::Repeated(_, inner) => {
+                let inner = replace_self_in_type(inner, &outer_type);
+                Some(quote! { #ident: #runtime::query::Repeated<#inner> })
+            }
             FieldKind::Flatten => {
                 let decoder = flatten_decoder_names[flatten_index];
                 flatten_index += 1;
@@ -612,7 +662,7 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
             FieldKind::Scalar(_) | FieldKind::Optional(_, _) => Some(quote! { #ident: ::core::option::Option::None }),
             FieldKind::Repeated(_, _) => Some(quote! { #ident: #runtime::query::Repeated::new() }),
             FieldKind::Flatten => {
-                let ty = &field.field.ty;
+                let ty = replace_self_in_type(&field.field.ty, &outer_type);
                 Some(quote! { #ident: <#ty as #runtime::query::DecodeFields<#query_lifetime>>::decoder() })
             }
             FieldKind::Skip => None,
@@ -633,43 +683,44 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
             .map(|value| LitStr::new(value, field.field.span()));
         let body = match field.kind {
             FieldKind::Scalar(kind) | FieldKind::Optional(kind, _) => {
-                let parse = parse_value(kind, &runtime, name);
+                let parse = parse_value(kind, &runtime, name, &outer_type, &value_ident, &pair_offset_ident);
                 quote! {
-                    if false #( || #runtime::query::QueryDecoder::claims_field(&self.#flatten_idents, key) )* {
-                        return ::core::result::Result::Err(#runtime::query::Error::ambiguous(pair_offset));
+                    if false #( || #runtime::query::QueryDecoder::claims_field(&self.#flatten_idents, #key_ident) )* {
+                        return ::core::result::Result::Err(#runtime::query::Error::ambiguous(#pair_offset_ident));
                     }
                     if self.#ident.is_some() {
-                        return ::core::result::Result::Err(#runtime::query::Error::duplicate(#name, pair_offset));
+                        return ::core::result::Result::Err(#runtime::query::Error::duplicate(#name, #pair_offset_ident));
                     }
                     self.#ident = ::core::option::Option::Some(#parse);
                 }
             }
             FieldKind::Repeated(kind, inner) => {
-                let parse = parse_value(kind, &runtime, name);
+                let parse = parse_value(kind, &runtime, name, &outer_type, &value_ident, &pair_offset_ident);
+                let inner = replace_self_in_type(inner, &outer_type);
                 quote! {
-                    if false #( || #runtime::query::QueryDecoder::claims_field(&self.#flatten_idents, key) )* {
-                        return ::core::result::Result::Err(#runtime::query::Error::ambiguous(pair_offset));
+                    if false #( || #runtime::query::QueryDecoder::claims_field(&self.#flatten_idents, #key_ident) )* {
+                        return ::core::result::Result::Err(#runtime::query::Error::ambiguous(#pair_offset_ident));
                     }
-                    let repeated_len = self.#ident.len();
+                    let #repeated_len_ident = self.#ident.len();
                     // Generated state starts empty and grows only through this guard.
-                    if repeated_len == limits.max_repeated_values {
-                        return ::core::result::Result::Err(#runtime::query::Error::too_many_values(#name, pair_offset));
+                    if #repeated_len_ident == #limits_ident.max_repeated_values {
+                        return ::core::result::Result::Err(#runtime::query::Error::too_many_values(#name, #pair_offset_ident));
                     }
-                    let value = #parse;
-                    if repeated_len != 0 {
-                        self.#ident.push(value);
+                    let #parsed_value_ident = #parse;
+                    if #repeated_len_ident != 0 {
+                        self.#ident.push(#parsed_value_ident);
                     } else {
-                        let element_size = ::core::mem::size_of::<#inner>();
-                        let initial_capacity = if element_size == 1 {
+                        let #element_size_ident = ::core::mem::size_of::<#inner>();
+                        let #initial_capacity_ident = if #element_size_ident == 1 {
                             8
-                        } else if element_size <= 1024 {
+                        } else if #element_size_ident <= 1024 {
                             4
                         } else {
                             1
                         };
-                        let mut values = #runtime::query::Repeated::with_capacity(initial_capacity);
-                        values.push(value);
-                        self.#ident = values;
+                        let mut #repeated_values_ident = #runtime::query::Repeated::with_capacity(#initial_capacity_ident);
+                        #repeated_values_ident.push(#parsed_value_ident);
+                        self.#ident = #repeated_values_ident;
                     }
                 }
             }
@@ -694,13 +745,13 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
         .map(|(index, field)| {
             let ident = field.ident;
             quote! {
-                if #runtime::query::QueryDecoder::claims_field(&self.#ident, key) {
-                    if __routerama_claimant.is_some() {
+                if #runtime::query::QueryDecoder::claims_field(&self.#ident, #key_ident) {
+                    if #claimant_ident.is_some() {
                         return ::core::result::Result::Err(
-                            #runtime::query::Error::ambiguous(pair_offset),
+                            #runtime::query::Error::ambiguous(#pair_offset_ident),
                         );
                     }
-                    __routerama_claimant = ::core::option::Option::Some(#index);
+                    #claimant_ident = ::core::option::Option::Some(#index);
                 }
             }
         });
@@ -714,10 +765,10 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
             quote! {
                 ::core::option::Option::Some(#index) => #runtime::query::QueryDecoder::decode_field(
                     &mut self.#ident,
-                    key,
-                    value,
-                    pair_offset,
-                    limits,
+                    #key_ident,
+                    #value_ident,
+                    #pair_offset_ident,
+                    #limits_ident,
                 ),
             }
         });
@@ -729,12 +780,12 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
                 quote! { #ident: self.#ident.unwrap_or_default() }
             }
             FieldKind::Scalar(_) => quote! {
-                #ident: self.#ident.ok_or_else(|| #runtime::query::Error::missing(#field_name, end_offset))?
+                #ident: self.#ident.ok_or_else(|| #runtime::query::Error::missing(#field_name, #end_offset_ident))?
             },
             FieldKind::Optional(_, _) | FieldKind::Repeated(_, _) => quote! { #ident: self.#ident },
             FieldKind::Flatten => {
                 quote! {
-                    #ident: #runtime::query::QueryDecoder::finish(self.#ident, end_offset)?
+                    #ident: #runtime::query::QueryDecoder::finish(self.#ident, #end_offset_ident)?
                 }
             }
             FieldKind::Skip => quote! { #ident: ::core::default::Default::default() },
@@ -744,7 +795,7 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics #runtime::query::DecodeFields<#query_lifetime> for #name #type_generics #generated_where_clause {
-            const DENY_UNKNOWN_FIELDS: bool = #deny_unknown_fields
+            const DENY_UNKNOWN_FIELDS: ::core::primitive::bool = #deny_unknown_fields
                 #( || <#flattened_types as #runtime::query::DecodeFields<#query_lifetime>>::DENY_UNKNOWN_FIELDS )*;
 
             fn decoder() -> impl #runtime::query::QueryDecoder<#query_lifetime, Output = Self> {
@@ -759,10 +810,10 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
                 {
                     type Output = #outer_type;
 
-                    fn claims_field(&self, key: &str) -> bool {
-                        match key {
+                    fn claims_field(&self, #key_ident: &::core::primitive::str) -> ::core::primitive::bool {
+                        match #key_ident {
                             #( #claim_arms, )*
-                            _ => false #( || #runtime::query::QueryDecoder::claims_field(&self.#flatten_idents, key) )*,
+                            _ => false #( || #runtime::query::QueryDecoder::claims_field(&self.#flatten_idents, #key_ident) )*,
                         }
                     }
 
@@ -773,18 +824,18 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
                     #[inline(always)]
                     fn decode_field(
                         &mut self,
-                        key: &str,
-                        value: #runtime::query::Decoded<#query_lifetime>,
-                        pair_offset: usize,
-                        limits: #runtime::query::QueryLimits,
-                    ) -> ::core::result::Result<bool, #runtime::query::Error> {
-                        match key {
+                        #key_ident: &::core::primitive::str,
+                        #value_ident: #runtime::query::Decoded<#query_lifetime>,
+                        #pair_offset_ident: ::core::primitive::usize,
+                        #limits_ident: #runtime::query::QueryLimits,
+                    ) -> ::core::result::Result<::core::primitive::bool, #runtime::query::Error> {
+                        match #key_ident {
                             #( #match_arms, )*
                             _ => {
-                                let mut __routerama_claimant: ::core::option::Option<usize> =
+                                let mut #claimant_ident: ::core::option::Option<::core::primitive::usize> =
                                     ::core::option::Option::None;
                                 #( #flatten_claims )*
-                                match __routerama_claimant {
+                                match #claimant_ident {
                                     #( #flatten_dispatch )*
                                     ::core::option::Option::None => ::core::result::Result::Ok(false),
                                     _ => ::core::unreachable!(),
@@ -795,7 +846,7 @@ pub(crate) fn expand_from_query(input: &DeriveInput) -> syn::Result<TokenStream>
 
                     fn finish(
                         self,
-                        end_offset: usize,
+                        #end_offset_ident: ::core::primitive::usize,
                     ) -> ::core::result::Result<Self::Output, #runtime::query::Error> {
                         ::core::result::Result::Ok(#name { #( #finishes, )* })
                     }
@@ -862,7 +913,7 @@ fn identifier_names(input: &DeriveInput) -> HashSet<String> {
 
     impl<'ast> syn::visit::Visit<'ast> for Collector {
         fn visit_ident(&mut self, i: &'ast Ident) {
-            self.names.insert(i.to_string());
+            self.names.insert(i.unraw().to_string());
         }
     }
 
@@ -871,29 +922,70 @@ fn identifier_names(input: &DeriveInput) -> HashSet<String> {
     collector.names
 }
 
-fn replace_self_in_generics(generics: &mut Generics, outer_type: &Type) {
-    let Some(where_clause) = &mut generics.where_clause else {
-        return;
-    };
-    for predicate in &mut where_clause.predicates {
-        let tokens = replace_self_tokens(quote! { #predicate }, &quote! { #outer_type });
-        *predicate = syn::parse2(tokens).expect("replacing `Self` with the derived type preserves a valid where predicate");
+/// Rewrites `Self` references inside syntax copied from the derived struct into
+/// the nested decoder state and its `QueryDecoder` impl.
+///
+/// Inside the outer `DecodeFields` impl, `Self` already refers to the derived
+/// input struct and needs no rewriting. Once field types and generic bounds are
+/// copied onto the generated decoder state struct or its `QueryDecoder` impl,
+/// however, `Self` would rebind to that state struct unless rewritten to
+/// `outer_type`. Nested items (such as `struct` or `impl` blocks inside const
+/// generic expressions) establish their own `Self` scope and are left intact.
+struct SelfReplacer<'a> {
+    outer_type: &'a Type,
+}
+
+impl syn::visit_mut::VisitMut for SelfReplacer<'_> {
+    fn visit_item_mut(&mut self, _i: &mut Item) {}
+
+    fn visit_type_mut(&mut self, i: &mut Type) {
+        if let Type::Path(type_path) = i
+            && type_path.qself.is_none()
+            && type_path.path.leading_colon.is_none()
+            && type_path.path.segments.first().is_some_and(|segment| segment.ident == "Self")
+        {
+            if type_path.path.segments.len() == 1 {
+                *i = self.outer_type.clone();
+                return;
+            }
+            qualify_self_path(&mut type_path.qself, &mut type_path.path, self.outer_type);
+        }
+        syn::visit_mut::visit_type_mut(self, i);
+    }
+
+    fn visit_expr_path_mut(&mut self, i: &mut ExprPath) {
+        if i.qself.is_none()
+            && i.path.leading_colon.is_none()
+            && i.path.segments.first().is_some_and(|segment| segment.ident == "Self")
+            && i.path.segments.len() > 1
+        {
+            qualify_self_path(&mut i.qself, &mut i.path, self.outer_type);
+        }
+        syn::visit_mut::visit_expr_path_mut(self, i);
     }
 }
 
-fn replace_self_tokens(tokens: TokenStream, outer_type: &TokenStream) -> TokenStream {
-    tokens
-        .into_iter()
-        .flat_map(|token| match token {
-            TokenTree::Ident(ident) if ident == "Self" => outer_type.clone(),
-            TokenTree::Group(group) => {
-                let mut replaced = Group::new(group.delimiter(), replace_self_tokens(group.stream(), outer_type));
-                replaced.set_span(group.span());
-                TokenStream::from(TokenTree::Group(replaced))
-            }
-            token => TokenStream::from(token),
-        })
-        .collect()
+fn qualify_self_path(qself: &mut Option<QSelf>, path: &mut Path, outer_type: &Type) {
+    let rest = path.segments.iter().skip(1).cloned().collect();
+    *qself = Some(QSelf {
+        lt_token: Token![<](Span::call_site()),
+        ty: Box::new(outer_type.clone()),
+        position: 0,
+        as_token: None,
+        gt_token: Token![>](Span::call_site()),
+    });
+    path.leading_colon = Some(Token![::](Span::call_site()));
+    path.segments = rest;
+}
+
+fn replace_self_in_type(ty: &Type, outer_type: &Type) -> TokenStream {
+    let mut rewritten = ty.clone();
+    syn::visit_mut::VisitMut::visit_type_mut(&mut SelfReplacer { outer_type }, &mut rewritten);
+    quote! { #rewritten }
+}
+
+fn replace_self_in_generics(generics: &mut Generics, outer_type: &Type) {
+    syn::visit_mut::VisitMut::visit_generics_mut(&mut SelfReplacer { outer_type }, generics);
 }
 
 fn generic_arguments(generics: &Generics) -> Vec<TokenStream> {
@@ -1042,65 +1134,128 @@ pub(crate) fn expand_to_query(input: &DeriveInput) -> syn::Result<TokenStream> {
     let runtime = runtime_path();
     let name = &input.ident;
     let mut generated_generics = input.generics.clone();
-    // #[gamma::skip(call_result.default, reason = "Bound insertion still executes and its result is unit")]
     add_to_query_bounds(&mut generated_generics, &parsed, &runtime);
     let (impl_generics, _, where_clause) = generated_generics.split_for_impl();
     let (_, type_generics, _) = input.generics.split_for_impl();
     let mut generated_names = identifier_names(input);
     let writer = unique_generic_ident("__RouteramaQueryWriter", &mut generated_names);
-    let encoders = parsed.fields.iter().map(|field| {
-        let ident = field.ident;
-        let parameter = &field.name;
-        let encoded_parameter = encode_parameter(parameter);
-        match field.kind {
-            FieldKind::Scalar(ValueKind::Str | ValueKind::Cow | ValueKind::String) => {
-                quote! { encoder.pair_str(#parameter, #encoded_parameter, &self.#ident)?; }
-            }
-            FieldKind::Scalar(ValueKind::Other(ty)) => encode_other(ty, parameter, &encoded_parameter, &quote! { &self.#ident }),
-            FieldKind::Optional(ValueKind::Str | ValueKind::Cow | ValueKind::String, _) => quote! {
-                if let ::core::option::Option::Some(value) = &self.#ident {
-                    encoder.pair_str(#parameter, #encoded_parameter, value)?;
-                }
-            },
-            FieldKind::Optional(ValueKind::Other(ty), _) => {
-                let encode = encode_other(ty, parameter, &encoded_parameter, &quote! { value });
-                quote! {
-                    if let ::core::option::Option::Some(value) = &self.#ident {
-                        #encode
-                    }
-                }
-            }
-            FieldKind::Repeated(ValueKind::Str | ValueKind::Cow | ValueKind::String, _) => quote! {
-                for value in &self.#ident {
-                    encoder.pair_str(#parameter, #encoded_parameter, value)?;
-                }
-            },
-            FieldKind::Repeated(ValueKind::Other(ty), _) => {
-                let encode = encode_other(ty, parameter, &encoded_parameter, &quote! { value });
-                quote! {
-                    for value in &self.#ident {
-                        #encode
-                    }
-                }
-            }
-            FieldKind::Flatten => quote! {
-                #runtime::query::EncodeFields::encode_fields(&self.#ident, encoder)?;
-            },
-            FieldKind::Skip => TokenStream::new(),
+    // #[gamma::skip(literal.str_to_xyzzy, reason = "Private hygienic local; unique_generic_ident guarantees uniqueness for any base name")]
+    let encoder_ident = unique_generic_ident("__routerama_encoder", &mut generated_names);
+    let value_ident = unique_generic_ident("__routerama_value", &mut generated_names);
+
+    let flatten_types = parsed
+        .fields
+        .iter()
+        .filter(|field| matches!(field.kind, FieldKind::Flatten))
+        .map(|field| &field.field.ty)
+        .collect::<Vec<_>>();
+    let mut direct_canonical_names = Vec::new();
+    let mut direct_claim_names = Vec::new();
+    for field in &parsed.fields {
+        if matches!(field.kind, FieldKind::Flatten | FieldKind::Skip) {
+            continue;
         }
-    });
+        let span = field.field.span();
+        let canonical = LitStr::new(&field.name, span);
+        direct_canonical_names.push(canonical.clone());
+        direct_claim_names.push(canonical);
+        direct_claim_names.extend(field.aliases.iter().map(|alias| LitStr::new(alias, span)));
+    }
+
+    let encoders = build_to_query_field_encoders(&parsed, &runtime, &encoder_ident, &value_ident);
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics #runtime::query::EncodeFields for #name #type_generics #where_clause {
+            const SCHEMA: &'static #runtime::query::QuerySchema = &#runtime::query::QuerySchema {
+                direct_canonical: &[#( #direct_canonical_names ),*],
+                direct_claims: &[#( #direct_claim_names ),*],
+                flattened: &[#( <#flatten_types as #runtime::query::EncodeFields>::SCHEMA ),*],
+            };
+
             fn encode_fields<#writer: ::core::fmt::Write>(
                 &self,
-                encoder: &mut #runtime::query::Encoder<'_, #writer>,
+                #encoder_ident: &mut #runtime::query::Encoder<'_, #writer>,
             ) -> ::core::result::Result<(), #runtime::query::Error> {
+                let _ = #encoder_ident;
                 #( #encoders )*
                 ::core::result::Result::Ok(())
             }
         }
     })
+}
+
+fn build_to_query_field_encoders(
+    parsed: &QueryInput<'_>,
+    runtime: &TokenStream,
+    encoder_ident: &Ident,
+    value_ident: &Ident,
+) -> Vec<TokenStream> {
+    parsed
+        .fields
+        .iter()
+        .map(|field| {
+            let ident = field.ident;
+            let parameter = &field.name;
+            let encoded_parameter = encode_parameter(parameter);
+            match field.kind {
+                FieldKind::Scalar(ValueKind::Str | ValueKind::Cow | ValueKind::String) => {
+                    quote! { #encoder_ident.pair_str(#parameter, #encoded_parameter, &self.#ident)?; }
+                }
+                FieldKind::Scalar(ValueKind::Other(ty)) => encode_other(
+                    ty,
+                    &parsed.generic_types,
+                    encoder_ident,
+                    parameter,
+                    &encoded_parameter,
+                    &quote! { &self.#ident },
+                ),
+                FieldKind::Optional(ValueKind::Str | ValueKind::Cow | ValueKind::String, _) => quote! {
+                    if let ::core::option::Option::Some(#value_ident) = &self.#ident {
+                        #encoder_ident.pair_str(#parameter, #encoded_parameter, #value_ident)?;
+                    }
+                },
+                FieldKind::Optional(ValueKind::Other(ty), _) => {
+                    let encode = encode_other(
+                        ty,
+                        &parsed.generic_types,
+                        encoder_ident,
+                        parameter,
+                        &encoded_parameter,
+                        &quote! { #value_ident },
+                    );
+                    quote! {
+                        if let ::core::option::Option::Some(#value_ident) = &self.#ident {
+                            #encode
+                        }
+                    }
+                }
+                FieldKind::Repeated(ValueKind::Str | ValueKind::Cow | ValueKind::String, _) => quote! {
+                    for #value_ident in &self.#ident {
+                        #encoder_ident.pair_str(#parameter, #encoded_parameter, #value_ident)?;
+                    }
+                },
+                FieldKind::Repeated(ValueKind::Other(ty), _) => {
+                    let encode = encode_other(
+                        ty,
+                        &parsed.generic_types,
+                        encoder_ident,
+                        parameter,
+                        &encoded_parameter,
+                        &quote! { #value_ident },
+                    );
+                    quote! {
+                        for #value_ident in &self.#ident {
+                            #encode
+                        }
+                    }
+                }
+                FieldKind::Flatten => quote! {
+                    #runtime::query::EncodeFields::encode_fields(&self.#ident, #encoder_ident)?;
+                },
+                FieldKind::Skip => TokenStream::new(),
+            }
+        })
+        .collect()
 }
 
 fn add_to_query_bounds(generics: &mut Generics, parsed: &QueryInput<'_>, runtime: &TokenStream) {
@@ -1131,8 +1286,6 @@ fn add_to_query_bounds(generics: &mut Generics, parsed: &QueryInput<'_>, runtime
 
 #[cfg(test)]
 mod tests {
-    use alloc::boxed::Box;
-
     use quote::quote;
     use syn::parse_quote;
 
@@ -1149,7 +1302,7 @@ mod tests {
                 value: u32,
             }
         );
-        assert!(parse_attrs(&input.attrs, "serde").unwrap().deny_unknown_fields.is_none());
+        assert!(parse_attrs(&input.attrs, "serde").unwrap().deny_unknown_fields.is_some());
     }
 
     fn input(tokens: TokenStream) -> DeriveInput {
@@ -1209,12 +1362,13 @@ mod tests {
         }))
         .expect("expands")
         .to_string();
-        assert!(expanded.contains("pair_str (\"q\""));
-        assert!(!expanded.contains("\"query\""));
-        assert!(expanded.contains("pair_u32 (\"count\""));
-        assert!(expanded.contains("for value in & self . tags"));
-        assert!(expanded.contains("EncodeFields :: encode_fields"));
-        assert!(!expanded.contains("self . ignored"));
+        let encode_fields = expanded.split_once("fn encode_fields").expect("emits encode_fields").1;
+        assert!(encode_fields.contains("pair_str (\"q\""));
+        assert!(!encode_fields.contains("\"query\""));
+        assert!(encode_fields.contains("pair_u32 (\"count\""));
+        assert!(encode_fields.contains("for __routerama_value in & self . tags"));
+        assert!(encode_fields.contains("EncodeFields :: encode_fields"));
+        assert!(!encode_fields.contains("self . ignored"));
     }
 
     #[test]
@@ -1506,9 +1660,11 @@ mod tests {
         for ty in [
             parse_quote!(&u8),
             parse_quote!(std::primitive::u8),
+            parse_quote!(::u32),
+            parse_quote!(u32<T>),
             parse_quote!(<T as Trait>::Value),
         ] {
-            assert!(primitive_encoder(&ty).is_none());
+            assert!(primitive_encoder(&ty, &generic_types).is_none());
         }
 
         let cow: Type = parse_quote!(Cow<'a, str>);
@@ -1529,7 +1685,7 @@ mod tests {
         assert!(matches!(value_kind(&generic_string, &generic_types), ValueKind::Other(_)));
 
         let qualified_primitive: Type = parse_quote!(u8::Value);
-        assert!(primitive_encoder(&qualified_primitive).is_none());
+        assert!(primitive_encoder(&qualified_primitive, &generic_types).is_none());
         let qualified_self = Type::Path(syn::TypePath {
             attrs: Vec::new(),
             qself: Some(syn::QSelf {
@@ -1541,7 +1697,7 @@ mod tests {
             }),
             path: parse_quote!(u8),
         });
-        assert!(primitive_encoder(&qualified_self).is_none());
+        assert!(primitive_encoder(&qualified_self, &generic_types).is_none());
     }
 
     #[test]
@@ -1616,18 +1772,77 @@ mod tests {
     }
 
     #[test]
-    fn self_replacement_is_recursive_and_limited_to_self() {
+    fn self_replacement_is_recursive_and_scoped_to_derived_impl() {
         fn compact(tokens: &TokenStream) -> String {
             tokens.to_string().split_whitespace().collect()
         }
 
-        let outer = quote!(Outer<T>);
-        let replaced: Type =
-            syn::parse2(replace_self_tokens(quote!((Self, Nested<Self>, Selfish)), &outer)).expect("replacement preserves a valid type");
-        assert_eq!(compact(&quote!(#replaced)), compact(&quote!((Outer<T>, Nested<Outer<T>>, Selfish))));
+        let outer: Type = parse_quote!(Outer<T>);
+        let replaced = replace_self_in_type(
+            &parse_quote!((
+                Self,
+                Nested<Self>,
+                Selfish,
+                Self::Assoc<Self>,
+                <Self as Trait>::Item,
+                [u8; Self::LEN],
+                [u8; <Self as Trait>::CONST],
+                [u8; Self],
+                [u8; ::Self::CONST],
+                [u8; <Foo as Self>::CONST],
+            )),
+            &outer,
+        );
+        assert_eq!(
+            compact(&replaced),
+            compact(&quote!((
+                Outer<T>,
+                Nested<Outer<T>>,
+                Selfish,
+                <Outer<T>>::Assoc<Outer<T>>,
+                <Outer<T> as Trait>::Item,
+                [u8; <Outer<T>>::LEN],
+                [u8; <Outer<T> as Trait>::CONST],
+                [u8; Self],
+                [u8; ::Self::CONST],
+                [u8; <Foo as Self>::CONST],
+            )))
+        );
+
+        let nested_impl_field: Type = parse_quote!(
+            Scalar<
+                {
+                    struct Local;
+                    impl Local {
+                        const N: usize = Self::ONE;
+                    }
+                    Local::N
+                },
+            >
+        );
+        assert_eq!(
+            compact(&replace_self_in_type(&nested_impl_field, &outer)),
+            compact(&quote!(#nested_impl_field))
+        );
+
+        let expanded = expand_from_query(&input(quote! {
+            struct Params<T> {
+                value: Scalar<{
+                    struct Local;
+                    impl Local {
+                        const N: usize = Self::ONE;
+                    }
+                    Local::N
+                }>,
+                #[query(skip)]
+                marker: core::marker::PhantomData<T>,
+            }
+        }))
+        .expect("nested impl Self inside const argument expands without error");
+        assert!(compact(&expanded).contains("constN:usize=Self::ONE;"), "{expanded}");
 
         let item = input(quote! {
-            struct Probe<T>
+            struct Probe<T: Trait<Self>>
             where
                 Self: Trait<(Self, Nested<Self>)>,
             {
@@ -1635,9 +1850,9 @@ mod tests {
             }
         });
         let mut generics = item.generics;
-        replace_self_in_generics(&mut generics, &parse_quote!(Outer<T>));
+        replace_self_in_generics(&mut generics, &outer);
         let expected = input(quote! {
-            struct Expected<T>
+            struct Expected<T: Trait<Outer<T>>>
             where
                 Outer<T>: Trait<(Outer<T>, Nested<Outer<T>>)>,
             {
@@ -1645,9 +1860,7 @@ mod tests {
             }
         })
         .generics;
-        let actual_where = generics.where_clause;
-        let expected_where = expected.where_clause;
-        assert_eq!(compact(&quote!(#actual_where)), compact(&quote!(#expected_where)));
+        assert_eq!(compact(&quote!(#generics)), compact(&quote!(#expected)));
     }
 
     #[test]
@@ -1768,11 +1981,14 @@ mod tests {
     fn value_parsing_emits_each_specialized_path() {
         let runtime = quote!(routerama);
         let other: Type = parse_quote!(u32);
+        let outer: Type = parse_quote!(Query);
+        let value_ident = format_ident!("__routerama_value");
+        let offset_ident = format_ident!("__routerama_pair_offset");
         let outputs = [
-            parse_value(ValueKind::Str, &runtime, "value").to_string(),
-            parse_value(ValueKind::Cow, &runtime, "value").to_string(),
-            parse_value(ValueKind::String, &runtime, "value").to_string(),
-            parse_value(ValueKind::Other(&other), &runtime, "value").to_string(),
+            parse_value(ValueKind::Str, &runtime, "value", &outer, &value_ident, &offset_ident).to_string(),
+            parse_value(ValueKind::Cow, &runtime, "value", &outer, &value_ident, &offset_ident).to_string(),
+            parse_value(ValueKind::String, &runtime, "value", &outer, &value_ident, &offset_ident).to_string(),
+            parse_value(ValueKind::Other(&other), &runtime, "value", &outer, &value_ident, &offset_ident).to_string(),
         ];
         assert!(outputs[0].contains("parse_borrowed"));
         assert!(outputs[1].contains("parse_cow"));
@@ -1813,9 +2029,9 @@ mod tests {
         assert!(decoded.contains("__routerama_q"));
         assert!(decoded.contains("second : __RouteramaFlattenDecoder0"));
         assert!(decoded.contains("third : __RouteramaFlattenDecoder1"));
-        assert!(decoded.contains("claims_field (& self . second , key)"));
-        assert!(decoded.contains("self . second , key , value ,"));
-        assert!(decoded.contains("self . third , key , value ,"));
+        assert!(decoded.contains("claims_field (& self . second , __routerama_key)"));
+        assert!(decoded.contains("self . second , __routerama_key , __routerama_value ,"));
+        assert!(decoded.contains("self . third , __routerama_key , __routerama_value ,"));
 
         let defaults = expand_from_query(&input(quote! {
             struct Defaults {
@@ -1840,5 +2056,71 @@ mod tests {
         .expect("expands")
         .to_string();
         assert!(expanded.contains("__routerama_query_lifetime_"));
+    }
+
+    #[test]
+    fn primitive_encoder_skips_shadowed_generic_type_names() {
+        let u8_type: Type = parse_quote!(u8);
+        assert!(primitive_encoder(&u8_type, &HashSet::new()).is_some());
+        assert!(primitive_encoder(&u8_type, &HashSet::from([String::from("u8")])).is_none());
+    }
+
+    #[test]
+    fn identifier_names_normalizes_raw_identifiers() {
+        let names = identifier_names(&input(quote! {
+            struct RawConst<const r#__routerama_key: usize> {
+                value: u32,
+            }
+        }));
+        assert!(names.contains("__routerama_key"));
+    }
+
+    #[test]
+    fn to_query_emits_const_schema_metadata() {
+        let direct_only = expand_to_query(&input(quote! {
+            struct DirectOnly {
+                #[query(alias = "q")]
+                query: String,
+                #[query(skip)]
+                ignored: u32,
+                tail: u32,
+            }
+        }))
+        .expect("expands direct-only ToQuery")
+        .to_string();
+        assert!(direct_only.contains("direct_canonical : & [\"query\" , \"tail\"]"), "{direct_only}");
+        assert!(
+            direct_only.contains("direct_claims : & [\"query\" , \"q\" , \"tail\"]"),
+            "{direct_only}"
+        );
+        assert!(direct_only.contains("flattened : & []"), "{direct_only}");
+        assert!(!direct_only.contains("\"ignored\""), "{direct_only}");
+
+        let mixed = expand_to_query(&input(quote! {
+            struct Mixed {
+                #[query(alias = "q")]
+                query: String,
+                #[query(skip)]
+                ignored: u32,
+                #[query(flatten)]
+                first: First,
+                #[query(flatten)]
+                second: Second,
+                tail: u32,
+            }
+        }))
+        .expect("expands mixed ToQuery")
+        .to_string();
+        assert!(mixed.contains("direct_canonical : & [\"query\" , \"tail\"]"), "{mixed}");
+        assert!(mixed.contains("direct_claims : & [\"query\" , \"q\" , \"tail\"]"), "{mixed}");
+        assert!(
+            mixed.contains("< First as :: routerama :: query :: EncodeFields > :: SCHEMA"),
+            "{mixed}"
+        );
+        assert!(
+            mixed.contains("< Second as :: routerama :: query :: EncodeFields > :: SCHEMA"),
+            "{mixed}"
+        );
+        assert!(!mixed.contains("\"ignored\""), "{mixed}");
     }
 }
