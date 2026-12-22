@@ -74,6 +74,12 @@ the public API surface. All tests that can be written as integration tests shoul
 
 Chapter rationale: subjective preference.
 
+## Feature requirements on integration test binaries
+
+The `required-features` list of a Cargo integration test binary must exactly match the requirements of all tests in that binary. If some tests have looser requirements, put them in a separate integration test binary.
+
+Chapter rationale: over-constraining `required-features` silently skips feature-independent tests in default-feature and `--no-default-features` runs.
+
 # Isolate the system under test
 
 Prefer controlled in-memory fakes and mocks over real interactions with external components
