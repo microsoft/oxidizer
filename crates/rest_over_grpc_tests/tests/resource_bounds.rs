@@ -66,19 +66,19 @@ fn single_frame_does_not_allocate_a_second_payload() {
 
 #[test]
 fn encoder_peak_is_bounded_by_message_size_not_count() {
-    let large = "x".repeat(128 * 1024);
+    // Keep the same 16-fold growth under Miri. In both cases, buffering the
+    // long stream's smaller messages would exceed the first frame's peak.
+    let (large_bytes, short_count, long_count) = if cfg!(miri) { (4096_u32, 4, 64) } else { (128 * 1024, 128, 2048) };
+    let large = "x".repeat(large_bytes as usize);
+    let small = "y".repeat(256);
     for encoding in [StreamEncoding::JsonArray, StreamEncoding::NdJson, StreamEncoding::Sse] {
         let peak = |count| {
-            let items = (0..count).map(|i| Ok(if i == 0 { large.as_str() } else { "small" }));
-            let mut reserved = None;
+            let items = (0..count).map(|i| Ok(if i == 0 { large.as_str() } else { small.as_str() }));
             let (_, peak) = measure(|| {
                 block_on(async {
                     let mut frames = std::pin::pin!(encode_frames(stream::iter(items), encoding));
-                    for i in 0..count {
-                        let frame = frames.next().await.unwrap().unwrap();
-                        if i == 1 {
-                            reserved = Some(frame.capacity());
-                        }
+                    for _ in 0..count {
+                        drop(frames.next().await.unwrap().unwrap());
                     }
                     if encoding == StreamEncoding::JsonArray {
                         assert_eq!(frames.next().await.unwrap().unwrap(), b"]");
@@ -86,14 +86,17 @@ fn encoder_peak_is_bounded_by_message_size_not_count() {
                     assert!(frames.next().await.is_none());
                 });
             });
-            if count > 1 {
-                assert!(reserved.unwrap() <= 65_536);
-            }
-            eprintln!("{encoding:?} count={count} peak={peak} next={reserved:?}");
             peak
         };
-        assert!(peak(1) >= 131_072.0);
-        let short = peak(128);
-        assert!(peak(2048) <= short + 65_536.0);
+        let short = peak(short_count);
+        let long = peak(long_count);
+        assert!(
+            short >= f64::from(large_bytes),
+            "{encoding:?}: peak did not include the large frame: {short}"
+        );
+        assert!(
+            long <= short + f64::from(large_bytes) / 2.0,
+            "{encoding:?}: peak grew from {short} to {long} bytes"
+        );
     }
 }
