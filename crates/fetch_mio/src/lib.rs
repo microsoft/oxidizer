@@ -64,15 +64,11 @@
 //! [`RequestFilter::Https`]: https://docs.rs/fetch_options/latest/fetch_options/enum.RequestFilter.html#variant.Https
 //! [`fetch_mio_http_loopback` example]: https://github.com/microsoft/oxidizer/blob/main/crates/fetch_mio/examples/fetch_mio_http_loopback.rs
 
-extern crate self as fetch_mio;
-
 mod connector;
 mod error;
 mod stream;
-#[cfg(any(test, feature = "private-test-util"))]
-#[cfg_attr(coverage_nightly, coverage(off))]
-#[doc(hidden)]
-pub mod testing;
+#[cfg(test)]
+mod testing;
 
 #[cfg(feature = "private-test-util")]
 #[doc(hidden)]

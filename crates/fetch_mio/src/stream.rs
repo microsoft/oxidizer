@@ -2,13 +2,6 @@
 // Licensed under the MIT License.
 
 #![cfg_attr(
-    all(test, feature = "private-test-util"),
-    expect(
-        clippy::allow_attributes,
-        reason = "stream source is also compiled by harness-free benchmarks with different test-import lints"
-    )
-)]
-#![cfg_attr(
     not(feature = "private-test-util"),
     expect(
         unreachable_pub,
@@ -355,16 +348,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::task::{Wake, Waker};
 
-    #[cfg(feature = "private-test-util")]
-    #[allow(
-        unused_imports,
-        reason = "harness-free benchmarks lint the reused stream source without retaining test function bodies"
-    )]
-    use fetch_mio::testing::manual_driver;
     use hyper::rt::ReadBuf;
 
     use super::*;
-    #[cfg(not(feature = "private-test-util"))]
     use crate::testing::manual_driver;
 
     #[test]
@@ -662,7 +648,7 @@ mod tests {
 
     #[test]
     fn dropping_pending_stream_cleans_up_io_and_waiter() {
-        let io = ScriptedIo::new(vec![], vec![]);
+        let io = ScriptedIo::new(vec![ReadStep::WouldBlock], vec![]);
         let drops = Arc::clone(&io.drops);
         let waiter = Arc::new(CountingWake::default());
         let mut core = StreamCore::new(io);
@@ -849,7 +835,7 @@ mod tests {
     unsafe impl StreamIo for ScriptedIo {
         fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
             self.read_calls.fetch_add(1, Ordering::Relaxed);
-            let step = self.reads.lock().unwrap().pop_front().unwrap_or(ReadStep::WouldBlock);
+            let step = self.reads.lock().unwrap().pop_front().expect("unexpected extra scripted read");
             match step {
                 ReadStep::Data(data) => {
                     let length = data.len().min(buffer.len());
@@ -892,7 +878,7 @@ mod tests {
 
     impl ScriptedIo {
         fn next_write(&self) -> io::Result<usize> {
-            let step = self.writes.lock().unwrap().pop_front().unwrap_or(WriteStep::WouldBlock);
+            let step = self.writes.lock().unwrap().pop_front().expect("unexpected extra scripted write");
             match step {
                 WriteStep::Count(length) => Ok(length),
                 WriteStep::WouldBlock => Err(io::ErrorKind::WouldBlock.into()),
