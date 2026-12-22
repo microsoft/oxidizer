@@ -340,6 +340,7 @@ impl Enrichable for BackendError {
 impl ErrorExt for BackendError {
     fn message(&self) -> String {
         match &self.kind {
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "BackendError::other always constructs OhnoCore with a source error, so the Source::None fallback label is unreachable and makes no observable difference.")]
             BackendErrorKind::Other(error) => error.format_message("BackendError", None),
             BackendErrorKind::MissingDefaultBackend(error) => error.to_string(),
             BackendErrorKind::MissingRustlsCryptoProvider(error) => error.to_string(),
@@ -366,9 +367,97 @@ fn disabled_backtrace() -> &'static std::backtrace::Backtrace {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     static_assertions::assert_impl_all!(BackendError: From<std::convert::Infallible>);
+
+    /// Rejects formatting after a configured byte budget.
+    struct FailingWriter {
+        remaining_bytes: usize,
+    }
+
+    impl fmt::Write for FailingWriter {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            if s.len() > self.remaining_bytes {
+                return Err(fmt::Error);
+            }
+
+            self.remaining_bytes -= s.len();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn backend_error_display_propagates_primary_message_write_failure() {
+        let error = BackendError::from(MissingDefaultBackend);
+        let mut writer = FailingWriter { remaining_bytes: 0 };
+
+        assert!(write!(&mut writer, "{error}").is_err());
+    }
+
+    #[test]
+    fn backend_error_display_propagates_enrichment_write_failure() {
+        let mut error = BackendError::from(MissingDefaultBackend);
+        let primary_message_length = error.to_string().len();
+        error.add_enrichment(EnrichmentEntry::new("extra context", file!(), line!()));
+        let mut writer = FailingWriter {
+            remaining_bytes: primary_message_length,
+        };
+
+        assert!(write!(&mut writer, "{error}").is_err());
+    }
+
+    #[test]
+    fn backend_error_other_display_includes_added_enrichment() {
+        let mut error = BackendError::other("generic error");
+        error.add_enrichment(EnrichmentEntry::new("extra context", file!(), line!()));
+
+        assert!(error.to_string().contains("extra context"));
+    }
+
+    #[test]
+    fn recoverable_backend_error_display_includes_added_enrichment() {
+        let mut error = BackendError::from(MissingDefaultBackend);
+        error.add_enrichment(EnrichmentEntry::new("extra context", file!(), line!()));
+
+        assert!(error.to_string().contains("extra context"));
+    }
+
+    #[test]
+    fn backend_error_other_message_preserves_source_message() {
+        let error = BackendError::other("generic error");
+
+        assert_eq!(error.message(), "generic error");
+    }
+
+    #[test]
+    fn missing_default_backend_message_matches_display() {
+        let error = BackendError::from(MissingDefaultBackend);
+        let display = error.to_string();
+
+        assert!(!display.is_empty());
+        assert_eq!(error.message(), display);
+    }
+
+    #[test]
+    fn missing_rustls_crypto_provider_message_matches_display() {
+        let error = BackendError::from(MissingRustlsCryptoProvider);
+        let display = error.to_string();
+
+        assert!(!display.is_empty());
+        assert_eq!(error.message(), display);
+    }
+
+    #[test]
+    fn missing_rustls_server_verifier_message_matches_display() {
+        let error = BackendError::from(MissingRustlsServerVerifier);
+        let display = error.to_string();
+
+        assert!(!display.is_empty());
+        assert_eq!(error.message(), display);
+    }
 
     #[test]
     fn backend_error_predicates_only_match_their_classification() {
