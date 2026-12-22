@@ -39,9 +39,7 @@ thread_local! {
 const COMMANDS_PER_CYCLE: usize = if cfg!(miri) { 8 } else { 256 };
 
 /// The most tasks that a worker takes from its thread pool in one request phase.
-// Keep job batches small under Miri, as with command batches, so each batch-boundary
-// test covers full and overflow cycles without interpreting hundreds of tasks.
-const JOBS_PER_CYCLE: usize = if cfg!(miri) { 8 } else { 256 };
+const JOBS_PER_CYCLE: usize = 256;
 
 fn resolve_task_panic(panic: arty_executor::TaskPanicPayload) -> (arty_executor::PanicAction, arty_executor::TaskPanicPayload) {
     LocalWorker::on_panic(panic)
