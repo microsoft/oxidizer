@@ -66,6 +66,7 @@ pub(crate) fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> 
                 Err(error) => Err(error),
             }
         }
+        // Ref: crates/fetch/TODO.md, "Fallback rustls verifier provider alignment".
         Err(error) if backend_needs_rustls_verifier(&error) => configure_rustls_defaults(builder).build_backend(tls),
         Err(error) => Err(error),
     };

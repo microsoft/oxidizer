@@ -596,6 +596,6 @@ mod tests {
     fn native_tls_connector_converts_to_backend_payload() {
         let backend: NativeTlsBackend = ::native_tls::TlsConnector::new().unwrap().into();
         assert!(backend.server_name_overrides.is_empty());
-        assert!(!format!("{:?}", backend.connector()).is_empty());
+        assert!(std::ptr::eq(backend.connector(), &raw const backend.connector));
     }
 }
