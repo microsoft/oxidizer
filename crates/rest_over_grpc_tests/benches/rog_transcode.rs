@@ -47,6 +47,12 @@ fn empty_request() -> http::Request<Full<Bytes>> {
     http::Request::new(Full::new(Bytes::new()))
 }
 
+fn report_future_sizes(case: &str, service: &impl Transcode) {
+    let direct = size_of_val(&service.transcode("GET", "/", HeaderMap::new(), b""));
+    let adapted = size_of_val(&serve_http(empty_request(), service));
+    eprintln!("{CONSTRUCT}/{case} future sizes: transcode={direct} bytes, serve_http={adapted} bytes");
+}
+
 #[metabench::benchmark(DIRECT, CONSTRUCT, "transcode")]
 #[bench::custom((custom(), HeaderMap::new()))]
 #[bench::bridged((bridged(), HeaderMap::new()))]
@@ -311,6 +317,8 @@ fn verify() {
 
 fn criterion_benchmarks(c: &mut Criterion) {
     verify();
+    report_future_sizes("custom", &custom());
+    report_future_sizes("bridged", &bridged());
     let mut construct = c.benchmark_group(CONSTRUCT);
     construct.bench_function(BenchmarkId::new(DIRECT.benchmark_name(), "custom"), |b| {
         b.iter_batched(|| (custom(), HeaderMap::new()), construct_direct, BatchSize::SmallInput);

@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Per-request memory bounds for the generated dispatch and HTTP paths.
+//! Per-request memory bounds for HTTP bodies and streaming responses.
 
 // Windows Miri fails in System's aligned deallocation during test harness teardown
 // with alloc_tracker installed. Native Windows and Linux Miri retain these allocation checks.
@@ -13,15 +13,12 @@ use alloc_tracker::{Allocator, Session};
 use bytes::Bytes;
 use futures::executor::block_on;
 use futures::{StreamExt as _, stream};
-use http::{HeaderMap, Request, StatusCode};
+use http::{Request, StatusCode};
 use http_body::Frame;
 use http_body_util::{Full, StreamBody};
 use rest_over_grpc::codegen_helpers::encode_frames;
-use rest_over_grpc::serving::{DEFAULT_MAX_BODY_BYTES, serve_http, serve_http_fn};
-use rest_over_grpc::transcoding::{HttpResponse, StreamEncoding, Transcode};
-use rest_over_grpc_tests::custom::{InMemoryLibrary, Transcoder};
-use rest_over_grpc_tests::tonic_bridge::greeter::__rest_over_grpc_bridge_Greeter::GreeterRestBridge;
-use rest_over_grpc_tests::tonic_bridge::{self, GreeterService};
+use rest_over_grpc::serving::{DEFAULT_MAX_BODY_BYTES, serve_http_fn};
+use rest_over_grpc::transcoding::{HttpResponse, StreamEncoding};
 
 #[global_allocator]
 static ALLOCATOR: Allocator<std::alloc::System> = Allocator::system();
@@ -99,18 +96,4 @@ fn encoder_peak_is_bounded_by_message_size_not_count() {
         let short = peak(128);
         assert!(peak(2048) <= short + 65_536.0);
     }
-}
-
-#[test]
-#[ignore = "future layout depends on the compiler and target; run manually on a consistent toolchain"]
-fn dispatch_future_layout() {
-    fn check(service: &impl Transcode) {
-        let direct = size_of_val(&service.transcode("GET", "/", HeaderMap::new(), b""));
-        let adapted = size_of_val(&serve_http(Request::new(Full::new(Bytes::new())), service));
-        assert!(direct <= 2048 && adapted <= 4096, "direct={direct}, adapted={adapted}");
-    }
-    check(&tonic_bridge::Transcoder::new(GreeterRestBridge::externally_authenticated(
-        GreeterService,
-    )));
-    check(&Transcoder::new(InMemoryLibrary));
 }

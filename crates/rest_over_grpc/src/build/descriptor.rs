@@ -225,12 +225,14 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFi
     // Lists are not query paths. Walk their subtrees only after all queryable
     // messages have IDs, since an element type can also be a singular field.
     for element in list_elements {
+        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "default_after still queues the list element; its ID is unused")]
         enqueue_message(element, &mut ids, &mut messages);
     }
     while let Some(message) = messages.pop_front() {
         validate_field_names(rpc, &message, false)?;
         for field in message.fields() {
             if let Kind::Message(child) = field.kind() {
+                // #[gamma::skip(call_result.default, tag = "equivalent", reason = "default_after still queues the child; its ID is unused outside query paths")]
                 enqueue_message(child, &mut ids, &mut messages);
             }
         }
