@@ -153,6 +153,10 @@ name = "build_api"
 required-features = ["build", "build-openapi"]
 
 [[test]]
+name = "compile_fds"
+required-features = ["build"]
+
+[[test]]
 name = "descriptor_building"
 required-features = ["build", "build-openapi"]
 

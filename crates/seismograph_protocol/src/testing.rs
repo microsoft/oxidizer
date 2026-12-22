@@ -731,6 +731,7 @@ mod unix_native_security_tests {
         let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
         // SAFETY: the terminated path is valid for the fixture.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        secure_file(&fifo);
         let Err(Error::Registry { path, source }) = MonitorDescriptor::read_file(&io, &fifo) else {
             panic!("a descriptor FIFO must be rejected as a file type error");
         };
