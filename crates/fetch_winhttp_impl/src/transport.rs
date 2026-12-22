@@ -197,7 +197,7 @@ mod tests {
     use crate::context::RequestContext;
     use crate::error::{WinHttpError, WinHttpOperation};
     use crate::handle::ConnectHandle;
-    use crate::mocks::{ContextRegistry, closing, complete, complete_request_error, context_pointer, drive, installed_context_value};
+    use crate::mocks::{ContextRegistry, closing, complete, complete_request_error, drive, installed_context_value};
     use crate::operation::ContextPool;
     use crate::session::SESSION_OPTIONS_WITHOUT_KEEP_ALIVE;
 
@@ -211,6 +211,42 @@ mod tests {
     assert_not_impl_any!(TransportInputs: UnwindSafe, RefUnwindSafe);
     assert_impl_all!(ContextPool: Send, Sync, std::fmt::Debug, UnwindSafe, RefUnwindSafe);
     assert_impl_all!(plurality::Box<RequestContext>: Send, Sync);
+
+    /// Owns one failed-request context, registry, counters, and transport.
+    ///
+    /// Keeping these values together prevents callback lookup and teardown
+    /// from accidentally pairing records from different mock life cycles.
+    struct FailedRequestFixture {
+        /// Captures the numeric address installed by the failed request.
+        context: Arc<AtomicUsize>,
+        /// Counts handle closures across request and final teardown.
+        closes: Arc<AtomicUsize>,
+        /// Resolves the captured address to the request's retained context.
+        registry: ContextRegistry,
+        /// Runs the failed request and owns its session until fixture teardown.
+        transport: WinHttpTransport,
+    }
+
+    impl FailedRequestFixture {
+        /// Builds a failed-request transport and all values that observe it.
+        fn new(
+            inputs: TransportInputs,
+            bindings: impl FnOnce(&Arc<AtomicUsize>, Arc<AtomicUsize>, &ContextRegistry) -> MockBindings,
+        ) -> Self {
+            let context = Arc::new(AtomicUsize::new(0));
+            let closes = Arc::new(AtomicUsize::new(0));
+            let registry = ContextRegistry::new();
+            let bindings = bindings(&context, Arc::clone(&closes), &registry);
+            let transport = WinHttpTransport::new(inputs, BindingsFacade::mock_with_registry(Arc::new(bindings), registry.clone()));
+
+            Self {
+                context,
+                closes,
+                registry,
+                transport,
+            }
+        }
+    }
 
     #[test]
     fn failed_transport_returns_fresh_never_recoverable_errors_with_requests() {
@@ -328,7 +364,7 @@ mod tests {
         // context only through that guard, sharedly; and the pointer is not
         // used again.
         unsafe {
-            closing(&registry, context_pointer(&registry, context.load(Ordering::SeqCst)));
+            closing(&registry, registry.context_pointer(context.load(Ordering::SeqCst)));
         }
         drop(transport);
 
@@ -338,14 +374,9 @@ mod tests {
     #[test]
     fn polled_non_cloneable_body_error_omits_request_and_emits_telemetry_once() {
         let (sink, processor) = test_emitter(TEST_ID);
-        let context = Arc::new(AtomicUsize::new(0));
-        let closes = Arc::new(AtomicUsize::new(0));
-        let registry = ContextRegistry::new();
-        let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Body, 0, &registry);
-        let transport = WinHttpTransport::new(
-            inputs(sink),
-            BindingsFacade::mock_with_registry(Arc::new(bindings), registry.clone()),
-        );
+        let fixture = FailedRequestFixture::new(inputs(sink), |context, closes, registry| {
+            upload_failure_bindings(context, closes, UploadFailure::Body, 0, registry)
+        });
         let body_builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock());
         let body_error = HttpError::unavailable("upload stream failed").with_request(request("https://unrelated.example/attached-by-body"));
         let body = body_builder.stream(futures::stream::iter([Err::<BytesView, _>(body_error)]));
@@ -359,7 +390,7 @@ mod tests {
             .headers_mut()
             .insert("x-original", http::HeaderValue::from_static("preserved"));
 
-        let mut error = drive(transport.execute(input)).unwrap_err();
+        let mut error = drive(fixture.transport.execute(input)).unwrap_err();
 
         assert_eq!(error.label(), "unavailable");
         assert_eq!(error.recovery(), RecoveryInfo::unavailable());
@@ -373,20 +404,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["fetch.winhttp.request.accepted", "fetch.winhttp.request.error"]
         );
-        finish_failed_request(transport, &registry, &context, &closes);
+        finish_failed_request(fixture);
     }
 
     #[test]
     fn send_failure_attaches_untouched_non_cloneable_streaming_request() {
         let (sink, processor) = test_emitter(TEST_ID);
-        let context = Arc::new(AtomicUsize::new(0));
-        let closes = Arc::new(AtomicUsize::new(0));
-        let registry = ContextRegistry::new();
-        let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Send, 0, &registry);
-        let transport = WinHttpTransport::new(
-            inputs(sink),
-            BindingsFacade::mock_with_registry(Arc::new(bindings), registry.clone()),
-        );
+        let fixture = FailedRequestFixture::new(inputs(sink), |context, closes, registry| {
+            upload_failure_bindings(context, closes, UploadFailure::Send, 0, registry)
+        });
         let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
         let body_builder = HttpBodyBuilder::new(memory.clone(), &clock());
         let body = body_builder.stream(futures::stream::iter([Ok(BytesView::copied_from_slice(b"streaming", &memory))]));
@@ -401,7 +427,7 @@ mod tests {
             .insert("x-original", http::HeaderValue::from_static("preserved"));
         input.extensions_mut().insert(42_u32);
 
-        let mut error = drive(transport.execute(input)).unwrap_err();
+        let mut error = drive(fixture.transport.execute(input)).unwrap_err();
 
         assert_eq!(error.recovery(), RecoveryInfo::retry());
         let attached = error.take_request().unwrap();
@@ -423,20 +449,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["fetch.winhttp.request.accepted", "fetch.winhttp.request.error"]
         );
-        finish_failed_request(transport, &registry, &context, &closes);
+        finish_failed_request(fixture);
     }
 
     #[test]
     fn write_failure_attaches_replayable_body_from_original_clone() {
         let (sink, processor) = test_emitter(TEST_ID);
-        let context = Arc::new(AtomicUsize::new(0));
-        let closes = Arc::new(AtomicUsize::new(0));
-        let registry = ContextRegistry::new();
-        let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Write, 10, &registry);
-        let transport = WinHttpTransport::new(
-            inputs(sink),
-            BindingsFacade::mock_with_registry(Arc::new(bindings), registry.clone()),
-        );
+        let fixture = FailedRequestFixture::new(inputs(sink), |context, closes, registry| {
+            upload_failure_bindings(context, closes, UploadFailure::Write, 10, registry)
+        });
         let body_builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock());
         let mut input = http::Request::builder()
             .method(http::Method::POST)
@@ -449,7 +470,7 @@ mod tests {
             .insert("x-original", http::HeaderValue::from_static("preserved"));
         input.extensions_mut().insert(42_u32);
 
-        let mut error = drive(transport.execute(input)).unwrap_err();
+        let mut error = drive(fixture.transport.execute(input)).unwrap_err();
 
         assert_eq!(error.recovery(), RecoveryInfo::retry());
         let attached = error.take_request().unwrap();
@@ -471,23 +492,18 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["fetch.winhttp.request.accepted", "fetch.winhttp.request.error"]
         );
-        finish_failed_request(transport, &registry, &context, &closes);
+        finish_failed_request(fixture);
     }
 
     #[test]
     fn cold_connect_failure_emits_log_only_attribution() {
         let (sink, processor) = test_emitter(TEST_ID);
         let control = ClockControl::new();
-        let context = Arc::new(AtomicUsize::new(0));
-        let closes = Arc::new(AtomicUsize::new(0));
-        let registry = ContextRegistry::new();
-        let bindings = cold_connect_failure_bindings(&context, Arc::clone(&closes), control.clone(), &registry);
-        let transport = WinHttpTransport::new(
-            inputs_with_clock(sink, control.to_clock()),
-            BindingsFacade::mock_with_registry(Arc::new(bindings), registry.clone()),
-        );
+        let fixture = FailedRequestFixture::new(inputs_with_clock(sink, control.to_clock()), |context, closes, registry| {
+            cold_connect_failure_bindings(context, closes, control.clone(), registry)
+        });
 
-        let mut error = drive(transport.execute(request("https://example.com/"))).unwrap_err();
+        let mut error = drive(fixture.transport.execute(request("https://example.com/"))).unwrap_err();
 
         assert_eq!(error.label(), "connect");
         assert!(error.take_request().is_some());
@@ -511,7 +527,7 @@ mod tests {
                     .metric(),
             ]
         );
-        finish_failed_request(transport, &registry, &context, &closes);
+        finish_failed_request(fixture);
     }
 
     /// Reclaims the context of a request that failed and asserts the teardown.
@@ -520,13 +536,8 @@ mod tests {
     /// handle; the connect handle and the session are released only when
     /// `HANDLE_CLOSING` reclaims the context, and the session's own handle
     /// closes when the last transport reference goes away.
-    fn finish_failed_request(
-        transport: WinHttpTransport,
-        registry: &ContextRegistry,
-        context: &Arc<AtomicUsize>,
-        closes: &Arc<AtomicUsize>,
-    ) {
-        assert_eq!(closes.load(Ordering::SeqCst), 1);
+    fn finish_failed_request(fixture: FailedRequestFixture) {
+        assert_eq!(fixture.closes.load(Ordering::SeqCst), 1);
 
         // SAFETY: closing requires an installed, not-yet-reclaimed context, no
         // overlapping notification, no outstanding exclusive borrow, and no
@@ -537,11 +548,14 @@ mod tests {
         // raises none of its own; the transport reaches the context only
         // through that guard, sharedly; and the pointer is not used again.
         unsafe {
-            closing(registry, context_pointer(registry, context.load(Ordering::SeqCst)));
+            closing(
+                &fixture.registry,
+                fixture.registry.context_pointer(fixture.context.load(Ordering::SeqCst)),
+            );
         }
-        drop(transport);
+        drop(fixture.transport);
 
-        assert_eq!(closes.load(Ordering::SeqCst), 3);
+        assert_eq!(fixture.closes.load(Ordering::SeqCst), 3);
     }
 
     #[test]
@@ -677,7 +691,7 @@ mod tests {
             let registry = registry.clone();
             move |_, _, total_len, context| {
                 assert_eq!(total_len, 0);
-                let context = context_pointer(&registry, context);
+                let context = registry.context_pointer(context);
                 // SAFETY: complete requires an installed, not-yet-reclaimed
                 // context, a payload matching the notification, no overlapping
                 // notification, no outstanding exclusive borrow, and no use of the
@@ -752,7 +766,7 @@ mod tests {
                 unsafe {
                     complete(
                         &registry,
-                        context_pointer(&registry, context),
+                        registry.context_pointer(context),
                         WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
                         std::ptr::null_mut(),
                         0,
@@ -772,7 +786,7 @@ mod tests {
                 unsafe {
                     complete(
                         &registry,
-                        context_pointer(&registry, receive_context.load(Ordering::SeqCst)),
+                        registry.context_pointer(receive_context.load(Ordering::SeqCst)),
                         WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
                         std::ptr::null_mut(),
                         0,
@@ -867,7 +881,7 @@ mod tests {
                 unsafe {
                     complete(
                         &registry,
-                        context_pointer(&registry, context),
+                        registry.context_pointer(context),
                         WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
                         std::ptr::null_mut(),
                         0,

@@ -476,7 +476,10 @@ mod tests {
 
     #[test]
     fn final_chunk_rejects_a_one_byte_callback_as_invalid_status_information() {
-        let (mut guard, context, contexts, session, closes, registry) = installed();
+        let mut fixture = installed();
+        let guard = &mut fixture.guard;
+        let context = fixture.context;
+        let registry = &fixture.registry;
         let address = context.addr();
         let mut bindings = MockBindings::new();
         bindings.expect_write_data().once().returning({
@@ -484,7 +487,7 @@ mod tests {
             move |_, buffer, len| {
                 assert!(buffer.is_none());
                 assert_eq!(len, 0);
-                let context = crate::mocks::context_pointer(&registry, address);
+                let context = registry.context_pointer(address);
                 let mut written = 1_u32;
                 // SAFETY: the installed context owns one armed write. The DWORD
                 // stays initialized and readable for this synchronous callback.
@@ -501,18 +504,25 @@ mod tests {
             }
         });
         let memory = crate::testing::MEMORY.clone().into();
-        let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)), &memory);
+        let mut writer = WinHttpBodyWriter::new(
+            guard,
+            BindingsFacade::mock_with_registry(Arc::new(bindings), registry.clone()),
+            &memory,
+        );
         let error = crate::mocks::drive(writer.end_automatic_chunking()).unwrap_err();
         assert!(error.to_string().contains("invalid status information"), "{error}");
         assert!(!error.to_string().contains("reported 1 bytes"), "{error}");
         // SAFETY: the write completed, the guard borrow ended, and this is
         // the sole final callback for the installed context.
-        unsafe { finish(&registry, guard, context, &contexts, session, &closes) };
+        unsafe { finish(fixture) };
     }
 
     #[test]
     fn final_chunk_write_omits_buffer_and_submits_exactly_zero_bytes() {
-        let (mut guard, context, contexts, session, closes, registry) = installed();
+        let mut fixture = installed();
+        let guard = &mut fixture.guard;
+        let context = fixture.context;
+        let registry = &fixture.registry;
         let address = context.addr();
         let mut bindings = MockBindings::new();
         bindings.expect_write_data().times(2).returning({
@@ -520,7 +530,7 @@ mod tests {
             move |_, buffer, len| {
                 assert!(buffer.is_none());
                 assert_eq!(len, 0);
-                let context = crate::mocks::context_pointer(&registry, address);
+                let context = registry.context_pointer(address);
                 let mut written = 0_u32;
                 // SAFETY: this installed context has exactly one armed write;
                 // the DWORD payload stays live through the synchronous callback.
@@ -537,19 +547,26 @@ mod tests {
             }
         });
         let memory = crate::testing::MEMORY.clone().into();
-        let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)), &memory);
+        let mut writer = WinHttpBodyWriter::new(
+            guard,
+            BindingsFacade::mock_with_registry(Arc::new(bindings), registry.clone()),
+            &memory,
+        );
         for _ in 0..2 {
             crate::mocks::drive(writer.end_automatic_chunking()).unwrap();
         }
         // SAFETY: both sequential writes completed and this is the only
         // final callback; the writer's mutable guard borrow has ended.
-        unsafe { finish(&registry, guard, context, &contexts, session, &closes) };
+        unsafe { finish(fixture) };
     }
 
     #[test]
     fn disconnected_writes_return_specific_protocol_diagnostics() {
         for final_write in [false, true] {
-            let (mut guard, context, contexts, session, closes, registry) = installed();
+            let mut fixture = installed();
+            let guard = &mut fixture.guard;
+            let context = fixture.context;
+            let registry = &fixture.registry;
             let address = context.addr();
             let mut bindings = MockBindings::new();
             bindings.expect_write_data().once().returning({
@@ -562,7 +579,7 @@ mod tests {
                         assert!(buffer.is_some());
                         assert_eq!(len, 4);
                     }
-                    let context = crate::mocks::context_pointer(&registry, address);
+                    let context = registry.context_pointer(address);
                     // SAFETY: installed retains the context until finish below.
                     // This synchronous fake owns the only outstanding submission.
                     let active = unsafe { &*context }.take_kind(crate::context::OperationKind::Write).unwrap();
@@ -571,7 +588,11 @@ mod tests {
                 }
             });
             let memory = crate::testing::MEMORY.clone().into();
-            let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)), &memory);
+            let mut writer = WinHttpBodyWriter::new(
+                guard,
+                BindingsFacade::mock_with_registry(Arc::new(bindings), registry.clone()),
+                &memory,
+            );
             let error = if final_write {
                 crate::mocks::drive(writer.end_automatic_chunking()).unwrap_err()
             } else {
@@ -585,7 +606,7 @@ mod tests {
             assert!(error.to_string().contains(expected), "{error}");
             // SAFETY: no submission or callback is live, and this is the sole
             // final notification for the context returned by installed.
-            unsafe { finish(&registry, guard, context, &contexts, session, &closes) };
+            unsafe { finish(fixture) };
         }
     }
 
@@ -829,13 +850,14 @@ mod tests {
         // `bytesbuf_io::Write` requires both memory traits so a caller can
         // serialize directly into transport-owned capacity, which must come
         // from the provider the transport was configured with.
-        let (mut guard, context, contexts, session, closes, registry) = installed();
+        let mut fixture = installed();
+        let guard = &mut fixture.guard;
         let requests = Arc::new(Mutex::new(Vec::new()));
         let memory = OpaqueMemory::new(CallbackMemory::new(unaware(Arc::clone(&requests)), |requests, min_bytes| {
             requests.lock().unwrap().push(min_bytes);
             crate::testing::MEMORY.clone().reserve(min_bytes)
         }));
-        let writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(MockBindings::new())), &memory);
+        let writer = WinHttpBodyWriter::new(guard, BindingsFacade::mock(Arc::new(MockBindings::new())), &memory);
 
         // Different ordinary requests distinguish the access paths, not pool boundaries.
         assert!(writer.reserve(64).capacity() >= 64);
@@ -846,7 +868,7 @@ mod tests {
         // notification has not been delivered, no overlapping notification, and
         // no outstanding exclusive borrow. `installed` establishes all of them
         // and the writer above submitted no operation.
-        unsafe { finish(&registry, guard, context, &contexts, session, &closes) };
+        unsafe { finish(fixture) };
     }
 
     #[test]

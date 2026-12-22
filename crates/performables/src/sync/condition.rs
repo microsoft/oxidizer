@@ -377,12 +377,14 @@ impl WaitTimeoutOutcome {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use crate::telemetry_test_util::EventCapture;
+
     #[test]
     #[cfg(any(test, feature = "seismograph"))]
     fn native_timeout_result_controls_access_telemetry_without_parking() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let condition = super::Condvar::default();
         let mutex = super::mutex::Mutex::new(47);
         for timed_out in [false, true] {

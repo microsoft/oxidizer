@@ -35,7 +35,11 @@ impl RecordingGuard {
         guard
     }
 
-    fn enable() {
+    #[expect(
+        clippy::unused_self,
+        reason = "requires holding the recorder guard while mutating process-wide recording"
+    )]
+    fn enable(&self) {
         seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
     }
 }
@@ -48,13 +52,13 @@ impl Drop for RecordingGuard {
 
 #[test]
 fn notifications_have_distinct_stable_events_and_live_recording() {
-    let _recording = RecordingGuard::disabled();
+    let recording = RecordingGuard::disabled();
     let notify = Box::new(Notify::<Async>::new());
     let id = ObjectId::from_ptr(std::ptr::from_ref(&*notify).cast::<()>());
     let mut wait = pin!(notify.wait_async());
     let mut cx = Context::from_waker(Waker::noop());
     assert!(wait.as_mut().poll(&mut cx).is_pending());
-    RecordingGuard::enable();
+    recording.enable();
     notify.notify_one();
     assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(()));
     let mut pending = notify.wait_async();

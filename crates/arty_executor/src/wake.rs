@@ -217,7 +217,9 @@ impl WakeSignal {
         self.capture_ready_if_enabled(is_enabled(EventClass::RuntimeTask), EventTimestamp::now);
     }
 
-    /// Records ready time when the production recorder policy permits it.
+    /// Records the caller-supplied ready timestamp when `recording_enabled` is true.
+    ///
+    /// The helper does not invoke `now` when the caller-supplied `recording_enabled` is false.
     fn capture_ready_if_enabled(&self, recording_enabled: bool, now: impl FnOnce() -> EventTimestamp) {
         if !recording_enabled {
             return;

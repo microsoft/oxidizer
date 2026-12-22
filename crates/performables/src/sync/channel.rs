@@ -2229,6 +2229,8 @@ impl<T: fmt::Display> fmt::Display for WatchRef<'_, T> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use crate::telemetry_test_util::EventCapture;
+
     #[test]
     fn ready_queue_wait_skips_registration_at_its_initial_readiness_check() {
         let (sender, _receiver) = super::bounded::<u32>(1);
@@ -2318,7 +2320,7 @@ mod tests {
     fn a_blocking_send_that_finds_the_queue_full_records_contention_once() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let events = |kind| capture.count(kind);
         let (sender, receiver) = super::bounded::<u32>(1);
         // A stale full flag sends the blocking send into its wait, which then finds space.
@@ -2426,7 +2428,7 @@ mod tests {
     fn synchronous_watch_records_contention_before_the_native_wait_without_double_counting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let (sender, receiver) = watch(23);
         let before = capture.count(RecordedKind::ChannelReceiveContention);
         receiver
@@ -2443,7 +2445,7 @@ mod tests {
     fn poll_recv_records_one_contention_for_each_wait() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let count = || capture.count(RecordedKind::ChannelReceiveContention);
         let (sender, mut receiver) = bounded::<u32>(1);
         let mut cx = Context::from_waker(Waker::noop());
@@ -2466,7 +2468,7 @@ mod tests {
     fn channel_retries_record_contention_once_after_readiness_is_stolen() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let hook = |callback| Waker::from(Arc::new(DropHook(std::sync::Mutex::new(Some(callback)))));
         {
             let (sender, receiver) = bounded(1);
@@ -3454,7 +3456,7 @@ mod tests {
     fn a_receive_poll_that_finds_a_value_records_no_contention() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let contention = || capture.count(RecordedKind::ChannelReceiveContention);
         let (sender, mut receiver) = bounded::<u32>(1);
         sender.try_send(7).unwrap();
@@ -3481,7 +3483,7 @@ mod tests {
         use futures_sink::Sink as _;
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let events = |kind| capture.count(kind);
         let mut context = Context::from_waker(Waker::noop());
         let (mut sender, mut receiver) = bounded::<u32>(1);
@@ -3523,7 +3525,7 @@ mod tests {
     fn oneshot_events_name_their_channel() {
         use seismograph::recorder::event::{EventKind as RecordedKind, ObjectId};
 
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let (sender, receiver) = oneshot::<u32>();
         let channel = ObjectId::from_ptr(Arc::as_ptr(&receiver.shared).cast::<()>());
         sender.send(5).unwrap();

@@ -622,7 +622,6 @@ mod tests {
 
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::time::Instant;
 
     use super::*;
     use crate::sync::effects::with_park;
@@ -668,6 +667,14 @@ mod tests {
                 assert!(remaining.is_none());
                 parked += 1;
                 assert_eq!(parked, 1);
+                #[cfg(any(test, feature = "seismograph"))]
+                assert_eq!(
+                    (
+                        count(seismograph::recorder::event::EventKind::NotifyContention) - before.0,
+                        count(seismograph::recorder::event::EventKind::NotifyAccess) - before.1,
+                    ),
+                    (1, 0)
+                );
                 notify.notify_one();
             }
         ));
@@ -798,64 +805,6 @@ mod tests {
         state.notify_one();
         state.notify_from(EMPTY);
         assert!(state.try_take());
-    }
-
-    #[test]
-    fn blocking_registration_is_counted_before_notification_delivery() {
-        use seismograph::recorder::event::EventKind as RecordedKind;
-
-        let capture = crate::telemetry_test_util::EventCapture::new();
-        {
-            /// Ensures the notification worker cannot remain blocked when the test unwinds.
-            struct NotifyWorkerGuard {
-                notify: Arc<Notify<Sync>>,
-                worker: Option<std::thread::JoinHandle<bool>>,
-            }
-
-            impl NotifyWorkerGuard {
-                /// Finishes the worker normally and reports its result.
-                fn finish(mut self) -> bool {
-                    self.notify.notify_one();
-                    self.worker.take().unwrap().join().unwrap()
-                }
-            }
-
-            impl Drop for NotifyWorkerGuard {
-                fn drop(&mut self) {
-                    if let Some(worker) = self.worker.take() {
-                        self.notify.notify_one();
-                        let _ = worker.join();
-                    }
-                }
-            }
-
-            let notify = Arc::new(Notify::<Sync>::new());
-            let worker = std::thread::spawn({
-                let notify = Arc::clone(&notify);
-                let handle = capture.handle();
-                move || {
-                    let _worker_guard = handle.attach();
-                    notify.wait();
-                    true
-                }
-            });
-            let worker = NotifyWorkerGuard {
-                notify: Arc::clone(&notify),
-                worker: Some(worker),
-            };
-            let deadline =
-                (!testing::is_mutation_testing()).then(|| Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 5 }));
-            while notify.state().state.load(Ordering::Acquire) != WAITING {
-                if let Some(deadline) = deadline {
-                    assert!(Instant::now() < deadline, "the blocking waiter must register");
-                }
-                std::thread::yield_now();
-            }
-            assert!(worker.finish());
-            assert!(!notify.is_notified());
-            assert_eq!(capture.count(RecordedKind::NotifyContention), 1);
-            assert_eq!(capture.count(RecordedKind::NotifyAccess), 1);
-        }
     }
 
     #[test]

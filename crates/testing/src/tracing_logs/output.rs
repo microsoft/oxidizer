@@ -640,11 +640,11 @@ struct RestoreStdout(bool);
 
 #[cfg(test)]
 impl RestoreStdout {
-    /// Publishes the requested test state and retains the prior value for restoration.
+    /// Stores the requested stdout-routing bit and retains the prior value for restoration.
     fn new(enabled: bool) -> Self {
-        // These tests own the process-global flag through `#[serial]`; acquire-release
-        // ordering publishes each swap before test-owned guards can observe it.
-        Self(STDOUT_ENABLED.swap(enabled, Ordering::AcqRel))
+        // STDOUT_ENABLED carries only a Boolean routing decision. The caller must hold
+        // the test binary's `#[serial]` scope from this swap through Drop.
+        Self(STDOUT_ENABLED.swap(enabled, Ordering::Relaxed))
     }
 }
 
@@ -653,7 +653,7 @@ impl Drop for RestoreStdout {
     fn drop(&mut self) {
         // This guard is declared before capture guards so reverse drop order restores
         // stdout only after those guards detach their process-global state.
-        STDOUT_ENABLED.store(self.0, Ordering::Release);
+        STDOUT_ENABLED.store(self.0, Ordering::Relaxed);
     }
 }
 
@@ -667,7 +667,7 @@ mod tests {
             crate::test_hooks::with_mode(mode, || {
                 let outcome = std::panic::catch_unwind(super::write_to_stdout);
                 outcome.unwrap();
-                assert_eq!(super::STDOUT_ENABLED.load(super::Ordering::Acquire), !mode);
+                assert_eq!(super::STDOUT_ENABLED.load(super::Ordering::Relaxed), !mode);
             });
         }
     }
@@ -704,7 +704,7 @@ mod tests {
         let _stdout = super::RestoreStdout::new(false);
         let outcome = std::panic::catch_unwind(super::write_to_stdout);
         outcome.unwrap();
-        assert_eq!(super::STDOUT_ENABLED.load(super::Ordering::Acquire), !crate::is_mutation_testing());
+        assert_eq!(super::STDOUT_ENABLED.load(super::Ordering::Relaxed), !crate::is_mutation_testing());
     }
 
     #[test]
@@ -714,7 +714,7 @@ mod tests {
         let _stdout = super::RestoreStdout::new(false);
         let outcome = std::panic::catch_unwind(|| super::write_to_stdout_initialized(true, &initializer));
         outcome.unwrap();
-        assert!(!super::STDOUT_ENABLED.load(super::Ordering::Acquire));
+        assert!(!super::STDOUT_ENABLED.load(super::Ordering::Relaxed));
         assert!(!initializer.is_completed());
     }
 
@@ -808,9 +808,9 @@ mod tests {
     fn stdout_decision_enables_only_nonmutation_diagnostics() {
         let _stdout = RestoreStdout::new(false);
         write_to_stdout_mode(true);
-        let mutation = STDOUT_ENABLED.load(Ordering::Acquire);
+        let mutation = STDOUT_ENABLED.load(Ordering::Relaxed);
         write_to_stdout_mode(false);
-        let normal = STDOUT_ENABLED.load(Ordering::Acquire);
+        let normal = STDOUT_ENABLED.load(Ordering::Relaxed);
         assert!(!mutation);
         assert!(normal);
     }
@@ -839,7 +839,7 @@ mod tests {
         let normal_stdout = {
             let _stdout = RestoreStdout::new(false);
             let guard = start_buffer_scope(|| false);
-            let normal_stdout = STDOUT_ENABLED.load(Ordering::Acquire);
+            let normal_stdout = STDOUT_ENABLED.load(Ordering::Relaxed);
             assert!(buffer_active());
             assert!(LOG_BUFFER.lock().unwrap().is_some());
             drop(guard);
@@ -850,7 +850,7 @@ mod tests {
         let mutation_stdout = {
             let _stdout = RestoreStdout::new(false);
             let guard = start_buffer_scope(|| true);
-            let mutation_stdout = STDOUT_ENABLED.load(Ordering::Acquire);
+            let mutation_stdout = STDOUT_ENABLED.load(Ordering::Relaxed);
             assert!(buffer_active());
             assert!(guard.into_inner().is_empty());
             assert!(LOG_BUFFER.lock().unwrap().is_none());
@@ -887,7 +887,7 @@ mod tests {
         let (normal_stdout, rejected, bytes, was_detached, active, enabled) = {
             let _stdout = RestoreStdout::new(false);
             let guard = write_to_stdout_and_file_mode(&filename, false);
-            let normal_stdout = STDOUT_ENABLED.load(Ordering::Acquire);
+            let normal_stdout = STDOUT_ENABLED.load(Ordering::Relaxed);
             assert!(file_active());
             LOG_FILE.lock().unwrap().as_mut().unwrap().write_all(b"retained").unwrap();
             let duplicate = std::panic::catch_unwind(|| start_log_file_scope(&filename));
@@ -908,7 +908,7 @@ mod tests {
         let (mutation_stdout, fake) = {
             let _stdout = RestoreStdout::new(false);
             let suppressed = write_to_stdout_and_file_mode(&filename, true);
-            let mutation_stdout = STDOUT_ENABLED.load(Ordering::Acquire);
+            let mutation_stdout = STDOUT_ENABLED.load(Ordering::Relaxed);
             let fake = suppressed.fake;
             drop(suppressed);
             (mutation_stdout, fake)

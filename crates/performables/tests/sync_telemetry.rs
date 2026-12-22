@@ -33,41 +33,33 @@ static RECORDING: StdMutex<()> = StdMutex::new(());
 
 /// Aborts a stuck scenario before any worker can survive recorder restoration.
 struct ScenarioWatchdog {
-    sender: Option<mpsc::Sender<()>>,
-    watchdog: Option<JoinHandle<()>>,
+    state: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
 }
 
 impl ScenarioWatchdog {
     /// Starts the watchdog unless mutation testing needs hangs to remain observable.
     fn start() -> Self {
         if is_mutation_testing() {
-            return Self {
-                sender: None,
-                watchdog: None,
-            };
+            return Self { state: None };
         }
 
         let (sender, receiver) = mpsc::channel::<()>();
         let watchdog = std::thread::spawn(move || {
             if receiver.recv_timeout(WATCHDOG_TIMEOUT) == Err(mpsc::RecvTimeoutError::Timeout) {
-                eprintln!("telemetry test scenario exceeded its last-chance watchdog timeout");
                 std::process::abort();
             }
         });
 
         Self {
-            sender: Some(sender),
-            watchdog: Some(watchdog),
+            state: Some((sender, watchdog)),
         }
     }
 }
 
 impl Drop for ScenarioWatchdog {
     fn drop(&mut self) {
-        if let Some(sender) = self.sender.take() {
+        if let Some((sender, watchdog)) = self.state.take() {
             _ = sender.send(());
-        }
-        if let Some(watchdog) = self.watchdog.take() {
             _ = watchdog.join();
         }
     }
@@ -89,17 +81,25 @@ impl RecordingGuard {
             Configuration::default()
                 .general_events(seismograph::recorder::Policy::enabled().capture_backtraces(true))
                 .arc_dereferences(seismograph::recorder::Policy::enabled().capture_backtraces(true))
+                // This conservative per-thread fixture capacity retains both early ownership
+                // events and later synchronization events through snapshot collection.
                 .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(4_096)),
         );
         guard
     }
 }
 
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
+}
+
 /// Joins a worker before the recorder guard drops, including during unwind.
-struct WorkerGuard<T>(Option<std::thread::JoinHandle<T>>);
+struct WorkerGuard<T>(Option<JoinHandle<T>>);
 
 impl<T> WorkerGuard<T> {
-    fn new(worker: std::thread::JoinHandle<T>) -> Self {
+    fn new(worker: JoinHandle<T>) -> Self {
         Self(Some(worker))
     }
 
@@ -117,36 +117,6 @@ impl<T> Drop for WorkerGuard<T> {
         if let Some(worker) = self.0.take() {
             _ = worker.join();
         }
-    }
-}
-
-/// Releases a barrier participant before a blocked worker is joined on unwind.
-struct BarrierReleaseGuard<'a> {
-    barrier: &'a Barrier,
-    armed: bool,
-}
-
-impl<'a> BarrierReleaseGuard<'a> {
-    fn new(barrier: &'a Barrier) -> Self {
-        Self { barrier, armed: true }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for BarrierReleaseGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            _ = self.barrier.wait();
-        }
-    }
-}
-
-impl Drop for RecordingGuard {
-    fn drop(&mut self) {
-        seismograph::recorder(Configuration::default());
     }
 }
 
@@ -209,13 +179,18 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
 
     let barrier = Arc::new(Barrier::new(2));
     let barrier_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&*barrier).cast::<()>());
-    let other_barrier = Arc::clone(&barrier);
-    let mut barrier_thread = WorkerGuard::new(std::thread::spawn(move || other_barrier.wait()));
-    let mut release_barrier = BarrierReleaseGuard::new(&barrier);
-    let barrier_result = barrier.wait();
-    release_barrier.disarm();
-    let other_barrier_result = barrier_thread.join();
-    assert_ne!(barrier_result.is_leader(), other_barrier_result.is_leader());
+    let mut barrier_context = Context::from_waker(Waker::noop());
+    let mut first_barrier = pin!(barrier.wait_async());
+    assert!(first_barrier.as_mut().poll(&mut barrier_context).is_pending());
+    let mut second_barrier = pin!(barrier.wait_async());
+    let std::task::Poll::Ready(second_result) = second_barrier.as_mut().poll(&mut barrier_context) else {
+        panic!("the second barrier participant must complete the generation");
+    };
+    let std::task::Poll::Ready(first_result) = first_barrier.as_mut().poll(&mut barrier_context) else {
+        panic!("the completed generation must release its first participant");
+    };
+    assert!(second_result.is_leader());
+    assert!(!first_result.is_leader());
 
     let condition = Condvar::new();
     let condition_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&condition).cast::<()>());

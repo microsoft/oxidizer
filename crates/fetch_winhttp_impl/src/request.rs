@@ -667,8 +667,8 @@ mod tests {
     use crate::error::{WinHttpError, WinHttpOperation};
     use crate::handle::{ConnectHandle, RequestHandle};
     use crate::mocks::{
-        CONNECT, CloseCounts, ContextRegistry, REQUEST, SESSION, closing, complete, complete_request_error, context_pointer, drive,
-        installed_context, installed_context_value, raw_handle, session, status_info_len,
+        CONNECT, CloseCounts, ContextRegistry, REQUEST, SESSION, closing, complete, complete_request_error, drive, installed_context_value,
+        raw_handle, session, status_info_len,
     };
     use crate::operation::{ContextInstallation, ContextPool};
 
@@ -2352,6 +2352,10 @@ mod tests {
 
     #[derive(Default)]
     struct LifecycleRecord {
+        /// Connects the facade, `installed_context_value`, `recorded_context`,
+        /// completion helpers, and terminal `closing` through one lifecycle's
+        /// retained records. `lifecycle_bindings` must clone this registry into
+        /// `BindingsFacade::mock_with_registry`.
         registry: ContextRegistry,
         connect: Mutex<Option<(String, u16)>>,
         open_request: Mutex<Option<(String, String, u32)>>,
@@ -2566,7 +2570,7 @@ mod tests {
                     unsafe {
                         complete(
                             &registry,
-                            context_pointer(&registry, context),
+                            registry.context_pointer(context),
                             WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
                             std::ptr::null_mut(),
                             0,
@@ -2921,7 +2925,7 @@ mod tests {
                     // remainder of `RequestGuard::drop`, which releases the request
                     // handle without reaching the context.
                     unsafe {
-                        closing(&registry, context_pointer(&registry, request_counts.context.load(Ordering::SeqCst)));
+                        closing(&registry, registry.context_pointer(request_counts.context.load(Ordering::SeqCst)));
                     }
                     Ok(())
                 }
@@ -2951,7 +2955,7 @@ mod tests {
         )
         .install()
         .unwrap();
-        let context = installed_context(&registry, &guard);
+        let context = registry.installed_context(&guard);
         let headers = U16CString::from_str("").unwrap();
         let mut future = Box::pin(send_request_headers(
             &mut guard,
@@ -3003,6 +3007,6 @@ mod tests {
 
     /// Reads the context pointer the lifecycle mock recorded at installation.
     fn recorded_context(record: &LifecycleRecord) -> *mut crate::context::RequestContext {
-        context_pointer(&record.registry, record.installed_context.load(Ordering::SeqCst))
+        record.registry.context_pointer(record.installed_context.load(Ordering::SeqCst))
     }
 }

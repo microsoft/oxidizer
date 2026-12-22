@@ -115,10 +115,11 @@ mod ownership_telemetry_tests {
     use seismograph::recorder::event::EventKind as RecordedKind;
 
     use super::*;
+    use crate::telemetry_test_util::EventCapture;
 
     #[test]
     fn native_mutex_cold_acquisition_records_the_already_detected_conflict() {
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let mutex = Mutex::new(43);
         let held = mutex.lock();
         assert!(mutex.try_lock().is_none());
@@ -133,7 +134,7 @@ mod ownership_telemetry_tests {
 
     #[test]
     fn native_guard_transfer_records_release_before_handing_off_ownership() {
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let mutex = Mutex::new(41);
         let guard = mutex.lock();
         let before = capture.count(RecordedKind::MutexRelease);

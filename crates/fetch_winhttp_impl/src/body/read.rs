@@ -483,10 +483,7 @@ mod tests {
     use crate::context::{CompletionResult, RequestContext};
     use crate::error::{WinHttpError, WinHttpOperation};
     use crate::handle::{ConnectHandle, RequestHandle, SessionHandle};
-    use crate::mocks::{
-        ContextRegistry, closing, complete, complete_request_error, context_pointer, drive, installed_context, installed_context_value,
-        raw_handle,
-    };
+    use crate::mocks::{ContextRegistry, closing, complete, complete_request_error, drive, installed_context_value, raw_handle};
     use crate::operation::{ContextInstallation, ContextPool};
     use crate::session::WinHttpSession;
 
@@ -642,6 +639,9 @@ mod tests {
 
     #[derive(Default)]
     struct Record {
+        /// Installation and scripted callbacks share this registry. The saved
+        /// numeric address therefore resolves to the originally retained
+        /// pointer until `HANDLE_CLOSING` reclaims it.
         registry: ContextRegistry,
         context: AtomicUsize,
         read_calls: AtomicUsize,
@@ -1469,7 +1469,7 @@ mod tests {
         )
         .install()
         .unwrap();
-        let context = installed_context(&record.registry, &guard);
+        let context = record.registry.installed_context(&guard);
         drop((session, contexts));
         let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
         ReaderHarness {
@@ -1502,7 +1502,7 @@ mod tests {
 
     /// Reads the context pointer the mock bindings recorded at installation.
     fn recorded_context(record: &Record) -> *mut RequestContext {
-        context_pointer(&record.registry, record.context.load(Ordering::SeqCst))
+        record.registry.context_pointer(record.context.load(Ordering::SeqCst))
     }
 
     fn write_byte_query(bytes: &[u8], buffer: Option<NonNull<u8>>, byte_len: &mut u32) -> crate::error::Result<()> {

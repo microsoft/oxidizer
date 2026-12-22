@@ -27,10 +27,13 @@ use crate::mocks::ContextRegistry;
 ///
 /// Each RAII handle wrapper (`SessionHandle`, `ConnectHandle`, `RequestHandle`)
 /// embeds one by value so it can close its handle on drop, so a value is cloned
-/// for every handle a request constructs. Both variants stay cheap to clone for
-/// that reason: `Real` carries no state and `Mock` clones a single `Arc`. The
-/// `Mock` variant is compiled only under `cfg(test)`, so production builds
-/// dispatch through a single-variant enum.
+/// for every handle a request constructs. Both variants stay cheap to clone:
+/// `Real` carries no state, while `Mock` shares both its mock bindings and its
+/// context registry. `Self::mock` creates a fresh registry;
+/// `Self::mock_with_registry` preserves the supplied registry so installation
+/// and synthetic callbacks observe the same lifecycle. The `Mock` variant is
+/// compiled only under `cfg(test)`, so production builds dispatch through a
+/// single-variant enum.
 ///
 /// Dispatch forwards arguments, callback registration, and handle lifecycle
 /// unchanged, so the [`Bindings`] contract, including its safety requirements,

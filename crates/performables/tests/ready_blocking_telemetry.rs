@@ -3,7 +3,7 @@
 
 //! Ready fast paths and blocking fallbacks retain their public telemetry.
 
-#![expect(clippy::unwrap_used, reason = "test helpers surface setup and snapshot failures")]
+#![expect(clippy::panic, clippy::unwrap_used, reason = "test helpers surface setup and snapshot failures")]
 
 use std::sync::{Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
@@ -29,41 +29,33 @@ static RECORDING: Mutex<()> = Mutex::new(());
 
 /// Aborts a stuck scenario before any worker can survive recorder restoration.
 struct ScenarioWatchdog {
-    sender: Option<mpsc::Sender<()>>,
-    watchdog: Option<JoinHandle<()>>,
+    armed: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
 }
 
 impl ScenarioWatchdog {
     /// Starts the watchdog unless mutation testing needs hangs to remain observable.
     fn start() -> Self {
         if is_mutation_testing() {
-            return Self {
-                sender: None,
-                watchdog: None,
-            };
+            return Self { armed: None };
         }
 
         let (sender, receiver) = mpsc::channel::<()>();
         let watchdog = std::thread::spawn(move || {
             if receiver.recv_timeout(WATCHDOG_TIMEOUT) == Err(mpsc::RecvTimeoutError::Timeout) {
-                eprintln!("telemetry test scenario exceeded its last-chance watchdog timeout");
                 std::process::abort();
             }
         });
 
         Self {
-            sender: Some(sender),
-            watchdog: Some(watchdog),
+            armed: Some((sender, watchdog)),
         }
     }
 }
 
 impl Drop for ScenarioWatchdog {
     fn drop(&mut self) {
-        if let Some(sender) = self.sender.take() {
+        if let Some((sender, watchdog)) = self.armed.take() {
             _ = sender.send(());
-        }
-        if let Some(watchdog) = self.watchdog.take() {
             _ = watchdog.join();
         }
     }
@@ -114,7 +106,10 @@ impl<T> WorkerGuard<T> {
     }
 
     fn join(&mut self) -> T {
-        self.0.take().unwrap().join().unwrap()
+        match self.0.take().unwrap().join() {
+            Ok(result) => result,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 }
 
@@ -123,6 +118,31 @@ impl<T> Drop for WorkerGuard<T> {
         if let Some(worker) = self.0.take() {
             _ = worker.join();
         }
+    }
+}
+
+/// Receives a worker message while preserving a worker panic that closed the channel.
+fn receive_worker_message<T, U>(
+    receiver: &mpsc::Receiver<T>,
+    worker: &mut WorkerGuard<U>,
+    timeout_message: &'static str,
+    disconnect_message: &'static str,
+) -> T {
+    if is_mutation_testing() {
+        if let Ok(message) = receiver.recv() {
+            return message;
+        }
+        worker.join();
+        panic!("{disconnect_message}");
+    }
+
+    match receiver.recv_timeout(DEADLINE) {
+        Ok(message) => message,
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            worker.join();
+            panic!("{disconnect_message}");
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("{timeout_message}"),
     }
 }
 
@@ -209,14 +229,18 @@ fn blocking_send_contention() {
         finished_tx.send(sender.send(11)).unwrap();
     }));
     let _release = ReleaseQueueOnDrop(&receiver);
-    let thread_id = if is_mutation_testing() {
-        started_rx.recv().unwrap()
-    } else {
-        started_rx.recv_timeout(DEADLINE).unwrap()
-    };
+    let thread_id = receive_worker_message(
+        &started_rx,
+        &mut worker,
+        "the worker must start before the deadline",
+        "the worker must report its startup state",
+    );
     let deadline = (!is_mutation_testing()).then(|| Instant::now() + DEADLINE);
     loop {
-        assert!(!worker.is_finished(), "the full queue must block its sender");
+        if worker.is_finished() {
+            worker.join();
+            panic!("the full queue must block its sender");
+        }
         if events()
             .iter()
             .any(|event| event.thread_id == thread_id && event.kind == EventKind::ChannelSendContention)
@@ -229,11 +253,12 @@ fn blocking_send_contention() {
         std::thread::yield_now();
     }
     assert_eq!(receiver.recv(), Ok(7));
-    let result = if is_mutation_testing() {
-        finished_rx.recv().unwrap()
-    } else {
-        finished_rx.recv_timeout(DEADLINE).unwrap()
-    };
+    let result = receive_worker_message(
+        &finished_rx,
+        &mut worker,
+        "the blocked sender must finish before the deadline",
+        "the worker must report its completion",
+    );
     assert_eq!(result, Ok(()));
     worker.join();
     assert_eq!(receiver.recv(), Ok(11));
@@ -244,6 +269,33 @@ fn blocking_send_contention() {
             .count(),
         1,
     );
+}
+
+#[test]
+fn disconnected_worker_reports_its_original_panic() {
+    for channel_name in ["started_rx", "finished_rx"] {
+        let panic_message = match channel_name {
+            "started_rx" => "worker panicked before sending startup state",
+            "finished_rx" => "worker panicked before sending completion state",
+            _ => unreachable!(),
+        };
+        let (sender, receiver) = mpsc::channel::<()>();
+        let mut worker = WorkerGuard::new(std::thread::spawn(move || {
+            drop(sender);
+            panic!("{panic_message}");
+        }));
+
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            receive_worker_message(&receiver, &mut worker, "worker timed out", "worker channel disconnected");
+        }))
+        .unwrap_err();
+        let message = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap();
+        assert_eq!(message, panic_message, "{channel_name}");
+    }
 }
 
 #[test]

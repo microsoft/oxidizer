@@ -1,7 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Public event recording, source observations, and scoped suppression.
+//! Public event recording and scoped suppression.
+//!
+//! Source observation coverage lives in the `record_source` integration target.
 
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 

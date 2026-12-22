@@ -2,6 +2,10 @@
 // Licensed under the MIT License.
 
 //! Snapshot source registration behavior.
+//!
+//! This target requires a clean process-wide source registry because this test asserts
+//! the complete decoded source list. Keep it isolated from tests that register other
+//! sources; serial execution cannot undo a persistent source registration.
 
 use seismograph::snapshot::{self, SnapshotContext, SnapshotOptions, Source, SourceData, SourceId, SourceSnapshot};
 
