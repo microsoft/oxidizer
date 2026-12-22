@@ -246,6 +246,14 @@ static RETIRED_RINGS: Mutex<RetiredRings> = Mutex::new(RetiredRings {
     rings: VecDeque::new(),
     allocated_bytes: 0,
 });
+/// Provides exact retirement state without sharing the production mutex in tests.
+#[cfg(test)]
+static ISOLATED_RETIRED_RINGS: std::sync::LazyLock<std::sync::Mutex<RetiredRings>> = std::sync::LazyLock::new(|| {
+    std::sync::Mutex::new(RetiredRings {
+        rings: VecDeque::new(),
+        allocated_bytes: 0,
+    })
+});
 static CONFIGURATION_LOCKED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_SESSION: AtomicU64 = AtomicU64::new(0);
 static LAST_SESSION: AtomicU64 = AtomicU64::new(0);
@@ -286,6 +294,9 @@ thread_local! {
     static SUPPRESSION_DEPTH: Cell<usize> = const { Cell::new(0) };
     static LOCAL_RECORDER: LocalRecorder = const { LocalRecorder::new() };
     static RECORDER_THREAD_ID: Cell<u64> = const { Cell::new(0) };
+    /// Selects test-local retirement state without affecting other test workers.
+    #[cfg(test)]
+    static USE_ISOLATED_RETIRED_RINGS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Runtime telemetry configuration.
@@ -1342,6 +1353,10 @@ struct RetiredRings {
 }
 
 fn retired_rings() -> std::sync::MutexGuard<'static, RetiredRings> {
+    #[cfg(test)]
+    if USE_ISOLATED_RETIRED_RINGS.try_with(Cell::get).unwrap_or(false) {
+        return ISOLATED_RETIRED_RINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
     RETIRED_RINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -2460,6 +2475,31 @@ mod tests {
         }
     }
 
+    /// Isolates exact-state retirement assertions from TLS destruction.
+    struct IsolatedRetiredRings;
+
+    impl IsolatedRetiredRings {
+        /// Clears isolated state and selects it for the current test thread.
+        fn enter() -> Self {
+            {
+                let mut retired = ISOLATED_RETIRED_RINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                retired.rings.clear();
+                retired.allocated_bytes = 0;
+            }
+            USE_ISOLATED_RETIRED_RINGS.with(|use_isolated| use_isolated.set(true));
+            Self
+        }
+    }
+
+    impl Drop for IsolatedRetiredRings {
+        fn drop(&mut self) {
+            _ = USE_ISOLATED_RETIRED_RINGS.try_with(|use_isolated| use_isolated.set(false));
+            let mut retired = ISOLATED_RETIRED_RINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            retired.rings.clear();
+            retired.allocated_bytes = 0;
+        }
+    }
+
     #[test]
     fn activity_aggregation_respects_zero_sessions_and_detail_selection() {
         let _test = TEST_LOCK.lock().unwrap();
@@ -2860,18 +2900,9 @@ mod tests {
     #[test]
     fn retired_budget_retains_exact_boundary_and_forgets_on_release() {
         let _test = TEST_LOCK.lock().unwrap();
+        let _retired = IsolatedRetiredRings::enter();
         let owner = OwnedRecorder::new();
         let recorder = owner.recorder;
-        let saved = {
-            let mut retired = retired_rings();
-            std::mem::replace(
-                &mut *retired,
-                RetiredRings {
-                    rings: VecDeque::new(),
-                    allocated_bytes: 0,
-                },
-            )
-        };
         let bytes = RETIRED_RING_BUDGET_BYTES + std::mem::size_of::<Slot>();
         register_retired_ring(recorder, bytes);
         assert_eq!(retired_rings().allocated_bytes, bytes);
@@ -2880,22 +2911,12 @@ mod tests {
         recorder.release_ring_locked();
         assert_eq!(retired_rings().allocated_bytes, 0);
         assert!(retired_rings().rings.is_empty());
-        *retired_rings() = saved;
     }
 
     #[test]
     fn retirement_registers_only_live_ring_bytes() {
         let _test = TEST_LOCK.lock().unwrap();
-        let saved = {
-            let mut retired = retired_rings();
-            std::mem::replace(
-                &mut *retired,
-                RetiredRings {
-                    rings: VecDeque::new(),
-                    allocated_bytes: 0,
-                },
-            )
-        };
+        let _retired = IsolatedRetiredRings::enter();
         let empty_owner = OwnedRecorder::new();
         let empty = empty_owner.recorder;
         empty.retire();
@@ -2933,7 +2954,6 @@ mod tests {
         assert!(recorder.ring().is_some());
         recorder.release_ring_locked();
         assert!(retired_rings().rings.is_empty());
-        *retired_rings() = saved;
     }
 
     #[test]
