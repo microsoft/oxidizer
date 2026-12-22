@@ -676,6 +676,8 @@ impl std::fmt::Display for DescriptorCleanup {
 }
 
 impl std::error::Error for DescriptorCleanup {
+    // seismograph uses `Error::source()` for its Unix registry fallback; writing-tests excludes direct probing.
+    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.failure)
     }

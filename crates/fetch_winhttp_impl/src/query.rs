@@ -68,14 +68,7 @@ impl fmt::Display for QueryError {
     }
 }
 
-impl std::error::Error for QueryError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Conversion(error) => Some(error),
-            Self::WinHttp(error) => Some(error),
-        }
-    }
-}
+impl std::error::Error for QueryError {}
 
 impl From<ConversionError> for QueryError {
     fn from(error: ConversionError) -> Self {
