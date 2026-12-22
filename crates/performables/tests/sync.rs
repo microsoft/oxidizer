@@ -923,6 +923,29 @@ fn condvar_timeout_reacquires_the_mutex() {
 }
 
 #[test]
+fn condvar_timeout_returns_without_timing_out_after_notification() {
+    testing::execute_or_terminate_process(|| {
+        let mutex = Mutex::new(7);
+        let condition = Condvar::new();
+
+        std::thread::scope(|scope| {
+            let guard = mutex.lock();
+            let notifier = scope.spawn(|| {
+                // Acquiring the mutex proves the waiter released it inside `wait_timeout`
+                // before the notification is sent.
+                let _guard = mutex.lock();
+                condition.notify_one();
+            });
+
+            let (guard, result) = condition.wait_timeout(guard, Duration::from_hours(1));
+            assert!(!result.timed_out());
+            assert_eq!(*guard, 7);
+            notifier.join().unwrap();
+        });
+    });
+}
+
+#[test]
 fn once_lock_and_lazy_lock_initialize_once() {
     static LAZY: LazyLock<String> = LazyLock::new(|| "ready".to_owned());
 

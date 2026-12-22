@@ -116,10 +116,10 @@ impl Task {
     /// Records the end of one poll.
     #[inline]
     pub fn poll_finished(&mut self) {
-        self.poll_finished_with(is_enabled(EventClass::RuntimeTask), EventTimestamp::now);
+        self.poll_finished_with(is_enabled(EventClass::RuntimeTask), EventTimestamp::now, Self::record_event);
     }
 
-    fn poll_finished_with(&mut self, recording_enabled: bool, now: impl FnOnce() -> EventTimestamp) {
+    fn poll_finished_with(&mut self, recording_enabled: bool, now: impl FnOnce() -> EventTimestamp, record: impl FnOnce(Record)) {
         // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "ready timestamps precede poll completion, so a stale value cannot exceed last_poll_finished_at in the next max() calculation")]
         self.ready_at = None;
         if !recording_enabled {
@@ -127,7 +127,15 @@ impl Task {
             return;
         }
         let finished_at = now();
-        self.record_observation(finished_at, EventKind::TaskPollFinished, 0, self.body_size, BacktraceCapture::Never);
+        record(runtime_record(
+            finished_at,
+            EventKind::TaskPollFinished,
+            self,
+            0,
+            self.body_size,
+            0,
+            BacktraceCapture::Never,
+        ));
         self.last_poll_finished_at = Some(finished_at);
     }
 
@@ -174,9 +182,12 @@ impl Task {
     }
 
     fn record_observation(&self, at: EventTimestamp, kind: EventKind, related_id: u64, value_0: u64, backtrace: BacktraceCapture) {
-        seismograph::record(EventClass::RuntimeTask, || {
-            Some(runtime_record(at, kind, self, related_id, value_0, 0, backtrace))
-        });
+        Self::record_event(runtime_record(at, kind, self, related_id, value_0, 0, backtrace));
+    }
+
+    /// Sends an already-built event through the runtime recorder.
+    fn record_event(record: Record) {
+        seismograph::record(EventClass::RuntimeTask, || Some(record));
     }
 }
 
@@ -217,6 +228,8 @@ fn runtime_record(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     #[test]
@@ -245,15 +258,22 @@ mod tests {
         let mut task = Task::new(runtime, identity);
         task.ready_at = Some(EventTimestamp::from_ticks(5));
         task.last_poll_finished_at = Some(EventTimestamp::from_ticks(11));
+        let recorded = Cell::new(0);
 
-        task.poll_finished_with(false, || panic!("disabled recording must not read the clock"));
+        task.poll_finished_with(
+            false,
+            || panic!("disabled recording must not read the clock"),
+            |_| panic!("disabled recording must not record an event"),
+        );
 
         assert_eq!((task.ready_at, task.last_poll_finished_at), (None, None));
+        assert_eq!(recorded.get(), 0);
 
         task.ready_at = Some(EventTimestamp::from_ticks(17));
-        task.poll_finished_with(true, || EventTimestamp::from_ticks(23));
+        task.poll_finished_with(true, || EventTimestamp::from_ticks(23), |_| recorded.set(recorded.get() + 1));
 
         assert_eq!(task.ready_at, None);
         assert_eq!(task.last_poll_finished_at, Some(EventTimestamp::from_ticks(23)));
+        assert_eq!(recorded.get(), 1);
     }
 }

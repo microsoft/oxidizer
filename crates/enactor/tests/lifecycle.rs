@@ -28,6 +28,35 @@ fn completion_clock() -> tick::Clock {
     tick::ClockControl::new().to_clock()
 }
 
+/// Runs one lifecycle scenario while a process watchdog detects runtime hangs.
+fn run_lifecycle_test<F, Fut>(test: F)
+where
+    F: FnOnce(TaskContext) -> Fut + Send,
+    Fut: Future<Output = ()>,
+{
+    testing::execute_or_terminate_process(|| {
+        let runtime = arty::runtime::Runtime::new().expect("failed to create lifecycle test runtime");
+        runtime.scheduler().block_on(test).expect("lifecycle test failed");
+        runtime.stop().expect("failed to stop lifecycle test runtime");
+    });
+}
+
+/// Runs a panic-observing lifecycle scenario without making the actor panic stop the runtime.
+fn run_lifecycle_panic_test<F, Fut>(test: F)
+where
+    F: FnOnce(TaskContext) -> Fut + Send,
+    Fut: Future<Output = ()>,
+{
+    testing::execute_or_terminate_process(|| {
+        let runtime = arty::runtime::Runtime::builder()
+            .on(arty::runtime::hook::TaskPanic::ignore())
+            .build()
+            .expect("failed to create lifecycle panic test runtime");
+        runtime.scheduler().block_on(test).expect("lifecycle panic test failed");
+        runtime.stop().expect("failed to stop lifecycle panic test runtime");
+    });
+}
+
 struct Block {
     started: channel::OneshotSender<()>,
     release: channel::OneshotReceiver<()>,
@@ -205,219 +234,235 @@ async fn explicit_capacity_applies_backpressure(cx: TaskContext) {
     backpressured_rx.await.expect("backpressured message should be handled");
 }
 
-#[arty::test]
-async fn completion_waits_for_handler_exit_after_stop(cx: TaskContext) {
-    let system = ActorSystem::new(&cx);
-    let (dropped, mut actor_dropped) = channel::oneshot();
-    let spawned = system.builder().spawn(LifecycleActor { dropped: Some(dropped) });
-    let release = block_lifecycle_actor(spawned.actor()).await;
-    let mut buffered = buffer_lifecycle_messages(spawned.actor(), 1).await;
-    let clock = completion_clock();
+#[test]
+fn completion_waits_for_handler_exit_after_stop() {
+    run_lifecycle_test(|cx| async move {
+        let system = ActorSystem::new(&cx);
+        let (dropped, mut actor_dropped) = channel::oneshot();
+        let spawned = system.builder().spawn(LifecycleActor { dropped: Some(dropped) });
+        let release = block_lifecycle_actor(spawned.actor()).await;
+        let mut buffered = buffer_lifecycle_messages(spawned.actor(), 1).await;
+        let clock = completion_clock();
 
-    spawned.actor().stop().await.expect("stop is admitted");
-    // The scope drops this waiter before the next one starts.
-    {
+        spawned.actor().stop().await.expect("stop is admitted");
+        // The scope drops this waiter before the next one starts.
+        {
+            let mut completion = pin!(spawned.wait_for_completion(&clock, completion_timeout()));
+            assert!(matches!(poll!(&mut completion), Poll::Pending));
+        }
+
+        let observer = spawned.clone();
+        // This waiter borrows `observer`, so the scope ends it before the drop below.
+        {
+            let mut another_wait = pin!(observer.wait_for_completion(&clock, completion_timeout()));
+            assert!(matches!(poll!(&mut another_wait), Poll::Pending));
+            release.send(()).expect("handler is still running");
+            another_wait.await.expect("observer sees completion");
+        }
+        spawned
+            .wait_for_completion(&completion_clock(), Duration::ZERO)
+            .await
+            .expect("completed task wins over zero timeout");
+
+        assert!(matches!(poll!(&mut actor_dropped), Poll::Ready(Ok(()))));
+        drop(observer);
+        drop(spawned);
+        buffered
+            .pop()
+            .expect("one buffered message")
+            .await
+            .expect_err("stop does not process buffered messages");
+    });
+}
+
+#[test]
+fn completion_waits_for_buffered_messages_after_drain() {
+    run_lifecycle_test(|cx| async move {
+        let system = ActorSystem::new(&cx);
+        let spawned = system.builder().spawn(LifecycleActor::default());
+        let release = block_lifecycle_actor(spawned.actor()).await;
+        let mut buffered = buffer_lifecycle_messages(spawned.actor(), 2).await;
+        let clock = completion_clock();
+
+        spawned.actor().drain().await.expect("drain is admitted");
         let mut completion = pin!(spawned.wait_for_completion(&clock, completion_timeout()));
         assert!(matches!(poll!(&mut completion), Poll::Pending));
-    }
-
-    let observer = spawned.clone();
-    // This waiter borrows `observer`, so the scope ends it before the drop below.
-    {
-        let mut another_wait = pin!(observer.wait_for_completion(&clock, completion_timeout()));
-        assert!(matches!(poll!(&mut another_wait), Poll::Pending));
         release.send(()).expect("handler is still running");
-        another_wait.await.expect("observer sees completion");
-    }
-    spawned
-        .wait_for_completion(&completion_clock(), Duration::ZERO)
-        .await
-        .expect("completed task wins over zero timeout");
+        completion.await.expect("drain completes");
 
-    assert!(matches!(poll!(&mut actor_dropped), Poll::Ready(Ok(()))));
-    drop(observer);
-    drop(spawned);
-    buffered
-        .pop()
-        .expect("one buffered message")
-        .await
-        .expect_err("stop does not process buffered messages");
+        for acknowledgement in &mut buffered {
+            assert!(matches!(poll!(acknowledgement), Poll::Ready(Ok(()))));
+        }
+    });
 }
 
-#[arty::test]
-async fn completion_waits_for_buffered_messages_after_drain(cx: TaskContext) {
-    let system = ActorSystem::new(&cx);
-    let spawned = system.builder().spawn(LifecycleActor::default());
-    let release = block_lifecycle_actor(spawned.actor()).await;
-    let mut buffered = buffer_lifecycle_messages(spawned.actor(), 2).await;
-    let clock = completion_clock();
+#[test]
+fn completion_observes_stream_actor_self_stop() {
+    run_lifecycle_test(|cx| async move {
+        let system = ActorSystem::new(&cx);
+        let (dropped, mut actor_dropped) = channel::oneshot();
+        let spawned = system
+            .builder()
+            .stream(futures::stream::iter([LifecycleMessage::Stop]))
+            .spawn(LifecycleActor { dropped: Some(dropped) });
 
-    spawned.actor().drain().await.expect("drain is admitted");
-    let mut completion = pin!(spawned.wait_for_completion(&clock, completion_timeout()));
-    assert!(matches!(poll!(&mut completion), Poll::Pending));
-    release.send(()).expect("handler is still running");
-    completion.await.expect("drain completes");
+        within_turns(spawned.wait_for_completion(&completion_clock(), completion_timeout()))
+            .await
+            .expect("self-stopping actor completes");
 
-    for acknowledgement in &mut buffered {
-        assert!(matches!(poll!(acknowledgement), Poll::Ready(Ok(()))));
-    }
-}
-
-#[arty::test]
-async fn completion_observes_stream_actor_self_stop(cx: TaskContext) {
-    let system = ActorSystem::new(&cx);
-    let (dropped, mut actor_dropped) = channel::oneshot();
-    let spawned = system
-        .builder()
-        .stream(futures::stream::iter([LifecycleMessage::Stop]))
-        .spawn(LifecycleActor { dropped: Some(dropped) });
-
-    within_turns(spawned.wait_for_completion(&completion_clock(), completion_timeout()))
-        .await
-        .expect("self-stopping actor completes");
-
-    assert!(matches!(poll!(&mut actor_dropped), Poll::Ready(Ok(()))));
+        assert!(matches!(poll!(&mut actor_dropped), Poll::Ready(Ok(()))));
+    });
 }
 
 // Keep the Arty runtime running after the actor panic so the waiter can observe it.
-#[arty::test(panic = ignore)]
-async fn completion_reports_an_actor_panic(cx: TaskContext) {
-    let system = ActorSystem::new(&cx);
-    let spawned = system.builder().spawn(LifecycleActor::default());
-    spawned
-        .actor()
-        .tell(LifecycleMessage::Panic)
-        .await
-        .expect("panic message is admitted");
-
-    let exit = spawned
-        .wait_for_completion(&completion_clock(), completion_timeout())
-        .await
-        .expect("a panicked actor has ended");
-
-    assert_eq!(exit, enactor::ActorExit::Panicked);
-}
-
-#[arty::test]
-async fn completion_timeout_preserves_task_and_independent_waiter(cx: TaskContext) {
-    let system = ActorSystem::new(&cx);
-    let (dropped, mut actor_dropped) = channel::oneshot();
-    let spawned = system.builder().spawn(LifecycleActor { dropped: Some(dropped) });
-    let release = block_lifecycle_actor(spawned.actor()).await;
-    let observer = spawned.clone();
-    let clock = completion_clock();
-    let mut longer_wait = pin!(observer.wait_for_completion(&clock, completion_timeout()));
-    assert!(poll!(longer_wait.as_mut()).is_pending());
-
-    let error = spawned
-        .wait_for_completion(&completion_clock(), Duration::ZERO)
-        .await
-        .expect_err("blocked actor must time out");
-    assert_eq!(error.timeout(), Duration::ZERO);
-    assert!(poll!(&mut actor_dropped).is_pending());
-    assert!(poll!(longer_wait.as_mut()).is_pending());
-
-    let buffered = buffer_lifecycle_messages(spawned.actor(), 1).await;
-    spawned.actor().drain().await.expect("drain is admitted");
-    release.send(()).expect("timeout did not cancel the handler");
-    longer_wait.await.expect("other observer still completes");
-    spawned
-        .wait_for_completion(&completion_clock(), Duration::ZERO)
-        .await
-        .expect("wait can be retried after timeout");
-    for acknowledgement in buffered {
-        acknowledgement.await.expect("buffered work was processed");
-    }
-    assert!(poll!(&mut actor_dropped).is_ready());
-}
-
-#[arty::test]
-async fn completion_timeout_uses_configured_duration(cx: TaskContext) {
-    let system = ActorSystem::new(&cx);
-    let spawned = system.builder().spawn(LifecycleActor::default());
-    let release = block_lifecycle_actor(spawned.actor()).await;
-    let control = tick::ClockControl::new().auto_advance_timers(true);
-    let clock = control.to_clock();
-
-    for timeout in [Duration::from_secs(7), Duration::from_secs(19)] {
-        let started = clock.instant();
-        let error = spawned
-            .wait_for_completion(&clock, timeout)
+#[test]
+fn completion_reports_an_actor_panic() {
+    run_lifecycle_panic_test(|cx| async move {
+        let system = ActorSystem::new(&cx);
+        let spawned = system.builder().spawn(LifecycleActor::default());
+        spawned
+            .actor()
+            .tell(LifecycleMessage::Panic)
             .await
-            .expect_err("blocked task must exhaust the configured timeout");
-        assert_eq!(error.timeout(), timeout);
-        assert_eq!(
-            error.to_string(),
-            format!("completion wait timed out after {} ms", timeout.as_millis())
+            .expect("panic message is admitted");
+
+        let exit = spawned
+            .wait_for_completion(&completion_clock(), completion_timeout())
+            .await
+            .expect("a panicked actor has ended");
+
+        assert_eq!(exit, enactor::ActorExit::Panicked);
+    });
+}
+
+#[test]
+fn completion_timeout_preserves_task_and_independent_waiter() {
+    run_lifecycle_test(|cx| async move {
+        let system = ActorSystem::new(&cx);
+        let (dropped, mut actor_dropped) = channel::oneshot();
+        let spawned = system.builder().spawn(LifecycleActor { dropped: Some(dropped) });
+        let release = block_lifecycle_actor(spawned.actor()).await;
+        let observer = spawned.clone();
+        let clock = completion_clock();
+        let mut longer_wait = pin!(observer.wait_for_completion(&clock, completion_timeout()));
+        assert!(poll!(longer_wait.as_mut()).is_pending());
+
+        let error = spawned
+            .wait_for_completion(&completion_clock(), Duration::ZERO)
+            .await
+            .expect_err("blocked actor must time out");
+        assert_eq!(error.timeout(), Duration::ZERO);
+        assert!(poll!(&mut actor_dropped).is_pending());
+        assert!(poll!(longer_wait.as_mut()).is_pending());
+
+        let buffered = buffer_lifecycle_messages(spawned.actor(), 1).await;
+        spawned.actor().drain().await.expect("drain is admitted");
+        release.send(()).expect("timeout did not cancel the handler");
+        longer_wait.await.expect("other observer still completes");
+        spawned
+            .wait_for_completion(&completion_clock(), Duration::ZERO)
+            .await
+            .expect("wait can be retried after timeout");
+        for acknowledgement in buffered {
+            acknowledgement.await.expect("buffered work was processed");
+        }
+        assert!(poll!(&mut actor_dropped).is_ready());
+    });
+}
+
+#[test]
+fn completion_timeout_uses_configured_duration() {
+    run_lifecycle_test(|cx| async move {
+        let system = ActorSystem::new(&cx);
+        let spawned = system.builder().spawn(LifecycleActor::default());
+        let release = block_lifecycle_actor(spawned.actor()).await;
+        let control = tick::ClockControl::new().auto_advance_timers(true);
+        let clock = control.to_clock();
+
+        for timeout in [Duration::from_secs(7), Duration::from_secs(19)] {
+            let started = clock.instant();
+            let error = spawned
+                .wait_for_completion(&clock, timeout)
+                .await
+                .expect_err("blocked task must exhaust the configured timeout");
+            assert_eq!(error.timeout(), timeout);
+            assert_eq!(
+                error.to_string(),
+                format!("completion wait timed out after {} ms", timeout.as_millis())
+            );
+            assert_eq!(clock.instant().duration_since(started), timeout);
+        }
+
+        spawned.actor().stop().await.expect("stop is admitted");
+        release.send(()).expect("timed out task is still running");
+        spawned
+            .wait_for_completion(&completion_clock(), completion_timeout())
+            .await
+            .expect("task completes after release");
+    });
+}
+
+#[test]
+fn completion_releases_buffered_replies_while_sender_is_retained() {
+    run_lifecycle_test(|cx| async move {
+        let system = ActorSystem::new(&cx);
+        let actor = system.builder().spawn(LifecycleActor::default());
+        let retained = actor.actor().clone();
+        let release = block_lifecycle_actor(&retained).await;
+        let mut queued = buffer_lifecycle_messages(&retained, 1).await.pop().unwrap();
+        actor.stop().await.unwrap();
+        assert!(poll!(&mut queued).is_pending(), "the active handler still owns the inbox");
+
+        release.send(()).unwrap();
+        actor.wait_for_completion(&completion_clock(), completion_timeout()).await.unwrap();
+
+        assert!(
+            matches!(poll!(&mut queued), Poll::Ready(Err(_))),
+            "actor completion must release queued messages without dropping retained senders"
         );
-        assert_eq!(clock.instant().duration_since(started), timeout);
-    }
-
-    spawned.actor().stop().await.expect("stop is admitted");
-    release.send(()).expect("timed out task is still running");
-    spawned
-        .wait_for_completion(&completion_clock(), completion_timeout())
-        .await
-        .expect("task completes after release");
+        assert!(retained.is_closed());
+    });
 }
 
-#[arty::test]
-async fn completion_releases_buffered_replies_while_sender_is_retained(cx: TaskContext) {
-    let system = ActorSystem::new(&cx);
-    let actor = system.builder().spawn(LifecycleActor::default());
-    let retained = actor.actor().clone();
-    let release = block_lifecycle_actor(&retained).await;
-    let mut queued = buffer_lifecycle_messages(&retained, 1).await.pop().unwrap();
-    actor.stop().await.unwrap();
-    assert!(poll!(&mut queued).is_pending(), "the active handler still owns the inbox");
+#[test]
+fn retained_handle_returns_unadmitted_messages() {
+    run_lifecycle_test(|cx| async move {
+        let system = ActorSystem::new(&cx);
+        let spawned = system.builder().capacity(NonZeroUsize::MIN).spawn(LifecycleActor::default());
+        let release = block_lifecycle_actor(spawned.actor()).await;
+        let (accepted, handled) = channel::oneshot();
+        spawned.try_tell(LifecycleMessage::Ack(Ack { ack: accepted })).unwrap();
 
-    release.send(()).unwrap();
-    actor.wait_for_completion(&completion_clock(), completion_timeout()).await.unwrap();
+        let (original, received) = channel::oneshot();
+        let full = spawned.try_tell(LifecycleMessage::Ack(Ack { ack: original })).unwrap_err();
+        assert!(full.is_full(), "a full inbox reports that it is full");
+        let mut pending = pin!(spawned.tell_owned(full.into_message()));
+        assert!(poll!(&mut pending).is_pending());
+        let (waiting, delivered) = channel::oneshot();
+        let mut pending_tell = pin!(spawned.tell(LifecycleMessage::Ack(Ack { ack: waiting })));
+        assert!(poll!(&mut pending_tell).is_pending());
+        release.send(()).unwrap();
+        assert!(pending.await.is_ok());
+        pending_tell.await.unwrap();
+        received.await.unwrap();
+        delivered.await.unwrap();
+        handled.await.unwrap();
 
-    assert!(
-        matches!(poll!(&mut queued), Poll::Ready(Err(_))),
-        "actor completion must release queued messages without dropping retained senders"
-    );
-    assert!(retained.is_closed());
-}
-
-#[arty::test]
-async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
-    let system = ActorSystem::new(&cx);
-    let spawned = system.builder().capacity(NonZeroUsize::MIN).spawn(LifecycleActor::default());
-    let release = block_lifecycle_actor(spawned.actor()).await;
-    let (accepted, handled) = channel::oneshot();
-    spawned.try_tell(LifecycleMessage::Ack(Ack { ack: accepted })).unwrap();
-
-    let (original, received) = channel::oneshot();
-    let full = spawned.try_tell(LifecycleMessage::Ack(Ack { ack: original })).unwrap_err();
-    assert!(full.is_full(), "a full inbox reports that it is full");
-    let mut pending = pin!(spawned.tell_owned(full.into_message()));
-    assert!(poll!(&mut pending).is_pending());
-    let (waiting, delivered) = channel::oneshot();
-    let mut pending_tell = pin!(spawned.tell(LifecycleMessage::Ack(Ack { ack: waiting })));
-    assert!(poll!(&mut pending_tell).is_pending());
-    release.send(()).unwrap();
-    assert!(pending.await.is_ok());
-    pending_tell.await.unwrap();
-    received.await.unwrap();
-    delivered.await.unwrap();
-    handled.await.unwrap();
-
-    spawned.drain().await.unwrap();
-    spawned
-        .wait_for_completion(&completion_clock(), completion_timeout())
-        .await
-        .unwrap();
-    let (original, received) = channel::oneshot();
-    let message = spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: original })).await.unwrap_err();
-    let closed = spawned.try_tell(message).unwrap_err();
-    assert!(closed.is_closed(), "a closed inbox reports that it is closed");
-    assert_eq!(closed.to_string(), "the actor inbox is closed");
-    if let LifecycleMessage::Ack(returned) = closed.into_message() {
-        returned.ack.send(()).unwrap();
-    }
-    received.await.unwrap();
+        spawned.drain().await.unwrap();
+        spawned
+            .wait_for_completion(&completion_clock(), completion_timeout())
+            .await
+            .unwrap();
+        let (original, received) = channel::oneshot();
+        let message = spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: original })).await.unwrap_err();
+        let closed = spawned.try_tell(message).unwrap_err();
+        assert!(closed.is_closed(), "a closed inbox reports that it is closed");
+        assert_eq!(closed.to_string(), "the actor inbox is closed");
+        if let LifecycleMessage::Ack(returned) = closed.into_message() {
+            returned.ack.send(()).unwrap();
+        }
+        received.await.unwrap();
+    });
 }
 
 #[arty::test]

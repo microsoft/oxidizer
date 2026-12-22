@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::future::poll_fn;
 use std::sync::Arc;
 use std::task::{Wake, Waker};
 use std::time::Instant;
@@ -48,8 +49,15 @@ async fn run_driver(
     mut wait_observer: impl FnMut(Option<Instant>, Option<WaitOutcome>),
 ) {
     while let Ok(next_timer) = driver.advance_timers(now()) {
-        wait_observer(next_timer, None);
-        let outcome = wait_for_driver_event(&notify, next_timer).await;
+        let mut wait = std::pin::pin!(wait_for_driver_event(&notify, next_timer));
+        let outcome = poll_fn(|context| {
+            let outcome = wait.as_mut().poll(context);
+            if outcome.is_pending() {
+                wait_observer(next_timer, None);
+            }
+            outcome
+        })
+        .await;
         wait_observer(next_timer, Some(outcome));
     }
 }
@@ -62,10 +70,12 @@ impl Clock {
     /// Panics if called outside of a Tokio runtime context.
     #[must_use]
     pub fn new_tokio() -> Self {
-        Self::new_tokio_core().0
+        Self::new_tokio_core(|_, _| {}).0
     }
 
-    fn new_tokio_core() -> (Self, ::tokio::task::JoinHandle<()>) {
+    fn new_tokio_core(
+        wait_observer: impl FnMut(Option<Instant>, Option<WaitOutcome>) + Send + 'static,
+    ) -> (Self, ::tokio::task::JoinHandle<()>) {
         // The Tokio clock is driven by a single background task that advances a shared timer
         // set. We use the shared inactive-clock variant because the single driver must observe
         // timers registered by clones on any Tokio worker.
@@ -73,7 +83,7 @@ impl Clock {
         let driver_waker = Waker::from(Arc::new(DriverWake(Arc::clone(&notify))));
         let (clock, driver) = crate::runtime::InactiveClock::new_shared().activate(driver_waker);
 
-        let join_handle = ::tokio::spawn(run_driver(driver, notify, Instant::now, |_, _| {}));
+        let join_handle = ::tokio::spawn(run_driver(driver, notify, Instant::now, wait_observer));
 
         (clock, join_handle)
     }
@@ -319,9 +329,13 @@ mod tests {
         run_runtime_test(async {
             // Unit access is required because the public API intentionally hides the driver task's
             // join handle; public timing and relocation behavior is covered by integration tests.
-            let (clock, handle) = Clock::new_tokio_core();
-            let timer = clock.register_timer(Instant::now() + Duration::from_mins(1), Waker::noop().clone());
-            clock.unregister_timer(timer);
+            let (entered_wait, mut wait_observer) = ::tokio::sync::mpsc::unbounded_channel();
+            let (clock, handle) = Clock::new_tokio_core(move |deadline, outcome| {
+                if outcome.is_none() {
+                    entered_wait.send((deadline, outcome)).unwrap();
+                }
+            });
+            wait_observer.recv().await.unwrap();
             drop(clock);
 
             handle.await.unwrap();
