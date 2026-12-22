@@ -15,9 +15,10 @@ control queue for stop and drain requests. These choices keep the promise:
 
 1. The control queue has no limit, so `ActorRef::stop` and `ActorRef::drain`
    never wait for space.
-2. `Inbox::poll_recv` in [inbox.rs](../src/inbox/inbox.rs) reads the control
-   queue first. Then it reads the timers that are due, and then the mailbox
-   and the stream.
+2. `Inbox::poll_recv` in [inbox.rs](../src/inbox/inbox.rs) checks the control
+   queue first. An empty queue needs no lock. If no source has a message,
+   the inbox registers for a wake-up and reads the control queue again.
+   This catches a request that arrived after the first check.
 3. A request from a handle goes into the control queue before the handle
    closes the mailbox ([actor_ref.rs](../src/actor/actor_ref.rs)). So when the
    inbox finds the mailbox closed, it can still read the request that closed
@@ -136,8 +137,11 @@ These choices carry no public guarantee:
   not box the actor, because `make` creates it inside the actor task. The
   actor loop takes both through `BorrowMut`. See `TaskData` in
   [system.rs](../src/system.rs).
-- The timers of an actor live in one map, ordered by deadline, and the inbox
-  waits on one delay for the earliest deadline ([timer.rs](../src/timer.rs)).
+- `Context` creates the timer queues only when the actor starts its first
+  timer. After the handler or `on_start` returns, `Context::apply` gives
+  both receivers to the inbox. The inbox uses one timestamp for all timers
+  that start or restart in the same receive. It keeps the timers in deadline
+  order and waits on one delay for the earliest deadline ([timer.rs](../src/timer.rs)).
 - `Inbox::recv` yields to the other tasks on the worker once every 64 calls
   (`MESSAGES_PER_YIELD`). The crate docs promise the yield, but not the
   number.

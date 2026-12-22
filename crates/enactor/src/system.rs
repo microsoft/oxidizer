@@ -577,11 +577,10 @@ where
     let (mut inbox, make, actor_ref, supervisor) = local.into_inner();
     let mut actor = make(data);
     let actor: &mut A = actor.borrow_mut();
-    let timers = inbox.timer_starter(system.clock().clone());
-    let mut ctx = Context::new(actor_ref, system, timers);
+    let mut ctx = Context::new(actor_ref, system);
 
     actor.on_start(&mut ctx);
-    ctx.apply(&inbox);
+    ctx.apply(&mut inbox);
     if let Some(supervisor) = supervisor {
         supervisor.send(ActorEvent::Started).await;
     }
@@ -589,7 +588,7 @@ where
     while let Some(message) = inbox.recv().await {
         actor.handle(message, &mut ctx).await;
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "A stop from ctx.stop() then never reaches the inbox, so context_stop_reports_stopped waits forever for the exit of the actor.")]
-        ctx.apply(&inbox);
+        ctx.apply(&mut inbox);
     }
 
     let exit = inbox.exit();

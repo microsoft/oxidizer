@@ -4,7 +4,7 @@
 [package]
 name = "observed_arty"
 description = "Integrates Observed sinks with the Arty runtime."
-version = "0.3.0"
+version = "0.3.1"
 readme = "README.md"
 keywords = ["arty", "observed", "telemetry", "async"]
 categories = ["asynchronous", "development-tools::debugging"]

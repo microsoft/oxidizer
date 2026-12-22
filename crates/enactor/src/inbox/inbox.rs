@@ -7,14 +7,12 @@ use std::cell::Cell;
 use std::future::poll_fn;
 use std::task::{Context as TaskContext, Poll, ready};
 
-use tick::Clock;
-
 use crate::Message;
 use crate::exit::LoopExit;
 use crate::inbox::delivery::{Delivery, MessageStream};
 use crate::inbox::state::State;
 use crate::inbox::{Receiver, Signal};
-use crate::timer::{TimerStarter, Timers};
+use crate::timer::Timers;
 
 /// Number of [`Inbox::recv`] calls between two cooperative yields.
 ///
@@ -72,7 +70,7 @@ async fn yield_now() {
 pub(crate) struct Inbox<M: Message> {
     delivery: Delivery<M>,
     control_rx: Receiver<Signal>,
-    /// The timers of the actor. The actor loop creates them with the clock of its worker.
+    /// Absent until the actor starts its first timer.
     timers: Option<Timers<M>>,
     /// Whether the last message came from a timer. A mailbox message that
     /// waits then goes first, so timers cannot keep the mailbox waiting.
@@ -94,11 +92,9 @@ impl<M: Message> Inbox<M> {
         }
     }
 
-    /// Creates the timers of this inbox, measured by `clock`, and returns their starter.
-    pub(crate) fn timer_starter(&mut self, clock: Clock) -> TimerStarter<M> {
-        let (timers, starter) = Timers::new(clock);
+    /// Installs the timer queues after the first handler that starts a timer.
+    pub(crate) fn set_timers(&mut self, timers: Timers<M>) {
         self.timers = Some(timers);
-        starter
     }
 
     /// Waits for the next message.
@@ -134,14 +130,14 @@ impl<M: Message> Inbox<M> {
     /// Each source keeps its registration for a wake-up between polls. So when
     /// a message is ready, a poll creates no future and does not allocate.
     fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Option<M>> {
+        let mut budget = REQUESTS_PER_RECEIVE;
         loop {
-            let mut budget = REQUESTS_PER_RECEIVE;
-            while budget > 0 {
-                // A closed control queue only means that no more requests can come.
-                let Poll::Ready(Some(signal)) = self.control_rx.poll_recv(cx) else {
-                    // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "The loop then polls the empty control queue forever, because the cap counts only the requests that it reads.")]
-                    break;
-                };
+            // Do not register a waiter on the control queue for every buffered message.
+            // #[gamma::skip(logical.and_remove_right, tag = "equivalent", reason = "Without the empty check, try_recv still ends the loop on an empty queue but does extra work on every message.")]
+            while budget > 0
+                && !self.control_rx.is_empty()
+                && let Ok(signal) = self.control_rx.try_recv()
+            {
                 budget -= 1;
                 self.request(signal);
             }
@@ -160,7 +156,7 @@ impl<M: Message> Inbox<M> {
             if timers_first && let Poll::Ready(message) = self.poll_timers(cx) {
                 return Poll::Ready(Some(message));
             }
-            match self.delivery.poll_recv(cx) {
+            let signal = match self.delivery.poll_recv(cx) {
                 Poll::Ready(Some(message)) => {
                     self.after_timer = false;
                     return Poll::Ready(Some(message));
@@ -168,13 +164,22 @@ impl<M: Message> Inbox<M> {
                 // A stop or drain request from a handle queues itself before
                 // it closes the mailbox, so read the request that closed it.
                 Poll::Ready(None) => match self.control_rx.try_recv() {
-                    Ok(signal) => self.request(signal),
+                    Ok(signal) => signal,
                     Err(_) => return Poll::Ready(None),
                 },
-                // #[gamma::skip(match_guard.always_false, tag = "equivalent", reason = "The timers were already polled in this receive, so a second poll finds nothing new.")]
-                Poll::Pending if timers_first => return Poll::Pending,
-                Poll::Pending => return self.poll_timers(cx).map(Some),
-            }
+                Poll::Pending => {
+                    if !timers_first && let Poll::Ready(message) = self.poll_timers(cx) {
+                        return Poll::Ready(Some(message));
+                    }
+                    // Register before waiting and catch a request that raced with the empty check.
+                    let Poll::Ready(Some(signal)) = self.control_rx.poll_recv(cx) else {
+                        return Poll::Pending;
+                    };
+                    signal
+                }
+            };
+            budget -= 1;
+            self.request(signal);
         }
     }
 
@@ -309,16 +314,54 @@ mod tests {
         let mut inbox = Inbox::new(message_rx, control_rx, None);
 
         let mut recv = pin!(inbox.recv());
-        let waker = Waker::noop();
-        let mut cx = TaskContext::from_waker(waker);
+        let wake_count = Arc::new(WakeCount::default());
+        let waker = Waker::from(Arc::clone(&wake_count));
+        let mut cx = TaskContext::from_waker(&waker);
 
         assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Pending));
+        let before = wake_count.0.load(Ordering::Relaxed);
 
-        control_tx
-            .try_send(Signal::Stop)
-            .expect("stop control should queue while recv waits");
+        control_tx.try_send(Signal::Stop).unwrap();
 
+        assert!(wake_count.0.load(Ordering::Relaxed) > before);
         assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Ready(None)));
+    }
+
+    #[test]
+    fn drain_during_stream_poll_does_not_leave_the_actor_waiting() {
+        let (_message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
+        let (control_tx, control_rx) = channel::unbounded();
+        // The handle queues the drain after the first control check but has not closed the mailbox yet.
+        let stream = futures::stream::poll_fn(move |_| {
+            control_tx.try_send(Signal::Drain).unwrap();
+            Poll::Pending
+        });
+        let mut inbox = Inbox::new(message_rx, control_rx, Some(Box::pin(stream)));
+        let mut cx = TaskContext::from_waker(Waker::noop());
+
+        assert_eq!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(None));
+        assert!(matches!(inbox.exit(), LoopExit::Drained));
+    }
+
+    #[test]
+    fn requests_during_stream_poll_count_toward_the_receive_limit() {
+        for (drains, expected) in [(63, LoopExit::Stopped), (64, LoopExit::Drained)] {
+            let (_message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
+            let (control_tx, control_rx) = channel::unbounded();
+            // Queue the requests after the initial check, before the inbox waits.
+            let stream = futures::stream::poll_fn(move |_| {
+                for _ in 0..drains {
+                    control_tx.try_send(Signal::Drain).unwrap();
+                }
+                control_tx.try_send(Signal::Stop).unwrap();
+                Poll::Pending
+            });
+            let mut inbox = Inbox::new(message_rx, control_rx, Some(Box::pin(stream)));
+            let mut cx = TaskContext::from_waker(Waker::noop());
+
+            assert_eq!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(None));
+            assert_eq!(inbox.exit(), expected, "stop after {drains} drains");
+        }
     }
 
     #[test]

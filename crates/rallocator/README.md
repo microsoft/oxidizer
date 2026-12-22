@@ -69,8 +69,8 @@ If you omit `default`, `dynamic` uses `system`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/rallocator">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbQ6-wcnyIDM8b6SDn8WAIpfIbGfeY9xXcLV8btSsZXnhR-mFhZIGCanJhbGxvY2F0b3JlMC42LjE
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbQ6-wcnyIDM8b6SDn8WAIpfIbGfeY9xXcLV8btSsZXnhR-mFhZIGCanJhbGxvY2F0b3JlMC42LjI
  [__link0]: https://docs.rs/seismograph/latest/seismograph/fn.recorder.html
- [__link1]: https://docs.rs/rallocator/0.6.1/rallocator/macro.rallocator.html
+ [__link1]: https://docs.rs/rallocator/0.6.2/rallocator/macro.rallocator.html
  [__link2]: https://github.com/microsoft/snmalloc
  [__link3]: https://github.com/microsoft/mimalloc

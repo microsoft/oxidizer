@@ -374,86 +374,86 @@ uses that clock, and the test moves timers forward with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb84iScp4eQlgbtEDSVBZL370brdwj6_zO32obnrEXc3qOKDthZISCZGFydHllMC45LjCCZ2VuYWN0b3JlMC40LjCCbHRocmVhZF9hd2FyZWYwLjEyLjWCZHRpY2tmMC4xMS4x
- [__link0]: https://crates.io/crates/arty/0.9.0
- [__link1]: https://docs.rs/enactor/0.4.0/enactor/?search=Actor
- [__link10]: https://docs.rs/enactor/0.4.0/enactor/?search=Reply
- [__link11]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorExit
- [__link12]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorEvent
- [__link13]: https://docs.rs/enactor/0.4.0/enactor/?search=TellError
- [__link14]: https://docs.rs/enactor/0.4.0/enactor/?search=TryTellError
- [__link15]: https://docs.rs/enactor/0.4.0/enactor/?search=AskError
- [__link16]: https://docs.rs/enactor/0.4.0/enactor/?search=CompletionTimeoutError
- [__link17]: https://docs.rs/enactor/0.4.0/enactor/?search=Reply
- [__link18]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::tell
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb84iScp4eQlgbtEDSVBZL370brdwj6_zO32obnrEXc3qOKDthZISCZGFydHllMC45LjGCZ2VuYWN0b3JlMC40LjGCbHRocmVhZF9hd2FyZWYwLjEyLjWCZHRpY2tmMC4xMS4y
+ [__link0]: https://crates.io/crates/arty/0.9.1
+ [__link1]: https://docs.rs/enactor/0.4.1/enactor/?search=Actor
+ [__link10]: https://docs.rs/enactor/0.4.1/enactor/?search=Reply
+ [__link11]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorExit
+ [__link12]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorEvent
+ [__link13]: https://docs.rs/enactor/0.4.1/enactor/?search=TellError
+ [__link14]: https://docs.rs/enactor/0.4.1/enactor/?search=TryTellError
+ [__link15]: https://docs.rs/enactor/0.4.1/enactor/?search=AskError
+ [__link16]: https://docs.rs/enactor/0.4.1/enactor/?search=CompletionTimeoutError
+ [__link17]: https://docs.rs/enactor/0.4.1/enactor/?search=Reply
+ [__link18]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::tell
  [__link19]: macro@tell
- [__link2]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem
- [__link20]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::tell_owned
- [__link21]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::try_tell
- [__link22]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::ask
- [__link23]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::ask_with
+ [__link2]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem
+ [__link20]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::tell_owned
+ [__link21]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::try_tell
+ [__link22]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::ask
+ [__link23]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::ask_with
  [__link24]: macro@ask
- [__link25]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::ask_timeout
- [__link26]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::ask_with_timeout
+ [__link25]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::ask_timeout
+ [__link26]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::ask_with_timeout
  [__link27]: macro@ask_timeout
- [__link28]: https://docs.rs/enactor/0.4.0/enactor/?search=Reply::send
- [__link29]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::tell
- [__link3]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef
- [__link30]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::with_capacity
- [__link31]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::capacity
- [__link32]: https://docs.rs/enactor/0.4.0/enactor/?search=Context::start_timer
- [__link33]: https://docs.rs/enactor/0.4.0/enactor/?search=Context::start_interval
- [__link34]: https://docs.rs/enactor/0.4.0/enactor/?search=TimerHandle::cancel
- [__link35]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::spawn
- [__link36]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::bind
- [__link37]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::thread
- [__link38]: https://docs.rs/enactor/0.4.0/enactor/?search=SpawnedActor::thread
- [__link39]: https://docs.rs/arty/0.9.0/arty/?search=runtime::RuntimeControl::workers
- [__link4]: https://docs.rs/enactor/0.4.0/enactor/?search=SpawnedActor
- [__link40]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::thread
- [__link41]: https://docs.rs/enactor/0.4.0/enactor/?search=Context::system
- [__link42]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::spawn
- [__link43]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::spawn_with
- [__link44]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::spawn_with
- [__link45]: https://docs.rs/arty/0.9.0/arty/?search=task::Scheduler::spawn_at
+ [__link28]: https://docs.rs/enactor/0.4.1/enactor/?search=Reply::send
+ [__link29]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::tell
+ [__link3]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef
+ [__link30]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem::with_capacity
+ [__link31]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorBuilder::capacity
+ [__link32]: https://docs.rs/enactor/0.4.1/enactor/?search=Context::start_timer
+ [__link33]: https://docs.rs/enactor/0.4.1/enactor/?search=Context::start_interval
+ [__link34]: https://docs.rs/enactor/0.4.1/enactor/?search=TimerHandle::cancel
+ [__link35]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem::spawn
+ [__link36]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem::bind
+ [__link37]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorBuilder::thread
+ [__link38]: https://docs.rs/enactor/0.4.1/enactor/?search=SpawnedActor::thread
+ [__link39]: https://docs.rs/arty/0.9.1/arty/?search=runtime::RuntimeControl::workers
+ [__link4]: https://docs.rs/enactor/0.4.1/enactor/?search=SpawnedActor
+ [__link40]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorBuilder::thread
+ [__link41]: https://docs.rs/enactor/0.4.1/enactor/?search=Context::system
+ [__link42]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem::spawn
+ [__link43]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem::spawn_with
+ [__link44]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorBuilder::spawn_with
+ [__link45]: https://docs.rs/arty/0.9.1/arty/?search=task::Scheduler::spawn_at
  [__link46]: https://docs.rs/thread_aware/0.12.5/thread_aware/?search=ThreadAware::relocate
- [__link47]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem
- [__link48]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef
- [__link49]: https://docs.rs/enactor/0.4.0/enactor/?search=Actor::on_start
- [__link5]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef
- [__link50]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::stop
- [__link51]: https://docs.rs/enactor/0.4.0/enactor/?search=Context::stop
- [__link52]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::drain
- [__link53]: https://docs.rs/enactor/0.4.0/enactor/?search=Context::drain
- [__link54]: https://docs.rs/enactor/0.4.0/enactor/?search=Actor::on_shutdown
- [__link55]: https://docs.rs/enactor/0.4.0/enactor/?search=SpawnedActor::wait_for_completion
- [__link56]: https://docs.rs/enactor/0.4.0/enactor/?search=SpawnedActor::exit
- [__link57]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::monitor
- [__link58]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorExit
- [__link59]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::supervisor
- [__link6]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder
- [__link60]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorEvent
- [__link61]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorExit
- [__link62]: https://docs.rs/enactor/0.4.0/enactor/?search=Context::actor_ref
- [__link63]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::try_tell
- [__link64]: https://docs.rs/enactor/0.4.0/enactor/?search=Context::start_timer
- [__link65]: https://docs.rs/arty/0.9.0/arty/?search=runtime::hook::TaskSpawn
- [__link66]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::monitor
- [__link67]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::thread
- [__link68]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::monitor
- [__link69]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorBuilder::supervisor
- [__link7]: https://docs.rs/enactor/0.4.0/enactor/?search=Context
- [__link70]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::try_tell
- [__link71]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorRef::tell
- [__link72]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorSystem::new
- [__link73]: https://docs.rs/tick/0.11.1/tick/?search=Clock
+ [__link47]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem
+ [__link48]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef
+ [__link49]: https://docs.rs/enactor/0.4.1/enactor/?search=Actor::on_start
+ [__link5]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef
+ [__link50]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::stop
+ [__link51]: https://docs.rs/enactor/0.4.1/enactor/?search=Context::stop
+ [__link52]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::drain
+ [__link53]: https://docs.rs/enactor/0.4.1/enactor/?search=Context::drain
+ [__link54]: https://docs.rs/enactor/0.4.1/enactor/?search=Actor::on_shutdown
+ [__link55]: https://docs.rs/enactor/0.4.1/enactor/?search=SpawnedActor::wait_for_completion
+ [__link56]: https://docs.rs/enactor/0.4.1/enactor/?search=SpawnedActor::exit
+ [__link57]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem::monitor
+ [__link58]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorExit
+ [__link59]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorBuilder::supervisor
+ [__link6]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorBuilder
+ [__link60]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorEvent
+ [__link61]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorExit
+ [__link62]: https://docs.rs/enactor/0.4.1/enactor/?search=Context::actor_ref
+ [__link63]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::try_tell
+ [__link64]: https://docs.rs/enactor/0.4.1/enactor/?search=Context::start_timer
+ [__link65]: https://docs.rs/arty/0.9.1/arty/?search=runtime::hook::TaskSpawn
+ [__link66]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem::monitor
+ [__link67]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorBuilder::thread
+ [__link68]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem::monitor
+ [__link69]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorBuilder::supervisor
+ [__link7]: https://docs.rs/enactor/0.4.1/enactor/?search=Context
+ [__link70]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::try_tell
+ [__link71]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef::tell
+ [__link72]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem::new
+ [__link73]: https://docs.rs/tick/0.11.2/tick/?search=Clock
  [__link74]: https://docs.rs/tick/latest/tick/struct.ClockControl.html
  [__link75]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_ping_pong.rs
  [__link76]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_counter.rs
  [__link77]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_worker_pool.rs
  [__link78]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs
  [__link79]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/design.md
- [__link8]: https://docs.rs/enactor/0.4.0/enactor/?search=ActorId
+ [__link8]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorId
  [__link80]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/comparison.md
  [__link81]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/implementation.md
- [__link9]: https://docs.rs/enactor/0.4.0/enactor/?search=TimerHandle
+ [__link9]: https://docs.rs/enactor/0.4.1/enactor/?search=TimerHandle
