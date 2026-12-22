@@ -10,9 +10,11 @@
 //!
 //! # Internal implementation detail
 //!
-//! This crate is an internal implementation detail of the `SDK`. It is not part
-//! of the public API surface, must not be re-exported, and offers no stability
-//! guarantees: anything may change in any release, including patch releases.
+//! This crate is an internal implementation detail of the `fetch` crate.
+//! **Do not depend on this crate directly.** Use `fetch` instead. It is not
+//! part of the public API surface, must not be re-exported, and offers no
+//! stability guarantees: anything may change in any release, including patch
+//! releases.
 //!
 //! Scope is narrow: just the transport that issues HTTP/1.1 or HTTP/2 requests
 //! over `TLS` (or plain-text). No higher-level pipeline, retry, or caching.

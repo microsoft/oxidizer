@@ -3,7 +3,7 @@
 
 [package]
 name = "fetch_hyper"
-description = "Hyper-based HTTP transport utilities for fetch."
+description = "Hyper-based HTTP transport implementation details for fetch. Do not depend on this crate directly; use fetch."
 version = "0.15.1"
 readme = "README.md"
 keywords = ["oxidizer", "hyper", "fetch", "http", "tls"]
@@ -16,6 +16,9 @@ license = { workspace = true }
 homepage = { workspace = true }
 include = { workspace = true }
 repository = "https://github.com/microsoft/oxidizer/tree/main/crates/fetch_hyper"
+
+[package.metadata.release-plan]
+private-api = true
 
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
