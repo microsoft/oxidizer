@@ -5,7 +5,6 @@
 
 use http::Version;
 
-use crate::client_identity::ClientIdentity;
 use crate::{TlsBackend, TlsBackendBuilder};
 
 /// Internal representation of a TLS configuration.
@@ -92,7 +91,6 @@ pub struct TlsOptions {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SharedOptions {
     pub(crate) supported_http_versions: Option<Vec<Version>>,
-    pub(crate) client_identity: Option<ClientIdentity>,
 }
 
 impl SharedOptions {
@@ -130,8 +128,12 @@ impl TlsOptions {
     /// Creates a backend-agnostic builder for [`TlsOptions`].
     ///
     /// The builder contains only values that apply to every backend, such as
-    /// HTTP versions and the `mTLS` client identity. [`TlsBackendBuilder`]
-    /// selects the backend.
+    /// HTTP versions. [`TlsBackendBuilder`] selects the backend.
+    ///
+    /// For mutual TLS (`mTLS`), configure `client_identity` on
+    /// `TlsOptions::builder_rustls()` on any platform, or on
+    /// `TlsOptions::builder_native_tls()` on non-Windows platforms other than
+    /// non-`macOS` Apple targets (such as Linux and `macOS`).
     pub fn builder() -> TlsOptionsBuilder<AutoBackend> {
         TlsOptionsBuilder {
             backend: AutoBackend,
@@ -185,17 +187,6 @@ impl<B> TlsOptionsBuilder<B> {
         self.shared.supported_http_versions = Some(versions.to_vec());
         self
     }
-
-    /// Sets the client identity for mutual TLS (`mTLS`) authentication.
-    ///
-    /// The same identity works with either backend. Each backend converts it
-    /// when [`TlsBackendBuilder`] builds the backend.
-    /// The native-tls backend requires a `PKCS#8` private key. It does not
-    /// support client identities on Apple platforms other than macOS.
-    pub fn client_identity(mut self, identity: ClientIdentity) -> Self {
-        self.shared.client_identity = Some(identity);
-        self
-    }
 }
 
 #[cfg(test)]
@@ -231,7 +222,6 @@ mod tests {
         let tls = TlsOptions::builder().build();
         assert!(matches!(tls.inner, TlsOptionsKind::Auto));
         assert!(tls.shared.supported_http_versions.is_none());
-        assert!(tls.shared.client_identity.is_none());
     }
 
     #[test]

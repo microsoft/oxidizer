@@ -59,7 +59,7 @@ fn two_pool_custom_factory_receives_tls_options() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&calls);
     let tls = fetch_tls::TlsOptions::builder()
-        .client_identity(fetch_tls::ClientIdentity::from_der([b"certificate-marker"], b"key-marker"))
+        .supported_http_versions(&[http::Version::HTTP_2])
         .build();
     let expected_tls = format!("{tls:?}");
     let deps = CustomDeps {

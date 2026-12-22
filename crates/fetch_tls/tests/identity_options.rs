@@ -48,19 +48,24 @@ fn ipv6_host_override_matches_other_ports() {
     assert_eq!(backend.server_name_for(&"[::2]:9443".parse().unwrap()), None);
 }
 
-#[cfg(feature = "native-tls")]
+#[cfg(all(feature = "native-tls", not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
 #[test]
 #[cfg_attr(miri, ignore = "native tests cover identity validation through platform TLS FFI")]
-fn auto_backend_preserves_invalid_shared_identity_error() {
-    use fetch_tls::{TlsBackendBuilder, TlsOptions};
+fn native_tls_rejects_invalid_client_identity() {
+    use fetch_tls::{ClientIdentityError, TlsBackendBuilder, TlsOptions};
 
-    let options = TlsOptions::builder()
+    let options = TlsOptions::builder_native_tls()
         .client_identity(ClientIdentity::from_der([b"invalid certificate"], b"invalid key"))
         .build();
-    TlsBackendBuilder::new()
-        .defaults_to_native_tls()
-        .build_backend(options)
-        .unwrap_err();
+    let error = TlsBackendBuilder::new().build_backend(options).unwrap_err();
+    let cause = std::error::Error::source(&error)
+        .unwrap()
+        .downcast_ref::<ClientIdentityError>()
+        .unwrap();
+    let _ = std::error::Error::source(cause)
+        .unwrap()
+        .downcast_ref::<native_tls::Error>()
+        .unwrap();
 }
 
 #[cfg(feature = "rustls")]

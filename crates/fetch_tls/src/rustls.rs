@@ -13,6 +13,7 @@ use rustls::crypto::CryptoProvider;
 
 use crate::alpn::map_to_alpn;
 use crate::backend::BackendError;
+use crate::client_identity::ClientIdentity;
 use crate::options::{SharedOptions, TlsOptions, TlsOptionsBuilder, TlsOptionsKind};
 
 /// Configuration for the rustls backend.
@@ -20,6 +21,7 @@ use crate::options::{SharedOptions, TlsOptions, TlsOptionsBuilder, TlsOptionsKin
 pub struct RustlsOptions {
     crypto_provider: Option<Arc<CryptoProvider>>,
     verifier_factory: Option<ServerCertVerifierFactory>,
+    client_identity: Option<ClientIdentity>,
     client_identity_resolver: Option<Arc<dyn ResolvesClientCert>>,
 }
 
@@ -28,6 +30,7 @@ impl RustlsOptions {
         Self {
             crypto_provider: None,
             verifier_factory: None,
+            client_identity: None,
             client_identity_resolver: None,
         }
     }
@@ -58,7 +61,7 @@ impl RustlsOptions {
             .dangerous()
             .with_custom_certificate_verifier(verifier);
 
-        let mut config = match (self.client_identity_resolver, shared.client_identity.as_ref()) {
+        let mut config = match (self.client_identity_resolver, self.client_identity.as_ref()) {
             (Some(resolver), _) => Ok(builder.with_client_cert_resolver(resolver)),
             (None, Some(identity)) => builder
                 .with_client_auth_cert(identity.cert_chain().to_vec(), identity.private_key().clone_key())
@@ -89,7 +92,7 @@ impl TlsOptions {
     /// [`TlsBackendBuilder`](crate::TlsBackendBuilder) passed to
     /// [`TlsBackendBuilder::build_backend`](crate::TlsBackendBuilder::build_backend).
     /// Use [`TlsOptions::builder_rustls`] to replace them or set a client
-    /// identity resolver.
+    /// identity or client identity resolver.
     pub fn new_rustls() -> Self {
         Self::builder_rustls().build()
     }
@@ -153,11 +156,23 @@ impl TlsOptionsBuilder<RustlsOptions> {
         self
     }
 
+    /// Sets the client identity for mutual TLS (`mTLS`) authentication.
+    ///
+    /// Supported private key formats depend on the selected
+    /// [`CryptoProvider`]. The built-in `aws-lc-rs` and `ring` providers accept
+    /// `PKCS#8`, `PKCS#1`, and `SEC1` keys. If
+    /// [`client_identity_resolver`](Self::client_identity_resolver) is also
+    /// set, the resolver takes priority.
+    pub fn client_identity(mut self, identity: ClientIdentity) -> Self {
+        self.backend.client_identity = Some(identity);
+        self
+    }
+
     /// Sets a [`ResolvesClientCert`] for mutual TLS authentication.
     ///
     /// Use this when an external signer, such as an `HSM` or secure enclave,
     /// holds the private key. This resolver takes priority over
-    /// [`TlsOptionsBuilder::client_identity`](crate::TlsOptionsBuilder::client_identity).
+    /// [`TlsOptionsBuilder::client_identity`](Self::client_identity).
     pub fn client_identity_resolver(mut self, resolver: Arc<dyn ResolvesClientCert>) -> Self {
         self.backend.client_identity_resolver = Some(resolver);
         self
@@ -206,18 +221,10 @@ mod tests {
     use rustls::crypto::aws_lc_rs;
 
     use super::*;
-    use crate::client_identity::ClientIdentity;
     use crate::testing::{AcceptAllServerCertVerifier as AcceptAll, NoClientCertResolver as StubResolver};
 
     fn provider() -> Arc<rustls::crypto::CryptoProvider> {
         Arc::new(aws_lc_rs::default_provider())
-    }
-
-    fn shared_with(identity: Option<ClientIdentity>) -> SharedOptions {
-        SharedOptions {
-            client_identity: identity,
-            ..SharedOptions::default()
-        }
     }
 
     #[test]
@@ -225,6 +232,7 @@ mod tests {
         let rustls = RustlsOptions::new();
         assert!(rustls.crypto_provider.is_none());
         assert!(rustls.verifier_factory.is_none());
+        assert!(rustls.client_identity.is_none());
         assert!(rustls.client_identity_resolver.is_none());
     }
 
@@ -233,6 +241,7 @@ mod tests {
         let builder = TlsOptions::builder_rustls();
         assert!(builder.backend.crypto_provider.is_none());
         assert!(builder.backend.verifier_factory.is_none());
+        assert!(builder.backend.client_identity.is_none());
         assert!(builder.backend.client_identity_resolver.is_none());
     }
 
@@ -254,9 +263,12 @@ mod tests {
                 CALLED.store(true, Ordering::SeqCst);
                 Arc::new(AcceptAll)
             })),
+            client_identity: None,
             client_identity_resolver: None,
         };
-        rustls_backend.build(&crate::TlsBackendBuilder::new(), &shared_with(None)).unwrap();
+        rustls_backend
+            .build(&crate::TlsBackendBuilder::new(), &SharedOptions::default())
+            .unwrap();
         assert!(CALLED.load(Ordering::SeqCst));
     }
 
@@ -267,10 +279,10 @@ mod tests {
     }
 
     #[test]
-    fn client_identity_sets_identity_in_shared() {
+    fn client_identity_sets_identity_in_backend() {
         let identity = ClientIdentity::from_der(vec![vec![0x30u8, 0x00]], vec![0x30u8, 0x00]);
         let builder = TlsOptions::builder_rustls().client_identity(identity);
-        assert!(builder.shared.client_identity.is_some());
+        assert!(builder.backend.client_identity.is_some());
     }
 
     #[test]
@@ -282,8 +294,10 @@ mod tests {
     #[test]
     fn new_rustls_produces_rustls_tls_options() {
         let tls = TlsOptions::new_rustls();
-        assert!(matches!(tls.inner, TlsOptionsKind::Rustls(_)));
-        assert!(tls.shared.client_identity.is_none());
+        let TlsOptionsKind::Rustls(backend) = tls.inner else {
+            panic!("expected rustls options");
+        };
+        assert!(backend.client_identity.is_none());
     }
 
     #[test]
@@ -296,12 +310,13 @@ mod tests {
         let rustls_backend = RustlsOptions {
             crypto_provider: None,
             verifier_factory: Some(ServerCertVerifierFactory::new(|_| Arc::new(AcceptAll))),
+            client_identity: None,
             client_identity_resolver: None,
         };
         let config = rustls_backend
             .build(
                 &crate::TlsBackendBuilder::new().configure_rustls(provider(), Arc::new(AcceptAll)),
-                &shared_with(None),
+                &SharedOptions::default(),
             )
             .unwrap();
         assert_eq!(config.alpn_protocols, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
@@ -313,11 +328,11 @@ mod tests {
         let rustls_backend = RustlsOptions {
             crypto_provider: None,
             verifier_factory: Some(ServerCertVerifierFactory::new(|_| Arc::new(AcceptAll))),
+            client_identity: None,
             client_identity_resolver: None,
         };
         let shared = SharedOptions {
             supported_http_versions: Some(vec![http::Version::HTTP_11]),
-            client_identity: None,
         };
         let config = rustls_backend
             .build(
@@ -335,12 +350,13 @@ mod tests {
         let rustls_backend = RustlsOptions {
             crypto_provider: None,
             verifier_factory: Some(ServerCertVerifierFactory::new(|_| Arc::new(AcceptAll))),
+            client_identity: Some(identity),
             client_identity_resolver: None,
         };
         let err = rustls_backend
             .build(
                 &crate::TlsBackendBuilder::new().configure_rustls(provider(), Arc::new(AcceptAll)),
-                &shared_with(Some(identity)),
+                &SharedOptions::default(),
             )
             .unwrap_err();
         // Make sure that the wrapped rustls error has display text.
@@ -354,7 +370,7 @@ mod tests {
         RustlsOptions::new()
             .build(
                 &crate::TlsBackendBuilder::new().configure_rustls(provider(), Arc::new(AcceptAll)),
-                &shared_with(None),
+                &SharedOptions::default(),
             )
             .unwrap();
     }
@@ -362,7 +378,7 @@ mod tests {
     #[test]
     fn build_without_crypto_provider_returns_error() {
         let err = RustlsOptions::new()
-            .build(&crate::TlsBackendBuilder::new(), &shared_with(None))
+            .build(&crate::TlsBackendBuilder::new(), &SharedOptions::default())
             .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("crypto provider"), "unexpected error: {msg}");
@@ -374,10 +390,11 @@ mod tests {
         let rustls_backend = RustlsOptions {
             crypto_provider: Some(provider()),
             verifier_factory: None,
+            client_identity: None,
             client_identity_resolver: None,
         };
         let err = rustls_backend
-            .build(&crate::TlsBackendBuilder::new(), &shared_with(None))
+            .build(&crate::TlsBackendBuilder::new(), &SharedOptions::default())
             .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("server certificate verifier"), "unexpected error: {msg}");
@@ -389,12 +406,13 @@ mod tests {
         let rustls_backend = RustlsOptions {
             crypto_provider: Some(provider()),
             verifier_factory: Some(ServerCertVerifierFactory::new(|_| Arc::new(AcceptAll))),
+            client_identity: None,
             client_identity_resolver: None,
         };
         rustls_backend
             .build(
                 &crate::TlsBackendBuilder::new().configure_rustls(provider(), Arc::new(AcceptAll)),
-                &shared_with(None),
+                &SharedOptions::default(),
             )
             .unwrap();
     }
@@ -425,7 +443,6 @@ mod tests {
         );
         let tls = TlsOptions::from(Arc::clone(&config));
         assert!(matches!(tls.inner, TlsOptionsKind::PreConfigured(_)));
-        assert!(tls.shared.client_identity.is_none());
     }
 
     #[test]
@@ -440,12 +457,13 @@ mod tests {
         let rustls_backend = RustlsOptions {
             crypto_provider: None,
             verifier_factory: Some(ServerCertVerifierFactory::new(|_| Arc::new(AcceptAll))),
+            client_identity: None,
             client_identity_resolver: Some(Arc::new(StubResolver)),
         };
         rustls_backend
             .build(
                 &crate::TlsBackendBuilder::new().configure_rustls(provider(), Arc::new(AcceptAll)),
-                &shared_with(None),
+                &SharedOptions::default(),
             )
             .unwrap();
     }
@@ -459,12 +477,13 @@ mod tests {
         let rustls_backend = RustlsOptions {
             crypto_provider: None,
             verifier_factory: Some(ServerCertVerifierFactory::new(|_| Arc::new(AcceptAll))),
+            client_identity: Some(identity),
             client_identity_resolver: Some(Arc::new(StubResolver)),
         };
         rustls_backend
             .build(
                 &crate::TlsBackendBuilder::new().configure_rustls(provider(), Arc::new(AcceptAll)),
-                &shared_with(Some(identity)),
+                &SharedOptions::default(),
             )
             .unwrap();
     }

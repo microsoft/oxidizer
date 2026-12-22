@@ -4,7 +4,7 @@
 //! A client identity for mutual TLS (`mTLS`).
 //!
 //! [`ClientIdentity`] contains a `DER`-encoded certificate chain and private
-//! key. Both backends use the same type.
+//! key. Backends that support client identities convert it to their own format.
 
 use std::fmt;
 
@@ -17,7 +17,10 @@ pub struct ClientIdentityError;
 /// Client identity for mutual TLS (`mTLS`) authentication.
 ///
 /// Contains the certificate chain and private key for the TLS handshake.
-/// Each backend converts the `DER` bytes to its required format.
+/// Backends that support client identities convert the `DER` bytes to their
+/// required format. Use `TlsOptions::builder_rustls()` on any platform, or
+/// `TlsOptions::builder_native_tls()` on non-Windows platforms other than
+/// non-`macOS` Apple targets (such as Linux and `macOS`).
 ///
 /// # Example
 ///
@@ -57,10 +60,10 @@ impl ClientIdentity {
     /// `key_pem` (`PKCS#1`, `PKCS#8`, or `SEC1`) and ignores later content.
     /// The backend validates the decoded certificate and key data.
     ///
-    /// Native TLS accepts only `PKCS#8` keys. Native TLS client identities are
-    /// unavailable on Apple platforms other than macOS. Rustls key support
-    /// depends on the crypto provider. The built-in `aws-lc-rs` and `ring`
-    /// providers also accept `PKCS#1` and `SEC1` keys.
+    /// Native TLS accepts only `PKCS#8` keys and does not support client
+    /// identities on Windows or on Apple platforms other than `macOS`. Rustls
+    /// key support depends on the crypto provider. The built-in `aws-lc-rs`
+    /// and `ring` providers also accept `PKCS#1` and `SEC1` keys.
     ///
     /// # Errors
     ///
@@ -107,25 +110,25 @@ impl ClientIdentity {
     pub(crate) fn private_key(&self) -> &rustls_pki_types::PrivateKeyDer<'static> {
         &self.private_key
     }
+}
 
+#[cfg(all(
+    any(feature = "native-tls", test),
+    not(windows),
+    any(not(target_vendor = "apple"), target_os = "macos")
+))]
+impl ClientIdentity {
     /// Builds a [`native_tls::Identity`] from this client identity.
     ///
     /// Converts the `DER` values to `PEM` for
     /// [`native_tls::Identity::from_pkcs8`]. Returns an error if the key is not
     /// `PKCS#8` or the platform rejects the identity.
-    ///
-    /// # Panics
-    ///
-    /// Panics on Apple platforms other than macOS because `native_tls` does not
-    /// support client identities there.
-    #[cfg(any(feature = "native-tls", test))]
     pub(crate) fn build_native_identity(&self) -> Result<native_tls::Identity, ClientIdentityError> {
         self.build_native_identity_with(|certificates, key| {
             native_tls::Identity::from_pkcs8(certificates, key).map_err(ClientIdentityError::caused_by)
         })
     }
 
-    #[cfg(any(feature = "native-tls", test))]
     fn build_native_identity_with<T>(
         &self,
         build: impl FnOnce(&[u8], &[u8]) -> Result<T, ClientIdentityError>,
@@ -151,7 +154,10 @@ impl ClientIdentity {
 /// Writes a `PEM`-encoded object to `out`.
 ///
 /// Uses the `RFC 7468` format with 64-character `base64` lines.
-#[cfg(any(feature = "native-tls", test))]
+#[cfg(any(
+    test,
+    all(feature = "native-tls", not(windows), any(not(target_vendor = "apple"), target_os = "macos"))
+))]
 fn write_pem_block(out: &mut Vec<u8>, label: &str, der: &[u8]) {
     use std::io::Write;
 
@@ -178,30 +184,7 @@ impl fmt::Debug for ClientIdentity {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivateSec1KeyDer};
-
     use super::*;
-
-    #[test]
-    fn native_identity_serializes_each_certificate_and_key_with_exact_labels() {
-        let identity = ClientIdentity::from_der([[1, 2, 3], [4, 5, 6]], [7, 8, 9]);
-        let result = identity
-            .build_native_identity_with(|certificates, key| {
-                assert_eq!(
-                    certificates,
-                    b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n\
-                      -----BEGIN CERTIFICATE-----\nBAUG\n-----END CERTIFICATE-----\n"
-                );
-                assert_eq!(key, b"-----BEGIN PRIVATE KEY-----\nBwgJ\n-----END PRIVATE KEY-----\n");
-                Ok(73)
-            })
-            .unwrap();
-        assert_eq!(result, 73);
-        let error = identity
-            .build_native_identity_with::<()>(|_, _| Err(ClientIdentityError::caused_by("identity rejected")))
-            .unwrap_err();
-        assert!(error.to_string().contains("identity rejected"));
-    }
 
     #[test]
     fn pem_lines_are_exactly_sixty_four_columns() {
@@ -257,51 +240,6 @@ mod tests {
     }
 
     #[test]
-    // Miri cannot run the platform TLS FFI that validates these inputs.
-    #[cfg_attr(miri, ignore)]
-    fn build_native_identity_fails_for_invalid_certificate() {
-        let identity = ClientIdentity::from_der(vec![vec![0xffu8, 0xff]], vec![0x30u8, 0x00]);
-
-        let Err(err) = identity.build_native_identity() else {
-            panic!("expected error for invalid certificate");
-        };
-        // The match must accept the PKCS#8 key. `native_tls` must reject the
-        // invalid certificate instead of our key-format guard.
-        let msg = format!("{err}");
-        assert!(
-            !msg.contains("requires a `PKCS#8` private key"),
-            "PKCS#8 key was incorrectly rejected: {msg}"
-        );
-    }
-
-    #[test]
-    fn build_native_identity_rejects_pkcs1_key() {
-        // Construct this value directly to use the `PKCS#1` variant.
-        let identity = ClientIdentity {
-            cert_chain: vec![CertificateDer::from(vec![0x30, 0x00])],
-            private_key: PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(vec![0x30, 0x00])),
-        };
-
-        let Err(err) = identity.build_native_identity() else {
-            panic!("expected error for PKCS#1 key");
-        };
-        assert!(format!("{err}").contains("`PKCS#8` private key"));
-    }
-
-    #[test]
-    fn build_native_identity_rejects_sec1_key() {
-        let identity = ClientIdentity {
-            cert_chain: vec![CertificateDer::from(vec![0x30, 0x00])],
-            private_key: PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(vec![0x30, 0x00])),
-        };
-
-        let Err(err) = identity.build_native_identity() else {
-            panic!("expected error for SEC1 key");
-        };
-        assert!(format!("{err}").contains("`PKCS#8` private key"));
-    }
-
-    #[test]
     fn write_pem_block_round_trips() {
         let mut out = Vec::new();
         write_pem_block(&mut out, "PRIVATE KEY", b"hello");
@@ -309,5 +247,77 @@ mod tests {
         assert!(text.starts_with("-----BEGIN PRIVATE KEY-----\n"));
         assert!(text.contains("aGVsbG8=")); // base64("hello")
         assert!(text.trim_end().ends_with("-----END PRIVATE KEY-----"));
+    }
+
+    #[cfg(all(not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
+    mod native_identity {
+        use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivateSec1KeyDer};
+
+        use super::super::{ClientIdentity, ClientIdentityError};
+
+        #[test]
+        fn native_identity_serializes_each_certificate_and_key_with_exact_labels() {
+            let identity = ClientIdentity::from_der([[1, 2, 3], [4, 5, 6]], [7, 8, 9]);
+            let result = identity
+                .build_native_identity_with(|certificates, key| {
+                    assert_eq!(
+                        certificates,
+                        b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n\
+                          -----BEGIN CERTIFICATE-----\nBAUG\n-----END CERTIFICATE-----\n"
+                    );
+                    assert_eq!(key, b"-----BEGIN PRIVATE KEY-----\nBwgJ\n-----END PRIVATE KEY-----\n");
+                    Ok(73)
+                })
+                .unwrap();
+            assert_eq!(result, 73);
+            let error = identity
+                .build_native_identity_with::<()>(|_, _| Err(ClientIdentityError::caused_by("identity rejected")))
+                .unwrap_err();
+            assert!(error.to_string().contains("identity rejected"));
+        }
+
+        #[test]
+        #[cfg_attr(miri, ignore = "native-tls uses platform TLS FFI")]
+        fn build_native_identity_fails_for_invalid_certificate() {
+            let identity = ClientIdentity::from_der(vec![vec![0xffu8, 0xff]], vec![0x30u8, 0x00]);
+
+            let Err(err) = identity.build_native_identity() else {
+                panic!("expected error for invalid certificate");
+            };
+            // The match must accept the PKCS#8 key. `native_tls` must reject the
+            // invalid certificate instead of our key-format guard.
+            let msg = format!("{err}");
+            assert!(
+                !msg.contains("requires a `PKCS#8` private key"),
+                "PKCS#8 key was incorrectly rejected: {msg}"
+            );
+        }
+
+        #[test]
+        fn build_native_identity_rejects_pkcs1_key() {
+            // Construct this value directly to use the `PKCS#1` variant.
+            let identity = ClientIdentity {
+                cert_chain: vec![CertificateDer::from(vec![0x30, 0x00])],
+                private_key: PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(vec![0x30, 0x00])),
+            };
+
+            let Err(err) = identity.build_native_identity() else {
+                panic!("expected error for PKCS#1 key");
+            };
+            assert!(format!("{err}").contains("`PKCS#8` private key"));
+        }
+
+        #[test]
+        fn build_native_identity_rejects_sec1_key() {
+            let identity = ClientIdentity {
+                cert_chain: vec![CertificateDer::from(vec![0x30, 0x00])],
+                private_key: PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(vec![0x30, 0x00])),
+            };
+
+            let Err(err) = identity.build_native_identity() else {
+                panic!("expected error for SEC1 key");
+            };
+            assert!(format!("{err}").contains("`PKCS#8` private key"));
+        }
     }
 }

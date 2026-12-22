@@ -243,9 +243,11 @@ impl HttpClientBuilder {
     /// Sets the TLS options.
     ///
     /// Use `TlsOptions::builder_rustls()` for rustls. Use
-    /// `TlsOptions::builder_native_tls()` for native TLS. Both builders support mutual TLS (`mTLS`)
-    /// through `client_identity`. The native TLS builder also supports certificate server-name
-    /// overrides for individual endpoints.
+    /// `TlsOptions::builder_native_tls()` for native TLS. For mutual TLS (`mTLS`), configure
+    /// `client_identity` on `TlsOptions::builder_rustls()` on any platform, or on
+    /// `TlsOptions::builder_native_tls()` on non-Windows platforms other than non-`macOS` Apple
+    /// targets (such as Linux and `macOS`). The native TLS builder also supports certificate
+    /// server-name overrides for individual endpoints.
     ///
     /// # Example
     ///

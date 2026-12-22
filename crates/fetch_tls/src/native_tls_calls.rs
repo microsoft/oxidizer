@@ -5,13 +5,14 @@
 
 use std::cell::RefCell;
 
-use native_tls::{Certificate, Error, Identity, Protocol, TlsConnector, TlsConnectorBuilder};
+use native_tls::{Certificate, Error, Protocol, TlsConnector, TlsConnectorBuilder};
 
 #[derive(Default)]
 pub(super) struct Recording {
     pub(super) roots: Vec<Vec<u8>>,
     pub(super) alpns: Vec<String>,
     pub(super) min_protocol: Option<Protocol>,
+    #[cfg(all(not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
     pub(super) identity_calls: usize,
     pub(super) build_calls: usize,
     reject_build: bool,
@@ -83,7 +84,8 @@ impl Builder {
         self
     }
 
-    pub(super) fn identity(&mut self, identity: Identity) -> &mut Self {
+    #[cfg(all(not(windows), any(not(target_vendor = "apple"), target_os = "macos")))]
+    pub(super) fn identity(&mut self, identity: native_tls::Identity) -> &mut Self {
         RECORDING.with(|slot| {
             if let Some(recording) = slot.borrow_mut().as_mut() {
                 recording.identity_calls += 1;
