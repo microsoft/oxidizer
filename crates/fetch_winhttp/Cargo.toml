@@ -4,7 +4,7 @@
 [package]
 name = "fetch_winhttp"
 description = "WinHTTP transport for the fetch client on Windows."
-version = "0.9.0"
+version = "0.9.1"
 readme = "README.md"
 keywords = ["oxidizer", "http", "client", "winhttp", "windows"]
 categories = ["network-programming", "web-programming::http-client"]

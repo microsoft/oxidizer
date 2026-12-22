@@ -40,14 +40,14 @@ This crate is less stable than `observed` itself and may have breaking changes.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_utils">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbRrqGsb3cxdEbOysBQ_WLZMwbnd9RXJQ5msMbnMdmNajwvJBhZIOCaG9ic2VydmVkZjAuMzIuMYJub2JzZXJ2ZWRfdXRpbHNlMC44LjGCbW9wZW50ZWxlbWV0cnlmMC4zMy4x
- [__link0]: https://crates.io/crates/observed/0.32.1
- [__link1]: https://docs.rs/observed_utils/0.8.1/observed_utils/?search=any_value_of
- [__link2]: https://docs.rs/observed_utils/0.8.1/observed_utils/?search=otel_value_of
- [__link3]: https://docs.rs/observed_utils/0.8.1/observed_utils/?search=otel_severity_of
- [__link4]: https://docs.rs/observed/0.32.1/observed/?search=Value
- [__link5]: https://docs.rs/observed/0.32.1/observed/?search=Severity
- [__link6]: https://docs.rs/observed_utils/0.8.1/observed_utils/?search=metric_number_of
- [__link7]: https://docs.rs/observed_utils/0.8.1/observed_utils/?search=format_any_value
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbRrqGsb3cxdEbOysBQ_WLZMwbnd9RXJQ5msMbnMdmNajwvJBhZIOCaG9ic2VydmVkZjAuMzIuMoJub2JzZXJ2ZWRfdXRpbHNlMC44LjKCbW9wZW50ZWxlbWV0cnlmMC4zMy4x
+ [__link0]: https://crates.io/crates/observed/0.32.2
+ [__link1]: https://docs.rs/observed_utils/0.8.2/observed_utils/?search=any_value_of
+ [__link2]: https://docs.rs/observed_utils/0.8.2/observed_utils/?search=otel_value_of
+ [__link3]: https://docs.rs/observed_utils/0.8.2/observed_utils/?search=otel_severity_of
+ [__link4]: https://docs.rs/observed/0.32.2/observed/?search=Value
+ [__link5]: https://docs.rs/observed/0.32.2/observed/?search=Severity
+ [__link6]: https://docs.rs/observed_utils/0.8.2/observed_utils/?search=metric_number_of
+ [__link7]: https://docs.rs/observed_utils/0.8.2/observed_utils/?search=format_any_value
  [__link8]: https://docs.rs/opentelemetry/0.33.1/opentelemetry/?search=logs::AnyValue
- [__link9]: https://docs.rs/observed_utils/0.8.1/observed_utils/?search=SensitiveSlice
+ [__link9]: https://docs.rs/observed_utils/0.8.2/observed_utils/?search=SensitiveSlice

@@ -3,6 +3,39 @@
 version = 4
 
 [[package]]
+name = "actix"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84f70e6f7a43113182347c2fe429664c9741b8b880f67feb258cee1cf6cd375c"
+dependencies = [
+ "actix-rt",
+ "bitflags 2.13.2",
+ "bytes",
+ "crossbeam-channel",
+ "futures-core",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
+ "log",
+ "once_cell",
+ "parking_lot 0.12.5",
+ "pin-project-lite",
+ "smallvec",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "actix-rt"
+version = "2.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07c6d0b470c2b069868a1dc26ad646516e7d19dbf6f9563997c4a563faff6674"
+dependencies = [
+ "futures-core",
+ "tokio",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -168,7 +201,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "anyspawn"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "arty",
  "criterion",
@@ -186,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "anyspawn_azure"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyspawn",
  "async-trait",
@@ -255,7 +288,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "arty"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "alloc_tracker",
  "arc-swap",
@@ -295,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "arty_executor"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "alloc_tracker",
  "criterion",
@@ -324,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "arty_io_host"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "arty_io_core",
  "data_privacy",
@@ -338,14 +371,14 @@ dependencies = [
 
 [[package]]
 name = "arty_macros"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "arty_macros_impl",
 ]
 
 [[package]]
 name = "arty_macros_impl"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "darling",
  "insta",
@@ -358,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "arty_mio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arty",
  "arty_io_core",
@@ -377,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "arty_tokio"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "arty",
  "derive_more",
@@ -443,7 +476,7 @@ version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0876700b0d007ad25d5508865a4259c3af9af6d296bf663a0d586d0bc3369f6f"
 dependencies = [
- "event-listener",
+ "event-listener 5.4.2",
  "event-listener-strategy",
  "pin-project-lite",
 ]
@@ -913,7 +946,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "bytesbuf"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "alloc_tracker",
  "benchmarking",
@@ -936,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "bytesbuf_io"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "bytesbuf",
  "future_assert",
@@ -950,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "cachet"
-version = "0.21.0"
+version = "0.21.1"
 dependencies = [
  "alloc_tracker",
  "anyspawn",
@@ -984,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "cachet_memory"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "cachet_tier",
  "criterion",
@@ -1030,6 +1063,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "catty"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dcf0adb3cc1c06945672f8dcc827e42497ac6d0aff49f459ec918132b82a5cbc"
+dependencies = [
+ "spin",
 ]
 
 [[package]]
@@ -1220,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "compressors"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "bolero",
  "brotli",
@@ -1659,6 +1701,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1435fa1053d8b2fbbe9be7e97eca7f33d37b28409959813daefc1446a14247f1"
 
 [[package]]
+name = "downcast-rs"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1720,7 +1768,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "enactor"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arty",
  "benchmarking",
@@ -1732,6 +1780,22 @@ dependencies = [
  "static_assertions",
  "thread_aware",
  "tick",
+]
+
+[[package]]
+name = "enactor_benches"
+version = "0.0.0"
+dependencies = [
+ "actix",
+ "arty",
+ "benchmarking",
+ "criterion",
+ "enactor",
+ "futures",
+ "kameo",
+ "performables",
+ "tokio",
+ "xtra",
 ]
 
 [[package]]
@@ -1752,6 +1816,12 @@ dependencies = [
 
 [[package]]
 name = "event-listener"
+version = "2.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0206175f82b8d6bf6652ff7d71a1e27fd2e4efde587fd368662814d6ec1d9ce0"
+
+[[package]]
+name = "event-listener"
 version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
@@ -1766,7 +1836,7 @@ version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
- "event-listener",
+ "event-listener 5.4.2",
  "pin-project-lite",
 ]
 
@@ -1811,12 +1881,12 @@ dependencies = [
 
 [[package]]
 name = "fast_time"
-version = "0.1.35"
+version = "0.1.38"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b54557588376b896ffabb279611830b5327c52d090c14d26225564bff690a744"
+checksum = "cfba41565bc5b6189078359721d210c2b7c294f82116ca493e4cea03c481c44f"
 dependencies = [
  "libc",
- "windows 0.62.2",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -1827,7 +1897,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fetch"
-version = "0.23.1"
+version = "0.23.2"
 dependencies = [
  "alloc_tracker",
  "anyspawn",
@@ -1880,7 +1950,7 @@ dependencies = [
 
 [[package]]
 name = "fetch_azure"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "anyspawn",
  "anyspawn_azure",
@@ -1899,7 +1969,7 @@ dependencies = [
 
 [[package]]
 name = "fetch_hyper"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "anyspawn",
  "bytes",
@@ -1959,7 +2029,7 @@ dependencies = [
 
 [[package]]
 name = "fetch_winhttp"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "all_the_time",
  "alloc_tracker",
@@ -1982,7 +2052,7 @@ dependencies = [
 
 [[package]]
 name = "fetch_winhttp_impl"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "bytes",
  "bytesbuf",
@@ -2511,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "health_probe"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "futures",
@@ -2582,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "http_compression"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "bytesbuf",
  "compressors",
@@ -2601,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "http_extensions"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "alloc_tracker",
  "argh",
@@ -2674,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "http_path_template"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "criterion",
  "gungraun",
@@ -2683,7 +2753,7 @@ dependencies = [
 
 [[package]]
 name = "http_telemetry"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytesbuf",
  "criterion",
@@ -3152,6 +3222,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "kameo"
+version = "0.22.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7cbab7323ed30490812f43ef6416a9e21bb150e9633e451ed124ca276b1ca82a"
+dependencies = [
+ "downcast-rs",
+ "dyn-clone",
+ "futures",
+ "kameo_macros",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "kameo_macros"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7566055976eb86ee8e8fbafa0fbdad985c5d7c3f4eed04fc11bb495f71e3856"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "kasuari"
 version = "0.4.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3536,7 +3632,7 @@ dependencies = [
  "crossbeam-epoch",
  "crossbeam-utils",
  "equivalent",
- "event-listener",
+ "event-listener 5.4.2",
  "futures-util",
  "parking_lot 0.12.5",
  "portable-atomic",
@@ -3568,7 +3664,7 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
 name = "multitude"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "alloc_tracker",
  "allocator-api2 0.2.21",
@@ -3596,7 +3692,7 @@ dependencies = [
 
 [[package]]
 name = "multitude_macros"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "multitude_macros_impl",
  "syn 3.0.9",
@@ -3604,7 +3700,7 @@ dependencies = [
 
 [[package]]
 name = "multitude_macros_impl"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "prettyplease 0.3.0",
  "proc-macro2",
@@ -3666,18 +3762,18 @@ dependencies = [
 
 [[package]]
 name = "nm"
-version = "0.1.55"
+version = "0.1.61"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "401f67618cea3e8fc92617a06efe276912e9dbdde13ab279756ad49c9127fbeb"
+checksum = "a34459c6f08808b7d03337ce4e4b8a2655467b8e45adbf38fa71a8eb8c35c0cc"
 dependencies = [
  "nm_impl",
 ]
 
 [[package]]
 name = "nm_impl"
-version = "0.1.55"
+version = "0.1.61"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f54a4bad1d885cb6ca6b781ae131ce6aff025e1ea05144234450795ead8b14ee"
+checksum = "2b39e336c30506e2a1b86bcd382a11f1c51a79ec08217b5561c2ba66f646453b"
 dependencies = [
  "fast_time",
  "num-traits",
@@ -3781,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "observed"
-version = "0.32.1"
+version = "0.32.2"
 dependencies = [
  "criterion",
  "data_privacy",
@@ -3802,7 +3898,7 @@ dependencies = [
 
 [[package]]
 name = "observed_arty"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "alloc_tracker",
  "arty",
@@ -3819,7 +3915,7 @@ dependencies = [
 
 [[package]]
 name = "observed_delayed"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "data_privacy",
  "log",
@@ -3842,7 +3938,7 @@ dependencies = [
 
 [[package]]
 name = "observed_destination_core"
-version = "0.29.5"
+version = "0.29.6"
 dependencies = [
  "jiff",
  "log",
@@ -3855,7 +3951,7 @@ dependencies = [
 
 [[package]]
 name = "observed_destination_file"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "bon",
  "fakeable",
@@ -3873,7 +3969,7 @@ dependencies = [
 
 [[package]]
 name = "observed_destination_memory"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "bon",
  "derive_more",
@@ -3886,7 +3982,7 @@ dependencies = [
 
 [[package]]
 name = "observed_destination_stdout"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bon",
  "derive_more",
@@ -3900,14 +3996,14 @@ dependencies = [
 
 [[package]]
 name = "observed_macros"
-version = "0.32.1"
+version = "0.32.2"
 dependencies = [
  "observed_macros_impl",
 ]
 
 [[package]]
 name = "observed_macros_impl"
-version = "0.32.1"
+version = "0.32.2"
 dependencies = [
  "criterion",
  "insta",
@@ -3921,7 +4017,7 @@ dependencies = [
 
 [[package]]
 name = "observed_otel"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "data_privacy",
  "log",
@@ -3956,7 +4052,7 @@ dependencies = [
 
 [[package]]
 name = "observed_tracing"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "criterion",
  "ctor",
@@ -3980,7 +4076,7 @@ dependencies = [
 
 [[package]]
 name = "observed_utils"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "arrayvec",
  "const-hex",
@@ -3991,7 +4087,7 @@ dependencies = [
 
 [[package]]
 name = "offspring"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nix 0.32.0",
  "ohno 0.5.4",
@@ -4310,18 +4406,15 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "performables"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "alloc_tracker",
  "bolero",
- "criterion",
  "derive_more",
  "futures-core",
  "futures-sink",
  "libc",
  "loom",
- "many_cpus",
- "metabench",
  "seismograph",
  "seismograph_protocol",
  "serde",
@@ -4332,6 +4425,19 @@ dependencies = [
  "thread_aware_core",
  "tokio",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "performables_benches"
+version = "0.0.0"
+dependencies = [
+ "criterion",
+ "many_cpus",
+ "metabench",
+ "performables",
+ "seismograph",
+ "thread_aware",
+ "tokio",
 ]
 
 [[package]]
@@ -4589,7 +4695,7 @@ dependencies = [
 
 [[package]]
 name = "process_health"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "arc-swap",
  "data_privacy",
@@ -4806,7 +4912,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rallocator"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "criterion",
  "libc",
@@ -5032,7 +5138,7 @@ checksum = "ba39f3699c378cd8970968dcbff9c43159ea4cfbd88d43c00b22f2ef10a435d2"
 
 [[package]]
 name = "rest_over_grpc"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "axum-core",
  "base64 0.23.1",
@@ -5141,7 +5247,7 @@ checksum = "afab94fb28594581f62d981211a9a4d53cc8130bbcbbb89a0440d9b8e81a7746"
 
 [[package]]
 name = "routerama"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "alloc_tracker",
  "argh",
@@ -5167,7 +5273,7 @@ dependencies = [
 
 [[package]]
 name = "routerama_build"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "criterion",
  "http_path_template",
@@ -5182,7 +5288,7 @@ dependencies = [
 
 [[package]]
 name = "routerama_macros"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "routerama_build",
 ]
@@ -5375,7 +5481,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "seatbelt"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "alloc_tracker",
  "benchmarking",
@@ -5406,7 +5512,7 @@ dependencies = [
 
 [[package]]
 name = "seatbelt_http"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "futures",
  "http",
@@ -5462,7 +5568,7 @@ dependencies = [
 
 [[package]]
 name = "seismograph_cli"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "clap",
  "crossterm",
@@ -5488,7 +5594,7 @@ dependencies = [
 
 [[package]]
 name = "seismograph_model"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "criterion",
  "foldhash 0.2.0",
@@ -5756,6 +5862,12 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 
 [[package]]
 name = "stable_deref_trait"
@@ -6058,14 +6170,12 @@ dependencies = [
 
 [[package]]
 name = "tick"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "alloc_tracker",
- "criterion",
  "futures",
  "jiff",
  "libc",
- "metabench",
  "ohno 0.5.4",
  "performables",
  "pin-project-lite",
@@ -6074,6 +6184,15 @@ dependencies = [
  "thread_aware",
  "tokio",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "tick_benches"
+version = "0.0.0"
+dependencies = [
+ "criterion",
+ "metabench",
+ "tick",
 ]
 
 [[package]]
@@ -6143,6 +6262,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
+ "parking_lot 0.12.5",
  "pin-project-lite",
  "socket2",
  "tokio-macros",
@@ -6549,7 +6669,7 @@ checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
 name = "uniflight"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "ahash",
  "async-once-cell",
@@ -7189,6 +7309,20 @@ dependencies = [
  "rusticata-macros",
  "thiserror",
  "time",
+]
+
+[[package]]
+name = "xtra"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1fd2fa83096d6c2e5eae3dcd265d16bb084abbe1391c38baec036a6cc1b7c7c"
+dependencies = [
+ "catty",
+ "event-listener 2.5.3",
+ "futures-core",
+ "futures-util",
+ "pin-project-lite",
+ "spin",
 ]
 
 [[package]]

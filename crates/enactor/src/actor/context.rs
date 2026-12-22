@@ -5,6 +5,7 @@
 //! [`Actor::on_start`](crate::Actor::on_start).
 
 use std::fmt;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::inbox::{Inbox, Signal};
@@ -57,7 +58,7 @@ const MIN_DELAY: Duration = Duration::from_millis(1);
 pub struct Context<M: Message> {
     actor_ref: ActorRef<M>,
     system: ActorSystem,
-    timers: TimerStarter<M>,
+    timers: OnceLock<TimerStarter<M>>,
     control: Option<Signal>,
 }
 
@@ -70,11 +71,11 @@ impl<M: Message> fmt::Debug for Context<M> {
 
 impl<M: Message> Context<M> {
     /// Initializes the context for a running actor.
-    pub(crate) const fn new(actor_ref: ActorRef<M>, system: ActorSystem, timers: TimerStarter<M>) -> Self {
+    pub(crate) const fn new(actor_ref: ActorRef<M>, system: ActorSystem) -> Self {
         Self {
             actor_ref,
             system,
-            timers,
+            timers: OnceLock::new(),
             control: None,
         }
     }
@@ -224,7 +225,7 @@ impl<M: Message> Context<M> {
     /// }
     /// ```
     pub fn start_timer(&self, delay: Duration, message: M) -> TimerHandle {
-        self.timers.start_once(delay.max(MIN_DELAY), message)
+        self.timers.get_or_init(TimerStarter::new).start_once(delay.max(MIN_DELAY), message)
     }
 
     /// Sends this actor a message from `make_message` every `period`.
@@ -277,7 +278,9 @@ impl<M: Message> Context<M> {
     where
         F: FnMut() -> M + Send + 'static,
     {
-        self.timers.start_every(period.max(MIN_DELAY), make_message)
+        self.timers
+            .get_or_init(TimerStarter::new)
+            .start_every(period.max(MIN_DELAY), make_message)
     }
 
     /// Stops this actor after the current message.
@@ -303,10 +306,15 @@ impl<M: Message> Context<M> {
         }
     }
 
-    /// Applies any pending lifecycle request to `inbox`.
+    /// Gives the inbox its timer queues on first use and applies any lifecycle request.
     ///
     /// After a stop, the next receive from `inbox` returns `None`, so the actor loop ends.
-    pub(crate) fn apply(&mut self, inbox: &Inbox<M>) {
+    pub(crate) fn apply(&mut self, inbox: &mut Inbox<M>) {
+        if let Some(starter) = self.timers.get_mut()
+            && let Some(timers) = starter.take_timers(self.system.clock())
+        {
+            inbox.set_timers(timers);
+        }
         if let Some(signal) = self.control.take() {
             inbox.request(signal);
         }

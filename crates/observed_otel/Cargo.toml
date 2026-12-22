@@ -4,7 +4,7 @@
 [package]
 name = "observed_otel"
 description = "OpenTelemetry destinations for the observed crate"
-version = "0.1.1"
+version = "0.1.2"
 readme = "README.md"
 keywords = ["observed", "telemetry", "logging", "metrics", "routing"]
 categories = ["development-tools::debugging"]
