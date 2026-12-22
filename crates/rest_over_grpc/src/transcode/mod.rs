@@ -86,8 +86,10 @@ pub fn decode_request<T: DeserializeOwned>(query: &[(&str, &str)], body: &[u8], 
 /// Decodes a request with generated lookups for nested fields and enum names.
 ///
 /// Starting at message zero, `json_name` maps exact proto names to their JSON
-/// names and leaves other keys unchanged. `child` returns the next message ID
-/// and whether its keys are literal map keys.
+/// names and leaves other keys unchanged. Serde receives query fields under
+/// these JSON names, even when the query uses proto names. `child` returns
+/// the next message ID and whether its keys are literal map keys, which
+/// bypass name conversion.
 ///
 /// # Errors
 ///

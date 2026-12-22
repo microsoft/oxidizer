@@ -71,7 +71,7 @@ fn descriptor_aliases_override_body_fields_in_their_own_message_only() {
             |_, _, _| None,
         )
     };
-    assert_eq!(decode("book_id", br#"{"record_key":"old"}"#).unwrap(), json!({"book_id":"new"}));
+    assert_eq!(decode("book_id", br#"{"record_key":"old"}"#).unwrap(), json!({"record_key":"new"}));
     assert_eq!(decode("record_key", br#"{"book_id":"old"}"#).unwrap(), json!({"record_key":"new"}));
     assert_eq!(
         decode("recordKey", br#"{"record_key":"keep"}"#).unwrap(),
@@ -83,11 +83,42 @@ fn descriptor_aliases_override_body_fields_in_their_own_message_only() {
     );
     assert_eq!(
         decode("entry%2ebook_id", br#"{"entry":{"entry_id":"old","record_key":"keep"}}"#).unwrap(),
-        json!({"entry":{"book_id":"new","record_key":"keep"}})
+        json!({"entry":{"entry_id":"new","record_key":"keep"}})
     );
     for key in ["book_id", "entry.book_id"] {
         let error = decode(key, br#"{"book_id":"a","record_key":"b"}"#).unwrap_err();
         assert!(error.to_string().contains("duplicate field"), "{error}");
+    }
+}
+
+#[test]
+fn query_overrides_bind_to_request_types_that_only_accept_json_names() {
+    #[derive(Deserialize)]
+    struct Record {
+        record_key: String,
+        child: Option<Box<Self>>,
+    }
+
+    for (key, root, child) in [
+        ("book_id", "new", "nested"),
+        ("book%5Fid", "new", "nested"),
+        ("child_node.book_id", "root", "new"),
+    ] {
+        let request = decode_request_with_fields::<Record>(
+            &[(key, "new")],
+            br#"{"record_key":"root","child":{"record_key":"nested"}}"#,
+            RequestBodyKind::Whole,
+            |_, key| match key {
+                "book_id" => "record_key",
+                "child_node" => "child",
+                _ => key,
+            },
+            |_, key| matches!(key, "child_node" | "child").then_some((0, false)),
+            |_, _, _| None,
+        )
+        .unwrap();
+        assert_eq!(request.record_key, root);
+        assert_eq!(request.child.unwrap().record_key, child);
     }
 }
 
@@ -117,17 +148,14 @@ fn repeated_aliases_share_a_query_field_before_and_after_indexing() {
             |_, _, _| None,
         )
         .unwrap();
-        assert_eq!(result["book_ids"], ["first", "second", "third", "fourth"]);
-        assert_eq!(result["new_ids"], ["fifth", "sixth"]);
+        assert_eq!(result["record_keys"], ["first", "second", "third", "fourth"]);
+        assert_eq!(result["newKeys"], ["fifth", "sixth"]);
     }
 }
 
 #[test]
-fn nested_aliases_group_values_under_the_first_decoded_spelling() {
-    for (first, second, expected) in [
-        ("entry.book%5Fids", "entry.recordKeys", "book_ids"),
-        ("entry.recordKeys", "entry.book_ids", "recordKeys"),
-    ] {
+fn nested_aliases_group_values_under_the_json_name_in_either_order() {
+    for (first, second) in [("entry.book%5Fids", "entry.recordKeys"), ("entry.recordKeys", "entry.book_ids")] {
         let result = decode_request_with_fields::<BTreeMap<String, BTreeMap<String, Vec<String>>>>(
             &[(first, "one"), (second, "two")],
             br#"{"entry":{"recordKeys":["old"]}}"#,
@@ -138,7 +166,7 @@ fn nested_aliases_group_values_under_the_first_decoded_spelling() {
         )
         .unwrap();
         assert_eq!(result["entry"].len(), 1);
-        assert_eq!(result["entry"][expected], ["one", "two"]);
+        assert_eq!(result["entry"]["recordKeys"], ["one", "two"]);
     }
 }
 

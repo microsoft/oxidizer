@@ -57,11 +57,17 @@ impl FieldKeys {
         }
     }
 
-    fn normalized(self, key: &str) -> Cow<'_, str> {
+    fn body_key(self, key: &str) -> Cow<'_, str> {
+        self.override_key(self.query_key(key))
+    }
+
+    // Generated query keys already use JSON names. Manual requests only
+    // normalize names for matching, not for deserialization.
+    fn override_key(self, key: &str) -> Cow<'_, str> {
         if self.json_name.is_none() {
             normalized_key(key)
         } else {
-            Cow::Borrowed(self.query_key(key))
+            Cow::Borrowed(key)
         }
     }
 }
@@ -150,7 +156,7 @@ fn decode_flat<T: DeserializeOwned>(body: Option<&[u8]>, query: &[(&str, &str)],
     let body_entries = match body {
         Some(bytes) if !bytes.is_empty() => {
             let keys = FieldKeys::root(lookup);
-            let overrides = overlay.iter().map(|(key, _)| keys.normalized(key)).collect();
+            let overrides = overlay.iter().map(|(key, _)| keys.override_key(key)).collect();
             match parse_body(bytes, keys, Some(&overrides)) {
                 Ok(top) => top.entries,
                 Err(_) => return Err(classify_body_error(bytes)),
@@ -176,7 +182,7 @@ fn group_flat_query<'de>(query: &[(&'de str, &'de str)], lookup: QueryLookup) ->
         let identity = keys.query_key(key);
         let existing = match &overlay_index {
             Some(index) => index.get(identity).copied(),
-            None => overlay.iter().position(|(existing, _)| keys.query_key(existing) == identity),
+            None => overlay.iter().position(|(existing, _)| *existing == identity),
         };
         if let Some(index) = existing {
             overlay[index].1.push(decoded);
@@ -184,18 +190,13 @@ fn group_flat_query<'de>(query: &[(&'de str, &'de str)], lookup: QueryLookup) ->
             // #[gamma::skip(logical.and_remove_left, reason = "The overlay only grows: its inline-size equality occurs once, when the optional index has not yet been created")]
             if overlay_index.is_none() && overlay.len() == overlay.inline_size() {
                 let mut index = HashMap::with_capacity(query.len());
-                index.extend(
-                    overlay
-                        .iter()
-                        .enumerate()
-                        .map(|(position, (existing, _))| (keys.query_key(existing), position)),
-                );
+                index.extend(overlay.iter().enumerate().map(|(position, (existing, _))| (*existing, position)));
                 overlay_index = Some(index);
             }
             if let Some(index) = &mut overlay_index {
                 index.insert(identity, overlay.len());
             }
-            overlay.push((key, smallvec![decoded]));
+            overlay.push((identity, smallvec![decoded]));
         }
     }
     Ok((overlay, overlay_index))
@@ -247,7 +248,7 @@ impl<'de> Visitor<'de> for BodyTopSeed<'_, '_> {
         let mut seen = HashSet::new();
         while let Some(key) = map.next_key::<String>()? {
             let value: &'de RawValue = map.next_value()?;
-            let normalized = self.keys.normalized(&key);
+            let normalized = self.keys.body_key(&key);
             let overridden = self.overrides.is_some_and(|overrides| overrides.contains(normalized.as_ref()));
             // Validate duplicates before filtering overridden fields.
             if !seen.insert(normalized.into_owned()) {
@@ -524,13 +525,7 @@ enum QueryNode<'de> {
 
 struct QueryObject<'de> {
     keys: FieldKeys,
-    entries: Vec<QueryEntry<'de>>,
-}
-
-struct QueryEntry<'de> {
-    key: Cow<'de, str>,
-    identity: Cow<'de, str>,
-    node: QueryNode<'de>,
+    entries: Vec<(Cow<'de, str>, QueryNode<'de>)>,
 }
 
 /// The deepest `.`-separated field path a query parameter may name.
@@ -627,7 +622,7 @@ fn insert_query_node<'de>(
         Cow::Borrowed(name) => Cow::Borrowed(map.keys.query_key(name)),
         Cow::Owned(name) => Cow::Owned(map.keys.query_key(name).to_owned()),
     };
-    let entry = if let Some(entry) = map.entries.iter_mut().find(|entry| entry.identity == identity) {
+    let (_, node) = if let Some(entry) = map.entries.iter_mut().find(|(existing, _)| *existing == identity) {
         entry
     } else {
         let node = if tail.is_some() {
@@ -643,11 +638,11 @@ fn insert_query_node<'de>(
         } else {
             QueryNode::Leaf(SmallVec::new())
         };
-        map.entries.push_mut(QueryEntry { key, identity, node })
+        map.entries.push_mut((identity, node))
     };
-    match (tail, &mut entry.node) {
+    match (tail, node) {
         (Some(rest), QueryNode::Map(children)) => insert_query_node(children, rest, value, remaining_depth, lookup)?,
-        (None, QueryNode::Leaf(values)) => values.push(lookup.scalar(map.keys.message, &entry.key, query_text(value)?)),
+        (None, QueryNode::Leaf(values)) => values.push(lookup.scalar(map.keys.message, &key, query_text(value)?)),
         _ => return Err(TranscodeError::structure("query field conflicts with a nested field")),
     }
     Ok(())
@@ -665,15 +660,15 @@ impl<'de> Deserializer<'de> for TreeDeserializer<'de> {
         let mut entries = self.body;
         let keys = self.query.keys;
         let mut query = Vec::with_capacity(self.query.entries.len());
-        for QueryEntry { key, identity, node } in self.query.entries {
+        for (key, node) in self.query.entries {
             // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Searching an empty body also returns None but needlessly normalizes the query key")]
             let body = if entries.is_empty() {
                 None
             } else {
-                let normalized = if keys.json_name.is_some() { identity } else { normalized_key(&key) };
+                let normalized = keys.override_key(&key);
                 entries
                     .iter()
-                    .position(|(body_key, _)| keys.normalized(body_key) == normalized)
+                    .position(|(body_key, _)| keys.body_key(body_key) == normalized)
                     .map(|index| entries.remove(index).1)
             };
             query.push((key, node, body));
