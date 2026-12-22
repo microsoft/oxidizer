@@ -403,7 +403,6 @@ mod tests {
 
     use std::pin::pin;
     use std::task::Waker;
-    use std::time::Duration;
 
     use super::*;
 
