@@ -53,7 +53,6 @@ impl Task {
             EventKind::BlockingTaskSpawned,
             properties.parent.map_or(0, TaskId::get),
             self.body_size,
-            0,
             BacktraceCapture::Configured,
         );
     }
@@ -112,7 +111,7 @@ impl Task {
         } else {
             BacktraceCapture::Never
         };
-        self.record_observation(finished_at, kind, 0, duration, 0, backtrace);
+        self.record_observation(finished_at, kind, 0, duration, backtrace);
     }
 
     fn terminal_timestamp_and_duration(started_at: Option<EventTimestamp>, now: impl FnOnce() -> EventTimestamp) -> (EventTimestamp, u64) {
@@ -121,16 +120,8 @@ impl Task {
         (finished_at, duration)
     }
 
-    fn record_observation(
-        &self,
-        at: EventTimestamp,
-        kind: EventKind,
-        related_id: u64,
-        value_0: u64,
-        value_1: u64,
-        backtrace: BacktraceCapture,
-    ) {
-        Self::record_event(runtime_record(at, kind, self, related_id, value_0, value_1, backtrace));
+    fn record_observation(&self, at: EventTimestamp, kind: EventKind, related_id: u64, value_0: u64, backtrace: BacktraceCapture) {
+        Self::record_event(runtime_record(at, kind, self, related_id, value_0, 0, backtrace));
     }
 
     /// Sends an already-built event through the runtime recorder.
