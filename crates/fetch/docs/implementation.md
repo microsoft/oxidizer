@@ -21,13 +21,16 @@ Fake constructors copy `FakeDeps::memory`. Their test-only default clones the sh
 
 The Arty constructor copies `ArtyDeps::memory` into `CustomDeps`. It passes `Scheduler` and `Io`
 through `ArtyExtras` to the transport factory. The factory creates the Hyper transport over
-`arty_mio` and `fetch_mio`, without Tokio or Arty's Tokio compatibility runtime.
+`arty_mio` and `fetch_mio`. It requires neither `fetch`'s `tokio` feature, a running Tokio runtime,
+nor Arty's Tokio compatibility runtime. Shared transport or TLS dependencies can still include
+Tokio crates.
 
 The factory uses `Isolation::Isolated`. Thread-aware relocation moves the scheduler and I/O
-dependencies to each destination worker before that worker creates its transport. Each client built
-or relocated on a worker gets one Hyper transport for each configured pool slot in that worker's
-partition. This design gives each worker local services and prevents workers from sharing
-transports or connections.
+dependencies to another active worker in the same Arty runtime. The destination reuses its cached
+transport partition when one exists. If the destination has no cached partition, its worker
+materializes the pipeline and creates one Hyper transport for each configured pool slot. This
+design gives each worker local services and prevents workers from sharing transports or
+connections.
 
 An ordinary clone does not relocate. It keeps the client's existing worker partition and transports.
 

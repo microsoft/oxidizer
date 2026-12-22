@@ -53,13 +53,16 @@ pub(crate) fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> 
 
     // Ref: crates/fetch/TODO.md, "Fallible TLS client construction".
     #[cfg(any(test, all(feature = "rustls", any(feature = "tokio", feature = "arty"))))]
-    let backend = match builder.clone().build_backend(tls.clone()) {
+    let backend = match builder.build_backend(tls.clone()) {
         Ok(backend) => Ok(backend),
         Err(error) if backend_needs_rustls_provider(&error) => {
-            let builder = configure_rustls_provider(builder);
-            match builder.clone().build_backend(tls.clone()) {
+            let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
+            let builder = configure_rustls_provider(builder, std::sync::Arc::clone(&provider));
+            match builder.build_backend(tls.clone()) {
                 Ok(backend) => Ok(backend),
-                Err(error) if backend_needs_rustls_verifier(&error) => configure_rustls_defaults(builder).build_backend(tls),
+                Err(error) if backend_needs_rustls_verifier(&error) => {
+                    configure_rustls_defaults_with_provider(builder, provider).build_backend(tls)
+                }
                 Err(error) => Err(error),
             }
         }
@@ -86,8 +89,7 @@ fn backend_needs_rustls_verifier(error: &fetch_tls::BackendError) -> bool {
 
 /// Adds the default rustls provider while retaining any configured verifier.
 #[cfg(any(test, all(feature = "rustls", any(feature = "tokio", feature = "arty"))))]
-fn configure_rustls_provider(builder: TlsBackendBuilder) -> TlsBackendBuilder {
-    let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
+fn configure_rustls_provider(builder: TlsBackendBuilder, provider: std::sync::Arc<::rustls::crypto::CryptoProvider>) -> TlsBackendBuilder {
     builder.configure_rustls_crypto_provider(provider)
 }
 
@@ -99,6 +101,19 @@ fn configure_rustls_provider(builder: TlsBackendBuilder) -> TlsBackendBuilder {
 #[cfg(any(test, all(feature = "rustls", any(feature = "tokio", feature = "arty"))))]
 fn configure_rustls_defaults(builder: TlsBackendBuilder) -> TlsBackendBuilder {
     let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
+    configure_rustls_defaults_with_provider(builder, provider)
+}
+
+/// Adds a platform certificate verifier to a selected rustls provider.
+///
+/// # Panics
+///
+/// Panics if the platform certificate verifier cannot initialize.
+#[cfg(any(test, all(feature = "rustls", any(feature = "tokio", feature = "arty"))))]
+fn configure_rustls_defaults_with_provider(
+    builder: TlsBackendBuilder,
+    provider: std::sync::Arc<::rustls::crypto::CryptoProvider>,
+) -> TlsBackendBuilder {
     let verifier = std::sync::Arc::new(
         rustls_platform_verifier::Verifier::new(std::sync::Arc::clone(&provider))
             .expect("the platform certificate verifier must initialize with the aws-lc-rs crypto provider"),
@@ -107,9 +122,9 @@ fn configure_rustls_defaults(builder: TlsBackendBuilder) -> TlsBackendBuilder {
 }
 
 /// Selects native TLS when it is the only enabled TLS backend.
-#[cfg(all(
-    feature = "native-tls",
-    any(test, all(not(feature = "rustls"), any(feature = "tokio", feature = "arty")))
+#[cfg(any(
+    test,
+    all(feature = "native-tls", not(feature = "rustls"), any(feature = "tokio", feature = "arty"))
 ))]
 fn with_native_tls_default(builder: TlsBackendBuilder) -> TlsBackendBuilder {
     builder.defaults_to_native_tls()
@@ -126,12 +141,9 @@ mod tests {
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
     use rustls::{DigitallySignedStruct, SignatureScheme};
 
-    use super::{TlsBackend, TlsOptions, build_tls_backend};
-    #[cfg(feature = "native-tls")]
-    use super::{TlsBackendBuilder, with_native_tls_default};
+    use super::{TlsBackend, TlsBackendBuilder, TlsOptions, build_tls_backend, with_native_tls_default};
 
     #[test]
-    #[cfg(feature = "native-tls")]
     #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and default backend selection")]
     fn native_tls_default_is_used_when_no_backend_is_explicit() {
         let builder = with_native_tls_default(TlsBackendBuilder::new());
@@ -189,7 +201,9 @@ mod tests {
         };
         let provider = provider_seen.lock().unwrap().clone().unwrap();
         let expected = rustls::crypto::aws_lc_rs::default_provider();
-        assert_eq!(format!("{provider:?}"), format!("{expected:?}"));
+        let suites = provider.cipher_suites.iter().map(rustls::SupportedCipherSuite::suite);
+        let expected_suites = expected.cipher_suites.iter().map(rustls::SupportedCipherSuite::suite);
+        assert!(suites.eq(expected_suites));
         assert!(Arc::ptr_eq(&provider, config.crypto_provider()));
     }
 

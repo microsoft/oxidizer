@@ -1429,20 +1429,8 @@ pipeline wiring; it delegates to `fetch`'s custom-transport entry point, calling
 There is no `new_winhttp`: the timer-capable `Clock`, `OpaqueMemory`, and `Sink` are
 mandatory environment dependencies and have no runtime-neutral defaults. They are passed
 to `WinHttpDeps::builder(clock, memory, sink)`. TLS and WinHTTP-specific user
-configuration default when omitted. The `create_builder` signature this targets is:
-
-```rust,ignore
-pub fn create_builder<F, R, Extras>(
-    labels: TelemetryLabels,
-    factory: F,                              // Fn(CustomContext<Extras>) -> R
-    isolation: Isolation,
-    deps: impl Into<CustomDeps<Extras>>,
-) -> HttpClientBuilder
-where
-    F: Fn(CustomContext<Extras>) -> R + Send + Sync + 'static,
-    R: RequestHandler + 'static,
-    Extras: ThreadAware + Send + Sync + Clone + 'static;
-```
+configuration default when omitted. The authoritative `create_builder` signature is
+defined in [`fetch::custom::create_builder`](../../fetch/src/custom.rs).
 
 `CustomContext` hands the factory a `HttpBodyBuilder` (carrying the clock and
 read-buffer pool), a `PoolIndex`, the generic `TransportOptions`/`TlsOptions`, the

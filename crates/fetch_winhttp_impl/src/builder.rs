@@ -128,6 +128,7 @@ pub(crate) mod sealed {
 
 fn create_builder_with_bindings(deps: WinHttpDeps, bindings: BindingsFacade) -> HttpClientBuilder {
     create_builder(
+        // These values intentionally match the WinHTTP telemetry contract (fetch_winhttp/docs/design.md §8).
         TelemetryLabels {
             runtime: "winhttp".into(),
             transport: "winhttp".into(),

@@ -357,71 +357,73 @@ mod tests {
         assert!(log_fields(&abandoned).contains(&"fetch.io"));
         assert!(log_fields(&closed).contains(&"fetch.io"));
 
-        assert_eq!(metric_fields(&start), (vec![], vec![]));
-        assert_eq!(
-            metric_fields(&success),
-            (
-                vec![
-                    "server.address",
-                    "server.port",
-                    "url.scheme",
-                    "network.protocol.version",
-                    "fetch.runtime",
-                    "fetch.transport",
-                    "fetch.io",
-                    "http.client.name"
-                ],
-                vec![SETUP_DURATION]
-            )
+        assert_metric_fields(&start, vec![], &[]);
+        assert_metric_fields(
+            &success,
+            vec![
+                "server.address",
+                "server.port",
+                "url.scheme",
+                "network.protocol.version",
+                "fetch.runtime",
+                "fetch.transport",
+                "fetch.io",
+                "http.client.name",
+            ],
+            &[SETUP_DURATION],
         );
-        assert_eq!(
-            metric_fields(&error),
-            (
-                vec![
-                    "server.address",
-                    "server.port",
-                    "url.scheme",
-                    "error.type",
-                    "fetch.runtime",
-                    "fetch.transport",
-                    "fetch.io",
-                    "http.client.name"
-                ],
-                vec![SETUP_DURATION]
-            )
+        assert_metric_fields(
+            &error,
+            vec![
+                "server.address",
+                "server.port",
+                "url.scheme",
+                "error.type",
+                "fetch.runtime",
+                "fetch.transport",
+                "fetch.io",
+                "http.client.name",
+            ],
+            &[SETUP_DURATION],
         );
-        assert_eq!(
-            metric_fields(&abandoned),
-            (
-                vec![
-                    "server.address",
-                    "server.port",
-                    "url.scheme",
-                    "error.type",
-                    "fetch.runtime",
-                    "fetch.transport",
-                    "fetch.io",
-                    "http.client.name"
-                ],
-                vec![SETUP_DURATION]
-            )
+        assert_metric_fields(
+            &abandoned,
+            vec![
+                "server.address",
+                "server.port",
+                "url.scheme",
+                "error.type",
+                "fetch.runtime",
+                "fetch.transport",
+                "fetch.io",
+                "http.client.name",
+            ],
+            &[SETUP_DURATION],
         );
-        assert_eq!(
-            metric_fields(&closed),
-            (
-                vec![
-                    "server.address",
-                    "server.port",
-                    "url.scheme",
-                    "network.protocol.version",
-                    "fetch.runtime",
-                    "fetch.transport",
-                    "fetch.io",
-                    "http.client.name"
-                ],
-                vec![CONNECTION_DURATION]
-            )
+        assert_metric_fields(
+            &closed,
+            vec![
+                "server.address",
+                "server.port",
+                "url.scheme",
+                "network.protocol.version",
+                "fetch.runtime",
+                "fetch.transport",
+                "fetch.io",
+                "http.client.name",
+            ],
+            &[CONNECTION_DURATION],
         );
+    }
+
+    /// Verifies the exact metric dimension and instrument sets without relying on field visitation order.
+    fn assert_metric_fields(event: &impl VisitFields, mut expected_dimensions: Vec<&'static str>, expected_instruments: &[Instrument]) {
+        let (mut actual_dimensions, actual_instruments) = metric_fields(event);
+        actual_dimensions.sort_unstable();
+        expected_dimensions.sort_unstable();
+
+        assert_eq!(actual_dimensions, expected_dimensions);
+        assert_eq!(actual_instruments, expected_instruments);
     }
 
     /// Returns the keys of the fields of `event` that are metric dimensions, and the instruments that its fields

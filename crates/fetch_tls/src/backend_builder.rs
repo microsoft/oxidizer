@@ -3,9 +3,16 @@
 
 //! Builds [`TlsBackend`] values from [`TlsOptions`].
 
-use http::Version;
+#[cfg(any(feature = "rustls", test))]
+use std::sync::Arc;
 
-use crate::backend::{BackendError, TlsBackend};
+use http::Version;
+#[cfg(any(feature = "rustls", test))]
+use rustls::client::danger::ServerCertVerifier;
+#[cfg(any(feature = "rustls", test))]
+use rustls::crypto::CryptoProvider;
+
+use crate::backend::{BackendError, MissingDefaultBackend, TlsBackend};
 use crate::options::{SharedOptions, TlsOptions, TlsOptionsKind};
 
 /// Builds a [`TlsBackend`] from [`TlsOptions`] and environment defaults.
@@ -34,8 +41,8 @@ pub struct TlsBackendBuilder {
 #[cfg(any(feature = "rustls", test))]
 #[derive(Clone, Debug)]
 pub(crate) struct RustlsDefaults {
-    pub(crate) crypto_provider: std::sync::Arc<::rustls::crypto::CryptoProvider>,
-    pub(crate) verifier: Option<std::sync::Arc<dyn ::rustls::client::danger::ServerCertVerifier>>,
+    pub(crate) crypto_provider: Arc<CryptoProvider>,
+    pub(crate) verifier: Option<Arc<dyn ServerCertVerifier>>,
 }
 
 impl TlsBackendBuilder {
@@ -93,7 +100,7 @@ impl TlsBackendBuilder {
     )]
     #[cfg(any(feature = "rustls", test))]
     #[must_use]
-    pub fn configure_rustls_crypto_provider(mut self, crypto_provider: std::sync::Arc<::rustls::crypto::CryptoProvider>) -> Self {
+    pub fn configure_rustls_crypto_provider(mut self, crypto_provider: Arc<CryptoProvider>) -> Self {
         self.rustls = Some(RustlsDefaults {
             crypto_provider,
             verifier: None,
@@ -113,11 +120,7 @@ impl TlsBackendBuilder {
     /// The method selects rustls as the default backend only when no default is selected.
     #[cfg(any(feature = "rustls", test))]
     #[must_use]
-    pub fn configure_rustls(
-        mut self,
-        crypto_provider: std::sync::Arc<::rustls::crypto::CryptoProvider>,
-        verifier: std::sync::Arc<dyn ::rustls::client::danger::ServerCertVerifier>,
-    ) -> Self {
+    pub fn configure_rustls(mut self, crypto_provider: Arc<CryptoProvider>, verifier: Arc<dyn ServerCertVerifier>) -> Self {
         self.rustls = Some(RustlsDefaults {
             crypto_provider,
             verifier: Some(verifier),
@@ -146,9 +149,12 @@ impl TlsBackendBuilder {
     /// Configure the crypto provider with
     /// [`configure_rustls`](Self::configure_rustls) or
     /// [`configure_rustls_crypto_provider`](Self::configure_rustls_crypto_provider).
-    /// A newly constructed rustls configuration also needs a verifier from the
-    /// options or [`configure_rustls`](Self::configure_rustls). Otherwise,
-    /// [`build_backend`](Self::build_backend) returns [`BackendError`].
+    /// Automatic rustls selection requires
+    /// [`configure_rustls`](Self::configure_rustls) to provide both the provider
+    /// and verifier because automatic options cannot contain an option-level
+    /// verifier. Explicitly selected rustls options can instead provide their
+    /// own verifier. Otherwise, [`build_backend`](Self::build_backend) returns
+    /// [`BackendError`].
     #[cfg(any(feature = "rustls", test))]
     #[must_use]
     pub fn defaults_to_rustls(mut self) -> Self {
@@ -169,6 +175,8 @@ impl TlsBackendBuilder {
     ///
     /// Returns [`BackendError`] when no backend is selected, required rustls
     /// defaults are missing, or the backend cannot use the provided values.
+    /// A caller that may retry should pass a clone and retain the original
+    /// options because this method consumes them.
     ///
     /// # Panics
     ///
@@ -218,10 +226,7 @@ impl TlsBackendBuilder {
             DefaultBackend::Unselected => {
                 // Keep shared options in builds where backend features are disabled.
                 let _shared = shared;
-
-                Err(BackendError::missing_default_backend(
-                    "TlsBackendBuilder has no default TLS backend. Enable a backend feature if needed, then select that backend as the default before building automatic TlsOptions",
-                ))
+                Err(MissingDefaultBackend.into())
             }
         }
     }
@@ -305,12 +310,32 @@ mod tests {
             #[test]
             #[cfg_attr(miri, ignore = "rustls crypto provider initialization uses aws-lc-rs foreign functions")]
             fn configure_rustls_crypto_provider_supplies_default_provider() {
+                let mut provider_value = aws_lc_rs::default_provider();
+                provider_value.cipher_suites.truncate(1);
+                let provider = Arc::new(provider_value);
+                let verifier_provider = Arc::new(std::sync::Mutex::new(None));
                 let tls = TlsOptions::builder_rustls()
-                    .server_certificate_verifier(|_| Arc::new(AcceptAll))
+                    .server_certificate_verifier({
+                        let verifier_provider = Arc::clone(&verifier_provider);
+                        move |selected_provider| {
+                            *verifier_provider.lock().unwrap() = Some(selected_provider);
+                            Arc::new(AcceptAll)
+                        }
+                    })
                     .build();
-                let defaults = TlsBackendBuilder::new().configure_rustls_crypto_provider(Arc::new(aws_lc_rs::default_provider()));
+                let defaults = TlsBackendBuilder::new().configure_rustls_crypto_provider(Arc::clone(&provider));
                 let backend = defaults.build_backend(tls).unwrap();
-                assert!(matches!(backend, TlsBackend::Rustls(_)));
+                let TlsBackend::Rustls(config) = backend else {
+                    panic!("expected rustls backend");
+                };
+
+                let observed_provider = verifier_provider
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("verifier factory receives the selected provider");
+                assert!(Arc::ptr_eq(&provider, &observed_provider));
+                assert!(Arc::ptr_eq(&provider, config.crypto_provider()));
             }
 
             #[test]

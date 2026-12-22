@@ -36,11 +36,11 @@ use crate::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, Result};
 ///
 #[cfg_attr(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "[`HttpClient::new_arty`](Self::new_arty) with `&Context` is for examples and demos. It creates an instance-local memory pool and disables telemetry. `new_arty` with existing [`ArtyDeps`](crate::arty::ArtyDeps) retains their supplied memory and telemetry. Production services should create application-owned dependencies with [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) and pass them to [`HttpClient::builder_arty`](Self::builder_arty)."
+    doc = "[`HttpClient::new_arty`](Self::new_arty) with `&Context` is for examples and demos. It creates an instance-local memory pool and disables this client's Fetch and Hyper telemetry. If it initializes Mio first, its no-op sink also becomes the runtime-wide Mio driver sink; later clients cannot replace it. `new_arty` with existing [`ArtyDeps`](crate::arty::ArtyDeps) retains their supplied memory and telemetry. Production services should create application-owned dependencies with [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) and pass them to [`HttpClient::builder_arty`](Self::builder_arty)."
 )]
 #[cfg_attr(
     not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "`HttpClient::new_arty` with `&Context` is for examples and demos. It creates an instance-local memory pool and disables telemetry. `new_arty` with existing `ArtyDeps` retains their supplied memory and telemetry. Production services should create application-owned dependencies with `ArtyDeps::from_context` and pass them to `HttpClient::builder_arty`. Enable `arty` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
+    doc = "`HttpClient::new_arty` with `&Context` is for examples and demos. It creates an instance-local memory pool and disables this client's Fetch and Hyper telemetry. If it initializes Mio first, its no-op sink also becomes the runtime-wide Mio driver sink; later clients cannot replace it. `new_arty` with existing `ArtyDeps` retains their supplied memory and telemetry. Production services should create application-owned dependencies with `ArtyDeps::from_context` and pass them to `HttpClient::builder_arty`. Enable `arty` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
 )]
 ///
 /// > **Note**: Clones share configuration. Connection-pool sharing depends on the transport

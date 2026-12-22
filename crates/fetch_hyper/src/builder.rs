@@ -197,7 +197,12 @@ where
     /// Sets the runtime, transport, I/O subsystem and name of the client.
     ///
     /// Each connection event has these values as `fetch.runtime`, `fetch.transport`, `fetch.io` and
-    /// `http.client.name`. When not set, the events do not have them.
+    /// `http.client.name`. The same values are dimensions on connection setup and lifetime metrics,
+    /// so configuring them can split those metrics into distinct series.
+    ///
+    /// `transport` identifies the HTTP handler, while `io` identifies the subsystem that performs
+    /// network I/O. For example, the bundled Arty integration uses `hyper` for `transport` and `mio`
+    /// for `io`. When not set, the events and metrics do not have these attributes.
     #[must_use]
     pub fn client_attributes(
         mut self,

@@ -212,11 +212,12 @@ impl HttpClient {
     {
         // Share the factory across threads. Copy `extras` into each new `CustomContext`.
         let factory = unaware(Arc::new(factory));
+        // `new_with_data` takes a function pointer, which cannot capture the labels, so they go in
+        // its data.
+        let factory_labels = unaware(labels.clone());
         let runtime_name = labels.runtime;
         let transport_name = labels.transport;
         let io_name = labels.io;
-        // `new_with_data` takes a function pointer, which cannot capture the names, so they go in its data.
-        let names = unaware((runtime_name.clone(), transport_name.clone(), io_name.clone()));
 
         let transport = Transport {
             runtime_name,
@@ -226,17 +227,16 @@ impl HttpClient {
             memory: deps.memory.clone(),
             sink: deps.sink.clone(),
             isolation,
-            inner: Arc::new_with_data((deps, factory, names), |(deps, factory, names)| {
+            inner: Arc::new_with_data((deps, factory, factory_labels), |(deps, factory, labels)| {
                 let transport: Box<dyn Fn(ClientOptions, PoolIndex) -> TransportHandler + Send + Sync> =
                     Box::new(move |options, pool_index| {
-                        let (runtime_name, transport_name, io_name) = &*names;
                         let context = CustomContext {
                             body_builder: create_body_builder(&deps.memory, &deps.clock, &options),
                             clock: deps.clock.clone(),
                             sink: deps.sink.clone(),
-                            runtime: runtime_name.clone(),
-                            transport: transport_name.clone(),
-                            io: io_name.clone(),
+                            runtime: labels.runtime.clone(),
+                            transport: labels.transport.clone(),
+                            io: labels.io.clone(),
                             client_name: options.client_name,
                             pool_index,
                             extras: deps.extras.clone(),
@@ -321,6 +321,7 @@ pub(crate) fn create_body_builder(memory: &OpaqueMemory, clock: &Clock, options:
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::panic::{RefUnwindSafe, UnwindSafe};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -333,6 +334,10 @@ mod tests {
     use super::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
     use crate::HttpResponseBuilder;
     use crate::pipeline::Pipeline;
+
+    static_assertions::assert_impl_all!(
+        TelemetryLabels: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe
+    );
 
     fn custom_deps() -> CustomDeps {
         CustomDeps {

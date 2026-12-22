@@ -9,9 +9,8 @@
 //! [`ArtyDeps::from_context`](fetch::arty::ArtyDeps::from_context) and
 //! [`HttpClient::builder_arty`](fetch::HttpClient::builder_arty).
 //!
-//! This example declares `required-features = ["arty", "rustls"]` in
-//! `crates/fetch/Cargo.toml`, so these intra-doc links are available whenever Cargo compiles or
-//! documents the example.
+//! The `fetch_arty` entry in `crates/fetch/Cargo.toml` gates this example so its linked Arty APIs
+//! are available. This example selects rustls to exercise Fetch's default TLS backend.
 
 use arty::task::Context;
 use fetch::HttpClient;

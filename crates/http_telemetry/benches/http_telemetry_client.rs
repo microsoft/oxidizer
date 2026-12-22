@@ -105,7 +105,9 @@ fn failing_stack(layer: &TelemetryLayer<Client>, handler: Failing, warm_up: Http
     stack
 }
 
-/// A client layer with the four fields that `fetch` adds to tell which client sent a request.
+/// Models the bundled Tokio client's client attributes.
+///
+/// The supported client tuples are defined in `crates/fetch/src/documentation/telemetry.rs`.
 fn client_attributes_layer() -> TelemetryLayer<Client> {
     Telemetry::client(passthrough_sink())
         .dimension("http.client.name", "books")

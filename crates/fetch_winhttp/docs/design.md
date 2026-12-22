@@ -398,9 +398,10 @@ Counters:
 | `fetch.winhttp.request.accepted.count` | `{request}` | `fetch.runtime`, `fetch.transport`, `fetch.io`, `http.client.name` |
 | `fetch.winhttp.request.error.count` | `{error}` | `fetch.runtime`, `fetch.transport`, `fetch.io`, `http.client.name` |
 
-The dimensions are the client attributes of `fetch`: `fetch.runtime`,
-`fetch.transport`, and `fetch.io` are `winhttp`, and `http.client.name` is the
-name of the client, so each client has its own series. The counters do not include request,
+The dimensions are the [client attributes of `fetch`](../../fetch/src/documentation/telemetry.rs),
+which distinguish the async runtime, HTTP handler, and network I/O subsystem. Here,
+`fetch.runtime`, `fetch.transport`, and `fetch.io` are all `winhttp`, and
+`http.client.name` is the name of the client, so each client has its own series. The counters do not include request,
 connection, or endpoint attributes. Divide the error count by the request count
 to calculate the failure rate before a response is returned. Body-read failures
 occur after that point and are outside both counters.

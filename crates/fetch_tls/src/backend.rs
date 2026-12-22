@@ -5,81 +5,15 @@
 
 #[cfg(any(feature = "native-tls", test))]
 use std::collections::HashMap;
+use std::error::Error;
+use std::fmt;
 #[cfg(any(feature = "native-tls", test))]
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 #[cfg(any(feature = "native-tls", test))]
 use http::uri::Authority;
-
-/// An error from building a [`TlsBackend`] from [`TlsOptions`](super::TlsOptions).
-#[ohno::error]
-pub struct BackendError {
-    kind: BackendErrorKind,
-}
-
-/// Classifies backend setup failures that callers can recover from.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BackendErrorKind {
-    /// An error that does not identify a recoverable setup condition.
-    Other,
-    /// Automatic backend selection has no backend default.
-    MissingDefaultBackend,
-    /// New rustls configuration has no crypto provider.
-    MissingRustlsCryptoProvider,
-    /// New rustls configuration has no server certificate verifier.
-    MissingRustlsServerVerifier,
-}
-
-impl BackendError {
-    /// Wraps an error without classifying it as a recoverable setup condition.
-    pub(crate) fn other(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
-        Self::caused_by(BackendErrorKind::Other, error)
-    }
-
-    /// Wraps an automatic backend selection error.
-    pub(crate) fn missing_default_backend(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
-        Self::caused_by(BackendErrorKind::MissingDefaultBackend, error)
-    }
-
-    /// Wraps a missing rustls crypto provider error.
-    pub(crate) fn missing_rustls_crypto_provider(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
-        Self::caused_by(BackendErrorKind::MissingRustlsCryptoProvider, error)
-    }
-
-    /// Wraps a missing rustls server certificate verifier error.
-    // Named without "cert" so static-analysis sensitive-data heuristics do not
-    // misclassify this diagnostic error constructor as certificate material.
-    pub(crate) fn missing_rustls_server_verifier(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
-        Self::caused_by(BackendErrorKind::MissingRustlsServerVerifier, error)
-    }
-
-    /// Returns whether automatic backend selection needs a default backend.
-    ///
-    /// Callers can use this to configure a default backend and retry.
-    #[inline]
-    #[must_use]
-    pub const fn is_missing_default_backend(&self) -> bool {
-        matches!(self.kind, BackendErrorKind::MissingDefaultBackend)
-    }
-
-    /// Returns whether new rustls configuration needs a crypto provider.
-    ///
-    /// Callers can use this to configure a provider and retry.
-    #[inline]
-    #[must_use]
-    pub const fn is_missing_rustls_crypto_provider(&self) -> bool {
-        matches!(self.kind, BackendErrorKind::MissingRustlsCryptoProvider)
-    }
-
-    /// Returns whether new rustls configuration needs a certificate verifier.
-    ///
-    /// Callers can use this to configure a verifier and retry.
-    #[inline]
-    #[must_use]
-    pub const fn is_missing_rustls_server_certificate_verifier(&self) -> bool {
-        matches!(self.kind, BackendErrorKind::MissingRustlsServerVerifier)
-    }
-}
+use ohno::{Enrichable, EnrichmentEntry, ErrorExt, OhnoCore};
 
 /// A platform native TLS backend.
 ///
@@ -193,23 +127,255 @@ impl From<::native_tls::TlsConnector> for TlsBackend {
     }
 }
 
+/// An error from building a [`TlsBackend`] from [`TlsOptions`](super::TlsOptions).
+///
+/// The recovery predicates classify only the condition that stopped the
+/// current build attempt. A successful recovery can expose another missing
+/// prerequisite, so callers must inspect each retry result independently.
+///
+/// [`TlsBackendBuilder::build_backend`](super::TlsBackendBuilder::build_backend)
+/// consumes its options. A caller that may retry should pass a clone and retain
+/// the original options.
+pub struct BackendError {
+    kind: BackendErrorKind,
+    enrichments: Vec<EnrichmentEntry>,
+}
+
+/// Stores a setup failure without allocating for fixed diagnostics.
+///
+/// Genuine upstream failures use `OhnoCore`. The recoverable setup failures
+/// stay inline as typed leaves.
+#[derive(Debug)]
+enum BackendErrorKind {
+    /// An error that does not identify a recoverable setup condition.
+    #[cfg_attr(
+        not(any(feature = "native-tls", feature = "rustls", test)),
+        expect(
+            dead_code,
+            reason = "backend features construct this variant; builds without a backend feature have no upstream setup failures"
+        )
+    )]
+    Other(OhnoCore),
+    /// Automatic backend selection has no backend default.
+    MissingDefaultBackend(MissingDefaultBackend),
+    /// New rustls configuration has no crypto provider.
+    MissingRustlsCryptoProvider(MissingRustlsCryptoProvider),
+    /// New rustls configuration has no server verifier.
+    MissingRustlsServerVerifier(MissingRustlsServerVerifier),
+}
+
+/// Identifies automatic TLS selection without a configured default backend.
+#[derive(Debug)]
+pub(crate) struct MissingDefaultBackend;
+
+impl fmt::Display for MissingDefaultBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "TlsBackendBuilder has no default TLS backend. Enable a backend feature if needed, then select that backend as the default before building automatic TlsOptions",
+        )
+    }
+}
+
+impl Error for MissingDefaultBackend {}
+
+/// Identifies rustls configuration without a crypto provider.
+#[derive(Debug)]
+pub(crate) struct MissingRustlsCryptoProvider;
+
+impl fmt::Display for MissingRustlsCryptoProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "No rustls crypto provider was provided. Call TlsOptionsBuilder::crypto_provider, TlsBackendBuilder::configure_rustls_crypto_provider, or TlsBackendBuilder::configure_rustls(...)",
+        )
+    }
+}
+
+impl Error for MissingRustlsCryptoProvider {}
+
+/// Identifies rustls configuration without a server verifier.
+#[derive(Debug)]
+pub(crate) struct MissingRustlsServerVerifier;
+
+impl fmt::Display for MissingRustlsServerVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "No rustls server certificate verifier was provided. Call TlsOptionsBuilder::server_certificate_verifier or TlsBackendBuilder::configure_rustls(...)",
+        )
+    }
+}
+
+impl Error for MissingRustlsServerVerifier {}
+
+impl BackendError {
+    /// Wraps an error without classifying it as a recoverable setup condition.
+    #[cfg_attr(
+        not(any(feature = "native-tls", feature = "rustls", test)),
+        expect(
+            dead_code,
+            reason = "backend features use this constructor; builds without a backend feature have no upstream setup failures"
+        )
+    )]
+    pub(crate) fn other(error: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self {
+            kind: BackendErrorKind::Other(OhnoCore::from(error)),
+            enrichments: Vec::new(),
+        }
+    }
+
+    /// Returns whether automatic backend selection needs a default backend.
+    ///
+    /// The result classifies this failed attempt only. After configuring the
+    /// default, retry with a clone of the retained
+    /// [`TlsOptions`](super::TlsOptions).
+    #[inline]
+    #[must_use]
+    pub const fn is_missing_default_backend(&self) -> bool {
+        matches!(self.kind, BackendErrorKind::MissingDefaultBackend(_))
+    }
+
+    /// Returns whether new rustls configuration needs a crypto provider.
+    ///
+    /// The result classifies this failed attempt only. A retry can report
+    /// another missing prerequisite. Pass a clone of the retained
+    /// [`TlsOptions`](super::TlsOptions) to retry.
+    #[inline]
+    #[must_use]
+    pub const fn is_missing_rustls_crypto_provider(&self) -> bool {
+        matches!(self.kind, BackendErrorKind::MissingRustlsCryptoProvider(_))
+    }
+
+    /// Returns whether new rustls configuration needs a certificate verifier.
+    ///
+    /// The result classifies this failed attempt only. After configuring the
+    /// verifier, pass a clone of the retained
+    /// [`TlsOptions`](super::TlsOptions) to retry.
+    #[inline]
+    #[must_use]
+    pub const fn is_missing_rustls_server_certificate_verifier(&self) -> bool {
+        matches!(self.kind, BackendErrorKind::MissingRustlsServerVerifier(_))
+    }
+}
+
+impl From<MissingDefaultBackend> for BackendError {
+    fn from(error: MissingDefaultBackend) -> Self {
+        Self {
+            kind: BackendErrorKind::MissingDefaultBackend(error),
+            enrichments: Vec::new(),
+        }
+    }
+}
+
+impl From<MissingRustlsCryptoProvider> for BackendError {
+    fn from(error: MissingRustlsCryptoProvider) -> Self {
+        Self {
+            kind: BackendErrorKind::MissingRustlsCryptoProvider(error),
+            enrichments: Vec::new(),
+        }
+    }
+}
+
+impl From<MissingRustlsServerVerifier> for BackendError {
+    fn from(error: MissingRustlsServerVerifier) -> Self {
+        Self {
+            kind: BackendErrorKind::MissingRustlsServerVerifier(error),
+            enrichments: Vec::new(),
+        }
+    }
+}
+
+impl From<std::convert::Infallible> for BackendError {
+    fn from(error: std::convert::Infallible) -> Self {
+        match error {}
+    }
+}
+
+impl fmt::Debug for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BackendError")
+            .field("kind", &self.kind)
+            .field("enrichments", &self.enrichments)
+            .finish()
+    }
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.kind {
+            BackendErrorKind::Other(error) => error.fmt(f),
+            BackendErrorKind::MissingDefaultBackend(error) => error.fmt(f),
+            BackendErrorKind::MissingRustlsCryptoProvider(error) => error.fmt(f),
+            BackendErrorKind::MissingRustlsServerVerifier(error) => error.fmt(f),
+        }?;
+
+        for entry in &self.enrichments {
+            write!(f, "\n> {entry}")?;
+        }
+
+        Ok(())
+    }
+}
+
+impl Error for BackendError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match &self.kind {
+            BackendErrorKind::Other(error) => error.source(),
+            BackendErrorKind::MissingDefaultBackend(error) => Some(error),
+            BackendErrorKind::MissingRustlsCryptoProvider(error) => Some(error),
+            BackendErrorKind::MissingRustlsServerVerifier(error) => Some(error),
+        }
+    }
+}
+
+impl Enrichable for BackendError {
+    fn add_enrichment(&mut self, entry: EnrichmentEntry) {
+        match &mut self.kind {
+            BackendErrorKind::Other(error) => error.add_enrichment(entry),
+            BackendErrorKind::MissingDefaultBackend(_)
+            | BackendErrorKind::MissingRustlsCryptoProvider(_)
+            | BackendErrorKind::MissingRustlsServerVerifier(_) => self.enrichments.push(entry),
+        }
+    }
+}
+
+impl ErrorExt for BackendError {
+    fn message(&self) -> String {
+        match &self.kind {
+            BackendErrorKind::Other(error) => error.format_message("BackendError", None),
+            BackendErrorKind::MissingDefaultBackend(error) => error.to_string(),
+            BackendErrorKind::MissingRustlsCryptoProvider(error) => error.to_string(),
+            BackendErrorKind::MissingRustlsServerVerifier(error) => error.to_string(),
+        }
+    }
+
+    fn backtrace(&self) -> &std::backtrace::Backtrace {
+        match &self.kind {
+            BackendErrorKind::Other(error) => error.backtrace(),
+            BackendErrorKind::MissingDefaultBackend(_)
+            | BackendErrorKind::MissingRustlsCryptoProvider(_)
+            | BackendErrorKind::MissingRustlsServerVerifier(_) => disabled_backtrace(),
+        }
+    }
+}
+
+/// Returns a disabled backtrace for setup errors that stay allocation-free.
+fn disabled_backtrace() -> &'static std::backtrace::Backtrace {
+    static CORE: OnceLock<OhnoCore> = OnceLock::new();
+    CORE.get_or_init(|| OhnoCore::without_backtrace(MissingDefaultBackend)).backtrace()
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
+    static_assertions::assert_impl_all!(BackendError: From<std::convert::Infallible>);
+
     #[test]
     fn backend_error_predicates_only_match_their_classification() {
         let errors = [
-            (BackendError::missing_default_backend("missing default"), (true, false, false)),
-            (
-                BackendError::missing_rustls_crypto_provider("missing provider"),
-                (false, true, false),
-            ),
-            (
-                BackendError::missing_rustls_server_verifier("missing verifier"),
-                (false, false, true),
-            ),
+            (BackendError::from(MissingDefaultBackend), (true, false, false)),
+            (BackendError::from(MissingRustlsCryptoProvider), (false, true, false)),
+            (BackendError::from(MissingRustlsServerVerifier), (false, false, true)),
             (BackendError::other("generic error"), (false, false, false)),
         ];
 
@@ -223,6 +389,18 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn recoverable_backend_errors_expose_typed_sources() {
+        let missing_default = BackendError::from(MissingDefaultBackend);
+        assert!(missing_default.source().unwrap().is::<MissingDefaultBackend>());
+
+        let missing_provider = BackendError::from(MissingRustlsCryptoProvider);
+        assert!(missing_provider.source().unwrap().is::<MissingRustlsCryptoProvider>());
+
+        let missing_verifier = BackendError::from(MissingRustlsServerVerifier);
+        assert!(missing_verifier.source().unwrap().is::<MissingRustlsServerVerifier>());
     }
 
     #[test]

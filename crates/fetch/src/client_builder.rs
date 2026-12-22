@@ -445,8 +445,16 @@ impl HttpClientBuilder {
     ///
     /// # Panics
     ///
-    /// Panics if the transport factory cannot construct its request pipeline, or if a bundled
-    /// transport cannot initialize its runtime, network I/O, or TLS configuration.
+    /// Panics if the transport factory cannot construct its request pipeline, if TLS setup fails,
+    /// or if another bundled transport setup step panics.
+    #[cfg_attr(
+        all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
+        doc = "An Arty I/O-context error is returned to later requests instead of panicking during `build`. A driver-constructor panic on the assigned Arty worker and TLS setup failures can still panic. See [`HttpClient::builder_arty`](crate::HttpClient::builder_arty) for the complete boundary."
+    )]
+    #[cfg_attr(
+        not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
+        doc = "An Arty I/O-context error is returned to later requests instead of panicking during `build`. A driver-constructor panic on the assigned Arty worker and TLS setup failures can still panic when the Arty transport is enabled."
+    )]
     #[must_use]
     pub fn build(self) -> crate::HttpClient {
         let clock = self.transport.clock().clone();
