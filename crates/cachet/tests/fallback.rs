@@ -809,7 +809,7 @@ fn do_refresh_deduplicates_in_flight() {
         let clock = control.to_clock();
         let fallback_inner = MockCache::<String, i32>::new();
         fallback_inner.insert("key".to_string(), CacheEntry::new(99)).await.unwrap();
-        let (fallback_storage, _refresh_started) = BlockingFallback::new(fallback_inner);
+        let (fallback_storage, refresh_started) = BlockingFallback::new(fallback_inner);
         let fallback_check = fallback_storage.clone();
         let primary = MockCache::<String, i32>::new();
         let primary_check = primary.clone();
@@ -842,7 +842,7 @@ fn do_refresh_deduplicates_in_flight() {
         assert_eq!(runtime.metrics().num_alive_tasks(), 1, "the in-flight refresh must be reused");
 
         runtime.block_on(async {
-            tokio::task::yield_now().await;
+            refresh_started.await.unwrap();
         });
         assert_eq!(fallback_check.calls(), 1);
 
