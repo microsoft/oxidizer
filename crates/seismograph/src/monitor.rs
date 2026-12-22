@@ -185,9 +185,12 @@ impl Builder {
     ///
     /// # Examples
     ///
+    /// This example requires the `test-util` feature (which enables `monitor`
+    /// and `seismograph_protocol/test-util`).
+    ///
     /// ```
     /// # fn main() {
-    /// # #[cfg(feature = "monitor")] {
+    /// # #[cfg(feature = "test-util")] {
     /// # (|| {
     /// use seismograph::monitor::Monitor;
     /// use seismograph_protocol::io::MonitorIo;
