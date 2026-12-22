@@ -90,15 +90,7 @@ name = "record"
 required-features = ["test-util"]
 
 [[test]]
-name = "record_source"
-required-features = ["test-util"]
-
-[[test]]
 name = "snapshot_source"
-required-features = ["test-util"]
-
-[[test]]
-name = "snapshot_registration"
 required-features = ["test-util"]
 
 # >>> anvil-managed: anvil-lints
