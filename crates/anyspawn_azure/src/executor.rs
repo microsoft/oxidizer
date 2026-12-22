@@ -220,6 +220,10 @@ mod run_tests {
 
         let error = run_fake(&fake, &["--tenant", "contoso"]).await.unwrap_err();
 
+        assert_eq!(
+            error.get_ref().unwrap().downcast_ref::<offspring::Error>().unwrap().kind(),
+            ErrorKind::ProgramNotFound
+        );
         let message = error.to_string();
         assert!(!message.contains("contoso"), "{message}");
     }
