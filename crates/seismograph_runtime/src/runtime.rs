@@ -444,7 +444,11 @@ fn encode_source_with(
     Ok(data)
 }
 
-/// Receives an event after runtime eligibility checks have passed.
+/// Receives a lazy builder after the runtime registration check succeeds.
+///
+/// `GlobalEventSink` forwards the builder to `seismograph::record`, which invokes it only
+/// when recorder policy accepts the event. Test sinks such as `CapturingSink` invoke the
+/// builder locally to inspect events without configuring process-wide recording.
 trait EventSink {
     fn record(self, class: EventClass, build: impl FnOnce() -> Option<Record>);
 }

@@ -3,12 +3,14 @@
 
 //! Seismograph integration for buffer and view shapes.
 
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use bytesbuf::mem::GlobalPool;
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_testing::define_test_memory;
 use new_zealand::nz;
+use seismograph::recorder;
+use seismograph::recorder::Configuration;
 use seismograph_io::Buffer;
 
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
@@ -23,7 +25,7 @@ impl RecorderGuard {
     fn new() -> Self {
         // A prior assertion may panic while another guard owns this lock; the
         // recorder is restored by this guard before the lock can be released.
-        let guard = RECORDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = RECORDER.lock().unwrap_or_else(PoisonError::into_inner);
         Self { _guard: guard }
     }
 }
@@ -31,7 +33,7 @@ impl RecorderGuard {
 impl Drop for RecorderGuard {
     fn drop(&mut self) {
         // The mutex remains held until this field is dropped after this method.
-        seismograph::recorder(seismograph::recorder::Configuration::default());
+        recorder(Configuration::default());
     }
 }
 
@@ -72,7 +74,7 @@ fn seismograph_recording_state_reports_exact_buffer_shape() {
 #[test]
 fn seismograph_io_recording_is_gated_and_captures_buffer_state_delta() {
     use seismograph::recorder::event::EventKind;
-    use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
+    use seismograph::recorder::{EventBufferCapacity, Policy};
     use seismograph::snapshot::{EventBufferDisposition, SnapshotOptions};
     use seismograph_io::{IoOutcome, IoResourceKind, Operation, Resource};
 
@@ -83,7 +85,7 @@ fn seismograph_io_recording_is_gated_and_captures_buffer_state_delta() {
     buffer.put_slice(*b"abcdef");
     let resource = Resource::new(IoResourceKind::Other);
 
-    seismograph::recorder(Configuration::default());
+    recorder(Configuration::default());
     seismograph::snapshot(release).unwrap();
     let disabled = Operation::write_started(&resource, 2, || buffer.recording_state());
     assert!(!disabled.was_recorded());
@@ -100,7 +102,7 @@ fn seismograph_io_recording_is_gated_and_captures_buffer_state_delta() {
         (0, 0, 0, 0)
     );
 
-    seismograph::recorder(
+    recorder(
         Configuration::default()
             .io(Policy::enabled())
             .event_capacity_per_thread(EventBufferCapacity::new(64)),

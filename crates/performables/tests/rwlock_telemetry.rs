@@ -34,7 +34,11 @@ impl RecordingGuard {
         guard
     }
 
-    fn enable() {
+    #[expect(
+        clippy::unused_self,
+        reason = "requires holding the recorder guard while mutating process-wide recording"
+    )]
+    fn enable(&self) {
         seismograph::recorder(
             Configuration::default()
                 .general_events(Policy::enabled())
@@ -42,7 +46,11 @@ impl RecordingGuard {
         );
     }
 
-    fn disable() {
+    #[expect(
+        clippy::unused_self,
+        reason = "requires holding the recorder guard while mutating process-wide recording"
+    )]
+    fn disable(&self) {
         seismograph::recorder(Configuration::default());
     }
 }
@@ -67,19 +75,19 @@ fn finish_recording(id: ObjectId) -> Vec<EventKind> {
 
 #[test]
 fn recording_enabled_while_held_preserves_release_and_poison_events() {
-    let _recording = RecordingGuard::disabled();
+    let recording = RecordingGuard::disabled();
     let read_lock = Box::new(RwLock::<u64>::new(7));
     let write_lock = Box::new(RwLock::<u64>::new(7));
     let read_id = ObjectId::from_ptr(std::ptr::from_ref(&*read_lock).cast::<()>());
     let write_id = ObjectId::from_ptr(std::ptr::from_ref(&*write_lock).cast::<()>());
     let reader = read_lock.read();
-    RecordingGuard::enable();
+    recording.enable();
     drop(reader);
     let read_events = finish_recording(read_id);
 
-    RecordingGuard::disable();
+    recording.disable();
     let writer = write_lock.write();
-    RecordingGuard::enable();
+    recording.enable();
     catch_unwind(AssertUnwindSafe(move || {
         let _held = writer;
         panic!("unwind after recording is enabled");

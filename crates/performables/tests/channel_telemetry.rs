@@ -6,8 +6,8 @@
 use std::sync::{Mutex, MutexGuard};
 
 use performables::sync::channel::{bounded, unbounded, watch};
-use seismograph::recorder::Configuration;
 use seismograph::recorder::event::EventKind;
+use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 
 /// Serializes recorder use within this integration-test executable.
 static RECORDING: Mutex<()> = Mutex::new(());
@@ -26,11 +26,12 @@ impl RecordingGuard {
         };
         seismograph::recorder(
             Configuration::default()
-                .general_events(seismograph::recorder::Policy::enabled().capture_backtraces(true))
+                .general_events(Policy::enabled().capture_backtraces(true))
                 .event_capacity_per_thread(if cfg!(miri) {
-                    seismograph::recorder::EventBufferCapacity::new(64)
+                    // Limit Miri interpreter work while retaining this scenario's full event sequence.
+                    EventBufferCapacity::new(64)
                 } else {
-                    seismograph::recorder::EventBufferCapacity::default()
+                    EventBufferCapacity::default()
                 }),
         );
         guard
@@ -47,9 +48,6 @@ impl Drop for RecordingGuard {
 fn channel_operations_share_runtime_telemetry_identity() {
     let _recording = RecordingGuard::start();
     let thread_id = seismograph::recorder::thread_id();
-    let _ = seismograph::snapshot(
-        seismograph::snapshot::SnapshotOptions::default().event_buffers(seismograph::snapshot::EventBufferDisposition::Release),
-    );
 
     // Keep the watch allocation live so recycled addresses cannot satisfy its telemetry assertions.
     let (watch_sender, watch_receiver) = watch(1);
@@ -114,12 +112,18 @@ fn channel_operations_share_runtime_telemetry_identity() {
                 .filter(|event| event.object_id() == Some(*object_id))
                 .any(|event| event.kind == EventKind::ChannelClose)
     }));
-    let watermark_object = snapshot
-        .events
+    let watermark_object = channel_ids
         .iter()
-        .find(|event| event.thread_id == thread_id && event.kind == EventKind::ChannelHighWatermark && event.measurement() == Some(3))
-        .unwrap()
-        .object_id()
+        .find(|object_id| {
+            snapshot
+                .events
+                .iter()
+                .filter(|event| event.thread_id == thread_id)
+                .filter(|event| event.object_id() == Some(**object_id) && event.kind == EventKind::ChannelSend)
+                .count()
+                == 4
+        })
+        .copied()
         .unwrap();
     assert_eq!(
         snapshot

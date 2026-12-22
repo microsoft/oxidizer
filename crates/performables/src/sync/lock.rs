@@ -847,12 +847,14 @@ impl<T: ?Sized + fmt::Display, M: Mode> fmt::Display for RwLockWriteGuard<'_, T,
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use crate::telemetry_test_util::EventCapture;
+
     #[test]
     #[cfg(any(test, feature = "seismograph"))]
     fn blocking_async_rwlock_pre_records_each_contention_once_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let lock = super::RwLock::<_, crate::sync::Async>::new(11);
         let held = lock.write();
         let before_read = capture.count(RecordedKind::RwLockReadContention);

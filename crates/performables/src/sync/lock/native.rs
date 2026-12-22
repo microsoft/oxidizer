@@ -139,10 +139,11 @@ mod contention_tests {
     use seismograph::recorder::event::EventKind as RecordedKind;
 
     use super::*;
+    use crate::telemetry_test_util::EventCapture;
 
     #[test]
     fn native_cold_acquisition_records_contention_after_a_resolved_conflict() {
-        let capture = crate::telemetry_test_util::EventCapture::new();
+        let capture = EventCapture::new();
         let lock = RwLock::new(37);
         let held = lock.write();
         assert!(lock.try_read().is_none());

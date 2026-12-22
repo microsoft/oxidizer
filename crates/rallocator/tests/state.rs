@@ -3,7 +3,11 @@
 
 //! Native inventory and collaborative observation end-to-end regression.
 
+#![expect(clippy::panic, reason = "test helpers panic on timeout or premature worker exit")]
+
 use std::alloc::{GlobalAlloc, Layout};
+use std::io::{self, Read};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -16,6 +20,12 @@ use seismograph_rallocator::native::{ObservationSource, Snapshot};
 rallocator::rallocator!(backend = snmalloc);
 
 static RECORDING: Mutex<()> = Mutex::new(());
+
+/// Gives slow debug-contention scenarios the standard last-chance watchdog ceiling.
+const ISOLATED_TEST_TIMEOUT: Duration = Duration::from_mins(5);
+
+/// Reaps completed children promptly without imposing meaningful polling overhead.
+const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 struct Recording {
     _lock: MutexGuard<'static, ()>,
@@ -37,24 +47,121 @@ impl Drop for Recording {
     }
 }
 
+/// Cleans up an isolated test process and its output readers after normal or unwinding exits.
+struct ChildGuard {
+    child: Child,
+    stdout_reader: Option<JoinHandle<io::Result<Vec<u8>>>>,
+    stderr_reader: Option<JoinHandle<io::Result<Vec<u8>>>>,
+}
+
+impl ChildGuard {
+    /// Owns a newly spawned child before any fallible setup can run.
+    fn new(child: Child) -> Self {
+        Self {
+            child,
+            stdout_reader: None,
+            stderr_reader: None,
+        }
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        // Drop cannot report cleanup failures. An AlreadyExited race and other benign
+        // cleanup errors must not replace a panic that caused this guard to unwind.
+        _ = self.child.kill();
+        _ = self.child.wait();
+        if let Some(stdout) = self.stdout_reader.take() {
+            _ = stdout.join();
+        }
+        if let Some(stderr) = self.stderr_reader.take() {
+            _ = stderr.join();
+        }
+    }
+}
+
 fn run_with_fresh_inventory(name: &str) -> bool {
     if std::env::var("RALLOCATOR_STATE_TEST").as_deref() == Ok(name) {
         return false;
     }
     // Published owners persist after a test's recorder is stopped. A mutex
     // cannot give another test fresh inventory, so isolate the global state.
-    let output = std::process::Command::new(std::env::current_exe().expect("native test executable must be available for isolation"))
-        .args(["--exact", name, "--nocapture"])
-        .env("RALLOCATOR_STATE_TEST", name)
-        .output()
-        .expect("native test harness must be able to launch an isolated inventory test");
+    let mut child = ChildGuard::new(
+        Command::new(std::env::current_exe().expect("native test executable must be available for isolation"))
+            .args(["--exact", name, "--nocapture"])
+            .env("RALLOCATOR_STATE_TEST", name)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("native test harness must be able to launch an isolated inventory test"),
+    );
+    let stdout = child.child.stdout.take().expect("piped child stdout must be available");
+    let stderr = child.child.stderr.take().expect("piped child stderr must be available");
+    let stdout = std::thread::spawn(move || {
+        let mut reader = stdout;
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    child.stdout_reader = Some(stdout);
+    let stderr = std::thread::spawn(move || {
+        let mut reader = stderr;
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    child.stderr_reader = Some(stderr);
+    let started = Instant::now();
+    let deadline = (!is_mutation_testing()).then(|| started + ISOLATED_TEST_TIMEOUT);
+    let status = loop {
+        if let Some(status) = child.child.try_wait().expect("isolated inventory test status must be readable") {
+            break status;
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            child.child.kill().expect("timed-out isolated inventory test must be killable");
+            child.child.wait().expect("killed isolated inventory test must be reapable");
+            child
+                .stdout_reader
+                .take()
+                .expect("stdout reader must remain owned until timeout cleanup")
+                .join()
+                .expect("stdout reader must not panic")
+                .expect("stdout pipe must drain");
+            child
+                .stderr_reader
+                .take()
+                .expect("stderr reader must remain owned until timeout cleanup")
+                .join()
+                .expect("stderr reader must not panic")
+                .expect("stderr pipe must drain");
+            panic!("isolated inventory test `{name}` exceeded the {ISOLATED_TEST_TIMEOUT:?} last-chance deadline");
+        }
+        std::thread::sleep(CHILD_POLL_INTERVAL);
+    };
+    let stdout = child
+        .stdout_reader
+        .take()
+        .expect("stdout reader must remain owned until normal completion")
+        .join()
+        .expect("stdout reader must not panic")
+        .expect("stdout pipe must drain");
+    let stderr = child
+        .stderr_reader
+        .take()
+        .expect("stderr reader must remain owned until normal completion")
+        .join()
+        .expect("stderr reader must not panic")
+        .expect("stderr pipe must drain");
     assert!(
-        output.status.success(),
+        status.success(),
         "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stderr)
     );
     true
+}
+
+/// Matches the mutation-run detection contract without adding a test utility dependency.
+fn is_mutation_testing() -> bool {
+    std::env::var_os("CARGO_GAMMA").is_some() || std::env::var("MUTATION_TESTING").as_deref() == Ok("1")
 }
 
 #[expect(clippy::unwrap_used, clippy::panic, reason = "The test fixture requires readable snmalloc state")]
@@ -76,23 +183,39 @@ fn capture() -> Snapshot {
     })
 }
 
-fn wait_for(progress: &AtomicU8, value: u8) {
+/// Distinguishes completed progress from an observed worker exit.
+enum WaitOutcome {
+    Reached,
+    ExitedEarly,
+}
+
+fn wait_for(progress: &AtomicU8, value: u8) -> WaitOutcome {
     let started = Instant::now();
+    let deadline = (!is_mutation_testing()).then(|| started + Duration::from_secs(30));
     loop {
+        // Acquire observes a worker Release before accepting phase completion.
         let observed = progress.load(Ordering::Acquire);
-        assert_ne!(
-            observed,
-            u8::MAX,
-            "inventory worker exited before completing the requested operation"
-        );
+        if observed == u8::MAX {
+            return WaitOutcome::ExitedEarly;
+        }
         if observed >= value {
-            return;
+            return WaitOutcome::Reached;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(30),
+            deadline.is_none_or(|deadline| Instant::now() < deadline),
             "inventory worker did not report progress"
         );
         std::thread::yield_now();
+    }
+}
+
+/// Joins an exited worker at the test boundary so its original panic remains visible.
+fn wait_for_worker(worker: &mut WorkerGuard, progress: &AtomicU8, value: u8) {
+    if matches!(wait_for(progress, value), WaitOutcome::ExitedEarly) {
+        if let Err(payload) = worker.join() {
+            std::panic::resume_unwind(payload);
+        }
+        panic!("inventory worker exited before completing the requested operation");
     }
 }
 
@@ -105,6 +228,10 @@ impl Drop for SignalOnDrop<'_> {
 }
 
 /// Marks the completion command that follows the worker's active phases.
+///
+/// Release commands publish preceding relaxed publication-mode updates before the worker's
+/// Acquire load acts on them. `JoinHandle::join` separately waits for worker completion
+/// and cleanup before the test restores recorder state.
 const STOP_WORKER: u8 = 3;
 
 /// Stops and joins one worker before the recorder scope ends.
@@ -206,7 +333,7 @@ fn owners_created_off_remain_visible_and_only_participants_publish() {
     });
     // The worker guard is newer than the recorder guard, so joining happens before recorder restoration.
     let mut worker = WorkerGuard::new(Arc::clone(&command), worker);
-    wait_for(&progress, 1);
+    wait_for_worker(&mut worker, &progress, 1);
     let before = capture();
     assert!(before.owners_complete);
     assert!(before.owners.iter().any(|owner| owner.leased && owner.observation.is_none()));
@@ -221,7 +348,7 @@ fn owners_created_off_remain_visible_and_only_participants_publish() {
             .any(|owner| { owner.leased && owner.source == ObservationSource::Unobserved && owner.observation.is_none() })
     );
     command.store(1, Ordering::Release);
-    wait_for(&progress, 2);
+    wait_for_worker(&mut worker, &progress, 2);
     let active = capture();
     let contributed = active
         .owners
@@ -248,7 +375,7 @@ fn owners_created_off_remain_visible_and_only_participants_publish() {
     // Publication disabled still permits allocation/free events and inventory captures.
     seismograph_rallocator::native::set_publication_enabled(false);
     command.store(2, Ordering::Release);
-    wait_for(&progress, 3);
+    wait_for_worker(&mut worker, &progress, 3);
     let disabled = capture();
     let old = disabled.owners.iter().find(|owner| owner.id == owner_id).unwrap();
     assert_eq!(old.observation.unwrap().round, observation.round);

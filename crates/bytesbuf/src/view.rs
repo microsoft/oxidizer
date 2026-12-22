@@ -1148,17 +1148,25 @@ mod tests {
     #[test]
     fn small_range_keeps_span_storage_inline() {
         // Verify the inline small-span optimization documented in `crates/bytesbuf/AGENTS.md`
-        // without a process-global allocator. These lengths cover the inline limit and a spill.
-        for length in [8, 80] {
+        // without a process-global allocator. The source lengths straddle the inline limit.
+        for (length, source_spills) in [(MAX_INLINE_SPANS, false), (MAX_INLINE_SPANS + 2, true)] {
             let data = vec![37; length];
             let view = BytesView::from_views(data.chunks(1).map(|chunk| BytesView::from(chunk.to_vec())));
-            assert_eq!(view.spans_reversed.spilled(), length > MAX_INLINE_SPANS);
+            assert_eq!(view.spans_reversed.spilled(), source_spills);
 
-            let range = view.range(1..7);
-            assert_eq!(range.len(), 6);
-            assert_eq!(range, [37; 6].as_slice());
-            assert_eq!(range.slices().count(), 6);
+            let range = view.range(..MAX_INLINE_SPANS);
+            assert_eq!(range.len(), MAX_INLINE_SPANS);
+            assert_eq!(range, [37; MAX_INLINE_SPANS].as_slice());
+            assert_eq!(range.slices().count(), MAX_INLINE_SPANS);
             assert!(!range.spans_reversed.spilled());
+
+            if source_spills {
+                let range = view.range(..=MAX_INLINE_SPANS);
+                assert_eq!(range.len(), MAX_INLINE_SPANS + 1);
+                assert_eq!(range, [37; MAX_INLINE_SPANS + 1].as_slice());
+                assert_eq!(range.slices().count(), MAX_INLINE_SPANS + 1);
+                assert!(range.spans_reversed.spilled());
+            }
         }
     }
 

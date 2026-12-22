@@ -32,7 +32,11 @@ impl RecordingGuard {
         guard
     }
 
-    fn enable() {
+    #[expect(
+        clippy::unused_self,
+        reason = "requires holding the recorder guard while mutating process-wide recording"
+    )]
+    fn enable(&self) {
         seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
     }
 }
@@ -45,7 +49,7 @@ impl Drop for RecordingGuard {
 
 #[test]
 fn only_the_last_logical_reference_records_a_drop() {
-    let _recording = RecordingGuard::disabled();
+    let recording = RecordingGuard::disabled();
     let process = Arc::new(7_u64);
     let thread = Arc::<u64, PerThread>::new_with(|| 8);
     let (source, destination) = Relocator::between_threads().relocate(&mut ());
@@ -57,7 +61,7 @@ fn only_the_last_logical_reference_records_a_drop() {
         ObjectId::from_ptr(Arc::as_ptr(&thread).cast::<()>()),
         ObjectId::from_ptr(Arc::as_ptr(&aliased).cast::<()>()),
     ];
-    RecordingGuard::enable();
+    recording.enable();
     drop(process.clone());
     drop(thread.clone());
     drop(aliased.clone());

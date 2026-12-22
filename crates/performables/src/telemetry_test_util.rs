@@ -25,27 +25,22 @@ pub(crate) struct ObservedEvent {
     pub(crate) location: Option<&'static Location<'static>>,
 }
 
-/// Captures telemetry emitted by the current thread and explicitly attached workers.
+/// Captures telemetry explicitly forwarded to the local observer by the current thread.
+///
+/// Activation replaces the current thread's collector. Nested captures must be dropped
+/// in reverse activation order. Recorder-only events and measurements require
+/// recorder-backed integration tests because they do not pass through `observe`.
 pub(crate) struct EventCapture {
     events: Events,
     previous: Option<Events>,
     _thread_bound: PhantomData<Rc<()>>,
 }
 
-/// Shares one event collector with a worker thread.
-#[derive(Clone)]
-pub(crate) struct CaptureHandle {
-    events: Events,
-}
-
-/// Restores the worker thread's previous collector when it leaves scope.
-pub(crate) struct CaptureGuard {
-    previous: Option<Events>,
-    _thread_bound: PhantomData<Rc<()>>,
-}
-
 impl EventCapture {
     /// Starts collecting events on the current thread.
+    ///
+    /// Activation replaces the current thread's collector. Nested captures must be
+    /// dropped in reverse activation order.
     pub(crate) fn new() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let previous = activate(Arc::clone(&events));
@@ -56,14 +51,7 @@ impl EventCapture {
         }
     }
 
-    /// Returns a handle that explicitly attaches this collector to another thread.
-    pub(crate) fn handle(&self) -> CaptureHandle {
-        CaptureHandle {
-            events: Arc::clone(&self.events),
-        }
-    }
-
-    /// Counts events with `kind` across every thread attached to this capture.
+    /// Counts events with `kind` forwarded to this collector.
     pub(crate) fn count(&self, kind: SeismographEventKind) -> usize {
         self.events
             .lock()
@@ -96,23 +84,7 @@ impl EventCapture {
     }
 }
 
-impl CaptureHandle {
-    /// Attaches this collector to the current thread until the guard drops.
-    pub(crate) fn attach(&self) -> CaptureGuard {
-        CaptureGuard {
-            previous: activate(Arc::clone(&self.events)),
-            _thread_bound: PhantomData,
-        }
-    }
-}
-
 impl Drop for EventCapture {
-    fn drop(&mut self) {
-        restore(self.previous.take());
-    }
-}
-
-impl Drop for CaptureGuard {
     fn drop(&mut self) {
         restore(self.previous.take());
     }

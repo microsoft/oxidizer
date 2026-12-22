@@ -976,9 +976,10 @@ mod tests {
     // Waits until `sleepers` threads wait for a permit of `semaphore`.
     fn wait_for_sleepers(semaphore: &Semaphore<Sync>, sleepers: usize) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mutation_testing = testing::is_mutation_testing();
         while semaphore.waiters.sleepers.load(Ordering::Acquire) != sleepers {
             assert!(
-                testing::is_mutation_testing() || std::time::Instant::now() < deadline,
+                mutation_testing || std::time::Instant::now() < deadline,
                 "{sleepers} threads must start to wait for a permit"
             );
             std::thread::yield_now();

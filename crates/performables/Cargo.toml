@@ -140,6 +140,8 @@ required-features = ["seismograph"]
 [[test]]
 name = "channel"
 
+# Configure the process-wide recorder in an integration-test executable isolated
+# from the ordinary channel tests.
 [[test]]
 name = "channel_telemetry"
 required-features = ["seismograph"]
@@ -186,6 +188,8 @@ name = "sync"
 name = "sync_serde"
 required-features = ["serde"]
 
+# Configure the process-wide recorder in an integration-test executable isolated
+# from the ordinary sync tests.
 [[test]]
 name = "sync_telemetry"
 required-features = ["seismograph"]

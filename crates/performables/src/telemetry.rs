@@ -204,16 +204,77 @@ mod tests {
     use super::*;
 
     #[test]
-    fn disabled_drop_recording_does_not_resolve_objects() {
+    fn disabled_recording_skips_every_recording_path() {
+        assert_recording_disabled();
+
+        for kind in [
+            EventKind::ArcCreate,
+            EventKind::ArcDeref,
+            EventKind::ArcClone,
+            EventKind::ArcRelocate,
+            EventKind::MutexAccess,
+            EventKind::MutexContention,
+            EventKind::MutexRelease,
+            EventKind::RwLockReadAccess,
+            EventKind::RwLockReadContention,
+            EventKind::RwLockReadRelease,
+            EventKind::RwLockWriteAccess,
+            EventKind::RwLockWriteContention,
+            EventKind::RwLockWriteRelease,
+            EventKind::BarrierAccess,
+            EventKind::BarrierContention,
+            EventKind::BarrierRelease,
+            EventKind::CondvarAccess,
+            EventKind::CondvarContention,
+            EventKind::CondvarNotify,
+            EventKind::NotifyAccess,
+            EventKind::NotifyContention,
+            EventKind::NotifySignal,
+            EventKind::SemaphoreAccess,
+            EventKind::SemaphoreContention,
+            EventKind::WakerRegister,
+            EventKind::WakerWake,
+            EventKind::WakerTake,
+            EventKind::OnceAccess,
+            EventKind::OnceContention,
+            EventKind::OnceInitialize,
+            EventKind::ChannelSend,
+            EventKind::ChannelSendContention,
+            EventKind::ChannelReceive,
+            EventKind::ChannelReceiveContention,
+            EventKind::ChannelClose,
+            EventKind::LockPoisoned,
+            EventKind::LockPoisonObserved,
+            EventKind::LockPoisonCleared,
+        ] {
+            record(kind, ptr::null());
+            record_at(kind, ptr::null(), std::panic::Location::caller());
+            record_without_location(kind, ptr::null());
+        }
+        record_channel_high_watermark_at(ptr::null(), usize::MAX, std::panic::Location::caller());
+        record_semaphore_release(ptr::null(), usize::MAX, Some(std::panic::Location::caller()));
+        record_semaphore_release(ptr::null(), usize::MAX, None);
+
         let resolved = Cell::new(false);
-        let record = || {
-            record_arc_drop(|| {
-                resolved.set(true);
-                Some(ptr::null())
-            });
-        };
-        seismograph::recorder::without_recording(record);
+        record_arc_drop(|| {
+            resolved.set(true);
+            Some(ptr::null())
+        });
 
         assert!(!resolved.get());
+        assert_recording_disabled();
+    }
+
+    fn assert_recording_disabled() {
+        for class in [
+            EventClass::Allocation,
+            EventClass::General,
+            EventClass::ArcDereference,
+            EventClass::RuntimeTask,
+            EventClass::Io,
+            EventClass::Cache,
+        ] {
+            assert!(!seismograph::recorder::is_enabled(class), "{class:?}");
+        }
     }
 }

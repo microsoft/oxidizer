@@ -33,7 +33,11 @@ impl RecordingGuard {
         guard
     }
 
-    fn enable() {
+    #[expect(
+        clippy::unused_self,
+        reason = "requires holding the recorder guard while mutating process-wide recording"
+    )]
+    fn enable(&self) {
         seismograph::recorder(
             Configuration::default()
                 .general_events(Policy::enabled())
@@ -50,11 +54,11 @@ impl Drop for RecordingGuard {
 
 #[test]
 fn enabling_recording_while_held_preserves_poison_and_release_events() {
-    let _recording = RecordingGuard::disabled();
+    let recording = RecordingGuard::disabled();
     let mutex = Box::new(Mutex::<u64>::new(7));
     let id = ObjectId::from_ptr(std::ptr::from_ref(&*mutex).cast::<()>());
     let guard = mutex.lock();
-    RecordingGuard::enable();
+    recording.enable();
     catch_unwind(AssertUnwindSafe(move || {
         let _held = guard;
         panic!("unwind after recording is enabled");

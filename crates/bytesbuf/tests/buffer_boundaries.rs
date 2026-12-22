@@ -265,24 +265,30 @@ fn writer_reservation_boundaries_and_counts() {
 }
 
 #[test]
-fn vec_backing_freed_only_after_last_guard() {
+fn vec_backing_remains_readable_until_lifetime_guard_drops() {
     let data = vec![13, 17, 19, 23, 29];
     let backing = data.as_ptr();
     let view = BytesView::from(data);
     let clone = view.clone();
     let range = view.range(1..4);
     let guard = range.extend_lifetime();
+    let guarded_byte = range.slices().next().unwrap().0.as_ptr();
     assert_eq!(view.slices().next().unwrap().0.as_ptr(), backing);
     drop(view);
     assert_eq!(clone, [13, 17, 19, 23, 29].as_slice());
     assert_eq!(range, [17, 19, 23].as_slice());
     drop(clone);
     drop(range);
+    // SAFETY: `guard` keeps the Vec-backed capacity alive.
+    assert_eq!(unsafe { *guarded_byte }, 17);
     drop(guard);
+}
 
+#[test]
+fn drop_counted_backing_releases_after_last_lifetime_guard_drops() {
     let drops = Arc::new(AtomicUsize::new(0));
     let backing = DropCountedBlock::new([43, 47, 53, 59, 61], Arc::clone(&drops));
-    // SAFETY: The box remains owned by this block reference until the guard drops.
+    // SAFETY: The raw Arc reference remains owned by this block reference until it drops.
     let block_pointer = unsafe { backing.as_ref() }.data.as_ptr();
     // SAFETY: The vtable keeps this allocation alive until the final block
     // reference drops it.
@@ -315,46 +321,44 @@ fn vec_backing_freed_only_after_last_guard() {
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
 
-/// Owns one Miri-visible test allocation and releases it after its final block reference.
+/// Owns one Miri-visible test allocation shared by block references.
 struct DropCountedBlock {
-    references: AtomicUsize,
+    /// Counts releases of the owned Arc state when no block reference remains.
     drops: Arc<AtomicUsize>,
     data: [u8; 5],
 }
 
 impl DropCountedBlock {
     fn new(data: [u8; 5], drops: Arc<AtomicUsize>) -> NonNull<Self> {
-        NonNull::from(Box::leak(Box::new(Self {
-            references: AtomicUsize::new(1),
-            drops,
-            data,
-        })))
+        let pointer = Arc::into_raw(Arc::new(Self { drops, data })).cast_mut();
+        // SAFETY: `Arc::into_raw` always returns the non-null data pointer.
+        unsafe { NonNull::new_unchecked(pointer) }
     }
 }
 
-// SAFETY: The reference count serializes destruction, and the immutable byte
-// capacity remains valid until the final reference releases this allocation.
+impl Drop for DropCountedBlock {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+// SAFETY: Every `BlockRef` owns exactly one raw `Arc` strong reference. Clone
+// adds one owner for the returned reference, and drop releases that reference.
+// Arc keeps the allocation and immutable byte capacity valid until the last owner drops.
 unsafe impl BlockRefDynamic for DropCountedBlock {
     type State = Self;
 
     fn clone(state_ptr: NonNull<Self::State>) -> NonNull<Self::State> {
-        // SAFETY: The vtable keeps `state` valid for every live reference.
-        let state_ref = unsafe { state_ptr.as_ref() };
-        state_ref.references.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: Every pointer passed to this vtable came from `Arc::into_raw`
+        // and remains owned by the input block reference during this call.
+        unsafe { Arc::increment_strong_count(state_ptr.as_ptr()) };
         state_ptr
     }
 
     fn drop(state_ptr: NonNull<Self::State>) {
-        // SAFETY: The vtable keeps `state` valid until the final reference.
-        let state_ref = unsafe { state_ptr.as_ref() };
-        if state_ref.references.fetch_sub(1, Ordering::Release) != 1 {
-            return;
-        }
-        std::sync::atomic::fence(Ordering::Acquire);
-        state_ref.drops.fetch_add(1, Ordering::Relaxed);
-        // SAFETY: The final reference is the sole remaining owner after the
-        // reference count reaches zero.
-        drop(unsafe { Box::from_raw(state_ptr.as_ptr()) });
+        // SAFETY: The dropping block reference owns the one raw Arc strong
+        // reference represented by this pointer, so it is reconstructed once.
+        drop(unsafe { Arc::from_raw(state_ptr.as_ptr()) });
     }
 }
 

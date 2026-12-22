@@ -48,7 +48,11 @@ mod tests {
             }
         }
 
-        fn enable() {
+        #[expect(
+            clippy::unused_self,
+            reason = "requires holding the recorder guard while mutating process-wide recording"
+        )]
+        fn enable(&self) {
             seismograph::recorder(
                 Configuration::default()
                     .general_events(Policy::enabled().capture_backtraces(true))
@@ -68,14 +72,16 @@ mod tests {
 
     impl Drop for StopOnExit<'_> {
         fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
+            // This only requests termination. The scoped joins complete worker activity
+            // before the recorder guard restores the global recorder configuration.
+            self.0.store(true, Ordering::Relaxed);
         }
     }
 
     fn with_workload(instance: &str, inspect: impl FnOnce(&Monitor)) {
-        let _recording = RecordingGuard::new();
+        let recording = RecordingGuard::new();
         let monitor = Monitor::builder().name(NAME).instance(instance).start().unwrap();
-        RecordingGuard::enable();
+        recording.enable();
         let stop = AtomicBool::new(false);
         let counter = Mutex::<u64>::new(0);
         let payload = Arc::new(vec![7_u8; 256]);
@@ -88,7 +94,7 @@ mod tests {
                 thread::Builder::new()
                     .name(format!("monitor-worker-{worker}"))
                     .spawn_scoped(scope, move || {
-                        while !stop.load(Ordering::Acquire) {
+                        while !stop.load(Ordering::Relaxed) {
                             let copy = Arc::clone(payload);
                             {
                                 let mut count = counter.lock();
