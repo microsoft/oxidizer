@@ -3,13 +3,14 @@
 
 use std::path::Path;
 
+use foldhash::{HashMap, HashMapExt};
 use proc_macro2::TokenStream;
 
 #[cfg(any(test, feature = "build-openapi"))]
 use super::OpenApiInfo;
 use super::generator_builder::GeneratorBuilder;
 use super::generator_output::GeneratedOutput;
-use super::service_definition::{ServiceDefinition, generate_transcoder};
+use super::service_definition::{ServiceDefinition, generate_transcoder, prost_identifier};
 use super::{DescriptorError, DescriptorOptions};
 
 /// Code-generation options applied by a [`Generator`] when rendering each
@@ -117,8 +118,9 @@ impl Generator {
     ///
     /// # Errors
     ///
-    /// Returns [`std::io::ErrorKind::InvalidInput`] for an invalid service name
-    /// or conflicting operations within a service's OpenAPI document.
+    /// Returns [`std::io::ErrorKind::InvalidInput`] for an invalid service name,
+    /// duplicate generated trait names in one module, or conflicting operations
+    /// within a service's OpenAPI document.
     pub fn generate(&self) -> std::io::Result<(TokenStream, Vec<GeneratedOutput>)> {
         let (transcoder, outputs) = self.generate_code()?;
         #[cfg(any(test, feature = "build-openapi"))]
@@ -134,8 +136,20 @@ impl Generator {
     }
 
     fn generate_code(&self) -> std::io::Result<(TokenStream, Vec<GeneratedOutput>)> {
+        let mut traits = HashMap::new();
         for service in &self.services {
             service.validate_name()?;
+            let module = service.module_name();
+            let name = service.trait_name();
+            if let Some(first) = traits.insert((module, prost_identifier(name)), name) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "services `{first}` and `{name}` both generate trait `{}` in module `{module}`",
+                        prost_identifier(name)
+                    ),
+                ));
+            }
         }
         let options = self.codegen_options();
         let outputs = self
@@ -172,7 +186,7 @@ impl Generator {
     /// # Errors
     ///
     /// Returns [`std::io::ErrorKind::InvalidInput`] for invalid service names,
-    /// conflicting OpenAPI operations within or across services in a module,
+    /// duplicate generated trait names in a module, conflicting OpenAPI operations within or across services in a module,
     /// or incompatible component schemas in a module. The module stem
     /// `transcoder` is reserved (ASCII case-insensitive on every filesystem).
     /// Also returns an error if a generated file cannot be written.
@@ -391,7 +405,7 @@ mod tests {
                     RequestBody::None,
                     ResponseBody::Whole,
                 );
-                openapi.add_operation(&route, &input, &input, false);
+                openapi.add_operation(&route, &input, &input, false, 0);
             }
             let mut definition = ServiceDefinition::new(name, None);
             definition.set_module_name("fixture");
@@ -552,8 +566,8 @@ mod tests {
             ("First", HttpMethod::GET, "/pets/{id}", "/first"),
             ("Second", HttpMethod::DELETE, "/pets/{name}", "/second"),
         ] {
-            let mut builder = Builder::default();
-            for binding in [path, alias] {
+            let mut builder = Builder::for_service(service_name);
+            for (index, binding) in [path, alias].into_iter().enumerate() {
                 let route = Route::new(
                     "Lookup".to_owned(),
                     method.clone(),
@@ -561,7 +575,7 @@ mod tests {
                     RequestBody::None,
                     ResponseBody::Whole,
                 );
-                builder.add_operation(&route, &message, &message, false);
+                builder.add_operation(&route, &message, &message, false, index);
             }
             let mut service = ServiceDefinition::new(service_name, None);
             service.set_module_name("shared");
@@ -593,7 +607,10 @@ mod tests {
             .map(|op| op["operationId"].as_str().unwrap())
             .collect();
         assert_eq!(ids.len(), 4);
-        assert_eq!(ids, ["Lookup", "Lookup.2", "Lookup.3", "Lookup.4"]);
+        assert_eq!(paths["/pets/{id}"]["get"]["operationId"], "First.Lookup");
+        assert_eq!(paths["/pets/{id}"]["delete"]["operationId"], "Second.Lookup");
+        assert_eq!(paths["/first"]["get"]["operationId"], "First.Lookup.2");
+        assert_eq!(paths["/second"]["delete"]["operationId"], "Second.Lookup.2");
         assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
     }
 

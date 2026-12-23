@@ -22,7 +22,8 @@ returns an independent document for each descriptor-backed service.
 services in a module. A manual registration contributes no schema.
 
 In a combined document, equivalent paths share parameter names and operation
-IDs are unique. Conflicting operations or incompatible component schemas
+IDs are unique. Adding an alias that sorts before the primary route does
+not change the primary operation ID. Conflicting operations or incompatible component schemas
 prevent generation. Bindings that OpenAPI cannot represent, such as
 multi-segment captures, still work at runtime. They appear in
 `x-rest-over-grpc-omitted-operations` rather than `paths`.

@@ -35,8 +35,8 @@ fn every_representable_library_binding_has_a_unique_operation() {
         (("get", "/v1/shelves:stream"), "StreamShelves"),
         (("get", "/v1/shelves:search"), "SearchShelves"),
         (("post", "/v1/shelves:search"), "SearchShelves.2"),
-        (("patch", "/v1/shelves/{shelf}"), "UpdateShelf.2"),
-        (("post", "/v1/shelves/{id}:replace"), "UpdateShelf"),
+        (("patch", "/v1/shelves/{shelf}"), "UpdateShelf"),
+        (("post", "/v1/shelves/{id}:replace"), "UpdateShelf.2"),
         (("get", "/v1/shelfThemes:stream"), "StreamShelfThemes"),
     ]);
     let mut actual = BTreeMap::new();

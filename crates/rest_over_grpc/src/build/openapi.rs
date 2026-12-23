@@ -21,9 +21,11 @@ use super::{RequestBody, ResponseBody};
 /// deployment-specific security schemes or tags; post-process the emitted JSON
 /// when those are required. Fixed-prefix captures such as `{name=items/*}`
 /// appear as `/items/{name}` with a capture-prefix extension on the parameter.
-/// Equivalent paths share the first template's parameter names. Operation IDs
-/// use the RPC name, with a numeric suffix for duplicates in path and method
-/// order. Operations with unsupported HTTP methods, unnamed wildcards or
+/// Equivalent paths share the first template's parameter names. The primary
+/// operation uses the RPC name. Additional bindings append `.2`, `.3`, and
+/// so on in declaration order. RPC names shared by multiple services in one
+/// document are prefixed with the full service name.
+/// Operations with unsupported HTTP methods, unnamed wildcards or
 /// multi-segment captures are excluded from `paths` and recorded in the
 /// `x-rest-over-grpc-omitted-operations` document extension.
 ///
@@ -119,6 +121,8 @@ struct Binding {
     service: Arc<str>,
     id: String,
     #[serde(skip)]
+    index: usize,
+    #[serde(skip)]
     path: String,
 }
 
@@ -165,7 +169,14 @@ impl Builder {
     }
 
     /// Adds one route as an OpenAPI operation, collecting any referenced schemas.
-    pub(crate) fn add_operation(&mut self, route: &Route, input: &MessageDescriptor, output: &MessageDescriptor, streaming: bool) {
+    pub(super) fn add_operation(
+        &mut self,
+        route: &Route,
+        input: &MessageDescriptor,
+        output: &MessageDescriptor,
+        streaming: bool,
+        index: usize,
+    ) {
         let method = route.method().as_str();
         let omission = if !matches!(method, "GET" | "PUT" | "POST" | "DELETE" | "OPTIONS" | "HEAD" | "PATCH" | "TRACE") {
             // Router tokens are case-sensitive. Keep differently cased omitted methods distinguishable.
@@ -199,6 +210,7 @@ impl Builder {
             binding: Binding {
                 service: Arc::clone(&self.service),
                 id: route.rpc().to_owned(),
+                index,
                 path: route.pattern().to_owned(),
             },
             parameters,
@@ -535,7 +547,7 @@ impl Builder {
     }
 
     fn finish(mut self, info: &OpenApiInfo) -> Document {
-        assign_operation_ids(self.paths.values_mut().flat_map(BTreeMap::values_mut).map(|op| &mut op.binding.id));
+        assign_operation_ids(self.paths.values_mut().flat_map(BTreeMap::values_mut).map(|op| &mut op.binding));
         Document {
             openapi: "3.1.0",
             info: Info {
@@ -594,16 +606,23 @@ fn capture_names(path: &str) -> impl Iterator<Item = &str> {
     path.split('{').filter_map(|capture| capture.split_once('}').map(|(name, _)| name))
 }
 
-/// A dot cannot occur in a proto RPC name, so suffixes cannot shadow another
-/// RPC. Assign them after merging services in the final document's order.
-fn assign_operation_ids<'a>(ids: impl Iterator<Item = &'a mut String>) {
-    let mut counts = BTreeMap::new();
-    for id in ids {
-        let count = counts.entry(id.clone()).or_insert(0_usize);
-        *count += 1;
-        if *count > 1 {
-            id.push('.');
-            id.push_str(&count.to_string());
+/// Path order must not let an alias take the primary's ID. A dot cannot
+/// occur in a proto RPC name, so numeric suffixes cannot shadow another RPC.
+fn assign_operation_ids<'a>(bindings: impl Iterator<Item = &'a mut Binding>) {
+    let mut by_rpc = BTreeMap::<String, Vec<&mut Binding>>::new();
+    for binding in bindings {
+        by_rpc.entry(binding.id.clone()).or_default().push(binding);
+    }
+    for (rpc, group) in by_rpc {
+        let qualify = group.iter().any(|binding| binding.service != group[0].service);
+        for binding in group {
+            if qualify {
+                binding.id = format!("{}.{rpc}", binding.service);
+            }
+            if binding.index != 0 {
+                binding.id.push('.');
+                binding.id.push_str(&(binding.index + 1).to_string());
+            }
         }
     }
 }
@@ -898,6 +917,7 @@ mod model_tests {
             binding: Binding {
                 service: service.into(),
                 id: id.into(),
+                index: 0,
                 path: path.into(),
             },
             parameters: Vec::new(),
@@ -1262,6 +1282,26 @@ mod tests {
         assert_eq!(paths["/"]["get"]["operationId"], "Root");
         assert_eq!(paths["/:ping"]["post"]["operationId"], "Ping");
         assert_eq!(paths["/other"]["get"]["operationId"], "Other");
+    }
+
+    #[test]
+    fn additional_bindings_keep_declaration_order_even_when_sorted_before_the_primary() {
+        let doc = doc(r#"
+            syntax = "proto3";
+            package test;
+            import "google/api/annotations.proto";
+            message R {}
+            service S {
+                rpc Lookup(R) returns (R) { option (google.api.http) = {
+                    get: "/z"
+                    additional_bindings { post: "/b" body: "*" }
+                    additional_bindings { get: "/a" }
+                }; }
+            }
+        "#);
+        assert_eq!(doc["paths"]["/z"]["get"]["operationId"], "Lookup");
+        assert_eq!(doc["paths"]["/b"]["post"]["operationId"], "Lookup.2");
+        assert_eq!(doc["paths"]["/a"]["get"]["operationId"], "Lookup.3");
     }
 
     #[test]

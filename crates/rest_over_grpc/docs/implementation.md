@@ -23,9 +23,11 @@ For example, `GET /books/{id}` and `PUT /books/{name}` belong to one path.
 The merge reconciles their parameter names and rejects a second operation
 with the same verb and path. It also checks shared component definitions.
 
-Only the combined model has the complete set of operations. Assigning IDs
-in path and method order at render time avoids duplicate IDs when services
-reuse an RPC name or an RPC has additional bindings. Rendering finishes
+The generator records each binding's position before sorting paths or
+omitting unrepresentable routes. The primary keeps the RPC name, and
+additional bindings use `.2`, `.3`, and so on in declaration order. Only
+the combined model can tell which RPC names occur in multiple services.
+Those IDs also get a fully qualified service prefix. Rendering finishes
 before the first file write, so a conflict leaves existing output untouched.
 
 [descriptor tests]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc/src/build/descriptor.rs

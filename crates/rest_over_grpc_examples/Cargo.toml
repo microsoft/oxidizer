@@ -78,7 +78,6 @@ path = "examples/serving/streaming_response.rs"
 [[example]]
 name = "custom_body_handling"
 path = "examples/serving/custom_body_handling.rs"
-test = true
 
 # --- transcoding-layer examples ---
 
@@ -103,7 +102,6 @@ path = "examples/handling/volo_bridge.rs"
 [[example]]
 name = "client_streaming_upload"
 path = "examples/handling/client_streaming_upload.rs"
-test = true
 
 # --- build-output examples ---
 

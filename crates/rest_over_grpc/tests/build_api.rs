@@ -67,6 +67,38 @@ impl Drop for ScratchDir {
 }
 
 #[test]
+fn supplied_annotation_sources_override_vendored_defaults() {
+    let files = [
+        ("google/api/http.proto", r#"syntax = "proto3"; message CustomRule {}"#),
+        ("google/api/annotations.proto", r#"syntax = "proto3"; message CustomAnnotation {}"#),
+    ];
+    let descriptor = rest_over_grpc_fixtures::compile_files(&files, true);
+    let pool = prost_reflect::DescriptorPool::decode(descriptor.as_slice()).unwrap();
+    assert!(pool.get_message_by_name("CustomRule").is_some());
+    assert!(pool.get_message_by_name("CustomAnnotation").is_some());
+}
+
+#[test]
+fn generated_trait_names_must_be_unique_within_each_module() {
+    let services = |module: &str| {
+        let mut first = ServiceDefinition::new("Self", None);
+        first.set_module_name("library");
+        let mut second = ServiceDefinition::new("Self_", None);
+        second.set_module_name(module);
+        [first, second]
+    };
+    let mut generator = Generator::builder().emit_tonic_bridge(false).build();
+    generator.add_all(services("library"));
+    let error = generator.generate().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        "services `Self` and `Self_` both generate trait `Self_` in module `library`"
+    );
+    Generator::new().add_all(services("catalog")).generate().unwrap();
+}
+
+#[test]
 fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
     use syn::visit::Visit;
 

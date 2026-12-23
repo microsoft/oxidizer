@@ -20,7 +20,7 @@ impl FileResolver for Sources {
     }
 }
 
-/// Compiles named proto sources, optionally resolving `google.api.http` annotations.
+/// Compiles named proto sources. Optional `google.api.http` defaults never replace supplied files.
 ///
 /// # Panics
 ///
@@ -29,14 +29,12 @@ impl FileResolver for Sources {
 pub fn compile_files(files: &[(&str, &str)], include_annotations: bool) -> Vec<u8> {
     let mut sources: HashMap<_, _> = files.iter().map(|&(name, source)| (name.to_owned(), source.to_owned())).collect();
     if include_annotations {
-        sources.insert(
-            "google/api/annotations.proto".into(),
-            include_str!("../proto/google/api/annotations.proto").into(),
-        );
-        sources.insert(
-            "google/api/http.proto".into(),
-            include_str!("../proto/google/api/http.proto").into(),
-        );
+        sources
+            .entry("google/api/annotations.proto".into())
+            .or_insert_with(|| include_str!("../proto/google/api/annotations.proto").into());
+        sources
+            .entry("google/api/http.proto".into())
+            .or_insert_with(|| include_str!("../proto/google/api/http.proto").into());
     }
     let mut compiler = protox::Compiler::with_file_resolver(Sources(sources));
     compiler.include_imports(true).include_source_info(true);

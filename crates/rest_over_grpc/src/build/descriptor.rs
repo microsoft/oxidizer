@@ -123,8 +123,8 @@ pub(crate) fn definitions_from_descriptor(
 
             #[cfg(any(test, feature = "build-openapi"))]
             {
-                for route in &rule.clone().lower() {
-                    openapi.add_operation(route, &input, &output, method.is_server_streaming());
+                for (index, route) in rule.clone().lower().iter().enumerate() {
+                    openapi.add_operation(route, &input, &output, method.is_server_streaming(), index);
                 }
             }
 
@@ -765,17 +765,31 @@ mod diagnostics {
         let pool = nested_descriptor_pool();
         let input = pool.get_message_by_name("nested_fields.Input").unwrap();
         let descriptor = pool.get_message_by_name("nested_fields.Rule").unwrap();
-        for (fields, diagnostic) in [
-            (vec![], "no URL pattern"),
-            (vec![("get", "/{")], "/{"),
-            (vec![("get", "/ok"), ("body", "missing_body")], "missing_body"),
-            (vec![("get", "/ok"), ("response_body", "missing_response")], "missing_response"),
+        for (fields, predicate, diagnostic) in [
+            (
+                vec![],
+                DescriptorError::is_missing_pattern as fn(&DescriptorError) -> bool,
+                "no URL pattern",
+            ),
+            (vec![("get", "/{")], DescriptorError::is_invalid_template, "/{"),
+            (
+                vec![("get", "/ok"), ("body", "missing_body")],
+                DescriptorError::is_unknown_field,
+                "missing_body",
+            ),
+            (
+                vec![("get", "/ok"), ("response_body", "missing_response")],
+                DescriptorError::is_unknown_field,
+                "missing_response",
+            ),
         ] {
             let mut annotation = DynamicMessage::new(descriptor.clone());
             for (name, value) in fields {
                 annotation.set_field_by_name(name, Value::String(value.to_owned()));
             }
-            let error = read_binding("Fetch", &annotation, &input, &input).unwrap_err().to_string();
+            let error = read_binding("Fetch", &annotation, &input, &input).unwrap_err();
+            assert!(predicate(&error), "{error}");
+            let error = error.to_string();
             assert!(error.contains("Fetch"), "{error}");
             assert!(error.contains(diagnostic), "{error}");
         }

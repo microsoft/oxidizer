@@ -27,6 +27,25 @@ async fn body_json(response: http::Response<RestBody>) -> Value {
 }
 
 #[test]
+fn single_frame_dispatches_the_complete_body_up_to_the_limit() {
+    for len in [0, 1024, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES + 1] {
+        let payload = Bytes::from(vec![b'x'; len]);
+        let mut received = None;
+        let response = block_on(serve_http_fn(Request::new(Full::new(payload.clone())), |_, _, _, body| {
+            received = Some(body);
+            std::future::ready(HttpResponse::ok_json(Vec::new()))
+        }));
+        if len <= DEFAULT_MAX_BODY_BYTES {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(received, Some(payload));
+        } else {
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            assert!(received.is_none());
+        }
+    }
+}
+
+#[test]
 fn rejects_body_over_limit_across_frames_before_dispatch() {
     let frames = [Bytes::from(vec![0; DEFAULT_MAX_BODY_BYTES]), Bytes::from_static(b"x")];
     let body = StreamBody::new(stream::iter(frames.map(|data| Ok::<_, Infallible>(Frame::data(data)))));
