@@ -274,12 +274,20 @@ mod host {
 
     #[test]
     fn port_conversion_errors_describe_empty_and_overflow_without_a_source() {
-        for (text, kind, message) in [
-            ("", PortConversionErrorKind::Empty, "the URI port is empty"),
-            ("65536", PortConversionErrorKind::Overflow, "the URI port exceeds u16::MAX"),
+        for (text, kind, is_empty, is_overflow, message) in [
+            ("", PortConversionErrorKind::Empty, true, false, "the URI port is empty"),
+            (
+                "65536",
+                PortConversionErrorKind::Overflow,
+                false,
+                true,
+                "the URI port exceeds u16::MAX",
+            ),
         ] {
             let error = HostPortView::new(text).unwrap().to_u16().unwrap_err();
             assert_eq!(error.kind(), kind);
+            assert_eq!(error.is_empty(), is_empty);
+            assert_eq!(error.is_overflow(), is_overflow);
             assert_eq!(error.to_string(), message);
             assert!(error.source().is_none());
         }

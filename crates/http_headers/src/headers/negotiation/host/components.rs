@@ -274,19 +274,26 @@ pub enum PortConversionErrorKind {
 /// A checked conversion failure for a syntactically valid URI port.
 ///
 /// Propagate or display this error directly when any non-`u16` port should be
-/// rejected; inspect [`Self::kind`] only when an empty port and numeric
-/// overflow require different recovery policies.
+/// rejected; inspect [`Self::is_empty`], [`Self::is_overflow`], or
+/// [`Self::kind`] only when an empty port and numeric overflow require
+/// different recovery policies.
 ///
 /// # Examples
 ///
 /// ```rust
 /// use http_headers::headers::{HostPortView, PortConversionError};
 ///
-/// fn require_network_port(port: HostPortView<'_>) -> Result<u16, PortConversionError> {
-///     port.to_u16()
+/// fn resolve_port(port: HostPortView<'_>, default_port: u16) -> Result<u16, PortConversionError> {
+///     match port.to_u16() {
+///         Ok(number) => Ok(number),
+///         Err(error) if error.is_empty() => Ok(default_port),
+///         Err(error) => Err(error),
+///     }
 /// }
 ///
-/// let error = require_network_port(HostPortView::new("70000")?).unwrap_err();
+/// assert_eq!(resolve_port(HostPortView::new("")?, 443).unwrap(), 443);
+/// let error = resolve_port(HostPortView::new("70000")?, 443).unwrap_err();
+/// assert!(error.is_overflow());
 /// assert_eq!(error.to_string(), "the URI port exceeds u16::MAX");
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
@@ -301,6 +308,20 @@ impl PortConversionError {
     #[inline]
     pub const fn kind(self) -> PortConversionErrorKind {
         self.kind
+    }
+
+    /// Returns `true` when the colon was present with empty port text.
+    #[must_use]
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        matches!(self.kind, PortConversionErrorKind::Empty)
+    }
+
+    /// Returns `true` when the decimal port value exceeded `u16::MAX`.
+    #[must_use]
+    #[inline]
+    pub const fn is_overflow(self) -> bool {
+        matches!(self.kind, PortConversionErrorKind::Overflow)
     }
 }
 

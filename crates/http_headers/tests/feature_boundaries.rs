@@ -83,7 +83,10 @@ impl FieldSink for FamilyMap {
     feature = "headers-user-agent",
     feature = "headers-websocket",
 ))]
-fn round_trip_field<H: http_headers::Field>(wire: &str) {
+fn round_trip_field<H: http_headers::Field>(wire: &str)
+where
+    H::Owned: Clone + PartialEq + std::fmt::Debug,
+{
     let mut source = FamilyMap::default();
     source
         .set_values(
@@ -94,8 +97,20 @@ fn round_trip_field<H: http_headers::Field>(wire: &str) {
     assert!(H::view(&source).expect("view decodes").is_some(), "{}", H::name());
     let owned = H::owned(&source).expect("owned decodes").expect("value is present");
     let mut sink = FamilyMap::default();
-    H::insert(&mut sink, owned).expect("insert succeeds");
+    H::insert(&mut sink, owned.clone()).expect("insert succeeds");
     assert!(H::view(&sink).expect("re-decoded view succeeds").is_some(), "{}", H::name());
+    let round_tripped = H::owned(&sink)
+        .expect("re-decoded owned succeeds")
+        .expect("re-decoded value is present");
+    assert_eq!(round_tripped, owned, "{}", H::name());
+    let encoded: Vec<&[u8]> = sink
+        .0
+        .get(H::name())
+        .expect("inserted header is present")
+        .iter()
+        .map(FieldValue::as_bytes)
+        .collect();
+    assert_eq!(encoded, vec![wire.as_bytes()], "{}", H::name());
     H::remove(&mut sink);
     assert!(H::view(&sink).expect("removed field returns None").is_none(), "{}", H::name());
 }
