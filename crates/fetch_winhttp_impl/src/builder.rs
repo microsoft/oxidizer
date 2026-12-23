@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use bytesbuf::alloc::BufferAllocator;
-use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
+use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
 use fetch::{HttpClient, HttpClientBuilder};
 use observed::Sink;
 use thread_aware::ThreadAware;
@@ -124,8 +124,12 @@ pub(crate) mod sealed {
 
 fn create_builder_with_bindings(deps: WinHttpDeps, bindings: BindingsFacade) -> HttpClientBuilder {
     create_builder(
-        "winhttp",
-        "winhttp",
+        // These values intentionally match the WinHTTP telemetry contract (fetch_winhttp/docs/design.md §8).
+        TelemetryLabels {
+            runtime: "winhttp".into(),
+            transport: "winhttp".into(),
+            io: "winhttp".into(),
+        },
         move |context| create_handler(context, bindings.clone()),
         Isolation::Isolated,
         into_custom_deps(deps),
@@ -140,6 +144,7 @@ fn create_handler(context: CustomContext<WinHttpDeps>, bindings: BindingsFacade)
         sink: context.sink,
         runtime: context.runtime,
         transport: context.transport,
+        io: context.io,
         client_name: context.client_name,
         options: context.options,
         tls: context.extras.tls().clone(),
@@ -248,6 +253,7 @@ mod tests {
                 .dimension("winhttp.error_code", 12029_u32)
                 .dimension("fetch.runtime", "winhttp")
                 .dimension("fetch.transport", "winhttp")
+                .dimension("fetch.io", "winhttp")
                 .dimension("http.client.name", "books"),
         );
     }

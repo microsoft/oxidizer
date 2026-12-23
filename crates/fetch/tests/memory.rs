@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
-use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
+use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
 #[cfg(feature = "test-util")]
 use fetch::fake::FakeDeps;
 use fetch::{HttpBodyBuilder, HttpClient, HttpRequest, HttpResponse};
@@ -60,8 +60,11 @@ impl Service<HttpRequest> for InMemoryTransport {
 /// Builds the same deterministic handler under both supported isolation models.
 fn client(isolation: Isolation, allocations: &Arc<Mutex<Vec<usize>>>, options: HttpBodyOptions) -> HttpClient {
     create_builder(
-        "test",
-        "in-memory",
+        TelemetryLabels {
+            runtime: "test".into(),
+            transport: "in-memory".into(),
+            io: "memory".into(),
+        },
         |context: CustomContext| InMemoryTransport {
             body_builder: context.body_builder,
         },

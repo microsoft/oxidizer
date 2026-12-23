@@ -21,8 +21,25 @@ use crate::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, Result};
 
 /// Sends HTTP requests through a configurable transport.
 ///
-/// The bundled transport runs on Tokio. The [`custom`](crate::custom) module supports other
-/// runtimes and transports.
+/// Use a bundled Tokio or Arty transport, or provide a custom transport through
+/// [`custom`](crate::custom).
+#[cfg_attr(
+    any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))),
+    doc = "[`HttpClient::new_tokio`](Self::new_tokio) is for examples and demos. It uses [`BufferAllocator::global()`](bytesbuf::alloc::BufferAllocator::global) and disables telemetry. Production services should create application-owned dependencies with [`TokioDeps::new`](crate::tokio::TokioDeps::new) or [`TokioDeps::new_in`](crate::tokio::TokioDeps::new_in) and pass them to [`HttpClient::builder_tokio`](Self::builder_tokio)."
+)]
+#[cfg_attr(
+    not(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))),
+    doc = "`HttpClient::new_tokio` is for examples and demos. It uses `BufferAllocator::global()` and disables telemetry. Production services should create application-owned dependencies with `TokioDeps::new` or `TokioDeps::new_in` and pass them to `HttpClient::builder_tokio`. Enable `tokio` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
+)]
+///
+#[cfg_attr(
+    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
+    doc = "[`HttpClient::new_arty`](Self::new_arty) with `&Context` is for examples and demos. It uses [`BufferAllocator::global()`](bytesbuf::alloc::BufferAllocator::global) and disables this client's Fetch and Hyper telemetry. If it initializes Mio first, its no-op sink also becomes the runtime-wide Mio driver sink; later clients cannot replace it. `new_arty` with existing [`ArtyDeps`](crate::arty::ArtyDeps) retains their supplied allocator and telemetry. Production services should create application-owned dependencies with [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) or [`ArtyDeps::from_context_in`](crate::arty::ArtyDeps::from_context_in) and pass them to [`HttpClient::builder_arty`](Self::builder_arty)."
+)]
+#[cfg_attr(
+    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
+    doc = "`HttpClient::new_arty` with `&Context` is for examples and demos. It uses `BufferAllocator::global()` and disables this client's Fetch and Hyper telemetry. If it initializes Mio first, its no-op sink also becomes the runtime-wide Mio driver sink; later clients cannot replace it. `new_arty` with existing `ArtyDeps` retains their supplied allocator and telemetry. Production services should create application-owned dependencies with `ArtyDeps::from_context` or `ArtyDeps::from_context_in` and pass them to `HttpClient::builder_arty`. Enable `arty` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
+)]
 ///
 /// > **Note**: Clones share configuration. Connection-pool sharing depends on the transport
 /// > [`Isolation`](crate::custom::Isolation) mode.

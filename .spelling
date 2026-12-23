@@ -392,6 +392,7 @@ dedup
 deduplicated
 deduplicating
 deduplication
+deinitialize
 deps
 deque
 deref
@@ -718,6 +719,7 @@ value_offset
 vec
 veneer
 verifier
+verifiers
 versa
 versioning
 vtable
@@ -1160,6 +1162,7 @@ reacquisition
 LocalBox
 deregister
 indirections
+multiplatform
 pipelined
 seccomp
 unbuffered

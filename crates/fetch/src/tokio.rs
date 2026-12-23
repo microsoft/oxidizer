@@ -1,19 +1,18 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Tokio-runtime entry points for [`HttpClient`].
+//! Runs [`HttpClient`] operations on the Tokio runtime.
 //!
-//! [`TokioDeps`][crate::tokio::TokioDeps] contains runtime dependencies.
-//! [`TokioTransportOptions`][crate::tokio::TokioTransportOptions] contains transport-specific
-//! options. The factory methods create clients that use Tokio and [`fetch_hyper`].
+//! Create [`TokioDeps`](crate::tokio::TokioDeps) with application-owned resources, then pass them to a Tokio builder.
+//! [`TokioTransportOptions`](crate::tokio::TokioTransportOptions) configures the transport's TCP sockets. Shared pipeline and transport
+//! settings remain on [`HttpClientBuilder`].
 //!
-//! These APIs require the `tokio` feature and at least one TLS backend: `rustls` or `native-tls`.
+//! Enable the `tokio` feature and at least one TLS backend: `rustls` or `native-tls`.
 
 use anyspawn::Spawner;
 use bytesbuf::alloc::BufferAllocator;
 use fetch_hyper::HyperTransportBuilder;
-use fetch_options::{SocketOptions, TransportOptions};
-use fetch_tls::{TlsBackend, TlsBackendBuilder};
+use fetch_options::SocketOptions;
 use http::uri::Scheme;
 use http_extensions::{HttpError, Result};
 #[cfg(not(test))]
@@ -26,10 +25,9 @@ use thread_aware::ThreadAware;
 use tick::Clock;
 use tower_service::Service as _;
 
-use crate::custom::{CustomContext, CustomDeps, Isolation};
+use crate::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels};
 use crate::error_labels::LABEL_SCHEME_NOT_ALLOWED;
 use crate::handlers::TransportHandler;
-use crate::tls::TlsOptions;
 use crate::{HttpClient, HttpClientBuilder};
 
 #[cfg(test)]
@@ -41,7 +39,13 @@ use connector_calls::HttpConnector;
 
 /// Dependencies for HTTP operations on Tokio.
 ///
-/// It contains the clock, the allocator and the `observed` sink.
+/// Production services should use [`new`](Self::new) or [`new_in`](Self::new_in) with
+/// application-owned resources, then pass these dependencies to a Tokio client builder.
+///
+/// Clones retain the same resource handles.
+///
+/// [`with_clock`](Self::with_clock) and `Default` are convenience paths for examples and demos.
+/// They use [`BufferAllocator::global()`]; `Default` also creates a Tokio clock and a no-op sink.
 #[derive(Debug, Clone, ThreadAware)]
 #[fundle::deps]
 pub struct TokioDeps {
@@ -71,24 +75,31 @@ impl TokioDeps {
         }
     }
 
-    /// Creates demo dependencies with the given clock and sink and the global allocator.
+    /// Creates example and demo dependencies with the given clock and sink and the global allocator.
+    ///
+    /// Production services should use [`new`](Self::new) or [`new_in`](Self::new_in) with
+    /// application-owned resources.
     #[must_use]
     pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
         Self::new(clock, sink)
     }
 }
 
-/// Creates demo dependencies with a Tokio clock, a new global pool and no telemetry sink.
+/// Creates example and demo dependencies with default resources.
+///
+/// This convenience implementation creates a Tokio clock, uses [`BufferAllocator::global()`], and
+/// selects the no-op `Sink::noop()` telemetry sink. Production services should use
+/// [`TokioDeps::new`] or [`TokioDeps::new_in`] with application-owned resources.
 impl Default for TokioDeps {
     fn default() -> Self {
         Self::with_clock(&Clock::new_tokio(), Sink::noop())
     }
 }
 
-/// Options specific to the Tokio transport.
+/// Configures the bundled Tokio transport.
 ///
-/// These options control the `TCP` sockets that the bundled transport opens. They are separate
-/// from [`TransportOptions`] because a transport that does not own sockets cannot apply them.
+/// The transport applies these options when it opens outbound TCP sockets. Shared pipeline and
+/// transport settings remain on [`HttpClientBuilder`].
 ///
 /// Pass an instance to [`HttpClient::builder_tokio_with_options`] to apply it.
 ///
@@ -107,7 +118,7 @@ impl Default for TokioDeps {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct TokioTransportOptions {
-    /// Socket options for each outbound `TCP` connection.
+    /// Controls each outbound TCP connection.
     pub socket: SocketOptions,
 }
 
@@ -131,25 +142,24 @@ impl TokioTransportOptions {
 }
 
 impl HttpClient {
-    /// Creates an HTTP client builder for Tokio.
+    /// Creates a Tokio client builder with default transport options.
     ///
-    /// This method uses the default transport-specific options. Use
-    /// [`builder_tokio_with_options`][Self::builder_tokio_with_options] to pass
-    /// [`TokioTransportOptions`].
-    ///
-    /// Available only when compiled with the `tokio` feature and a TLS backend
-    /// (`rustls` and/or `native-tls`).
+    /// Use [`builder_tokio_with_options`](Self::builder_tokio_with_options) to configure the
+    /// transport's TCP sockets. Production services should supply application-owned dependencies.
     pub fn builder_tokio(deps: impl Into<TokioDeps>) -> HttpClientBuilder {
         Self::builder_tokio_with_options(deps, TokioTransportOptions::default())
     }
 
-    /// Creates an HTTP client builder for Tokio with transport-specific options.
+    /// Creates a Tokio client builder with transport-specific options.
     ///
-    /// `options` contains settings that only this transport can apply. Shared settings remain on
-    /// [`HttpClientBuilder`].
+    /// Shared pipeline and transport settings remain on [`HttpClientBuilder`]. Production services
+    /// should supply application-owned dependencies.
     ///
-    /// Available only when compiled with the `tokio` feature and a TLS backend
-    /// (`rustls` and/or `native-tls`).
+    /// # Panics
+    ///
+    /// [`HttpClientBuilder::build`] panics if TLS setup fails. Constructing a builder with
+    /// caller-supplied dependencies does not require an active Tokio runtime. Requests require a
+    /// suitable Tokio runtime with I/O enabled at execution time.
     ///
     /// # Examples
     ///
@@ -158,10 +168,11 @@ impl HttpClient {
     /// # use fetch::options::SocketOptions;
     /// # use fetch::tokio::{TokioDeps, TokioTransportOptions};
     /// # use observed::Sink;
-    /// # fn build() -> fetch::HttpClientBuilder {
+    /// # use tick::Clock;
+    /// # fn build(clock: Clock) -> fetch::HttpClientBuilder {
     /// // An application passes its own sink. `Sink::noop()` drops every event.
     /// HttpClient::builder_tokio_with_options(
-    ///     TokioDeps::new(&tick::Clock::new_tokio(), Sink::noop()),
+    ///     TokioDeps::new(&clock, Sink::noop()),
     ///     TokioTransportOptions::default().socket(SocketOptions::default().no_delay(true)),
     /// )
     /// # }
@@ -172,18 +183,18 @@ impl HttpClient {
         })
     }
 
-    /// Creates an HTTP client for Tokio.
+    /// Creates a Tokio client with default transport and pipeline settings.
     ///
-    /// This method creates demo dependencies with the default transport and pipeline configuration.
-    /// Production services should use [`builder_tokio`][Self::builder_tokio] with application-owned
-    /// memory and sink dependencies.
-    ///
-    /// Available only when compiled with the `tokio` feature and a TLS backend
-    /// (`rustls` and/or `native-tls`).
+    /// This convenience constructor is for examples and demos. It selects a Tokio clock,
+    /// [`BufferAllocator::global()`], and the no-op `Sink::noop()` telemetry sink. Production
+    /// services should use [`HttpClient::builder_tokio`] or
+    /// [`HttpClient::builder_tokio_with_options`] with [`TokioDeps::new`] or [`TokioDeps::new_in`]
+    /// and application-owned resources.
     ///
     /// # Panics
     ///
-    /// Panics if called outside of a Tokio runtime context.
+    /// Panics if TLS setup fails or if no active Tokio runtime is available for the default
+    /// [`TokioDeps`] clock task.
     #[must_use]
     pub fn new_tokio() -> Self {
         Self::builder_tokio(TokioDeps::default()).build()
@@ -208,8 +219,11 @@ fn create_tokio_builder(
     let sink = deps.sink.clone();
 
     HttpClient::builder_custom_internal(
-        crate::constants::TOKIO_RUNTIME_NAME,
-        crate::constants::HYPER_TRANSPORT_NAME,
+        TelemetryLabels {
+            runtime: crate::constants::TOKIO_RUNTIME_NAME.into(),
+            transport: crate::constants::HYPER_TRANSPORT_NAME.into(),
+            io: crate::constants::TOKIO_IO_NAME.into(),
+        },
         factory,
         Isolation::Shared,
         CustomDeps {
@@ -328,50 +342,13 @@ fn io_error_kind(mut error: &(dyn std::error::Error + 'static)) -> std::io::Erro
 }
 
 fn build_tokio_handler(cx: CustomContext<TokioDeps>, options: &TokioTransportOptions) -> fetch_hyper::HyperTransport {
-    let tls_backend = build_tls_backend(&cx.options, cx.tls);
+    let tls_backend = crate::tls::build_tls_backend(&cx.options, cx.tls);
     let connector = TokioConnector::new(options.socket);
 
     HyperTransportBuilder::new(connector, Spawner::new_tokio(None), cx.clock, cx.body_builder, cx.options, cx.sink)
         .pool_index(cx.pool_index)
-        .client_attributes(cx.runtime, cx.transport, cx.client_name)
+        .client_attributes(cx.runtime, cx.transport, cx.io, cx.client_name)
         .build(tls_backend)
-}
-
-/// Builds a [`TlsBackend`] from the client [`TlsOptions`].
-///
-/// With `rustls`, the backend uses aws-lc-rs and the platform trust store. rustls is the default.
-/// If only `native-tls` is enabled, native TLS is the default.
-fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> TlsBackend {
-    let mut builder = TlsBackendBuilder::new();
-    if !options.supported_http_versions.is_empty() {
-        builder = builder.supported_http_versions(&options.supported_http_versions);
-    }
-
-    #[cfg(any(feature = "rustls", test))]
-    let builder = {
-        // rustls uses aws-lc-rs by default.
-        let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
-        let verifier = std::sync::Arc::new(
-            rustls_platform_verifier::Verifier::new(std::sync::Arc::clone(&provider))
-                .expect("the platform certificate verifier must initialize with the aws-lc-rs crypto provider"),
-        );
-        // configure_rustls makes rustls the default backend.
-        builder.configure_rustls(provider, verifier)
-    };
-
-    #[cfg(all(feature = "native-tls", not(any(feature = "rustls", test))))]
-    let builder = with_native_tls_default(builder);
-
-    // Transport build is infallible, so invalid TlsOptions are a programming error reported
-    // during client construction.
-    builder
-        .build_backend(tls)
-        .expect("TLS backend construction must succeed for the configured TlsOptions")
-}
-
-#[cfg(any(test, all(feature = "native-tls", not(feature = "rustls"))))]
-fn with_native_tls_default(builder: TlsBackendBuilder) -> TlsBackendBuilder {
-    builder.defaults_to_native_tls()
 }
 
 #[cfg(test)]
@@ -395,15 +372,6 @@ mod tests {
     static_assertions::assert_impl_all!(super::TokioDeps: Default);
 
     #[test]
-    #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and default backend selection")]
-    fn native_tls_default_is_used_when_no_backend_is_explicit() {
-        let builder = super::with_native_tls_default(super::TlsBackendBuilder::new());
-        let backend = builder.build_backend(super::TlsOptions::default()).unwrap();
-
-        assert!(matches!(backend, super::TlsBackend::NativeTls(_)));
-    }
-
-    #[test]
     #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and socket option forwarding")]
     fn public_tokio_builder_forwards_every_socket_option_without_dialing() {
         for socket in [
@@ -423,25 +391,6 @@ mod tests {
             assert_eq!(observed.no_delay, socket.no_delay);
             assert_eq!(observed.send_buffer_size, socket.send_buffer_size);
             assert_eq!(observed.receive_buffer_size, socket.receive_buffer_size);
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and ALPN configuration")]
-    fn tls_backend_preserves_explicit_alpn_preference() {
-        for versions in [vec![http::Version::HTTP_2], vec![http::Version::HTTP_11]] {
-            let mut options = fetch_options::TransportOptions::default();
-            options.supported_http_versions = versions.clone();
-            let backend = super::build_tls_backend(&options, crate::tls::TlsOptions::default());
-            let fetch_tls::TlsBackend::Rustls(config) = backend else {
-                panic!("unit-test configuration selects rustls");
-            };
-            let expected = if versions[0] == http::Version::HTTP_2 {
-                b"h2".as_slice()
-            } else {
-                b"http/1.1".as_slice()
-            };
-            assert_eq!(config.alpn_protocols, [expected]);
         }
     }
 
@@ -639,22 +588,6 @@ mod tests {
         // Send a request after relocation.
         let response = client.get("https://example.com/after-relocation").fetch().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[test]
-    fn build_tls_backend_skips_empty_supported_http_versions() {
-        use fetch_options::TransportOptions;
-
-        use crate::tls::TlsOptions;
-
-        // An empty supported_http_versions list means no preference. Do not pass it to
-        // TlsBackendBuilder::supported_http_versions because that method panics on an empty slice.
-        let mut options = TransportOptions::default();
-        options.supported_http_versions = Vec::new();
-
-        // Skip the empty list.
-        let _backend = super::build_tls_backend(&options, TlsOptions::default());
     }
 
     /// Dials `127.0.0.1:port` over `http` through a [`TokioConnector`] configured with `options`.
