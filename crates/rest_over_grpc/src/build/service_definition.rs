@@ -1049,7 +1049,8 @@ fn resolve_type_path(path: &str, mut package: Option<Vec<TokenStream>>) -> Token
             _ => break,
         }
         // Consume the qualifier and both colons, independent of source whitespace.
-        if rest.nth(2).is_none() {
+        let second_colon = rest.nth(2);
+        if second_colon.is_none() {
             return tokens;
         }
     }
