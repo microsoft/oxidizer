@@ -199,92 +199,122 @@ fn relaxed_owned_values_round_trip_through_serde() {
     assert_relaxed_round_trip::<Range>(b"bytes = 0 - 499");
 }
 
+fn assert_rejects_with<T: DeserializeOwned>(payload: &str, expected: &str) {
+    let err = serde_json::from_str::<T>(payload).err().unwrap();
+    let msg = err.to_string();
+    let core_msg = msg.split(" at line ").next().unwrap_or(&msg);
+    assert_eq!(
+        core_msg,
+        expected,
+        "{} rejected payload {payload} with unexpected error: {msg}",
+        type_name::<T>()
+    );
+}
+
+fn header_error<H: Field>(kind: DecodeErrorKind) -> String {
+    format!("invalid {} header: {kind}", H::name().as_str())
+}
+
+fn header_error_at<H: Field>(kind: DecodeErrorKind, index: usize) -> String {
+    format!("invalid {} header: {kind} at value {index}", H::name().as_str())
+}
+
 #[test]
 fn typed_deserialization_reuses_header_validation() {
-    fn assert_rejects_invalid<T: DeserializeOwned>(payload: &str) {
-        assert!(
-            serde_json::from_str::<T>(payload).is_err(),
-            "{} unexpectedly accepted invalid payload {payload}",
-            type_name::<T>()
-        );
-    }
+    const INVALID_FIELD_VALUE: &str = "invalid HTTP field value";
+    const INVALID_FIELD_NAME: &str = "invalid HTTP field name";
+    const EMPTY_OWNED_HEADER: &str = "an owned header must contain at least one field value";
 
-    // Invalid wire byte (`\n`, byte 10) must be rejected by every single typed owned header.
+    // Invalid wire byte (`\n`, byte 10) must be rejected by FieldValue validation before header parsing.
     let crlf_payload = r#"[{"bytes":[10],"sensitivity":"NonSensitive"}]"#;
     // Syntactically invalid ASCII payload (spaces/illegal punctuation) for header grammar validation.
     let bad_grammar = serde_json::to_string(&[FieldValue::from_static("@@@ bad === value !!!")]).unwrap();
 
     macro_rules! check_negative {
-        ($($owned:ty),+ $(,)?) => {
+        ($(($header:ty, $kind:ident $(, at $index:literal)?)),+ $(,)?) => {
             $(
-                assert_rejects_invalid::<$owned>(crlf_payload);
-                assert_rejects_invalid::<$owned>(&bad_grammar);
+                assert_rejects_with::<<$header as Field>::Owned>(crlf_payload, INVALID_FIELD_VALUE);
+                let expected = check_negative!(@msg $header, DecodeErrorKind::$kind $(, $index)?);
+                assert_rejects_with::<<$header as Field>::Owned>(&bad_grammar, &expected);
             )+
+        };
+        (@msg $header:ty, $kind:expr) => {
+            header_error::<$header>($kind)
+        };
+        (@msg $header:ty, $kind:expr, $index:literal) => {
+            header_error_at::<$header>($kind, $index)
         };
     }
 
     check_negative!(
-        CacheControlOwned,
-        AcceptOwned,
-        AcceptEncodingOwned,
-        AcceptLanguageOwned,
-        AllowOwned,
-        HostOwned,
-        VaryOwned,
-        AcceptRangesOwned,
-        ContentRangeOwned,
-        RangeOwned,
-        ETagOwned,
-        LocationOwned,
-        ContentTypeOwned,
-        IfMatchOwned,
-        IfNoneMatchOwned,
-        IfModifiedSinceOwned,
-        IfUnmodifiedSinceOwned,
-        IfRangeOwned,
-        LastModifiedOwned,
-        AccessControlAllowCredentialsOwned,
-        AccessControlAllowHeadersOwned,
-        AccessControlAllowMethodsOwned,
-        AccessControlAllowOriginOwned,
-        AccessControlExposeHeadersOwned,
-        AccessControlMaxAgeOwned,
-        AccessControlRequestHeadersOwned,
-        AccessControlRequestMethodOwned,
-        ReferrerPolicyOwned,
-        StrictTransportSecurityOwned,
-        XContentTypeOptionsOwned,
-        SecWebSocketAcceptOwned,
-        SecWebSocketExtensionsOwned,
-        SecWebSocketKeyOwned,
-        SecWebSocketProtocolOwned,
-        SecWebSocketVersionOwned,
-        AuthorizationOwned<Basic>,
-        AuthorizationOwned<Bearer>,
-        ContentLengthOwned,
+        (CacheControl, InvalidToken),
+        (Accept, InvalidSyntax),
+        (AcceptEncoding, InvalidToken),
+        (AcceptLanguage, InvalidToken),
+        (Allow, InvalidToken),
+        (Host, InvalidSyntax),
+        (Vary, InvalidToken),
+        (AcceptRanges, InvalidToken),
+        (ContentRange, InvalidToken),
+        (Range, InvalidToken),
+        (ETag, InvalidSyntax),
+        (Location, InvalidSyntax),
+        (ContentType, InvalidToken),
+        (IfMatch, InvalidSyntax, at 0),
+        (IfNoneMatch, InvalidSyntax, at 0),
+        (IfModifiedSince, InvalidSyntax),
+        (IfUnmodifiedSince, InvalidSyntax),
+        (IfRange, InvalidSyntax),
+        (LastModified, InvalidSyntax),
+        (AccessControlAllowCredentials, InvalidSyntax),
+        (AccessControlAllowHeaders, InvalidToken, at 0),
+        (AccessControlAllowMethods, InvalidToken, at 0),
+        (AccessControlAllowOrigin, InvalidSyntax),
+        (AccessControlExposeHeaders, InvalidToken, at 0),
+        (AccessControlMaxAge, InvalidNumber),
+        (AccessControlRequestHeaders, InvalidToken, at 0),
+        (AccessControlRequestMethod, InvalidToken),
+        (ReferrerPolicy, InvalidToken),
+        (StrictTransportSecurity, InvalidSyntax),
+        (XContentTypeOptions, InvalidSyntax),
+        (SecWebSocketAccept, InvalidSyntax),
+        (SecWebSocketExtensions, InvalidToken),
+        (SecWebSocketKey, InvalidSyntax),
+        (SecWebSocketProtocol, InvalidToken),
+        (SecWebSocketVersion, InvalidSyntax),
+        (Authorization<Basic>, InvalidSyntax),
+        (Authorization<Bearer>, InvalidSyntax),
+        (ContentLength, InvalidNumber, at 0),
     );
     let multiple_values = r#"[{"bytes":[116,101,120,116,47,112,108,97,105,110],"sensitivity":"NonSensitive"},{"bytes":[116,101,120,116,47,104,116,109,108],"sensitivity":"NonSensitive"}]"#;
 
     // Headers whose grammars accept arbitrary field-value VCHAR still reject
     // illegal field bytes, empty line arrays, and header-specific structural violations.
-    assert_rejects_invalid::<ContentSecurityPolicyOwned>(crlf_payload);
-    assert_rejects_invalid::<ContentSecurityPolicyOwned>("[]");
-    assert_rejects_invalid::<ServerOwned>(crlf_payload);
-    assert_rejects_invalid::<ServerOwned>("[]");
-    assert_rejects_invalid::<ServerOwned>(multiple_values);
-    assert_rejects_invalid::<UserAgentOwned>(crlf_payload);
-    assert_rejects_invalid::<UserAgentOwned>("[]");
-    assert_rejects_invalid::<UserAgentOwned>(multiple_values);
-    assert_rejects_invalid::<SetCookieOwned>(crlf_payload);
-    assert_rejects_invalid::<SetCookieOwned>(r#"[{"bytes":[],"sensitivity":"Sensitive"}]"#);
-
-    assert!(serde_json::from_str::<ContentTypeOwned>(multiple_values).is_err());
+    assert_rejects_with::<ContentSecurityPolicyOwned>(crlf_payload, INVALID_FIELD_VALUE);
+    assert_rejects_with::<ContentSecurityPolicyOwned>("[]", EMPTY_OWNED_HEADER);
+    assert_rejects_with::<ServerOwned>(crlf_payload, INVALID_FIELD_VALUE);
+    assert_rejects_with::<ServerOwned>("[]", EMPTY_OWNED_HEADER);
+    assert_rejects_with::<ServerOwned>(multiple_values, &header_error::<Server>(DecodeErrorKind::UnexpectedMultipleValues));
+    assert_rejects_with::<UserAgentOwned>(crlf_payload, INVALID_FIELD_VALUE);
+    assert_rejects_with::<UserAgentOwned>("[]", EMPTY_OWNED_HEADER);
+    assert_rejects_with::<UserAgentOwned>(
+        multiple_values,
+        &header_error::<UserAgent>(DecodeErrorKind::UnexpectedMultipleValues),
+    );
+    assert_rejects_with::<SetCookieOwned>(crlf_payload, INVALID_FIELD_VALUE);
+    assert_rejects_with::<SetCookieOwned>(
+        r#"[{"bytes":[],"sensitivity":"Sensitive"}]"#,
+        &header_error::<SetCookie>(DecodeErrorKind::InvalidSyntax),
+    );
+    assert_rejects_with::<ContentTypeOwned>(
+        multiple_values,
+        &header_error::<ContentType>(DecodeErrorKind::UnexpectedMultipleValues),
+    );
 
     let invalid_name = serde_json::to_string("bad\nname").unwrap();
-    assert!(serde_json::from_str::<FieldName>(&invalid_name).is_err());
-
+    assert_rejects_with::<FieldName>(&invalid_name, INVALID_FIELD_NAME);
     let oversized_name = serde_json::to_string(&"a".repeat(1024 * 64)).unwrap();
-    assert!(serde_json::from_str::<FieldName>(&oversized_name).is_err());
+    assert_rejects_with::<FieldName>(&oversized_name, INVALID_FIELD_NAME);
 
     let extension_method = AccessControlRequestMethodOwned::try_from("CUSTOM").unwrap();
     let extension_json = serde_json::to_string(&extension_method).unwrap();

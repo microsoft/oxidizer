@@ -572,30 +572,33 @@ mod tests {
 
     #[test]
     fn counter_lock_waits_until_the_current_guard_is_released() {
-        const MAX_POST_UNLOCK_ATTEMPTS: usize = 64;
         let _serial = CounterStateGuard::lock();
         let _cleanup = UnlockOnDrop;
 
         thread::scope(|scope| {
             // Keep `guard` and the channel endpoints inside `thread::scope` so any panic
-            // (including retry-budget exhaustion) drops `resume_send` and releases the lock
-            // before the scope joins `waiter`.
+            // drops `resume_send` and releases the lock before the scope joins `waiter`.
             let guard = lock_counters();
             let (attempted_send, attempted_receive) = mpsc::sync_channel(0);
             let (resume_send, resume_receive) = mpsc::sync_channel(0);
             let (acquired_send, acquired_receive) = mpsc::sync_channel(0);
 
             let waiter = scope.spawn(move || {
-                let mut attempts = 0;
-                let waiter_guard = lock_counters_with_attempt_hook(|acquired| {
-                    attempts += 1;
-                    let _ = attempted_send.send(acquired);
-                    let _ = resume_receive.recv();
-                    assert!(
-                        attempts <= MAX_POST_UNLOCK_ATTEMPTS + 1,
-                        "waiter exceeded bounded retry budget while counter lock remained held"
-                    );
-                });
+                // Use a strong compare-exchange in this channel-coordinated test so
+                // spurious failures cannot reject a valid lock; spurious-failure retries
+                // are covered deterministically by the adjacent test.
+                let waiter_guard = super::lock_counters_inner(
+                    || {
+                        super::COUNTERS
+                            .locked
+                            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                            .is_ok()
+                    },
+                    &mut |acquired| {
+                        let _ = attempted_send.send(acquired);
+                        let _ = resume_receive.recv();
+                    },
+                );
                 let _ = acquired_send.send(());
                 drop(waiter_guard);
             });
@@ -604,18 +607,8 @@ mod tests {
             let completed_while_locked = acquired_receive.try_recv();
             drop(guard);
 
-            // Weak compare-exchange can fail spuriously after the guard is released.
-            let mut acquired = acquired_while_locked;
-            let mut attempts = 0;
-            while !acquired && attempts < MAX_POST_UNLOCK_ATTEMPTS {
-                attempts += 1;
-                resume_send.send(()).unwrap();
-                acquired = attempted_receive.recv().unwrap();
-            }
-            assert!(
-                acquired,
-                "counter lock was not acquired within {MAX_POST_UNLOCK_ATTEMPTS} attempts after unlock"
-            );
+            resume_send.send(()).unwrap();
+            let acquired_after_unlock = attempted_receive.recv().unwrap();
             let completed_before_resume = acquired_receive.try_recv();
             resume_send.send(()).unwrap();
             acquired_receive.recv().unwrap();
@@ -623,6 +616,7 @@ mod tests {
 
             assert!(!acquired_while_locked);
             assert_eq!(completed_while_locked, Err(TryRecvError::Empty));
+            assert!(acquired_after_unlock);
             assert_eq!(completed_before_resume, Err(TryRecvError::Empty));
         });
     }
