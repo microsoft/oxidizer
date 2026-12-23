@@ -839,8 +839,8 @@ fn set_cookie_opaque_iterators_support_all_iteration_modes_and_redact_debug() {
 
     let iter: SetCookieIter<'_> = multi.iter();
     let iter_debug = format!("{iter:?}");
-    for secret in ["secret1", "secret2", "secret3"] {
-        assert!(!iter_debug.contains(secret), "SetCookieIter Debug leaked {secret:?}: {iter_debug}");
+    for marker in ["secret1", "secret2", "secret3"] {
+        assert!(!iter_debug.contains(marker));
     }
     assert_eq!(iter.len(), 3);
     assert_eq!(
@@ -850,8 +850,8 @@ fn set_cookie_opaque_iterators_support_all_iteration_modes_and_redact_debug() {
 
     let mut iter_mut: SetCookieIterMut<'_> = multi.iter_mut();
     let mut_debug = format!("{iter_mut:?}");
-    for secret in ["secret1", "secret2", "secret3"] {
-        assert!(!mut_debug.contains(secret), "SetCookieIterMut Debug leaked {secret:?}: {mut_debug}");
+    for marker in ["secret1", "secret2", "secret3"] {
+        assert!(!mut_debug.contains(marker));
     }
     assert_eq!(iter_mut.len(), 3);
     *iter_mut.next().unwrap() = FieldValue::from_static("a=updated");
@@ -862,11 +862,8 @@ fn set_cookie_opaque_iterators_support_all_iteration_modes_and_redact_debug() {
 
     let owned_iter: SetCookieIntoIter = multi.into_iter();
     let owned_debug = format!("{owned_iter:?}");
-    for secret in ["a=updated", "secret2", "c=updated"] {
-        assert!(
-            !owned_debug.contains(secret),
-            "SetCookieIntoIter Debug leaked {secret:?}: {owned_debug}"
-        );
+    for marker in ["a=updated", "secret2", "c=updated"] {
+        assert!(!owned_debug.contains(marker));
     }
     assert_eq!(
         owned_iter.rev().map(|value| value.as_bytes().to_vec()).collect::<Vec<_>>(),
