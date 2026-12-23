@@ -887,6 +887,10 @@ mod model_tests {
         assert_eq!(paths.resolve("/a/{other}/b"), "/a/{id}/b");
         assert_eq!(paths.resolve("/a//b{other}"), "/a//b{id}");
         assert_eq!(paths.resolve("/a/{x}/b{y}"), "/a/{id}/b{key}");
+
+        // A literal segment must not be mistaken for a capture in the other position.
+        assert_eq!(paths.resolve("/a/{id}/xyzzy"), "/a/{id}/xyzzy");
+        assert_eq!(paths.resolve("/a/xyzzy/{id}"), "/a/xyzzy/{id}");
     }
 
     fn operation(service: &str, id: &str, path: &str) -> Operation {

@@ -121,6 +121,11 @@ fn descriptor_aliases_override_body_fields_in_their_own_message_only() {
         decode("entry%2ebook_id", br#"{"entry":{"entry_id":"old","record_key":"keep"}}"#).unwrap(),
         json!({"entry":{"entry_id":"new","record_key":"keep"}})
     );
+    // An unknown path must not inherit the root or a sibling message's aliases.
+    assert_eq!(
+        decode("unknown.entry.book_id", br#"{"unknown":{"entry":{"record_key":"keep"}}}"#).unwrap(),
+        json!({"unknown":{"entry":{"record_key":"keep","book_id":"new"}}})
+    );
     for key in ["book_id", "entry.book_id"] {
         for (first, second) in [("book_id", "record_key"), ("record_key", "book_id")] {
             let body = format!("{{\"{first}\":\"a\",\n\"{second}\":\"b\"}}");

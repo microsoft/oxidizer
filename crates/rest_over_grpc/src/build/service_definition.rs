@@ -773,13 +773,13 @@ fn transcoder_try_transcode_method(decoders: &[TokenStream], arms: &[TokenStream
     }
 }
 
-/// Reserve natural field names first so a suffix cannot take a later service's name.
+/// Keep natural names for unique services and use a distinct suffix namespace for duplicates.
 fn transcoder_fields(services: &[ServiceDefinition]) -> Vec<Ident> {
-    let mut reserved = HashSet::new();
+    let mut seen = HashSet::new();
     let mut duplicates = HashSet::new();
     let names: Vec<_> = services.iter().map(|service| to_snake_case(service.trait_name())).collect();
     for name in &names {
-        if !reserved.insert(prost_identifier(name)) {
+        if !seen.insert(name) {
             duplicates.insert(name);
         }
     }
@@ -790,12 +790,8 @@ fn transcoder_fields(services: &[ServiceDefinition]) -> Vec<Ident> {
             if !duplicates.contains(name) {
                 return ident(name);
             }
-            let mut candidate = format!("{name}_{index}");
-            // The index is unique, and a natural snake-case name cannot end in a digit and underscore.
-            if reserved.contains(&prost_identifier(&candidate)) {
-                candidate.push('_');
-            }
-            ident(&candidate)
+            // Natural snake-case names never end in a digit followed by an underscore.
+            ident(&format!("{name}_{index}_"))
         })
         .collect()
 }
