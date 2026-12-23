@@ -93,9 +93,34 @@ fn generated_trait_names_must_be_unique_within_each_module() {
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         error.to_string(),
-        "services `Self` and `Self_` both generate trait `Self_` in module `library`"
+        "services `Self` in `library` and `Self_` in `library` both generate trait `Self_` in the same Rust module"
     );
     Generator::new().add_all(services("catalog")).generate().unwrap();
+}
+
+#[test]
+fn trait_collisions_use_the_dispatchers_rust_module_path() {
+    let mut first = ServiceDefinition::new("Library", None);
+    first.set_module_name("DemoApi.BookStore");
+    let mut second = ServiceDefinition::new("Library", None);
+    second.set_module_name("demo_api.book_store");
+    let error = Generator::new().add_all([first, second]).generate().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        "services `Library` in `DemoApi.BookStore` and `Library` in `demo_api.book_store` both generate trait `Library` in the same Rust module"
+    );
+}
+
+#[test]
+fn unqualified_service_preserves_explicit_self_in_request_type() {
+    let mut service = ServiceDefinition::new("Library", None);
+    service
+        .set_module_name("")
+        .add_method(rule("Read", HttpMethod::GET, "/read"), "self::T0", "Reply", None);
+    let (dispatcher, _) = Generator::new().add(service).generate().unwrap();
+    let source = prettyplease::unparse(&syn::parse2(dispatcher).unwrap());
+    assert!(source.contains("self::T0"), "{source}");
 }
 
 #[test]

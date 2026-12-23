@@ -1007,6 +1007,10 @@ fn rename_route(route: &Route, name: &str) -> Route {
     )
 }
 
+pub(super) fn rust_module_segments(module: &str) -> impl Iterator<Item = String> {
+    module.split_terminator('.').map(prost_snake_identifier)
+}
+
 /// Qualifies a generated type/trait path for use from the transcoder's scope
 /// (which sits outside the per-package service modules).
 ///
@@ -1018,10 +1022,11 @@ fn rename_route(route: &Route, name: &str) -> Route {
 /// prefixing the remaining package segments. This yields the correct path for
 /// same-package, nested, sub-package, parent, and sibling-package types alike.
 fn qualified_type_path(path: &str, module: &str) -> TokenStream {
-    let segments = module
-        .split_terminator('.')
-        .map(|segment| type_path(&prost_snake_identifier(segment)))
-        .collect();
+    if module.is_empty() {
+        // In the same scope, `self::T0` must not bind to the dispatcher's generic `T0`.
+        return type_path(path);
+    }
+    let segments = rust_module_segments(module).map(|segment| type_path(&segment)).collect();
     resolve_type_path(path, Some(segments))
 }
 
