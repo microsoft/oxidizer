@@ -24,7 +24,8 @@ use super::{RequestBody, ResponseBody};
 /// Equivalent paths share the first template's parameter names. The primary
 /// operation uses the RPC name. Additional bindings append `.2`, `.3`, and
 /// so on in declaration order. RPC names shared by multiple services in one
-/// document are prefixed with the full service name.
+/// document are prefixed with the full service name. These rules also apply
+/// to omitted operations.
 /// Operations with unsupported HTTP methods, unnamed wildcards or
 /// multi-segment captures are excluded from `paths` and recorded in the
 /// `x-rest-over-grpc-omitted-operations` document extension.
@@ -115,15 +116,20 @@ impl fmt::Display for OperationConflict {
 impl std::error::Error for OperationConflict {}
 
 #[derive(Clone, Debug, Serialize)]
-#[serde(transparent)]
 struct Binding {
     #[serde(skip)]
     service: Arc<str>,
+    #[serde(rename = "operationId")]
     id: String,
     #[serde(skip)]
     index: usize,
-    #[serde(skip)]
     path: String,
+}
+
+impl Binding {
+    fn serialize_id<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.id)
+    }
 }
 
 impl fmt::Display for Binding {
@@ -144,11 +150,10 @@ impl fmt::Display for SchemaConflict {
 impl std::error::Error for SchemaConflict {}
 
 #[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct OmittedOperation {
-    operation_id: String,
+    #[serde(flatten)]
+    binding: Binding,
     method: String,
-    path: String,
     reason: &'static str,
 }
 
@@ -193,13 +198,14 @@ impl Builder {
         } else {
             None
         };
+        let binding = Binding {
+            service: Arc::clone(&self.service),
+            id: route.rpc().to_owned(),
+            index,
+            path: route.pattern().to_owned(),
+        };
         if let Some((method, reason)) = omission {
-            self.omitted_operations.push(OmittedOperation {
-                operation_id: route.rpc().to_owned(),
-                method,
-                path: route.pattern().to_owned(),
-                reason,
-            });
+            self.omitted_operations.push(OmittedOperation { binding, method, reason });
             return;
         }
         let parameters = self.parameters(route, input);
@@ -207,12 +213,7 @@ impl Builder {
         let responses = self.responses(route, output, streaming);
 
         let operation = Operation {
-            binding: Binding {
-                service: Arc::clone(&self.service),
-                id: route.rpc().to_owned(),
-                index,
-                path: route.pattern().to_owned(),
-            },
+            binding,
             parameters,
             request_body,
             responses,
@@ -547,7 +548,9 @@ impl Builder {
     }
 
     fn finish(mut self, info: &OpenApiInfo) -> Document {
-        assign_operation_ids(self.paths.values_mut().flat_map(BTreeMap::values_mut).map(|op| &mut op.binding));
+        let emitted = self.paths.values_mut().flat_map(BTreeMap::values_mut).map(|op| &mut op.binding);
+        let omitted = self.omitted_operations.iter_mut().map(|op| &mut op.binding);
+        assign_operation_ids(emitted.chain(omitted));
         Document {
             openapi: "3.1.0",
             info: Info {
@@ -758,7 +761,7 @@ struct Components {
 
 #[derive(Serialize, Clone, Debug)]
 struct Operation {
-    #[serde(rename = "operationId")]
+    #[serde(rename = "operationId", serialize_with = "Binding::serialize_id")]
     binding: Binding,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     parameters: Vec<Parameter>,
@@ -946,14 +949,19 @@ mod model_tests {
     #[test]
     fn merged_services_share_identical_schemas_and_keep_omissions_in_order() {
         let mut module = Builder::default();
+        module.insert_operation("/items", "get", operation("Catalog", "Lookup", "/items"));
         for name in ["A", "B"] {
             let mut service = Builder::default();
             service.schemas.insert(name.into(), Schema::default());
             service.schemas.insert("R".into(), Schema::scalar("string", None));
             service.omitted_operations.push(OmittedOperation {
-                operation_id: name.into(),
+                binding: Binding {
+                    service: name.into(),
+                    id: "Lookup".into(),
+                    index: 0,
+                    path: format!("/{name}/{{p=**}}"),
+                },
                 method: "get".into(),
-                path: format!("/{name}/{{p=**}}"),
                 reason: "wildcard",
             });
             module.merge(&service).unwrap();
@@ -966,6 +974,9 @@ mod model_tests {
         );
         let omitted = json["x-rest-over-grpc-omitted-operations"].as_array().unwrap();
         assert_eq!(omitted.len(), 2);
+        assert_eq!(json["paths"]["/items"]["get"]["operationId"], "Catalog.Lookup");
+        assert_eq!(omitted[0]["operationId"], "A.Lookup");
+        assert_eq!(omitted[1]["operationId"], "B.Lookup");
         assert_eq!(omitted[0]["path"], "/A/{p=**}");
         assert_eq!(omitted[1]["path"], "/B/{p=**}");
 
@@ -1325,6 +1336,7 @@ mod tests {
         let omissions = doc["x-rest-over-grpc-omitted-operations"].as_array().unwrap();
         assert_eq!(omissions.len(), 2);
         assert_eq!(omissions[0]["operationId"], "Search");
+        assert_eq!(omissions[1]["operationId"], "Search.2");
         assert_eq!(omissions[0]["method"], "M-SEARCH");
         assert_eq!(omissions[1]["method"], "m-search");
         assert_eq!(omissions[0]["path"], "/items");
