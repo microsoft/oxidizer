@@ -4,6 +4,7 @@
 //! Header propagation, media types and read errors in the example adapters.
 
 use std::io;
+use std::task::Poll;
 
 use bytes::Bytes;
 use futures::executor::block_on;
@@ -57,13 +58,20 @@ fn unary_body_read_failure_returns_bad_request() {
 #[test]
 fn unary_body_limit_rejects_before_reading_the_next_frame() {
     let library = Transcoder::new(InMemoryLibrary);
-    let body = StreamBody::new(stream::iter([
+    let mut frames = [
         Ok(Frame::data(Bytes::from(vec![0; DEFAULT_MAX_BODY_BYTES]))),
         Ok(Frame::data(Bytes::from_static(b"x"))),
         Err(io::Error::other("read past limit")),
-    ]));
+    ]
+    .into_iter();
+    let mut polls = 0;
+    let body = StreamBody::new(stream::poll_fn(|_| {
+        polls += 1;
+        Poll::Ready(frames.next())
+    }));
     let request = Request::post("/unregistered").body(body).unwrap();
     assert_eq!(block_on(route(&library, request)).status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(polls, 2);
 }
 
 #[test]
