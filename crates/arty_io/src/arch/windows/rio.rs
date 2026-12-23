@@ -30,7 +30,7 @@ use super::{
     OpState, RIO_INVALID_RQ, RioBorrowOpFuture, RioEngine, RioExtraGuard, RioOpFuture, RioOpState, SocketGuard, WindowsIoContext,
     finish_submit, from_sockaddr_in, load_accept_ex, load_connect_ex, to_sockaddr_in,
 };
-use crate::slab::PinnedRegion;
+use crate::slab::{PinnedRegion, PinnedSlabPool};
 
 #[expect(clippy::cast_possible_truncation, reason = "SOCKADDR_IN + 16 is 32 bytes")]
 const ACCEPT_ADDR_SLOT: u32 = (size_of::<SOCKADDR_IN>() + 16) as u32;
@@ -38,6 +38,9 @@ const MAX_OUTSTANDING_RECV: u32 = 64;
 const MAX_OUTSTANDING_SEND: u32 = 64;
 
 const UDP_PREPOST_RECV_COUNT: usize = 8;
+/// Default socket-owned receive pool capacity (8 pre-posted + 8 caller headroom slots) so
+/// unrelated idle UDP sockets never consume or exhaust the shared worker RX pool.
+const UDP_SOCKET_POOL_SLOTS: usize = UDP_PREPOST_RECV_COUNT * 2;
 const UDP_ADDR_SLOT_STRIDE: usize = 64;
 const UDP_SEND_ADDR_BASE: usize = UDP_PREPOST_RECV_COUNT;
 const UDP_SEND_ADDR_COUNT: usize = 32;
@@ -952,6 +955,9 @@ pub(crate) struct RioUdpSocket {
     rq: Mutex<RIO_RQ>,
     rio: Arc<RioEngine>,
     recv_pool: crate::slab::RecvPool,
+    recv_buf_id: RIO_BUFFERID,
+    recv_base: usize,
+    recv_region_len: usize,
     _context: ContextHandle<WindowsIoContext>,
     addr_region: Arc<PinnedRegion>,
     addr_buf_id: RIO_BUFFERID,
@@ -989,13 +995,21 @@ impl RioUdpSocket {
     ) -> io::Result<Self> {
         let shared = Arc::clone(context.shared()?);
         let rio = shared.rio()?;
-        let recv_pool = match recv_pool {
-            Some(pool) => {
-                rio.ensure_pool_registered(pool.pool())?;
-                pool
-            }
-            None => rio.recv_pool.clone(),
+        // RIO UDP drops incoming datagrams whenever the socket's RQ has zero posted receives, so
+        // each socket must pre-post receives at `bind()` time. By default, give each socket its
+        // own registered `RecvPool` (bypassing `SlabRegistry`'s fixed capacity and unregistering
+        // on drop) so idle UDP sockets cannot exhaust the shared worker RX pool or starve TCP/UDP
+        // on the same worker.
+        let (recv_pool, recv_buf_id) = if let Some(pool) = recv_pool {
+            let buf_id = rio.ensure_pool_registered_id(pool.pool())?;
+            (pool, buf_id)
+        } else {
+            let slab = PinnedSlabPool::new(rio.recv_pool.slot_size(), UDP_SOCKET_POOL_SLOTS)?;
+            let buf_id = rio.register_region(slab.region())?;
+            (crate::slab::RecvPool::new(slab), buf_id)
         };
+        let recv_base = recv_pool.pool().base().as_ptr().addr();
+        let recv_region_len = recv_pool.pool().region().len();
         let raw_addr = to_sockaddr_in(addr)?;
         // SAFETY: Creating IPv4 RIO UDP socket.
         let socket = unsafe {
@@ -1043,6 +1057,9 @@ impl RioUdpSocket {
             rq: Mutex::new(rq),
             rio,
             recv_pool,
+            recv_buf_id,
+            recv_base,
+            recv_region_len,
             _context: context,
             addr_region,
             addr_buf_id,
@@ -1084,11 +1101,26 @@ impl RioUdpSocket {
     }
 
     fn post_recv_slot_with_buf(&mut self, addr_slot: usize, mut buf: BytesBuf) -> io::Result<()> {
-        let cap = buf.remaining_capacity();
-        let (data_rio, guard, locks) = self
-            .rio
-            .prepare_recv_buf(&mut buf, cap, self.recv_pool.pool())
-            .ok_or_else(|| io::Error::other("fresh RecvPool slot missing from RIO registry"))?;
+        let (ptr_addr, cap) = {
+            let unfilled = buf.first_unfilled_slice();
+            (unfilled.as_ptr().addr(), unfilled.len())
+        };
+        let end_addr = ptr_addr
+            .checked_add(cap)
+            .ok_or_else(|| io::Error::other("RIO UDP receive buffer address overflow"))?;
+        if ptr_addr < self.recv_base || end_addr > self.recv_base + self.recv_region_len {
+            return Err(io::Error::other("fresh RecvPool slot outside RIO UDP registered region"));
+        }
+        let data_rio = RIO_BUF {
+            BufferId: self.recv_buf_id,
+            Offset: u32::try_from(ptr_addr - self.recv_base).expect("UDP slab offset fits u32"),
+            Length: u32::try_from(cap).expect("UDP recv len fits u32"),
+        };
+        // `buf` was exclusively checked out from `self.recv_pool` (unique slot bit cleared);
+        // `guard` retains a strong `RecvPool` reference keeping `self.recv_buf_id`'s `PinnedRegion`
+        // registered until kernel completion.
+        let guard = buf.extend_lifetime();
+        let locks = crate::slab::BorrowedLocks::Empty;
         let addr_rio = RIO_BUF {
             BufferId: self.addr_buf_id,
             Offset: u32::try_from(addr_slot * UDP_ADDR_SLOT_STRIDE).expect("addr offset fits u32"),

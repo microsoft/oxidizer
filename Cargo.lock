@@ -2040,7 +2040,6 @@ dependencies = [
  "arty",
  "arty_io_core",
  "arty_mio",
- "bytesbuf",
  "criterion",
  "fetch_hyper",
  "fetch_options",

@@ -357,19 +357,24 @@ impl RioEngine {
     }
 
     pub(crate) fn ensure_pool_registered(&self, pool: &PinnedSlabPool) -> io::Result<()> {
-        if self.registry.lookup(pool.base().as_ptr(), 1).is_some() {
-            return Ok(());
+        let _ = self.ensure_pool_registered_id(pool)?;
+        Ok(())
+    }
+
+    pub(crate) fn ensure_pool_registered_id(&self, pool: &PinnedSlabPool) -> io::Result<RIO_BUFFERID> {
+        if let Some(m) = self.registry.lookup(pool.base().as_ptr(), 1) {
+            return Ok(m.meta);
         }
         let _guard = self.register_lock.lock();
-        if self.registry.lookup(pool.base().as_ptr(), 1).is_some() {
-            return Ok(());
+        if let Some(m) = self.registry.lookup(pool.base().as_ptr(), 1) {
+            return Ok(m.meta);
         }
         let buf_id = self.register_region(pool.region())?;
         let _ = self
             .registry
             .register_pool(pool, buf_id)
             .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
-        Ok(())
+        Ok(buf_id)
     }
 
     #[inline]

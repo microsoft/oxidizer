@@ -776,9 +776,10 @@ fn rio_udp_canceled_acquire_buf_does_not_leak_addr_slots() {
     runtime
         .scheduler()
         .block_on(|cx| async move {
-            configure(&cx, IoConfig::new().net(NetBackend::Rio).rx_slab_pool(4096, 1)).unwrap();
+            configure(&cx, IoConfig::new().net(NetBackend::Rio)).unwrap();
 
-            let mut rx = UdpSocket::bind(&cx, localhost_any()).unwrap();
+            let one_slot = arty_io::pool::RecvPool::new(PinnedSlabPool::new(4096, 1).unwrap());
+            let mut rx = UdpSocket::builder(&cx).recv_pool(one_slot).bind(localhost_any()).unwrap();
             let mut tx = UdpSocket::bind(&cx, localhost_any()).unwrap();
             let rx_addr = rx.local_addr().unwrap();
 
@@ -1077,15 +1078,17 @@ fn rio_udp_multispan_send_succeeds_with_full_rx_prepost() {
     runtime
         .scheduler()
         .block_on(|cx| async move {
-            // 8 RX slots are all consumed by one UDP socket's preposted receives, while TX has
-            // free staging capacity. Sending a 2-span datagram must coalesce from TX, not RX.
+            // 8 RX slots in `custom_rx` are all consumed by one UDP socket's pre-posted receives,
+            // while TX has free staging capacity. Sending a 2-span datagram must coalesce from TX,
+            // not RX.
             configure(
                 &cx,
                 IoConfig::new().net(NetBackend::Rio).rx_slab_pool(4096, 8).tx_slab_pool(4096, 4),
             )
             .unwrap();
 
-            let mut sock = UdpSocket::bind(&cx, localhost_any()).unwrap();
+            let custom_rx = arty_io::pool::RecvPool::new(PinnedSlabPool::new(4096, 8).unwrap());
+            let mut sock = UdpSocket::builder(&cx).recv_pool(custom_rx).bind(localhost_any()).unwrap();
             let addr = sock.local_addr().unwrap();
             let two_span = BytesView::from_views([BytesView::from_static(b"a"), BytesView::from_static(b"b")]);
             assert_eq!(two_span.slices().len(), 2);
@@ -1102,6 +1105,50 @@ fn rio_udp_multispan_send_succeeds_with_full_rx_prepost() {
             sock.send_to(BytesView::from_static(b"tiny-pool-udp"), tiny_addr).await.unwrap();
             let (tiny_pkt, _) = tiny_sock.recv_from().await.unwrap();
             assert_eq!(tiny_pkt, b"tiny-pool-udp");
+        })
+        .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn rio_udp_many_idle_sockets_do_not_exhaust_shared_pool_or_starve_recv_from() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            // Default 128-slot shared worker RX pool: binding 20 idle UDP sockets (> 16 * 8 = 128
+            // and > MAX_REGISTERED_SLABS = 16) must not exhaust the shared RX pool or starve
+            // subsequent UDP sockets or TCP streams on the same worker.
+            configure(&cx, IoConfig::new().net(NetBackend::Rio)).unwrap();
+
+            let mut idle_sockets = Vec::with_capacity(20);
+            for _ in 0..20 {
+                idle_sockets.push(UdpSocket::bind(&cx, localhost_any()).unwrap());
+            }
+
+            let mut rx = UdpSocket::bind(&cx, localhost_any()).unwrap();
+            let mut tx = UdpSocket::bind(&cx, localhost_any()).unwrap();
+            let rx_addr = rx.local_addr().unwrap();
+            tx.send_to(BytesView::from_static(b"socket-21-ok"), rx_addr).await.unwrap();
+            let (pkt, _) = rx.recv_from().await.unwrap();
+            assert_eq!(pkt, b"socket-21-ok");
+
+            // TCP on the same worker must also continue working while all 20 idle UDP sockets stay open.
+            let mut listener = TcpListener::bind(&cx, localhost_any()).unwrap();
+            let tcp_addr = listener.local_addr().unwrap();
+            let server = cx.scheduler().spawn(move |_| async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let req = s.read_exactly(12).await.unwrap();
+                s.write(req).await.unwrap();
+                s.shutdown().await.unwrap();
+            });
+            let mut client = TcpStream::connect(&cx, tcp_addr).await.unwrap();
+            client.write(BytesView::from_static(b"tcp-not-star")).await.unwrap();
+            let reply = client.read_exactly(12).await.unwrap();
+            assert_eq!(reply, b"tcp-not-star");
+            server.await.unwrap();
+
+            drop(idle_sockets);
         })
         .unwrap();
 }
