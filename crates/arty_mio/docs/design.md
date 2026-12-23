@@ -1,14 +1,16 @@
 # `arty_mio` design
 
-`arty_mio` integrates Mio's I/O readiness notifications into the Arty async
-runtime without wrapping sockets in runtime-owned async I/O types.
+`arty_mio` is an I/O subsystem implementation for the Arty asynchronous runtime
+using the Mio I/O API. It integrates Mio readiness notifications without
+wrapping sockets in runtime-owned asynchronous I/O types.
 
 ## Concepts
 
-- **Arty worker**: A dedicated thread that executes async tasks of an Arty runtime
-  and is associated with at most one driver.
-- **Driver**: A mechanism that processes Mio-issued notifications for a specific
-  set of registrations and notifies async tasks of readiness changes.
+- **Arty worker**: A dedicated thread that executes asynchronous tasks of an
+  Arty runtime and is associated with at most one `arty_mio` event driver.
+- **`arty_mio` event driver**: A mechanism that processes notifications from
+  the Mio I/O API for a set of registrations and notifies asynchronous tasks
+  of readiness changes.
 - **Source**: Any Mio `Source` (such as a TCP or UDP socket) whose I/O readiness
   the operating system can report.
 - **Readiness**: An operating-system hint indicating that an I/O operation in a

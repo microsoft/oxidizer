@@ -392,6 +392,7 @@ dedup
 deduplicated
 deduplicating
 deduplication
+deinitialize
 deps
 deque
 deref
@@ -1158,3 +1159,4 @@ datagram
 datagrams
 reacquisition
 LocalBox
+multiplatform

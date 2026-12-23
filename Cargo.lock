@@ -403,6 +403,7 @@ dependencies = [
  "observed_testing",
  "ohno 0.5.4",
  "performables",
+ "recoverable",
  "static_assertions",
  "thread_aware",
 ]
@@ -1999,6 +2000,44 @@ dependencies = [
  "tokio-native-tls",
  "tokio-rustls",
  "tower",
+ "wiremock",
+]
+
+[[package]]
+name = "fetch_mio"
+version = "0.1.0"
+dependencies = [
+ "anyspawn",
+ "arty",
+ "arty_io_core",
+ "arty_mio",
+ "bytesbuf",
+ "criterion",
+ "fetch_hyper",
+ "fetch_options",
+ "fetch_tls",
+ "future_assert",
+ "futures",
+ "http",
+ "http_extensions",
+ "hyper",
+ "hyper-util",
+ "layered",
+ "libc",
+ "metabench",
+ "mio",
+ "native-tls",
+ "observed",
+ "observed_testing",
+ "ohno 0.5.4",
+ "rcgen",
+ "recoverable",
+ "rustls",
+ "socket2",
+ "static_assertions",
+ "templated_uri",
+ "thread_aware",
+ "tick",
  "wiremock",
 ]
 
