@@ -194,6 +194,10 @@ fn validate_query_fields(rpc: &str, input: &MessageDescriptor) -> Result<QueryFi
     let mut list_elements = Vec::new();
     let mut ids = HashMap::from_iter([(input.full_name().to_owned(), 0)]);
     while let Some(message) = messages.pop_front() {
+        // ProtoJSON exposes the object itself, not Struct.fields or Value's oneof.
+        if matches!(message.full_name(), "google.protobuf.Struct" | "google.protobuf.Value") {
+            continue;
+        }
         let id = ids[message.full_name()];
         validate_field_names(rpc, &message, true)?;
         for field in message.fields() {
@@ -901,6 +905,35 @@ mod tests {
         let code = generated(&descriptor, &opts());
         assert!(!code.contains("match (message , field)"));
         assert!(!code.contains("match (message , field , value)"));
+    }
+
+    #[test]
+    fn dynamic_json_keys_do_not_inherit_protobuf_field_aliases() {
+        let descriptor = compile_descriptor(
+            "dynamic_json",
+            r#"
+            syntax = "proto3";
+            import "google/api/annotations.proto";
+            import "google/protobuf/struct.proto";
+            message Typed { string string_value = 1; }
+            message Request {
+                google.protobuf.Value payload = 1;
+                google.protobuf.Struct metadata = 2;
+                Typed typed = 3;
+            }
+            service Echo { rpc Send(Request) returns (Request) { option (google.api.http) = { post: "/echo" body: "*" }; } }
+        "#,
+            true,
+        );
+        let services = ServiceDefinition::from_fds(descriptor, &opts()).unwrap();
+        let fields = services[0].methods[0].query_fields.as_ref().unwrap();
+        let typed = fields
+            .messages
+            .iter()
+            .find(|row| matches!(&row.kind, QueryTransitionKind::NamedMessage(name) if name == "typed"))
+            .unwrap();
+        assert_eq!(fields.aliases, [(typed.child, "string_value".to_owned(), "stringValue".to_owned())]);
+        assert!(fields.messages.iter().all(|transition| transition.source == 0));
     }
 
     #[test]

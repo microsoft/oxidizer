@@ -8,7 +8,7 @@ use http::header::CONTENT_TYPE;
 use http::{Method, Request, Response, StatusCode};
 use http_body::Body;
 use http_body_util::BodyExt as _;
-use rest_over_grpc::transcoding::{Transcode, TranscodeResponse};
+use rest_over_grpc::serving::{RestBody, serve_http};
 use rest_over_grpc_examples::custom::{InMemoryLibrary, Transcoder};
 
 /// A deliberately small cap; the point is that a streaming handler can enforce a
@@ -56,27 +56,16 @@ where
     )
 }
 
-/// The outer router: the upload route goes through the streaming handler; every
-/// other route is transcoded through the generated `transcode`.
-pub(super) async fn route<B>(library: &Transcoder<InMemoryLibrary>, request: Request<B>) -> Response<Vec<u8>>
+/// The upload handler streams frames. The standard adapter enforces its
+/// incremental request limit before dispatching other routes.
+pub(super) async fn route<B>(library: &Transcoder<InMemoryLibrary>, request: Request<B>) -> Response<RestBody>
 where
     B: Body<Data = Bytes> + Unpin,
 {
     if request.method() == Method::POST && request.uri().path() == "/v1/videos:upload" {
-        return handle_upload(request).await;
+        return handle_upload(request).await.map(RestBody::buffered);
     }
-
-    let method = request.method().clone();
-    let target = request.uri().path_and_query().map_or("/", |pq| pq.as_str()).to_owned();
-    let headers = request.headers().clone();
-    let bytes = match request.into_body().collect().await {
-        Ok(body) => body.to_bytes(),
-        Err(_) => return text(StatusCode::BAD_REQUEST, "error reading request body"),
-    };
-    let TranscodeResponse::Unary(response) = library.transcode(method.as_str(), &target, headers, &bytes).await else {
-        return text(StatusCode::INTERNAL_SERVER_ERROR, "unexpected streaming response");
-    };
-    response.into_http()
+    serve_http(request, library).await
 }
 
 fn json(status: StatusCode, body: Vec<u8>) -> Response<Vec<u8>> {

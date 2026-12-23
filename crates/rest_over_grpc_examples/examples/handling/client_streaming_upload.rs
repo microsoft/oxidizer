@@ -14,7 +14,7 @@
 //! that reads the body incrementally and forwards each chunk to your native gRPC
 //! client-streaming call (or straight to blob storage), and let `rest_over_grpc`
 //! handle the surrounding JSON routes. This example shows that composition: a
-//! tiny router sends `/v1/...` JSON routes through the generated `transcode`, and
+//! tiny router sends `/v1/...` JSON routes through the size-limited `serve_http` adapter, and
 //! a `POST /v1/videos:upload` route through a streaming handler that reads the
 //! body one frame at a time and never touches `transcode`.
 //!
@@ -29,14 +29,21 @@ use std::convert::Infallible;
 use bytes::Bytes;
 use http::{Method, Request, Response};
 use http_body::Frame;
-use http_body_util::{Empty, StreamBody};
+use http_body_util::{BodyExt as _, Empty, StreamBody};
+use rest_over_grpc::serving::RestBody;
 use rest_over_grpc_examples::custom::{InMemoryLibrary, Transcoder};
 
 mod upload;
 use upload::route;
 
-fn report(label: &str, response: &Response<Vec<u8>>) {
-    println!("{label} -> {} {}", response.status(), String::from_utf8_lossy(response.body()));
+async fn report(label: &str, response: Response<RestBody>) {
+    let (parts, body) = response.into_parts();
+    let bytes = body
+        .collect()
+        .await
+        .expect("both example routes return buffered responses")
+        .to_bytes();
+    println!("{label} -> {} {}", parts.status, String::from_utf8_lossy(&bytes));
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -48,7 +55,7 @@ async fn main() {
         .uri("/v1/shelves/history")
         .body(Empty::<Bytes>::new())
         .expect("request builds");
-    report("GET /v1/shelves/history", &route(&library, get).await);
+    report("GET /v1/shelves/history", route(&library, get).await).await;
 
     let chunks = [b"chunk-0-data".as_slice(), b"chunk-1-data", b"chunk-2-data"]
         .into_iter()
@@ -58,5 +65,5 @@ async fn main() {
         .uri("/v1/videos:upload")
         .body(StreamBody::new(futures_util::stream::iter(chunks)))
         .expect("request builds");
-    report("POST /v1/videos:upload", &route(&library, upload).await);
+    report("POST /v1/videos:upload", route(&library, upload).await).await;
 }

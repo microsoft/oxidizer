@@ -11,7 +11,8 @@ use futures_util::stream;
 use http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE, ETAG, LOCATION};
 use http::{Request, StatusCode};
 use http_body::Frame;
-use http_body_util::{Empty, Full, StreamBody};
+use http_body_util::{BodyExt as _, Empty, Full, StreamBody};
+use rest_over_grpc::serving::DEFAULT_MAX_BODY_BYTES;
 use rest_over_grpc_examples::custom::{InMemoryLibrary, Transcoder};
 
 #[path = "../examples/serving/custom_body.rs"]
@@ -46,7 +47,23 @@ fn unary_body_read_failure_returns_bad_request() {
     let request = Request::post("/v1/shelves").body(body).unwrap();
     let response = block_on(route(&library, request));
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(response.body(), b"error reading request body");
+    let bytes = block_on(response.into_body().collect()).unwrap().to_bytes();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["message"],
+        "failed to read the request body"
+    );
+}
+
+#[test]
+fn unary_body_limit_rejects_before_reading_the_next_frame() {
+    let library = Transcoder::new(InMemoryLibrary);
+    let body = StreamBody::new(stream::iter([
+        Ok(Frame::data(Bytes::from(vec![0; DEFAULT_MAX_BODY_BYTES]))),
+        Ok(Frame::data(Bytes::from_static(b"x"))),
+        Err(io::Error::other("read past limit")),
+    ]));
+    let request = Request::post("/unregistered").body(body).unwrap();
+    assert_eq!(block_on(route(&library, request)).status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[test]
