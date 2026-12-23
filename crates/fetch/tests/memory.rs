@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use bytesbuf::mem::{GlobalPool, HasMemory, Memory, OpaqueMemory};
 use bytesbuf::{BytesBuf, BytesView};
-use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
+use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
 #[cfg(feature = "test-util")]
 use fetch::fake::FakeDeps;
 use fetch::{HttpBodyBuilder, HttpClient, HttpRequest, HttpResponse};
@@ -91,8 +91,11 @@ impl Service<HttpRequest> for InMemoryTransport {
 fn client(isolation: Isolation, reservations: &Arc<Mutex<Vec<Reservation>>>, options: HttpBodyOptions) -> (HttpClient, Arc<Mutex<usize>>) {
     let clones = Arc::new(Mutex::new(0));
     let client = create_builder(
-        "test",
-        "in-memory",
+        TelemetryLabels {
+            runtime: "test".into(),
+            transport: "in-memory".into(),
+            io: "memory".into(),
+        },
         |context: CustomContext| InMemoryTransport {
             body_builder: context.body_builder,
         },

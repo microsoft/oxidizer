@@ -5,7 +5,7 @@
 //! contains the request body without changes.
 
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
-use fetch::custom::{CustomDeps, Isolation, create_builder};
+use fetch::custom::{CustomDeps, Isolation, TelemetryLabels, create_builder};
 use fetch::{HttpRequest, HttpResponse, HttpResponseBuilder};
 use http::StatusCode;
 use http_extensions::HttpBodyBuilder;
@@ -23,9 +23,16 @@ async fn main() -> Result<(), ohno::AppError> {
         extras: (),
     };
 
+    let runtime_name = "tokio";
+    // The transport and I/O labels describe independent telemetry dimensions.
+    let transport_name = "echo";
+    let io_name = "echo";
     let client = create_builder(
-        "tokio",
-        "echo",
+        TelemetryLabels {
+            runtime: runtime_name.into(),
+            transport: transport_name.into(),
+            io: io_name.into(),
+        },
         |cx| EchoHandler {
             body_builder: cx.body_builder,
         },

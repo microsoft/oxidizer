@@ -1,0 +1,25 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Sends an HTTP `GET` request on the Arty runtime.
+//!
+//! This example uses [`HttpClient::new_arty`](fetch::HttpClient::new_arty) with `&Context` as a
+//! convenience path for demos. It creates an instance-local memory pool and uses no-op telemetry.
+//! Production services should supply application-owned memory and telemetry through
+//! [`ArtyDeps::from_context`](fetch::arty::ArtyDeps::from_context) and
+//! [`HttpClient::builder_arty`](fetch::HttpClient::builder_arty).
+//!
+//! The `fetch_arty` entry in `crates/fetch/Cargo.toml` gates this example so its linked Arty APIs
+//! are available. This example selects rustls to exercise Fetch's default TLS backend.
+
+use arty::task::Context;
+use fetch::HttpClient;
+use ohno::AppError;
+
+#[arty::main]
+async fn main(cx: Context) -> Result<(), AppError> {
+    let client = HttpClient::new_arty(&cx);
+    let response = client.get("https://example.com").fetch().await?;
+    println!("Request completed with status: {}", response.status());
+    Ok(())
+}
