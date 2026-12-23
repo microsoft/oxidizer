@@ -3,7 +3,7 @@
 
 //! TLS backends for HTTP clients.
 
-use std::backtrace::Backtrace;
+use std::backtrace::{Backtrace, BacktraceStatus};
 #[cfg(any(feature = "native-tls", test))]
 use std::collections::HashMap;
 use std::error::Error;
@@ -140,16 +140,6 @@ pub struct BackendError {
     kind: BackendErrorKind,
     enrichments: Vec<EnrichmentEntry>,
 }
-
-/// Marks backend errors safe to move across a caught panic.
-///
-/// Backend errors keep their diagnostic state valid after a panic.
-impl std::panic::UnwindSafe for BackendError {}
-
-/// Marks shared backend error references safe across a caught panic.
-///
-/// The stored upstream error is exposed only through a shared reference.
-impl std::panic::RefUnwindSafe for BackendError {}
 
 /// Stores a setup failure without allocating for fixed diagnostics.
 ///
@@ -304,15 +294,28 @@ impl fmt::Debug for BackendError {
 
 impl fmt::Display for BackendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            BackendErrorKind::Other(error) => error.fmt(f),
-            BackendErrorKind::MissingDefaultBackend(error, _) => error.fmt(f),
-            BackendErrorKind::MissingRustlsCryptoProvider(error, _) => error.fmt(f),
-            BackendErrorKind::MissingRustlsServerVerifier(error, _) => error.fmt(f),
-        }?;
+        let backtrace = match &self.kind {
+            BackendErrorKind::Other(error) => return error.fmt(f),
+            BackendErrorKind::MissingDefaultBackend(error, backtrace) => {
+                error.fmt(f)?;
+                backtrace
+            }
+            BackendErrorKind::MissingRustlsCryptoProvider(error, backtrace) => {
+                error.fmt(f)?;
+                backtrace
+            }
+            BackendErrorKind::MissingRustlsServerVerifier(error, backtrace) => {
+                error.fmt(f)?;
+                backtrace
+            }
+        };
 
         for entry in &self.enrichments {
             write!(f, "\n> {entry}")?;
+        }
+
+        if matches!(backtrace.status(), BacktraceStatus::Captured) {
+            write!(f, "\n\nBacktrace:\n{backtrace}")?;
         }
 
         Ok(())
@@ -373,9 +376,7 @@ mod tests {
         BackendError:
             From<std::convert::Infallible>,
             Send,
-            Sync,
-            std::panic::UnwindSafe,
-            std::panic::RefUnwindSafe
+            Sync
     );
 
     /// Rejects formatting after a configured byte budget.
@@ -396,16 +397,22 @@ mod tests {
 
     #[test]
     fn backend_error_display_propagates_primary_message_write_failure() {
-        let error = BackendError::from(MissingDefaultBackend);
-        let mut writer = FailingWriter { remaining_bytes: 0 };
+        let errors = [
+            BackendError::from(MissingDefaultBackend),
+            BackendError::from(MissingRustlsCryptoProvider),
+            BackendError::from(MissingRustlsServerVerifier),
+        ];
 
-        assert!(write!(&mut writer, "{error}").is_err());
+        for error in errors {
+            let mut writer = FailingWriter { remaining_bytes: 0 };
+            assert!(write!(&mut writer, "{error}").is_err());
+        }
     }
 
     #[test]
     fn backend_error_display_propagates_enrichment_write_failure() {
         let mut error = BackendError::from(MissingDefaultBackend);
-        let primary_message_length = error.to_string().len();
+        let primary_message_length = error.message().len();
         error.add_enrichment(EnrichmentEntry::new("extra context", file!(), line!()));
         let mut writer = FailingWriter {
             remaining_bytes: primary_message_length,
@@ -448,27 +455,69 @@ mod tests {
     fn missing_default_backend_message_matches_display() {
         let error = BackendError::from(MissingDefaultBackend);
         let display = error.to_string();
+        let message = error.message();
 
         assert!(!display.is_empty());
-        assert_eq!(error.message(), display);
+        assert_eq!(display.lines().next(), Some(message.as_str()));
     }
 
     #[test]
     fn missing_rustls_crypto_provider_message_matches_display() {
         let error = BackendError::from(MissingRustlsCryptoProvider);
         let display = error.to_string();
+        let message = error.message();
 
         assert!(!display.is_empty());
-        assert_eq!(error.message(), display);
+        assert_eq!(display.lines().next(), Some(message.as_str()));
     }
 
     #[test]
     fn missing_rustls_server_verifier_message_matches_display() {
         let error = BackendError::from(MissingRustlsServerVerifier);
         let display = error.to_string();
+        let message = error.message();
 
         assert!(!display.is_empty());
-        assert_eq!(error.message(), display);
+        assert_eq!(display.lines().next(), Some(message.as_str()));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri does not support native backtrace capture")]
+    fn recoverable_backend_error_display_appends_captured_backtrace_after_enrichment() {
+        let mut error = BackendError {
+            kind: BackendErrorKind::MissingDefaultBackend(MissingDefaultBackend, Backtrace::force_capture()),
+            enrichments: Vec::new(),
+        };
+        let message = error.message();
+        let enrichment = EnrichmentEntry::new("extra context", file!(), line!());
+        let expected_prefix = format!("{message}\n> {enrichment}\n\nBacktrace:\n");
+        error.add_enrichment(enrichment);
+
+        assert_eq!(error.to_string(), format!("{expected_prefix}{}", error.backtrace()));
+    }
+
+    #[test]
+    fn recoverable_backend_error_display_omits_disabled_backtrace() {
+        let error = BackendError {
+            kind: BackendErrorKind::MissingDefaultBackend(MissingDefaultBackend, Backtrace::disabled()),
+            enrichments: Vec::new(),
+        };
+
+        assert_eq!(error.to_string(), error.message());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri does not support native backtrace capture")]
+    fn backend_error_display_propagates_backtrace_write_failure() {
+        let error = BackendError {
+            kind: BackendErrorKind::MissingDefaultBackend(MissingDefaultBackend, Backtrace::force_capture()),
+            enrichments: Vec::new(),
+        };
+        let mut writer = FailingWriter {
+            remaining_bytes: error.message().len(),
+        };
+
+        assert!(write!(&mut writer, "{error}").is_err());
     }
 
     #[test]
