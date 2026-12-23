@@ -543,6 +543,16 @@ mod tests {
     use crate::test_support::lane_bytes;
 
     #[test]
+    fn token_low_nibble_table_matches_scalar_for_every_byte() {
+        let table = token_low_nibble_table();
+        for byte in 0..=u8::MAX {
+            let high = byte >> 4;
+            let accepted = high < 8 && (table[(byte & 0x0f) as usize] & (1_u8 << high)) != 0;
+            assert_eq!(accepted, crate::scalar::is_token(&[byte]), "byte {byte:#04x}");
+        }
+    }
+
+    #[test]
     fn token_classifier_matches_scalar_for_every_byte() {
         if !arch::is_aarch64_feature_detected!("neon") {
             return;
