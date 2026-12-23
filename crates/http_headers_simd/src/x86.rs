@@ -1076,24 +1076,19 @@ const fn simple_uri_ssse3_low_nibble_words() -> (i64, i64) {
         }
         high += 1;
     }
-    let lo = u64::from_le_bytes([table[0], table[1], table[2], table[3], table[4], table[5], table[6], table[7]]);
-    let hi = u64::from_le_bytes([table[8], table[9], table[10], table[11], table[12], table[13], table[14], table[15]]);
-    (hi.cast_signed(), lo.cast_signed())
+    pack_nibble_table(table)
 }
 
 /// Marks the lanes outside the separator-free URI subset with one nibble-table lookup.
 #[target_feature(enable = "ssse3")]
 fn simple_uri_reject_mask_ssse3(value: __m128i) -> u32 {
     const LOW_NIBBLE_WORDS: (i64, i64) = simple_uri_ssse3_low_nibble_words();
-    // High-nibble selector: maps high nibble `h` in `0..8` to bit `1 << h`,
-    // and maps non-ASCII high nibbles `8..16` to `0` so all bytes >= 0x80 reject.
-    const HIGH_NIBBLE_ASCII: i64 = 0x8040_2010_0804_0201_u64.cast_signed();
 
     let low_nibble = _mm_set_epi64x(LOW_NIBBLE_WORDS.0, LOW_NIBBLE_WORDS.1);
     let high_nibble = _mm_set_epi64x(
         // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Changing this zero to one sets only bit zero of lookup entry eight; every low_nibble table byte has bit zero clear, so the subsequent AND still rejects these lanes")]
         0,
-        HIGH_NIBBLE_ASCII,
+        HIGH_NIBBLE_ASCII_WORD,
     );
     let low = _mm_and_si128(value, _mm_set1_epi8(0x0f));
     let high = _mm_and_si128(_mm_srli_epi16::<4>(value), _mm_set1_epi8(0x0f));
@@ -1212,7 +1207,6 @@ const fn base64_nibble_lut_words() -> (i64, i64) {
 
 /// Classifies 16 lanes against an ASCII nibble LUT; returns a 16-bit reject mask.
 #[target_feature(enable = "ssse3")]
-#[inline]
 fn nibble_reject_mask_ssse3(value: __m128i, low_lut: __m128i, high_lut: __m128i) -> u32 {
     let low = _mm_and_si128(value, _mm_set1_epi8(0x0f));
     let high = _mm_and_si128(_mm_srli_epi16::<4>(value), _mm_set1_epi8(0x0f));
@@ -1222,7 +1216,6 @@ fn nibble_reject_mask_ssse3(value: __m128i, low_lut: __m128i, high_lut: __m128i)
 
 /// Classifies 32 lanes against an ASCII nibble LUT; returns a 32-bit reject mask.
 #[target_feature(enable = "avx2")]
-#[inline]
 fn nibble_reject_mask_avx2(value: __m256i, low_lut: __m256i, high_lut: __m256i) -> u32 {
     let low = _mm256_and_si256(value, _mm256_set1_epi8(0x0f));
     let high = _mm256_and_si256(_mm256_srli_epi16::<4>(value), _mm256_set1_epi8(0x0f));
@@ -1318,7 +1311,6 @@ pub(super) unsafe fn is_token_avx2(bytes: &[u8]) -> bool {
 }
 
 #[target_feature(enable = "avx2")]
-#[inline]
 fn field_value_valid_avx2(value: __m256i) -> bool {
     let ascii = _mm256_cmpgt_epi8(value, _mm256_set1_epi8(-1));
     let control = _mm256_and_si256(ascii, _mm256_cmpgt_epi8(_mm256_set1_epi8(0x20), value));
@@ -1351,7 +1343,6 @@ pub(super) unsafe fn is_field_value_avx2(bytes: &[u8]) -> bool {
 }
 
 #[target_feature(enable = "avx2")]
-#[inline]
 fn lower_avx2(value: __m256i) -> __m256i {
     let above_start = _mm256_cmpgt_epi8(value, _mm256_set1_epi8((b'A' - 1).cast_signed()));
     let below_end = _mm256_cmpgt_epi8(_mm256_set1_epi8((b'Z' + 1).cast_signed()), value);
@@ -1475,7 +1466,6 @@ pub(super) unsafe fn all_base64_alphabet_avx2(bytes: &[u8]) -> bool {
 }
 
 #[target_feature(enable = "avx2")]
-#[inline]
 fn fragment_count_avx2(value: __m256i, rejects: u32) -> Option<u32> {
     let hashes = _mm256_movemask_epi8(_mm256_cmpeq_epi8(value, _mm256_set1_epi8(b'#'.cast_signed()))).cast_unsigned() & rejects;
     (rejects & !hashes == 0).then(|| hashes.count_ones())
@@ -1515,6 +1505,9 @@ pub(super) unsafe fn is_simple_uri_tail_avx2(bytes: &[u8]) -> bool {
     let pointer = bytes.as_ptr().wrapping_add(final_offset).cast();
     // SAFETY: caller guarantees `bytes.len() >= WIDTH_AVX2`.
     let value = unsafe { _mm256_loadu_si256(pointer) };
+    // The low `offset - final_offset` lanes overlap bytes already validated and
+    // counted by the loop above and must not contribute a second `#` count. The
+    // `offset == bytes.len()` early return guarantees a partial 1..32 lane overlap.
     let repeated = (1_u32 << (offset - final_offset)) - 1;
     let rejects = nibble_reject_mask_avx2(value, low_lut, high_lut) & !repeated;
     if rejects == 0 {
@@ -1567,111 +1560,210 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ssse3_and_avx2_kernels_match_scalar_for_all_bytes_and_tails() {
-        let sample_bytes: Vec<u8> = if cfg!(miri) {
-            vec![
+    fn sample_bytes() -> std::vec::Vec<u8> {
+        if cfg!(miri) {
+            std::vec![
                 0, b'\t', b'\n', b' ', b'!', b'"', b'#', b'+', b',', b'/', b'0', b':', b';', b'=', b'A', b'\\', b'a', b'~', 0x7f, 0x80,
                 0xff,
             ]
         } else {
             (0..=u8::MAX).collect()
-        };
-        let ssse3_lens: &[usize] = if cfg!(miri) { &[16, 17, 33] } else { &[16, 17, 31, 32, 33] };
-        let avx2_lens: &[usize] = if cfg!(miri) { &[32, 33, 65] } else { &[32, 33, 47, 63, 64, 65] };
+        }
+    }
 
-        if std::is_x86_feature_detected!("ssse3") {
-            macro_rules! ssse3 {
-                ($call:expr) => {{
-                    // SAFETY: SSSE3 support was checked above.
-                    unsafe { $call }
-                }};
-            }
-            assert!(!ssse3!(super::is_token_ssse3(b"")));
-            assert!(ssse3!(super::is_token_ssse3(b"token")));
-            for &len in ssse3_lens {
-                let mut buf = vec![b'a'; len];
-                assert!(ssse3!(super::is_token_ssse3(&buf)));
-                assert_eq!(ssse3!(super::find_interesting_ssse3(&buf)), None);
-                for &byte in &sample_bytes {
-                    buf[len - 1] = byte;
-                    assert_eq!(
-                        ssse3!(super::is_token_ssse3(&buf)),
-                        crate::scalar::is_token(&buf),
-                        "token {len}/{byte}"
-                    );
-                    assert_eq!(
-                        ssse3!(super::find_interesting_ssse3(&buf)),
-                        crate::scalar::find_interesting(&buf),
-                        "interesting {len}/{byte}"
-                    );
-                }
+    const fn ssse3_lens() -> &'static [usize] {
+        if cfg!(miri) { &[16, 17, 33] } else { &[16, 17, 31, 32, 33] }
+    }
+
+    const fn avx2_lens() -> &'static [usize] {
+        if cfg!(miri) { &[32, 33, 65] } else { &[32, 33, 47, 63, 64, 65] }
+    }
+
+    #[test]
+    fn ssse3_token_matches_scalar_for_all_bytes_and_tails() {
+        if !std::is_x86_feature_detected!("ssse3") {
+            return;
+        }
+        let samples = sample_bytes();
+        // SAFETY: SSSE3 support was checked above.
+        assert!(!unsafe { super::is_token_ssse3(b"") });
+        // SAFETY: SSSE3 support was checked above.
+        assert!(unsafe { super::is_token_ssse3(b"token") });
+        for &len in ssse3_lens() {
+            let mut buf = std::vec![b'a'; len];
+            // SAFETY: SSSE3 support was checked above.
+            assert!(unsafe { super::is_token_ssse3(&buf) });
+            for &byte in &samples {
+                buf[len - 1] = byte;
+                // SAFETY: SSSE3 support was checked above.
+                let actual = unsafe { super::is_token_ssse3(&buf) };
+                assert_eq!(actual, crate::scalar::is_token(&buf), "token {len}/{byte}");
             }
         }
-        if std::is_x86_feature_detected!("avx2") {
-            macro_rules! avx2 {
-                ($call:expr) => {{
-                    // SAFETY: AVX2 support was checked above and every slice has at least 32 bytes.
-                    unsafe { $call }
-                }};
+    }
+
+    #[test]
+    fn ssse3_find_interesting_matches_scalar_for_all_bytes_and_tails() {
+        if !std::is_x86_feature_detected!("ssse3") {
+            return;
+        }
+        let samples = sample_bytes();
+        for &len in ssse3_lens() {
+            let mut buf = std::vec![b'a'; len];
+            // SAFETY: SSSE3 support was checked above.
+            assert_eq!(unsafe { super::find_interesting_ssse3(&buf) }, None);
+            for &byte in &samples {
+                buf[len - 1] = byte;
+                // SAFETY: SSSE3 support was checked above.
+                let actual = unsafe { super::find_interesting_ssse3(&buf) };
+                assert_eq!(actual, crate::scalar::find_interesting(&buf), "interesting {len}/{byte}");
             }
-            for &len in avx2_lens {
-                let mut buf = vec![b'a'; len];
-                let mut upper = vec![b'A'; len];
-                assert!(avx2!(super::is_token_avx2(&buf)));
-                assert!(avx2!(super::is_field_value_avx2(&buf)));
-                assert!(avx2!(super::eq_ignore_ascii_case_avx2(&buf, &upper)));
-                assert_eq!(avx2!(super::find_either_avx2(&buf, b':', b';')), None);
-                assert_eq!(avx2!(super::find_interesting_avx2(&buf)), None);
-                assert!(avx2!(super::all_base64_alphabet_avx2(&buf)));
-                assert!(avx2!(super::is_simple_uri_tail_avx2(&buf)));
-                for &byte in &sample_bytes {
-                    buf[len - 1] = byte;
-                    upper[len - 1] = byte.to_ascii_uppercase();
-                    assert_eq!(
-                        avx2!(super::is_token_avx2(&buf)),
-                        crate::scalar::is_token(&buf),
-                        "avx2 token {len}/{byte}"
-                    );
-                    assert_eq!(
-                        avx2!(super::is_field_value_avx2(&buf)),
-                        crate::scalar::is_field_value(&buf),
-                        "avx2 fv {len}/{byte}"
-                    );
-                    assert_eq!(
-                        avx2!(super::eq_ignore_ascii_case_avx2(&buf, &upper)),
-                        crate::scalar::eq_ignore_ascii_case(&buf, &upper),
-                        "avx2 eq {len}/{byte}"
-                    );
-                    assert_eq!(
-                        avx2!(super::find_either_avx2(&buf, b':', b';')),
-                        crate::scalar::find_either(&buf, b':', b';'),
-                        "avx2 either {len}/{byte}"
-                    );
-                    assert_eq!(
-                        avx2!(super::find_interesting_avx2(&buf)),
-                        crate::scalar::find_interesting(&buf),
-                        "avx2 interesting {len}/{byte}"
-                    );
-                    assert_eq!(
-                        avx2!(super::all_base64_alphabet_avx2(&buf)),
-                        crate::base64::all_base64_alphabet(&buf),
-                        "avx2 base64 {len}/{byte}"
-                    );
-                    assert_eq!(
-                        avx2!(super::is_simple_uri_tail_avx2(&buf)),
-                        crate::uri::simple_uri_tail(&buf, 0),
-                        "avx2 uri {len}/{byte}"
-                    );
-                }
-                // Verify two `#` fragments across block and overlap boundaries reject.
-                buf.fill(b'a');
-                buf[0] = b'#';
-                buf[len - 1] = b'#';
-                assert!(!avx2!(super::is_simple_uri_tail_avx2(&buf)));
-                buf[0] = b'a';
-                assert!(avx2!(super::is_simple_uri_tail_avx2(&buf)));
+        }
+    }
+
+    #[test]
+    fn avx2_token_matches_scalar_for_all_bytes_and_tails() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let samples = sample_bytes();
+        for &len in avx2_lens() {
+            let mut buf = std::vec![b'a'; len];
+            // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+            assert!(unsafe { super::is_token_avx2(&buf) });
+            for &byte in &samples {
+                buf[len - 1] = byte;
+                // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+                let actual = unsafe { super::is_token_avx2(&buf) };
+                assert_eq!(actual, crate::scalar::is_token(&buf), "avx2 token {len}/{byte}");
             }
+        }
+    }
+
+    #[test]
+    fn avx2_field_value_matches_scalar_for_all_bytes_and_tails() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let samples = sample_bytes();
+        for &len in avx2_lens() {
+            let mut buf = std::vec![b'a'; len];
+            // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+            assert!(unsafe { super::is_field_value_avx2(&buf) });
+            for &byte in &samples {
+                buf[len - 1] = byte;
+                // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+                let actual = unsafe { super::is_field_value_avx2(&buf) };
+                assert_eq!(actual, crate::scalar::is_field_value(&buf), "avx2 fv {len}/{byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_eq_ignore_ascii_case_matches_scalar_for_all_bytes_and_tails() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let samples = sample_bytes();
+        for &len in avx2_lens() {
+            let mut buf = std::vec![b'a'; len];
+            let mut upper = std::vec![b'A'; len];
+            // SAFETY: AVX2 support was checked above, `len >= WIDTH_AVX2`, and
+            // `buf` and `upper` are both constructed with length `len` and only mutated in place.
+            assert!(unsafe { super::eq_ignore_ascii_case_avx2(&buf, &upper) });
+            for &byte in &samples {
+                buf[len - 1] = byte;
+                upper[len - 1] = byte.to_ascii_uppercase();
+                // SAFETY: AVX2 support was checked above, `len >= WIDTH_AVX2`, and
+                // `buf` and `upper` are both constructed with length `len` and only mutated in place.
+                let actual = unsafe { super::eq_ignore_ascii_case_avx2(&buf, &upper) };
+                assert_eq!(actual, crate::scalar::eq_ignore_ascii_case(&buf, &upper), "avx2 eq {len}/{byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_find_either_matches_scalar_for_all_bytes_and_tails() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let samples = sample_bytes();
+        for &len in avx2_lens() {
+            let mut buf = std::vec![b'a'; len];
+            // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+            assert_eq!(unsafe { super::find_either_avx2(&buf, b':', b';') }, None);
+            for &byte in &samples {
+                buf[len - 1] = byte;
+                // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+                let actual = unsafe { super::find_either_avx2(&buf, b':', b';') };
+                assert_eq!(actual, crate::scalar::find_either(&buf, b':', b';'), "avx2 either {len}/{byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_find_interesting_matches_scalar_for_all_bytes_and_tails() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let samples = sample_bytes();
+        for &len in avx2_lens() {
+            let mut buf = std::vec![b'a'; len];
+            // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+            assert_eq!(unsafe { super::find_interesting_avx2(&buf) }, None);
+            for &byte in &samples {
+                buf[len - 1] = byte;
+                // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+                let actual = unsafe { super::find_interesting_avx2(&buf) };
+                assert_eq!(actual, crate::scalar::find_interesting(&buf), "avx2 interesting {len}/{byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_base64_matches_scalar_for_all_bytes_and_tails() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let samples = sample_bytes();
+        for &len in avx2_lens() {
+            let mut buf = std::vec![b'a'; len];
+            // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+            assert!(unsafe { super::all_base64_alphabet_avx2(&buf) });
+            for &byte in &samples {
+                buf[len - 1] = byte;
+                // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+                let actual = unsafe { super::all_base64_alphabet_avx2(&buf) };
+                assert_eq!(actual, crate::base64::all_base64_alphabet(&buf), "avx2 base64 {len}/{byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_simple_uri_tail_matches_scalar_and_fragment_boundaries() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let samples = sample_bytes();
+        for &len in avx2_lens() {
+            let mut buf = std::vec![b'a'; len];
+            // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+            assert!(unsafe { super::is_simple_uri_tail_avx2(&buf) });
+            for &byte in &samples {
+                buf[len - 1] = byte;
+                // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+                let actual = unsafe { super::is_simple_uri_tail_avx2(&buf) };
+                assert_eq!(actual, crate::uri::simple_uri_tail(&buf, 0), "avx2 uri {len}/{byte}");
+            }
+            // Verify two `#` fragments across block and overlap boundaries reject.
+            buf.fill(b'a');
+            buf[0] = b'#';
+            buf[len - 1] = b'#';
+            // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+            assert!(!unsafe { super::is_simple_uri_tail_avx2(&buf) });
+            buf[0] = b'a';
+            // SAFETY: AVX2 support was checked above and `len >= WIDTH_AVX2`.
+            assert!(unsafe { super::is_simple_uri_tail_avx2(&buf) });
         }
     }
 

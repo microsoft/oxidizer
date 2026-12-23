@@ -6,6 +6,7 @@ use std::fmt;
 use super::content_coding::ContentCoding;
 use super::negotiation_members::{append_weight, checked_len, weight_len, weighted_parts};
 use super::quality::QualityView;
+use crate::headers::shared::WireBuf;
 use crate::{DecodeError, FieldName};
 
 /// One validated Accept-Encoding preference with retained coding and quality.
@@ -78,7 +79,7 @@ impl<'a> AcceptEncodingEntry<'a> {
         checked_len([self.coding.as_str().len(), weight_len(self.quality)], &FieldName::AcceptEncoding)
     }
 
-    pub(super) fn append_to(&self, bytes: &mut super::super::shared::WireBuf) {
+    pub(super) fn append_to(&self, bytes: &mut WireBuf) {
         bytes.push_str(self.coding.as_str());
         append_weight(bytes, self.quality);
     }

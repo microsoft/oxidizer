@@ -251,6 +251,7 @@ impl From<AccessControlMaxAgeOwned> for u64 {
 }
 
 impl From<AccessControlMaxAgeOwned> for Duration {
+    #[inline]
     fn from(value: AccessControlMaxAgeOwned) -> Self {
         value.duration()
     }

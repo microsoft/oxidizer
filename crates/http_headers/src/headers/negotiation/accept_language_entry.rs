@@ -6,6 +6,7 @@ use std::fmt;
 use super::language_range::LanguageRange;
 use super::negotiation_members::{append_weight, checked_len, weight_len, weighted_parts};
 use super::quality::QualityView;
+use crate::headers::shared::WireBuf;
 use crate::{DecodeError, FieldName};
 
 /// One validated Accept-Language preference with retained range and quality.
@@ -76,7 +77,7 @@ impl<'a> AcceptLanguageEntry<'a> {
         checked_len([self.range.as_str().len(), weight_len(self.quality)], &FieldName::AcceptLanguage)
     }
 
-    pub(super) fn append_to(&self, bytes: &mut super::super::shared::WireBuf) {
+    pub(super) fn append_to(&self, bytes: &mut WireBuf) {
         bytes.push_str(self.range.as_str());
         append_weight(bytes, self.quality);
     }

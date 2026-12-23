@@ -14,6 +14,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::write::EncoderWriter;
 use zeroize::Zeroize;
 
+use crate::field_value::INLINE_CAPACITY;
 use crate::{DecodeError, DecodeErrorKind, FieldName, FieldValue, FieldValueRef, SingleValueField, validate};
 
 /// Caps reusable decoded credential storage at 64 KiB to retain common credentials without
@@ -280,7 +281,7 @@ impl AuthorizationOwned<Basic> {
     /// ```
     #[expect(
         clippy::missing_panics_doc,
-        reason = "the Basic prefix and standard base64 output are always valid field-value bytes"
+        reason = "basic_wire_len reserves the exact padded Base64 length for username + ':' + password plus the Basic prefix so encode_basic_credentials cannot overrun the bounded stack slice (and Vec can grow), and the Basic prefix and standard base64 output are always valid field-value bytes"
     )]
     pub fn basic(username: impl AsRef<[u8]>, password: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
         let user_bytes = username.as_ref();
@@ -290,8 +291,8 @@ impl AuthorizationOwned<Basic> {
         }
         let total_len = basic_wire_len(user_bytes.len(), rhs_bytes.len())?;
         let prefix = b"Basic ";
-        let value = if total_len <= 64 {
-            let mut stack = [0_u8; 64];
+        let value = if total_len <= INLINE_CAPACITY {
+            let mut stack = [0_u8; INLINE_CAPACITY];
             stack[..prefix.len()].copy_from_slice(prefix);
             let mut cursor = &mut stack[prefix.len()..total_len];
             encode_basic_credentials(&mut cursor, user_bytes, rhs_bytes);
@@ -300,7 +301,7 @@ impl AuthorizationOwned<Basic> {
                 "Basic authorization wire length must match the precomputed capacity"
             );
             let value = FieldValue::from_validated_bytes(&stack[..total_len], true);
-            zeroize::Zeroize::zeroize(&mut stack[..total_len]);
+            stack[..total_len].zeroize();
             value
         } else {
             let mut wire = Vec::with_capacity(total_len);
@@ -644,6 +645,8 @@ impl SingleValueField for Authorization<Basic> {
     }
 }
 
+// Callers must pass either a growable writer (`Vec<u8>`) or a slice sized via
+// `basic_wire_len` to the exact padded Base64 length for `lhs`, `':'`, and `rhs`.
 fn encode_basic_credentials<W: std::io::Write>(wire: &mut W, lhs: &[u8], rhs: &[u8]) {
     let mut encoder = EncoderWriter::new(wire, &STANDARD);
     encoder
@@ -651,7 +654,9 @@ fn encode_basic_credentials<W: std::io::Write>(wire: &mut W, lhs: &[u8], rhs: &[
         .and_then(|()| encoder.write_all(b":"))
         .and_then(|()| encoder.write_all(rhs))
         .and_then(|()| encoder.finish().map(|_wire| ()))
-        .expect("base64 encoding into a pre-sized buffer cannot fail");
+        .expect(
+            "Vec writers can grow, and stack-slice callers size the slice via basic_wire_len to the exact padded Base64 length for username, ':', and password",
+        );
 }
 
 #[inline]
@@ -696,8 +701,8 @@ fn build_authorization(scheme: &str, credentials: &[u8]) -> Result<Authorization
     let total_len = authorization_wire_len(scheme.len(), credentials.len())?;
     #[cfg(test)]
     tests::LAST_AUTHORIZATION_CAPACITY.set(Some(total_len));
-    let value = if total_len <= 64 {
-        let mut stack = [0_u8; 64];
+    let value = if total_len <= INLINE_CAPACITY {
+        let mut stack = [0_u8; INLINE_CAPACITY];
         let scheme_bytes = scheme.as_bytes();
         stack[..scheme_bytes.len()].copy_from_slice(scheme_bytes);
         stack[scheme_bytes.len()] = b' ';
@@ -705,7 +710,7 @@ fn build_authorization(scheme: &str, credentials: &[u8]) -> Result<Authorization
         let result = FieldValue::from_bytes(&stack[..total_len])
             .map(|value| value.with_sensitive(true))
             .map_err(|_invalid| super::invalid_syntax(&FieldName::Authorization));
-        zeroize::Zeroize::zeroize(&mut stack[..total_len]);
+        stack[..total_len].zeroize();
         result?
     } else {
         let mut wire = Vec::with_capacity(total_len);

@@ -180,7 +180,7 @@ future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["executor", "std"] }
 http_compression = { path = "../http_compression", features = ["brotli", "deflate", "gzip", "zstd"] }
 http_extensions = { path = "../http_extensions", features = ["test-util", "json"] }
-http_headers = { path = "../http_headers", features = [
+http_headers = { path = "../http_headers", default-features = false, features = [
     "http",
     "headers-authorization",
     "headers-etag",

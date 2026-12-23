@@ -3,6 +3,7 @@
 
 use super::MethodView;
 use super::shared::{ListValues, check_token_value, check_token_values, invalid};
+use crate::headers::shared::WireBuf;
 use crate::sink::{FieldSink, InsertError};
 use crate::source::{FieldLines, FieldSource};
 use crate::{DecodeError, DecodeErrorKind, Field, FieldName, FieldValue, FieldValueRef, validate};
@@ -84,7 +85,7 @@ impl AllowOwned {
     /// empty Allow field. Formatting does not reparse the method grammar.
     #[must_use]
     pub fn from_methods<'a>(methods: impl IntoIterator<Item = MethodView<'a>>) -> Self {
-        let mut wire = super::super::shared::WireBuf::new();
+        let mut wire = WireBuf::new();
         for method in methods {
             if !wire.is_empty() {
                 wire.push_bytes(b", ");

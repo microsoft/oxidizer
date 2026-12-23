@@ -365,7 +365,10 @@
 //! `http` header maps, so they integrate directly with `http_headers` when `http_headers` enables
 //! `http` and the required header features (for example `headers-authorization`,
 //! `headers-user-agent`, `headers-location`, `headers-etag`, and `headers-set-cookie`).
-//! Malformed header values return `http_headers::DecodeError`:
+//!
+//! The round-trip example below uses `FakeHandler` and `HttpClient::new_fake`, which require
+//! enabling the `test-util` feature on `fetch` (`fetch/test-util`). That feature is needed only
+//! for the fake transport setup, not for typed-header support itself.
 //!
 //! ```rust
 //! # #[cfg(feature = "test-util")]
@@ -381,17 +384,25 @@
 //! use http_headers::sink::FieldSinkExt;
 //!
 //! let handler = FakeHandler::from_fn(|request| {
-//!     // Decode typed headers from the incoming request.
-//!     let bearer = Authorization::<Bearer>::view(&request).ok().flatten();
-//!     let ua = UserAgent::view(&request).ok().flatten();
-//!     assert_eq!(bearer.map(|b| b.token()), Some(b"t0ken".as_slice()));
-//!     assert_eq!(ua.and_then(|u| u.to_str().ok()), Some("fetch-demo/1.0"));
+//!     // Decode typed headers from the incoming request, distinguishing malformed
+//!     // headers from absent ones.
+//!     let bearer = Authorization::<Bearer>::view(&request)
+//!         .expect("decode Authorization header")
+//!         .expect("missing Authorization header");
+//!     let ua = UserAgent::view(&request)
+//!         .expect("decode User-Agent header")
+//!         .expect("missing User-Agent header");
+//!     assert_eq!(bearer.token(), b"t0ken");
+//!     assert_eq!(
+//!         ua.to_str().expect("decode User-Agent text"),
+//!         "fetch-demo/1.0"
+//!     );
 //!
 //!     let mut response = HttpResponseBuilder::new_fake().status(StatusCode::CREATED);
 //!     if let Some(headers) = response.headers_mut() {
 //!         let mut first = SetCookieOwned::new();
 //!         first
-//!             .push_str("session=abc; Path=/; HttpOnly")
+//!             .push_str("session=abc; Path=/; HttpOnly; Secure")
 //!             .expect("valid cookie");
 //!         let mut second = SetCookieOwned::new();
 //!         second.push_str("theme=dark; Path=/").expect("valid cookie");
@@ -426,18 +437,22 @@
 //!     SetCookie::view(&response)?.expect("cookies").iter().count(),
 //!     2
 //! );
-//!
-//! // Malformed wire values report `http_headers::DecodeError`.
-//! let mut invalid = http::HeaderMap::new();
-//! invalid.insert(
-//!     http::header::ETAG,
-//!     http::HeaderValue::from_static("unquoted"),
-//! );
-//! assert!(ETag::view(&invalid).is_err());
 //! # Ok(())
 //! # }
 //! # #[cfg(not(feature = "test-util"))]
 //! # fn main() {}
+//! ```
+//!
+//! Malformed header values return `http_headers::DecodeError`:
+//!
+//! ```rust
+//! use http::header::ETAG;
+//! use http::{HeaderMap, HeaderValue};
+//! use http_headers::headers::ETag;
+//!
+//! let mut invalid = HeaderMap::new();
+//! invalid.insert(ETAG, HeaderValue::from_static("unquoted"));
+//! assert!(ETag::view(&invalid).is_err());
 //! ```
 //!
 //! # URL Handling

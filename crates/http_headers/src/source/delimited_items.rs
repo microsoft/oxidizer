@@ -231,6 +231,13 @@ impl<'a> Iterator for DelimitedItems<'a> {
             return (1, Some(1));
         }
 
+        // Byte-derived upper bound (synchronized with
+        // `FieldLinesIter::remaining_delimited_upper_bound`):
+        // - When `skip_empty` is true (comma lists), each nonempty item needs
+        //   at least one byte plus a separator before the next item, giving at
+        //   most `ceil(remaining / 2)` items.
+        // - When `skip_empty` is false (semicolon lists), each separator can
+        //   yield an empty item plus one trailing item, giving `remaining + 1`.
         let current_upper = match self.current {
             Some(bytes) => {
                 let remaining = bytes.len().saturating_sub(self.position);
@@ -248,6 +255,13 @@ impl<'a> Iterator for DelimitedItems<'a> {
                 .and_then(|rest| current.checked_add(rest))
         });
 
+        // Custom-source item-budget upper bound:
+        // The iterator yields `Result` items, so `Err` results count toward
+        // `size_hint`. Each remaining physical line — including a partially
+        // consumed `self.current` line — can yield one `UnterminatedQuote`
+        // error, and a terminal `SourceLimitExceeded` error can follow the
+        // `MAX_CUSTOM_LIST_ITEMS` successful-item budget. Adding all remaining
+        // physical lines covers both error cases without undercounting.
         let limit_upper = if self.limited {
             self.values.size_hint().1.and_then(|rest_lines| {
                 let remaining_lines = rest_lines.checked_add(usize::from(self.current.is_some()))?;

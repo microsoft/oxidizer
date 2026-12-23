@@ -222,20 +222,26 @@ pub(super) unsafe fn scan_token_list(bytes: &[u8], empty: EmptyMembers) -> Token
 ///
 /// # Safety
 ///
-/// The processor must support NEON, `bytes.len()` must be at least `WIDTH` and
-/// at most twice it, and `TWO` must say whether the line runs past the first
-/// vector, because both vectors are loaded whole.
+/// Memory safety requires NEON support and `bytes.len() >= WIDTH`, so the head
+/// load at offset `0` and the tail load at `bytes.len() - WIDTH` each cover a
+/// full `WIDTH`-byte vector inside `bytes`.
+///
+/// Folding correctness additionally requires `bytes.len() == WIDTH` when
+/// `TWO == false`, and `WIDTH < bytes.len() <= 2 * WIDTH` when `TWO == true`,
+/// so the selected branch folds every byte of the line exactly once.
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn scan_short_token_list<const TWO: bool>(bytes: &[u8], empty: EmptyMembers) -> TokenListScan {
     let last = bytes.len() - WIDTH;
     let head = bytes.as_ptr();
     let tail = bytes.as_ptr().wrapping_add(last);
-    // SAFETY: the caller guarantees a whole vector at offset zero.
+    // SAFETY: `bytes.len() >= WIDTH` guarantees 16 readable bytes at offset 0.
     let first = unsafe { vld1q_u8(head) };
-    // SAFETY: the caller guarantees a whole vector at `last`.
+    // SAFETY: `bytes.len() >= WIDTH` guarantees `last + WIDTH == bytes.len()`, so 16 bytes are readable at `last`.
     let final_value = unsafe { vld1q_u8(tail) };
     let (first_tokens, first_ows, first_commas) = list_masks(first);
     let mut state = ListScan::new();
+    // `TWO == true` covers `WIDTH < len <= 2 * WIDTH` by joining the overlapping
+    // head and tail masks; `TWO == false` covers `len == WIDTH` with `first` alone.
     let folded = if TWO {
         let (last_tokens, last_ows, last_commas) = list_masks(final_value);
         let lanes = u32::try_from(last).unwrap_or(WIDTH_LANES);
@@ -414,6 +420,9 @@ fn simple_uri_accept_mask(value: uint8x16_t) -> uint8x16_t {
 fn first_match_lane(mask: uint8x16_t) -> Option<usize> {
     #[cfg(target_endian = "little")]
     {
+        // Each all-ones predicate byte becomes one nibble in lane order, so four
+        // packed bits separate consecutive source bytes. Scale `trailing_zeros`
+        // back from a bit position to the corresponding input lane.
         let narrowed = vshrn_n_u16::<4>(vreinterpretq_u16_u8(mask));
         let nibbles = vget_lane_u64::<0>(vreinterpret_u64_u8(narrowed));
         (nibbles != 0).then(|| (nibbles.trailing_zeros() >> 2) as usize)
@@ -441,8 +450,12 @@ fn movemask(mask: uint8x16_t) -> u32 {
     low | (high << 8)
 }
 
-/// Packs four 16-lane masks into four 16-bit bit masks via three pairwise adds
-/// instead of eight horizontal `vaddv_u8` instructions.
+/// Packs four 16-lane masks into four 16-bit bit masks.
+///
+/// On little-endian targets, combines all four masks in three pairwise-reduction
+/// stages (four `vpaddq_u8` operations total) instead of eight horizontal
+/// `vaddv_u8` instructions. Non-little-endian targets pack each mask separately
+/// with [`movemask`].
 #[target_feature(enable = "neon")]
 fn movemask4(m0: uint8x16_t, m1: uint8x16_t, m2: uint8x16_t, m3: uint8x16_t) -> (u32, u32, u32, u32) {
     #[cfg(target_endian = "little")]
@@ -530,13 +543,16 @@ mod tests {
     use crate::test_support::lane_bytes;
 
     #[test]
-    fn token_low_nibble_table_matches_scalar_tchar() {
-        let table = super::token_low_nibble_table();
+    fn token_classifier_matches_scalar_for_every_byte() {
+        if !arch::is_aarch64_feature_detected!("neon") {
+            return;
+        }
+        let mut block = [b'a'; WIDTH];
         for byte in 0..=u8::MAX {
-            let low = (byte & 0x0f) as usize;
-            let high = byte >> 4;
-            let lut_accepts = high < 8 && (table[low] & (1_u8 << high)) != 0;
-            assert_eq!(lut_accepts, crate::scalar::is_token(&[byte]), "byte {byte:#04x}");
+            block[0] = byte;
+            // SAFETY: runtime detection above establishes NEON support.
+            let accepted = unsafe { is_token(&block) };
+            assert_eq!(accepted, crate::scalar::is_token(&block), "byte {byte:#04x}");
         }
     }
 
@@ -660,10 +676,10 @@ mod tests {
                 // SAFETY: runtime detection above establishes NEON support.
                 let found_either = unsafe { find_either(left, first, second) };
                 assert_eq!(found_either, crate::scalar::find_either(left, first, second));
-                if let Some(window) = left.get(..crate::range::WINDOW).and_then(|slice| slice.try_into().ok()) {
+                if let Some(window) = left.get(..WINDOW).and_then(|slice| slice.try_into().ok()) {
                     // SAFETY: runtime detection above establishes NEON support.
                     let masks = unsafe { range_masks(window) };
-                    assert_eq!(masks, crate::range::RangeMasks::scalar(window));
+                    assert_eq!(masks, RangeMasks::scalar(window));
                 }
                 // SAFETY: runtime detection above establishes NEON support.
                 let base64 = unsafe { all_base64_alphabet(left) };

@@ -1,9 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use super::super::shared::WireBuf;
 use super::quality::QualityView;
 use super::shared::ListValues;
+use crate::headers::shared::WireBuf;
 use crate::source::{MAX_CUSTOM_FIELD_BYTES, MAX_CUSTOM_LIST_ITEMS};
 use crate::{DecodeError, DecodeErrorKind, FieldName, validate};
 

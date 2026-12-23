@@ -10,6 +10,7 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 
 use super::ExtensionValue;
+use crate::headers::shared::WireBuf;
 use crate::sink::{
     EncodedValues, FieldEncodeOutput, FieldEncoder, FieldSensitivity, FieldSink, FieldValueWriter, InsertError, InsertErrorKind,
 };
@@ -461,6 +462,8 @@ impl Field for CacheControl {
     where
         S: FieldSink + ?Sized,
     {
+        // Fast path: when a single validated line already matches the exact bytes
+        // `encoded_value` would emit, reuse the original `FieldValue` without rebuilding.
         if value.values.len() == 1 && is_canonical_unquoted_comma_list(value.values[0].as_bytes()) {
             let single = value.values.pop().expect("length was checked to be 1");
             return sink.set_values(Self::name(), EncodedValues::single(single));
@@ -470,6 +473,14 @@ impl Field for CacheControl {
     }
 }
 
+/// Byte-equivalence guard for [`CacheControl::insert`]'s single-line fast path.
+///
+/// The input has already passed Cache-Control directive validation. Returning
+/// `true` certifies that passing this single line through `encoded_value`
+/// (`normalized_comma_value_impl`, which drops empty directives and joins
+/// remaining directives with `", "`) would reproduce the exact original bytes.
+/// Returning `false` (for quotes or non-canonical comma spacing) safely selects
+/// the quote-aware normalized fallback rather than rejecting the value as invalid.
 fn is_canonical_unquoted_comma_list(bytes: &[u8]) -> bool {
     if bytes.is_empty() || matches!(bytes[0], b' ' | b'\t' | b',') || matches!(bytes[bytes.len() - 1], b' ' | b'\t' | b',') {
         return false;
@@ -722,6 +733,9 @@ impl CacheControlBuilder {
 
     /// Adds an extension directive carrying a token or quoted-string value.
     ///
+    /// The value is used as HTTP wire syntax: tokens can be passed directly,
+    /// while quoted strings must include surrounding quotes and necessary escapes.
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -729,10 +743,15 @@ impl CacheControlBuilder {
     ///
     /// let cc = CacheControlOwned::builder()
     ///     .extension_value("x-tier", "gold")
+    ///     .extension_value("x-label", "\"needs quotes\"")
     ///     .build()?;
+    /// let values: Vec<_> = cc.directives().map(|dir| dir.value()).collect();
     /// assert_eq!(
-    ///     cc.directives().next().and_then(|dir| dir.value()),
-    ///     Some(b"gold".as_slice())
+    ///     values,
+    ///     [
+    ///         Some(b"gold".as_slice()),
+    ///         Some(b"\"needs quotes\"".as_slice())
+    ///     ]
     /// );
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
@@ -765,14 +784,13 @@ impl CacheControlBuilder {
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub fn build(self) -> Result<CacheControlOwned, DecodeError> {
-        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "An empty builder still produces an empty wire value, which CacheControlOwned::try_from rejects with the identical InvalidSyntax error")]
         if self.directives.is_empty() {
             return Err(DecodeError::new(&FieldName::CacheControl, DecodeErrorKind::InvalidSyntax));
         }
         self.directives.iter().try_for_each(BuilderDirective::validate)?;
         let directives = self.directives;
         let capacity = builder_wire_len(directives.iter().map(BuilderDirective::wire_len), directives.len())?;
-        let mut wire = super::shared::WireBuf::with_capacity(capacity);
+        let mut wire = WireBuf::with_capacity(capacity);
         let mut summary = CacheSummary::default();
         for (index, directive) in directives.into_iter().enumerate() {
             if index != 0 {
@@ -821,7 +839,8 @@ impl FieldEncoder for CacheControlBuilder {
             .iter()
             .try_for_each(BuilderDirective::validate)
             .map_err(|_invalid| InsertError::new(InsertErrorKind::InvalidValue))?;
-        let length = self.directives.iter().map(BuilderDirective::wire_len).sum::<usize>() + self.directives.len().saturating_sub(1) * 2;
+        let length = builder_wire_len(self.directives.iter().map(BuilderDirective::wire_len), self.directives.len())
+            .map_err(|_invalid| InsertError::new(InsertErrorKind::InvalidValue))?;
         let mut writer = output.begin_value(length, FieldSensitivity::NonSensitive)?;
         for (index, directive) in self.directives.into_iter().enumerate() {
             if index != 0 {
@@ -896,7 +915,7 @@ impl BuilderDirective {
         }
     }
 
-    fn write_to(self, wire: &mut super::shared::WireBuf) {
+    fn write_to(self, wire: &mut WireBuf) {
         match self {
             Self::Static(value) => wire.push_str(value),
             Self::Extension { name, value } => {
@@ -916,6 +935,10 @@ impl BuilderDirective {
 
 #[inline]
 fn builder_wire_len(lengths: impl IntoIterator<Item = usize>, directive_count: usize) -> Result<usize, DecodeError> {
+    #[cfg(test)]
+    if tests::FAIL_BUILDER_WIRE_LEN.replace(false) {
+        return Err(cache_size_error());
+    }
     let content_len = lengths
         .into_iter()
         .try_fold(0_usize, usize::checked_add)
@@ -1407,7 +1430,11 @@ mod tests {
         }
     }
 
-    use crate::sink::{EncodedValues, FieldSink};
+    std::thread_local! {
+        pub(super) static FAIL_BUILDER_WIRE_LEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    use crate::sink::{EncodedValues, FieldSink, InsertError, InsertErrorKind};
     use crate::source::FieldSource;
     use crate::{DecodeErrorKind, FieldName, FieldValue, TestSink};
 
@@ -1448,6 +1475,22 @@ mod tests {
         assert!(builder_wire_len([usize::MAX, 1], 2).is_err());
         assert!(builder_wire_len([0], usize::MAX).is_err());
         assert!(builder_wire_len([usize::MAX], 2).is_err());
+
+        FAIL_BUILDER_WIRE_LEN.set(true);
+        assert_eq!(
+            CacheControlOwned::builder().public().build().unwrap_err().kind(),
+            DecodeErrorKind::InvalidNumber
+        );
+        assert!(!FAIL_BUILDER_WIRE_LEN.replace(false));
+
+        let mut table = TestSink::new();
+        FAIL_BUILDER_WIRE_LEN.set(true);
+        assert_eq!(
+            table.set_encoded(&FieldName::CacheControl, CacheControlOwned::builder().public()),
+            Err(InsertError::new(InsertErrorKind::InvalidValue))
+        );
+        assert!(!FAIL_BUILDER_WIRE_LEN.replace(false));
+        assert!(table.lines(&FieldName::CacheControl).is_none());
     }
 
     #[test]

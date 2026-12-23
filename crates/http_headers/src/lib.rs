@@ -258,15 +258,27 @@
 //!
 //! The `serde` cargo feature implements Serde serialization and deserialization for every owned header
 //! struct, [`FieldName`], [`FieldValue`], and [`sink::EncodedValues`].
-//! Headers serialize as an ordered sequence of physical field values and
-//! deserialize through relaxed validation, which includes strict syntax and
-//! the documented interoperability deviations. Typed header deserialization
-//! enforces the custom-source decode budgets (64 KiB total bytes, 128 lines,
-//! and 1,024 list items), so owned values within those limits round-trip
-//! losslessly while larger values constructed directly or decoded from
-//! `http::HeaderMap` serialize cleanly and fail deserialization with
-//! [`DecodeErrorKind::SourceLimitExceeded`]. Raw [`FieldValue`] and
-//! [`sink::EncodedValues`] are exempt from those budgets:
+//! Typed headers serialize as the ordered sequence of field values produced by
+//! their encoder and deserialize through relaxed validation, which includes
+//! strict syntax and the documented interoperability deviations. Typed header
+//! deserialization enforces the custom-source decode budgets (64 KiB total
+//! bytes, 128 lines, and 1,024 list items). Owned values whose emitted
+//! field-value sequence satisfies both the applicable per-header field-line
+//! syntax and those decode budgets round-trip losslessly to their canonical
+//! owned representation, while larger values constructed directly or decoded
+//! from `http::HeaderMap` serialize cleanly and fail deserialization with a
+//! Serde deserializer error reporting that the source limit was exceeded
+//! (rather than returning [`DecodeError`] / [`DecodeErrorKind::SourceLimitExceeded`]
+//! directly).
+//!
+//! Preservation of original wire bytes, repeated line boundaries, and
+//! sensitivity markers is type-specific: types such as `SetCookieOwned` retain
+//! repeated line boundaries, whereas normalizing types such as
+//! `SecWebSocketVersionOwned` emit a single canonical line and discard the
+//! original ordering, repetition, surrounding whitespace, and sensitivity.
+//! Callers that need exact physical lines and sensitivity markers should
+//! serialize raw [`FieldValue`] or [`sink::EncodedValues`], which are also
+//! exempt from the typed-header decode budgets:
 //!
 //! ```rust
 //! # #[cfg(all(feature = "serde", feature = "headers-all"))]
@@ -283,7 +295,7 @@
 //! # fn main() {}
 //! ```
 //!
-//! Repeated lines retain their boundaries:
+//! For headers that store individual lines, such as `SetCookieOwned`, repeated lines retain their boundaries:
 //!
 //! ```rust
 //! # #[cfg(all(feature = "serde", feature = "headers-all"))]

@@ -114,6 +114,12 @@ impl From<ContentLengthOwned> for u64 {
 impl FromStr for ContentLengthOwned {
     type Err = DecodeError;
 
+    /// Parses a single unsigned decimal octet count with optional surrounding spaces or tabs.
+    ///
+    /// Unlike the [`ContentLength`] descriptor, this parses only one count and rejects
+    /// comma-separated lists even when all counts agree. Use [`ContentLength`] when decoding
+    /// complete field values that may contain repeated field lines or agreeing comma-separated
+    /// duplicates.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         parse_decimal_ows(value.as_bytes())
             .map(Self)

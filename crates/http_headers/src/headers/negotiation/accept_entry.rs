@@ -6,6 +6,7 @@ use super::negotiation_members::{append_weight, checked_len, weight_len};
 use super::negotiation_parameter::{NegotiationParameter, NegotiationParameters, ParameterSource};
 use super::quality::QualityView;
 use super::shared::{QuotedItems, invalid_syntax};
+use crate::headers::shared::WireBuf;
 use crate::{DecodeError, FieldName, validate};
 
 /// One validated Accept preference with retained semantic components.
@@ -14,6 +15,13 @@ use crate::{DecodeError, FieldName, validate};
 /// retained region; each fresh iteration or lookup can traverse it again.
 /// Media parameters precede `q`, and extensions follow it. Missing `q` means
 /// effective quality one, but remains distinguishable from explicit `q=1`.
+///
+/// Equality and hashing compare the retained media range, optional explicit
+/// quality, ordered media parameters, and ordered extensions regardless of
+/// whether the entry was decoded from wire bytes or built via
+/// [`AcceptEntry::new`]. Parameter order and duplicates are significant, media
+/// parameters and extensions are compared separately, and an omitted `q`
+/// parameter does not equal an explicit `q=1`.
 ///
 /// # Examples
 ///
@@ -187,7 +195,7 @@ impl<'a> AcceptEntry<'a> {
         )
     }
 
-    pub(super) fn append_to(&self, bytes: &mut super::super::shared::WireBuf) {
+    pub(super) fn append_to(&self, bytes: &mut WireBuf) {
         bytes.push_str(self.range.type_().as_str());
         bytes.push(b'/');
         bytes.push_str(self.range.subtype().as_str());

@@ -408,7 +408,7 @@ macro_rules! entity_tag_list_header {
                         .ok_or_else(|| $crate::headers::invalid_syntax($constant).at_value(0))?;
                     let mut value_index = 1;
                     for value in lines {
-                        state = validate_tag_line_outlined_with(value.as_bytes(), state, mode)
+                        state = validate_tag_line_outlined_with(value.as_bytes(), state.next_line(), mode)
                             .ok_or_else(|| $crate::headers::invalid_syntax($constant).at_value(value_index))?;
                         value_index += 1;
                     }
@@ -434,14 +434,14 @@ macro_rules! entity_tag_list_header {
                     lines: impl Iterator<Item = (FieldValueRef<'a>, FieldValue)>,
                     mode: crate::DecodeMode,
                 ) -> Result<$owned, DecodeError> {
-                    let mut state = validate_tag_line_with(second.as_bytes(), state, mode)
+                    let mut state = validate_tag_line_with(second.as_bytes(), state.next_line(), mode)
                         .ok_or_else(|| $crate::headers::invalid_syntax($constant).at_value(1))?;
                     let mut storage = Vec::with_capacity(lines.size_hint().0.saturating_add(2));
                     storage.push(first);
                     storage.push(second_owned);
                     let mut value_index = 2;
                     for (value, owned) in lines {
-                        state = validate_tag_line_with(value.as_bytes(), state, mode)
+                        state = validate_tag_line_with(value.as_bytes(), state.next_line(), mode)
                             .ok_or_else(|| $crate::headers::invalid_syntax($constant).at_value(value_index))?;
                         storage.push(owned);
                         value_index += 1;
@@ -607,19 +607,24 @@ macro_rules! date_header {
         impl $owned {
             /// Constructs a canonical IMF-fixdate value.
             ///
-            /// Subsecond precision is omitted on the wire.
+            /// Fractional seconds are discarded in both the wire value and the
+            /// [`SystemTime`] returned by [`Self::date`].
             ///
             /// # Errors
             ///
-            /// Returns an error when the date cannot be represented by `httpdate`.
+            /// Returns an error when `date` is before the Unix epoch
+            /// (`1970-01-01 00:00:00 UTC`) or its whole-second value is after
+            /// `9999-12-31 23:59:59 UTC`.
             /// # Examples
             ///
             /// ```
+            /// use std::time::{Duration, UNIX_EPOCH};
+            ///
             /// use http_headers::headers::IfModifiedSinceOwned;
             ///
-            /// let instant = std::time::UNIX_EPOCH + std::time::Duration::from_secs(783_459_811);
-            /// let value = IfModifiedSinceOwned::new(instant)?;
-            /// assert_eq!(value.date(), instant);
+            /// let whole = UNIX_EPOCH + Duration::from_secs(783_459_811);
+            /// let value = IfModifiedSinceOwned::new(whole + Duration::from_millis(500))?;
+            /// assert_eq!(value.date(), whole);
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
             pub fn new(date: SystemTime) -> Result<Self, DecodeError> {
@@ -930,6 +935,12 @@ impl TagListState {
     /// Set once the field has seen a list delimiter comma.
     const COMMA: u8 = 0b100;
 
+    /// Records the implicit comma between repeated physical field lines (RFC 9110 section 5.2).
+    #[inline]
+    pub(super) const fn next_line(self) -> Self {
+        Self(self.0 | Self::COMMA)
+    }
+
     /// Returns whether the field is the wildcard form, rejecting an empty list.
     pub(super) fn finish(self, name: &'static FieldName) -> Result<bool, DecodeError> {
         if self.0 & (Self::WILDCARD | Self::TAGGED) == 0 {
@@ -1183,7 +1194,7 @@ fn parse_short_decimal(value: &str, max_digits: usize) -> Option<u16> {
         if digit >= 10 {
             return None;
         }
-        acc = acc * 10 + u16::from(digit);
+        acc = acc.checked_mul(10)?.checked_add(u16::from(digit))?;
     }
     Some(acc)
 }
@@ -1344,8 +1355,10 @@ pub(super) fn format_http_date(name: &'static FieldName, date: SystemTime) -> Re
     let y = yoe + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let day = u16::try_from(doy - (153 * mp + 2) / 5 + 1).expect("day is in 1..=31");
-    let month = usize::try_from(if mp < 10 { mp + 3 } else { mp - 9 }).expect("month is in 1..=12");
+    let day = u16::try_from(doy - (153 * mp + 2) / 5 + 1)
+        .expect("subtracting the March-shifted month start from doy yields a 0..=30 offset, so adding 1 stays in 1..=31");
+    let month = usize::try_from(if mp < 10 { mp + 3 } else { mp - 9 })
+        .expect("mp is the 0..=11 March-shifted month offset, so converting to a calendar month stays in 1..=12");
     let year = u16::try_from(y + u64::from(month <= 2)).expect("MAX_HTTP_DATE_SECONDS bounds year to <= 9999");
 
     let hour = u16::try_from(time_of_day / 3_600).expect("hour is in 0..=23");
@@ -1531,30 +1544,99 @@ mod tests {
     }
 
     #[test]
-    fn tag_validation_state_retains_empty_tags_and_rejects_star_suffixes() {
+    fn decoded_tag_lists_preserve_empty_tags_weakness_and_reject_malformed_wildcards() {
         for (wire, expected) in [
-            (b"\"\"".as_slice(), super::TagListState::TAGGED),
-            (b"W/\"\"", super::TagListState::TAGGED),
-            (b"\"a\"", super::TagListState::TAGGED),
-            (b"\"a\",W/\"\"", super::TagListState::TAGGED | super::TagListState::COMMA),
+            ("\"\"", [(&b""[..], false)].as_slice()),
+            ("W/\"\"", [(&b""[..], true)].as_slice()),
+            ("\"a\"", [(&b"a"[..], false)].as_slice()),
+            ("\"a\",W/\"\"", [(&b"a"[..], false), (&b""[..], true)].as_slice()),
         ] {
-            let state = super::validate_tag_line_with(wire, super::TagListState::EMPTY, crate::DecodeMode::Strict).unwrap();
-            assert_eq!(state.0, expected, "{wire:?}");
+            let source = Source {
+                name: &FieldName::IfMatch,
+                values: vec![FieldValue::from_static(wire)],
+            };
+            let view = IfMatch::view(&source).unwrap().unwrap();
+            assert!(!view.is_wildcard(), "{wire}");
+            let projected_view: Vec<_> = view.tags().map(|tag| (tag.opaque_tag(), tag.is_weak())).collect();
+            assert_eq!(projected_view, expected, "{wire}");
+
+            let owned = IfMatch::owned(&source).unwrap().unwrap();
+            assert!(!owned.is_wildcard(), "{wire}");
+            let projected_owned: Vec<_> = owned.tags().map(|tag| (tag.opaque_tag(), tag.is_weak())).collect();
+            assert_eq!(projected_owned, expected, "{wire}");
         }
-        for wire in [
-            b"*x".as_slice(),
-            b"\" \"",
-            b"W/\" \"",
-            b"\"a\"x",
-            b"*\"a\"",
-            b"*,",
-            b",*",
-            b"*, ",
-            b", *",
+        for wire in ["*x", "\" \"", "W/\" \"", "\"a\"x", "*\"a\"", "*,", ",*", "*, ", ", *"] {
+            let source = Source {
+                name: &FieldName::IfMatch,
+                values: vec![FieldValue::from_static(wire)],
+            };
+            assert_eq!(IfMatch::view(&source).unwrap_err().kind(), DecodeErrorKind::InvalidSyntax, "{wire}");
+            assert_eq!(
+                IfMatch::owned(&source).unwrap_err().kind(),
+                DecodeErrorKind::InvalidSyntax,
+                "{wire}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_field_lines_reject_split_wildcards_while_preserving_empty_tag_members() {
+        for lines in [
+            ["", "*"].as_slice(),
+            ["*", ""].as_slice(),
+            [" \t", "*"].as_slice(),
+            ["*", " \t"].as_slice(),
+            ["*", "*"].as_slice(),
+            ["\"a\"", "", "*"].as_slice(),
         ] {
-            assert!(
-                super::validate_tag_line_with(wire, super::TagListState::EMPTY, crate::DecodeMode::Strict).is_none(),
-                "{wire:?}"
+            let if_match = Source {
+                name: &FieldName::IfMatch,
+                values: lines.iter().map(|line| FieldValue::from_static(line)).collect(),
+            };
+            assert_eq!(
+                IfMatch::view(&if_match).unwrap_err().kind(),
+                DecodeErrorKind::InvalidSyntax,
+                "If-Match view {lines:?}"
+            );
+            assert_eq!(
+                IfMatch::owned(&if_match).unwrap_err().kind(),
+                DecodeErrorKind::InvalidSyntax,
+                "If-Match owned {lines:?}"
+            );
+
+            let if_none_match = Source {
+                name: &FieldName::IfNoneMatch,
+                values: lines.iter().map(|line| FieldValue::from_static(line)).collect(),
+            };
+            assert_eq!(
+                IfNoneMatch::view(&if_none_match).unwrap_err().kind(),
+                DecodeErrorKind::InvalidSyntax,
+                "If-None-Match view {lines:?}"
+            );
+            assert_eq!(
+                IfNoneMatch::owned(&if_none_match).unwrap_err().kind(),
+                DecodeErrorKind::InvalidSyntax,
+                "If-None-Match owned {lines:?}"
+            );
+        }
+
+        // Ordinary entity-tag lists still accept empty physical field lines alongside tags.
+        for lines in [
+            ["", "\"a\""].as_slice(),
+            ["\"a\"", ""].as_slice(),
+            ["\"a\"", "", "W/\"b\""].as_slice(),
+        ] {
+            let source = Source {
+                name: &FieldName::IfNoneMatch,
+                values: lines.iter().map(|line| FieldValue::from_static(line)).collect(),
+            };
+            let view = IfNoneMatch::view(&source).unwrap().unwrap();
+            let owned = IfNoneMatch::owned(&source).unwrap().unwrap();
+            assert!(!view.is_wildcard());
+            assert!(!owned.is_wildcard());
+            assert_eq!(
+                view.tags().map(super::ConditionalTagView::opaque_tag).collect::<Vec<_>>(),
+                owned.tags().map(super::ConditionalTagView::opaque_tag).collect::<Vec<_>>()
             );
         }
     }
@@ -2160,6 +2242,10 @@ mod tests {
             assert!(parse_relaxed_http_date(wire).is_none(), "{wire}");
         }
         assert_eq!(parse_short_decimal("42", 2), Some(42));
+        assert_eq!(parse_short_decimal("65535", 5), Some(u16::MAX));
+        assert_eq!(parse_short_decimal("65536", 5), None);
+        assert_eq!(parse_short_decimal("65540", 5), None);
+        assert_eq!(parse_short_decimal("99999", 5), None);
         assert_eq!(parse_short_decimal("", 2), None);
         assert_eq!(parse_short_decimal("123", 2), None);
         assert_eq!(parse_short_decimal("x", 2), None);
@@ -2186,5 +2272,45 @@ mod tests {
         assert_eq!(sink.values.len(), 1);
         sink.remove_values(&FieldName::LastModified);
         assert!(sink.values.is_empty());
+    }
+
+    #[test]
+    fn http_date_formatter_matches_httpdate_at_calendar_boundaries() {
+        for seconds in [
+            0,
+            86_399,
+            86_400,
+            2_678_399,
+            5_097_599,
+            7_775_999,
+            10_367_999,
+            13_046_399,
+            15_638_399,
+            18_316_799,
+            20_995_199,
+            23_587_199,
+            26_265_599,
+            28_857_599,
+            31_535_999,
+            946_684_800,
+            951_782_400,
+            4_107_542_400,
+            13_574_649_600,
+            253_402_300_799,
+        ] {
+            let date = UNIX_EPOCH + Duration::from_secs(seconds);
+            let constructed = LastModifiedOwned::new(date).unwrap();
+            assert_eq!(
+                constructed.as_field_value().as_bytes(),
+                httpdate::fmt_http_date(date).as_bytes(),
+                "seconds={seconds}"
+            );
+            assert_eq!(constructed.date(), date);
+        }
+        for day in 0..7 {
+            let date = UNIX_EPOCH + Duration::from_secs(day * 86_400 + 12_345);
+            let constructed = LastModifiedOwned::new(date).unwrap();
+            assert_eq!(constructed.as_field_value().as_bytes(), httpdate::fmt_http_date(date).as_bytes());
+        }
     }
 }

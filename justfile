@@ -19,7 +19,10 @@ import '.anvil/anvil.just'
 [arg("package", long, pattern='(?:compressors|fetch|http_headers|http_headers_simd)')]
 [script("pwsh", "-NoProfile")]
 test-feature-regressions package: anvil-tool-rustc-validate-prereqs
+    #Requires -Version 7.4
+    Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $true
     $runs = switch ('{{ package }}') {
         'compressors' {
             @(
@@ -49,17 +52,31 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
             )
         }
         'http_headers' {
-            $testArgs += @('--features', 'serde,headers-range', '--test', 'feature_boundaries', '--test', 'field_lines_iteration', '--test', 'range_invariants')
-            $requiredTests = @(
-                'core_types_work_without_any_header_family_features: test',
-                'core_types_round_trip_through_serde_without_http: test',
-                'range_family_round_trips_at_runtime: test'
+            @(
+                @{
+                    ExtraArgs = @('--features', 'serde', '--test', 'feature_boundaries')
+                    RequiredTests = @(
+                        'core_types_round_trip_through_serde_without_http: test'
+                    )
+                },
+                @{
+                    ExtraArgs = @('--features', 'serde,headers-range', '--test', 'feature_boundaries', '--test', 'field_lines_iteration', '--test', 'range_invariants')
+                    RequiredTests = @(
+                        'core_types_work_without_any_header_family_features: test',
+                        'core_types_round_trip_through_serde_without_http: test',
+                        'range_family_round_trips_at_runtime: test'
+                    )
+                }
             )
         }
         'http_headers_simd' {
-            $testArgs += @('--features', 'test-util', '--test', 'test_util', '--test', 'scanner_boundaries', '--test', 'vector_lane_boundaries')
-            $requiredTests = @(
-                'test_util_exports_backend_queries_and_thresholds: test'
+            @(
+                @{
+                    ExtraArgs = @('--features', 'test-util', '--test', 'http_headers_simd_test_util', '--test', 'scanner_boundaries', '--test', 'vector_lane_boundaries')
+                    RequiredTests = @(
+                        'test_util_exports_backend_queries_and_thresholds: test'
+                    )
+                }
             )
         }
     }

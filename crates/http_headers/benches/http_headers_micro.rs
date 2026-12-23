@@ -1973,17 +1973,34 @@ uri_path_case!(
 
 // ── group: forced_uri_backends ──────────────────────────────────────────────
 //
-// The same input is sent directly to every compiled URI backend. Unsupported
-// backends return `None`, so the x86 and AArch64 scheduled runners together
-// produce a real count for SSE2, SSSE3, SSE4.2, and NEON without relying on
-// the dispatcher's choice for the host.
+// The same input is sent directly to every compiled URI backend supported by
+// the current host. Each backend is probed outside the measured region so
+// unavailable ISA backends (for example NEON on x86, SSE on AArch64, or a
+// missing x86 feature tier) are omitted instead of reporting a capability
+// check as a completed scan. Together, the x86 and AArch64 scheduled runners
+// cover SSE2, SSSE3, SSE4.2, and NEON without relying on the dispatcher's
+// choice for the host.
 
 fn uri_path_64() -> Vec<u8> {
     uri_path_of(64)
 }
 
+fn forced_uri_backend_available(scanner: fn(&[u8]) -> Option<bool>) -> bool {
+    let probe = uri_path_64();
+    scanner(&probe).is_some()
+}
+
+fn forced_uri_path_64_case(scanner: fn(&[u8]) -> Option<bool>) -> Option<usize> {
+    forced_uri_backend_available(scanner).then_some(64)
+}
+
+fn uri_path_of_case(length: usize) -> Vec<u8> {
+    black_box(uri_path_of(length))
+}
+
 fn forced_uri_answer(result: Option<bool>, length: usize) -> usize {
-    black_box(usize::from(result.unwrap_or(false)) + length)
+    let ok = result.expect("forced URI backend was probed available outside the measured region");
+    uri_path_answer(ok, length)
 }
 
 macro_rules! forced_uri_backend_case {
@@ -1993,10 +2010,10 @@ macro_rules! forced_uri_backend_case {
                 [<$name:upper>],
                 "forced_uri_backends",
                 $benchmark_name,
-                gungraun_setup = uri_path_64,
+                gungraun_setup = uri_path_of_case,
                 gungraun_teardown = drop_it,
             )]
-            #[bench::uri_path_64()]
+            #[benches::uri_path_64(iter = forced_uri_path_64_case($scanner))]
             fn $name(bytes: Vec<u8>) -> (usize, Vec<u8>) {
                 let answer = forced_uri_answer($scanner(&bytes), bytes.len());
                 (answer, bytes)
@@ -2815,16 +2832,51 @@ fn criterion_uri_scanning(criterion: &mut Criterion) {
 }
 
 fn criterion_forced_uri_backends(criterion: &mut Criterion) {
-    register_group!(
-        criterion,
-        "forced_uri_backends",
-        [
-            (URI_PATH_64_SSE2, "uri_path_64", uri_path_64, uri_path_64_sse2),
-            (URI_PATH_64_SSSE3, "uri_path_64", uri_path_64, uri_path_64_ssse3),
-            (URI_PATH_64_SSE42, "uri_path_64", uri_path_64, uri_path_64_sse42),
-            (URI_PATH_64_NEON, "uri_path_64", uri_path_64, uri_path_64_neon),
-        ]
-    );
+    struct ForcedUriBackend {
+        identity: metabench::BenchmarkIdentity,
+        scanner: fn(&[u8]) -> Option<bool>,
+        benchmark: fn(Vec<u8>) -> (usize, Vec<u8>),
+    }
+
+    let backends = [
+        ForcedUriBackend {
+            identity: URI_PATH_64_SSE2,
+            scanner: http_headers_simd::benchmarking::is_simple_uri_path_sse2,
+            benchmark: uri_path_64_sse2,
+        },
+        ForcedUriBackend {
+            identity: URI_PATH_64_SSSE3,
+            scanner: http_headers_simd::benchmarking::is_simple_uri_path_ssse3,
+            benchmark: uri_path_64_ssse3,
+        },
+        ForcedUriBackend {
+            identity: URI_PATH_64_SSE42,
+            scanner: http_headers_simd::benchmarking::is_simple_uri_path_sse42,
+            benchmark: uri_path_64_sse42,
+        },
+        ForcedUriBackend {
+            identity: URI_PATH_64_NEON,
+            scanner: http_headers_simd::benchmarking::is_simple_uri_path_neon,
+            benchmark: uri_path_64_neon,
+        },
+    ];
+    if !backends.iter().any(|backend| forced_uri_backend_available(backend.scanner)) {
+        return;
+    }
+    let mut group = criterion.benchmark_group("http_headers_micro/forced_uri_backends");
+    for backend in backends {
+        if !forced_uri_backend_available(backend.scanner) {
+            continue;
+        }
+        group.bench_with_input(
+            BenchmarkId::new(backend.identity.benchmark_name(), "uri_path_64_0"),
+            &(),
+            |bencher, &()| {
+                bencher.iter_batched(|| uri_path_of_case(64), backend.benchmark, BatchSize::SmallInput);
+            },
+        );
+    }
+    group.finish();
 }
 
 fn criterion_credential_scan(criterion: &mut Criterion) {

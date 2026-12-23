@@ -102,8 +102,9 @@ impl Context {
     ///
     /// ```rust
     /// use http::{HeaderMap, HeaderValue, header};
+    /// use http_headers::DecodeError;
     /// use http_headers::headers::{Authorization, Bearer, UserAgent};
-    /// use rest_over_grpc::handling::Context;
+    /// use rest_over_grpc::handling::{Code, Context, Status};
     ///
     /// let mut request = HeaderMap::new();
     /// request.insert(
@@ -113,20 +114,29 @@ impl Context {
     /// request.insert(header::USER_AGENT, HeaderValue::from_static("curl/8"));
     /// let cx = Context::new(request);
     ///
-    /// let bearer =
-    ///     Authorization::<Bearer>::view(cx.request_headers())?.expect("authorization present");
-    /// assert_eq!(bearer.token(), b"t0ken");
-    /// let ua = UserAgent::view(cx.request_headers())?.expect("user-agent present");
-    /// assert_eq!(ua.to_str()?, "curl/8");
+    /// // Map an absent required Authorization header to a handler error instead of panicking.
+    /// let bearer = Authorization::<Bearer>::view(cx.request_headers())?
+    ///     .ok_or_else(|| Status::new(Code::Unauthenticated, "missing bearer token"));
+    /// assert_eq!(bearer.as_ref().map(|b| b.token()), Ok(b"t0ken".as_slice()));
+    ///
+    /// // Accept an absent optional User-Agent header.
+    /// if let Some(ua) = UserAgent::view(cx.request_headers())? {
+    ///     assert_eq!(ua.to_str()?, "curl/8");
+    /// }
+    ///
+    /// let empty = Context::new(HeaderMap::new());
+    /// assert!(
+    ///     Authorization::<Bearer>::view(empty.request_headers())?
+    ///         .ok_or_else(|| Status::new(Code::Unauthenticated, "missing bearer token"))
+    ///         .is_err()
+    /// );
+    /// assert!(UserAgent::view(empty.request_headers())?.is_none());
     ///
     /// let mut bad = HeaderMap::new();
-    /// bad.insert(
-    ///     header::AUTHORIZATION,
-    ///     HeaderValue::from_static("Basic not-bearer"),
-    /// );
+    /// bad.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer !"));
     /// let bad_cx = Context::new(bad);
     /// assert!(Authorization::<Bearer>::view(bad_cx.request_headers()).is_err());
-    /// # Ok::<(), http_headers::DecodeError>(())
+    /// # Ok::<(), DecodeError>(())
     /// ```
     #[must_use]
     pub const fn request_headers(&self) -> &HeaderMap {
@@ -197,15 +207,17 @@ impl Context {
     /// encode typed response fields into `response_headers_mut()`:
     ///
     /// ```rust
+    /// # use std::error::Error;
+    /// use http::HeaderMap;
     /// use http_headers::headers::{
     ///     ETag, ETagOwned, Location, LocationOwned, SetCookie, SetCookieOwned,
     /// };
     /// use http_headers::sink::FieldSinkExt;
     /// use rest_over_grpc::handling::Context;
     ///
-    /// let mut cx = Context::new(http::HeaderMap::new());
+    /// let mut cx = Context::new(HeaderMap::new());
     /// let mut first = SetCookieOwned::new();
-    /// first.push_str("session=abc; Path=/; HttpOnly")?;
+    /// first.push_str("session=abc; Path=/; HttpOnly; Secure")?;
     /// let mut second = SetCookieOwned::new();
     /// second.push_str("theme=dark; Path=/")?;
     ///
@@ -234,7 +246,7 @@ impl Context {
     ///         .count(),
     ///     2
     /// );
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// # Ok::<(), Box<dyn Error>>(())
     /// ```
     pub fn response_headers_mut(&mut self) -> &mut HeaderMap {
         &mut self.response_headers

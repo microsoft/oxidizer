@@ -8,16 +8,29 @@ use http_headers::{FieldSensitivity, FieldValue, FieldValueRef, InvalidFieldValu
 
 #[test]
 fn to_str_borrows_utf8_in_each_owned_representation() {
-    for value in [
-        FieldValue::from_static("gzip"),
-        FieldValue::from_bytes("münich").unwrap(),
-        FieldValue::try_from("x".repeat(65)).unwrap(),
-        FieldValue::from_shared(Bytes::from_static(b"shared")).unwrap(),
-    ] {
+    fn assert_borrows_utf8(value: FieldValue, expected_bytes: &[u8]) {
         let value = value.with_sensitivity(FieldSensitivity::Sensitive);
         let text = value.to_str().unwrap();
-        assert_eq!(text.as_bytes(), value.as_bytes());
+        assert_eq!(text.as_bytes(), expected_bytes);
         assert_eq!(text.as_ptr(), value.as_bytes().as_ptr());
+        assert!(value.is_sensitive());
+    }
+
+    assert_borrows_utf8(FieldValue::from_static("gzip"), b"gzip");
+    assert_borrows_utf8(FieldValue::from_bytes("münich").unwrap(), "münich".as_bytes());
+    assert_borrows_utf8(FieldValue::try_from(String::from("owned")).unwrap(), b"owned");
+    assert_borrows_utf8(FieldValue::from_shared(Bytes::from_static(b"shared")).unwrap(), b"shared");
+
+    #[cfg(feature = "http")]
+    {
+        let retained_source = "münich-".repeat(16);
+        let header = http::HeaderValue::from_bytes(retained_source.as_bytes()).unwrap();
+        let header_ptr = header.as_bytes().as_ptr();
+        let value = FieldValue::from(&header).with_sensitivity(FieldSensitivity::Sensitive);
+        let text = value.to_str().unwrap();
+        assert_eq!(text, retained_source);
+        assert_eq!(text.as_ptr(), value.as_bytes().as_ptr());
+        assert_eq!(text.as_ptr(), header_ptr);
         assert!(value.is_sensitive());
     }
 }

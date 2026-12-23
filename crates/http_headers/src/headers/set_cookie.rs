@@ -7,7 +7,7 @@ use std::iter::FusedIterator;
 use std::str::FromStr;
 use std::{fmt, slice, vec};
 
-use super::shared::FieldLinesIter;
+use super::shared::{FieldLinesIter, short_type_name};
 use crate::sink::{FieldSink, InsertError, InsertErrorKind};
 use crate::source::{FieldLines, FieldSource};
 use crate::{DecodeError, Field, FieldName, FieldValue, FieldValueRef};
@@ -121,7 +121,9 @@ pub struct SetCookieIter<'a>(slice::Iter<'a, FieldValue>);
 
 impl fmt::Debug for SetCookieIter<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SetCookieIter").field("remaining", &self.0.len()).finish()
+        f.debug_struct(short_type_name(std::any::type_name::<Self>()))
+            .field("remaining", &self.0.len())
+            .finish()
     }
 }
 
@@ -137,12 +139,22 @@ impl<'a> Iterator for SetCookieIter<'a> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.0.size_hint()
     }
+
+    #[inline]
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        self.0.nth(n)
+    }
 }
 
 impl DoubleEndedIterator for SetCookieIter<'_> {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         self.0.next_back()
+    }
+
+    #[inline]
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        self.0.nth_back(n)
     }
 }
 
@@ -160,21 +172,32 @@ impl FusedIterator for SetCookieIter<'_> {}
 /// # Examples
 ///
 /// ```rust
-/// use http_headers::FieldSensitivity;
 /// use http_headers::headers::{SetCookieIterMut, SetCookieOwned};
+/// use http_headers::{FieldSensitivity, FieldValue};
 ///
 /// let mut cookies = SetCookieOwned::new();
 /// cookies.push_str("a=1")?;
-/// let mut iter: SetCookieIterMut<'_> = cookies.iter_mut();
-/// assert_eq!(iter.len(), 1);
-/// iter.for_each(|cookie| cookie.set_sensitivity(FieldSensitivity::Sensitive));
+/// {
+///     let mut iter: SetCookieIterMut<'_> = cookies.iter_mut();
+///     assert_eq!(iter.len(), 1);
+///     let replacement =
+///         FieldValue::from_static("a=2").with_sensitivity(FieldSensitivity::Sensitive);
+///     iter.for_each(|cookie| *cookie = replacement.clone());
+/// }
+/// assert_eq!(
+///     cookies.iter().next().map(FieldValue::as_bytes),
+///     Some(b"a=2".as_slice())
+/// );
+/// assert!(cookies.iter().next().is_some_and(FieldValue::is_sensitive));
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 pub struct SetCookieIterMut<'a>(slice::IterMut<'a, FieldValue>);
 
 impl fmt::Debug for SetCookieIterMut<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SetCookieIterMut").field("remaining", &self.0.len()).finish()
+        f.debug_struct(short_type_name(std::any::type_name::<Self>()))
+            .field("remaining", &self.0.len())
+            .finish()
     }
 }
 
@@ -190,12 +213,22 @@ impl<'a> Iterator for SetCookieIterMut<'a> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.0.size_hint()
     }
+
+    #[inline]
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        self.0.nth(n)
+    }
 }
 
 impl DoubleEndedIterator for SetCookieIterMut<'_> {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         self.0.next_back()
+    }
+
+    #[inline]
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        self.0.nth_back(n)
     }
 }
 
@@ -208,6 +241,11 @@ impl ExactSizeIterator for SetCookieIterMut<'_> {
 
 impl FusedIterator for SetCookieIterMut<'_> {}
 
+/// Backing iterator for [`SetCookieIntoIter`].
+///
+/// `One(None)` represents an empty iterator and `One(Some(_))` represents a
+/// single remaining value without heap allocation; both `next` and `next_back`
+/// consume that slot with `Option::take`, transitioning a singleton to empty.
 enum SetCookieIntoIterInner {
     One(Option<FieldValue>),
     Many(vec::IntoIter<FieldValue>),
@@ -235,7 +273,9 @@ pub struct SetCookieIntoIter(SetCookieIntoIterInner);
 
 impl fmt::Debug for SetCookieIntoIter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SetCookieIntoIter").field("remaining", &self.len()).finish()
+        f.debug_struct(short_type_name(std::any::type_name::<Self>()))
+            .field("remaining", &self.len())
+            .finish()
     }
 }
 
@@ -767,5 +807,65 @@ mod tests {
             Some(InsertError::new(InsertErrorKind::InvalidValue))
         );
         assert!(sink.lines(&FieldName::SetCookie).is_none());
+    }
+
+    #[test]
+    fn borrowed_iterators_support_indexed_skips_and_type_derived_debug_labels() {
+        let mut cookies = SetCookieOwned::new();
+        for raw in ["a=1", "b=2", "c=3", "d=4"] {
+            cookies.push_str(raw).unwrap();
+        }
+
+        let mut iter = cookies.iter();
+        assert_eq!(format!("{iter:?}"), "SetCookieIter { remaining: 4 }");
+        assert_eq!(iter.nth(1).unwrap().as_bytes(), b"b=2");
+        assert_eq!(iter.nth_back(1).unwrap().as_bytes(), b"c=3");
+        assert_eq!(iter.len(), 0);
+        assert!(iter.nth(1).is_none());
+        assert!(iter.nth_back(1).is_none());
+
+        let mut iter_mut = cookies.iter_mut();
+        assert_eq!(format!("{iter_mut:?}"), "SetCookieIterMut { remaining: 4 }");
+        *iter_mut.nth(1).unwrap() = FieldValue::from_static("b=updated");
+        *iter_mut.nth_back(1).unwrap() = FieldValue::from_static("c=updated");
+        assert_eq!(iter_mut.len(), 0);
+        assert!(iter_mut.nth(1).is_none());
+        assert!(iter_mut.nth_back(1).is_none());
+
+        let into_iter = cookies.into_iter();
+        assert_eq!(format!("{into_iter:?}"), "SetCookieIntoIter { remaining: 4 }");
+        assert_eq!(
+            into_iter.map(|value| value.as_bytes().to_vec()).collect::<Vec<_>>(),
+            [b"a=1".to_vec(), b"b=updated".to_vec(), b"c=updated".to_vec(), b"d=4".to_vec()]
+        );
+    }
+
+    #[test]
+    fn set_cookie_iterators_pin_auto_trait_guarantees() {
+        use std::panic::{RefUnwindSafe, UnwindSafe};
+
+        use super::{SetCookieIntoIter, SetCookieIter, SetCookieIterMut};
+
+        fn assert_send_sync_unpin<T: Send + Sync + Unpin>() {}
+        fn assert_unwind_safe<T: UnwindSafe + RefUnwindSafe>() {}
+        fn assert_ref_unwind_safe<T: RefUnwindSafe>() {}
+
+        trait NotUnwindSafe<Marker> {
+            fn assert_not_unwind_safe() {}
+        }
+        impl<T: ?Sized> NotUnwindSafe<()> for T {}
+        impl<T: ?Sized + UnwindSafe> NotUnwindSafe<u8> for T {}
+
+        // Shared and owning iterators expose full thread- and unwind-safety guarantees.
+        assert_send_sync_unpin::<SetCookieIter<'_>>();
+        assert_unwind_safe::<SetCookieIter<'_>>();
+        assert_send_sync_unpin::<SetCookieIntoIter>();
+        assert_unwind_safe::<SetCookieIntoIter>();
+
+        // Mutable slice iteration exposes `&mut FieldValue`, so `SetCookieIterMut` is
+        // intentionally `!UnwindSafe` while remaining `Send + Sync + Unpin + RefUnwindSafe`.
+        assert_send_sync_unpin::<SetCookieIterMut<'_>>();
+        assert_ref_unwind_safe::<SetCookieIterMut<'_>>();
+        <SetCookieIterMut<'_> as NotUnwindSafe<_>>::assert_not_unwind_safe();
     }
 }

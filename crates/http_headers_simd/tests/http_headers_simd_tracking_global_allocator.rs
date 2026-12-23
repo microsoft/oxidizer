@@ -6,11 +6,12 @@
 // Wrapping `std::alloc::System` in a custom `#[global_allocator]` triggers a known
 // Windows Miri Stacked Borrows false positive in `std::sys::alloc::windows::dealloc`
 // for over-aligned allocations inside libtest. Unit tests in `tracking.rs` retain
-// direct Miri coverage of `TrackingAllocator`'s `GlobalAlloc` methods.
-#![cfg(not(miri))]
+// direct Miri coverage of `TrackingAllocator`'s `GlobalAlloc` methods on all platforms,
+// and non-Windows Miri runs exercise this process-wide target directly.
+#![cfg(not(all(miri, windows)))]
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 
-use std::alloc::{GlobalAlloc, Layout};
+use std::alloc::{Layout, alloc, alloc_zeroed, dealloc, realloc};
 use std::slice;
 
 use http_headers_simd::tracking::{TrackingAllocator, allocation_delta, allocation_stats, reset_peak_live_bytes};
@@ -39,14 +40,16 @@ fn assert_explicit_global_alloc_lifecycle() {
     let layout_32 = Layout::from_size_align(32, 8).unwrap();
 
     // `ALLOCATOR` is installed process-wide, so libtest's main thread can allocate or
-    // deallocate concurrently while this test thread runs. Assert monotonic lower bounds
-    // on cumulative counters here; `src/tracking.rs` unit tests verify exact deltas in
-    // isolation without installing `TrackingAllocator` globally.
+    // deallocate concurrently while this test thread runs. Route calls through the
+    // `std::alloc` free functions to verify process-global `#[global_allocator]`
+    // dispatch, and assert monotonic lower bounds on cumulative counters here;
+    // `src/tracking.rs` unit tests verify exact deltas in isolation without
+    // installing `TrackingAllocator` globally.
     reset_peak_live_bytes();
     let before = allocation_stats();
 
     // SAFETY: `layout_128` has non-zero size and valid power-of-two alignment.
-    let first = unsafe { ALLOCATOR.alloc(layout_128) };
+    let first = unsafe { alloc(layout_128) };
     assert!(!first.is_null());
     // SAFETY: `first` points to 128 writable bytes allocated with `layout_128`.
     unsafe { slice::from_raw_parts_mut(first, 128).fill(0xAA) };
@@ -58,7 +61,7 @@ fn assert_explicit_global_alloc_lifecycle() {
 
     let before_zeroed = allocation_stats();
     // SAFETY: `layout_64` has non-zero size and valid power-of-two alignment.
-    let second = unsafe { ALLOCATOR.alloc_zeroed(layout_64) };
+    let second = unsafe { alloc_zeroed(layout_64) };
     assert!(!second.is_null());
     assert!(
         // SAFETY: `second` points to 64 initialized zero bytes allocated with `layout_64`.
@@ -72,7 +75,7 @@ fn assert_explicit_global_alloc_lifecycle() {
     unsafe { slice::from_raw_parts_mut(second, 64).fill(0x33) };
     let before_grow = allocation_stats();
     // SAFETY: `second` is live for `layout_64` and `512` is a valid non-zero size.
-    let grown = unsafe { ALLOCATOR.realloc(second, layout_64, 512) };
+    let grown = unsafe { realloc(second, layout_64, 512) };
     assert!(!grown.is_null());
     assert!(
         // SAFETY: `grown` preserves the original 64-byte prefix.
@@ -85,7 +88,7 @@ fn assert_explicit_global_alloc_lifecycle() {
     assert!(grow_stats.peak_live_bytes >= grow_stats.live_bytes);
 
     // SAFETY: `grown` is live for `layout_512` and `32` is a valid non-zero size.
-    let shrunk = unsafe { ALLOCATOR.realloc(grown, layout_512, 32) };
+    let shrunk = unsafe { realloc(grown, layout_512, 32) };
     assert!(!shrunk.is_null());
     assert!(
         // SAFETY: `shrunk` preserves the 32-byte prefix.
@@ -93,9 +96,9 @@ fn assert_explicit_global_alloc_lifecycle() {
     );
 
     // SAFETY: `shrunk` is live for `layout_32`.
-    unsafe { ALLOCATOR.dealloc(shrunk, layout_32) };
+    unsafe { dealloc(shrunk, layout_32) };
     // SAFETY: `first` is live for `layout_128`.
-    unsafe { ALLOCATOR.dealloc(first, layout_128) };
+    unsafe { dealloc(first, layout_128) };
     let after_drop_stats = allocation_stats();
     assert!(after_drop_stats.peak_live_bytes >= after_drop_stats.live_bytes);
 }

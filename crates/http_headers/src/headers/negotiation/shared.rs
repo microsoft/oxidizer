@@ -512,8 +512,9 @@ macro_rules! list_header {
 
 /// Validates every member of a list whose members may contain quoted strings.
 ///
-/// The sole field line is never reported, because the delimited iteration this
-/// performs does not reveal the field line boundaries it crosses.
+/// On success, returns the sole field line for single-line input and `None`
+/// for repeated field lines. Unterminated-quote errors carry the zero-based
+/// index of the offending field line.
 #[expect(
     clippy::inline_always,
     reason = "specializing per call site folds the header name and item validator into the scan"
@@ -1796,8 +1797,8 @@ mod token_list_tests {
 
         use super::super::{
             ListValues, QuotedItems, check_quoted_value, check_quoted_values, check_token_value, check_token_values, clone_checked_values,
-            equals_word_at_a_time, half_word, is_well_known_negotiation_line, parse_parameter, token_list_error, try_plain_items,
-            valid_quoted_string, validate_quality, validate_weighted_token, validate_weighted_token_quoted, word,
+            equals_word_at_a_time, half_word, parse_parameter, token_list_error, try_plain_items, valid_quoted_string, validate_quality,
+            validate_weighted_token, validate_weighted_token_quoted, word,
         };
         use crate::headers::{
             Accept, AcceptEncoding, AcceptEncodingOwned, AcceptLanguage, AcceptLanguageOwned, AcceptOwned, Allow, AllowOwned, Vary,
@@ -2246,15 +2247,18 @@ mod token_list_tests {
                 );
             }
 
-            assert!(is_well_known_negotiation_line(&FieldName::AcceptEncoding, b"gzip"));
-            assert!(is_well_known_negotiation_line(&FieldName::AcceptLanguage, b"en-US"));
-            // Multi-member lines vary too much between clients to be worth a
-            // literal, so they reach the member grammar instead.
-            for line in [&b"gzip, br"[..], b"gzip, br;q=0.8"] {
-                assert!(!is_well_known_negotiation_line(&FieldName::AcceptEncoding, line));
+            for &line in super::super::WELL_KNOWN_ACCEPT_ENCODING {
+                validate_weighted_token_quoted(line, &FieldName::AcceptEncoding, validate::token, false)
+                    .expect("shortcut encoding literal satisfies general grammar");
             }
-            assert!(!is_well_known_negotiation_line(&FieldName::AcceptLanguage, b"en, en-US;q=0.8"));
-            assert!(!is_well_known_negotiation_line(&FieldName::Vary, b"accept"));
+            for &line in super::super::WELL_KNOWN_ACCEPT_LANGUAGE {
+                let text = std::str::from_utf8(line).unwrap();
+                AcceptLanguageOwned::try_from(text).expect("shortcut language literal satisfies grammar");
+            }
+            for line in ["gzip, br", "gzip, br;q=0.8"] {
+                AcceptEncodingOwned::try_from(line).expect("multi-member encoding line satisfies grammar");
+            }
+            AcceptLanguageOwned::try_from("en, en-US;q=0.8").expect("multi-member language line satisfies grammar");
 
             let mut items = Vec::new();
             assert!(

@@ -17,6 +17,14 @@ use http_headers::headers::{
 use http_headers::source::{FieldLines, FieldSource};
 use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName};
 
+use self::common::TestMap;
+
+mod common;
+
+fn sink_wire(name: &FieldName, sink: &TestMap) -> Vec<Vec<u8>> {
+    sink.get_all(name).iter().map(|value| value.as_bytes().to_vec()).collect()
+}
+
 #[derive(Debug, Eq, PartialEq)]
 struct Projection {
     wire: Vec<Vec<u8>>,
@@ -76,7 +84,7 @@ fn accept_view(source: &Source) -> Projection {
             (
                 entry.range().type_().as_str().to_owned(),
                 entry.range().subtype().as_str().to_owned(),
-                format!("{:?}", entry.quality()),
+                entry.quality().to_string(),
                 entry.quality().to_quality(),
             )
         })
@@ -97,7 +105,7 @@ fn accept_owned(source: &Source) -> Projection {
             (
                 entry.range().type_().as_str().to_owned(),
                 entry.range().subtype().as_str().to_owned(),
-                format!("{:?}", entry.quality()),
+                entry.quality().to_string(),
                 entry.quality().to_quality(),
             )
         })
@@ -117,7 +125,7 @@ fn accept_encoding_view(source: &Source) -> Projection {
         .map(|entry| {
             (
                 entry.coding().as_str().to_owned(),
-                format!("{:?}", entry.quality()),
+                entry.quality().to_string(),
                 entry.quality().to_quality(),
             )
         })
@@ -137,7 +145,7 @@ fn accept_encoding_owned(source: &Source) -> Projection {
         .map(|entry| {
             (
                 entry.coding().as_str().to_owned(),
-                format!("{:?}", entry.quality()),
+                entry.quality().to_string(),
                 entry.quality().to_quality(),
             )
         })
@@ -157,7 +165,7 @@ fn accept_language_view(source: &Source) -> Projection {
         .map(|entry| {
             (
                 entry.range().as_str().to_owned(),
-                format!("{:?}", entry.quality()),
+                entry.quality().to_string(),
                 entry.quality().to_quality(),
             )
         })
@@ -177,7 +185,7 @@ fn accept_language_owned(source: &Source) -> Projection {
         .map(|entry| {
             (
                 entry.range().as_str().to_owned(),
-                format!("{:?}", entry.quality()),
+                entry.quality().to_string(),
                 entry.quality().to_quality(),
             )
         })
@@ -192,10 +200,16 @@ fn if_match_view(source: &Source) -> Projection {
     let value = IfMatch::view_with(source, DecodeMode::Relaxed)
         .expect("relaxed borrowed decode")
         .expect("field is present");
-    let tags: Vec<_> = value.tags().map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec())).collect();
+    let is_wildcard = value.is_wildcard();
+    let tags: Vec<_> = value
+        .tags()
+        .map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec(), tag.as_bytes().to_vec()))
+        .collect();
+    let mut sink = TestMap::default();
+    value.insert_into(&mut sink).expect("decoded If-Match view inserts into sink");
     Projection {
-        wire: vec![source.value.to_vec()],
-        semantics: format!("{}:{tags:?}", value.is_wildcard()),
+        wire: sink_wire(&FieldName::IfMatch, &sink),
+        semantics: format!("{is_wildcard}:{tags:?}"),
     }
 }
 
@@ -203,10 +217,16 @@ fn if_match_owned(source: &Source) -> Projection {
     let value = IfMatch::owned_with(source, DecodeMode::Relaxed)
         .expect("relaxed owned decode")
         .expect("field is present");
-    let tags: Vec<_> = value.tags().map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec())).collect();
+    let tags: Vec<_> = value
+        .tags()
+        .map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec(), tag.as_bytes().to_vec()))
+        .collect();
+    let semantics = format!("{}:{tags:?}", value.is_wildcard());
+    let mut sink = TestMap::default();
+    IfMatch::insert(&mut sink, value).expect("decoded If-Match inserts into sink");
     Projection {
-        wire: vec![source.value.to_vec()],
-        semantics: format!("{}:{tags:?}", value.is_wildcard()),
+        wire: sink_wire(&FieldName::IfMatch, &sink),
+        semantics,
     }
 }
 
@@ -214,10 +234,16 @@ fn if_none_match_view(source: &Source) -> Projection {
     let value = IfNoneMatch::view_with(source, DecodeMode::Relaxed)
         .expect("relaxed borrowed decode")
         .expect("field is present");
-    let tags: Vec<_> = value.tags().map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec())).collect();
+    let is_wildcard = value.is_wildcard();
+    let tags: Vec<_> = value
+        .tags()
+        .map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec(), tag.as_bytes().to_vec()))
+        .collect();
+    let mut sink = TestMap::default();
+    value.insert_into(&mut sink).expect("decoded If-None-Match view inserts into sink");
     Projection {
-        wire: vec![source.value.to_vec()],
-        semantics: format!("{}:{tags:?}", value.is_wildcard()),
+        wire: sink_wire(&FieldName::IfNoneMatch, &sink),
+        semantics: format!("{is_wildcard}:{tags:?}"),
     }
 }
 
@@ -225,10 +251,16 @@ fn if_none_match_owned(source: &Source) -> Projection {
     let value = IfNoneMatch::owned_with(source, DecodeMode::Relaxed)
         .expect("relaxed owned decode")
         .expect("field is present");
-    let tags: Vec<_> = value.tags().map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec())).collect();
+    let tags: Vec<_> = value
+        .tags()
+        .map(|tag| (tag.is_weak(), tag.opaque_tag().to_vec(), tag.as_bytes().to_vec()))
+        .collect();
+    let semantics = format!("{}:{tags:?}", value.is_wildcard());
+    let mut sink = TestMap::default();
+    IfNoneMatch::insert(&mut sink, value).expect("decoded If-None-Match inserts into sink");
     Projection {
-        wire: vec![source.value.to_vec()],
-        semantics: format!("{}:{tags:?}", value.is_wildcard()),
+        wire: sink_wire(&FieldName::IfNoneMatch, &sink),
+        semantics,
     }
 }
 
@@ -276,8 +308,10 @@ fn etag_view(source: &Source) -> Projection {
     let value = ETag::view_with(source, DecodeMode::Relaxed)
         .expect("relaxed borrowed decode")
         .expect("field is present");
+    let mut sink = TestMap::default();
+    value.insert_into(&mut sink).expect("decoded ETag view inserts into sink");
     Projection {
-        wire: vec![source.value.to_vec()],
+        wire: sink_wire(&FieldName::Etag, &sink),
         semantics: format!("{}:{:?}", value.is_weak(), value.opaque_tag()),
     }
 }

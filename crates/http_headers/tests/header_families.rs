@@ -10,8 +10,15 @@
 
 #![cfg(feature = "http")]
 
+use std::time::Duration;
+
 use http::{HeaderMap, HeaderValue};
-use http_headers::headers::{ContentLength, ContentLengthOwned, ETagOwned, ETagView, SetCookie, SetCookieOwned};
+use http_headers::headers::{
+    AcceptRangesOwned, AccessControlRequestMethod, AccessControlRequestMethodOwned, AuthorizationOwned, Bearer, CacheControl,
+    CacheControlOwned, ContentLength, ContentLengthOwned, ETagOwned, ETagView, IfMatchOwned, ReferrerPolicyOwned, ReferrerPolicyValue,
+    SetCookie, SetCookieOwned,
+};
+use http_headers::sink::InsertErrorKind;
 use http_headers::{DecodeErrorKind, FieldValue, FieldValueRef};
 
 const _: [(); size_of::<ETagView<'_>>()] = [(); size_of::<FieldValueRef<'_>>()];
@@ -95,20 +102,17 @@ fn set_cookie_preserves_boundaries_sensitivity_and_opaque_attributes() {
 }
 
 #[test]
-fn header_edge_cases_cover_allocations_debug_iterators_and_validation() {
-    use http_headers::headers::{
-        AcceptRangesOwned, AccessControlRequestMethod, AccessControlRequestMethodOwned, AuthorizationOwned, Bearer, CacheControl,
-        CacheControlOwned, IfMatchOwned, ReferrerPolicyOwned, ReferrerPolicyValue,
-    };
-    use http_headers::sink::InsertErrorKind;
-
+fn bearer_authorization_encodes_expected_field_value_length() {
     let long_token = "a".repeat(70);
     let auth = AuthorizationOwned::<Bearer>::bearer(&long_token).unwrap();
     assert_eq!(auth.as_field_value().as_bytes().len(), "Bearer ".len() + 70);
+}
 
+#[test]
+fn cache_control_canonicalizes_non_canonical_input_and_builder_extensions() {
     let non_canonical = CacheControlOwned::try_from("max-age=45,no-cache").unwrap();
     assert!(non_canonical.no_cache());
-    assert_eq!(non_canonical.max_age(), Some(std::time::Duration::from_secs(45)));
+    assert_eq!(non_canonical.max_age(), Some(Duration::from_secs(45)));
     let mut cc_map = HeaderMap::new();
     CacheControl::insert(&mut cc_map, non_canonical).unwrap();
     assert_eq!(cc_map[http::header::CACHE_CONTROL], "max-age=45, no-cache");
@@ -119,26 +123,42 @@ fn header_edge_cases_cover_allocations_debug_iterators_and_validation() {
         .build()
         .unwrap();
     assert!(built.no_cache());
-    assert_eq!(built.max_age(), Some(std::time::Duration::from_secs(45)));
+    assert_eq!(built.max_age(), Some(Duration::from_secs(45)));
+}
 
+#[test]
+fn if_match_accepts_wildcard_with_trailing_whitespace() {
     let wildcard_ows = IfMatchOwned::try_from("* ").unwrap();
     assert!(wildcard_ows.is_wildcard());
+}
 
+#[test]
+fn access_control_request_method_exposes_parsed_method_from_owned_and_view() {
     let method_owned = AccessControlRequestMethodOwned::try_from("POST").unwrap();
-    assert!(format!("{method_owned:?}").contains("POST"));
+    assert_eq!(method_owned.method().unwrap().as_str(), "POST");
+
     let mut map = HeaderMap::new();
     map.insert(http::header::ACCESS_CONTROL_REQUEST_METHOD, HeaderValue::from_static("POST"));
     let method_view = AccessControlRequestMethod::view(&map).unwrap().unwrap();
-    assert!(format!("{method_view:?}").contains("POST"));
+    assert_eq!(method_view.method().as_str(), "POST");
+}
 
+#[test]
+fn accept_ranges_rejects_invalid_unit_tokens() {
     assert_eq!(
         AcceptRangesOwned::from_units(["bytes", "bad unit"]).unwrap_err().kind(),
         DecodeErrorKind::InvalidToken
     );
+}
 
+#[test]
+fn referrer_policy_selects_preferred_value_across_empty_members() {
     let policy = ReferrerPolicyOwned::try_from("no-referrer, , ").unwrap();
     assert_eq!(policy.preferred().unwrap(), ReferrerPolicyValue::NoReferrer);
+}
 
+#[test]
+fn set_cookie_iterators_report_exact_lengths_and_insert_rejects_empty_values() {
     let mut one_cookie = SetCookieOwned::new();
     one_cookie.push_str("a=1").unwrap();
     assert_eq!(one_cookie.iter_mut().size_hint(), (1, Some(1)));

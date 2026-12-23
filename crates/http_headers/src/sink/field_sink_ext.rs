@@ -225,7 +225,6 @@ macro_rules! inherent_field_operations {
                 /// # Errors
                 ///
                 /// Returns an error when a present field is malformed under `mode`.
-                #[inline]
                 pub fn view_with<S>(
                     source: &S,
                     mode: DecodeMode,
@@ -254,7 +253,6 @@ macro_rules! inherent_field_operations {
                 /// # Errors
                 ///
                 /// Returns an error when a present field is malformed under `mode`.
-                #[inline]
                 pub fn owned_with<S>(
                     source: &S,
                     mode: DecodeMode,
@@ -442,6 +440,10 @@ insert_values_view! {
     (ContentSecurityPolicyView, ContentSecurityPolicy, field_values),
     #[cfg(any(test, feature = "headers-security"))]
     (ReferrerPolicyView, ReferrerPolicy, field_values),
+    #[cfg(any(test, feature = "headers-conditional"))]
+    (IfMatchView, IfMatch, field_values),
+    #[cfg(any(test, feature = "headers-conditional"))]
+    (IfNoneMatchView, IfNoneMatch, field_values),
     #[cfg(any(test, feature = "headers-websocket"))]
     (SecWebSocketExtensionsView, SecWebSocketExtensions, field_values),
     #[cfg(any(test, feature = "headers-websocket"))]
@@ -471,38 +473,6 @@ impl SetCookieView<'_> {
             ValueRefsEncoder::new(self.iter()).with_sensitive(true),
         )
     }
-}
-
-macro_rules! insert_conditional_tags {
-    ($($(#[$meta:meta])* ($view:ident, $header:ty)),+ $(,)?) => {
-        $(
-            $(#[$meta])*
-            impl<'a> $view<'a> {
-                /// Replaces every field line for this conditional view.
-                ///
-                /// # Errors
-                ///
-                /// Returns an error without changing the sink when storage
-                /// fails.
-                pub fn insert_into<S>(self, sink: &mut S) -> Result<(), InsertError>
-                where
-                    S: FieldSink,
-                {
-                    sink.set_encoded(
-                        <$header as Field>::name(),
-                        ValueRefsEncoder::new(self.field_values()),
-                    )
-                }
-            }
-        )+
-    };
-}
-
-insert_conditional_tags! {
-    #[cfg(any(test, feature = "headers-conditional"))]
-    (IfMatchView, IfMatch),
-    #[cfg(any(test, feature = "headers-conditional"))]
-    (IfNoneMatchView, IfNoneMatch),
 }
 
 macro_rules! response_methods {

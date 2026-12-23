@@ -5,6 +5,8 @@
 
 #![cfg(feature = "headers-all")]
 
+use std::any::type_name;
+
 use http_headers::headers::{
     Accept, AcceptEncoding, AcceptLanguage, AcceptRanges, AccessControlAllowCredentials, AccessControlAllowHeaders,
     AccessControlAllowMethods, AccessControlAllowOrigin, AccessControlExposeHeaders, AccessControlMaxAge, AccessControlRequestHeaders,
@@ -14,9 +16,9 @@ use http_headers::headers::{
     SetCookie, StrictTransportSecurity, UserAgent, Vary, XContentTypeOptions,
 };
 use http_headers::source::{FieldLines, FieldSource};
-use http_headers::{DecodeError, DecodeErrorKind, Field, FieldName, FieldValueRef};
+use http_headers::{DecodeError, DecodeErrorKind, DecodeMode, Field, FieldName, FieldValueRef};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum RawRepr {
     Single,
     Borrowed,
@@ -52,22 +54,26 @@ impl FieldSource for RawSource {
     }
 }
 
-fn decode_owned<F: Field>(source: &RawSource) -> Result<(), DecodeError> {
-    F::owned(source).map(|_| ())
+fn decode_owned<F: Field>(source: &RawSource, mode: DecodeMode) -> Result<(), DecodeError> {
+    F::owned_with(source, mode).map(|_| ())
 }
 
-fn decode_view<F: Field>(source: &RawSource) -> Result<(), DecodeError> {
-    F::view(source).map(|_| ())
+fn decode_view<F: Field>(source: &RawSource, mode: DecodeMode) -> Result<(), DecodeError> {
+    F::view_with(source, mode).map(|_| ())
 }
 
 fn assert_raw_rejected<F: Field>(bytes: &'static [u8]) {
+    let escaped = bytes.escape_ascii().to_string();
     for repr in [RawRepr::Single, RawRepr::Borrowed] {
         let source = RawSource::new(F::name(), bytes, repr);
-        let view_err = decode_view::<F>(&source).expect_err(F::name().as_str());
-        let owned_err = decode_owned::<F>(&source).expect_err(F::name().as_str());
-        assert_eq!(view_err, owned_err, "{} view/owned raw rejection mismatch", F::name());
-        assert_eq!(view_err.header(), F::name());
-        assert_eq!(view_err.kind(), DecodeErrorKind::InvalidSyntax, "{}", F::name());
+        for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
+            let context = format!("{} ({}, {escaped:?}, {repr:?}, {mode:?})", type_name::<F>(), F::name());
+            let view_err = decode_view::<F>(&source, mode).expect_err(&context);
+            let owned_err = decode_owned::<F>(&source, mode).expect_err(&context);
+            assert_eq!(view_err, owned_err, "{context} view/owned raw rejection mismatch");
+            assert_eq!(view_err.header(), F::name(), "{context} error header mismatch");
+            assert_eq!(view_err.kind(), DecodeErrorKind::InvalidSyntax, "{context}");
+        }
     }
 }
 
@@ -138,16 +144,22 @@ fn all_builtin_decoders_reject_invalid_raw_field_lines() {
 #[test]
 fn entity_tags_reject_del_from_raw_sources() {
     for bytes in [b"\"\x7f\"".as_slice(), b"\"abc\x7fdefgh\""] {
+        let escaped = bytes.escape_ascii().to_string();
         for repr in [RawRepr::Single, RawRepr::Borrowed] {
             let source = RawSource::new(&FieldName::Etag, bytes, repr);
-            assert_eq!(
-                decode_view::<ETag>(&source).expect_err("DEL is not etagc").kind(),
-                DecodeErrorKind::InvalidSyntax
-            );
-            assert_eq!(
-                decode_owned::<ETag>(&source).expect_err("DEL is not etagc").kind(),
-                DecodeErrorKind::InvalidSyntax
-            );
+            for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
+                let context = format!("ETag ({escaped:?}, {repr:?}, {mode:?})");
+                assert_eq!(
+                    decode_view::<ETag>(&source, mode).expect_err(&context).kind(),
+                    DecodeErrorKind::InvalidSyntax,
+                    "{context}"
+                );
+                assert_eq!(
+                    decode_owned::<ETag>(&source, mode).expect_err(&context).kind(),
+                    DecodeErrorKind::InvalidSyntax,
+                    "{context}"
+                );
+            }
         }
     }
 }

@@ -242,6 +242,7 @@ impl HttpResponse {
     /// encode typed response headers directly onto `headers_mut()`:
     ///
     /// ```rust
+    /// # use std::error::Error;
     /// use http_headers::headers::{
     ///     ETag, ETagOwned, Location, LocationOwned, SetCookie, SetCookieOwned,
     /// };
@@ -250,7 +251,7 @@ impl HttpResponse {
     ///
     /// let mut response = HttpResponse::ok_json(b"{}".to_vec());
     /// let mut first = SetCookieOwned::new();
-    /// first.push_str("session=abc; Path=/; HttpOnly")?;
+    /// first.push_str("session=abc; Path=/; HttpOnly; Secure")?;
     /// let mut second = SetCookieOwned::new();
     /// second.push_str("theme=dark; Path=/")?;
     ///
@@ -278,7 +279,7 @@ impl HttpResponse {
     ///         .count(),
     ///     2
     /// );
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// # Ok::<(), Box<dyn Error>>(())
     /// ```
     pub fn headers_mut(&mut self) -> &mut HeaderMap {
         &mut self.headers

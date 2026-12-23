@@ -6,6 +6,37 @@
 
 use std::collections::HashMap;
 
+#[cfg(feature = "headers-cache-control")]
+use http_headers::headers::CacheControl;
+#[cfg(feature = "headers-content-length")]
+use http_headers::headers::ContentLength;
+#[cfg(feature = "headers-content-type")]
+use http_headers::headers::ContentType;
+#[cfg(any(feature = "headers-conditional", feature = "headers-etag"))]
+use http_headers::headers::ETag;
+#[cfg(feature = "headers-location")]
+use http_headers::headers::Location;
+#[cfg(feature = "headers-set-cookie")]
+use http_headers::headers::SetCookie;
+#[cfg(feature = "headers-user-agent")]
+use http_headers::headers::UserAgent;
+#[cfg(feature = "headers-negotiation")]
+use http_headers::headers::{Accept, AcceptEncoding, AcceptLanguage, Allow, Host, Server, Vary};
+#[cfg(feature = "headers-range")]
+use http_headers::headers::{AcceptRanges, ContentRange, Range};
+#[cfg(feature = "headers-cors")]
+use http_headers::headers::{
+    AccessControlAllowCredentials, AccessControlAllowHeaders, AccessControlAllowMethods, AccessControlAllowOrigin,
+    AccessControlExposeHeaders, AccessControlMaxAge, AccessControlRequestHeaders, AccessControlRequestMethod,
+};
+#[cfg(feature = "headers-authorization")]
+use http_headers::headers::{Authorization, Basic, Bearer};
+#[cfg(feature = "headers-security")]
+use http_headers::headers::{ContentSecurityPolicy, ReferrerPolicy, StrictTransportSecurity, XContentTypeOptions};
+#[cfg(feature = "headers-conditional")]
+use http_headers::headers::{IfMatch, IfModifiedSince, IfNoneMatch, IfRange, IfUnmodifiedSince, LastModified};
+#[cfg(feature = "headers-websocket")]
+use http_headers::headers::{SecWebSocketAccept, SecWebSocketExtensions, SecWebSocketKey, SecWebSocketProtocol, SecWebSocketVersion};
 use http_headers::sink::{EncodedValues, FieldSink, InsertError};
 use http_headers::source::{FieldLines, FieldSource};
 use http_headers::{FieldName, FieldSensitivity, FieldValue};
@@ -143,8 +174,6 @@ fn core_types_round_trip_through_serde_without_http() {
 #[cfg(feature = "headers-authorization")]
 #[test]
 fn authorization_family_round_trips_at_runtime() {
-    use http_headers::headers::{Authorization, Basic, Bearer};
-
     round_trip_field::<Authorization<Basic>>("Basic dXNlcjpwYXNz");
     round_trip_field::<Authorization<Bearer>>("Bearer tok_123");
     #[cfg(feature = "serde")]
@@ -157,8 +186,6 @@ fn authorization_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-cache-control")]
 #[test]
 fn cache_control_family_round_trips_at_runtime() {
-    use http_headers::headers::CacheControl;
-
     round_trip_field::<CacheControl>("public, max-age=60");
     #[cfg(feature = "serde")]
     round_trip_field_serde::<CacheControl>("public, max-age=60");
@@ -167,8 +194,6 @@ fn cache_control_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-conditional")]
 #[test]
 fn conditional_family_round_trips_at_runtime() {
-    use http_headers::headers::{ETag, IfMatch, IfModifiedSince, IfNoneMatch, IfRange, IfUnmodifiedSince, LastModified};
-
     round_trip_field::<ETag>("\"v1\"");
     round_trip_field::<IfMatch>("\"v1\"");
     round_trip_field::<IfNoneMatch>("W/\"v1\"");
@@ -186,8 +211,6 @@ fn conditional_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-content-length")]
 #[test]
 fn content_length_family_round_trips_at_runtime() {
-    use http_headers::headers::ContentLength;
-
     round_trip_field::<ContentLength>("42");
     #[cfg(feature = "serde")]
     round_trip_field_serde::<ContentLength>("42");
@@ -196,8 +219,6 @@ fn content_length_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-content-type")]
 #[test]
 fn content_type_family_round_trips_at_runtime() {
-    use http_headers::headers::ContentType;
-
     round_trip_field::<ContentType>("application/json; charset=utf-8");
     #[cfg(feature = "serde")]
     round_trip_field_serde::<ContentType>("application/json; charset=utf-8");
@@ -206,11 +227,6 @@ fn content_type_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-cors")]
 #[test]
 fn cors_family_round_trips_at_runtime() {
-    use http_headers::headers::{
-        AccessControlAllowCredentials, AccessControlAllowHeaders, AccessControlAllowMethods, AccessControlAllowOrigin,
-        AccessControlExposeHeaders, AccessControlMaxAge, AccessControlRequestHeaders, AccessControlRequestMethod,
-    };
-
     round_trip_field::<AccessControlAllowCredentials>("true");
     round_trip_field::<AccessControlAllowHeaders>("x-a, x-b");
     round_trip_field::<AccessControlAllowMethods>("GET, POST");
@@ -226,8 +242,6 @@ fn cors_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-etag")]
 #[test]
 fn etag_family_round_trips_at_runtime() {
-    use http_headers::headers::ETag;
-
     round_trip_field::<ETag>("\"etag-only\"");
     #[cfg(feature = "serde")]
     round_trip_field_serde::<ETag>("\"etag-only\"");
@@ -236,8 +250,6 @@ fn etag_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-location")]
 #[test]
 fn location_family_round_trips_at_runtime() {
-    use http_headers::headers::Location;
-
     round_trip_field::<Location>("https://example.com/next");
     #[cfg(feature = "serde")]
     round_trip_field_serde::<Location>("https://example.com/next");
@@ -246,8 +258,6 @@ fn location_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-negotiation")]
 #[test]
 fn negotiation_family_round_trips_at_runtime() {
-    use http_headers::headers::{Accept, AcceptEncoding, AcceptLanguage, Allow, Host, Server, Vary};
-
     round_trip_field::<Accept>("text/html;q=0.9, */*;q=0.1");
     round_trip_field::<AcceptEncoding>("gzip, br;q=0.8");
     round_trip_field::<AcceptLanguage>("en-US, fr;q=0.5");
@@ -265,8 +275,6 @@ fn negotiation_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-range")]
 #[test]
 fn range_family_round_trips_at_runtime() {
-    use http_headers::headers::{AcceptRanges, ContentRange, Range};
-
     round_trip_field::<AcceptRanges>("bytes");
     round_trip_field::<ContentRange>("bytes 0-9/100");
     round_trip_field::<Range>("bytes=0-9");
@@ -281,8 +289,6 @@ fn range_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-security")]
 #[test]
 fn security_family_round_trips_at_runtime() {
-    use http_headers::headers::{ContentSecurityPolicy, ReferrerPolicy, StrictTransportSecurity, XContentTypeOptions};
-
     round_trip_field::<ContentSecurityPolicy>("default-src 'self'");
     round_trip_field::<ReferrerPolicy>("no-referrer");
     round_trip_field::<StrictTransportSecurity>("max-age=31536000; includeSubDomains");
@@ -294,8 +300,6 @@ fn security_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-set-cookie")]
 #[test]
 fn set_cookie_family_round_trips_at_runtime() {
-    use http_headers::headers::SetCookie;
-
     round_trip_field::<SetCookie>("sid=abc; Secure; HttpOnly");
     #[cfg(feature = "serde")]
     round_trip_field_serde::<SetCookie>("sid=abc; Secure; HttpOnly");
@@ -304,8 +308,6 @@ fn set_cookie_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-user-agent")]
 #[test]
 fn user_agent_family_round_trips_at_runtime() {
-    use http_headers::headers::UserAgent;
-
     round_trip_field::<UserAgent>("client/1.0");
     #[cfg(feature = "serde")]
     round_trip_field_serde::<UserAgent>("client/1.0");
@@ -314,8 +316,6 @@ fn user_agent_family_round_trips_at_runtime() {
 #[cfg(feature = "headers-websocket")]
 #[test]
 fn websocket_family_round_trips_at_runtime() {
-    use http_headers::headers::{SecWebSocketAccept, SecWebSocketExtensions, SecWebSocketKey, SecWebSocketProtocol, SecWebSocketVersion};
-
     round_trip_field::<SecWebSocketAccept>("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
     round_trip_field::<SecWebSocketExtensions>("permessage-deflate");
     round_trip_field::<SecWebSocketKey>("dGhlIHNhbXBsZSBub25jZQ==");

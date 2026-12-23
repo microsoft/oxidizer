@@ -1,7 +1,15 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Encoding, `FieldSinkExt`, `View::insert_into`, and Serde serialization/deserialization benchmarks (`B2`, `B8`).
+//! Encoding, `FieldSinkExt`, decode-and-forward view insertion, and Serde serialization/deserialization benchmarks.
+//!
+//! # Measurement boundaries
+//!
+//! - Every encoding benchmark reserves capacity in its destination [`HeaderMap`] in setup (`reserved_map`) so map growth stays outside measurement.
+//! - Builder cases (`cache_control_builder_*`, `append_encoded_cache_control`) construct and encode the header value inside the measured body.
+//! - Owned-insertion cases (`*_insert_owned`) build the typed owned header in setup and measure only inserting the prebuilt value.
+//! - View cases (`*_view_decode_and_forward`) measure a full decode-and-forward path: looking up, decoding, and validating the source header via `view()` before forwarding it with `View::insert_into`.
+//! - Serde serialization cases return the produced JSON `String` alongside the input value so output buffer teardown stays outside measurement, matching the deserialization cases.
 
 #![expect(clippy::unwrap_used, reason = "benchmark fixtures and validated conversions must succeed")]
 
@@ -182,12 +190,12 @@ fn append_encoded_cache_control(mut sink: HeaderMap) -> (usize, HeaderMap) {
 }
 
 #[metabench::benchmark(
-    CONTENT_TYPE_VIEW_INSERT_INTO,
+    CONTENT_TYPE_VIEW_DECODE_AND_FORWARD,
     ENCODING_GROUP,
-    "content_type_view_insert_into",
+    "content_type_view_decode_and_forward",
     gungraun_setup = content_type_source_and_sink
 )]
-fn content_type_view_insert_into(state: (HeaderMap, HeaderMap)) -> (usize, HeaderMap, HeaderMap) {
+fn content_type_view_decode_and_forward(state: (HeaderMap, HeaderMap)) -> (usize, HeaderMap, HeaderMap) {
     let (source, mut sink) = state;
     let view = ContentType::view(black_box(&source)).unwrap().unwrap();
     view.insert_into(&mut sink).unwrap();
@@ -195,12 +203,12 @@ fn content_type_view_insert_into(state: (HeaderMap, HeaderMap)) -> (usize, Heade
 }
 
 #[metabench::benchmark(
-    ETAG_VIEW_INSERT_INTO,
+    ETAG_VIEW_DECODE_AND_FORWARD,
     ENCODING_GROUP,
-    "etag_view_insert_into",
+    "etag_view_decode_and_forward",
     gungraun_setup = etag_source_and_sink
 )]
-fn etag_view_insert_into(state: (HeaderMap, HeaderMap)) -> (usize, HeaderMap, HeaderMap) {
+fn etag_view_decode_and_forward(state: (HeaderMap, HeaderMap)) -> (usize, HeaderMap, HeaderMap) {
     let (source, mut sink) = state;
     let view = ETag::view(black_box(&source)).unwrap().unwrap();
     view.insert_into(&mut sink).unwrap();
@@ -208,12 +216,12 @@ fn etag_view_insert_into(state: (HeaderMap, HeaderMap)) -> (usize, HeaderMap, He
 }
 
 #[metabench::benchmark(
-    HSTS_VIEW_INSERT_INTO,
+    HSTS_VIEW_DECODE_AND_FORWARD,
     ENCODING_GROUP,
-    "hsts_view_insert_into",
+    "hsts_view_decode_and_forward",
     gungraun_setup = hsts_source_and_sink
 )]
-fn hsts_view_insert_into(state: (HeaderMap, HeaderMap)) -> (usize, HeaderMap, HeaderMap) {
+fn hsts_view_decode_and_forward(state: (HeaderMap, HeaderMap)) -> (usize, HeaderMap, HeaderMap) {
     let (source, mut sink) = state;
     let view = StrictTransportSecurity::view(black_box(&source)).unwrap().unwrap();
     view.insert_into(&mut sink).unwrap();
@@ -226,9 +234,9 @@ fn hsts_view_insert_into(state: (HeaderMap, HeaderMap)) -> (usize, HeaderMap, He
     "serialize_known_name",
     gungraun_setup = serde_known_name
 )]
-fn serde_serialize_known_name(value: FieldName) -> (usize, FieldName) {
+fn serde_serialize_known_name(value: FieldName) -> (String, FieldName) {
     let json = serde_json::to_string(black_box(&value)).unwrap();
-    (black_box(json.len()), value)
+    (black_box(json), value)
 }
 
 #[metabench::benchmark(
@@ -237,9 +245,9 @@ fn serde_serialize_known_name(value: FieldName) -> (usize, FieldName) {
     "serialize_custom_name",
     gungraun_setup = serde_custom_name
 )]
-fn serde_serialize_custom_name(value: FieldName) -> (usize, FieldName) {
+fn serde_serialize_custom_name(value: FieldName) -> (String, FieldName) {
     let json = serde_json::to_string(black_box(&value)).unwrap();
-    (black_box(json.len()), value)
+    (black_box(json), value)
 }
 
 #[metabench::benchmark(
@@ -270,9 +278,9 @@ fn serde_deserialize_custom_name(json: String) -> (FieldName, String) {
     "serialize_field_value",
     gungraun_setup = serde_field_value
 )]
-fn serde_serialize_field_value(value: FieldValue) -> (usize, FieldValue) {
+fn serde_serialize_field_value(value: FieldValue) -> (String, FieldValue) {
     let json = serde_json::to_string(black_box(&value)).unwrap();
-    (black_box(json.len()), value)
+    (black_box(json), value)
 }
 
 #[metabench::benchmark(
@@ -281,9 +289,9 @@ fn serde_serialize_field_value(value: FieldValue) -> (usize, FieldValue) {
     "serialize_encoded_values",
     gungraun_setup = serde_encoded_values
 )]
-fn serde_serialize_encoded_values(value: EncodedValues) -> (usize, EncodedValues) {
+fn serde_serialize_encoded_values(value: EncodedValues) -> (String, EncodedValues) {
     let json = serde_json::to_string(black_box(&value)).unwrap();
-    (black_box(json.len()), value)
+    (black_box(json), value)
 }
 
 #[metabench::benchmark(
@@ -292,9 +300,9 @@ fn serde_serialize_encoded_values(value: EncodedValues) -> (usize, EncodedValues
     "serialize_content_type",
     gungraun_setup = serde_content_type
 )]
-fn serde_serialize_content_type(value: ContentTypeOwned) -> (usize, ContentTypeOwned) {
+fn serde_serialize_content_type(value: ContentTypeOwned) -> (String, ContentTypeOwned) {
     let json = serde_json::to_string(black_box(&value)).unwrap();
-    (black_box(json.len()), value)
+    (black_box(json), value)
 }
 
 #[metabench::benchmark(
@@ -314,9 +322,9 @@ fn serde_deserialize_content_type(json: String) -> (ContentTypeOwned, String) {
     "serialize_cache_control",
     gungraun_setup = serde_cache_control
 )]
-fn serde_serialize_cache_control(value: CacheControlOwned) -> (usize, CacheControlOwned) {
+fn serde_serialize_cache_control(value: CacheControlOwned) -> (String, CacheControlOwned) {
     let json = serde_json::to_string(black_box(&value)).unwrap();
-    (black_box(json.len()), value)
+    (black_box(json), value)
 }
 
 #[metabench::benchmark(
@@ -325,9 +333,9 @@ fn serde_serialize_cache_control(value: CacheControlOwned) -> (usize, CacheContr
     "serialize_etag",
     gungraun_setup = serde_etag
 )]
-fn serde_serialize_etag(value: ETagOwned) -> (usize, ETagOwned) {
+fn serde_serialize_etag(value: ETagOwned) -> (String, ETagOwned) {
     let json = serde_json::to_string(black_box(&value)).unwrap();
-    (black_box(json.len()), value)
+    (black_box(json), value)
 }
 
 #[metabench::benchmark(
@@ -336,9 +344,9 @@ fn serde_serialize_etag(value: ETagOwned) -> (usize, ETagOwned) {
     "serialize_content_length",
     gungraun_setup = serde_content_length
 )]
-fn serde_serialize_content_length(value: ContentLengthOwned) -> (usize, ContentLengthOwned) {
+fn serde_serialize_content_length(value: ContentLengthOwned) -> (String, ContentLengthOwned) {
     let json = serde_json::to_string(black_box(&value)).unwrap();
-    (black_box(json.len()), value)
+    (black_box(json), value)
 }
 
 fn criterion_benchmarks(criterion: &mut Criterion) {
@@ -357,12 +365,12 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     enc!(HOST_INSERT_OWNED, host_owned_and_sink, host_insert_owned);
     enc!(APPEND_ENCODED_CACHE_CONTROL, reserved_map, append_encoded_cache_control);
     enc!(
-        CONTENT_TYPE_VIEW_INSERT_INTO,
+        CONTENT_TYPE_VIEW_DECODE_AND_FORWARD,
         content_type_source_and_sink,
-        content_type_view_insert_into
+        content_type_view_decode_and_forward
     );
-    enc!(ETAG_VIEW_INSERT_INTO, etag_source_and_sink, etag_view_insert_into);
-    enc!(HSTS_VIEW_INSERT_INTO, hsts_source_and_sink, hsts_view_insert_into);
+    enc!(ETAG_VIEW_DECODE_AND_FORWARD, etag_source_and_sink, etag_view_decode_and_forward);
+    enc!(HSTS_VIEW_DECODE_AND_FORWARD, hsts_source_and_sink, hsts_view_decode_and_forward);
     encoding.finish();
 
     let mut serde = criterion.benchmark_group(SERDE_GROUP);
@@ -400,9 +408,9 @@ metabench::main!(
         ACCEPT_RANGES_INSERT_OWNED,
         HOST_INSERT_OWNED,
         APPEND_ENCODED_CACHE_CONTROL,
-        CONTENT_TYPE_VIEW_INSERT_INTO,
-        ETAG_VIEW_INSERT_INTO,
-        HSTS_VIEW_INSERT_INTO,
+        CONTENT_TYPE_VIEW_DECODE_AND_FORWARD,
+        ETAG_VIEW_DECODE_AND_FORWARD,
+        HSTS_VIEW_DECODE_AND_FORWARD,
         SERDE_SERIALIZE_KNOWN_NAME,
         SERDE_SERIALIZE_CUSTOM_NAME,
         SERDE_DESERIALIZE_KNOWN_NAME,

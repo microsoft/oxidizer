@@ -158,9 +158,45 @@ impl FieldValueWriter for CollectWriter<'_> {
 /// container prefers. There is deliberately no `remove_encoded`, because
 /// removal has nothing to encode.
 ///
+/// # Mutable-reference forwarding
+///
+/// This crate provides a blanket `impl<S: FieldSink + ?Sized> FieldSink for &mut S`
+/// so trait-object sinks (`&mut dyn FieldSink`) and generic callers work seamlessly.
+/// Because [`set_encoded`] and [`append_encoded`] require `Self: Sized`, that
+/// blanket implementation forwards only [`set_values`], [`append_values`], and
+/// [`remove_values`]. When a by-value generic parameter `S: FieldSink` is
+/// instantiated as `&mut HeaderMap`, calling [`set_encoded`] or
+/// [`append_encoded`] uses the blanket implementation's defaults (collecting
+/// into an intermediate [`EncodedValues`]) rather than `HeaderMap`'s
+/// direct-encoding overrides.
+///
+/// Prefer taking `sink: &mut S` with `S: FieldSink` in generic helpers so
+/// calling the helper with `&mut HeaderMap` keeps `S = HeaderMap` and
+/// dispatches to the concrete override:
+///
+/// ```rust
+/// # #[cfg(feature = "http")]
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use http::HeaderMap;
+/// use http_headers::FieldName;
+/// use http_headers::sink::{FieldSink, InsertError, U64Encoder};
+///
+/// fn write_length<S: FieldSink>(sink: &mut S, len: u64) -> Result<(), InsertError> {
+///     sink.set_encoded(&FieldName::ContentLength, U64Encoder::new(len))
+/// }
+///
+/// let mut map = HeaderMap::new();
+/// write_length(&mut map, 42)?;
+/// # Ok(())
+/// # }
+/// # #[cfg(not(feature = "http"))]
+/// # fn main() {}
+/// ```
+///
 /// [`set_values`]: FieldSink::set_values
 /// [`append_values`]: FieldSink::append_values
 /// [`remove_values`]: FieldSink::remove_values
+/// [`set_encoded`]: FieldSink::set_encoded
 /// [`append_encoded`]: FieldSink::append_encoded
 ///
 /// # Examples

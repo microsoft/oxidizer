@@ -7,7 +7,8 @@ use std::num::NonZeroUsize;
 
 use super::component::Component;
 use super::{ComponentRanges, LocationOwned, UriAuthority, invalid, is_simple_reference, validate_general_reference_len};
-use crate::DecodeError;
+use crate::headers::shared::WireBuf;
+use crate::{DecodeError, FieldName};
 
 pub(super) fn from_components(
     scheme: Option<&str>,
@@ -19,9 +20,9 @@ pub(super) fn from_components(
     validate_components(scheme, authority, path, query, fragment)?;
 
     let length = component_capacity(
-        // #[gamma::skip(expr.increment, tag = "equivalent", reason = "This adds one spare byte only to String's initial capacity; text assembly and component ranges use actual appended lengths")]
+        // #[gamma::skip(expr.increment, tag = "equivalent", reason = "This adds one spare byte only to WireBuf's initial capacity estimate (which can change inline-versus-heap allocation); emitted bytes and component ranges use actual appended lengths")]
         path.len(),
-        // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "Permuting these lengths only changes String's initial capacity estimate by separator slack; assembly appends the original components independently")]
+        // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "Permuting these lengths only changes WireBuf's initial capacity estimate by separator slack (which can change inline-versus-heap allocation); emitted bytes and component ranges use actual appended components independently")]
         [
             scheme.map(str::len),
             authority.map(|value| value.host().len()),
@@ -31,7 +32,7 @@ pub(super) fn from_components(
             fragment.map(str::len),
         ],
     )?;
-    let mut text = super::super::shared::WireBuf::with_capacity(length);
+    let mut text = WireBuf::with_capacity(length);
     let scheme_end = scheme.and_then(|scheme| {
         text.push_str(scheme);
         let end = NonZeroUsize::new(text.len());
@@ -70,7 +71,7 @@ pub(super) fn from_components(
 
     validate_constructed_reference_len(text.len(), text.as_bytes())?;
     // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "Every component has passed its component validator or the UriAuthority constructor, and assembly adds only field-value-safe ASCII delimiters")]
-    let value = text.into_field_value(&crate::FieldName::Location, true)?;
+    let value = text.into_field_value(&FieldName::Location, true)?;
     Ok(LocationOwned {
         value,
         component_ranges: ComponentRanges {

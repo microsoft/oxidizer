@@ -63,14 +63,19 @@ enum Repr<'a> {
 /// constructors; see [`crate::source::FieldSource`].
 ///
 /// Built-in headers, [`SingleValueField`](crate::SingleValueField),
-/// [`Self::comma_items`], and [`Self::semicolon_items`] enforce
-/// [`MAX_CUSTOM_FIELD_BYTES`], [`MAX_CUSTOM_FIELD_LINES`],
-/// [`MAX_CUSTOM_LIST_ITEMS`], and raw HTTP field-value byte validity on custom
-/// sources. The raw accessors ([`Self::exactly_one`], [`Self::iter`],
-/// [`Self::repeated`], and [`IntoIterator`]) return the underlying bytes as
-/// supplied by the source without performing those checks; manual
-/// [`Field`](crate::Field) implementations using them directly must enforce
-/// any required byte and size validation themselves.
+/// [`Self::comma_items`], and [`Self::semicolon_items`] enforce raw HTTP
+/// field-value byte validity as well as [`MAX_CUSTOM_FIELD_BYTES`] and
+/// [`MAX_CUSTOM_FIELD_LINES`] on custom sources. Built-in list decoders,
+/// [`Self::comma_items`], and [`Self::semicolon_items`] also enforce
+/// [`MAX_CUSTOM_LIST_ITEMS`]; custom list-valued
+/// [`SingleValueField`](crate::SingleValueField) implementations must enforce
+/// [`MAX_CUSTOM_LIST_ITEMS`] themselves in both borrowed and owned decoding
+/// (see [`SingleValueField`](crate::SingleValueField)). The raw accessors
+/// ([`Self::exactly_one`], [`Self::iter`], [`Self::repeated`], and
+/// [`IntoIterator`]) return the underlying bytes as supplied by the source
+/// without performing those checks; manual [`Field`](crate::Field)
+/// implementations using them directly must enforce any required byte, size,
+/// line, and list-item validation themselves.
 ///
 /// # Examples
 ///
@@ -481,7 +486,7 @@ impl<'a> FieldLines<'a> {
         // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "The caller must retain lines whose preflight already succeeded; the debug assertion only repeats that validated invariant")]
         #[cfg(debug_assertions)]
         self.validate_custom_source()
-            .expect("the caller must retain the exact lines whose source preflight is known to succeed");
+            .expect("negotiation views retain the same immutable field lines that passed source preflight during construction");
         DelimitedItems::from_validated_source(self, b',')
     }
 
@@ -660,6 +665,13 @@ impl fmt::Debug for FieldLinesIter<'_> {
 }
 
 impl FieldLinesIter<'_> {
+    /// Upper bound on delimited items remaining across unconsumed lines,
+    /// synchronized with `DelimitedItems::size_hint`:
+    /// - `skip_empty` (comma lists): nonempty items require at least one byte
+    ///   plus a separator between items, so `len` bytes yield at most
+    ///   `ceil(len / 2)` items.
+    /// - `!skip_empty` (semicolon lists): every separator can yield an empty
+    ///   item plus one final item, so `len` bytes yield at most `len + 1`.
     pub(super) fn remaining_delimited_upper_bound(&self, skip_empty: bool) -> Option<usize> {
         let line_upper = |len: usize| {
             if skip_empty { Some(len.div_ceil(2)) } else { len.checked_add(1) }

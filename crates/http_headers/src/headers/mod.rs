@@ -173,3 +173,39 @@ pub use websocket::{
     SecWebSocketProtocol, SecWebSocketProtocolOwned, SecWebSocketProtocolView, SecWebSocketVersion, SecWebSocketVersionOwned,
     WebSocketExtensionParameterView, WebSocketExtensionParameters, WebSocketExtensionView,
 };
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::panic::{RefUnwindSafe, UnwindSafe};
+
+    use super::{SetCookieIntoIter, SetCookieIter, SetCookieIterMut};
+
+    fn assert_send_sync_unpin<T: Send + Sync + Unpin>() {}
+    fn assert_unwind_safe<T: UnwindSafe + RefUnwindSafe>() {}
+    fn assert_ref_unwind_safe<T: RefUnwindSafe>() {}
+
+    // Compile-time negative trait check: calling `assert_not_unwind_safe` becomes
+    // ambiguous if `T` ever implements `UnwindSafe`.
+    trait NotUnwindSafe<Marker> {
+        fn assert_not_unwind_safe() {}
+    }
+
+    impl<T: ?Sized> NotUnwindSafe<()> for T {}
+    impl<T: ?Sized + UnwindSafe> NotUnwindSafe<u8> for T {}
+
+    #[test]
+    fn exported_set_cookie_iterators_pin_auto_traits() {
+        // Shared and owning iterators expose full thread- and unwind-safety guarantees.
+        assert_send_sync_unpin::<SetCookieIter<'_>>();
+        assert_unwind_safe::<SetCookieIter<'_>>();
+        assert_send_sync_unpin::<SetCookieIntoIter>();
+        assert_unwind_safe::<SetCookieIntoIter>();
+
+        // The mutable iterator yields `&mut FieldValue`, so it is intentionally `!UnwindSafe`
+        // while remaining `Send + Sync + Unpin + RefUnwindSafe`.
+        assert_send_sync_unpin::<SetCookieIterMut<'_>>();
+        assert_ref_unwind_safe::<SetCookieIterMut<'_>>();
+        <SetCookieIterMut<'_> as NotUnwindSafe<_>>::assert_not_unwind_safe();
+    }
+}

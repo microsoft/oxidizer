@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use http_headers_simd::find_either;
+
 use super::MAX_CUSTOM_LIST_ITEMS;
 use crate::{DecodeError, DecodeErrorKind, FieldName};
 
@@ -18,7 +20,7 @@ pub(crate) fn update_list_item_count(
     let mut quoted = false;
     while position < bytes.len() {
         if !quoted {
-            let Some(skip) = http_headers_simd::find_either(&bytes[position..], delimiter, b'"') else {
+            let Some(skip) = find_either(&bytes[position..], delimiter, b'"') else {
                 break;
             };
             position += skip;
@@ -36,7 +38,7 @@ pub(crate) fn update_list_item_count(
             }
             position += 1;
         } else if backslash_escapes {
-            let Some(skip) = http_headers_simd::find_either(&bytes[position..], b'"', b'\\') else {
+            let Some(skip) = find_either(&bytes[position..], b'"', b'\\') else {
                 break;
             };
             position += skip;
@@ -47,7 +49,7 @@ pub(crate) fn update_list_item_count(
                 position += 1;
             }
         } else {
-            let Some(skip) = http_headers_simd::find_either(&bytes[position..], b'"', b'"') else {
+            let Some(skip) = find_either(&bytes[position..], b'"', b'"') else {
                 break;
             };
             position += skip + 1;

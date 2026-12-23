@@ -4,6 +4,7 @@
 use std::{fmt, str};
 
 use super::super::shared::FieldLinesIter;
+use crate::headers::{invalid_syntax, trim_ows};
 use crate::sink::{FieldSink, InsertError};
 use crate::source::{FieldLines, FieldSource};
 use crate::{DecodeError, DecodeErrorKind, Field, FieldName, FieldValue, FieldValueRef, validate};
@@ -119,6 +120,8 @@ pub struct ReferrerPolicy {
 /// `Referrer-Policy: no-referrer` suppresses the referrer.
 /// `Referrer-Policy: no-referrer, strict-origin-when-cross-origin` demonstrates
 /// fallback-list processing, where the last recognized token is effective.
+/// Built-in policy names are recognized using ASCII case-insensitive matching,
+/// while token views preserve the original wire spelling.
 ///
 /// [Referrer Policy section 8.1]: https://www.w3.org/TR/referrer-policy/#referrer-policy-header
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -348,6 +351,10 @@ impl ReferrerPolicyOwned {
 
     /// Returns the preferred policy from a fallback list.
     ///
+    /// Built-in policy names are recognized using ASCII case-insensitive
+    /// matching, while [`Self::tokens`] retains each token's original wire
+    /// spelling.
+    ///
     /// # Errors
     ///
     /// Returns an error if stored wire data is invalid or no recognized
@@ -370,7 +377,7 @@ impl ReferrerPolicyOwned {
                 return result;
             }
         }
-        Err(super::super::invalid_syntax(&FieldName::ReferrerPolicy))
+        Err(invalid_syntax(&FieldName::ReferrerPolicy))
     }
 
     #[cfg(any(test, all(feature = "serde", feature = "headers-security")))]
@@ -460,6 +467,10 @@ impl ReferrerPolicyView<'_> {
 
     /// Returns the preferred policy from a fallback list.
     ///
+    /// Built-in policy names are recognized using ASCII case-insensitive
+    /// matching, while [`Self::tokens`] retains each token's original wire
+    /// spelling.
+    ///
     /// # Errors
     ///
     /// Returns an error if stored wire data is invalid or no recognized
@@ -483,15 +494,18 @@ impl ReferrerPolicyView<'_> {
                 latest = Some(result);
             }
         }
-        latest
-            .transpose()?
-            .ok_or_else(|| super::super::invalid_syntax(&FieldName::ReferrerPolicy))
+        latest.transpose()?.ok_or_else(|| invalid_syntax(&FieldName::ReferrerPolicy))
     }
 }
 
+/// Scans an already-validated field line backward for its last recognized policy.
+///
+/// Returns `None` when the line contains only unrecognized extension tokens so
+/// multi-line callers can preserve an earlier line's candidate, and returns any
+/// encountered parse error immediately rather than performing whole-line validation.
 fn preferred_in_line(bytes: &[u8]) -> Option<Result<ReferrerPolicyValue, DecodeError>> {
     for raw in bytes.rsplit(|&byte| byte == b',') {
-        let item = super::super::trim_ows(raw);
+        let item = trim_ows(raw);
         if item.is_empty() {
             continue;
         }
@@ -528,7 +542,7 @@ impl Field for ReferrerPolicy {
         let mut all_recognized = false;
         // #[gamma::skip(call.replace_with_default, call_result.default, cond.always_true, assign_value.default, tag = "equivalent", reason = "These changes only decline the whole-line recognition shortcut; comma_items below validates the same retained values")]
         for value in lines.repeated() {
-            if recognize_referrer_policy(super::super::trim_ows(value.as_bytes())).is_none() {
+            if recognize_referrer_policy(trim_ows(value.as_bytes())).is_none() {
                 all_recognized = false;
                 break;
             }
@@ -565,7 +579,7 @@ impl Field for ReferrerPolicy {
         let mut all_recognized = false;
         // #[gamma::skip(call.replace_with_default, call_result.default, cond.always_true, assign_value.default, tag = "equivalent", reason = "These changes only decline whole-line recognition; the fallback validates and counts the same retained tokens")]
         for value in lines.repeated() {
-            if recognize_referrer_policy(super::super::trim_ows(value.as_bytes())).is_none() {
+            if recognize_referrer_policy(trim_ows(value.as_bytes())).is_none() {
                 all_recognized = false;
                 break;
             }
@@ -605,7 +619,7 @@ impl Field for ReferrerPolicy {
     }
 }
 
-super::super::shared::impl_string_conversions!(ReferrerPolicyOwned, &FieldName::ReferrerPolicy, super::super::invalid_syntax, value);
+super::super::shared::impl_string_conversions!(ReferrerPolicyOwned, &FieldName::ReferrerPolicy, invalid_syntax, value);
 
 impl TryFrom<FieldValue> for ReferrerPolicyOwned {
     type Error = DecodeError;
@@ -613,7 +627,7 @@ impl TryFrom<FieldValue> for ReferrerPolicyOwned {
     fn try_from(value: FieldValue) -> Result<Self, Self::Error> {
         if
         // #[gamma::skip(call.replace_with_default, call_result.default, cond.always_false, tag = "equivalent", reason = "The complete comma-item validator below accepts the same recognized policy and retains the identical FieldValue")]
-        recognize_referrer_policy(super::super::trim_ows(value.as_bytes())).is_some() {
+        recognize_referrer_policy(trim_ows(value.as_bytes())).is_some() {
             return Ok(Self {
                 values: FieldLinesIter::one(value),
             });
@@ -714,7 +728,7 @@ impl<'a> Iterator for CommaItems<'a> {
         while !self.finished {
             if let Some(relative) = self.bytes[self.position..].iter().position(|byte| *byte == b',') {
                 let end = self.position + relative;
-                let item = super::super::trim_ows(&self.bytes[self.start..end]);
+                let item = trim_ows(&self.bytes[self.start..end]);
                 // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
                 self.position =
                 // #[gamma::skip(arith.add_to_mul, arith.add_to_sub, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
@@ -731,7 +745,7 @@ impl<'a> Iterator for CommaItems<'a> {
             self.finished =
             // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
             true;
-            let item = super::super::trim_ows(&self.bytes[self.start..]);
+            let item = trim_ows(&self.bytes[self.start..]);
             if !item.is_empty() {
                 return Some(item);
             }

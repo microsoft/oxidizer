@@ -213,10 +213,11 @@ impl AsRef<str> for OriginDomainView<'_> {
 /// };
 ///
 /// let header = AccessControlAllowOriginOwned::from_origin("https://example.com:8443")?;
-/// if let AccessControlAllowOriginKind::Origin(origin) = header.kind() {
-///     assert_eq!(origin.scheme(), OriginScheme::Https);
-///     assert_eq!(origin.port(), Some(8443));
-/// }
+/// let AccessControlAllowOriginKind::Origin(origin) = header.kind() else {
+///     panic!("expected a serialized tuple origin");
+/// };
+/// assert_eq!(origin.scheme(), OriginScheme::Https);
+/// assert_eq!(origin.port(), Some(8443));
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

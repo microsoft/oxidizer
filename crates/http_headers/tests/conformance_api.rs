@@ -151,10 +151,6 @@ fn all_11_ascii_owned_types_display_canonical_values() {
     assert_eq!(SecWebSocketVersionOwned::new(13).with_version(8).to_string(), "8, 13");
 }
 
-mod common;
-
-use self::common::TestMap;
-
 struct EmptySource;
 
 impl FieldSource for EmptySource {
@@ -173,14 +169,14 @@ macro_rules! assert_inherent_operations {
             assert!(<$header>::owned(&EmptySource).unwrap().is_none());
 
             let name = <$header as http_headers::Field>::name();
-            let mut seed = TestMap::default();
+            let mut seed = TestStore::default();
             seed.set_values(name, EncodedValues::single(http_headers::FieldValue::from_static($sample)))
                 .unwrap();
             let owned: $owned = <$header>::owned(&seed).unwrap().unwrap();
 
-            // Verify insert and remove on custom TestMap sink.
+            // Verify insert and remove on custom TestStore sink.
             let sample: &str = $sample;
-            let mut custom_sink = TestMap::default();
+            let mut custom_sink = TestStore::default();
             <$header>::insert(&mut custom_sink, owned.clone()).unwrap();
             let stored: Vec<_> = custom_sink.lines(name).unwrap().repeated().collect();
             assert_eq!(stored.len(), 1, "expected 1 line for {name}");
@@ -377,7 +373,7 @@ fn semantic_arguments_and_build_time_validation_preserve_output() {
         .extension_value("bad name", "bad value")
         .build()
         .expect_err("malformed cache extension must fail at build");
-    let mut sink = TestMap::default();
+    let mut sink = TestStore::default();
     assert_eq!(
         sink.set_encoded(
             &FieldName::CacheControl,
@@ -475,21 +471,21 @@ fn assert_size_hint_sound<I: Iterator>(mut iter: I, expect_bounded: bool) -> Vec
 
 #[test]
 fn content_type_view_and_accept_entry_implement_eq_and_hash() {
-    let mut plain = TestMap::default();
+    let mut plain = TestStore::default();
     plain
         .set_encoded(
             &FieldName::ContentType,
             ValueRefsEncoder::new([FieldValueRef::new(b"text/html; charset=utf-8")]),
         )
         .unwrap();
-    let mut sensitive = TestMap::default();
+    let mut sensitive = TestStore::default();
     sensitive
         .set_encoded(
             &FieldName::ContentType,
             ValueRefsEncoder::new([FieldValueRef::new(b"text/html; charset=utf-8")]).with_sensitivity(FieldSensitivity::Sensitive),
         )
         .unwrap();
-    let mut different = TestMap::default();
+    let mut different = TestStore::default();
     different
         .set_encoded(
             &FieldName::ContentType,
@@ -553,7 +549,7 @@ fn guaranteed_ascii_public_types_implement_display() {
     let language_entries: Vec<String> = language.entries().map(|entry| entry.to_string()).collect();
     assert_eq!(language_entries, ["en-US", "fr;q=0.7"]);
 
-    let mut map = TestMap::default();
+    let mut map = TestStore::default();
     map.set_values(
         &FieldName::AccessControlAllowOrigin,
         EncodedValues::single(FieldValue::from_static("https://[::ffff:c000:201]:8443")),
@@ -569,7 +565,7 @@ fn guaranteed_ascii_public_types_implement_display() {
     assert_eq!(OriginHost::Ipv4(Ipv4Addr::LOCALHOST).to_string(), "127.0.0.1");
 
     let domain_origin = AccessControlAllowOriginOwned::from_origin("https://example.com").unwrap();
-    let mut origin_map = TestMap::default();
+    let mut origin_map = TestStore::default();
     AccessControlAllowOrigin::insert(&mut origin_map, domain_origin).unwrap();
     if let AccessControlAllowOriginKind::Origin(parts) = AccessControlAllowOrigin::view(&origin_map).unwrap().unwrap().kind() {
         assert_eq!(parts.host().to_string(), "example.com");
@@ -625,7 +621,7 @@ fn numeric_conversions_and_as_ref_str_implementations_match_accessors() {
     let location = LocationOwned::try_from("https://example.com/a").unwrap();
     assert_eq!(as_str_ref(&location.uri_reference()), "https://example.com/a");
 
-    let mut origin_map = TestMap::default();
+    let mut origin_map = TestStore::default();
     origin_map
         .set_values(
             &FieldName::AccessControlAllowOrigin,
@@ -646,7 +642,7 @@ fn numeric_conversions_and_as_ref_str_implementations_match_accessors() {
         panic!("expected tuple origin");
     }
 
-    let mut creds_map = TestMap::default();
+    let mut creds_map = TestStore::default();
     AccessControlAllowCredentials::insert(&mut creds_map, AccessControlAllowCredentialsOwned::allow()).unwrap();
     let creds_view = AccessControlAllowCredentials::view(&creds_map).unwrap().unwrap();
     assert_eq!(as_str_ref(&creds_view), "true");
@@ -828,8 +824,7 @@ fn set_cookie_opaque_iterators_support_all_iteration_modes_and_redact_debug() {
     single.push_str("secret=only").unwrap();
     let single_into: SetCookieIntoIter = single.clone().into_iter();
     let debug = format!("{single_into:?}");
-    assert!(debug.contains("SetCookieIntoIter"));
-    assert!(debug.contains("remaining: 1"));
+    assert!(!debug.contains("secret=only"));
     assert!(!debug.contains("secret"));
     assert_eq!(single_into.len(), 1);
     let mut rev_single = single.into_iter();
@@ -844,9 +839,9 @@ fn set_cookie_opaque_iterators_support_all_iteration_modes_and_redact_debug() {
 
     let iter: SetCookieIter<'_> = multi.iter();
     let iter_debug = format!("{iter:?}");
-    assert!(iter_debug.contains("SetCookieIter"));
-    assert!(iter_debug.contains("remaining: 3"));
-    assert!(!iter_debug.contains("secret1"));
+    for secret in ["secret1", "secret2", "secret3"] {
+        assert!(!iter_debug.contains(secret), "SetCookieIter Debug leaked {secret:?}: {iter_debug}");
+    }
     assert_eq!(iter.len(), 3);
     assert_eq!(
         multi.iter().rev().map(FieldValue::as_bytes).collect::<Vec<_>>(),
@@ -855,9 +850,9 @@ fn set_cookie_opaque_iterators_support_all_iteration_modes_and_redact_debug() {
 
     let mut iter_mut: SetCookieIterMut<'_> = multi.iter_mut();
     let mut_debug = format!("{iter_mut:?}");
-    assert!(mut_debug.contains("SetCookieIterMut"));
-    assert!(mut_debug.contains("remaining: 3"));
-    assert!(!mut_debug.contains("secret1"));
+    for secret in ["secret1", "secret2", "secret3"] {
+        assert!(!mut_debug.contains(secret), "SetCookieIterMut Debug leaked {secret:?}: {mut_debug}");
+    }
     assert_eq!(iter_mut.len(), 3);
     *iter_mut.next().unwrap() = FieldValue::from_static("a=updated");
     *iter_mut.next_back().unwrap() = FieldValue::from_static("c=updated");
@@ -866,10 +861,38 @@ fn set_cookie_opaque_iterators_support_all_iteration_modes_and_redact_debug() {
     assert!(iter_mut.next().is_none());
 
     let owned_iter: SetCookieIntoIter = multi.into_iter();
+    let owned_debug = format!("{owned_iter:?}");
+    for secret in ["a=updated", "secret2", "c=updated"] {
+        assert!(
+            !owned_debug.contains(secret),
+            "SetCookieIntoIter Debug leaked {secret:?}: {owned_debug}"
+        );
+    }
     assert_eq!(
         owned_iter.rev().map(|value| value.as_bytes().to_vec()).collect::<Vec<_>>(),
         [b"c=updated".to_vec(), b"b=secret2".to_vec(), b"a=updated".to_vec()]
     );
+}
+
+#[test]
+fn set_cookie_opaque_iterators_pin_auto_traits() {
+    use std::panic::{RefUnwindSafe, UnwindSafe};
+
+    fn assert_all_auto_traits<T: Send + Sync + Unpin + UnwindSafe + RefUnwindSafe>() {}
+    fn assert_send_sync_unpin_ref_unwind_safe<T: Send + Sync + Unpin + RefUnwindSafe>() {}
+
+    trait AmbiguousIfUnwindSafe<A> {
+        fn probe() {}
+    }
+    impl<T: ?Sized> AmbiguousIfUnwindSafe<()> for T {}
+    impl<T: ?Sized + UnwindSafe> AmbiguousIfUnwindSafe<u8> for T {}
+
+    assert_all_auto_traits::<SetCookieIter<'_>>();
+    assert_all_auto_traits::<SetCookieIntoIter>();
+
+    assert_send_sync_unpin_ref_unwind_safe::<SetCookieIterMut<'_>>();
+    // Mutable-reference iteration is intentionally `!UnwindSafe`.
+    let _ = <SetCookieIterMut<'_> as AmbiguousIfUnwindSafe<_>>::probe;
 }
 
 #[test]
@@ -915,19 +938,29 @@ impl FieldSource for TestStore {
 
 impl FieldSink for TestStore {
     fn set_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
-        self.name = Some(name);
-        self.values = values.into_iter().collect();
+        if values.is_empty() {
+            self.remove_values(name);
+        } else {
+            self.name = Some(name);
+            self.values = values.into_iter().collect();
+        }
         Ok(())
     }
 
     fn append_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
-        self.name = Some(name);
-        self.values.extend(values);
+        if !values.is_empty() {
+            if self.name != Some(name) {
+                self.name = Some(name);
+                self.values.clear();
+            }
+            self.values.extend(values);
+        }
         Ok(())
     }
 
     fn remove_values(&mut self, name: &'static FieldName) {
         if self.name == Some(name) {
+            self.name = None;
             self.values.clear();
         }
     }
@@ -1021,7 +1054,6 @@ fn custom_field_name_hides_representation_and_sealed_errors_preserve_traits() {
     assert_eq!(AsRef::<str>::as_ref(custom), "x-trace-id");
     assert_eq!(AsRef::<[u8]>::as_ref(custom), b"x-trace-id");
     assert_eq!(custom.to_string(), "x-trace-id");
-    assert_eq!(format!("{custom:?}"), "\"x-trace-id\"");
     assert_eq!(custom, "X-TRACE-ID");
     assert_eq!(custom, &"X-TRACE-ID");
     assert_eq!("X-TRACE-ID", custom);

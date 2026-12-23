@@ -4,14 +4,9 @@
 //! Boundary and byte-class contracts for the public scanners.
 
 use http_headers_simd::{
-    EmptyMembers, TokenListScan, all_base64_alphabet, as_simple_uri_reference, ascii_str, eq_ignore_ascii_case, find_either,
-    find_interesting, is_field_value, is_simple_uri_path, is_token, is_token68, scan_byte_range_set, scan_token_list,
+    EmptyMembers, TokenListScan, all_base64_alphabet, as_simple_uri_reference, ascii_str, case_partners, eq_ignore_ascii_case, find_either,
+    find_interesting, is_field_value, is_simple_uri_path, is_token, is_token68, lane_bytes, lanes, scan_byte_range_set, scan_token_list,
 };
-
-#[path = "../src/test_support.rs"]
-mod test_support;
-
-use self::test_support::{case_partners, lane_bytes, lanes};
 
 #[test]
 fn portable_reference_branches_preserve_positive_and_negative_cases() {

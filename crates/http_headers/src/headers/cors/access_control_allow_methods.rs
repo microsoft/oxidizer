@@ -594,7 +594,7 @@ macro_rules! define_method_list {
             type Error = DecodeError;
 
             fn try_from(values: Vec<FieldValue>) -> Result<Self, Self::Error> {
-                Self::from_field_values(values)
+                CorsList::from_field_values_vec($name, values, true).map(Self)
             }
         }
     };

@@ -7,6 +7,7 @@ use std::{fmt, str};
 use super::super::shared::FieldLinesIter;
 use super::super::{ExtensionValue, invalid_syntax, trim_ows};
 use super::shared::{CommaItems, validate_header_value_list, validate_list_after_budget};
+use crate::headers::shared::WireBuf;
 use crate::sink::{FieldSink, InsertError};
 use crate::source::{FieldLines, FieldSource};
 use crate::{DecodeError, DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef, validate};
@@ -111,7 +112,7 @@ pub struct SecWebSocketExtensionsView<'a> {
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 pub struct SecWebSocketExtensionsBuilder {
-    wire: super::super::shared::WireBuf,
+    wire: WireBuf,
     extension_count: usize,
     pending_error: Option<DecodeErrorKind>,
 }
@@ -235,7 +236,7 @@ impl SecWebSocketExtensionsOwned {
     /// ```
     pub const fn builder() -> SecWebSocketExtensionsBuilder {
         SecWebSocketExtensionsBuilder {
-            wire: super::super::shared::WireBuf::new(),
+            wire: WireBuf::new(),
             extension_count: 0,
             pending_error: None,
         }
@@ -781,6 +782,9 @@ impl<'a> Iterator for WebSocketExtensionParameters<'a> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
+        // Each valid parameter starts with `;` plus at least one token byte
+        // (>= 2 bytes), and `div_ceil(2)` reserves one slot for a final
+        // malformed-suffix error item on an odd trailing byte.
         (0, Some(self.bytes.len().saturating_sub(self.position).div_ceil(2)))
     }
 }
@@ -1289,7 +1293,7 @@ mod tests {
         );
 
         let overflow = super::SecWebSocketExtensionsBuilder {
-            wire: super::super::super::shared::WireBuf::new(),
+            wire: super::WireBuf::new(),
             extension_count: usize::MAX,
             pending_error: None,
         };
@@ -1298,7 +1302,7 @@ mod tests {
             DecodeErrorKind::InvalidNumber
         );
 
-        let mut bad_wire = super::super::super::shared::WireBuf::new();
+        let mut bad_wire = super::WireBuf::new();
         bad_wire.push(b'\n');
         let invalid_wire = super::SecWebSocketExtensionsBuilder {
             wire: bad_wire,

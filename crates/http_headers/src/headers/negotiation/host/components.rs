@@ -50,10 +50,11 @@ impl fmt::Display for HostKind<'_> {
 /// use http_headers::headers::{HostKind, HostOwned};
 ///
 /// let host = HostOwned::try_from("example.com")?;
-/// if let HostKind::RegisteredName(name) = host.kind() {
-///     assert_eq!(name.as_str(), "example.com");
-///     assert_eq!(name.normalized(), "example.com");
-/// }
+/// let HostKind::RegisteredName(name) = host.kind() else {
+///     panic!("expected a registered-name host");
+/// };
+/// assert_eq!(name.as_str(), "example.com");
+/// assert_eq!(name.normalized(), "example.com");
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -74,8 +75,33 @@ impl<'a> RegisteredNameView<'a> {
     ///
     /// For names accepted by strict parsing this is the unchanged original
     /// name, not a promise of DNS validity, lowercasing, or percent decoding.
-    /// Relaxed IDNA mappings are retained exactly as validated; any mapped
-    /// delimiters are not reinterpreted as ports in the original wire value.
+    /// Relaxed decoding rejects international names whose IDNA normalization
+    /// introduces authority delimiters (`:`, `[`, `]`, `@`) or changes the host
+    /// kind (for example, to an IPv4 literal) rather than retaining or
+    /// reinterpreting them.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use http_headers::headers::Host;
+    /// use http_headers::{DecodeMode, FieldValueRef, SingleValueField};
+    ///
+    /// // Mapped authority delimiters and kind-changing IDNA spellings fail at decode time.
+    /// assert!(
+    ///     <Host as SingleValueField>::decode_view_with(
+    ///         FieldValueRef::new("ex\u{ff1a}mple.test".as_bytes()),
+    ///         DecodeMode::Relaxed,
+    ///     )
+    ///     .is_err()
+    /// );
+    /// assert!(
+    ///     <Host as SingleValueField>::decode_view_with(
+    ///         FieldValueRef::new("127\u{3002}0\u{3002}0\u{3002}1".as_bytes()),
+    ///         DecodeMode::Relaxed,
+    ///     )
+    ///     .is_err()
+    /// );
+    /// ```
     #[must_use]
     #[inline]
     pub const fn normalized(self) -> &'a str {
@@ -104,10 +130,11 @@ impl AsRef<str> for RegisteredNameView<'_> {
 /// use http_headers::headers::{HostKind, HostOwned};
 ///
 /// let host = HostOwned::try_from("[v1.fe80::a]")?;
-/// if let HostKind::IpvFuture(future) = host.kind() {
-///     assert_eq!(future.version(), "1");
-///     assert_eq!(future.address(), "fe80::a");
-/// }
+/// let HostKind::IpvFuture(future) = host.kind() else {
+///     panic!("expected an IPvFuture host");
+/// };
+/// assert_eq!(future.version(), "1");
+/// assert_eq!(future.address(), "fe80::a");
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -212,16 +239,27 @@ impl TryFrom<HostPortView<'_>> for u16 {
 
 /// Why a validated textual URI port is not a network port.
 ///
+/// Distinguish the variants when application policy treats an intentionally
+/// empty port (for example, falling back to a scheme's default port) differently
+/// from an explicit out-of-range port number (which should normally be
+/// rejected). When both failures share the same handling, propagate or report
+/// [`PortConversionError`] directly instead of branching on [`PortConversionError::kind`].
+///
 /// # Examples
 ///
 /// ```rust
-/// use http_headers::headers::{HostPortView, PortConversionErrorKind};
+/// use http_headers::headers::{HostPortView, PortConversionError, PortConversionErrorKind};
 ///
-/// let empty = HostPortView::new("")?;
-/// assert_eq!(
-///     empty.to_u16().map_err(|e| e.kind()),
-///     Err(PortConversionErrorKind::Empty)
-/// );
+/// fn resolve_port(port: HostPortView<'_>, default_port: u16) -> Result<u16, PortConversionError> {
+///     match port.to_u16() {
+///         Ok(number) => Ok(number),
+///         Err(error) if error.kind() == PortConversionErrorKind::Empty => Ok(default_port),
+///         Err(error) => Err(error),
+///     }
+/// }
+///
+/// assert_eq!(resolve_port(HostPortView::new("")?, 443).unwrap(), 443);
+/// assert!(resolve_port(HostPortView::new("70000")?, 443).is_err());
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -235,16 +273,21 @@ pub enum PortConversionErrorKind {
 
 /// A checked conversion failure for a syntactically valid URI port.
 ///
+/// Propagate or display this error directly when any non-`u16` port should be
+/// rejected; inspect [`Self::kind`] only when an empty port and numeric
+/// overflow require different recovery policies.
+///
 /// # Examples
 ///
 /// ```rust
-/// use http_headers::headers::{HostPortView, PortConversionErrorKind};
+/// use http_headers::headers::{HostPortView, PortConversionError};
 ///
-/// let overflow = HostPortView::new("70000")?;
-/// assert_eq!(
-///     overflow.to_u16().map_err(|e| e.kind()),
-///     Err(PortConversionErrorKind::Overflow)
-/// );
+/// fn require_network_port(port: HostPortView<'_>) -> Result<u16, PortConversionError> {
+///     port.to_u16()
+/// }
+///
+/// let error = require_network_port(HostPortView::new("70000")?).unwrap_err();
+/// assert_eq!(error.to_string(), "the URI port exceeds u16::MAX");
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

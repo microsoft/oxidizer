@@ -16,8 +16,8 @@ macro_rules! unary_case {
     ($identity:ident, $name:ident, $benchmark_name:literal, $length:expr, $scanner:path, $output:ty) => {
         #[metabench::benchmark($identity, NO_STD_DISPATCH, $benchmark_name)]
         fn $name() -> $output {
-            let bytes = black_box([b'a'; $length]);
-            black_box($scanner(&bytes))
+            static BYTES: [u8; $length] = [b'a'; $length];
+            black_box($scanner(black_box(&BYTES[..])))
         }
     };
 }
@@ -26,9 +26,12 @@ macro_rules! equality_case {
     ($identity:ident, $name:ident, $benchmark_name:literal, $length:expr) => {
         #[metabench::benchmark($identity, NO_STD_DISPATCH, $benchmark_name)]
         fn $name() -> bool {
-            let left = black_box([b'a'; $length]);
-            let right = black_box([b'A'; $length]);
-            black_box(http_headers_simd::eq_ignore_ascii_case(&left, &right))
+            static LEFT: [u8; $length] = [b'a'; $length];
+            static RIGHT: [u8; $length] = [b'A'; $length];
+            black_box(http_headers_simd::eq_ignore_ascii_case(
+                black_box(&LEFT[..]),
+                black_box(&RIGHT[..]),
+            ))
         }
     };
 }

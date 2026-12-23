@@ -111,10 +111,12 @@ repeating every digit/whitespace combination; direct grammar tests and the
 short-input sweep retain those classes. Ordering probes retain equal,
 ascending, and descending pairs around decimal-width boundaries.
 Its process-wide `#[global_allocator]` integration test
-(`tests/tracking_global_allocator.rs`) runs natively and under `cargo careful`,
-not Miri, to avoid Windows `System` allocation-header Stacked Borrows false
-positives inside libtest; `tracking.rs` unit tests retain direct Miri coverage
-of `TrackingAllocator`'s `GlobalAlloc` methods.
+(`tests/http_headers_simd_tracking_global_allocator.rs`) runs natively, under
+`cargo careful`, and under non-Windows Miri; it is gated out on Windows Miri
+only (`#![cfg(not(all(miri, windows)))]`) to avoid Windows `System`
+allocation-header Stacked Borrows false positives inside libtest, while
+`tracking.rs` unit tests retain direct Miri coverage of `TrackingAllocator`'s
+`GlobalAlloc` methods on every platform.
 
 Safe default-constructor, preallocation, formatting, allocation-count, and
 hash-table rollback tests do not gain additional value merely by running under

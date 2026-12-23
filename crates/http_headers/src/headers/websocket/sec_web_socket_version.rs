@@ -5,6 +5,7 @@ use std::{fmt, str};
 
 use super::super::invalid_syntax;
 use super::shared::{trim_ows, validate_list};
+use crate::headers::shared::WireBuf;
 use crate::sink::{EncodedValues, FieldSink, InsertError};
 use crate::source::{FieldLines, FieldSource};
 use crate::{DecodeError, DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue};
@@ -258,7 +259,7 @@ impl SecWebSocketVersionOwned {
         let Some(second) = versions.next() else {
             return FieldValue::from(u64::from(first));
         };
-        let mut wire = super::super::shared::WireBuf::new();
+        let mut wire = WireBuf::new();
         wire.push_u64(u64::from(first));
         wire.push_bytes(b", ");
         wire.push_u64(u64::from(second));

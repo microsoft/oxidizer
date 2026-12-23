@@ -684,7 +684,7 @@ impl WireBuf {
     #[inline]
     pub(super) fn with_capacity(capacity: usize) -> Self {
         let mut bytes = smallvec::SmallVec::new();
-        if capacity > 64 {
+        if capacity > bytes.capacity() {
             bytes.reserve(capacity);
         }
         Self { bytes }
@@ -769,6 +769,12 @@ impl WireBuf {
         self.bytes.extend_from_slice(buffer.format(value).as_bytes());
     }
 
+    /// Converts the buffer into a [`FieldValue`] without re-validating its bytes.
+    ///
+    /// Callers must already have established that the assembled bytes satisfy the
+    /// HTTP field-value grammar; `FieldValue` checks this invariant only with
+    /// `debug_assert!`. Use [`Self::into_field_value`] when the buffer still needs
+    /// validation.
     #[cfg(any(
         test,
         feature = "headers-cache-control",
@@ -780,7 +786,6 @@ impl WireBuf {
         feature = "headers-security",
         feature = "headers-websocket",
     ))]
-    #[inline]
     pub(super) fn into_validated_field_value(self, sensitive: bool) -> FieldValue {
         if self.bytes.spilled() {
             FieldValue::from_validated_owned_bytes(self.bytes.into_vec(), sensitive)
@@ -797,7 +802,6 @@ impl WireBuf {
         feature = "headers-range",
         feature = "headers-websocket",
     ))]
-    #[inline]
     pub(super) fn into_field_value(self, name: &'static FieldName, sensitive: bool) -> Result<FieldValue, DecodeError> {
         let value = if self.bytes.spilled() {
             FieldValue::try_from(self.bytes.into_vec())
@@ -808,6 +812,13 @@ impl WireBuf {
             .map(|value| value.with_sensitive(sensitive))
             .map_err(|_invalid| invalid_syntax(name))
     }
+}
+
+/// Extracts the unqualified type name without generic arguments from `std::any::type_name`.
+#[cfg(any(test, feature = "headers-conditional", feature = "headers-set-cookie"))]
+pub(super) fn short_type_name(full: &'static str) -> &'static str {
+    let without_generics = full.split_once('<').map_or(full, |(prefix, _)| prefix);
+    without_generics.rsplit_once("::").map_or(without_generics, |(_, name)| name)
 }
 
 #[cfg(any(
@@ -946,13 +957,6 @@ mod tests {
             normalized_comma_value(&FieldName::CacheControl, [b"".as_slice()].into_iter(), false),
             Ok(None)
         );
-        let mut invalid_inline = WireBuf::new();
-        invalid_inline.push(b'\n');
-        assert!(invalid_inline.into_field_value(&FieldName::CacheControl, false).is_err());
-        let mut invalid_spilled = WireBuf::with_capacity(80);
-        invalid_spilled.push_bytes(&[b'a'; 70]);
-        invalid_spilled.push(b'\n');
-        assert!(invalid_spilled.into_field_value(&FieldName::CacheControl, false).is_err());
 
         let content_range = "bytes 0-1/2".parse::<super::ContentRangeOwned>().expect("valid range");
         assert_eq!(content_range.to_string(), "bytes 0-1/2");
@@ -960,5 +964,34 @@ mod tests {
 
         let opaque = FieldValue::try_from(vec![0xff]).expect("obs-text is valid field data");
         assert!(ascii_value(&opaque).is_err());
+    }
+
+    #[test]
+    fn wire_buf_rejects_invalid_bytes_across_inline_and_spilled_storage() {
+        let inline = WireBuf::with_capacity(64);
+        assert!(!inline.bytes.spilled());
+        assert_eq!(inline.capacity(), 64);
+
+        let mut invalid_inline = WireBuf::new();
+        invalid_inline.push(b'\n');
+        assert!(!invalid_inline.bytes.spilled());
+        assert!(invalid_inline.into_field_value(&FieldName::CacheControl, false).is_err());
+
+        let mut invalid_spilled = WireBuf::with_capacity(80);
+        assert!(invalid_spilled.bytes.spilled());
+        assert!(invalid_spilled.capacity() >= 80);
+        invalid_spilled.push_bytes(&[b'a'; 70]);
+        invalid_spilled.push(b'\n');
+        assert!(invalid_spilled.into_field_value(&FieldName::CacheControl, false).is_err());
+    }
+
+    #[test]
+    fn short_type_name_strips_module_paths_and_generics() {
+        assert_eq!(super::short_type_name("u8"), "u8");
+        assert_eq!(super::short_type_name("http_headers::headers::IfRangeOwned"), "IfRangeOwned");
+        assert_eq!(
+            super::short_type_name("http_headers::headers::set_cookie::SetCookieIter<'_>"),
+            "SetCookieIter"
+        );
     }
 }

@@ -7,7 +7,7 @@
 
 use http_headers::headers::*;
 use http_headers::source::{FieldLines, FieldSource};
-use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName};
+use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, SingleValueField};
 
 struct ObservedValues<'a> {
     values: std::vec::IntoIter<http_headers::FieldValue>,
@@ -335,8 +335,6 @@ fn relaxed_date_names_must_have_exact_lengths_before_copying() {
 
 #[test]
 fn owned_singleton_decoders_return_cardinality_errors_instead_of_panicking() {
-    use http_headers::FieldValue;
-
     use self::common::TestMap;
 
     macro_rules! singleton {
@@ -531,12 +529,9 @@ fn negotiation_empty_members_and_relaxed_weight_spacing_have_distinct_policies()
 #[test]
 fn referrer_policy_matches_case_insensitively_and_preserves_wire_case() {
     for (wire, expected) in [
-        ("NO-REFERRER", http_headers::headers::ReferrerPolicyValue::NoReferrer),
-        (
-            "Strict-Origin-When-Cross-Origin",
-            http_headers::headers::ReferrerPolicyValue::StrictOriginWhenCrossOrigin,
-        ),
-        ("unknown, Same-Origin", http_headers::headers::ReferrerPolicyValue::SameOrigin),
+        ("NO-REFERRER", ReferrerPolicyValue::NoReferrer),
+        ("Strict-Origin-When-Cross-Origin", ReferrerPolicyValue::StrictOriginWhenCrossOrigin),
+        ("unknown, Same-Origin", ReferrerPolicyValue::SameOrigin),
     ] {
         let source = RawLine {
             name: ReferrerPolicy::name(),
@@ -551,48 +546,115 @@ fn referrer_policy_matches_case_insensitively_and_preserves_wire_case() {
 }
 
 #[test]
-fn conditional_wildcard_cannot_be_combined_with_commas_or_empty_lines() {
+fn conditional_wildcard_cannot_be_combined_with_commas() {
+    use self::common::TestMap;
+
     for wire in ["*,", ",*", "*, ", ", *", ",*,"] {
         for (name, bytes) in [(IfMatch::name(), wire.as_bytes()), (IfNoneMatch::name(), wire.as_bytes())] {
             let source = RawLine { name, bytes };
             if name == IfMatch::name() {
-                assert_eq!(IfMatch::view(&source).unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
-                assert_eq!(IfMatch::owned(&source).unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
+                assert_eq!(IfMatch::view(&source).unwrap_err().kind(), DecodeErrorKind::InvalidSyntax, "{wire}");
+                assert_eq!(
+                    IfMatch::owned(&source).unwrap_err().kind(),
+                    DecodeErrorKind::InvalidSyntax,
+                    "{wire}"
+                );
             } else {
-                assert_eq!(IfNoneMatch::view(&source).unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
-                assert_eq!(IfNoneMatch::owned(&source).unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
+                assert_eq!(
+                    IfNoneMatch::view(&source).unwrap_err().kind(),
+                    DecodeErrorKind::InvalidSyntax,
+                    "{wire}"
+                );
+                assert_eq!(
+                    IfNoneMatch::owned(&source).unwrap_err().kind(),
+                    DecodeErrorKind::InvalidSyntax,
+                    "{wire}"
+                );
             }
         }
+    }
+
+    for lines in [["*", ","], [",", "*"]] {
+        let values = lines.map(FieldValue::from_static).to_vec();
+        let mut if_match_source = TestMap::default();
+        if_match_source.0.insert(IfMatch::name().clone(), values.clone());
+        assert_eq!(
+            IfMatch::view(&if_match_source).unwrap_err().kind(),
+            DecodeErrorKind::InvalidSyntax,
+            "If-Match {lines:?}"
+        );
+        assert_eq!(
+            IfMatch::owned(&if_match_source).unwrap_err().kind(),
+            DecodeErrorKind::InvalidSyntax,
+            "If-Match {lines:?}"
+        );
+
+        let mut if_none_match_source = TestMap::default();
+        if_none_match_source.0.insert(IfNoneMatch::name().clone(), values);
+        assert_eq!(
+            IfNoneMatch::view(&if_none_match_source).unwrap_err().kind(),
+            DecodeErrorKind::InvalidSyntax,
+            "If-None-Match {lines:?}"
+        );
+        assert_eq!(
+            IfNoneMatch::owned(&if_none_match_source).unwrap_err().kind(),
+            DecodeErrorKind::InvalidSyntax,
+            "If-None-Match {lines:?}"
+        );
     }
 }
 
 #[test]
 fn origin_with_253_byte_domain_and_explicit_port_is_accepted_across_constructors() {
+    // Four valid labels exhaust the 253-byte hostname limit; the explicit `:8443`
+    // port lies outside that hostname-length boundary.
     let domain = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61));
     assert_eq!(domain.len(), 253);
+    let expected_host = OriginHost::Domain(OriginDomainView::new(&domain).unwrap());
     let wire = format!("https://{domain}:8443");
+
     let parsed = AccessControlAllowOriginOwned::from_origin(&wire).unwrap();
-    let constructed = AccessControlAllowOriginOwned::from_parts(
-        OriginScheme::Https,
-        OriginHost::Domain(OriginDomainView::new(&domain).unwrap()),
-        Some(8443),
-    )
-    .unwrap();
-    assert_eq!(parsed.to_string(), wire);
-    assert_eq!(constructed.to_string(), wire);
+    let constructed = AccessControlAllowOriginOwned::from_parts(OriginScheme::Https, expected_host, Some(8443)).unwrap();
     let source = RawLine {
         name: AccessControlAllowOrigin::name(),
         bytes: wire.as_bytes(),
     };
-    assert!(AccessControlAllowOrigin::view(&source).unwrap().is_some());
-    assert!(AccessControlAllowOrigin::owned(&source).unwrap().is_some());
+    let view = AccessControlAllowOrigin::view(&source).unwrap().unwrap();
+    let owned = AccessControlAllowOrigin::owned(&source).unwrap().unwrap();
+
+    for (label, actual_wire, kind) in [
+        ("from_origin", parsed.to_string(), parsed.kind()),
+        ("from_parts", constructed.to_string(), constructed.kind()),
+        ("view", view.as_str().to_owned(), view.kind()),
+        ("owned", owned.to_string(), owned.kind()),
+    ] {
+        assert_eq!(actual_wire, wire, "{label}");
+        let AccessControlAllowOriginKind::Origin(origin) = kind else {
+            panic!("{label} must preserve serialized tuple origin kind");
+        };
+        assert_eq!(origin.host(), expected_host, "{label}");
+        assert_eq!(origin.port(), Some(8443), "{label}");
+    }
+
+    let too_long_domain = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(62));
+    assert_eq!(too_long_domain.len(), 254);
+    assert_eq!(
+        OriginDomainView::new(&too_long_domain).unwrap_err().kind(),
+        DecodeErrorKind::InvalidSyntax
+    );
+    assert_eq!(
+        AccessControlAllowOriginOwned::from_origin(format!("https://{too_long_domain}:8443"))
+            .unwrap_err()
+            .kind(),
+        DecodeErrorKind::InvalidSyntax
+    );
 }
 
 #[test]
 fn host_strict_non_utf8_matches_across_view_and_owned() {
-    let raw = http_headers::FieldValue::from_bytes(b"ex\xff.com").unwrap();
-    let view_err = <Host as http_headers::SingleValueField>::decode_view_with(raw.as_field_value_ref(), DecodeMode::Strict).unwrap_err();
-    let owned_err = <Host as http_headers::SingleValueField>::decode_owned_with(raw, DecodeMode::Strict).unwrap_err();
+    let raw = FieldValue::from_bytes(b"ex\xff.com").unwrap();
+    let view_err = <Host as SingleValueField>::decode_view_with(raw.as_field_value_ref(), DecodeMode::Strict).unwrap_err();
+    let owned_err = <Host as SingleValueField>::decode_owned_with(raw, DecodeMode::Strict).unwrap_err();
     assert_eq!(view_err.kind(), DecodeErrorKind::InvalidSyntax);
     assert_eq!(owned_err.kind(), DecodeErrorKind::InvalidSyntax);
 }

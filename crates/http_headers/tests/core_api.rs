@@ -22,6 +22,8 @@ use http_headers::{DecodeError, DecodeErrorKind, DecodeMode, Field, FieldName, F
 use self::common::TestMap;
 
 mod common;
+#[path = "core_api/header_invariants.rs"]
+mod header_invariants;
 
 static REQUEST_ID: LazyLock<FieldName> = LazyLock::new(|| FieldName::from_static("x-request-id"));
 static EMPTY: LazyLock<FieldName> = LazyLock::new(|| FieldName::from_static("x-empty"));
@@ -147,10 +149,16 @@ fn field_source_and_sink_contract_matches_across_http_test_map_and_minimal_sink(
         assert!(!sink.contains(&FieldName::UserAgent));
         assert!(sink.lines(&FieldName::UserAgent).is_none());
 
-        // Set replaces values; empty set clears values.
+        // Set stores into an absent field, replaces existing values, and clears on empty input.
         sink.set_values(&FieldName::UserAgent, EncodedValues::single(FieldValue::from_static("a/1")))
             .unwrap();
         assert_eq!(UserAgent::view(sink).unwrap().unwrap().to_str().unwrap(), "a/1");
+        sink.set_values(&FieldName::UserAgent, EncodedValues::single(FieldValue::from_static("b/2")))
+            .unwrap();
+        let replaced_lines: Vec<_> = sink.lines(&FieldName::UserAgent).unwrap().repeated().collect();
+        assert_eq!(replaced_lines.len(), 1);
+        assert_eq!(replaced_lines[0].as_bytes(), b"b/2");
+        assert_eq!(UserAgent::view(sink).unwrap().unwrap().to_str().unwrap(), "b/2");
         sink.set_values(&FieldName::UserAgent, EncodedValues::new()).unwrap();
         assert!(!sink.contains(&FieldName::UserAgent));
 
@@ -268,6 +276,11 @@ fn constructed_and_parsed_custom_names_are_one_value() {
     assert_eq!(constructed, parsed);
     assert_eq!(parsed.as_bytes(), b"x-trace-id");
     assert_eq!(format!("{parsed}"), "x-trace-id");
+    assert_eq!(format!("{constructed:?}"), "\"x-trace-id\"");
+    let FieldName::Custom(custom) = &parsed else {
+        panic!("expected custom field name");
+    };
+    assert_eq!(format!("{custom:?}"), "\"x-trace-id\"");
     assert_eq!(parsed.index(), None);
 }
 

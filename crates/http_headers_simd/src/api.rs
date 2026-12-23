@@ -350,13 +350,14 @@ pub fn backend() -> Backend {
 /// Reports an available backend tier using the shared byte-scanner cutoff.
 ///
 /// Returns [`Backend::Scalar`] below [`simd_threshold`]. At or above that
-/// cutoff, the reported tier describes available instruction sets, not the
-/// exact kernel every scanner selects: for example, x86 token validation uses
-/// SSE2 even when this helper reports [`Backend::Sse42`].
+/// cutoff, the reported tier describes an available instruction-set tier, not
+/// the exact kernel every scanner selects: [`Backend::Sse42`] does not identify
+/// the token-validation kernel, which selects AVX2 at 32 bytes or more when
+/// available, otherwise SSSE3 when available, and falls back to SSE2.
 ///
-/// Equality, URI-tail, base64, and token-list scanning have separate cutoffs
-/// documented by [`simd_threshold`], so this helper does not predict their
-/// scalar/SIMD choice.
+/// Equality on non-x86 architectures, URI-tail, base64, and token-list scanning
+/// have separate cutoffs documented by [`simd_threshold`], and crossing a cutoff
+/// determines SIMD eligibility rather than the exact kernel selected.
 ///
 /// # Examples
 ///
@@ -380,8 +381,12 @@ pub fn backend_for(len: usize) -> Backend {
 /// [`find_interesting`], and [`find_either`]: 16 bytes on x86/x86-64 and 32 bytes
 /// on other architectures, subject to instruction-set availability.
 ///
-/// [`eq_ignore_ascii_case`] uses a separate 32-byte cutoff. URI-tail scanning,
-/// [`all_base64_alphabet`], and [`scan_token_list`] use 16-byte cutoffs.
+/// [`eq_ignore_ascii_case`] becomes eligible for SIMD at 16 bytes on x86/x86-64
+/// (matching the shared cutoff; AVX2 requires at least 32 bytes) and 32 bytes on
+/// other architectures, subject to instruction-set availability. Crossing a
+/// cutoff makes an input eligible for SIMD without fixing which kernel runs.
+/// URI-tail scanning, [`all_base64_alphabet`], and [`scan_token_list`] use
+/// 16-byte cutoffs.
 /// For [`as_simple_uri_reference`], the URI cutoff applies to the tail after
 /// any absolute authority prefix, not to the length of the whole reference.
 /// Range-window classification in [`scan_byte_range_set`] and ASCII conversion

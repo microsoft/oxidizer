@@ -196,7 +196,8 @@ unsafe fn find_either_x86(bytes: &[u8], first: u8, second: u8, avx2: bool, sse2:
     if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
         #[cfg(test)]
         tests::record_selection("avx2");
-        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        // SAFETY: caller guarantees AVX2 support, and the local
+        // `bytes.len() >= WIDTH_AVX2` guard proves the 32-byte load bound.
         return unsafe { crate::x86::find_either_avx2(bytes, first, second) };
     }
     #[cfg(test)]
@@ -234,7 +235,8 @@ unsafe fn find_interesting_x86(bytes: &[u8], avx2: bool, shuffle_table: bool, ss
     if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
         #[cfg(test)]
         tests::record_selection("avx2");
-        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        // SAFETY: caller guarantees AVX2 support, and the local
+        // `bytes.len() >= WIDTH_AVX2` guard proves the 32-byte load bound.
         return unsafe { crate::x86::find_interesting_avx2(bytes) };
     }
     if shuffle_table {
@@ -259,8 +261,8 @@ pub(super) fn all_base64_alphabet(bytes: &[u8]) -> bool {
     }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        // SAFETY: the feature flags come from runtime or compile-time detection,
-        // and the length check satisfies every backend's trailing-block requirement.
+        // SAFETY: runtime or compile-time detection proves the feature flags,
+        // and the `URI_SIMD_THRESHOLD` check proves the 16-byte baseline vector bound.
         unsafe { all_base64_alphabet_x86(bytes, avx2_available(), sse42_available(), sse2_available()) }
     }
     #[cfg(target_arch = "aarch64")]
@@ -300,7 +302,8 @@ unsafe fn all_base64_alphabet_x86(bytes: &[u8], avx2: bool, packed_ranges: bool,
     if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
         #[cfg(test)]
         tests::record_selection("avx2");
-        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        // SAFETY: caller guarantees AVX2 support, and the local
+        // `bytes.len() >= WIDTH_AVX2` guard proves the 32-byte load bound.
         return unsafe { crate::x86::all_base64_alphabet_avx2(bytes) };
     }
     if packed_ranges {
@@ -550,8 +553,8 @@ fn simple_uri_tail(bytes: &[u8]) -> bool {
     }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        // SAFETY: the feature flags come from runtime or compile-time detection,
-        // and the length check satisfies every backend's trailing-block requirement.
+        // SAFETY: runtime or compile-time detection proves the feature flags,
+        // and the `URI_SIMD_THRESHOLD` check proves the 16-byte baseline vector bound.
         unsafe { is_simple_uri_path_x86(bytes, avx2_available(), sse42_available(), ssse3_available(), sse2_available()) }
     }
     #[cfg(target_arch = "aarch64")]
@@ -597,7 +600,8 @@ unsafe fn is_simple_uri_path_x86(bytes: &[u8], avx2: bool, packed_ranges: bool, 
     if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
         #[cfg(test)]
         tests::record_selection("avx2");
-        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        // SAFETY: caller guarantees AVX2 support, and the local
+        // `bytes.len() >= WIDTH_AVX2` guard proves the 32-byte load bound.
         return unsafe { crate::x86::is_simple_uri_tail_avx2(bytes) };
     }
     if packed_ranges {
@@ -637,7 +641,8 @@ unsafe fn optimized_is_token_x86(bytes: &[u8], avx2: bool, shuffle_table: bool, 
     if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
         #[cfg(test)]
         tests::record_selection("avx2");
-        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        // SAFETY: caller guarantees AVX2 support, and the local
+        // `bytes.len() >= WIDTH_AVX2` guard proves the 32-byte load bound.
         return Some(unsafe { crate::x86::is_token_avx2(bytes) });
     }
     if shuffle_table {
@@ -751,7 +756,8 @@ unsafe fn optimized_is_field_value_x86(bytes: &[u8], avx2: bool, sse2: bool) -> 
     if avx2 && bytes.len() >= crate::x86::WIDTH_AVX2 {
         #[cfg(test)]
         tests::record_selection("avx2");
-        // SAFETY: caller guarantees AVX2 support and at least 32 bytes.
+        // SAFETY: caller guarantees AVX2 support, and the local
+        // `bytes.len() >= WIDTH_AVX2` guard proves the 32-byte load bound.
         return Some(unsafe { crate::x86::is_field_value_avx2(bytes) });
     }
     #[cfg(test)]
@@ -806,7 +812,8 @@ unsafe fn optimized_eq_ignore_ascii_case_x86(left: &[u8], right: &[u8], avx2: bo
     if avx2 && left.len() >= crate::x86::WIDTH_AVX2 {
         #[cfg(test)]
         tests::record_selection("avx2");
-        // SAFETY: caller guarantees AVX2 support, equal lengths, and at least 32 bytes.
+        // SAFETY: caller guarantees AVX2 support and equal lengths, and the
+        // local `left.len() >= WIDTH_AVX2` guard proves the 32-byte load bound.
         return Some(unsafe { crate::x86::eq_ignore_ascii_case_avx2(left, right) });
     }
     #[cfg(test)]
@@ -863,10 +870,6 @@ pub(super) fn sse2_available() -> bool {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn avx2_available() -> bool {
-    #[cfg(test)]
-    if let Some((shuffle_table, packed_ranges)) = tests::FEATURE_OVERRIDE.get() {
-        return shuffle_table && packed_ranges;
-    }
     #[cfg(target_feature = "avx2")]
     {
         true
@@ -936,23 +939,16 @@ const fn cpuid_features_from_leaf(max_leaf: u32, extended_flags: u32, baseline_f
 ))]
 fn probe_cpuid_ssse3_sse42() -> (bool, bool) {
     #[cfg(target_arch = "x86")]
-    {
-        let max_leaf = core::arch::x86::__get_cpuid_max(0).0;
-        if max_leaf < 1 {
-            return (false, false);
-        }
-        let features = core::arch::x86::__cpuid(1);
-        cpuid_features_from_leaf(max_leaf, features.ecx, features.edx)
-    }
+    use core::arch::x86::{__cpuid, __get_cpuid_max};
     #[cfg(target_arch = "x86_64")]
-    {
-        let max_leaf = core::arch::x86_64::__get_cpuid_max(0).0;
-        if max_leaf < 1 {
-            return (false, false);
-        }
-        let features = core::arch::x86_64::__cpuid(1);
-        cpuid_features_from_leaf(max_leaf, features.ecx, features.edx)
+    use core::arch::x86_64::{__cpuid, __get_cpuid_max};
+
+    let max_leaf = __get_cpuid_max(0).0;
+    if max_leaf < 1 {
+        return (false, false);
     }
+    let features = __cpuid(1);
+    cpuid_features_from_leaf(max_leaf, features.ecx, features.edx)
 }
 
 /// Caches SSSE3 detection where `std` feature detection is unavailable.
@@ -1303,7 +1299,12 @@ mod tests {
         let sse2 = super::sse2_available();
         let sse42 = super::sse42_available();
         let ssse3 = super::ssse3_available();
-        let avx2 = super::avx2_available();
+        #[cfg(target_feature = "avx2")]
+        let expected_avx2 = true;
+        #[cfg(all(not(target_feature = "avx2"), feature = "std"))]
+        let expected_avx2 = std::is_x86_feature_detected!("avx2");
+        #[cfg(all(not(target_feature = "avx2"), not(feature = "std")))]
+        let expected_avx2 = false;
         let baseline = sse2.then_some("sse2");
         let packed = if !sse2 {
             None
@@ -1314,14 +1315,14 @@ mod tests {
         };
         let wide = if !sse2 {
             None
-        } else if avx2 {
+        } else if expected_avx2 {
             Some("avx2")
         } else {
             baseline
         };
         let wide_lut = if !sse2 {
             None
-        } else if avx2 {
+        } else if expected_avx2 {
             Some("avx2")
         } else if ssse3 {
             Some("ssse3")
@@ -1330,7 +1331,7 @@ mod tests {
         };
         let wide_base64 = if !sse2 {
             None
-        } else if avx2 {
+        } else if expected_avx2 {
             Some("avx2")
         } else {
             packed
@@ -1384,7 +1385,7 @@ mod tests {
         };
         let wide_uri_kernel = if !sse2 {
             None
-        } else if avx2 {
+        } else if expected_avx2 {
             Some("avx2")
         } else {
             uri_kernel

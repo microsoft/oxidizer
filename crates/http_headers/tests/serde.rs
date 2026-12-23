@@ -12,12 +12,15 @@
 )]
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 
+use std::any::type_name;
+use std::fmt::Debug;
+
 use http_headers::headers::*;
 use http_headers::sink::EncodedValues;
 use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_FIELD_BYTES, MAX_CUSTOM_FIELD_LINES, MAX_CUSTOM_LIST_ITEMS};
-use http_headers::{DecodeErrorKind, Field, FieldName, FieldSensitivity, FieldValue};
+use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldSensitivity, FieldValue};
 use serde::de::value::{BorrowedBytesDeserializer, Error as ValueError};
-use serde::de::{DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeOwned, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess, VariantAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, forward_to_deserialize_any};
 
 struct Values(Vec<FieldValue>);
@@ -31,7 +34,7 @@ impl FieldSource for Values {
 fn assert_owned_round_trip<H>(lines: &[&[u8]])
 where
     H: Field,
-    H::Owned: Clone + std::fmt::Debug + Eq + DeserializeOwned + Serialize,
+    H::Owned: Clone + Debug + Eq + DeserializeOwned + Serialize,
 {
     let source = Values(lines.iter().map(|line| FieldValue::from_bytes(line).unwrap()).collect());
     let original = H::owned(&source).unwrap().unwrap();
@@ -163,7 +166,7 @@ fn repeated_cache_and_range_lines_round_trip_without_collapsing() {
 fn assert_relaxed_round_trip<H>(wire: &'static [u8])
 where
     H: Field,
-    H::Owned: std::fmt::Debug + Eq + DeserializeOwned + Serialize,
+    H::Owned: Debug + Eq + DeserializeOwned + Serialize,
 {
     let source = Values(vec![FieldValue::from_bytes(wire).unwrap()]);
     assert!(
@@ -171,7 +174,7 @@ where
         "{} must reject relaxed fixture in strict mode",
         H::name()
     );
-    let original = H::owned_with(&source, http_headers::DecodeMode::Relaxed).unwrap().unwrap();
+    let original = H::owned_with(&source, DecodeMode::Relaxed).unwrap().unwrap();
     let json = serde_json::to_string(&original).unwrap();
     let decoded: H::Owned = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, original, "relaxed serde round-trip mismatch for {}", H::name());
@@ -198,10 +201,11 @@ fn relaxed_owned_values_round_trip_through_serde() {
 
 #[test]
 fn typed_deserialization_reuses_header_validation() {
-    fn assert_rejects_invalid<T: DeserializeOwned>(payload: &str, label: &str) {
+    fn assert_rejects_invalid<T: DeserializeOwned>(payload: &str) {
         assert!(
             serde_json::from_str::<T>(payload).is_err(),
-            "{label} unexpectedly accepted invalid payload {payload}"
+            "{} unexpectedly accepted invalid payload {payload}",
+            type_name::<T>()
         );
     }
 
@@ -213,8 +217,8 @@ fn typed_deserialization_reuses_header_validation() {
     macro_rules! check_negative {
         ($($owned:ty),+ $(,)?) => {
             $(
-                assert_rejects_invalid::<$owned>(crlf_payload, stringify!($owned));
-                assert_rejects_invalid::<$owned>(&bad_grammar, stringify!($owned));
+                assert_rejects_invalid::<$owned>(crlf_payload);
+                assert_rejects_invalid::<$owned>(&bad_grammar);
             )+
         };
     }
@@ -263,16 +267,16 @@ fn typed_deserialization_reuses_header_validation() {
 
     // Headers whose grammars accept arbitrary field-value VCHAR still reject
     // illegal field bytes, empty line arrays, and header-specific structural violations.
-    assert_rejects_invalid::<ContentSecurityPolicyOwned>(crlf_payload, "ContentSecurityPolicyOwned");
-    assert_rejects_invalid::<ContentSecurityPolicyOwned>("[]", "ContentSecurityPolicyOwned");
-    assert_rejects_invalid::<ServerOwned>(crlf_payload, "ServerOwned");
-    assert_rejects_invalid::<ServerOwned>("[]", "ServerOwned");
-    assert_rejects_invalid::<ServerOwned>(multiple_values, "ServerOwned");
-    assert_rejects_invalid::<UserAgentOwned>(crlf_payload, "UserAgentOwned");
-    assert_rejects_invalid::<UserAgentOwned>("[]", "UserAgentOwned");
-    assert_rejects_invalid::<UserAgentOwned>(multiple_values, "UserAgentOwned");
-    assert_rejects_invalid::<SetCookieOwned>(crlf_payload, "SetCookieOwned");
-    assert_rejects_invalid::<SetCookieOwned>(r#"[{"bytes":[],"sensitivity":"Sensitive"}]"#, "SetCookieOwned");
+    assert_rejects_invalid::<ContentSecurityPolicyOwned>(crlf_payload);
+    assert_rejects_invalid::<ContentSecurityPolicyOwned>("[]");
+    assert_rejects_invalid::<ServerOwned>(crlf_payload);
+    assert_rejects_invalid::<ServerOwned>("[]");
+    assert_rejects_invalid::<ServerOwned>(multiple_values);
+    assert_rejects_invalid::<UserAgentOwned>(crlf_payload);
+    assert_rejects_invalid::<UserAgentOwned>("[]");
+    assert_rejects_invalid::<UserAgentOwned>(multiple_values);
+    assert_rejects_invalid::<SetCookieOwned>(crlf_payload);
+    assert_rejects_invalid::<SetCookieOwned>(r#"[{"bytes":[],"sensitivity":"Sensitive"}]"#);
 
     assert!(serde_json::from_str::<ContentTypeOwned>(multiple_values).is_err());
 
@@ -305,11 +309,15 @@ fn all_21_list_budget_headers_fail_fast_before_reading_trailing_element() {
         format!("[{first},{{}}]")
     }
 
-    fn assert_fails_fast<H>(payload: &str, label: &str)
+    fn assert_fails_fast_case<H>(payload: &str, case: Option<&str>)
     where
         H: Field,
         H::Owned: DeserializeOwned,
     {
+        let label = case.map_or_else(
+            || H::name().as_str().to_owned(),
+            |detail| format!("{} ({detail})", H::name().as_str()),
+        );
         let err = serde_json::from_str::<H::Owned>(payload)
             .err()
             .unwrap_or_else(|| panic!("{label} must reject over-limit list"));
@@ -320,6 +328,14 @@ fn all_21_list_budget_headers_fail_fast_before_reading_trailing_element() {
             core_msg, expected,
             "{label} must fail fast on list budget instead of reporting an unrelated error: {msg}"
         );
+    }
+
+    fn assert_fails_fast<H>(payload: &str)
+    where
+        H: Field,
+        H::Owned: DeserializeOwned,
+    {
+        assert_fails_fast_case::<H>(payload, None);
     }
 
     let comma_tokens = over_limit_payload(',', "a");
@@ -362,36 +378,36 @@ fn all_21_list_budget_headers_fail_fast_before_reading_trailing_element() {
     };
 
     // All 15 comma-budgeted headers
-    assert_fails_fast::<CacheControl>(&comma_tokens, "CacheControlOwned");
-    assert_fails_fast::<Accept>(&over_limit_payload(',', "a/b"), "AcceptOwned");
-    assert_fails_fast::<AcceptEncoding>(&comma_tokens, "AcceptEncodingOwned");
-    assert_fails_fast::<AcceptLanguage>(&comma_tokens, "AcceptLanguageOwned");
-    assert_fails_fast::<Allow>(&comma_tokens, "AllowOwned");
-    assert_fails_fast::<Vary>(&comma_tokens, "VaryOwned");
-    assert_fails_fast::<AcceptRanges>(&comma_tokens, "AcceptRangesOwned");
-    assert_fails_fast::<Range>(&range_header, "RangeOwned");
-    assert_fails_fast::<AccessControlAllowHeaders>(&comma_tokens, "AccessControlAllowHeadersOwned");
-    assert_fails_fast::<AccessControlAllowMethods>(&comma_tokens, "AccessControlAllowMethodsOwned");
-    assert_fails_fast::<AccessControlExposeHeaders>(&comma_tokens, "AccessControlExposeHeadersOwned");
-    assert_fails_fast::<AccessControlRequestHeaders>(&comma_tokens, "AccessControlRequestHeadersOwned");
-    assert_fails_fast::<ReferrerPolicy>(&over_limit_payload(',', "no-referrer"), "ReferrerPolicyOwned");
-    assert_fails_fast::<SecWebSocketProtocol>(&comma_tokens, "SecWebSocketProtocolOwned");
-    assert_fails_fast::<SecWebSocketVersion>(&comma_digits, "SecWebSocketVersionOwned");
+    assert_fails_fast::<CacheControl>(&comma_tokens);
+    assert_fails_fast::<Accept>(&over_limit_payload(',', "a/b"));
+    assert_fails_fast::<AcceptEncoding>(&comma_tokens);
+    assert_fails_fast::<AcceptLanguage>(&comma_tokens);
+    assert_fails_fast::<Allow>(&comma_tokens);
+    assert_fails_fast::<Vary>(&comma_tokens);
+    assert_fails_fast::<AcceptRanges>(&comma_tokens);
+    assert_fails_fast::<Range>(&range_header);
+    assert_fails_fast::<AccessControlAllowHeaders>(&comma_tokens);
+    assert_fails_fast::<AccessControlAllowMethods>(&comma_tokens);
+    assert_fails_fast::<AccessControlExposeHeaders>(&comma_tokens);
+    assert_fails_fast::<AccessControlRequestHeaders>(&comma_tokens);
+    assert_fails_fast::<ReferrerPolicy>(&over_limit_payload(',', "no-referrer"));
+    assert_fails_fast::<SecWebSocketProtocol>(&comma_tokens);
+    assert_fails_fast::<SecWebSocketVersion>(&comma_digits);
 
     // ContentLength (comma, skip_empty = false)
-    assert_fails_fast::<ContentLength>(&comma_digits, "ContentLengthOwned");
+    assert_fails_fast::<ContentLength>(&comma_digits);
 
     // ContentType & StrictTransportSecurity (semicolon)
-    assert_fails_fast::<ContentType>(&semicolon_ct, "ContentTypeOwned");
-    assert_fails_fast::<StrictTransportSecurity>(&semicolon_hsts, "StrictTransportSecurityOwned");
+    assert_fails_fast::<ContentType>(&semicolon_ct);
+    assert_fails_fast::<StrictTransportSecurity>(&semicolon_hsts);
 
     // IfMatch & IfNoneMatch (comma, escapes = false)
-    assert_fails_fast::<IfMatch>(&comma_etags, "IfMatchOwned");
-    assert_fails_fast::<IfNoneMatch>(&comma_etags, "IfNoneMatchOwned");
+    assert_fails_fast::<IfMatch>(&comma_etags);
+    assert_fails_fast::<IfNoneMatch>(&comma_etags);
 
     // SecWebSocketExtensions (both comma and semicolon budgets)
-    assert_fails_fast::<SecWebSocketExtensions>(&comma_tokens, "SecWebSocketExtensionsOwned (comma)");
-    assert_fails_fast::<SecWebSocketExtensions>(&semicolon_ws_ext, "SecWebSocketExtensionsOwned (semicolon)");
+    assert_fails_fast_case::<SecWebSocketExtensions>(&comma_tokens, Some("comma"));
+    assert_fails_fast_case::<SecWebSocketExtensions>(&semicolon_ws_ext, Some("semicolon"));
 }
 
 #[test]
@@ -772,17 +788,12 @@ fn field_value_deserialization_covers_sequence_metadata_and_diagnostics() {
     assert_eq!(with_unknown.as_bytes(), b"a");
 
     for (invalid, expected) in [
-        (
-            "[]",
-            "invalid length 0, expected a field value with bytes and sensitivity at line 1 column 2",
-        ),
-        (
-            "[[97]]",
-            "invalid length 1, expected a field value with bytes and sensitivity at line 1 column 6",
-        ),
+        ("[]", "invalid length 0, expected a field value with bytes and sensitivity"),
+        ("[[97]]", "invalid length 1, expected a field value with bytes and sensitivity"),
     ] {
-        let error = serde_json::from_str::<FieldValue>(invalid).unwrap_err();
-        assert_eq!(error.to_string(), expected, "{invalid}");
+        let error = serde_json::from_str::<FieldValue>(invalid).unwrap_err().to_string();
+        let core_msg = error.split(" at line ").next().unwrap_or(&error);
+        assert_eq!(core_msg, expected, "{invalid}: {error}");
     }
 
     for invalid in [
@@ -815,9 +826,6 @@ fn field_value_deserialization_covers_sequence_metadata_and_diagnostics() {
 
 #[test]
 fn sensitivity_deserializer_handles_u64_str_and_bytes_variants_and_empty_encoded_values() {
-    use http_headers::FieldSensitivity;
-    use serde::de::{EnumAccess, VariantAccess};
-
     struct UnitVariantAccess;
 
     impl<'de> VariantAccess<'de> for UnitVariantAccess {

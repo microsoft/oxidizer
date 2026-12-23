@@ -71,8 +71,11 @@ pub enum DecodeMode {
 /// [`FieldLines::iter`], and [`FieldLines::repeated`] do not validate raw
 /// custom-source bytes or enforce those budgets, so manual implementations
 /// that read raw lines directly must validate untrusted custom-source bytes
-/// (rejecting control characters such as `CR`, `LF`, and `NUL`) and bound
-/// line count and total bytes themselves.
+/// (rejecting control characters such as `CR`, `LF`, and `NUL`), bound
+/// line count and total bytes themselves, and for list-valued grammars
+/// subject to custom-source budgets also enforce
+/// [`MAX_CUSTOM_LIST_ITEMS`](crate::source::MAX_CUSTOM_LIST_ITEMS) in both
+/// borrowed and owned decoding.
 ///
 /// # Examples
 ///
@@ -380,7 +383,6 @@ pub trait SingleValueField: Sized + 'static {
     fn into_field_value(value: Self::Owned) -> FieldValue;
 }
 
-#[inline]
 fn validate_single_value_list_limit<T: SingleValueField>(lines: &FieldLines<'_>) -> Result<(), DecodeError> {
     if T::name() == &FieldName::Range {
         lines.validate_list_item_limit(b',', true)
@@ -391,7 +393,6 @@ fn validate_single_value_list_limit<T: SingleValueField>(lines: &FieldLines<'_>)
     }
 }
 
-#[inline]
 fn validate_single_value_view<T: SingleValueField>(lines: &FieldLines<'_>) -> Result<(), DecodeError> {
     if T::name() == &FieldName::Range || T::name() == &FieldName::StrictTransportSecurity {
         validate_single_value_list_limit::<T>(lines)

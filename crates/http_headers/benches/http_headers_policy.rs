@@ -109,9 +109,11 @@ fn basic_and_cold_credentials() -> (AuthorizationOwned<Basic>, BasicCredentials)
     (basic(), BasicCredentials::new())
 }
 
-fn basic_and_warm_credentials() -> (AuthorizationOwned<Basic>, BasicCredentials) {
+fn basic_and_prefilled_credentials() -> (AuthorizationOwned<Basic>, BasicCredentials) {
     let value = basic();
     let mut credentials = BasicCredentials::new();
+    // Intentionally leave the buffer populated so the measured extraction exercises
+    // both retained-capacity reuse and wiping the previous credentials before decoding.
     value.extract(&mut credentials).unwrap();
     (value, credentials)
 }
@@ -193,13 +195,13 @@ fn auth_extract_cold(state: (AuthorizationOwned<Basic>, BasicCredentials)) -> (u
 }
 
 #[metabench::benchmark(
-    AUTH_EXTRACT_WARM,
+    AUTH_EXTRACT_PREFILLED,
     "policy",
-    "auth_extract_warm",
-    gungraun_setup = basic_and_warm_credentials,
+    "auth_extract_prefilled",
+    gungraun_setup = basic_and_prefilled_credentials,
     gungraun_teardown = drop_it,
 )]
-fn auth_extract_warm(state: (AuthorizationOwned<Basic>, BasicCredentials)) -> (usize, (AuthorizationOwned<Basic>, BasicCredentials)) {
+fn auth_extract_prefilled(state: (AuthorizationOwned<Basic>, BasicCredentials)) -> (usize, (AuthorizationOwned<Basic>, BasicCredentials)) {
     let (value, mut credentials) = state;
     let result = black_box(&value).extract(&mut credentials).unwrap().username().len();
     (black_box(result), (value, credentials))
@@ -249,7 +251,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     with_setup!(AUTH_ACCESS_8, basic, auth_access_8);
     with_setup!(AUTH_DECODE, authorization_map, auth_decode);
     with_setup!(AUTH_EXTRACT_COLD, basic_and_cold_credentials, auth_extract_cold);
-    with_setup!(AUTH_EXTRACT_WARM, basic_and_warm_credentials, auth_extract_warm);
+    with_setup!(AUTH_EXTRACT_PREFILLED, basic_and_prefilled_credentials, auth_extract_prefilled);
     group.bench_function(CSP_FROM_BYTES.benchmark_name(), |b| b.iter(csp_from_bytes));
     with_setup!(CSP_OWNED_16, repeated_csp_map, csp_owned_16);
     with_setup!(SET_COOKIE_OWNED_16, repeated_cookie_map, set_cookie_owned_16);
@@ -269,7 +271,7 @@ metabench::main!(
         AUTH_ACCESS_8,
         AUTH_DECODE,
         AUTH_EXTRACT_COLD,
-        AUTH_EXTRACT_WARM,
+        AUTH_EXTRACT_PREFILLED,
         CSP_FROM_BYTES,
         CSP_OWNED_16,
         SET_COOKIE_OWNED_16,

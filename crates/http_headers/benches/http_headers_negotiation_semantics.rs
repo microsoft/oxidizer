@@ -12,6 +12,7 @@
 
 use std::cmp::Ordering;
 use std::hint::black_box;
+use std::sync::Once;
 
 use http_headers::headers::{
     Accept, AcceptEncoding, AcceptEncodingEntry, AcceptEntry, AcceptLanguage, AcceptLanguageEntry, ContentCodingKind, MediaRangeKind,
@@ -48,14 +49,25 @@ impl FieldSource for Source {
 impl Case {
     fn source(self) -> Source {
         match self.family {
+            // Expected winner: offer 1 (`application/json`, q=0.8).
+            // Offer 0 (`text/html`) matches the more specific `Text/HTML;level="1";q=0.7`
+            // (specificity 3), so `text/*;q=0.9` (specificity 1) cannot override it;
+            // offer 2 (`text/plain`) is excluded by `text/plain;q=0`.
             Family::Media => Source {
                 name: &FieldName::Accept,
                 bytes: b"Text/HTML;level=\"1\";q=0.7;flag, application/json;q=0.8, text/*;q=0.9, */*;q=0.1, text/plain;q=0, application/json;q=0.8",
             },
+            // Expected winner: offer 1 (`gzip`).
+            // Offer 0 (`br`) is excluded (`q=0`), `x-private;q=1` is not offered, and
+            // `gzip`'s extended fractional quality (`q=.8000000000000000000001`) beats
+            // offer 2 (`identity;q=0.8`).
             Family::Coding => Source {
                 name: &FieldName::AcceptEncoding,
                 bytes: b"BR;q=0, gzip;q=.8000000000000000000001, identity;q=0.8, *;q=0, x-private;q=1",
             },
+            // Expected winner: offer 1 (`fr-CH`, q=0.75).
+            // Exact `EN-us;q=0` overrides broader `en;q=0.5` to exclude offer 0 (`en-US`),
+            // offer 2 (`de`) falls back to `*;q=0.1`, and `fr-CH;q=0.7500` outranks it.
             Family::Language => Source {
                 name: &FieldName::AcceptLanguage,
                 bytes: b"en;q=0.5, EN-us;q=0, fr;q=0.75, *;q=0.1, fr-CH;q=0.7500",
@@ -482,8 +494,11 @@ fn forward(case: Case, caller_parsed: bool) {
 }
 
 fn setup(family: Family, reads: usize) -> Case {
-    static VERIFIED: std::sync::Once = std::sync::Once::new();
+    static VERIFIED: Once = Once::new();
     VERIFIED.call_once(|| {
+        // Independently verify the expected winner (offer 1) for every family:
+        // Media -> `application/json`, Coding -> `gzip`, Language -> `fr-CH`.
+        // See `Case::source` for the precedence rationale behind each fixture.
         for check_family in [Family::Media, Family::Coding, Family::Language] {
             let check = Case {
                 family: check_family,

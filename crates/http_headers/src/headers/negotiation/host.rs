@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::str::{self, FromStr as _};
 
 use super::shared::{invalid, invalid_syntax};
+use crate::headers::shared::WireBuf;
 use crate::{DecodeError, DecodeErrorKind, FieldName, FieldValue, FieldValueRef, SingleValueField, validate};
 
 mod components;
@@ -72,8 +73,10 @@ pub struct HostOwned {
 ///
 /// Ordinary ASCII values borrow their storage without allocating. Relaxed
 /// international names retain an owned IDNA normalization, separately from the
-/// borrowed original bytes. [`HostOwned::as_view`] borrows that normalization
-/// instead of copying it.
+/// borrowed original bytes; relaxed decoding rejects names whose IDNA
+/// normalization introduces authority delimiters (`:`, `[`, `]`, `@`) or
+/// changes the host kind (for example, to an IP literal).
+/// [`HostOwned::as_view`] borrows that normalization instead of copying it.
 ///
 /// Debug output omits authority components when the field value is sensitive.
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -137,9 +140,7 @@ impl HostOwned {
     ///
     /// # Errors
     ///
-    /// Returns an error if a port is supplied for an empty registered name, or
-    /// if adding a port to a relaxed international name would introduce a
-    /// second port delimiter in its retained IDNA normalization.
+    /// Returns an error if a port is supplied for an empty registered name.
     pub fn from_parts(host: HostKind<'_>, port: Option<HostPortView<'_>>) -> Result<Self, DecodeError> {
         if let HostKind::RegisteredName(name) = host
             && port.is_some()
@@ -147,6 +148,9 @@ impl HostOwned {
             if name.as_str().is_empty() {
                 return Err(invalid_syntax(&FieldName::Host));
             }
+            // Internal invariant: relaxed decoding already rejects normalized
+            // authority delimiters, so a publicly obtained RegisteredNameView
+            // cannot trigger this check.
             // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "An unchanged validated registered name contains neither brackets nor a port delimiter, so the additional normalized-host validation also succeeds")]
             if name.normalized() != name.as_str() {
                 validate_normalized_port_host(name.normalized())?;
@@ -161,7 +165,7 @@ impl HostOwned {
         };
         // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "This estimate changes only String capacity, not whether or how the port is serialized")]
         let port_capacity = port.map_or(0, |port| port.as_str().len().saturating_add(1));
-        let mut wire = super::super::shared::WireBuf::with_capacity(host_capacity.saturating_add(port_capacity));
+        let mut wire = WireBuf::with_capacity(host_capacity.saturating_add(port_capacity));
         let mut normalized = None;
         let kind = match host {
             HostKind::RegisteredName(name) => {
@@ -818,6 +822,9 @@ fn parse_international_host(bytes: &[u8]) -> Result<ParsedHost, DecodeError> {
         normalized.push_str(port);
     }
     let parsed = parse_host(normalized.as_bytes())?;
+    // Relaxed IDNA decoding admits an alternate spelling only when the
+    // normalized result remains a registered name; normalization must not
+    // alter the original authority structure or host kind (e.g. to an IPv4 literal).
     if parsed.kind != ParsedHostKind::RegisteredName {
         return Err(invalid_syntax(&FieldName::Host));
     }

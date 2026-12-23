@@ -1,7 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::cmp::Ordering;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use super::super::MethodView;
@@ -56,6 +58,13 @@ pub struct AccessControlRequestMethod {
 ///
 /// `Access-Control-Request-Method: PATCH` requests permission to use `PATCH`;
 /// extension method tokens are also preserved.
+///
+/// Equality and hashing compare the case-sensitive retained wire bytes,
+/// including any preserved surrounding whitespace, and ordering is
+/// lexicographic on those bytes across registered and extension methods.
+/// Sensitivity metadata does not participate in equality, ordering, or
+/// hashing. Callers that need trimmed token identity should compare
+/// [`method`](Self::method) values instead.
 ///
 /// [CORS-preflight fetch section]: https://fetch.spec.whatwg.org/#http-access-control-request-method
 #[derive(Clone)]
@@ -131,15 +140,17 @@ impl RequestMethodStore {
 
 impl fmt::Debug for AccessControlRequestMethodOwned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = std::any::type_name::<Self>()
+            .rsplit("::")
+            .next()
+            .expect("type_name always contains a final segment");
+        let mut debug = f.debug_struct(name);
         if self.method.is_sensitive() {
-            return f
-                .debug_struct("AccessControlRequestMethodOwned")
-                .field("redacted", &true)
-                .finish_non_exhaustive();
+            debug.field("redacted", &true);
+        } else {
+            debug.field("method", &self.method.as_method());
         }
-        f.debug_struct("AccessControlRequestMethodOwned")
-            .field("method", &self.method.as_method())
-            .finish_non_exhaustive()
+        debug.finish_non_exhaustive()
     }
 }
 
@@ -152,19 +163,19 @@ impl PartialEq for AccessControlRequestMethodOwned {
 impl Eq for AccessControlRequestMethodOwned {}
 
 impl PartialOrd for AccessControlRequestMethodOwned {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for AccessControlRequestMethodOwned {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    fn cmp(&self, other: &Self) -> Ordering {
         self.method.wire_bytes().cmp(other.method.wire_bytes())
     }
 }
 
-impl std::hash::Hash for AccessControlRequestMethodOwned {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+impl Hash for AccessControlRequestMethodOwned {
+    fn hash<H: Hasher>(&self, state: &mut H) {
         self.method.wire_bytes().hash(state);
     }
 }
@@ -220,15 +231,20 @@ pub struct AccessControlRequestMethodView<'a> {
 
 impl fmt::Debug for AccessControlRequestMethodView<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = std::any::type_name::<Self>()
+            .rsplit("::")
+            .next()
+            .expect("type_name always contains a final segment")
+            .split('<')
+            .next()
+            .expect("split always yields at least one segment");
+        let mut debug = f.debug_struct(name);
         if self.value.is_sensitive() {
-            return f
-                .debug_struct("AccessControlRequestMethodView")
-                .field("redacted", &true)
-                .finish_non_exhaustive();
+            debug.field("redacted", &true);
+        } else {
+            debug.field("method", &self.method);
         }
-        f.debug_struct("AccessControlRequestMethodView")
-            .field("method", &self.method)
-            .finish_non_exhaustive()
+        debug.finish_non_exhaustive()
     }
 }
 

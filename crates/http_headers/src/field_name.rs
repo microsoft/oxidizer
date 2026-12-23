@@ -120,7 +120,7 @@ impl Eq for CustomFieldName {}
 impl Hash for CustomFieldName {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        hash_name_bytes(self.as_bytes(), true, state);
+        hash_name_bytes(self.as_bytes(), state);
     }
 }
 
@@ -204,8 +204,6 @@ macro_rules! known_headers {
             ///
             /// Use [`FieldName::from_static`] for a static lowercase name or
             /// [`FieldName::try_from_bytes`] for runtime input.
-            ///
-            /// The shared representation makes cloning a custom name cheap.
             Custom(CustomFieldName),
         }
 
@@ -712,28 +710,15 @@ impl PartialEq for FieldName {
 impl Eq for FieldName {}
 
 #[inline]
-fn hash_name_bytes<H: Hasher>(bytes: &[u8], may_have_uppercase: bool, state: &mut H) {
+fn hash_name_bytes<H: Hasher>(bytes: &[u8], state: &mut H) {
     bytes.len().hash(state);
-    if may_have_uppercase && bytes.iter().any(u8::is_ascii_uppercase) {
-        if bytes.len() <= STACK_NORMALIZATION_CAPACITY {
-            let mut buf = [0_u8; STACK_NORMALIZATION_CAPACITY];
-            for (dst, &src) in buf.iter_mut().zip(bytes) {
-                *dst = src.to_ascii_lowercase();
-            }
-            state.write(&buf[..bytes.len()]);
-        } else {
-            let lowered: Vec<u8> = bytes.iter().map(u8::to_ascii_lowercase).collect();
-            state.write(&lowered);
-        }
-    } else {
-        state.write(bytes);
-    }
+    state.write(bytes);
 }
 
 impl Hash for FieldName {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        hash_name_bytes(self.as_bytes(), matches!(self, Self::Custom(_)), state);
+        hash_name_bytes(self.as_bytes(), state);
     }
 }
 
@@ -850,9 +835,13 @@ mod http_conversions {
     /// Reports a `FieldName::Custom` that violates its structural invariant.
     ///
     /// [`CustomFieldName`] has a private inner representation, so it is built
-    /// only by this crate's own constructors, each of which enforces a
-    /// lowercase field-name token of at most 65,535 bytes — exactly what the
-    /// `http` name type accepts. No name a caller can construct reaches this,
+    /// only by this crate's own constructors, each of which enforces a bounded
+    /// (at most 65,535 bytes) lowercase name representable by
+    /// `http::HeaderName`. Strict construction through
+    /// [`FieldName::try_from_bytes`] and [`FieldName::from_static`]
+    /// intentionally enforces the stricter RFC 9110 token grammar, while
+    /// [`From<&http::HeaderName>`] preserves lowercase names already validated
+    /// by `http` (including `"`). No name a caller can construct reaches this,
     /// and in-crate code that built one would have broken the type's
     /// invariant.
     #[expect(
@@ -945,15 +934,24 @@ mod tests {
         assert_eq!(FieldName::try_from(b"x-trace-id".as_slice()).expect("valid"), custom);
         assert_eq!(FieldName::try_from("x-trace-id").expect("valid"), custom);
 
-        let mixed = FieldName::Custom(CustomFieldName(Arc::from("X-Trace-ID")));
+        let mixed = FieldName::try_from_bytes(b"X-Trace-ID").unwrap();
+        assert_eq!(lowercase, mixed);
         let mut lower_hash = DefaultHasher::new();
-        custom.hash(&mut lower_hash);
+        lowercase.hash(&mut lower_hash);
         let mut mixed_hash = DefaultHasher::new();
         mixed.hash(&mut mixed_hash);
         assert_eq!(lower_hash.finish(), mixed_hash.finish());
+        if let FieldName::Custom(custom_name) = &mixed {
+            let mut custom_hash = DefaultHasher::new();
+            custom_name.hash(&mut custom_hash);
+            assert_eq!(lower_hash.finish(), custom_hash.finish());
+        } else {
+            panic!("expected custom field name");
+        }
 
-        let long_lower = FieldName::Custom(CustomFieldName(Arc::from(format!("x-{}", "a".repeat(70)))));
-        let long_mixed = FieldName::Custom(CustomFieldName(Arc::from(format!("X-{}", "A".repeat(70)))));
+        let long_lower = FieldName::try_from_bytes(format!("x-{}", "a".repeat(70))).unwrap();
+        let long_mixed = FieldName::try_from_bytes(format!("X-{}", "A".repeat(70))).unwrap();
+        assert_eq!(long_lower, long_mixed);
         let mut long_lower_hash = DefaultHasher::new();
         long_lower.hash(&mut long_lower_hash);
         let mut long_mixed_hash = DefaultHasher::new();
@@ -1005,4 +1003,7 @@ mod tests {
         assert!(!std::hint::black_box(super::eq_ignore_ascii_case)("accept", b"Accep"));
         assert!(!std::hint::black_box(super::eq_ignore_ascii_case)("accept", b"Reject"));
     }
+
+    const fn assert_auto_traits<T: Send + Sync + Unpin + std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    const _: () = assert_auto_traits::<CustomFieldName>();
 }

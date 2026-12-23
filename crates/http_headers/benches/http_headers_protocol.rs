@@ -148,8 +148,13 @@ fn cors_singleton_conversion() -> AccessControlAllowHeadersOwned {
     AccessControlAllowHeadersOwned::try_from(black_box(FieldValue::from_static("x-custom-header"))).expect("valid CORS list")
 }
 
-#[metabench::benchmark(CORS_OWNED_16_LINES, GROUP, "cors_owned_16_lines", gungraun_setup = cors_many_values)]
-fn cors_owned_16_lines(values: Vec<FieldValue>) -> usize {
+#[metabench::benchmark(
+    CORS_OWNED_16_PREBUILT_LINES,
+    GROUP,
+    "cors_owned_16_prebuilt_lines",
+    gungraun_setup = cors_many_values
+)]
+fn cors_owned_16_prebuilt_lines(values: Vec<FieldValue>) -> usize {
     black_box(
         AccessControlAllowHeadersOwned::from_field_values(black_box(values))
             .expect("valid CORS list")
@@ -157,8 +162,13 @@ fn cors_owned_16_lines(values: Vec<FieldValue>) -> usize {
     )
 }
 
-#[metabench::benchmark(CONDITIONAL_OWNED_16_TAGS, GROUP, "conditional_owned_16_tags", gungraun_setup = sixteen_tags_vec)]
-fn conditional_owned_16_tags(tags: Vec<ETagOwned>) -> usize {
+#[metabench::benchmark(
+    CONDITIONAL_OWNED_16_PREBUILT_TAGS,
+    GROUP,
+    "conditional_owned_16_prebuilt_tags",
+    gungraun_setup = sixteen_tags_vec
+)]
+fn conditional_owned_16_prebuilt_tags(tags: Vec<ETagOwned>) -> usize {
     black_box(IfNoneMatchOwned::from_tags(black_box(tags)).expect("valid tags").tags().count())
 }
 
@@ -217,19 +227,42 @@ fn etag_opaque_read(value: ETagOwned) -> (usize, ETagOwned) {
     (black_box(length), value)
 }
 
+/// Short ASCII opaque tag exercising the scalar byte validator and inline storage.
+const ETAG_INLINE_SHORT_ASCII: &str = "v1";
+
+/// Larger ASCII opaque tag exercising packed word validation while its quoted wire
+/// value still fits inline without heap allocation.
+const ETAG_INLINE_LONG_ASCII: &str = "0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdef";
+
+/// Length-matched UTF-8 opaque tag containing high-bit `obs-text` bytes so comparing
+/// `etag_construct_obs_text` against `etag_construct_long` isolates packed `obs-text`
+/// lane handling at the same byte length and inline storage path.
+const ETAG_INLINE_LONG_OBS_TEXT: &str = "rev-\u{0080}-\u{00ff}-0123456789abcdefghijklmnopqrstuvwxyz012345";
+
+/// Valid ASCII opaque tag whose quoted wire value exceeds inline storage, exercising
+/// heap buffer reservation and shared `FieldValue` construction.
+const ETAG_HEAP_ASCII: &str = "0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz";
+
+const _: () = assert!(ETAG_INLINE_LONG_OBS_TEXT.len() == ETAG_INLINE_LONG_ASCII.len());
+
 #[metabench::benchmark(ETAG_CONSTRUCT_SHORT, GROUP, "etag_construct_short")]
 fn etag_construct_short() -> ETagOwned {
-    black_box(ETagOwned::strong(black_box("v1")).expect("valid short tag"))
+    black_box(ETagOwned::strong(black_box(ETAG_INLINE_SHORT_ASCII)).expect("valid short tag"))
 }
 
 #[metabench::benchmark(ETAG_CONSTRUCT_LONG, GROUP, "etag_construct_long")]
 fn etag_construct_long() -> ETagOwned {
-    black_box(ETagOwned::strong(black_box("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdef")).expect("valid long tag"))
+    black_box(ETagOwned::strong(black_box(ETAG_INLINE_LONG_ASCII)).expect("valid long inline tag"))
 }
 
 #[metabench::benchmark(ETAG_CONSTRUCT_OBS_TEXT, GROUP, "etag_construct_obs_text")]
 fn etag_construct_obs_text() -> ETagOwned {
-    black_box(ETagOwned::strong(black_box("rev-\u{0080}-\u{00ff}-0123456789abcdef")).expect("valid obs-text tag"))
+    black_box(ETagOwned::strong(black_box(ETAG_INLINE_LONG_OBS_TEXT)).expect("valid obs-text inline tag"))
+}
+
+#[metabench::benchmark(ETAG_CONSTRUCT_HEAP, GROUP, "etag_construct_heap")]
+fn etag_construct_heap() -> ETagOwned {
+    black_box(ETagOwned::strong(black_box(ETAG_HEAP_ASCII)).expect("valid heap-backed tag"))
 }
 
 #[metabench::benchmark(ETAG_CONSTRUCT_INVALID, GROUP, "etag_construct_invalid")]
@@ -254,8 +287,12 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     group.bench_function(CORS_SINGLETON_CONVERSION.benchmark_name(), |bencher| {
         bencher.iter(cors_singleton_conversion);
     });
-    borrowed!(CORS_OWNED_16_LINES, cors_many_values, cors_owned_16_lines);
-    borrowed!(CONDITIONAL_OWNED_16_TAGS, sixteen_tags_vec, conditional_owned_16_tags);
+    borrowed!(CORS_OWNED_16_PREBUILT_LINES, cors_many_values, cors_owned_16_prebuilt_lines);
+    borrowed!(
+        CONDITIONAL_OWNED_16_PREBUILT_TAGS,
+        sixteen_tags_vec,
+        conditional_owned_16_prebuilt_tags
+    );
     group.bench_function(CORS_IPV6_ORIGIN.benchmark_name(), |bencher| bencher.iter(cors_ipv6_origin));
     borrowed!(WEBSOCKET_PROTOCOL_READ, websocket_protocol, websocket_protocol_read);
     borrowed!(WEBSOCKET_EXTENSION_READ, websocket_extensions, websocket_extension_read);
@@ -269,6 +306,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     group.bench_function(ETAG_CONSTRUCT_OBS_TEXT.benchmark_name(), |bencher| {
         bencher.iter(etag_construct_obs_text);
     });
+    group.bench_function(ETAG_CONSTRUCT_HEAP.benchmark_name(), |bencher| bencher.iter(etag_construct_heap));
     group.bench_function(ETAG_CONSTRUCT_INVALID.benchmark_name(), |bencher| {
         bencher.iter(etag_construct_invalid);
     });
@@ -284,8 +322,8 @@ metabench::main!(
         RANGE_BYTE_MEMBERS,
         RANGE_EXTENSION_PROJECTION,
         CORS_SINGLETON_CONVERSION,
-        CORS_OWNED_16_LINES,
-        CONDITIONAL_OWNED_16_TAGS,
+        CORS_OWNED_16_PREBUILT_LINES,
+        CONDITIONAL_OWNED_16_PREBUILT_TAGS,
         CORS_IPV6_ORIGIN,
         WEBSOCKET_PROTOCOL_READ,
         WEBSOCKET_EXTENSION_READ,
@@ -297,6 +335,7 @@ metabench::main!(
         ETAG_CONSTRUCT_SHORT,
         ETAG_CONSTRUCT_LONG,
         ETAG_CONSTRUCT_OBS_TEXT,
+        ETAG_CONSTRUCT_HEAP,
         ETAG_CONSTRUCT_INVALID,
     ]
 );

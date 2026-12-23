@@ -218,15 +218,27 @@ assert_eq!(headers.get_all(http::header::SET_COOKIE).iter().count(), 2);
 
 The `serde` cargo feature implements Serde serialization and deserialization for every owned header
 struct, [`FieldName`][__link18], [`FieldValue`][__link19], and [`sink::EncodedValues`][__link20].
-Headers serialize as an ordered sequence of physical field values and
-deserialize through relaxed validation, which includes strict syntax and
-the documented interoperability deviations. Typed header deserialization
-enforces the custom-source decode budgets (64 KiB total bytes, 128 lines,
-and 1,024 list items), so owned values within those limits round-trip
-losslessly while larger values constructed directly or decoded from
-`http::HeaderMap` serialize cleanly and fail deserialization with
-[`DecodeErrorKind::SourceLimitExceeded`][__link21]. Raw [`FieldValue`][__link22] and
-[`sink::EncodedValues`][__link23] are exempt from those budgets:
+Typed headers serialize as the ordered sequence of field values produced by
+their encoder and deserialize through relaxed validation, which includes
+strict syntax and the documented interoperability deviations. Typed header
+deserialization enforces the custom-source decode budgets (64 KiB total
+bytes, 128 lines, and 1,024 list items). Owned values whose emitted
+field-value sequence satisfies both the applicable per-header field-line
+syntax and those decode budgets round-trip losslessly to their canonical
+owned representation, while larger values constructed directly or decoded
+from `http::HeaderMap` serialize cleanly and fail deserialization with a
+Serde deserializer error reporting that the source limit was exceeded
+(rather than returning [`DecodeError`][__link21] / [`DecodeErrorKind::SourceLimitExceeded`][__link22]
+directly).
+
+Preservation of original wire bytes, repeated line boundaries, and
+sensitivity markers is type-specific: types such as `SetCookieOwned` retain
+repeated line boundaries, whereas normalizing types such as
+`SecWebSocketVersionOwned` emit a single canonical line and discard the
+original ordering, repetition, surrounding whitespace, and sensitivity.
+Callers that need exact physical lines and sensitivity markers should
+serialize raw [`FieldValue`][__link23] or [`sink::EncodedValues`][__link24], which are also
+exempt from the typed-header decode budgets:
 
 ```rust
 use http_headers::headers::UserAgentOwned;
@@ -237,7 +249,7 @@ let decoded: UserAgentOwned = serde_json::from_str(&json)?;
 assert_eq!(decoded.as_bytes(), header.as_bytes());
 ```
 
-Repeated lines retain their boundaries:
+For headers that store individual lines, such as `SetCookieOwned`, repeated lines retain their boundaries:
 
 ```rust
 use http_headers::headers::SetCookieOwned;
@@ -267,9 +279,9 @@ assert!(decoded.is_sensitive());
 
 ## Strict and relaxed reads
 
-[`Field::view`][__link24] and [`Field::owned`][__link25] use strict syntax. Applications that
-must accept specific common deviations can request [`DecodeMode::Relaxed`][__link26]
-through [`Field::view_with`][__link27] or [`Field::owned_with`][__link28]:
+[`Field::view`][__link25] and [`Field::owned`][__link26] use strict syntax. Applications that
+must accept specific common deviations can request [`DecodeMode::Relaxed`][__link27]
+through [`Field::view_with`][__link28] or [`Field::owned_with`][__link29]:
 
 ```rust
 use http_headers::DecodeMode;
@@ -316,8 +328,8 @@ credentials.clear();
 
 ## Defining a custom single-value header
 
-Implement [`SingleValueField`][__link29] when a custom header is represented by exactly
-one field line. The crate then supplies its [`Field`][__link30] implementation,
+Implement [`SingleValueField`][__link30] when a custom header is represented by exactly
+one field line. The crate then supplies its [`Field`][__link31] implementation,
 including borrowed and owned reads, singleton cardinality checks, insertion,
 and removal.
 
@@ -382,7 +394,7 @@ impl SingleValueField for RequestId {
 
 ## Performance
 
-[`docs/PERF.md`][__link31]
+[`docs/PERF.md`][__link32]
 records comparative typed-decode-and-read measurements against `headers 0.4.1`.
 Results vary by header, ownership mode, and hardware, and include both faster
 and slower cases. The table does not measure comparative header production or
@@ -399,15 +411,15 @@ end-to-end request processing. Borrowed reads generally avoid allocations.
 * `http`: optional adapter for `http::HeaderMap` and the `http` crate’s name,
   value, and method types.
 * `serde`: serialization and deserialization for owned headers,
-  [`FieldName`][__link32], [`FieldValue`][__link33], and [`sink::EncodedValues`][__link34].
+  [`FieldName`][__link33], [`FieldValue`][__link34], and [`sink::EncodedValues`][__link35].
 
 Disable default features to use only the core source, sink, name, and value
 APIs, then enable only the header families an application needs.
 
 ### Public dependency policy
 
-[`FieldValue`][__link35] intentionally exposes unconditional conversions with
-[`bytes::Bytes`][__link36]
+[`FieldValue`][__link36] intentionally exposes unconditional conversions with
+[`bytes::Bytes`][__link37]
 (`FieldValue::from_shared`, `FieldValue::into_shared`, `TryFrom<Bytes>`, and
 `From<FieldValue> for Bytes`) as a stable 1.x ecosystem interoperability type
 for zero-copy shared header buffers. Integration with the `http` and `serde`
@@ -422,7 +434,7 @@ of the traits in this crate.
 
 ## Alternate crates
 
-This crate is an alternative to the popular [`headers`][__link37] crate.
+This crate is an alternative to the popular [`headers`][__link38] crate.
 `http_headers` has the following benefits:
 
 * Faster decoding for some headers in the measured configurations
@@ -437,7 +449,7 @@ This crate is an alternative to the popular [`headers`][__link37] crate.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_headers">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbtLO-QFo-QLYbZ5gO_NaQFzgbZsKQWGUYFY8bLt399K9vz9NhZIGCbGh0dHBfaGVhZGVyc2UwLjEuNQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbDwwg9uG9K_obuOiHLZA05rcbdGKai6bueEgbmppyd8KCItxhZIGCbGh0dHBfaGVhZGVyc2UwLjEuNQ
  [__link0]: https://docs.rs/http/latest/http/header/struct.HeaderMap.html
  [__link1]: https://docs.rs/http/latest/http/request/struct.Request.html
  [__link10]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::owned
@@ -452,24 +464,25 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link19]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldValue
  [__link2]: https://docs.rs/http/latest/http/response/struct.Response.html
  [__link20]: https://docs.rs/http_headers/0.1.5/http_headers/?search=sink::EncodedValues
- [__link21]: https://docs.rs/http_headers/0.1.5/http_headers/?search=DecodeErrorKind::SourceLimitExceeded
- [__link22]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldValue
- [__link23]: https://docs.rs/http_headers/0.1.5/http_headers/?search=sink::EncodedValues
- [__link24]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::view
- [__link25]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::owned
- [__link26]: https://docs.rs/http_headers/0.1.5/http_headers/?search=DecodeMode::Relaxed
- [__link27]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::view_with
- [__link28]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::owned_with
- [__link29]: https://docs.rs/http_headers/0.1.5/http_headers/?search=SingleValueField
+ [__link21]: https://docs.rs/http_headers/0.1.5/http_headers/?search=DecodeError
+ [__link22]: https://docs.rs/http_headers/0.1.5/http_headers/?search=DecodeErrorKind::SourceLimitExceeded
+ [__link23]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldValue
+ [__link24]: https://docs.rs/http_headers/0.1.5/http_headers/?search=sink::EncodedValues
+ [__link25]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::view
+ [__link26]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::owned
+ [__link27]: https://docs.rs/http_headers/0.1.5/http_headers/?search=DecodeMode::Relaxed
+ [__link28]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::view_with
+ [__link29]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::owned_with
  [__link3]: https://crates.io/crates/http
- [__link30]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field
- [__link31]: https://github.com/microsoft/oxidizer/blob/main/crates/http_headers/docs/PERF.md
- [__link32]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldName
- [__link33]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldValue
- [__link34]: https://docs.rs/http_headers/0.1.5/http_headers/?search=sink::EncodedValues
- [__link35]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldValue
- [__link36]: https://docs.rs/bytes/latest/bytes/struct.Bytes.html
- [__link37]: https://crates.io/crates/headers
+ [__link30]: https://docs.rs/http_headers/0.1.5/http_headers/?search=SingleValueField
+ [__link31]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field
+ [__link32]: https://github.com/microsoft/oxidizer/blob/main/crates/http_headers/docs/PERF.md
+ [__link33]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldName
+ [__link34]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldValue
+ [__link35]: https://docs.rs/http_headers/0.1.5/http_headers/?search=sink::EncodedValues
+ [__link36]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldValue
+ [__link37]: https://docs.rs/bytes/latest/bytes/struct.Bytes.html
+ [__link38]: https://crates.io/crates/headers
  [__link4]: https://docs.rs/http_headers/0.1.5/http_headers/?search=source::FieldSource
  [__link5]: https://docs.rs/http/latest/http/header/struct.HeaderMap.html
  [__link6]: https://docs.rs/http/latest/http/request/struct.Request.html

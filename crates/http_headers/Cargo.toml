@@ -43,7 +43,7 @@ headers-all = [
     "headers-user-agent",
     "headers-websocket",
 ]
-headers-authorization = ["dep:base64", "dep:zeroize"]
+headers-authorization = ["dep:base64"]
 headers-cache-control = ["dep:compact_str"]
 headers-conditional = ["dep:httpdate", "headers-etag"]
 headers-content-length = []
@@ -75,7 +75,7 @@ itoa = { workspace = true }
 serde = { workspace = true, optional = true, features = ["std"] }
 sha1 = { workspace = true, optional = true, features = ["std"] }
 smallvec = { workspace = true, features = ["const_new"] }
-zeroize = { workspace = true, optional = true, features = ["alloc"] }
+zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 alloc_tracker = { workspace = true }
@@ -98,7 +98,6 @@ serde_json = { workspace = true, features = ["std"] }
 sha1 = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 tower = { workspace = true, features = ["util"] }
-zeroize = { workspace = true, features = ["alloc"] }
 
 [[example]]
 name = "axum"
@@ -285,8 +284,12 @@ name = "field_value_allocations"
 required-features = ["http"]
 
 [[test]]
+name = "http_headers_serde_allocations"
+required-features = ["serde"]
+
+[[test]]
 name = "metadata_errors"
-required-features = ["headers-all", "http", "serde"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "parser_boundaries"
@@ -330,7 +333,7 @@ required-features = ["headers-all", "http"]
 
 [[test]]
 name = "location"
-required-features = ["headers-location", "http"]
+required-features = ["headers-location"]
 
 [[test]]
 name = "moved_public_api"

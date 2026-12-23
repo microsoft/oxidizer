@@ -46,7 +46,7 @@ description = "Compare comma and semicolon parsing, including quoted delimiters,
 [[target]]
 name = "content_type_cached_and_uncached_agree"
 test = "fuzz"
-description = "Compare borrowed Content-Type decoding with first and repeated owned metadata outcomes."
+description = "Compare borrowed/owned Content-Type metadata parity, cached common-literal versus fallback parser outcomes (including parameters), and conditional MIME type/subtype parity."
 
 [[target]]
 name = "scalar_and_simd_agree"

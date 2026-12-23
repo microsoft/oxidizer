@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::str::{self, FromStr, Utf8Error};
 
 use bytes::Bytes;
+use zeroize::Zeroize;
 
 use crate::sink::FieldSensitivity;
 use crate::validate;
@@ -59,11 +60,16 @@ impl Error for InvalidFieldValue {}
 ///
 /// # Memory retention and Serde budgets
 ///
-/// Sensitive inline buffers (values up to 64 bytes) are zeroized on drop when
-/// the `headers-authorization` feature is enabled. Refcounted shared storage
-/// (values longer than 64 bytes, static strings, or retained `http::HeaderValue`
-/// buffers) is not zeroized on drop; use [`crate::headers::BasicCredentials`]
-/// when zeroized decoded credential storage is needed.
+/// Values are zeroized on drop only when they are both marked sensitive
+/// and stored inline (for example, short values of at most 64 bytes
+/// constructed from slices via [`FieldValue::from_bytes`] or
+/// [`FieldValue::from_owner`]). Refcounted shared storage is not zeroized on
+/// drop, including values longer than 64 bytes, static strings, retained
+/// `http::HeaderValue` buffers, and values created via
+/// [`FieldValue::from_shared`] or the owned `TryFrom` conversions for `Bytes`,
+/// `String`, and `Vec<u8>` — even when those inputs are 64 bytes or shorter.
+/// Use `BasicCredentials` (from the `headers-authorization` feature) when
+/// zeroized decoded Basic credential storage is needed.
 ///
 /// With the `serde` feature enabled, raw `FieldValue` deserialization is
 /// exempt from the 64 KiB custom-source budget enforced on typed headers.
@@ -99,7 +105,7 @@ impl Default for FieldValue {
 /// and at this length the wider type is still free: no header measured slower
 /// against a 38-byte buffer. Past roughly 112 bytes every header starts paying
 /// for the larger moves, which is where sharing takes over instead.
-const INLINE_CAPACITY: usize = 64;
+pub(crate) const INLINE_CAPACITY: usize = 64;
 
 #[derive(Clone)]
 struct InlineBytes {
@@ -107,19 +113,19 @@ struct InlineBytes {
     buf: [u8; INLINE_CAPACITY],
 }
 
-#[cfg(any(test, feature = "headers-authorization"))]
 impl InlineBytes {
     fn clear_if_sensitive(&mut self) {
         if self.sensitive {
-            zeroize::Zeroize::zeroize(&mut self.buf);
+            Zeroize::zeroize(&mut self.buf);
         }
     }
 }
 
-#[cfg(any(test, feature = "headers-authorization"))]
 impl Drop for InlineBytes {
     fn drop(&mut self) {
         self.clear_if_sensitive();
+        #[cfg(test)]
+        tests::observe_dropped_inline_bytes(&self.buf);
     }
 }
 
@@ -249,12 +255,12 @@ impl FieldValue {
     #[cfg(any(test, feature = "headers-authorization"))]
     pub(crate) fn try_from_sensitive_vec(mut bytes: Vec<u8>) -> Result<Self, InvalidFieldValue> {
         if !validate::field_value(&bytes) {
-            zeroize::Zeroize::zeroize(&mut bytes);
+            Zeroize::zeroize(&mut bytes);
             return Err(InvalidFieldValue::new());
         }
         if bytes.len() <= INLINE_CAPACITY {
             let repr = Repr::new(&bytes, true);
-            zeroize::Zeroize::zeroize(&mut bytes);
+            Zeroize::zeroize(&mut bytes);
             Ok(Self { repr })
         } else {
             Ok(Self {
@@ -316,7 +322,10 @@ impl FieldValue {
     /// ```
     #[must_use]
     pub const fn from_static(value: &'static str) -> Self {
-        assert!(is_field_value(value.as_bytes()), "invalid static HTTP field value");
+        assert!(
+            is_field_value(value.as_bytes()),
+            "invalid static HTTP field value: ASCII control bytes other than horizontal tab, and DEL, are forbidden"
+        );
         Self {
             repr: Repr::Shared {
                 bytes: Bytes::from_static(value.as_bytes()),
@@ -327,7 +336,10 @@ impl FieldValue {
 
     #[cfg(any(test, feature = "headers-security"))]
     pub(crate) const fn from_static_with_sensitivity(value: &'static str, sensitive: bool) -> Self {
-        assert!(is_field_value(value.as_bytes()), "invalid static HTTP field value");
+        assert!(
+            is_field_value(value.as_bytes()),
+            "invalid static HTTP field value: ASCII control bytes other than horizontal tab, and DEL, are forbidden"
+        );
         Self {
             repr: Repr::Shared {
                 bytes: Bytes::from_static(value.as_bytes()),
@@ -1390,8 +1402,43 @@ mod tests {
         FieldValue::from_owner(vec![b'\n']).expect_err("a newline is not a field value");
     }
 
+    std::thread_local! {
+        static DROP_OBSERVER: std::cell::RefCell<Option<Vec<[u8; INLINE_CAPACITY]>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn observe_dropped_inline_bytes(buf: &[u8; INLINE_CAPACITY]) {
+        DROP_OBSERVER.with(|slot| {
+            if let Some(observed) = slot.borrow_mut().as_mut() {
+                observed.push(*buf);
+            }
+        });
+    }
+
+    struct InlineDropGuard;
+
+    impl InlineDropGuard {
+        fn install() -> Self {
+            DROP_OBSERVER.with(|slot| {
+                *slot.borrow_mut() = Some(Vec::new());
+            });
+            Self
+        }
+
+        fn take_captured() -> Vec<[u8; INLINE_CAPACITY]> {
+            DROP_OBSERVER.with(|slot| slot.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+        }
+    }
+
+    impl Drop for InlineDropGuard {
+        fn drop(&mut self) {
+            DROP_OBSERVER.with(|slot| {
+                *slot.borrow_mut() = None;
+            });
+        }
+    }
+
     #[test]
-    fn sensitive_inline_bytes_are_zeroized_on_drop_and_from_vec() {
+    fn clear_if_sensitive_zeroizes_live_sensitive_inline_buffer() {
         let mut inline = super::InlineBytes {
             sensitive: true,
             buf: [b's'; INLINE_CAPACITY],
@@ -1405,16 +1452,37 @@ mod tests {
         };
         plain.clear_if_sensitive();
         assert!(plain.buf.iter().all(|&byte| byte == b'p'));
+    }
 
+    #[test]
+    fn dropping_sensitive_inline_field_value_zeroizes_buffer() {
+        let _guard = InlineDropGuard::install();
+
+        let sensitive = FieldValue::from_bytes([b's'; INLINE_CAPACITY]).unwrap().with_sensitive(true);
+        assert!(sensitive.is_sensitive());
+        assert!(matches!(sensitive.repr, Repr::Inline { .. }));
+        drop(sensitive);
+
+        let plain = FieldValue::from_bytes([b'p'; INLINE_CAPACITY]).unwrap();
+        assert!(!plain.is_sensitive());
+        assert!(matches!(plain.repr, Repr::Inline { .. }));
+        drop(plain);
+
+        let captured = InlineDropGuard::take_captured();
+        assert_eq!(captured.len(), 2);
+        assert_eq!(captured[0], [0; INLINE_CAPACITY]);
+        assert_eq!(captured[1], [b'p'; INLINE_CAPACITY]);
+    }
+
+    #[test]
+    fn try_from_sensitive_vec_selects_storage_and_rejects_invalid_bytes() {
         let short = FieldValue::try_from_sensitive_vec(b"Bearer tok".to_vec()).unwrap();
         assert!(short.is_sensitive());
         assert!(matches!(short.repr, Repr::Inline { .. }));
-        drop(short);
 
         let long = FieldValue::try_from_sensitive_vec(vec![b't'; INLINE_CAPACITY + 1]).unwrap();
         assert!(long.is_sensitive());
         assert!(matches!(long.repr, Repr::Shared { .. }));
-        drop(long);
 
         let _ = FieldValue::try_from_sensitive_vec(b"bad\nval".to_vec()).unwrap_err();
     }
@@ -1462,14 +1530,15 @@ mod http_conversions_owned {
     impl From<HeaderValue> for FieldValue {
         /// Converts an `http` field value while preserving its sensitivity marker.
         ///
-        /// A value too long to inline is retained directly as an `http` value
-        /// rather than copied or wrapped in an extra owner box.
+        /// Long values can reuse the existing buffer without copying the bytes.
         fn from(value: HeaderValue) -> Self {
             let sensitive = value.is_sensitive();
             let bytes = value.as_bytes();
             let repr = if bytes.len() <= INLINE_CAPACITY {
                 Repr::new(bytes, sensitive)
             } else {
+                // Retain the `http::HeaderValue` directly instead of wrapping
+                // it in an extra owner box.
                 Repr::retain_http(value, sensitive)
             };
             Self { repr }

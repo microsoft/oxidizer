@@ -47,16 +47,18 @@ required-features = ["benchmarking"]
 
 [[test]]
 name = "vector_lane_boundaries"
-
-[[test]]
-name = "scanner_boundaries"
-
-[[test]]
-name = "test_util"
 required-features = ["test-util"]
 
 [[test]]
-name = "tracking_global_allocator"
+name = "scanner_boundaries"
+required-features = ["test-util"]
+
+[[test]]
+name = "http_headers_simd_test_util"
+required-features = ["test-util"]
+
+[[test]]
+name = "http_headers_simd_tracking_global_allocator"
 required-features = ["benchmarking", "std"]
 
 # >>> anvil-managed: anvil-lints

@@ -58,12 +58,16 @@ static NOSNIFF_SENSITIVE: FieldValue = FieldValue::from_static_with_sensitivity(
 
 impl std::fmt::Debug for XContentTypeOptionsOwned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("XContentTypeOptionsOwned")
-            .field("value", self.as_field_value())
-            .finish()
+        let name = std::any::type_name::<Self>()
+            .rsplit("::")
+            .next()
+            .expect("type_name always contains a final segment");
+        f.debug_struct(name).field("value", self.as_field_value()).finish()
     }
 }
 
+// `nosniff` is the only valid wire value, and crate header equality/hashing
+// ignores `sensitive` metadata so `PartialEq` and `Hash` exclude `self.sensitive`.
 impl PartialEq for XContentTypeOptionsOwned {
     fn eq(&self, _other: &Self) -> bool {
         true
@@ -110,7 +114,10 @@ impl XContentTypeOptionsOwned {
         Self { sensitive: false }
     }
 
-    /// Returns the stored field value.
+    /// Returns the canonical `nosniff` field value with sensitivity preserved.
+    ///
+    /// Because `nosniff` is the only valid wire value, this returns a canonical
+    /// static field value rather than retaining caller-provided backing storage.
     #[must_use]
     /// # Examples
     ///
@@ -125,7 +132,10 @@ impl XContentTypeOptionsOwned {
         if self.sensitive { &NOSNIFF_SENSITIVE } else { &NOSNIFF_PLAIN }
     }
 
-    /// Returns reusable wire storage.
+    /// Converts into the canonical `nosniff` field value with sensitivity preserved.
+    ///
+    /// Because `nosniff` is the only valid wire value, this produces a canonical
+    /// static field value rather than retaining caller-provided backing storage.
     #[must_use]
     /// # Examples
     ///

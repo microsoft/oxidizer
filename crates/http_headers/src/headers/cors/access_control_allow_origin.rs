@@ -194,8 +194,10 @@ impl AccessControlAllowOriginOwned {
     ///
     /// # Errors
     ///
-    /// Returns an error if an HTTP or HTTPS domain with an explicit non-default
-    /// port exceeds the existing 253-byte serialized-authority limit.
+    /// Construction from validated components currently cannot fail; the
+    /// [`Result`] return type is retained for API compatibility. The 253-byte
+    /// length limit applies to the domain host alone, which is validated
+    /// separately from any explicit port.
     ///
     /// # Examples
     ///
@@ -229,8 +231,17 @@ impl AccessControlAllowOriginOwned {
             OriginHost::Ipv4(_) => 15,
             OriginHost::Ipv6(_) => 41,
         };
-        // #[gamma::skip(arith.add_to_mul, literal.int_decrement, literal.int_increment, literal.int_to_zero, literal.int_to_one, tag = "equivalent", reason = "The scheme-length expression is only a capacity hint; writing scheme, host and port determines the complete value")]
-        let mut serialized = super::super::shared::WireBuf::with_capacity(host_capacity.saturating_add(scheme.as_str().len() + 9));
+        let port = port.filter(|port| *port != scheme.default_port());
+        let mut port_buf = itoa::Buffer::new();
+        let port_str = port.map(|port| port_buf.format(port));
+        let port_capacity = port_str.map_or(0, |digits| 1 + digits.len());
+        let capacity = scheme
+            .as_str()
+            .len()
+            .saturating_add(3)
+            .saturating_add(host_capacity)
+            .saturating_add(port_capacity);
+        let mut serialized = super::super::shared::WireBuf::with_capacity(capacity);
         serialized.push_str(scheme.as_str());
         serialized.push_bytes(b"://");
         let host_start = serialized.len();
@@ -260,10 +271,9 @@ impl AccessControlAllowOriginOwned {
             }
         };
         let host_end = serialized.len();
-        let port = port.filter(|port| *port != scheme.default_port());
-        if let Some(port) = port {
+        if let Some(digits) = port_str {
             serialized.push(b':');
-            serialized.push_u64(u64::from(port));
+            serialized.push_str(digits);
         }
         let end = serialized.len();
         Ok(Self {
@@ -680,9 +690,13 @@ impl Field for AccessControlAllowOrigin {
             return Ok(None);
         };
         lines.validate_custom_source()?;
-        let value = lines.exactly_one()?;
+        let mut repeated = lines.repeated();
+        let value = repeated.next().expect("FieldLines always contains at least one field line");
+        if repeated.next().is_some() {
+            return Err(DecodeError::new(Self::name(), DecodeErrorKind::UnexpectedMultipleValues));
+        }
         let parsed = parse_allow_origin_value(value)?.0;
-        let owned = value.try_to_field_value().map_err(|_invalid| invalid_syntax(Self::name()))?;
+        let owned = lines.exactly_one_owned()?;
         Ok(Some(AccessControlAllowOriginOwned { value: owned, parsed }))
     }
 
@@ -1541,5 +1555,99 @@ mod tests {
             semantic_str(&FieldName::AccessControlAllowOrigin, b"value", 0..5).expect("semantic text"),
             "value"
         );
+    }
+
+    #[test]
+    fn owned_decode_preserves_shared_storage_and_validates_cardinality() {
+        use crate::source::{FieldLines, FieldSource};
+
+        struct BorrowedSource<'a>(&'a [u8]);
+
+        impl FieldSource for BorrowedSource<'_> {
+            fn lines(&self, name: &'static FieldName) -> Option<FieldLines<'_>> {
+                (name == &FieldName::AccessControlAllowOrigin).then(|| FieldLines::single(name, self.0))
+            }
+        }
+
+        let long_origin = format!("https://{}.example.test", "a".repeat(60));
+        assert!(long_origin.len() > 64);
+
+        // Shared storage from a stored FieldValue slice must be reused without copying.
+        let shared_value = FieldValue::try_from(long_origin.clone()).unwrap();
+        let original_ptr = shared_value.as_bytes().as_ptr();
+        let shared_map = TestMap::new(&FieldName::AccessControlAllowOrigin, vec![shared_value]);
+        let decoded = AccessControlAllowOrigin::owned(&shared_map).unwrap().unwrap();
+        assert_eq!(decoded.as_field_value().as_bytes().as_ptr(), original_ptr);
+        assert_eq!(decoded.to_str().unwrap(), long_origin);
+
+        // Genuinely borrowed source must still produce an equal owned value.
+        let borrowed_decoded = AccessControlAllowOrigin::owned(&BorrowedSource(long_origin.as_bytes()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(borrowed_decoded.to_str().unwrap(), long_origin);
+
+        // Malformed input and multiple lines must still fail cleanly.
+        assert_eq!(
+            AccessControlAllowOrigin::owned(&BorrowedSource(b"not-an-origin"))
+                .unwrap_err()
+                .kind(),
+            DecodeErrorKind::InvalidSyntax
+        );
+        let duplicate = TestMap::new(
+            &FieldName::AccessControlAllowOrigin,
+            vec![
+                FieldValue::from_static("https://one.example"),
+                FieldValue::from_static("https://two.example"),
+            ],
+        );
+        assert_eq!(
+            AccessControlAllowOrigin::owned(&duplicate).unwrap_err().kind(),
+            DecodeErrorKind::UnexpectedMultipleValues
+        );
+    }
+
+    #[test]
+    fn from_parts_formats_inline_boundary_domains_with_and_without_default_ports() {
+        use super::{AccessControlAllowOriginKind, OriginHost, OriginScheme};
+
+        // 56-byte domain under https produces a 64-byte wire value with no retained port.
+        let domain_text = format!("{}.example", "a".repeat(48));
+        assert_eq!(domain_text.len(), 56);
+        let parsed = AccessControlAllowOriginOwned::from_origin(format!("https://{domain_text}")).unwrap();
+        let AccessControlAllowOriginKind::Origin(origin) = parsed.kind() else {
+            panic!("expected serialized origin");
+        };
+        let OriginHost::Domain(domain) = origin.host() else {
+            panic!("expected domain host");
+        };
+
+        let omitted_default =
+            AccessControlAllowOriginOwned::from_parts(OriginScheme::Https, OriginHost::Domain(domain), Some(443)).unwrap();
+        assert_eq!(omitted_default.as_field_value().as_bytes().len(), 64);
+        assert_eq!(omitted_default.to_str().unwrap(), format!("https://{domain_text}"));
+
+        let explicit_port = AccessControlAllowOriginOwned::from_parts(OriginScheme::Https, OriginHost::Domain(domain), Some(8443)).unwrap();
+        assert_eq!(explicit_port.to_str().unwrap(), format!("https://{domain_text}:8443"));
+    }
+
+    #[test]
+    fn debug_redacts_retained_origin_port_when_sensitive() {
+        let mut plain_value = FieldValue::from_static("https://example.test:49151");
+        let plain_map = TestMap::new(&FieldName::AccessControlAllowOrigin, vec![plain_value.clone()]);
+        let plain_view = AccessControlAllowOrigin::view(&plain_map).unwrap().unwrap();
+        let plain_owned = AccessControlAllowOrigin::owned(&plain_map).unwrap().unwrap();
+        assert!(format!("{plain_view:?}").contains("49151"));
+        assert!(format!("{plain_owned:?}").contains("49151"));
+
+        plain_value.set_sensitive(true);
+        let sensitive_map = TestMap::new(&FieldName::AccessControlAllowOrigin, vec![plain_value]);
+        let sensitive_view = AccessControlAllowOrigin::view(&sensitive_map).unwrap().unwrap();
+        let sensitive_owned = AccessControlAllowOrigin::owned(&sensitive_map).unwrap().unwrap();
+        let sensitive_view_debug = format!("{sensitive_view:?}");
+        let sensitive_owned_debug = format!("{sensitive_owned:?}");
+        assert!(!sensitive_view_debug.contains("49151"));
+        assert!(sensitive_view_debug.contains("redacted"));
+        assert!(!sensitive_owned_debug.contains("49151"));
+        assert!(sensitive_owned_debug.contains("redacted"));
     }
 }

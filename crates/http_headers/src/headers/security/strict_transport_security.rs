@@ -5,6 +5,7 @@ use std::str;
 use std::time::Duration;
 
 use compact_str::CompactString;
+use http_headers_simd::find_either;
 
 use super::super::ExtensionValue;
 use crate::{DecodeError, DecodeErrorKind, FieldName, FieldValue, FieldValueRef, SingleValueField, validate};
@@ -161,7 +162,7 @@ impl StrictTransportSecurityOwned {
     /// # Errors
     ///
     /// Returns [`DecodeErrorKind::InvalidNumber`] if `max_age` contains
-    /// fractional seconds, or an error if field-value construction fails.
+    /// fractional seconds.
     /// # Examples
     ///
     /// ```
@@ -535,8 +536,8 @@ impl StrictTransportSecurityBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if `max-age` contains fractional seconds, an extension
-    /// is malformed or uses a reserved name, or field-value construction fails.
+    /// Returns an error if `max-age` contains fractional seconds or an
+    /// extension is malformed or uses a reserved name.
     /// # Examples
     ///
     /// ```
@@ -1025,7 +1026,10 @@ impl<'a> Iterator for HstsItems<'a> {
             loop {
                 let tail = &self.bytes[self.position..];
                 if quoted {
-                    let Some(offset) = http_headers_simd::find_either(tail, b'"', b'\\') else {
+                    let Some(offset) = find_either(tail, b'"', b'\\') else {
+                        // Advance to the end so the shared final-item path yields the
+                        // remaining slice and `split_hsts_directive_trimmed` diagnoses
+                        // the unterminated quote.
                         self.position = self.bytes.len();
                         break;
                     };
@@ -1037,7 +1041,7 @@ impl<'a> Iterator for HstsItems<'a> {
                         self.position += 1;
                     }
                 } else {
-                    let Some(offset) = http_headers_simd::find_either(tail, b';', b'"') else {
+                    let Some(offset) = find_either(tail, b';', b'"') else {
                         self.position = self.bytes.len();
                         break;
                     };

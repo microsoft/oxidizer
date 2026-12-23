@@ -177,7 +177,6 @@ fn http_name(name: &'static FieldName) -> HeaderName {
 
 /// Converts a custom static [`FieldName`] into an `http::HeaderName` without
 /// panicking on `http`-admitted `"` bytes.
-#[inline]
 fn custom_http_name(name: &'static FieldName) -> HeaderName {
     let text = name.as_str();
     if text.as_bytes().contains(&b'"') {

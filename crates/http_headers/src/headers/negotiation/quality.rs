@@ -7,6 +7,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 
 use super::shared::validate_quality;
+use crate::headers::shared::WireBuf;
 use crate::{DecodeMode, FieldName, validate};
 
 /// An exact HTTP quality in integer thousandths, between zero and one.
@@ -256,7 +257,7 @@ impl<'a> QualityView<'a> {
         if fraction == 0 { 1 } else { fraction + 2 }
     }
 
-    pub(super) fn append_to(self, bytes: &mut super::super::shared::WireBuf) {
+    pub(super) fn append_to(self, bytes: &mut WireBuf) {
         bytes.push(if self.is_one() { b'1' } else { b'0' });
         let fraction = self.fraction_len();
         if fraction != 0 {

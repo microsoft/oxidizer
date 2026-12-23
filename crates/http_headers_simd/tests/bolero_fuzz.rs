@@ -3,6 +3,7 @@
 
 //! Bounded public-API properties for the SIMD byte scanners.
 
+use std::str::from_utf8;
 use std::time::Duration;
 
 use http_headers_simd::{
@@ -84,18 +85,12 @@ fn oracle_valid_byte_range_set(bytes: &[u8]) -> bool {
         }
         match (left.is_empty(), right.is_empty()) {
             (true, true) => return false,
-            (true, false) => {
-                // Suffix range must be non-zero.
-                if right.iter().all(|byte| *byte == b'0') {
-                    return false;
-                }
-            }
-            (false, true) => {}
+            (true, false) | (false, true) => {}
             (false, false) => {
-                let Ok(first) = std::str::from_utf8(left).ok().and_then(|s| s.parse::<u128>().ok()).ok_or(()) else {
+                let Ok(first) = from_utf8(left).ok().and_then(|s| s.parse::<u128>().ok()).ok_or(()) else {
                     return false;
                 };
-                let Ok(last) = std::str::from_utf8(right).ok().and_then(|s| s.parse::<u128>().ok()).ok_or(()) else {
+                let Ok(last) = from_utf8(right).ok().and_then(|s| s.parse::<u128>().ok()).ok_or(()) else {
                     return false;
                 };
                 if first > last {
@@ -142,7 +137,7 @@ fn public_scanners_match_scalar_oracles() {
             let second = right.get(1).copied().unwrap_or(b';');
             let either = left.iter().position(|byte| *byte == first || *byte == second);
             let base64 = left.iter().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'));
-            let ascii = left.is_ascii().then(|| std::str::from_utf8(left).unwrap());
+            let ascii = left.is_ascii().then(|| from_utf8(left).unwrap());
             let simple_path = oracle_simple_uri_path(left);
 
             assert_eq!(is_token(left), token);
@@ -189,4 +184,13 @@ fn scanner_boundary_regression_seeds() {
             assert_eq!(find_interesting(&bytes), Some(length - 1));
         }
     }
+
+    // Zero-length suffix ranges are syntactically valid per RFC 9110 §14.1.2
+    // and accepted by `scan_byte_range_set` on lines of at least 8 bytes; the
+    // oracle must agree so bolero fuzzing does not false-fail on `-0`.
+    assert!(scan_byte_range_set(b"bytes=-0", b"bytes=".len()));
+    assert!(oracle_valid_byte_range_set(b"-0"));
+    assert!(scan_byte_range_set(b"bytes=0-1,-0", b"bytes=".len()));
+    assert!(oracle_valid_byte_range_set(b"0-1,-0"));
+    assert!(oracle_valid_byte_range_set(b"-00"));
 }

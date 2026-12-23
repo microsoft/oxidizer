@@ -81,7 +81,8 @@ pub struct LocationOwned {
 /// Borrowed value for the `Location` header.
 ///
 /// Ordinary views borrow without allocation. A relaxed value containing
-/// backslashes also retains an owned, slash-normalized semantic spelling.
+/// backslashes also retains an owned, slash-normalized semantic spelling when
+/// slash normalization does not make an authority boundary ambiguous.
 /// Cloning such a view clones that buffer; raw access always borrows the
 /// original source and structured access borrows this view.
 #[derive(Clone)]
@@ -155,11 +156,14 @@ impl LocationOwned {
     ///
     /// # Security boundary in relaxed mode
     ///
-    /// In [`crate::DecodeMode::Relaxed`], these components describe the
-    /// backslash-normalized spelling, whereas [`Self::to_str`] and
-    /// [`crate::Field::insert`] retain the original non-normalized wire bytes.
-    /// When forwarding a relaxed redirect to a downstream client or proxy,
-    /// reconstruct a normalized header with
+    /// In [`crate::DecodeMode::Relaxed`], slash normalization applies only when
+    /// it does not make an authority boundary ambiguous (mixed slash/backslash
+    /// authority delimiters and backslashes separating an authority from a
+    /// `@`-bearing path are still rejected). For accepted normalized values,
+    /// these components describe the backslash-normalized spelling, whereas
+    /// [`Self::to_str`] and [`crate::Field::insert`] retain the original
+    /// non-normalized wire bytes. When forwarding a relaxed redirect to a
+    /// downstream client or proxy, reconstruct a normalized header with
     /// `LocationOwned::try_from(location.uri_reference().as_str())` rather
     /// than forwarding raw wire bytes if `was_normalized()` is `true`.
     #[inline]

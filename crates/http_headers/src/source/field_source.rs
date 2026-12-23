@@ -20,6 +20,9 @@ use crate::source::FieldLines;
 /// [`FieldName::try_from_bytes`] remains available for validating, comparing,
 /// and converting runtime names.
 ///
+/// Blanket forwarding implementations are provided for both `&S` and `&mut S`
+/// where `S: FieldSource + ?Sized`, enabling borrowed and trait-object sources.
+///
 /// # Examples
 ///
 /// ```rust

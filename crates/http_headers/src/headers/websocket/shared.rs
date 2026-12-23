@@ -3,6 +3,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use http_headers_simd::find_either;
 
 use super::super::{invalid_syntax, trim_ows as header_trim_ows};
 use crate::source::FieldLines;
@@ -153,6 +154,9 @@ pub(super) fn validate_list(
 
 /// Validates every comma-delimited member of a header's field lines after the
 /// caller has already enforced the comma list-item budget.
+// Kept out of line so the cold multi-line/quoted fallback is not duplicated
+// into the three hot fast-path callers (`validate_bare_list`, `validate_list`,
+// and `SecWebSocketExtensions` decoding).
 #[inline(never)]
 pub(super) fn validate_list_after_budget(
     values: &FieldLines<'_>,
@@ -163,7 +167,7 @@ pub(super) fn validate_list_after_budget(
     while let Some((value_index, value)) = lines.next() {
         let mut item_start = 0_usize;
         for raw_item in value.as_bytes().split(|byte| *byte == b',') {
-            if http_headers_simd::find_either(raw_item, b'"', b'\\').is_some() {
+            if find_either(raw_item, b'"', b'\\').is_some() {
                 validate_quoted_line(
                     values.name(),
                     &value.as_bytes()[item_start..],
@@ -205,12 +209,15 @@ fn validate_quoted_line(
     let mut escaped = false;
     while position < bytes.len() {
         if !quoted {
-            let Some(skip) = http_headers_simd::find_either(&bytes[position..], b',', b'"') else {
+            let Some(skip) = find_either(&bytes[position..], b',', b'"') else {
                 break;
             };
             position += skip;
         } else if !escaped {
-            let Some(skip) = http_headers_simd::find_either(&bytes[position..], b'"', b'\\') else {
+            // While `escaped` is set, the byte at `position` is the escaped
+            // payload of a preceding `\` and must be consumed (clearing
+            // `escaped`) before `find_either` scans ahead for `"` or `\`.
+            let Some(skip) = find_either(&bytes[position..], b'"', b'\\') else {
                 break;
             };
             position += skip;
@@ -256,10 +263,18 @@ fn validate_present_item(item: &[u8], validate_item: &mut dyn FnMut(&[u8]) -> Re
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[test]
+fn encode_fixed_base64_heap_fallback_matches_standard_encoding() {
+    let input = [0x5a_u8; 25];
+    let encoded = encode_fixed_base64(&input);
+    assert_eq!(encoded.as_bytes(), STANDARD.encode(input).as_bytes());
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[test]
 fn quoted_line_reports_presence_before_and_after_the_last_comma() {
-    let encoded_long = encode_fixed_base64(&[0x5a_u8; 25]);
-    assert_eq!(encoded_long.as_bytes().len(), 36);
     for bytes in [b"first,".as_slice(), b"first"] {
         let mut present = false;
         let mut observed = Vec::new();

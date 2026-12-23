@@ -23,7 +23,7 @@ impl fmt::Write for RejectWriter {
 #[test]
 fn borrowed_owned_collection_iteration_keeps_order_case_duplicates_and_wildcards() {
     macro_rules! check {
-        ($owned:ty, $method:ident, $first:literal, $last:literal, $expected:expr, $debug_name:literal) => {{
+        ($owned:ty, $method:ident, $first:literal, $last:literal, $expected:expr, $canaries:expr) => {{
             let value = <$owned>::from_field_values([
                 FieldValue::from_static($first),
                 FieldValue::from_static(""),
@@ -41,12 +41,15 @@ fn borrowed_owned_collection_iteration_keeps_order_case_duplicates_and_wildcards
             assert_eq!(value.field_values().count(), 3);
             assert_eq!(value.len(), expected.len());
             let mut iter = (&value).into_iter();
+            let live_debug = format!("{iter:?}");
+            for canary in $canaries {
+                assert!(!live_debug.contains(canary), "live iterator Debug disclosed {canary}: {live_debug}");
+            }
             for expected in expected {
                 assert_eq!(iter.next().unwrap().as_str(), expected);
             }
             assert!(iter.next().is_none());
             assert!(iter.next().is_none());
-            assert_eq!(format!("{iter:?}"), concat!($debug_name, " { .. }"));
             assert_eq!(write!(&mut RejectWriter, "{:?}", value.$method()), Err(fmt::Error));
         }};
     }
@@ -56,7 +59,7 @@ fn borrowed_owned_collection_iteration_keeps_order_case_duplicates_and_wildcards
         " \t, X-Trace,, content-type ,",
         "x-trace,*,",
         ["X-Trace", "content-type", "x-trace", "*"],
-        "CorsHeaderNames"
+        ["X-Trace", "content-type", "x-trace"]
     );
     check!(
         AccessControlExposeHeadersOwned,
@@ -64,7 +67,7 @@ fn borrowed_owned_collection_iteration_keeps_order_case_duplicates_and_wildcards
         " \t, X-Trace,, content-type ,",
         "x-trace,*,",
         ["X-Trace", "content-type", "x-trace", "*"],
-        "CorsHeaderNames"
+        ["X-Trace", "content-type", "x-trace"]
     );
     check!(
         AccessControlRequestHeadersOwned,
@@ -72,7 +75,7 @@ fn borrowed_owned_collection_iteration_keeps_order_case_duplicates_and_wildcards
         " \t, X-Trace,, content-type ,",
         "x-trace,*,",
         ["X-Trace", "content-type", "x-trace", "*"],
-        "CorsHeaderNames"
+        ["X-Trace", "content-type", "x-trace"]
     );
     check!(
         AccessControlAllowMethodsOwned,
@@ -80,7 +83,7 @@ fn borrowed_owned_collection_iteration_keeps_order_case_duplicates_and_wildcards
         " \t, GET,, get ,",
         "X-CUSTOM,*,GET",
         ["GET", "get", "X-CUSTOM", "*", "GET"],
-        "CorsMethods"
+        ["GET", "get", "X-CUSTOM"]
     );
 }
 

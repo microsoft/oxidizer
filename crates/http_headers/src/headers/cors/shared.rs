@@ -170,6 +170,24 @@ impl CorsList {
         Self::One(FieldValue::from_static(""))
     }
 
+    pub(super) fn from_field_values_vec(
+        name: &'static FieldName,
+        mut values: Vec<FieldValue>,
+        allow_empty: bool,
+    ) -> Result<Self, DecodeError> {
+        match values.len() {
+            0 => Err(DecodeError::new(name, DecodeErrorKind::MissingValue)),
+            1 => {
+                let value = values.pop().expect("len == 1 guarantees a single field value");
+                Self::from_field_value(name, value, allow_empty)
+            }
+            _ => {
+                validate_list(name, values.iter().map(FieldValue::as_field_value_ref), allow_empty)?;
+                Ok(Self::Many(values))
+            }
+        }
+    }
+
     // LLVM emits an uncallable polymorphized instance for this adapter.
     #[cfg_attr(coverage_nightly, coverage(off))]
     pub(super) fn from_field_values(
@@ -811,7 +829,7 @@ macro_rules! define_header_name_list {
             type Error = DecodeError;
 
             fn try_from(values: Vec<FieldValue>) -> Result<Self, Self::Error> {
-                Self::from_field_values(values)
+                CorsList::from_field_values_vec($name, values, $allow_empty).map(Self)
             }
         }
     };
@@ -1176,16 +1194,69 @@ mod tests {
 
     #[test]
     fn cors_source_reserves_the_announced_initial_capacity() {
+        const REQUESTED_CAPACITY: usize = 128;
+
         let mut items = super::ListItemSourceAdapter(["GET"].into_iter());
         INITIAL_LIST_CAPACITY.set(0);
-        let result = super::list_from_source(&crate::FieldName::AccessControlAllowMethods, &mut items, 64, false);
+        let result = super::list_from_source(&crate::FieldName::AccessControlAllowMethods, &mut items, REQUESTED_CAPACITY, false);
         result.unwrap();
-        assert!(INITIAL_LIST_CAPACITY.get() >= 64);
+        assert!(INITIAL_LIST_CAPACITY.get() >= REQUESTED_CAPACITY);
+    }
+
+    #[test]
+    fn validate_list_from_source_rejects_zero_field_lines_as_missing_value() {
         assert_eq!(
-            super::validate_list_from_source(&crate::FieldName::AccessControlAllowMethods, &mut std::iter::empty(), true,)
+            super::validate_list_from_source(&crate::FieldName::AccessControlAllowMethods, &mut std::iter::empty(), true)
                 .unwrap_err()
                 .kind(),
             crate::DecodeErrorKind::MissingValue
+        );
+    }
+
+    #[test]
+    fn try_from_vec_reuses_buffer_for_repeated_lines_and_handles_empty_and_single() {
+        use crate::headers::{AccessControlAllowMethodsOwned, FieldNameView, MethodView};
+
+        assert_eq!(
+            AccessControlAllowMethodsOwned::try_from(Vec::new()).unwrap_err().kind(),
+            DecodeErrorKind::MissingValue
+        );
+        assert_eq!(
+            AccessControlAllowHeadersOwned::try_from(Vec::new()).unwrap_err().kind(),
+            DecodeErrorKind::MissingValue
+        );
+
+        let single = AccessControlAllowMethodsOwned::try_from(vec![FieldValue::from_static("GET")]).unwrap();
+        assert_eq!(single.methods().map(MethodView::as_str).collect::<Vec<_>>(), ["GET"]);
+        assert_eq!(
+            AccessControlAllowMethodsOwned::try_from(vec![FieldValue::from_static("bad method")])
+                .unwrap_err()
+                .kind(),
+            DecodeErrorKind::InvalidToken
+        );
+
+        let method_lines = vec![FieldValue::from_static("GET"), FieldValue::from_static("POST")];
+        let method_ptr = method_lines.as_ptr();
+        let methods = AccessControlAllowMethodsOwned::try_from(method_lines).unwrap();
+        assert_eq!(methods.methods().map(MethodView::as_str).collect::<Vec<_>>(), ["GET", "POST"]);
+        let stored_methods = methods.into_field_values();
+        assert_eq!(stored_methods.as_ptr(), method_ptr);
+
+        let header_lines = vec![FieldValue::from_static("content-type"), FieldValue::from_static("x-trace-id")];
+        let header_ptr = header_lines.as_ptr();
+        let headers = AccessControlAllowHeadersOwned::try_from(header_lines).unwrap();
+        assert_eq!(
+            headers.header_names().map(FieldNameView::as_str).collect::<Vec<_>>(),
+            ["content-type", "x-trace-id"]
+        );
+        let stored_headers = headers.into_field_values();
+        assert_eq!(stored_headers.as_ptr(), header_ptr);
+
+        assert_eq!(
+            AccessControlAllowHeadersOwned::try_from(vec![FieldValue::from_static("content-type"), FieldValue::from_static("bad header"),])
+                .unwrap_err()
+                .kind(),
+            DecodeErrorKind::InvalidToken
         );
     }
 

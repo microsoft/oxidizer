@@ -8,6 +8,7 @@ use http_headers_simd::ascii_str;
 
 use super::super::{invalid_syntax, trim_ows};
 use super::shared::{parse_number, validate_range_unit_for};
+use crate::headers::shared::WireBuf;
 use crate::{DecodeError, DecodeErrorKind, FieldName, FieldValue, FieldValueRef, SingleValueField, validate};
 
 /// One byte-range specification from a `Range` field.
@@ -300,6 +301,9 @@ pub struct Range {
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub struct RangeOwned {
     value: FieldValue,
+    // Cached offset of the first `=` in `value` (stored as `u32` to keep the struct compact).
+    // `u32::MAX` marks an uncached offset, and readers verify the byte at `separator` before use
+    // and fall back to scanning `value`.
     separator: u32,
     bytes: bool,
 }
@@ -326,10 +330,15 @@ pub struct RangeView<'a> {
 
 impl fmt::Debug for RangeOwned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = std::any::type_name::<Self>()
+            .rsplit("::")
+            .next()
+            .expect("type_name always contains a final segment");
+        let mut debug = f.debug_struct(name);
         if self.value.is_sensitive() {
-            return f.debug_struct("RangeOwned").field("redacted", &true).finish_non_exhaustive();
+            return debug.field("redacted", &true).finish_non_exhaustive();
         }
-        f.debug_struct("RangeOwned")
+        debug
             .field("unit", &self.unit())
             .field("is_bytes", &self.bytes)
             .finish_non_exhaustive()
@@ -338,10 +347,18 @@ impl fmt::Debug for RangeOwned {
 
 impl fmt::Debug for RangeView<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = std::any::type_name::<Self>()
+            .rsplit("::")
+            .next()
+            .expect("type_name always contains a final segment")
+            .split('<')
+            .next()
+            .expect("split always yields at least one segment");
+        let mut debug = f.debug_struct(name);
         if self.value.is_sensitive() {
-            return f.debug_struct("RangeView").field("redacted", &true).finish_non_exhaustive();
+            return debug.field("redacted", &true).finish_non_exhaustive();
         }
-        f.debug_struct("RangeView")
+        debug
             .field("unit", &self.unit)
             .field("is_bytes", &self.bytes)
             .finish_non_exhaustive()
@@ -365,9 +382,7 @@ impl RangeOwned {
     where
         I: IntoIterator<Item = ByteRangeSpec>,
     {
-        let specs = specs.into_iter();
-        // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_zero, literal.int_to_one, tag = "equivalent", reason = "Only initial allocation uses the prefix and per-spec estimates; validated ranges are appended independently")]
-        let mut wire = super::super::shared::WireBuf::with_capacity(6_usize.saturating_add(specs.size_hint().0.saturating_mul(8)));
+        let mut wire = WireBuf::new();
         wire.push_bytes(b"bytes=");
         let mut count = 0_usize;
         for spec in specs {
@@ -421,7 +436,7 @@ impl RangeOwned {
             return Err(invalid_syntax(&FieldName::Range));
         }
         // #[gamma::skip(arith.add_to_mul, arith.add_to_sub, literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "The validated unit is nonempty, so unit.len()-1 cannot underflow; this expression only estimates capacity")]
-        let mut wire = super::super::shared::WireBuf::with_capacity(unit.len() + 1 + range_set.len());
+        let mut wire = WireBuf::with_capacity(unit.len() + 1 + range_set.len());
         wire.push_str(unit);
         wire.push(b'=');
         wire.push_str(range_set);
@@ -519,7 +534,6 @@ impl RangeOwned {
         if self.bytes { None } else { self.range_set() }
     }
 
-    #[inline]
     fn separator_index(&self) -> Result<usize, DecodeError> {
         let bytes = self.value.as_bytes();
         if self.separator != u32::MAX {
@@ -736,7 +750,6 @@ impl TryFrom<FieldValue> for RangeOwned {
     }
 }
 
-#[inline]
 fn encode_separator(separator: usize) -> u32 {
     u32::try_from(separator).ok().filter(|&index| index != u32::MAX).unwrap_or(u32::MAX)
 }
@@ -1046,7 +1059,7 @@ fn parse_byte_spec(bytes: &[u8]) -> Result<ByteRangeSpec, DecodeError> {
     }
 }
 
-fn append_byte_spec(wire: &mut super::super::shared::WireBuf, spec: ByteRangeSpec) -> Result<(), DecodeError> {
+fn append_byte_spec(wire: &mut WireBuf, spec: ByteRangeSpec) -> Result<(), DecodeError> {
     match spec {
         ByteRangeSpec::FromTo { first, last } => {
             if last < first {
@@ -1413,6 +1426,20 @@ mod tests {
         for wire in ["100-109, \t200-209", "100-109, ", "100-109, 300-299", "100-109,\t"] {
             assert!(!scan_byte_range_set(wire.as_bytes(), 0), "{wire}");
         }
+    }
+
+    #[test]
+    fn bytes_constructor_formats_inline_and_spilled_multi_range_sets() {
+        let short = RangeOwned::bytes([ByteRangeSpec::suffix(1); 8]).unwrap();
+        assert_eq!(short.as_field_value().as_bytes(), b"bytes=-1, -1, -1, -1, -1, -1, -1, -1");
+
+        let large_a = ByteRangeSpec::from_range((u64::MAX - 10)..=(u64::MAX - 5)).unwrap();
+        let large_b = ByteRangeSpec::from_range((u64::MAX - 3)..=u64::MAX).unwrap();
+        let spilled = RangeOwned::bytes([large_a, large_b]).unwrap();
+        let expected = format!("bytes={}-{}, {}-{}", u64::MAX - 10, u64::MAX - 5, u64::MAX - 3, u64::MAX);
+        assert!(expected.len() > 64);
+        assert_eq!(spilled.as_field_value().as_bytes(), expected.as_bytes());
+        assert_eq!(spilled.byte_ranges().unwrap().collect::<Vec<_>>(), [large_a, large_b]);
     }
 
     #[test]

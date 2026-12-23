@@ -9,7 +9,13 @@ use http_headers_simd::{Backend, backend, backend_for, simd_threshold};
 fn test_util_exports_backend_queries_and_thresholds() {
     let active = backend();
     let threshold = simd_threshold();
-    assert!(threshold >= 16);
+    // Match the architecture-specific shared cutoff documented by `simd_threshold`.
+    let expected_threshold = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+        16
+    } else {
+        32
+    };
+    assert_eq!(threshold, expected_threshold);
 
     // Below threshold, `backend_for` always falls back to scalar.
     assert_eq!(backend_for(0), Backend::Scalar);
@@ -19,8 +25,7 @@ fn test_util_exports_backend_queries_and_thresholds() {
     assert_eq!(backend_for(threshold), active);
     assert_eq!(backend_for(threshold + 64), active);
 
-    // `Backend` implements Debug, Copy, Eq.
+    // `Backend` implements Copy and Eq.
     let copied = active;
     assert_eq!(copied, active);
-    assert!(!format!("{active:?}").is_empty());
 }

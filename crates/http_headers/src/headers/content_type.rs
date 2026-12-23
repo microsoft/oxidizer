@@ -7,6 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::str;
 
+use crate::headers::shared::WireBuf;
 use crate::sink::{EncodedValues, FieldSink, InsertError};
 use crate::source::FieldSource;
 use crate::{DecodeError, DecodeErrorKind, Field, FieldName, FieldValue, FieldValueRef, validate};
@@ -290,7 +291,7 @@ impl ContentTypeOwned {
         let type_end = narrow_offset(type_.len())?;
         let subtype_start_offset = narrow_offset(subtype_start)?;
         let total_offset = narrow_offset(total_len)?;
-        let mut wire = super::shared::WireBuf::with_capacity(total_len);
+        let mut wire = WireBuf::with_capacity(total_len);
         wire.push_str(type_);
         wire.push(b'/');
         wire.push_str(subtype);
@@ -1000,6 +1001,9 @@ fn find_parameter<'a>(bytes: &'a [u8], head: ContentTypeHead, name: &str) -> Res
     widen_offset(head.parameter_count) <= usize::from(head.inline_count) {
         return Ok(None);
     }
+    // `inline_parameters[..inline_count]` is an unbroken, wire-order prefix
+    // (maintained by `observe_parameter`), so resuming the fallback scan at the
+    // final cached parameter's `value_end` cannot skip an earlier uncached match.
     let start_position = if head.inline_count > 0 {
         usize::from(head.inline_parameters[usize::from(head.inline_count) - 1].value_end)
     } else {

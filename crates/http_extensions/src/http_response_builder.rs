@@ -353,18 +353,25 @@ impl HttpResponseBuilder<'_> {
     /// encode typed response fields into `headers_mut()` and decode them from the built response:
     ///
     /// ```rust
-    /// # #[cfg(feature = "test-util")]
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use http_extensions::HttpResponseBuilder;
+    /// # use std::error::Error;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), Box<dyn Error>> {
+    /// use bytesbuf::mem::GlobalPool;
+    /// use http::header::ETAG;
+    /// use http_extensions::{HttpBodyBuilder, HttpResponseBuilder};
     /// use http_headers::headers::{
     ///     ETag, ETagOwned, Location, LocationOwned, SetCookie, SetCookieOwned,
     /// };
     /// use http_headers::sink::FieldSinkExt;
+    /// use tick::Clock;
     ///
-    /// let mut builder = HttpResponseBuilder::new_fake().status(201);
+    /// let clock = Clock::new_tokio();
+    /// let body_builder = HttpBodyBuilder::new(GlobalPool::new(), &clock);
+    ///
+    /// let mut builder = HttpResponseBuilder::new(&body_builder).status(201);
     /// if let Some(headers) = builder.headers_mut() {
     ///     let mut session = SetCookieOwned::new();
-    ///     session.push_str("session=abc; Path=/; HttpOnly")?;
+    ///     session.push_str("session=abc; Path=/; HttpOnly; Secure")?;
     ///     let mut prefs = SetCookieOwned::new();
     ///     prefs.push_str("theme=dark; Path=/")?;
     ///
@@ -390,14 +397,12 @@ impl HttpResponseBuilder<'_> {
     /// );
     ///
     /// // Malformed input surfaces as `http_headers::DecodeError`.
-    /// let bad_etag = HttpResponseBuilder::new_fake()
-    ///     .header(http::header::ETAG, "missing-quotes")
+    /// let bad_etag = HttpResponseBuilder::new(&body_builder)
+    ///     .header(ETAG, "missing-quotes")
     ///     .build()?;
     /// assert!(ETag::view(&bad_etag).is_err());
     /// # Ok(())
     /// # }
-    /// # #[cfg(not(feature = "test-util"))]
-    /// # fn main() {}
     /// ```
     pub fn headers_mut(&mut self) -> Option<&mut http::HeaderMap<HeaderValue>> {
         self.builder.headers_mut()

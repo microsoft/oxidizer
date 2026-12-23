@@ -7,6 +7,7 @@ use std::slice;
 
 use super::negotiation_token::NegotiationToken;
 use super::shared::{QuotedItems, invalid_syntax, valid_parameter_value};
+use crate::headers::shared::WireBuf;
 use crate::{DecodeError, FieldName, validate};
 
 /// A validated token or quoted negotiation parameter value.
@@ -155,7 +156,7 @@ impl<'a> NegotiationParameter<'a> {
         self.name.as_str().len() + self.value.map_or(0, |value| 1 + value.raw.len())
     }
 
-    pub(super) fn append_to(self, bytes: &mut super::super::shared::WireBuf) {
+    pub(super) fn append_to(self, bytes: &mut WireBuf) {
         bytes.push(b';');
         bytes.push_str(self.name.as_str());
         if let Some(value) = self.value {
@@ -212,10 +213,9 @@ impl Hash for ParameterSource<'_> {
 /// use http_headers::headers::{AcceptOwned, NegotiationParameters};
 ///
 /// let accept = AcceptOwned::try_from("text/html; level=1; q=0.9")?;
-/// if let Some(entry) = accept.entries().next() {
-///     let params: NegotiationParameters<'_> = entry.parameters();
-///     assert_eq!(params.count(), 1);
-/// }
+/// let entry = accept.entries().next().expect("expected media range");
+/// let params: NegotiationParameters<'_> = entry.parameters();
+/// assert_eq!(params.count(), 1);
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 #[derive(Debug)]

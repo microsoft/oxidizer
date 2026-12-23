@@ -11,13 +11,20 @@ use std::time::Duration;
 use std::{iter, slice, str};
 
 use http_headers::headers::{
-    Accept, AcceptEncoding, AcceptLanguage, AcceptRanges, AccessControlAllowCredentials, AccessControlAllowHeaders,
-    AccessControlAllowMethods, AccessControlAllowOrigin, AccessControlExposeHeaders, AccessControlMaxAge, AccessControlRequestHeaders,
-    AccessControlRequestMethod, Allow, Authorization, AuthorizationOwned, Basic, BasicCredentials, Bearer, CacheControl, CacheControlOwned,
-    ContentLength, ContentLengthOwned, ContentRange, ContentSecurityPolicy, ContentType, ContentTypeOwned, ETag, ETagOwned, Host, IfMatch,
-    IfModifiedSince, IfNoneMatch, IfRange, IfUnmodifiedSince, LastModified, Location, LocationOwned, MediaTypeParameterView, Range,
-    ReferrerPolicy, SecWebSocketAccept, SecWebSocketExtensions, SecWebSocketKey, SecWebSocketProtocol, SecWebSocketVersion, Server,
-    SetCookie, SetCookieOwned, StrictTransportSecurity, UserAgent, UserAgentOwned, Vary, XContentTypeOptions,
+    Accept, AcceptEncoding, AcceptEncodingView, AcceptLanguage, AcceptLanguageView, AcceptRanges, AcceptRangesView, AcceptView,
+    AccessControlAllowCredentials, AccessControlAllowCredentialsView, AccessControlAllowHeaders, AccessControlAllowHeadersView,
+    AccessControlAllowMethods, AccessControlAllowMethodsView, AccessControlAllowOrigin, AccessControlAllowOriginView,
+    AccessControlExposeHeaders, AccessControlExposeHeadersView, AccessControlMaxAge, AccessControlMaxAgeOwned, AccessControlRequestHeaders,
+    AccessControlRequestHeadersView, AccessControlRequestMethod, AccessControlRequestMethodView, Allow, AllowView, Authorization,
+    AuthorizationOwned, AuthorizationView, Basic, BasicCredentials, Bearer, CacheControl, CacheControlOwned, CacheControlView,
+    ContentLength, ContentLengthOwned, ContentRange, ContentRangeView, ContentSecurityPolicy, ContentSecurityPolicyView, ContentType,
+    ContentTypeOwned, ContentTypeView, ETag, ETagOwned, ETagView, Host, HostView, IfMatch, IfMatchView, IfModifiedSince,
+    IfModifiedSinceView, IfNoneMatch, IfNoneMatchView, IfRange, IfRangeView, IfUnmodifiedSince, IfUnmodifiedSinceView, LastModified,
+    LastModifiedView, Location, LocationOwned, LocationView, MediaTypeParameterView, Range, RangeView, ReferrerPolicy, ReferrerPolicyView,
+    SecWebSocketAccept, SecWebSocketAcceptView, SecWebSocketExtensions, SecWebSocketExtensionsView, SecWebSocketKey, SecWebSocketKeyView,
+    SecWebSocketProtocol, SecWebSocketProtocolView, SecWebSocketVersion, SecWebSocketVersionOwned, Server, ServerView, SetCookie,
+    SetCookieOwned, SetCookieView, StrictTransportSecurity, StrictTransportSecurityView, UserAgent, UserAgentOwned, UserAgentView, Vary,
+    VaryView, XContentTypeOptions, XContentTypeOptionsView,
 };
 use http_headers::sink::{EncodedValues, FieldSink, InsertError};
 use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_LIST_ITEMS};
@@ -77,13 +84,7 @@ enum ContentTypeOutcome {
     Absent,
 }
 
-#[derive(Debug, Eq, PartialEq)]
-struct CommaItems(Vec<Vec<u8>>);
-
-#[derive(Debug, Eq, PartialEq)]
-struct SemicolonItems(Vec<Vec<u8>>);
-
-type DelimitedOutcome = Result<Vec<Vec<u8>>, (DecodeErrorKind, Option<usize>)>;
+type DelimitedEvent = Result<Vec<u8>, (DecodeErrorKind, Option<usize>)>;
 
 // Deliberately disagrees so the generic oracle cannot silently skip a Field.
 struct AsymmetricField<const BORROWED_ACCEPTS: bool>;
@@ -124,91 +125,6 @@ impl<const BORROWED_ACCEPTS: bool> Field for AsymmetricField<BORROWED_ACCEPTS> {
     {
         sink.set_values(Self::name(), EncodedValues::single(value))
     }
-}
-
-impl Field for CommaItems {
-    type View<'a> = Self;
-    type Owned = Self;
-
-    fn name() -> &'static FieldName {
-        &COMMA_LIST
-    }
-
-    fn view_with<S>(source: &S, _mode: DecodeMode) -> Result<Option<Self::View<'_>>, DecodeError>
-    where
-        S: FieldSource + ?Sized,
-    {
-        let Some(lines) = source.lines(Self::name()) else {
-            return Ok(None);
-        };
-        lines
-            .comma_items()
-            .map(|item| item.map(<[u8]>::to_vec))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Self)
-            .map(Some)
-    }
-
-    fn owned_with<S>(source: &S, mode: DecodeMode) -> Result<Option<Self::Owned>, DecodeError>
-    where
-        S: FieldSource + ?Sized,
-    {
-        Self::view_with(source, mode)
-    }
-
-    fn insert<S>(sink: &mut S, value: Self::Owned) -> Result<(), InsertError>
-    where
-        S: FieldSink + ?Sized,
-    {
-        sink.set_values(Self::name(), encode_items(&value.0))
-    }
-}
-
-impl Field for SemicolonItems {
-    type View<'a> = Self;
-    type Owned = Self;
-
-    fn name() -> &'static FieldName {
-        &SEMICOLON_LIST
-    }
-
-    fn view_with<S>(source: &S, _mode: DecodeMode) -> Result<Option<Self::View<'_>>, DecodeError>
-    where
-        S: FieldSource + ?Sized,
-    {
-        let Some(lines) = source.lines(Self::name()) else {
-            return Ok(None);
-        };
-        lines
-            .semicolon_items()
-            .map(|item| item.map(<[u8]>::to_vec))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Self)
-            .map(Some)
-    }
-
-    fn owned_with<S>(source: &S, mode: DecodeMode) -> Result<Option<Self::Owned>, DecodeError>
-    where
-        S: FieldSource + ?Sized,
-    {
-        Self::view_with(source, mode)
-    }
-
-    fn insert<S>(sink: &mut S, value: Self::Owned) -> Result<(), InsertError>
-    where
-        S: FieldSink + ?Sized,
-    {
-        sink.set_values(Self::name(), encode_items(&value.0))
-    }
-}
-
-fn encode_items(items: &[Vec<u8>]) -> EncodedValues {
-    EncodedValues::from_vec(
-        items
-            .iter()
-            .map(|item| FieldValue::from_bytes(item).expect("delimited items came from valid field-value bytes"))
-            .collect(),
-    )
 }
 
 fn valid_field_byte(byte: u8) -> u8 {
@@ -386,48 +302,48 @@ macro_rules! impl_insertable_view {
 }
 
 impl_insertable_view!(
-    http_headers::headers::AcceptView<'_>,
-    http_headers::headers::AcceptEncodingView<'_>,
-    http_headers::headers::AcceptLanguageView<'_>,
-    http_headers::headers::AcceptRangesView<'_>,
-    http_headers::headers::AccessControlAllowCredentialsView<'_>,
-    http_headers::headers::AccessControlAllowHeadersView<'_>,
-    http_headers::headers::AccessControlAllowMethodsView<'_>,
-    http_headers::headers::AccessControlAllowOriginView<'_>,
-    http_headers::headers::AccessControlExposeHeadersView<'_>,
-    http_headers::headers::AccessControlMaxAgeOwned,
-    http_headers::headers::AccessControlRequestHeadersView<'_>,
-    http_headers::headers::AccessControlRequestMethodView<'_>,
-    http_headers::headers::AllowView<'_>,
-    http_headers::headers::AuthorizationView<'_, Basic>,
-    http_headers::headers::AuthorizationView<'_, Bearer>,
-    http_headers::headers::CacheControlView<'_>,
-    http_headers::headers::ContentLengthOwned,
-    http_headers::headers::ContentRangeView<'_>,
-    http_headers::headers::ContentSecurityPolicyView<'_>,
-    http_headers::headers::ContentTypeView<'_>,
-    http_headers::headers::ETagView<'_>,
-    http_headers::headers::HostView<'_>,
-    http_headers::headers::IfMatchView<'_>,
-    http_headers::headers::IfModifiedSinceView<'_>,
-    http_headers::headers::IfNoneMatchView<'_>,
-    http_headers::headers::IfRangeView<'_>,
-    http_headers::headers::IfUnmodifiedSinceView<'_>,
-    http_headers::headers::LastModifiedView<'_>,
-    http_headers::headers::LocationView<'_>,
-    http_headers::headers::RangeView<'_>,
-    http_headers::headers::ReferrerPolicyView<'_>,
-    http_headers::headers::SecWebSocketAcceptView<'_>,
-    http_headers::headers::SecWebSocketExtensionsView<'_>,
-    http_headers::headers::SecWebSocketKeyView<'_>,
-    http_headers::headers::SecWebSocketProtocolView<'_>,
-    http_headers::headers::SecWebSocketVersionOwned,
-    http_headers::headers::ServerView<'_>,
-    http_headers::headers::SetCookieView<'_>,
-    http_headers::headers::StrictTransportSecurityView<'_>,
-    http_headers::headers::UserAgentView<'_>,
-    http_headers::headers::VaryView<'_>,
-    http_headers::headers::XContentTypeOptionsView<'_>,
+    AcceptView<'_>,
+    AcceptEncodingView<'_>,
+    AcceptLanguageView<'_>,
+    AcceptRangesView<'_>,
+    AccessControlAllowCredentialsView<'_>,
+    AccessControlAllowHeadersView<'_>,
+    AccessControlAllowMethodsView<'_>,
+    AccessControlAllowOriginView<'_>,
+    AccessControlExposeHeadersView<'_>,
+    AccessControlMaxAgeOwned,
+    AccessControlRequestHeadersView<'_>,
+    AccessControlRequestMethodView<'_>,
+    AllowView<'_>,
+    AuthorizationView<'_, Basic>,
+    AuthorizationView<'_, Bearer>,
+    CacheControlView<'_>,
+    ContentLengthOwned,
+    ContentRangeView<'_>,
+    ContentSecurityPolicyView<'_>,
+    ContentTypeView<'_>,
+    ETagView<'_>,
+    HostView<'_>,
+    IfMatchView<'_>,
+    IfModifiedSinceView<'_>,
+    IfNoneMatchView<'_>,
+    IfRangeView<'_>,
+    IfUnmodifiedSinceView<'_>,
+    LastModifiedView<'_>,
+    LocationView<'_>,
+    RangeView<'_>,
+    ReferrerPolicyView<'_>,
+    SecWebSocketAcceptView<'_>,
+    SecWebSocketExtensionsView<'_>,
+    SecWebSocketKeyView<'_>,
+    SecWebSocketProtocolView<'_>,
+    SecWebSocketVersionOwned,
+    ServerView<'_>,
+    SetCookieView<'_>,
+    StrictTransportSecurityView<'_>,
+    UserAgentView<'_>,
+    VaryView<'_>,
+    XContentTypeOptionsView<'_>,
 );
 
 fn assert_parser_consistency_full<H: Field>(values: &[FieldValue])
@@ -441,14 +357,16 @@ where
             let mut view_map = TestMap::new();
             view.insert_into_sink(&mut view_map)
                 .expect("decoded view must insert into an empty sink");
-            let from_view = H::owned_with(&view_map, mode)
+            // Re-decoding into an owned value and re-encoding intentionally normalizes
+            // equivalent list representations (such as repeated lines vs a combined line).
+            let normalized_from_view = H::owned_with(&view_map, mode)
                 .expect("view.insert_into bytes must re-decode in the same mode")
                 .map_or_else(Vec::new, inserted_bytes::<H>);
             let from_owned = inserted_bytes::<H>(owned);
             assert_eq!(
-                from_view,
+                normalized_from_view,
                 from_owned,
-                "{} {mode:?} view.insert_into disagreed with owned encoding",
+                "{} {mode:?} normalized insertion encodings disagreed after owned re-decoding",
                 type_name::<H>(),
             );
         }
@@ -535,16 +453,9 @@ fn trim_ows(bytes: &[u8]) -> &[u8] {
     &bytes[start..end]
 }
 
-fn push_reference_item(output: &mut Vec<Vec<u8>>, item: &[u8]) -> Result<(), (DecodeErrorKind, Option<usize>)> {
-    if output.len() == MAX_CUSTOM_LIST_ITEMS {
-        return Err((DecodeErrorKind::SourceLimitExceeded, None));
-    }
-    output.push(item.to_vec());
-    Ok(())
-}
-
-fn reference_delimited(values: &[FieldValue], delimiter: u8) -> DelimitedOutcome {
-    let mut output = Vec::new();
+fn reference_delimited_events(values: &[FieldValue], delimiter: u8) -> Vec<DelimitedEvent> {
+    let mut events = Vec::new();
+    let mut item_count = 0;
     for (value_index, value) in values.iter().enumerate() {
         let bytes = value.as_bytes();
         let mut start = 0;
@@ -560,48 +471,50 @@ fn reference_delimited(values: &[FieldValue], delimiter: u8) -> DelimitedOutcome
             } else if !quoted && byte == delimiter {
                 let item = trim_ows(&bytes[start..position]);
                 if delimiter != b',' || !item.is_empty() {
-                    push_reference_item(&mut output, item)?;
+                    if item_count == MAX_CUSTOM_LIST_ITEMS {
+                        events.push(Err((DecodeErrorKind::SourceLimitExceeded, None)));
+                        return events;
+                    }
+                    item_count += 1;
+                    events.push(Ok(item.to_vec()));
                 }
                 start = position + 1;
             }
         }
         if quoted || escaped {
-            return Err((DecodeErrorKind::UnterminatedQuote, Some(value_index)));
+            // Unterminated quotes fail only the current physical line; iteration continues on the next line.
+            events.push(Err((DecodeErrorKind::UnterminatedQuote, Some(value_index))));
+            continue;
         }
         let item = trim_ows(&bytes[start..]);
         if delimiter != b',' || !item.is_empty() {
-            push_reference_item(&mut output, item)?;
+            if item_count == MAX_CUSTOM_LIST_ITEMS {
+                events.push(Err((DecodeErrorKind::SourceLimitExceeded, None)));
+                return events;
+            }
+            item_count += 1;
+            events.push(Ok(item.to_vec()));
         }
     }
-    Ok(output)
+    events
 }
 
-fn delimited_outcome<H: Field>(values: &[FieldValue]) -> DelimitedOutcome
-where
-    for<'a> H::View<'a>: IntoDelimitedItems,
-{
-    let map = map_with_values::<H>(values);
-    match H::view(&map) {
-        Ok(Some(items)) => Ok(items.into_items()),
-        Ok(None) => Ok(Vec::new()),
-        Err(error) => Err((error.kind(), error.value_index())),
-    }
-}
-
-trait IntoDelimitedItems {
-    fn into_items(self) -> Vec<Vec<u8>>;
-}
-
-impl IntoDelimitedItems for CommaItems {
-    fn into_items(self) -> Vec<Vec<u8>> {
-        self.0
-    }
-}
-
-impl IntoDelimitedItems for SemicolonItems {
-    fn into_items(self) -> Vec<Vec<u8>> {
-        self.0
-    }
+fn actual_delimited_events(values: &[FieldValue], delimiter: u8) -> Vec<DelimitedEvent> {
+    let name = if delimiter == b',' { &COMMA_LIST } else { &SEMICOLON_LIST };
+    let Some(lines) = FieldLines::from_slice(name, values) else {
+        return Vec::new();
+    };
+    let items = if delimiter == b',' {
+        lines.comma_items()
+    } else {
+        lines.semicolon_items()
+    };
+    items
+        .map(|event| match event {
+            Ok(item) => Ok(item.to_vec()),
+            Err(error) => Err((error.kind(), error.value_index())),
+        })
+        .collect()
 }
 
 fn token_from(input: &[u8], salt: u8) -> String {
@@ -886,7 +799,7 @@ fn core_primitives_and_raw_source_match_oracles() {
         let is_valid_value = bounded.iter().all(|byte| *byte == b'\t' || (*byte >= b' ' && *byte != 0x7f));
         assert_eq!(FieldValue::from_bytes(bounded).is_ok(), is_valid_value);
 
-        // Unfiltered raw FieldSource must keep view_with and owned_with identical even on control bytes.
+        // Borrowed and owned raw-source decoding must agree on presence, absence, and decode errors, including for control bytes.
         let raw_source = RawSliceSource {
             name: ContentType::name(),
             lines: vec![FieldValueRef::new(bounded)],
@@ -927,7 +840,7 @@ fn core_primitives_and_raw_source_match_oracles() {
             assert_parser_consistency_full::<Host>(&[value]);
         }
 
-        // http::HeaderMap vs TestMap sink/source parity when `http` feature is enabled.
+        // Compare Cache-Control decoding outcomes from HeaderMap and TestMap for values both containers can store.
         #[cfg(feature = "http")]
         if let Ok(field_value) = FieldValue::from_bytes(bounded) {
             let test_map = map_with_values::<CacheControl>(std::slice::from_ref(&field_value));
@@ -950,42 +863,185 @@ fn core_primitives_and_raw_source_match_oracles() {
 #[test]
 #[cfg_attr(miri, ignore = "Bolero corpus replay requires filesystem access unavailable under Miri isolation")]
 fn comma_and_quoted_delimiters_match_reference() {
+    let recovery_seeds = [
+        vec![
+            FieldValue::from_static("alpha, \"unterminated"),
+            FieldValue::from_static("beta, \"c,d\""),
+        ],
+        vec![
+            FieldValue::from_static("p0=1; \"unterminated"),
+            FieldValue::from_static("p1=2; p2=\"a;b\""),
+        ],
+        vec![
+            FieldValue::from_bytes(
+                iter::repeat_n("x", MAX_CUSTOM_LIST_ITEMS + 1)
+                    .collect::<Vec<_>>()
+                    .join(",")
+                    .as_bytes(),
+            )
+            .unwrap(),
+            FieldValue::from_static("\"trailing-after-budget"),
+        ],
+    ];
+    for seed in &recovery_seeds {
+        assert_eq!(actual_delimited_events(seed, b','), reference_delimited_events(seed, b','));
+        assert_eq!(actual_delimited_events(seed, b';'), reference_delimited_events(seed, b';'));
+    }
+
     bounded!().for_each(|input: &[u8]| {
         let values = shaped_field_values(input);
-        let comma = reference_delimited(&values, b',');
-        assert_eq!(delimited_outcome::<CommaItems>(&values), comma);
-
-        let semicolon = reference_delimited(&values, b';');
-        assert_eq!(delimited_outcome::<SemicolonItems>(&values), semicolon);
+        assert_eq!(actual_delimited_events(&values, b','), reference_delimited_events(&values, b','));
+        assert_eq!(actual_delimited_events(&values, b';'), reference_delimited_events(&values, b';'));
     });
+}
+
+fn assert_content_type_cached_and_fallback_pair(cached_wire: &str, fallback_wire: &str) {
+    assert_ne!(cached_wire, fallback_wire);
+    assert!(cached_wire.eq_ignore_ascii_case(fallback_wire));
+
+    let cached_value = FieldValue::from_bytes(cached_wire.as_bytes()).expect("cached Content-Type fixture is valid");
+    let fallback_value = FieldValue::from_bytes(fallback_wire.as_bytes()).expect("fallback Content-Type fixture is valid");
+    let cached_map = map_with_values::<ContentType>(slice::from_ref(&cached_value));
+    let fallback_map = map_with_values::<ContentType>(slice::from_ref(&fallback_value));
+
+    let cached_view = ContentType::view(&cached_map)
+        .expect("cached Content-Type view decodes")
+        .expect("cached Content-Type is present");
+    let cached_owned = ContentType::owned(&cached_map)
+        .expect("cached Content-Type owned decodes")
+        .expect("cached Content-Type is present");
+    let fallback_view = ContentType::view(&fallback_map)
+        .expect("fallback Content-Type view decodes")
+        .expect("fallback Content-Type is present");
+    let fallback_owned = ContentType::owned(&fallback_map)
+        .expect("fallback Content-Type owned decodes")
+        .expect("fallback Content-Type is present");
+
+    // Exact common spellings must take the cached metadata path while case-varied spellings take the fallback parser.
+    assert!(!format!("{cached_view:?}").contains("Parsed("), "{cached_wire}");
+    assert!(!format!("{cached_owned:?}").contains("Parsed("), "{cached_wire}");
+    assert!(format!("{fallback_view:?}").contains("Parsed("), "{fallback_wire}");
+    assert!(format!("{fallback_owned:?}").contains("Parsed("), "{fallback_wire}");
+
+    assert_eq!(
+        cached_view.parameter("CHARSET").expect("cached charset lookup succeeds"),
+        fallback_view.parameter("CHARSET").expect("fallback charset lookup succeeds"),
+        "{cached_wire} vs {fallback_wire}"
+    );
+    assert_eq!(
+        cached_owned.parameter("CHARSET").expect("cached charset lookup succeeds"),
+        fallback_owned.parameter("CHARSET").expect("fallback charset lookup succeeds"),
+        "{cached_wire} vs {fallback_wire}"
+    );
+
+    let cached_view_outcome = content_type_projection(cached_view.type_(), cached_view.subtype(), cached_view.parameters());
+    let cached_owned_outcome = content_type_projection(cached_owned.type_(), cached_owned.subtype(), cached_owned.parameters());
+    let fallback_view_outcome = content_type_projection(fallback_view.type_(), fallback_view.subtype(), fallback_view.parameters());
+    let fallback_owned_outcome = content_type_projection(fallback_owned.type_(), fallback_owned.subtype(), fallback_owned.parameters());
+
+    assert_eq!(cached_owned_outcome, cached_view_outcome, "{cached_wire}");
+    assert_eq!(fallback_owned_outcome, fallback_view_outcome, "{fallback_wire}");
+
+    assert!(
+        cached_view
+            .type_()
+            .expect("cached Content-Type type is valid")
+            .eq_ignore_ascii_case(fallback_view.type_().expect("fallback Content-Type type is valid")),
+        "{cached_wire} vs {fallback_wire}"
+    );
+    assert!(
+        cached_view
+            .subtype()
+            .expect("cached Content-Type subtype is valid")
+            .eq_ignore_ascii_case(fallback_view.subtype().expect("fallback Content-Type subtype is valid")),
+        "{cached_wire} vs {fallback_wire}"
+    );
+    let cached_parameters: Vec<_> = cached_view
+        .parameters()
+        .map(|parameter| {
+            let parameter = parameter.expect("cached Content-Type parameter is valid");
+            (parameter.name().to_owned(), parameter.value().to_vec())
+        })
+        .collect();
+    let fallback_parameters: Vec<_> = fallback_view
+        .parameters()
+        .map(|parameter| {
+            let parameter = parameter.expect("fallback Content-Type parameter is valid");
+            (parameter.name().to_owned(), parameter.value().to_vec())
+        })
+        .collect();
+    assert_eq!(cached_parameters, fallback_parameters, "{cached_wire} vs {fallback_wire}");
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "Bolero corpus replay requires filesystem access unavailable under Miri isolation")]
 fn content_type_cached_and_uncached_agree() {
+    for (cached_wire, fallback_wire) in [
+        ("application/json", "Application/json"),
+        ("application/octet-stream", "Application/octet-stream"),
+        ("text/html", "Text/html"),
+        ("text/plain", "Text/plain"),
+        ("text/css", "Text/css"),
+        ("application/javascript", "Application/javascript"),
+        ("application/json; charset=utf-8", "Application/json; charset=utf-8"),
+        ("text/html; charset=utf-8", "Text/html; charset=utf-8"),
+    ] {
+        assert_content_type_cached_and_fallback_pair(cached_wire, fallback_wire);
+    }
+
     bounded!().for_each(|input: &[u8]| {
         let value = shaped_field_value(input);
         let map = map_with_values::<ContentType>(slice::from_ref(&value));
-        let first_view = content_type_view_outcome(&map);
-        let repeated_view = content_type_view_outcome(&map);
-        let first_owned = content_type_owned_outcome(&map);
-        let repeated_owned = content_type_owned_outcome(&map);
+        let view = content_type_view_outcome(&map);
+        let owned = content_type_owned_outcome(&map);
 
-        if let ContentTypeOutcome::Parsed { type_, subtype, .. } = &first_view
-            && let Ok(wire) = str::from_utf8(value.as_bytes())
-            && let Ok(reference) = wire.parse::<headers::Mime>()
+        if let ContentTypeOutcome::Parsed {
+            type_,
+            subtype,
+            parameters,
+        } = &view
         {
-            let reference_subtype = reference.suffix().map_or_else(
-                || reference.subtype().as_str().to_owned(),
-                |suffix| format!("{}+{}", reference.subtype(), suffix),
-            );
-            assert!(type_.eq_ignore_ascii_case(reference.type_().as_str()));
-            assert!(subtype.eq_ignore_ascii_case(&reference_subtype));
+            if let Ok(wire) = str::from_utf8(value.as_bytes())
+                && let Ok(reference) = wire.parse::<headers::Mime>()
+            {
+                let reference_subtype = reference.suffix().map_or_else(
+                    || reference.subtype().as_str().to_owned(),
+                    |suffix| format!("{}+{}", reference.subtype(), suffix),
+                );
+                assert!(type_.eq_ignore_ascii_case(reference.type_().as_str()));
+                assert!(subtype.eq_ignore_ascii_case(&reference_subtype));
+            }
+
+            if let Some(first) = value.as_bytes().first().copied()
+                && first.is_ascii_alphabetic()
+            {
+                let mut flipped = value.as_bytes().to_vec();
+                flipped[0] = if first.is_ascii_lowercase() {
+                    first.to_ascii_uppercase()
+                } else {
+                    first.to_ascii_lowercase()
+                };
+                let flipped_value = FieldValue::from_bytes(&flipped).unwrap();
+                let flipped_map = map_with_values::<ContentType>(slice::from_ref(&flipped_value));
+                let flipped_view = content_type_view_outcome(&flipped_map);
+                let flipped_owned = content_type_owned_outcome(&flipped_map);
+                assert_eq!(flipped_owned, flipped_view);
+                if let ContentTypeOutcome::Parsed {
+                    type_: flipped_type,
+                    subtype: flipped_subtype,
+                    parameters: flipped_parameters,
+                } = flipped_view
+                {
+                    assert!(type_.eq_ignore_ascii_case(&flipped_type));
+                    assert!(subtype.eq_ignore_ascii_case(&flipped_subtype));
+                    assert_eq!(parameters, &flipped_parameters);
+                } else {
+                    panic!("case-flipped media type must still parse");
+                }
+            }
         }
-        assert_ne!(first_view, ContentTypeOutcome::Absent);
-        assert_eq!(repeated_view, first_view);
-        assert_eq!(first_owned, first_view);
-        assert_eq!(repeated_owned, first_view);
+        assert_ne!(view, ContentTypeOutcome::Absent);
+        assert_eq!(owned, view);
     });
 }
 
@@ -1204,37 +1260,33 @@ fn protocol_regression_seeds() {
         FieldValue::from_static("x=\"escaped\\\" comma, stays\"; y=z"),
     ];
     assert_eq!(
-        reference_delimited(&values, b','),
-        Ok(vec![
-            b"a".to_vec(),
-            b"\"b,c\"".to_vec(),
-            b"d".to_vec(),
-            b"x=\"escaped\\\" comma, stays\"; y=z".to_vec(),
-        ])
+        reference_delimited_events(&values, b','),
+        vec![
+            Ok(b"a".to_vec()),
+            Ok(b"\"b,c\"".to_vec()),
+            Ok(b"d".to_vec()),
+            Ok(b"x=\"escaped\\\" comma, stays\"; y=z".to_vec()),
+        ]
     );
-    assert_eq!(delimited_outcome::<CommaItems>(&values), reference_delimited(&values, b','));
+    assert_eq!(actual_delimited_events(&values, b','), reference_delimited_events(&values, b','));
 
     let malformed = [FieldValue::from_static("a, \"unterminated")];
     assert_eq!(
-        delimited_outcome::<CommaItems>(&malformed),
-        Err((DecodeErrorKind::UnterminatedQuote, Some(0)))
+        actual_delimited_events(&malformed, b','),
+        vec![Ok(b"a".to_vec()), Err((DecodeErrorKind::UnterminatedQuote, Some(0)))]
     );
 
     let item_limit_before_quote = [
         FieldValue::from_bytes(vec![b';'; MAX_CUSTOM_LIST_ITEMS - 1]).unwrap(),
         FieldValue::from_static(";\""),
     ];
-    assert_eq!(
-        reference_delimited(&item_limit_before_quote, b';'),
-        Err((DecodeErrorKind::SourceLimitExceeded, None))
-    );
-    assert_eq!(
-        delimited_outcome::<SemicolonItems>(&item_limit_before_quote),
-        Err((DecodeErrorKind::SourceLimitExceeded, None))
-    );
+    let mut expected_limit_events: Vec<DelimitedEvent> = iter::repeat_n(Ok(Vec::new()), MAX_CUSTOM_LIST_ITEMS).collect();
+    expected_limit_events.push(Err((DecodeErrorKind::SourceLimitExceeded, None)));
+    assert_eq!(reference_delimited_events(&item_limit_before_quote, b';'), expected_limit_events);
+    assert_eq!(actual_delimited_events(&item_limit_before_quote, b';'), expected_limit_events);
 
     let all_empty = [FieldValue::from_static(",, ,\t,,")];
-    assert_eq!(delimited_outcome::<CommaItems>(&all_empty), Ok(Vec::new()));
+    assert_eq!(actual_delimited_events(&all_empty, b','), Vec::new());
     assert_eq!(
         owned_outcome::<CacheControl>(&map_with_values::<CacheControl>(&all_empty)),
         ParseOutcome::Parsed(Vec::new())
