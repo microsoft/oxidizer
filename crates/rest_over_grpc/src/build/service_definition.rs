@@ -1031,8 +1031,8 @@ fn qualified_type_path(path: &str, module: &str) -> TokenStream {
 }
 
 /// `Some(package)` supplies the service module segments for dispatcher emission.
-/// An empty package needs no prefix. `None` emits from a bridge one module below
-/// the service, so relative paths need an extra `super::`.
+/// `None` emits from a bridge one module below the service, so relative paths
+/// need an extra `super::`.
 fn resolve_type_path(path: &str, mut package: Option<Vec<TokenStream>>) -> TokenStream {
     let tokens = type_path(path);
     let mut rest = tokens.clone().into_iter().peekable();
@@ -1045,6 +1045,7 @@ fn resolve_type_path(path: &str, mut package: Option<Vec<TokenStream>>) -> Token
         match root.to_string().as_str() {
             "self" => {}
             "super" if package.as_mut().and_then(Vec::pop).is_some() => {}
+            "super" if package.is_some() => return rest.collect(),
             // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "Continuing without consuming the non-qualifier revisits the same token forever")]
             _ => break,
         }
@@ -1055,10 +1056,11 @@ fn resolve_type_path(path: &str, mut package: Option<Vec<TokenStream>>) -> Token
         }
     }
     let rest: TokenStream = rest.collect();
-    if let Some(prefix) = package {
-        quote! { #(#prefix ::)* #rest }
-    } else {
-        quote! { super :: #rest }
+    match package {
+        // At dispatcher scope, an unqualified name can resolve to a handler generic.
+        Some(prefix) if prefix.is_empty() => quote! { self :: #rest },
+        Some(prefix) => quote! { #(#prefix ::)* #rest },
+        None => quote! { super :: #rest },
     }
 }
 
@@ -1521,7 +1523,7 @@ mod tests {
         assert_eq!(q("Foo", "a.b"), "a :: b :: Foo");
         assert_eq!(q("Foo", ""), "Foo");
         assert_eq!(q("super::Foo", "a.b"), "a :: Foo");
-        assert_eq!(q("super::super::x::y::Foo", "a.b"), "x :: y :: Foo");
+        assert_eq!(q("super::super::x::y::Foo", "a.b"), "self :: x :: y :: Foo");
         assert_eq!(q("::prost_types::Empty", "library"), ":: prost_types :: Empty");
         assert_eq!(q("crate::pb::Shelf", "library_service"), "crate :: pb :: Shelf");
         assert_eq!(q("crate", "library"), "crate");

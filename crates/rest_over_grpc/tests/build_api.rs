@@ -113,14 +113,23 @@ fn trait_collisions_use_the_dispatchers_rust_module_path() {
 }
 
 #[test]
-fn unqualified_service_preserves_explicit_self_in_request_type() {
-    let mut service = ServiceDefinition::new("Library", None);
-    service
-        .set_module_name("")
-        .add_method(rule("Read", HttpMethod::GET, "/read"), "self::T0", "Reply", None);
-    let (dispatcher, _) = Generator::new().add(service).generate().unwrap();
-    let source = prettyplease::unparse(&syn::parse2(dispatcher).unwrap());
-    assert!(source.contains("self::T0"), "{source}");
+fn dispatcher_request_paths_cannot_be_shadowed_by_handler_generics() {
+    for (module, request, expected) in [
+        ("", "self::T0", "self::T0"),
+        ("catalog", "super::T0", "self::T0"),
+        ("catalog.books", "super::super::T0", "self::T0"),
+        ("catalog", "super::super::super::T0", "super::super::T0"),
+    ] {
+        let mut service = ServiceDefinition::new("Library", None);
+        service
+            .set_module_name(module)
+            .add_method(rule("Read", HttpMethod::GET, "/read"), request, "Reply", None);
+        let (dispatcher, _) = Generator::new().add(service).generate().unwrap();
+        let compact: String = dispatcher.to_string().split_whitespace().collect();
+        syn::parse2::<syn::File>(dispatcher).unwrap();
+        let decoder_type = compact.split_once("decode_request::<").unwrap().1.split_once('>').unwrap().0;
+        assert_eq!(decoder_type, expected, "{module} {request}");
+    }
 }
 
 #[test]
