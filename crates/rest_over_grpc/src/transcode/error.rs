@@ -90,6 +90,10 @@ impl TranscodeError {
         Self::from_source(TranscodeErrorKind::Body, source)
     }
 
+    pub(super) fn structure_source(source: serde_json::Error) -> Self {
+        Self::from_source(TranscodeErrorKind::Structure, source)
+    }
+
     pub(crate) fn deserialize(source: serde_json::Error) -> Self {
         Self::from_source(TranscodeErrorKind::Deserialize, source)
     }

@@ -28,7 +28,7 @@
 //!
 //! Pick the integration that fits your stack:
 //!
-//! - `tower`: wrap a generated transcoder with [`RestService::new`][service] to get a [`tower_service::Service`][tower].
+//! - `tower`: wrap a generated transcoder with [`RestService::new`][service-new] to get a [`tower_service::Service`][tower].
 //! - `layered`: the same [`RestService`][service] also implements [`layered::Service`][layered].
 //! - `axum`: the `tower`-based [`RestService`][service] mounts directly in `axum`; with the `axum` feature, the neutral response types also implement [`IntoResponse`](https://docs.rs/axum-core/latest/axum_core/response/trait.IntoResponse.html).
 //! - direct HTTP: call [`serve_http`][serve] or [`serve_http_fn`][serve-fn] yourself.
@@ -176,8 +176,7 @@
 //! guarantees the same authorization, use the deliberately named
 //! `LibraryRestBridge::externally_authenticated` constructor on the namespaced bridge instead.
 //! The tonic bridge is emitted by default; call
-//! [`Generator::builder`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/struct.Generator.html#method.builder) with
-//! [`emit_tonic_bridge(false)`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/struct.GeneratorBuilder.html#method.emit_tonic_bridge) when
+//! [`Generator::builder`][builder] with [`emit_tonic_bridge(false)`][bridge] when
 //! implementing the generated REST trait directly. See the [complete build
 //! script], [generated includes], and [tonic handler] for versions that compile.
 //!
@@ -195,6 +194,9 @@
 //! `HttpRule` API; annotation-driven generation is shown in the [complete build
 //! script].
 //!
+//! See the [design guide] for descriptor-based request mapping and OpenAPI
+//! output, and the [implementation guide] for traversal and merge order.
+//!
 //! # Limitations
 //!
 //! The crate supports unary and server-streaming RPCs only. Client-streaming
@@ -204,18 +206,14 @@
 //! Requests are buffered and parsed as JSON, so there is no incremental request
 //! body path and binary payloads must fit JSON-friendly encoding.
 //!
-//! Query parameter field paths are limited to 64 levels of nesting. A dotted
-//! key such as `?a.b.c=1` builds one level per segment, so a path deeper than
-//! the limit is rejected as an invalid request rather than decoded, truncated,
-//! or allowed to exhaust the stack. The limit is fixed and not configurable: it
-//! bounds the recursion an untrusted request can drive, and a bound a caller
-//! could raise would not bound anything. It stays far above the nesting any
-//! real proto message uses.
-//! Query inputs also have a fixed aggregate pair and byte budget.
+//! Generated routes limit queries to 128 non-empty pairs, 4,096 raw name bytes
+//! in total, 16 KiB of raw query text, and 64 levels per field path. These
+//! [query limits][query-policy] are independent of the
+//! configurable request-body limit.
 //!
 //! # Cargo features
 //!
-//! - `serving` (default): [`serve_http`][serve], [`serve_http_fn`][serve-fn], and [`RestBody`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestBody.html).
+//! - `serving` (default): [`serve_http`][serve], [`serve_http_fn`][serve-fn], and [`RestBody`][rest-body].
 //! - `tower`: [`RestService`][service] as a [`tower_service::Service`][tower].
 //! - `layered`: [`RestService`][service] as a [`layered::Service`][layered].
 //! - `axum`: `IntoResponse` for [`HttpResponse`](transcoding::HttpResponse), [`StreamingResponse`](transcoding::StreamingResponse), and [`TranscodeResponse`](transcoding::TranscodeResponse).
@@ -227,10 +225,43 @@
 //! as an Axum fallback service.
 //!
 //! [example index]: https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_grpc_examples#examples
+//! [design guide]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc/docs/design.md
+//! [implementation guide]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc/docs/implementation.md
+#![cfg_attr(doc, doc = "[query-policy]: transcoding#request-size-policy")]
+#![cfg_attr(
+    any(test, feature = "build"),
+    doc = "[codegen]: crate::build\n[builder]: crate::build::Generator::builder\n[bridge]: crate::build::GeneratorBuilder::emit_tonic_bridge"
+)]
+#![cfg_attr(
+    not(any(test, feature = "build")),
+    doc = "[codegen]: #cargo-features\n[builder]: #cargo-features\n[bridge]: #cargo-features"
+)]
+#![cfg_attr(
+    any(test, feature = "serving"),
+    doc = "[serve]: serving::serve_http\n[serve-fn]: serving::serve_http_fn\n[rest-body]: serving::RestBody"
+)]
+#![cfg_attr(
+    not(any(test, feature = "serving")),
+    doc = "[serve]: #cargo-features\n[serve-fn]: #cargo-features\n[rest-body]: #cargo-features"
+)]
+#![cfg_attr(
+    any(test, feature = "tower", feature = "layered"),
+    doc = "[service]: serving::RestService\n[service-new]: serving::RestService::new"
+)]
+#![cfg_attr(
+    not(any(test, feature = "tower", feature = "layered")),
+    doc = "[service]: #cargo-features\n[service-new]: #cargo-features"
+)]
+// doc2readme reads unexpanded comments. Rustdoc uses the first definition above.
+//! [query-policy]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/transcoding/index.html#request-size-policy
 //! [codegen]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/
+//! [builder]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/struct.Generator.html#method.builder
+//! [bridge]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/struct.GeneratorBuilder.html#method.emit_tonic_bridge
 //! [service]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
+//! [service-new]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html#method.new
 //! [serve]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http.html
 //! [serve-fn]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http_fn.html
+//! [rest-body]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestBody.html
 //! [tower]: https://docs.rs/tower-service/latest/tower_service/trait.Service.html
 //! [layered]: https://docs.rs/layered/latest/layered/trait.Service.html
 //! [`generate_service.rs`]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc/examples/generate_service.rs
@@ -277,10 +308,23 @@ pub mod transcoding {
     //! query parameters. Other query parameters use proto3 JSON field names and
     //! may be dotted for nested messages. Repeated keys decode into repeated
     //! fields; supplying a repeated key for a scalar is an invalid request.
-    //! Descriptor-based registrations match a field's proto name and custom
-    //! JSON name when merging query and body values. Within a protobuf map
-    //! key, encode a literal dot as `%2E` (for example, `labels.example%2Ecom`).
-    //! Use an unescaped dot after a map key to select a field of its value.
+    //!
+    //! Descriptor-based registrations accept the exact proto or JSON field
+    //! name. They pass the JSON name to Serde even without a body: `?book_id=7`
+    //! and `?bookId=7` both supply `bookId` unless the proto sets a custom name.
+    #![cfg_attr(
+        any(test, feature = "build"),
+        doc = "For external request types, see [`DescriptorOptions::extern_path`](crate::build::DescriptorOptions::extern_path)."
+    )]
+    #![cfg_attr(
+        not(any(test, feature = "build")),
+        doc = "For external request types, see `DescriptorOptions::extern_path` (feature `build`)."
+    )]
+    //!
+    //! With descriptor-based registrations, encode a literal dot in a map key
+    //! as `%2E` (for example, `labels.example%2Ecom`). An unescaped dot selects
+    //! a field of the map value. Manual registrations lack map metadata and
+    //! treat even an escaped dot as a nested-field separator.
     //!
     //! Query names and values are strictly percent-decoded, with `+` interpreted
     //! as a space. Normal path captures decode all valid escapes; reserved
@@ -310,9 +354,21 @@ pub mod transcoding {
     //!
     //! # Request-size policy
     //!
-    //! Request JSON is buffered. HTTP adapters default to a 1 MiB incremental
+    //! Generated routes accept at most 128 non-empty query pairs, 4,096 bytes
+    //! across all parameter names before percent decoding, and 16 KiB for the
+    //! entire raw query including values and separators. A field path may have
+    //! at most 64 segments. Exceeding any fixed limit returns `400 Bad Request`.
+    //!
+    //! Request JSON is buffered. HTTP adapters default to a separate 1 MiB
     //! limit and reject oversized bodies with `413 Payload Too Large`. Use
-    //! [`RestService::with_max_body_bytes`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html#method.with_max_body_bytes)
+    #![cfg_attr(
+        any(test, feature = "tower", feature = "layered"),
+        doc = "[`RestService::with_max_body_bytes`](crate::serving::RestService::with_max_body_bytes)"
+    )]
+    #![cfg_attr(
+        not(any(test, feature = "tower", feature = "layered")),
+        doc = "`RestService::with_max_body_bytes` (`tower` or `layered`)"
+    )]
     //! or the direct helpers' `*_with_max_body_bytes` variants to override it.
     #[doc(inline)]
     pub use crate::http_response::HttpResponse;

@@ -117,6 +117,7 @@ impl<S: Stream<Item = Result<Vec<u8>, Status>>> Stream for RawFrames<S> {
         };
         let frame = stream.poll_next(cx);
         if matches!(frame, Poll::Ready(None | Some(Err(_)))) {
+            // Clearing the source both marks completion and releases the producer immediately.
             source.set(None);
         }
         frame
@@ -129,8 +130,9 @@ impl StreamingResponse {
     ///
     /// Most callers want [`StreamingResponse::encode`], which frames a stream of
     /// handler messages in a negotiated [`StreamEncoding`]. This lower-level
-    /// constructor passes frames through unchanged and stops polling `frames`
-    /// after its first error.
+    /// constructor forwards frames unchanged, including the first error.
+    /// A poll that reports an error or normal end of stream drops the producer
+    /// immediately. All subsequent polls return `None`.
     ///
     /// # Examples
     ///

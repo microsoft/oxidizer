@@ -22,9 +22,6 @@ use rest_over_grpc::build::generate_router;
 use rest_over_grpc::build::{Binding, Generator, HttpRule, ResponseBody, ServiceDefinition};
 use routerama::HttpMethod;
 
-#[path = "support/protos.rs"]
-mod protos;
-
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
 struct ScratchDir(PathBuf);
@@ -71,15 +68,23 @@ impl Drop for ScratchDir {
 
 #[test]
 fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
-    let services = [
-        ("a", "Library", "library_0_"),
-        ("b", "Library", "library_1"),
-        ("c", "Library_0", "library_0"),
-        ("t", "T", "t"),
-        ("g", "G", "g"),
-    ];
+    use syn::visit::Visit;
+
+    struct DispatchArms(Vec<String>);
+
+    impl<'ast> Visit<'ast> for DispatchArms {
+        fn visit_arm(&mut self, i: &'ast syn::Arm) {
+            let body = &i.body;
+            let compact: String = quote::quote!(#body).to_string().split_whitespace().collect();
+            if compact.contains(".keyword_service(") {
+                self.0.push(compact);
+            }
+        }
+    }
+
+    let services = [("a", "Library"), ("b", "Library"), ("c", "Library_0"), ("t", "T"), ("g", "G")];
     let mut generator = Generator::new();
-    for (module, name, _) in services {
+    for (module, name) in services {
         let mapping = rule("KeywordService", HttpMethod::GET, &format!("/{module}/{{state}}")).path_field_enum("state", "super :: State");
         let mut service = ServiceDefinition::new(name, None);
         service
@@ -88,7 +93,24 @@ fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
         generator.add(service);
     }
     let (dispatcher, outputs) = generator.generate().unwrap();
-    let dispatcher = prettyplease::unparse(&syn::parse2(dispatcher).unwrap());
+    let file = syn::parse2::<syn::File>(dispatcher).unwrap();
+    let fields = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Struct(item) if item.ident == "Transcoder" => Some(&item.fields),
+            _ => None,
+        })
+        .unwrap();
+    let fields: Vec<_> = fields.iter().map(|field| field.ident.as_ref().unwrap()).collect();
+    assert_eq!(fields.len(), services.len());
+    for (index, field) in fields.iter().enumerate() {
+        assert!(!fields[..index].contains(field), "duplicate handler {field}");
+    }
+    let mut arms = DispatchArms(Vec::new());
+    arms.visit_file(&file);
+    assert_eq!(arms.0.len(), services.len());
+    let dispatcher = prettyplease::unparse(&file);
     assert_eq!(outputs.len(), services.len());
     let compact: String = dispatcher.split_whitespace().collect();
     let enum_paths: Vec<_> = compact
@@ -97,10 +119,10 @@ fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
         .map(|call| call.split_once(',').unwrap().1.split_once(')').unwrap().0.trim_end_matches(','))
         .collect();
     assert_eq!(enum_paths, vec!["super::State::from_str_name"; services.len()]);
-    for (index, ((module, name, field), output)) in services.into_iter().zip(outputs).enumerate() {
-        assert!(dispatcher.contains(&format!("{field}: T{index},")), "{field}");
-        assert!(compact.contains(&format!("self.{field}.")), "{field}");
-        assert!(dispatcher.contains(&format!("{module}::Input")));
+    for (((module, name), output), field) in services.into_iter().zip(outputs).zip(fields) {
+        let request = format!("{module}::Input");
+        let arm = arms.0.iter().find(|arm| arm.contains(&request)).unwrap();
+        assert!(arm.contains(&format!("self.{field}.keyword_service(")), "{request}: {arm}");
         let bridge = prettyplease::unparse(&syn::parse2(output.tonic_bridge().unwrap().clone()).unwrap());
         let signature: String = bridge.split_whitespace().collect();
         let signature = signature
@@ -246,7 +268,7 @@ mod descriptor {
     /// Compiles an inline proto (with the vendored `google.api` annotations) into
     /// an encoded `FileDescriptorSet`, mirroring what a `build.rs` produces.
     fn descriptor_set(source: &str) -> Vec<u8> {
-        super::protos::compile_files(&[("api.proto", source)], true)
+        rest_over_grpc_fixtures::compile_files(&[("api.proto", source)], true)
     }
 
     const PROTO: &str = r#"
@@ -274,7 +296,7 @@ mod descriptor {
     }
 
     #[test]
-    fn dotted_json_names_are_allowed_only_below_repeated_fields() {
+    fn dotted_json_names_are_rejected_in_query_reachable_messages() {
         let decode = |extra_field: &str| {
             let descriptor = descriptor_set(&format!(
                 r#"
@@ -291,7 +313,7 @@ mod descriptor {
 
         decode("").unwrap();
         let error = decode("Item primary = 2;").unwrap_err();
-        assert!(error.is_request_field_conflict(), "{error}");
+        assert!(!error.is_malformed(), "{error}");
         assert!(error.to_string().contains("metadata.name"), "{error}");
     }
 
@@ -302,12 +324,13 @@ mod descriptor {
             syntax = "proto3";
             import "google/api/annotations.proto";
             message Item { string book_id = 1; string other = 2 [json_name = "book_id"]; }
-            message Request { repeated Item items = 1; repeated Request children = 2; }
+            // Revisit Request before Item so stopping at the recursive edge would miss the conflict.
+            message Request { repeated Request children = 1; repeated Item items = 2; }
             service Items { rpc Put(Request) returns (Request) { option (google.api.http) = { put: "/items" body: "*" }; } }
             "#,
         );
         let error = ServiceDefinition::from_fds(descriptor, &DescriptorOptions::new()).unwrap_err();
-        assert!(error.is_request_field_conflict(), "{error}");
+        assert!(!error.is_malformed(), "{error}");
         assert!(error.to_string().contains("book_id"), "{error}");
     }
 
@@ -317,9 +340,20 @@ mod descriptor {
         let out = super::ScratchDir::new("compile_fds");
         assert!(!out.join("api.rest.rs").exists());
 
-        compile_fds(&descriptor, &out).expect("compiles and writes");
-        let written = std::fs::read_to_string(out.join("api.rest.rs")).expect("output file exists");
-        assert!(written.contains("trait ThingService"));
+        compile_fds(&descriptor, &out).unwrap();
+        let parse = |name: &str| syn::parse_file(&std::fs::read_to_string(out.join(name)).unwrap()).unwrap();
+        assert!(
+            parse("api.rest.rs")
+                .items
+                .iter()
+                .any(|item| matches!(item, syn::Item::Trait(t) if t.ident == "ThingService"))
+        );
+        assert!(
+            parse("transcoder.rest.rs")
+                .items
+                .iter()
+                .any(|item| matches!(item, syn::Item::Struct(s) if s.ident == "Transcoder"))
+        );
     }
 
     #[test]
@@ -333,11 +367,11 @@ mod descriptor {
 
     #[test]
     fn compile_fds_rejects_a_package_named_like_the_dispatcher_before_writing() {
-        let descriptor = descriptor_set(&PROTO.replace("package api;", "package transcoder;"));
+        let descriptor = descriptor_set(&PROTO.replace("package api;", "package Transcoder;"));
         let dir = tempfile::tempdir().unwrap();
         let error = compile_fds(&descriptor, &dir).unwrap_err();
-        let source = std::error::Error::source(&error).unwrap().downcast_ref::<std::io::Error>().unwrap();
-        assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(!error.is_io(), "{error}");
+        assert!(error.to_string().contains("module `Transcoder`"), "{error}");
         assert!(error.to_string().contains("transcoder.rest.rs"), "{error}");
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
     }
@@ -349,6 +383,7 @@ mod descriptor {
         let bad = dir.join("missing").join("nested");
         assert!(!bad.exists());
         let error = compile_fds(&descriptor, &bad).expect_err("write fails");
+        assert!(error.is_io(), "{error}");
         assert!(error.to_string().contains("failed to write"));
         assert!(std::error::Error::source(&error).is_some());
     }

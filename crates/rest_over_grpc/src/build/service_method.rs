@@ -22,9 +22,35 @@ pub(crate) struct ServiceMethod {
 /// A missing field name matches a single dynamic map key.
 #[derive(Debug, Default, Clone)]
 pub(super) struct QueryFields {
+    /// (message ID, proto field name, JSON field name), mapping proto to JSON.
     pub(super) aliases: Vec<(usize, String, String)>,
-    pub(super) messages: Vec<(usize, Option<String>, usize, bool)>,
+    pub(super) messages: Vec<QueryTransition>,
+    /// (message ID, optional field name, enum name, enum number).
     pub(super) values: Vec<(usize, Option<String>, String, i32)>,
+}
+
+/// Consumes one query path segment in `source` to reach the `child` message ID.
+#[derive(Debug, Clone)]
+pub(super) struct QueryTransition {
+    pub(super) source: usize,
+    pub(super) kind: QueryTransitionKind,
+    pub(super) child: usize,
+}
+
+impl QueryTransition {
+    /// The runtime lookup returns a message ID and whether the next segment is a literal map key.
+    pub(super) fn target(&self) -> (usize, bool) {
+        (self.child, matches!(self.kind, QueryTransitionKind::NamedMap(_)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum QueryTransitionKind {
+    NamedMessage(String),
+    /// The child is a synthetic map entry; its next segment is a literal key.
+    NamedMap(String),
+    /// Consume any one map key and enter the map's message value.
+    MapKeyToMessage,
 }
 
 impl ServiceMethod {

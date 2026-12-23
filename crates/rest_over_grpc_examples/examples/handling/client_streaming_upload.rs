@@ -81,7 +81,7 @@ where
 
 /// The outer router: the upload route goes through the streaming handler; every
 /// other route is transcoded through the generated `transcode`.
-pub(crate) async fn route<B>(library: &Transcoder<InMemoryLibrary>, request: Request<B>) -> Response<Vec<u8>>
+async fn route<B>(library: &Transcoder<InMemoryLibrary>, request: Request<B>) -> Response<Vec<u8>>
 where
     B: Body<Data = Bytes> + Unpin,
 {
@@ -142,4 +142,43 @@ async fn main() {
         .body(StreamBody::new(futures_util::stream::iter(chunks)))
         .expect("request builds");
     report("POST /v1/videos:upload", &route(&library, upload).await);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use futures::executor::block_on;
+    use futures_util::stream;
+    use http::header::{ETAG, LOCATION};
+    use http_body_util::Full;
+
+    use super::*;
+
+    #[test]
+    fn unary_routes_preserve_handler_headers() {
+        let library = Transcoder::new(InMemoryLibrary);
+        let read = Request::get("/v1/shelves/history").body(Empty::<Bytes>::new()).unwrap();
+        let response = block_on(route(&library, read));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[ETAG], "\"shelf-v1\"");
+
+        let create = Request::post("/v1/shelves")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from_static(br#"{"theme":"mystery"}"#)))
+            .unwrap();
+        let response = block_on(route(&library, create));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[LOCATION], "/v1/shelves/created");
+    }
+
+    #[test]
+    fn unary_body_read_failure_returns_bad_request() {
+        let library = Transcoder::new(InMemoryLibrary);
+        let body = StreamBody::new(stream::iter([Err::<Frame<Bytes>, _>(io::Error::other("body read failed"))]));
+        let request = Request::post("/v1/shelves").body(body).unwrap();
+        let response = block_on(route(&library, request));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.body(), b"error reading request body");
+    }
 }

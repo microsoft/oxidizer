@@ -130,14 +130,29 @@ fn upload(bytes: usize, count: usize) -> Upload {
     http::Request::new(StreamBody::new(futures::stream::iter(frames)).boxed_unsync())
 }
 
-#[metabench::benchmark(UPLOAD, ADAPTER, "upload")]
-#[bench::empty(upload(0, 1))]
-#[bench::kib_1(upload(1024, 1))]
-#[bench::kib_2(upload(1024, 2))]
-#[bench::kib_64(upload(1024, 64))]
-#[bench::mib_1(upload(1 << 20, 1))]
-#[bench::mib_2(upload(1 << 20, 2))]
-#[bench::mib_64(upload(1 << 20, 64))]
+fn verify_upload(bytes: usize, count: usize) {
+    let mut received = None;
+    let response = block_on(serve_http_fn(upload(bytes, count), |_, _, _, body| {
+        received = Some(body.len());
+        std::future::ready(HttpResponse::ok_json(Vec::new()))
+    }));
+    assert_eq!(response.status(), http::StatusCode::OK, "{bytes} bytes in {count} frames");
+    assert_eq!(received, Some(bytes), "{bytes} bytes in {count} frames");
+}
+
+fn verified_upload(bytes: usize, count: usize) -> Upload {
+    verify_upload(bytes, count);
+    upload(bytes, count)
+}
+
+#[metabench::benchmark(UPLOAD, ADAPTER, "upload", gungraun_setup = verified_upload)]
+#[bench::empty(0, 1)]
+#[bench::kib_1(1024, 1)]
+#[bench::kib_2(1024, 2)]
+#[bench::kib_64(1024, 64)]
+#[bench::mib_1(1 << 20, 1)]
+#[bench::mib_2(1 << 20, 2)]
+#[bench::mib_64(1 << 20, 64)]
 fn receive(request: Upload) -> http::StatusCode {
     block_on(serve_http_fn(black_box(request), |_, _, _, body| {
         black_box(body);
@@ -407,7 +422,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
         ("mib_2", 1 << 20, 2),
         ("mib_64", 1 << 20, 64),
     ] {
-        assert_eq!(receive(upload(bytes, count)), http::StatusCode::OK);
+        verify_upload(bytes, count);
         adapter.bench_function(BenchmarkId::new(UPLOAD.benchmark_name(), case), |b| {
             b.iter_batched(|| upload(bytes, count), receive, BatchSize::PerIteration);
         });

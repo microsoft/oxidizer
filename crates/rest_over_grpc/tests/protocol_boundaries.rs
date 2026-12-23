@@ -17,6 +17,24 @@ use rest_over_grpc::transcoding::{HttpResponse, StreamEncoding, StreamingRespons
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod support;
+
+#[test]
+fn http_delivers_one_frame_and_cancels_on_drop() {
+    use bytes::Bytes;
+    use futures_util::FutureExt as _;
+    use http_body_util::Empty;
+    use rest_over_grpc::serving::serve_http_fn;
+
+    support::check_first_frame(|response| {
+        let request = http::Request::new(Empty::<Bytes>::new());
+        serve_http_fn(request, |_, _, _, _| std::future::ready(response))
+            .now_or_never()
+            .unwrap()
+            .into_body()
+    });
+}
+
 #[test]
 fn enum_lookup_uses_decoded_query_fields_and_charges_raw_bytes() {
     let lookup = |message, key: &str, value: &str| match (message, key, value) {
@@ -42,6 +60,24 @@ fn enum_lookup_uses_decoded_query_fields_and_charges_raw_bytes() {
         .unwrap();
         assert_eq!(strings[field], "INF");
     }
+    // Without URI separators these pairs still cost 16 KiB + 1 raw byte,
+    // but replacing `%49` with `I` puts the decoded total below the limit.
+    let pad = "x".repeat(16 * 1024 + 1 - "genre".len() - "%49NF".len() - "pad".len());
+    let error = decode_request_with_fields::<Value>(
+        &[("genre", "%49NF"), ("pad", &pad)],
+        b"",
+        RequestBodyKind::None,
+        |_, key| key,
+        |_, _| None,
+        lookup,
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    assert_eq!(
+        error.to_string(),
+        "invalid request structure: query exceeds the request query size limit"
+    );
+
     for (key, value, part) in [("genre%zz", "INF", "name"), ("genre", "%zz", "value")] {
         let error = decode_request_with_fields::<Value>(&[(key, value)], b"", RequestBodyKind::None, |_, key| key, |_, _| None, lookup)
             .unwrap_err();
@@ -86,8 +122,21 @@ fn descriptor_aliases_override_body_fields_in_their_own_message_only() {
         json!({"entry":{"entry_id":"new","record_key":"keep"}})
     );
     for key in ["book_id", "entry.book_id"] {
-        let error = decode(key, br#"{"book_id":"a","record_key":"b"}"#).unwrap_err();
-        assert!(error.to_string().contains("duplicate field"), "{error}");
+        for (first, second) in [("book_id", "record_key"), ("record_key", "book_id")] {
+            let body = format!("{{\"{first}\":\"a\",\n\"{second}\":\"b\"}}");
+            let status = decode(key, body.as_bytes()).unwrap_err().into_status();
+            assert_eq!(status.code(), Code::InvalidArgument);
+            assert_eq!(
+                status.message(),
+                format!(
+                    "invalid request structure: request body contains a duplicate field \"book_id\": \
+                     first supplied as {first:?}, repeated as {second:?} at line 2 column {}",
+                    second.len() + 2
+                )
+            );
+        }
+        let error = decode(key, br#"{"book_id":"a","record_key":}"#).unwrap_err();
+        assert!(error.to_string().starts_with("invalid request body JSON:"), "{error}");
     }
 }
 
@@ -209,6 +258,7 @@ fn nested_map_keys_are_literal_but_message_fields_still_accept_aliases() {
     let query = [
         ("labels.book_id", "query"),
         ("labels.example%2Ecom", "domain"),
+        ("labels.book%5Fid%2Ecom", "dotted"),
         ("entries.first.book_id", "new"),
         ("entries%2Eexample%2ecom.book_id", "nested"),
     ];
@@ -226,11 +276,13 @@ fn nested_map_keys_are_literal_but_message_fields_still_accept_aliases() {
             |_, _, _| None,
         )
     };
-    let body = br#"{"labels":{"bookId":"body","book_id":"old"},"entries":{"first":{"bookId":"old"}}}"#;
+    let body = br#"{"labels":{"bookId":"body","book_id":"old","bookId.com":"keep"},"entries":{"first":{"bookId":"old"}}}"#;
     let request = decode(body).unwrap();
     assert_eq!(request.labels["bookId"], "body");
     assert_eq!(request.labels["book_id"], "query");
     assert_eq!(request.labels["example.com"], "domain");
+    assert_eq!(request.labels["book_id.com"], "dotted");
+    assert_eq!(request.labels["bookId.com"], "keep");
     assert_eq!(request.entries["first"].book_id, "new");
     assert_eq!(request.entries["example.com"].book_id, "nested");
 
@@ -252,9 +304,14 @@ fn reserved_path_keeps_literal_plus_and_encoded_slash() {
 
 #[test]
 fn nested_query_invalid_value_identifies_value_not_key() {
-    let error = decode_request::<Value>(&[("nested.value", "%GG")], b"", RequestBodyKind::None).unwrap_err();
-    assert_eq!(error.code(), Code::InvalidArgument);
-    assert!(error.to_string().contains("query parameter value"), "{error}");
+    for query in [
+        &[("nested.value", "%GG")][..],
+        &[("nested.value", "valid"), ("nested.%76alue", "%GG")],
+    ] {
+        let error = decode_request::<Value>(query, b"", RequestBodyKind::None).unwrap_err();
+        assert_eq!(error.code(), Code::InvalidArgument);
+        assert!(error.to_string().contains("query parameter value"), "{error}");
+    }
 }
 
 #[test]

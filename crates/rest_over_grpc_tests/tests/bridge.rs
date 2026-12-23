@@ -15,8 +15,7 @@ use rest_over_grpc_tests::tonic_bridge::greeter::__rest_over_grpc_bridge_Greeter
 use rest_over_grpc_tests::tonic_bridge::{GreeterService, Transcoder};
 use tokio::task::JoinSet;
 
-#[path = "bridge/paths.rs"]
-mod paths;
+mod bridge_paths;
 
 // Both the protobuf message and the generated adapter must remain addressable.
 const _: Option<rest_over_grpc_tests::tonic_bridge::greeter::GreeterRestBridge> = None;

@@ -34,33 +34,57 @@ const FRAMING: &str = "rog_workloads/framing";
 
 static KEYS: LazyLock<Vec<(String, String)>> = LazyLock::new(|| (0..128).map(|i| (format!("k{i}"), format!("options.k{i}"))).collect());
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Flat,
+    Boolean,
+    Dotted,
+    Nested,
+    Overlap,
+    Escaped,
+    List,
+}
+
+impl Shape {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::Boolean => "boolean",
+            Self::Dotted => "dotted",
+            Self::Nested => "nested",
+            Self::Overlap => "overlap",
+            Self::Escaped => "escaped",
+            Self::List => "list",
+        }
+    }
+}
+
 struct TypedInput {
-    shape: &'static str,
+    shape: Shape,
     query: Vec<(&'static str, &'static str)>,
     body: Vec<u8>,
 }
 
-fn typed_input(shape: &'static str, width: usize) -> TypedInput {
+fn typed_input(shape: Shape, width: usize) -> TypedInput {
     let mut query = Vec::with_capacity(width);
     let mut fields = BTreeMap::new();
     for (key, dotted) in &KEYS[..width] {
         match shape {
-            "flat" => query.push((key.as_str(), "42")),
-            "escaped" => query.push((key.as_str(), "%34%32")),
-            "boolean" => query.push((key.as_str(), "true")),
-            "dotted" => query.push((dotted.as_str(), "42")),
-            "overlap" | "nested" => {
+            Shape::Flat => query.push((key.as_str(), "42")),
+            Shape::Escaped => query.push((key.as_str(), "%34%32")),
+            Shape::Boolean => query.push((key.as_str(), "true")),
+            Shape::Dotted => query.push((dotted.as_str(), "42")),
+            Shape::Overlap | Shape::Nested => {
                 fields.insert(key, 0);
-                query.push((if shape == "nested" { dotted } else { key }.as_str(), "42"));
+                query.push((if shape == Shape::Nested { dotted } else { key }.as_str(), "42"));
             }
-            "list" => query.extend([(key.as_str(), "42"), (key.as_str(), "43")]),
-            _ => panic!("unknown typed fixture"),
+            Shape::List => query.extend([(key.as_str(), "42"), (key.as_str(), "43")]),
         }
     }
     let body = match shape {
-        "overlap" => serde_json::to_vec(&fields).unwrap(),
-        "nested" => serde_json::to_vec(&serde_json::json!({"options": fields})).unwrap(),
-        _ => Vec::new(),
+        Shape::Overlap => serde_json::to_vec(&fields).unwrap(),
+        Shape::Nested => serde_json::to_vec(&serde_json::json!({"options": fields})).unwrap(),
+        Shape::Flat | Shape::Boolean | Shape::Dotted | Shape::Escaped | Shape::List => Vec::new(),
     };
     TypedInput { shape, query, body }
 }
@@ -79,17 +103,18 @@ enum WidthResult {
 fn verified_typed(input: TypedInput) -> impl Borrow<TypedInput> {
     let expected = input.query.len();
     let (result, input) = decode_width(Box::new(input));
-    match result {
-        WidthResult::Boolean(map) => {
+    match (input.shape, result) {
+        (Shape::Boolean, WidthResult::Boolean(map)) => {
             assert_eq!(map.len(), expected);
             assert!(map.values().all(|v| *v));
         }
-        WidthResult::List(map) => {
+        (Shape::List, WidthResult::List(map)) => {
             assert_eq!(map.len() * 2, expected);
             assert!(map.values().all(|v| v == &[42, 43]));
         }
-        WidthResult::Nested(map) => verify_numbers(&map["options"], expected),
-        WidthResult::Flat(map) => verify_numbers(&map, expected),
+        (Shape::Dotted | Shape::Nested, WidthResult::Nested(map)) => verify_numbers(&map["options"], expected),
+        (Shape::Flat | Shape::Overlap | Shape::Escaped, WidthResult::Flat(map)) => verify_numbers(&map, expected),
+        _ => panic!("wrong decoder for {}", input.shape.name()),
     }
     input
 }
@@ -101,41 +126,38 @@ fn verify_numbers(map: &BTreeMap<String, u32>, expected: usize) {
     }
 }
 
+// Compare flat shapes at one field, just before and after the flat overlay
+// indexes distinct keys beyond its inline capacity, and at half and all of
+// the query-pair limit. Tree overlays need only the baseline and limit.
 #[metabench::benchmark(WIDTH, OVERLAY, "width", gungraun_setup = verified_typed)]
-#[bench::flat_1(typed_input("flat", 1))]
-#[bench::flat_8(typed_input("flat", 8))]
-#[bench::flat_9(typed_input("flat", 9))]
-#[bench::flat_64(typed_input("flat", 64))]
-#[bench::flat_128(typed_input("flat", 128))]
-#[bench::boolean_1(typed_input("boolean", 1))]
-#[bench::boolean_8(typed_input("boolean", 8))]
-#[bench::boolean_9(typed_input("boolean", 9))]
-#[bench::boolean_64(typed_input("boolean", 64))]
-#[bench::boolean_128(typed_input("boolean", 128))]
-#[bench::dotted_1(typed_input("dotted", 1))]
-#[bench::dotted_8(typed_input("dotted", 8))]
-#[bench::dotted_9(typed_input("dotted", 9))]
-#[bench::dotted_64(typed_input("dotted", 64))]
-#[bench::dotted_128(typed_input("dotted", 128))]
-#[bench::nested_1(typed_input("nested", 1))]
-#[bench::nested_8(typed_input("nested", 8))]
-#[bench::nested_9(typed_input("nested", 9))]
-#[bench::nested_64(typed_input("nested", 64))]
-#[bench::nested_128(typed_input("nested", 128))]
-#[bench::overlap_1(typed_input("overlap", 1))]
-#[bench::overlap_8(typed_input("overlap", 8))]
-#[bench::overlap_9(typed_input("overlap", 9))]
-#[bench::overlap_64(typed_input("overlap", 64))]
-#[bench::overlap_128(typed_input("overlap", 128))]
-#[bench::escaped_8(typed_input("escaped", 8))]
-#[bench::list_8(typed_input("list", 8))]
+#[bench::flat_1(typed_input(Shape::Flat, 1))]
+#[bench::flat_8(typed_input(Shape::Flat, 8))]
+#[bench::flat_9(typed_input(Shape::Flat, 9))]
+#[bench::flat_64(typed_input(Shape::Flat, 64))]
+#[bench::flat_128(typed_input(Shape::Flat, 128))]
+#[bench::boolean_1(typed_input(Shape::Boolean, 1))]
+#[bench::boolean_8(typed_input(Shape::Boolean, 8))]
+#[bench::boolean_9(typed_input(Shape::Boolean, 9))]
+#[bench::boolean_64(typed_input(Shape::Boolean, 64))]
+#[bench::boolean_128(typed_input(Shape::Boolean, 128))]
+#[bench::dotted_1(typed_input(Shape::Dotted, 1))]
+#[bench::dotted_128(typed_input(Shape::Dotted, 128))]
+#[bench::nested_1(typed_input(Shape::Nested, 1))]
+#[bench::nested_128(typed_input(Shape::Nested, 128))]
+#[bench::overlap_1(typed_input(Shape::Overlap, 1))]
+#[bench::overlap_8(typed_input(Shape::Overlap, 8))]
+#[bench::overlap_9(typed_input(Shape::Overlap, 9))]
+#[bench::overlap_64(typed_input(Shape::Overlap, 64))]
+#[bench::overlap_128(typed_input(Shape::Overlap, 128))]
+#[bench::escaped_8(typed_input(Shape::Escaped, 8))]
+#[bench::list_8(typed_input(Shape::List, 8))]
 fn decode_width<S: Borrow<TypedInput>>(owner: S) -> (WidthResult, S) {
     let input = owner.borrow();
     let result = match input.shape {
-        "boolean" => WidthResult::Boolean(typed(input)),
-        "list" => WidthResult::List(typed(input)),
-        "dotted" | "nested" => WidthResult::Nested(typed(input)),
-        _ => WidthResult::Flat(typed(input)),
+        Shape::Boolean => WidthResult::Boolean(typed(input)),
+        Shape::List => WidthResult::List(typed(input)),
+        Shape::Dotted | Shape::Nested => WidthResult::Nested(typed(input)),
+        Shape::Flat | Shape::Overlap | Shape::Escaped => WidthResult::Flat(typed(input)),
     };
     (black_box(result), owner)
 }
@@ -194,6 +216,8 @@ fn verified_generated(path: String) -> String {
     path
 }
 
+// The generated route parses raw pairs before resolving aliases. These widths
+// straddle the parser's own inline capacity, not a flat overlay transition.
 #[metabench::benchmark(GENERATED_WIDTH, OVERLAY, "generated_width", gungraun_setup = verified_generated)]
 #[bench::fields_1(generated_input(1))]
 #[bench::fields_8(generated_input(8))]
@@ -364,15 +388,23 @@ fn criterion_benchmarks(c: &mut Criterion) {
     overlay.bench_function(BenchmarkId::new(REPEATED.benchmark_name(), "repeated"), |b| {
         b.iter_batched(repeated_input, decode_repeated, BatchSize::SmallInput);
     });
-    for shape in ["flat", "boolean", "dotted", "nested", "overlap", "escaped", "list"] {
-        let widths: &[usize] = if matches!(shape, "list" | "escaped") {
-            &[8]
-        } else {
-            &[1, 8, 9, 64, 128]
+    for shape in [
+        Shape::Flat,
+        Shape::Boolean,
+        Shape::Dotted,
+        Shape::Nested,
+        Shape::Overlap,
+        Shape::Escaped,
+        Shape::List,
+    ] {
+        let widths: &[usize] = match shape {
+            Shape::Flat | Shape::Boolean | Shape::Overlap => &[1, 8, 9, 64, 128],
+            Shape::Dotted | Shape::Nested => &[1, 128],
+            Shape::List | Shape::Escaped => &[8],
         };
         for &width in widths {
             verified_typed(typed_input(shape, width));
-            overlay.bench_function(BenchmarkId::new(WIDTH.benchmark_name(), format!("{shape}_{width}")), |b| {
+            overlay.bench_function(BenchmarkId::new(WIDTH.benchmark_name(), format!("{}_{width}", shape.name())), |b| {
                 b.iter_batched(|| typed_input(shape, width), decode_width, BatchSize::SmallInput);
             });
         }

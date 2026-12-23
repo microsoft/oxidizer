@@ -5195,13 +5195,14 @@ dependencies = [
  "http-body-util",
  "http_path_template",
  "layered",
+ "ohno 0.5.4",
  "pin-project-lite",
  "prettyplease 0.3.0",
  "proc-macro2",
  "prost-reflect",
  "prost-types",
- "protox",
  "quote",
+ "rest_over_grpc_fixtures",
  "routerama",
  "routerama_build",
  "serde",
@@ -5237,6 +5238,13 @@ dependencies = [
  "tonic-prost-build",
  "tower",
  "tower-service",
+]
+
+[[package]]
+name = "rest_over_grpc_fixtures"
+version = "0.0.0"
+dependencies = [
+ "protox",
 ]
 
 [[package]]

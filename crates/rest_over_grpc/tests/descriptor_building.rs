@@ -263,7 +263,7 @@ fn request_field_conflicts_are_checked_per_message_for_both_spellings() {
     decode("record_Key", "other").unwrap();
     decode("recordKey", "bookId").unwrap();
     let error = decode("other", "options.genre").unwrap_err();
-    assert!(error.is_request_field_conflict(), "{error}");
+    assert!(!error.is_malformed(), "{error}");
     assert_eq!(
         error.to_string(),
         "RPC `demo.api.BookService.GetBook` has conflicting request fields: JSON name `options.genre` of field `demo.api.Nested.other` contains the query path separator `.`"
@@ -271,7 +271,6 @@ fn request_field_conflicts_are_checked_per_message_for_both_spellings() {
     for (name, json_name, key) in [("other", "book_id", "book_id"), ("record_key", "other", "record_key")] {
         let error = decode(name, json_name).unwrap_err();
         assert!(!error.is_malformed(), "{error}");
-        assert!(error.is_request_field_conflict(), "{error}");
         assert_eq!(
             error.to_string(),
             format!(
@@ -487,8 +486,8 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
     use rest_over_grpc::build::OpenApiInfo;
 
     let (descriptor_file, http_file) = http_descriptors(true);
-    let timestamp_file = [
-        text(1, "timestamp.proto"),
+    let well_known_file = [
+        text(1, "well_known.proto"),
         text(2, "google.protobuf"),
         bytes(
             4,
@@ -497,6 +496,8 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
                 vec![field("seconds", 1, 3, "", false), field("nanos", 2, 5, "", false)],
             ),
         ),
+        bytes(4, &message("FloatValue", vec![field("value", 1, 2, "", false)])),
+        bytes(4, &message("DoubleValue", vec![field("value", 1, 1, "", false)])),
         text(12, "proto3"),
     ]
     .concat();
@@ -506,6 +507,8 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
             field("instant", 1, 11, ".google.protobuf.Timestamp", false),
             field("instants", 2, 11, ".google.protobuf.Timestamp", true),
             field("messages", 3, 11, ".demo.api.Output", true),
+            field("ratio", 4, 11, ".google.protobuf.FloatValue", false),
+            field("scores", 5, 11, ".google.protobuf.DoubleValue", true),
         ],
     );
     let method = [
@@ -519,7 +522,7 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
         text(1, "api.proto"),
         text(2, "demo.api"),
         text(3, "http.proto"),
-        text(3, "timestamp.proto"),
+        text(3, "well_known.proto"),
         bytes(4, &input),
         bytes(4, &message("Output", Vec::new())),
         bytes(6, &[text(1, "BookService"), bytes(2, &method)].concat()),
@@ -529,20 +532,20 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
     let descriptors = [
         bytes(1, &descriptor_file),
         bytes(1, &http_file),
-        bytes(1, &timestamp_file),
+        bytes(1, &well_known_file),
         bytes(1, &api),
     ]
     .concat();
     let definitions = ServiceDefinition::from_fds(descriptors, &DescriptorOptions::new()).unwrap();
     let (_, output) = Generator::builder()
-        .emit_openapi_spec(Some(OpenApiInfo::new("In-memory timestamp query", "1")))
+        .emit_openapi_spec(Some(OpenApiInfo::new("Well-known query types", "1")))
         .build()
         .add_all(definitions)
         .generate()
         .unwrap();
     let spec: serde_json::Value = serde_json::from_str(output[0].openapi_spec().unwrap()).unwrap();
     let parameters = spec["paths"]["/probe"]["get"]["parameters"].as_array().unwrap();
-    assert_eq!(parameters.len(), 2);
+    assert_eq!(parameters.len(), 4);
     assert_eq!(parameters[0]["name"], "instant");
     assert_eq!(parameters[0]["in"], "query");
     assert_eq!(parameters[0]["schema"], serde_json::json!({"type":"string","format":"date-time"}));
@@ -550,6 +553,19 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
     assert_eq!(
         parameters[1]["schema"],
         serde_json::json!({"type":"array","items":{"type":"string","format":"date-time"}})
+    );
+    let float_schema = |format: &str| {
+        serde_json::json!({"anyOf": [
+            {"type": "number", "format": format},
+            {"type": "string", "enum": ["NaN", "Infinity", "-Infinity"]}
+        ]})
+    };
+    assert_eq!(parameters[2]["name"], "ratio");
+    assert_eq!(parameters[2]["schema"], float_schema("float"));
+    assert_eq!(parameters[3]["name"], "scores");
+    assert_eq!(
+        parameters[3]["schema"],
+        serde_json::json!({"type":"array","items":float_schema("double")})
     );
 }
 

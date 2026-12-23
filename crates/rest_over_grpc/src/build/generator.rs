@@ -112,10 +112,13 @@ impl Generator {
     /// Renders all collected services, returning the top-level `Transcoder`
     /// code and one [`GeneratedOutput`] per service.
     ///
+    /// Each optional OpenAPI document is rendered independently. Use
+    /// [`write`](Self::write) to combine services and check module-wide conflicts.
+    ///
     /// # Errors
     ///
-    /// Returns an error if a service name is not a valid identifier or two REST
-    /// operations in a service conflict in the optional OpenAPI document.
+    /// Returns [`std::io::ErrorKind::InvalidInput`] for an invalid service name
+    /// or conflicting operations within a service's OpenAPI document.
     pub fn generate(&self) -> std::io::Result<(TokenStream, Vec<GeneratedOutput>)> {
         let (transcoder, outputs) = self.generate_code()?;
         #[cfg(any(test, feature = "build-openapi"))]
@@ -157,7 +160,8 @@ impl Generator {
     /// top-level `transcoder.rest.rs`.
     ///
     /// When OpenAPI output is enabled, it also writes a `{module}.openapi.json`
-    /// for each module with descriptor-decoded services.
+    /// for each module with descriptor-decoded services. Path parameter names
+    /// and operation IDs are finalized for the combined document.
     ///
     /// Include each `{module}.rest.rs` beside the generated message and serde
     /// files for that proto package. Include `transcoder.rest.rs` at a scope
@@ -167,9 +171,11 @@ impl Generator {
     ///
     /// # Errors
     ///
-    /// Returns an [`std::io::Error`] if a service name is invalid, a module
-    /// conflicts with `transcoder.rest.rs`, a generated file cannot be written,
-    /// or two services contribute conflicting OpenAPI operations or schemas.
+    /// Returns [`std::io::ErrorKind::InvalidInput`] for invalid service names,
+    /// conflicting OpenAPI operations within or across services in a module,
+    /// or incompatible component schemas in a module. The module stem
+    /// `transcoder` is reserved (ASCII case-insensitive on every filesystem).
+    /// Also returns an error if a generated file cannot be written.
     pub fn write(&self, out_dir: impl AsRef<Path>) -> std::io::Result<()> {
         self.write_with(out_dir, &mut |path, bytes| std::fs::write(path, bytes))
     }
@@ -177,6 +183,10 @@ impl Generator {
     /// Separates rendering from file I/O so write failures can be tested at
     /// each output stage without depending on filesystem permissions.
     fn write_with(&self, out_dir: impl AsRef<Path>, writer: &mut impl FnMut(&Path, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
+        write_files(self.render_files()?, out_dir.as_ref(), writer)
+    }
+
+    fn render_files(&self) -> std::io::Result<Vec<(String, String)>> {
         let (transcoder, outputs) = self.generate_code()?;
         let mut rendered = render_modules(outputs)?;
         #[cfg(any(test, feature = "build-openapi"))]
@@ -195,11 +205,19 @@ impl Generator {
             }
         }
         rendered.push(("transcoder.rest.rs".to_owned(), transcoder.to_string()));
-        for (file_name, contents) in rendered {
-            writer(&out_dir.as_ref().join(file_name), contents.as_bytes())?;
-        }
-        Ok(())
+        Ok(rendered)
     }
+}
+
+fn write_files(
+    files: Vec<(String, String)>,
+    out_dir: &Path,
+    writer: &mut impl FnMut(&Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    for (file_name, contents) in files {
+        writer(&out_dir.join(file_name), contents.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn render_modules(outputs: Vec<GeneratedOutput>) -> std::io::Result<Vec<(String, String)>> {
@@ -306,14 +324,17 @@ fn rendered_module_keeps_each_bridge_and_service_separator() {
 /// # Errors
 ///
 /// Returns a [`DescriptorError`] if the descriptor bytes cannot be decoded,
-/// an annotation is malformed, request fields share a proto or JSON name,
-/// a service name is invalid, a package conflicts with `transcoder.rest.rs`,
-/// or a generated file cannot be written.
+/// an annotation is invalid, request fields share a proto or JSON spelling,
+/// or a query-reachable message has a JSON field name containing `.` (see
+/// [`ServiceDefinition`]). Invalid service names and the reserved package
+/// stem `transcoder` (ASCII case-insensitive on every filesystem) fail before
+/// writing. Only failures writing generated files set [`DescriptorError::is_io`].
 #[cfg(any(test, feature = "build"))]
 pub fn compile_fds(descriptor_set: impl AsRef<[u8]>, out_dir: impl AsRef<Path>) -> Result<(), DescriptorError> {
     let mut generator = Generator::new();
     generator.add_all(ServiceDefinition::from_fds(descriptor_set.as_ref(), &DescriptorOptions::new())?);
-    generator.write(out_dir).map_err(DescriptorError::io)
+    let files = generator.render_files().map_err(DescriptorError::generation)?;
+    write_files(files, out_dir.as_ref(), &mut |path, bytes| std::fs::write(path, bytes)).map_err(DescriptorError::io)
 }
 
 #[cfg(all(test, not(miri)))]
@@ -323,6 +344,8 @@ mod tests {
 
     #[test]
     fn invalid_names_fail_before_writing() {
+        use crate::build::service_definition::InvalidServiceName;
+
         for (name, module) in [("Bad Name", "safe"), ("Good", "Transcoder")] {
             let mut service = ServiceDefinition::new(name, None);
             service.set_module_name(module);
@@ -331,6 +354,9 @@ mod tests {
                 .write_with("unused", &mut |_, _| panic!("unexpected write"))
                 .unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            if name == "Bad Name" {
+                assert_eq!(error.get_ref().unwrap().downcast_ref::<InvalidServiceName>().unwrap().name, name);
+            }
         }
     }
 
@@ -355,21 +381,29 @@ mod tests {
         })
         .unwrap();
         let input = pool.get_message_by_name("Empty").unwrap();
-        let route = Route::new(
-            "Fetch".to_owned(),
-            routerama::HttpMethod::GET,
-            "/same".to_owned(),
-            RequestBody::None,
-            ResponseBody::Whole,
-        );
-        let mut openapi = Builder::default();
-        openapi.add_operation(&route, &input, &input, false);
-        let mut service = ServiceDefinition::new("Fixture", None);
-        service.set_openapi(openapi.clone());
+        let service = |name: &str, routes: &[(&str, &str)]| {
+            let mut openapi = Builder::for_service(name);
+            for &(rpc, path) in routes {
+                let route = Route::new(
+                    rpc.to_owned(),
+                    routerama::HttpMethod::GET,
+                    path.to_owned(),
+                    RequestBody::None,
+                    ResponseBody::Whole,
+                );
+                openapi.add_operation(&route, &input, &input, false);
+            }
+            let mut definition = ServiceDefinition::new(name, None);
+            definition.set_module_name("fixture");
+            definition.set_openapi(openapi);
+            definition
+        };
         let mut generator = Generator::builder()
             .emit_openapi_spec(Some(OpenApiInfo::new("fixture", "v1")))
             .build();
-        generator.add(ServiceDefinition::new("Manual", None)).add(service);
+        generator.add(ServiceDefinition::new("Manual", None));
+        let mut first_only = generator.clone();
+        generator.add(service("Fixture", &[("Fetch", "/pets/{id}")]));
         let (_, outputs) = generator.generate().unwrap();
         let mut spec = None;
         generator
@@ -381,22 +415,35 @@ mod tests {
             })
             .unwrap();
         assert_eq!(spec.unwrap(), outputs[1].openapi_spec().unwrap().as_bytes());
-        let mut second = ServiceDefinition::new("Second", None);
-        second.set_module_name("fixture");
-        second.set_openapi(openapi.clone());
-        generator.add(second);
-        for invalid in [None, Some(2), Some(1)] {
-            if let Some(index) = invalid {
-                openapi.add_operation(&route, &input, &input, false);
-                generator.services.truncate(index + 1);
-                generator.services[index].set_openapi(openapi.clone());
-            }
+        let assert_conflict = |generator: &Generator, expected: &str| {
             let error = generator
                 .write_with("unused", &mut |_, _| panic!("conflict must precede writes"))
                 .unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-            assert!(error.to_string().contains("get /same"), "{error}");
-        }
+            assert_eq!(error.to_string(), format!("conflicting OpenAPI operation {expected}"));
+        };
+
+        // Only merging the two services reveals the equivalent GET templates.
+        assert_conflict(
+            generator.clone().add(service("Second", &[("Fetch", "/pets/{name}")])),
+            "get /pets/{id}: Fixture.Fetch (/pets/{id}) and Second.Fetch (/pets/{name})",
+        );
+
+        // Exact duplicates in the second model fail during merge; in the first alone, during rendering.
+        let duplicates = [("Fetch", "/same"), ("Lookup", "/same")];
+        assert_conflict(
+            generator.add(service("Second", &duplicates)),
+            "get /same: Second.Fetch (/same) and Second.Lookup (/same)",
+        );
+        assert_conflict(
+            first_only.add(service("Fixture", &duplicates)),
+            "get /same: Fixture.Fetch (/same) and Fixture.Lookup (/same)",
+        );
+        // A conflict already present in the destination must also fail before merging another service.
+        assert_conflict(
+            first_only.add(service("Second", &[("List", "/other")])),
+            "get /same: Fixture.Fetch (/same) and Fixture.Lookup (/same)",
+        );
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.

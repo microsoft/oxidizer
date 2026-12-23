@@ -583,6 +583,10 @@ mod tests {
             StreamEncoding::from_accept_values(["text/plain, application/json;q=0.1", "text/event-stream;q=0.9"]),
             StreamEncoding::Sse
         );
+    }
+
+    #[test]
+    fn from_accept_values_falls_back_to_json() {
         assert_eq!(
             StreamEncoding::from_accept_values(["text/plain", "application/jsonl;q=0"]),
             StreamEncoding::JsonArray

@@ -14,7 +14,13 @@ use super::route::Route;
 /// The module in which the dispatcher should resolve a Rust type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ScopedTypePath {
+    /// Expressed in the service module. The dispatcher resolves relative paths
+    /// from that module, including package-derived types, manually registered
+    /// requests, and `super::` request overrides.
     Service(String),
+    /// Expressed in the dispatcher module and emitted without rebasing. Used by
+    /// [`HttpRule::path_field_enum`] and by [`extern_path`](super::DescriptorOptions::extern_path)
+    /// for enum overrides and `self::` request overrides.
     Transcoder(String),
 }
 

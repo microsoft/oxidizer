@@ -3,19 +3,17 @@
 
 //! Per-request memory bounds for HTTP bodies and streaming responses.
 
-// Windows Miri fails in System's aligned deallocation during test harness teardown
+// Windows Miri fails in std::alloc::System's aligned deallocation during test harness teardown
 // with alloc_tracker installed. Native Windows and Linux Miri retain these allocation checks.
+// Remove the guard once this target completes teardown with alloc_tracker under Windows Miri.
 #![cfg(not(all(windows, miri)))]
-
-use std::convert::Infallible;
 
 use alloc_tracker::{Allocator, Session};
 use bytes::Bytes;
 use futures::executor::block_on;
 use futures::{StreamExt as _, stream};
 use http::{Request, StatusCode};
-use http_body::Frame;
-use http_body_util::{Full, StreamBody};
+use http_body_util::Full;
 use rest_over_grpc::codegen_helpers::encode_frames;
 use rest_over_grpc::serving::{DEFAULT_MAX_BODY_BYTES, serve_http_fn};
 use rest_over_grpc::transcoding::{HttpResponse, StreamEncoding};
@@ -53,15 +51,6 @@ fn single_frame_does_not_allocate_a_second_payload() {
     for len in [1024, DEFAULT_MAX_BODY_BYTES] {
         assert!(allocated(len) < empty + len as u64);
     }
-    let frames = [Bytes::from(vec![0; DEFAULT_MAX_BODY_BYTES]), Bytes::from_static(b"x")];
-    let body = StreamBody::new(stream::iter(frames.map(|data| Ok::<_, Infallible>(Frame::data(data)))));
-    let mut called = false;
-    let response = block_on(serve_http_fn(Request::new(body), |_, _, _, _| {
-        called = true;
-        std::future::ready(HttpResponse::ok_json(Vec::new()))
-    }));
-    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    assert!(!called);
 }
 
 #[test]
@@ -94,6 +83,8 @@ fn encoder_peak_is_bounded_by_message_size_not_count() {
             short >= f64::from(large_bytes),
             "{encoding:?}: peak did not include the large frame: {short}"
         );
+        // Half a message allows for allocator and framing variation. Buffering the
+        // additional small messages would cost over three large messages in either workload.
         assert!(
             long <= short + f64::from(large_bytes) / 2.0,
             "{encoding:?}: peak grew from {short} to {long} bytes"

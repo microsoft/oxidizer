@@ -3,8 +3,6 @@
 
 //! Demand and cancellation at the HTTP body boundary.
 
-#![cfg(any(feature = "serving", feature = "axum"))]
-
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +13,8 @@ use futures_util::stream;
 use http_body::Body;
 use rest_over_grpc::transcoding::{StreamEncoding, StreamingResponse};
 
-fn check_first_frame<B: Body<Data = Bytes> + Unpin>(adapt: impl FnOnce(StreamingResponse) -> B) {
+pub(super) fn check_first_frame<B: Body<Data = Bytes> + Unpin>(adapt: impl FnOnce(StreamingResponse) -> B) {
+    // Polls and reads run serially on this thread. The tally publishes no other state.
     let polls = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&polls);
     let producer = stream::poll_fn(move |_| {
@@ -37,31 +36,8 @@ fn check_first_frame<B: Body<Data = Bytes> + Unpin>(adapt: impl FnOnce(Streaming
         "the first frame must not wait for a second message"
     );
     assert_eq!(polls.load(Ordering::Relaxed), 1, "the adapter must not prefetch");
+    // The producer owns the only clone, so dropping the body must release it.
     assert_eq!(Arc::strong_count(&polls), 2, "the producer is still live");
     drop(body);
     assert_eq!(Arc::strong_count(&polls), 1, "dropping the body cancels the producer");
-}
-
-#[cfg(feature = "serving")]
-#[test]
-fn http_delivers_one_frame_and_cancels_on_drop() {
-    use futures_util::FutureExt as _;
-    use http_body_util::Empty;
-    use rest_over_grpc::serving::serve_http_fn;
-
-    check_first_frame(|response| {
-        let request = http::Request::new(Empty::<Bytes>::new());
-        serve_http_fn(request, |_, _, _, _| std::future::ready(response))
-            .now_or_never()
-            .unwrap()
-            .into_body()
-    });
-}
-
-#[cfg(feature = "axum")]
-#[test]
-fn axum_delivers_one_frame_and_cancels_on_drop() {
-    use axum_core::response::IntoResponse as _;
-
-    check_first_frame(|response| response.into_response().into_body());
 }

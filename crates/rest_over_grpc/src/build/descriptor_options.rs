@@ -48,9 +48,8 @@ impl DescriptorOptions {
     ///
     /// External request types must accept the descriptor's JSON field names
     /// when deserializing query parameters, even without a request body.
-    /// For example, the dispatcher now passes `?book_id=7` to Serde as `bookId`
-    /// by default. If a Rust field accepts only `book_id`, Serde may reject
-    /// the request or ignore the value. Add `#[serde(alias = "bookId")]` to
+    /// For example, the dispatcher passes `?book_id=7` to Serde as `bookId`
+    /// by default. Add `#[serde(alias = "bookId")]` to a `book_id` field to
     /// accept both spellings. If the proto specifies a custom `json_name`,
     /// use that name as the alias instead. Map keys remain literal.
     ///

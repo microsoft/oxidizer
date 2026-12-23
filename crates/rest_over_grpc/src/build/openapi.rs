@@ -2,6 +2,9 @@
 // Licensed under the MIT License.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::fmt;
+use std::sync::Arc;
 
 use http_path_template::{PathTemplate, Segment, Variable};
 use prost_reflect::{EnumDescriptor, FieldDescriptor, Kind, MessageDescriptor};
@@ -81,12 +84,60 @@ impl OpenApiInfo {
 /// is decoded from a descriptor.
 #[derive(Default, Clone, Debug)]
 pub(crate) struct Builder {
+    service: Arc<str>,
     paths: BTreeMap<String, BTreeMap<String, Operation>>,
     path_names: PathNames,
     schemas: BTreeMap<String, Schema>,
     omitted_operations: Vec<OmittedOperation>,
-    conflicting_operation: Option<String>,
+    conflicting_operation: Option<Box<OperationConflict>>,
 }
+
+#[derive(Clone, Debug)]
+struct OperationConflict {
+    verb: String,
+    canonical_path: String,
+    first: Binding,
+    second: Binding,
+}
+
+impl fmt::Display for OperationConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "conflicting OpenAPI operation {} {}: {} and {}",
+            self.verb, self.canonical_path, self.first, self.second
+        )
+    }
+}
+
+impl std::error::Error for OperationConflict {}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(transparent)]
+struct Binding {
+    #[serde(skip)]
+    service: Arc<str>,
+    id: String,
+    #[serde(skip)]
+    path: String,
+}
+
+impl fmt::Display for Binding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{} ({})", self.service, self.id, self.path)
+    }
+}
+
+#[derive(Debug)]
+struct SchemaConflict(String);
+
+impl fmt::Display for SchemaConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "conflicting OpenAPI schema {}", self.0)
+    }
+}
+
+impl std::error::Error for SchemaConflict {}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,10 +157,18 @@ struct QueryFilter<'a> {
 }
 
 impl Builder {
+    pub(super) fn for_service(service: &str) -> Self {
+        Self {
+            service: service.into(),
+            ..Self::default()
+        }
+    }
+
     /// Adds one route as an OpenAPI operation, collecting any referenced schemas.
     pub(crate) fn add_operation(&mut self, route: &Route, input: &MessageDescriptor, output: &MessageDescriptor, streaming: bool) {
         let method = route.method().as_str();
         let omission = if !matches!(method, "GET" | "PUT" | "POST" | "DELETE" | "OPTIONS" | "HEAD" | "PATCH" | "TRACE") {
+            // Router tokens are case-sensitive. Keep differently cased omitted methods distinguishable.
             Some((method.to_owned(), "OpenAPI 3.1 does not support this HTTP method"))
         } else if route.template().segments().iter().any(|segment| match segment {
             Segment::Literal(_) => false,
@@ -137,7 +196,11 @@ impl Builder {
         let responses = self.responses(route, output, streaming);
 
         let operation = Operation {
-            id: route.rpc().to_owned(),
+            binding: Binding {
+                service: Arc::clone(&self.service),
+                id: route.rpc().to_owned(),
+                path: route.pattern().to_owned(),
+            },
             parameters,
             request_body,
             responses,
@@ -148,22 +211,30 @@ impl Builder {
 
     fn insert_operation(&mut self, path: &str, verb: &str, mut operation: Operation) {
         let canonical = self.path_names.resolve(path);
+        let slot = match self.paths.entry(canonical.to_owned()).or_default().entry(verb.to_owned()) {
+            Entry::Vacant(slot) => slot,
+            Entry::Occupied(existing) => {
+                self.conflicting_operation.get_or_insert_with(|| {
+                    Box::new(OperationConflict {
+                        verb: verb.to_owned(),
+                        canonical_path: canonical.to_owned(),
+                        first: existing.get().binding.clone(),
+                        second: operation.binding,
+                    })
+                });
+                return;
+            }
+        };
         // #[gamma::skip(cond.always_true, reason = "Reassigning the original capture names only repeats work")]
         if canonical != path {
             let parameters = operation.parameters.iter_mut().filter(|p| p.location == "path");
+            // Both sequences have one item per rendered capture, left to right. Canonicalization
+            // preserves capture positions, so keep this order until the names have been paired.
             for (parameter, name) in parameters.zip(capture_names(canonical)) {
                 name.clone_into(&mut parameter.name);
             }
         }
-        if self
-            .paths
-            .entry(canonical.to_owned())
-            .or_default()
-            .insert(verb.to_owned(), operation)
-            .is_some()
-        {
-            self.conflicting_operation.get_or_insert_with(|| format!("{verb} {path}"));
-        }
+        slot.insert(operation);
     }
 
     /// Builds the path and query parameters for a route.
@@ -238,49 +309,42 @@ impl Builder {
                 continue;
             }
 
-            let mut json_path = json_prefix.to_vec();
-            json_path.push(field.json_name().to_owned());
-
-            let nested_message = match field.kind() {
-                Kind::Message(nested) if well_known_schema(nested.full_name()).is_none() => Some(nested),
-                _ => None,
-            };
-
-            // A singular (non-repeated, non-map) message expands into nested
-            // dotted query parameters.
-            if let Some(nested) = &nested_message
-                && !field.is_list()
-                && !field.is_map()
-            {
-                // Cycle guard: a message reachable from itself (directly or
-                // mutually) would otherwise recurse forever.
-                if
-                // #[gamma::skip(cond.always_false, iter.any_to_all, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
-                visited.iter().any(|name| name == nested.full_name()) {
-                    // #[gamma::skip(loop.delete_continue, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
-                    continue;
-                }
-                let mut next_visited = visited.to_vec();
-                // #[gamma::skip(stmt.delete_call, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
-                next_visited.push(nested.full_name().to_owned());
-                self.collect_query(nested, &proto_path, &json_path, filter, parameters, &next_visited);
-                continue;
-            }
-
-            // Maps, and repeated non-well-known messages, have no query form.
             if field.is_map() {
                 continue;
             }
-            // #[gamma::skip(logical.and_remove_left, reason = "The preceding singular-message branch continues for every non-list non-map nested message, and the preceding map branch continues for every map; a remaining nested_message therefore already proves is_list")]
-            if field.is_list() && nested_message.is_some() {
-                continue;
-            }
+
+            let mut json_path = json_prefix.to_vec();
+            json_path.push(field.json_name().to_owned());
+
+            let schema = match field.kind() {
+                Kind::Message(nested) => {
+                    let Some(schema) = well_known_schema(nested.full_name()) else {
+                        // Only singular messages can expand into dotted query parameters.
+                        if field.is_list() {
+                            continue;
+                        }
+                        if
+                        // #[gamma::skip(cond.always_false, iter.any_to_all, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
+                        visited.iter().any(|name| name == nested.full_name()) {
+                            // #[gamma::skip(loop.delete_continue, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
+                            continue;
+                        }
+                        let mut next_visited = visited.to_vec();
+                        // #[gamma::skip(stmt.delete_call, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
+                        next_visited.push(nested.full_name().to_owned());
+                        self.collect_query(&nested, &proto_path, &json_path, filter, parameters, &next_visited);
+                        continue;
+                    };
+                    schema
+                }
+                kind => self.kind_schema(kind),
+            };
 
             parameters.push(Parameter {
                 name: json_path.join("."),
                 location: "query",
                 required: false,
-                schema: self.field_schema(&field),
+                schema: if field.is_list() { Schema::array(schema) } else { schema },
                 capture_prefix: None,
                 capture_suffix: None,
             });
@@ -445,7 +509,15 @@ impl Builder {
 
     /// Combine service models before assigning document-wide operation IDs.
     pub(super) fn merge(&mut self, other: &Self) -> std::io::Result<()> {
+        self.validate()?;
         other.validate()?;
+        for (name, schema) in &other.schemas {
+            if let Some(existing) = self.schemas.get(name)
+                && existing != schema
+            {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, SchemaConflict(name.clone())));
+            }
+        }
         for (path, methods) in &other.paths {
             for (verb, operation) in methods {
                 self.insert_operation(path, verb, operation.clone());
@@ -453,14 +525,8 @@ impl Builder {
         }
         self.validate()?;
         for (name, schema) in &other.schemas {
-            if let Some(existing) = self.schemas.get(name) {
-                if existing != schema {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!("conflicting OpenAPI schema {name}"),
-                    ));
-                }
-            } else {
+            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Preflight proved shared schemas identical; replacing one only clones it again")]
+            if !self.schemas.contains_key(name) {
                 self.schemas.insert(name.clone(), schema.clone());
             }
         }
@@ -469,7 +535,7 @@ impl Builder {
     }
 
     fn finish(mut self, info: &OpenApiInfo) -> Document {
-        assign_operation_ids(self.paths.values_mut().flat_map(BTreeMap::values_mut).map(|op| &mut op.id));
+        assign_operation_ids(self.paths.values_mut().flat_map(BTreeMap::values_mut).map(|op| &mut op.binding.id));
         Document {
             openapi: "3.1.0",
             info: Info {
@@ -496,11 +562,8 @@ impl Builder {
     }
 
     pub(crate) fn validate(&self) -> std::io::Result<()> {
-        if let Some(operation) = &self.conflicting_operation {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("conflicting OpenAPI operation {operation}"),
-            ));
+        if let Some(conflict) = self.conflicting_operation.as_deref() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, conflict.clone()));
         }
         Ok(())
     }
@@ -677,7 +740,7 @@ struct Components {
 #[derive(Serialize, Clone, Debug)]
 struct Operation {
     #[serde(rename = "operationId")]
-    id: String,
+    binding: Binding,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     parameters: Vec<Parameter>,
     #[serde(rename = "requestBody", skip_serializing_if = "Option::is_none")]
@@ -824,7 +887,36 @@ mod model_tests {
         assert_eq!(paths.resolve("/a/{other}/b"), "/a/{id}/b");
         assert_eq!(paths.resolve("/a//b{other}"), "/a//b{id}");
         assert_eq!(paths.resolve("/a/{x}/b{y}"), "/a/{id}/b{key}");
-        assert_eq!(paths.0["/a/{}/b{}"], "/a/{id}/b{key}");
+    }
+
+    fn operation(service: &str, id: &str, path: &str) -> Operation {
+        Operation {
+            binding: Binding {
+                service: service.into(),
+                id: id.into(),
+                path: path.into(),
+            },
+            parameters: Vec::new(),
+            request_body: None,
+            responses: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn conflict_preserves_both_original_bindings_after_path_canonicalization() {
+        let mut first = Builder::default();
+        first.insert_operation("/pets/{id}", "put", operation("Pets", "Update", "/pets/{id}"));
+        first.insert_operation("/pets/{key}", "get", operation("Pets", "Fetch", "/{key=pets/*}"));
+        let mut second = Builder::default();
+        second.insert_operation("/pets/{ref}", "delete", operation("Store", "Remove", "/pets/{ref}"));
+        second.insert_operation("/pets/{name}", "get", operation("Store", "Lookup", "/pets/{name}"));
+
+        let error = first.merge(&second).unwrap_err();
+        let conflict = error.get_ref().unwrap().downcast_ref::<OperationConflict>().unwrap();
+        assert_eq!(
+            conflict.to_string(),
+            "conflicting OpenAPI operation get /pets/{id}: Pets.Fetch (/{key=pets/*}) and Store.Lookup (/pets/{name})"
+        );
     }
 
     #[test]
@@ -854,10 +946,15 @@ mod model_tests {
         assert_eq!(omitted[1]["path"], "/B/{p=**}");
 
         let mut conflict = Builder::default();
+        conflict.schemas.insert("C".into(), Schema::default());
         conflict.schemas.insert("R".into(), Schema::scalar("integer", None));
+        conflict.insert_operation("/incoming", "get", operation("Incoming", "Fetch", "/incoming"));
         let error = module.merge(&conflict).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.get_ref().unwrap().is::<SchemaConflict>());
         assert!(error.to_string().contains("schema R"));
+        let after: Value = serde_json::from_str(&module.render(&OpenApiInfo::new("Test", "v1")).unwrap()).unwrap();
+        assert_eq!(after, json);
     }
 
     #[test]
@@ -1164,9 +1261,8 @@ mod tests {
     }
 
     #[test]
-    fn custom_methods_are_routed_but_only_openapi_methods_are_documented_as_operations() {
-        let bytes = compile(
-            r#"
+    fn supported_custom_methods_are_operations_and_omissions_preserve_method_case() {
+        let doc = doc(r#"
             syntax = "proto3";
             package test;
             import "google/api/annotations.proto";
@@ -1178,16 +1274,7 @@ mod tests {
                     additional_bindings { custom {kind: "m-search" path: "/items"} }
                 }; }
             }
-        "#,
-        );
-        let (transcoder, outputs) = Generator::builder()
-            .emit_openapi_spec(Some(info()))
-            .build()
-            .add_all(ServiceDefinition::from_fds(bytes, &DescriptorOptions::new()).unwrap())
-            .generate()
-            .unwrap();
-        assert!(transcoder.to_string().contains("M-SEARCH"));
-        let doc: Value = serde_json::from_str(outputs[0].openapi_spec().unwrap()).unwrap();
+        "#);
         let item = doc["paths"]["/items"].as_object().unwrap();
         assert_eq!(item.len(), 1);
         assert_eq!(item["head"]["operationId"], "Probe");

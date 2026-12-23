@@ -12,7 +12,7 @@
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::{env, fs};
+use std::{env, fs, io};
 
 use http_path_template::{Grammar, PathTemplate};
 use rest_over_grpc::build::{DescriptorOptions, Generator, HttpRule, OpenApiInfo, ServiceDefinition, compile_fds, generate_router};
@@ -20,7 +20,7 @@ use routerama::HttpMethod;
 
 include!("bench_routes.rs");
 
-fn main() {
+fn main() -> io::Result<()> {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set for build scripts"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set for build scripts"));
 
@@ -64,7 +64,7 @@ fn main() {
         "library.proto",
         Some(OpenApiInfo::new("Library", "v1")),
     );
-    build_width_fixture(&proto_dir, &out_dir.join("width"));
+    build_width_fixture(&proto_dir, &out_dir.join("width"))?;
 
     println!("cargo:rerun-if-changed=bench_routes.rs");
     println!("cargo:rerun-if-changed=proto/greeter.proto");
@@ -74,6 +74,7 @@ fn main() {
     println!("cargo:rerun-if-changed=proto/google/api/annotations.proto");
     println!("cargo:rerun-if-changed=proto/google/api/http.proto");
     println!("cargo:rerun-if-changed=build.rs");
+    Ok(())
 }
 
 /// Compiles a generated bridge whose acronym-bearing service uses both a
@@ -137,8 +138,8 @@ fn build_tonic_bridge(proto_dir: &std::path::Path, out_dir: &std::path::Path) {
 
 /// Exercise generated alias lookups up to the query pair limit without
 /// changing the message sizes in the library benchmarks.
-fn build_width_fixture(proto_dir: &std::path::Path, out_dir: &std::path::Path) {
-    fs::create_dir_all(out_dir).expect("the width fixture output directory is created");
+fn build_width_fixture(proto_dir: &std::path::Path, out_dir: &std::path::Path) -> io::Result<()> {
+    fs::create_dir_all(out_dir).inspect_err(|_| eprintln!("Failed to create width fixture directory {}", out_dir.display()))?;
     let mut proto = String::from(
         r#"syntax = "proto3";
         package library;
@@ -154,8 +155,10 @@ fn build_width_fixture(proto_dir: &std::path::Path, out_dir: &std::path::Path) {
         writeln!(proto, "uint32 field_{i} = {} [json_name = \"k{i}\"];", i + 1).expect("writing to a String cannot fail");
     }
     proto.push('}');
-    fs::write(out_dir.join("width.proto"), proto).expect("the width fixture schema is written");
+    let schema = out_dir.join("width.proto");
+    fs::write(&schema, proto).inspect_err(|_| eprintln!("Failed to write width fixture schema {}", schema.display()))?;
     build_custom(proto_dir, out_dir, "width.proto", None);
+    Ok(())
 }
 
 /// The custom-handler modality: the library service and width benchmark.

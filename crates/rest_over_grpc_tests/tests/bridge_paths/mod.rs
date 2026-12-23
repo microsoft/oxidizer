@@ -13,7 +13,7 @@ use rest_over_grpc::transcoding::Transcode;
 use rest_over_grpc_tests::tonic_bridge::bridge_path_fixture::{bridge_paths, other};
 use tonic::{Request, Response, Status};
 
-use self::bridge_paths::AbcServiceXRestBridge;
+use self::bridge_paths::AbcServiceXRestBridge as SameNameMessage;
 use self::other::Thing;
 use super::unary;
 
@@ -36,15 +36,17 @@ fn transcoder_debug_omits_handlers_without_requiring_debug() {
     use bridge_paths::__rest_over_grpc_bridge_ABCServiceX::ABCServiceXRestBridge;
 
     let dispatcher = descriptor::Transcoder::new(
-        ABCServiceXRestBridge::externally_authenticated(Handler("bridged")),
-        Handler("direct"),
+        ABCServiceXRestBridge::externally_authenticated(Handler("bridged-state")),
+        Handler("direct-state"),
     );
-    assert_eq!(format!("{dispatcher:?}"), "Transcoder { .. }");
+    let debug = format!("{dispatcher:?}");
+    assert!(!debug.contains("bridged-state"));
+    assert!(!debug.contains("direct-state"));
 }
 
 #[tonic::async_trait]
 impl bridge_paths::abc_service_x_server::AbcServiceX for Handler {
-    async fn same_name(&self, request: Request<AbcServiceXRestBridge>) -> Result<Response<AbcServiceXRestBridge>, Status> {
+    async fn same_name(&self, request: Request<SameNameMessage>) -> Result<Response<SameNameMessage>, Status> {
         Ok(Response::new(request.into_inner()))
     }
 

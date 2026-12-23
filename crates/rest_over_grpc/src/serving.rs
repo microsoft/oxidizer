@@ -3,12 +3,24 @@
 
 //! Adapters between generated transcoders and the `http`/`http-body` ecosystem.
 //!
-//! [`serve_http`] handles one request, [`serve_http_fn`] accepts a closure, and
-//! [`RestService`](https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html) integrates with `tower` or `layered`. Requests are buffered
+//! [`serve_http`] handles one request and [`serve_http_fn`] accepts a closure.
+#![cfg_attr(
+    any(test, feature = "tower", feature = "layered"),
+    doc = "[`RestService`] integrates with `tower` or `layered`."
+)]
+#![cfg_attr(
+    not(any(test, feature = "tower", feature = "layered")),
+    doc = "Enable `tower` or `layered` for `RestService`."
+)]
+//! Requests are buffered
 //! because JSON decoding requires contiguous bytes. Unary responses are
 //! buffered; server-streaming responses forward frames as they arrive.
 //! All adapters enforce a 1 MiB request-body limit by default. The bounded
-//! variants and `RestService::with_max_body_bytes` override that limit.
+//! variants override that limit.
+#![cfg_attr(
+    any(test, feature = "tower", feature = "layered"),
+    doc = "For services, use [`RestService::with_max_body_bytes`]."
+)]
 //!
 //! ```
 //! # fn main() {
@@ -57,8 +69,8 @@ pub type BoxError = Box<dyn Error + Send + Sync>;
 /// Default maximum size of a buffered HTTP request body (1 MiB).
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 
-/// The response body of every serving adapter ([`serve_http`], [`serve_http_fn`],
-/// and `RestService`).
+/// The response body of [`serve_http`] and [`serve_http_fn`].
+#[cfg_attr(any(test, feature = "tower", feature = "layered"), doc = "Also returned by [`RestService`].")]
 ///
 /// A fully-buffered unary body or a live server-streaming frame stream, behind a
 /// single [`http_body::Body`] type.
@@ -349,8 +361,11 @@ where
 /// [`serve_http`] with an explicit request-body limit.
 ///
 /// A body longer than `max_body_bytes` returns `413 Payload Too Large` before
-/// it is fully buffered; a read failure returns `400 Bad Request`. Also backs
-/// `RestService::with_max_body_bytes`.
+/// it is fully buffered; a read failure returns `400 Bad Request`.
+#[cfg_attr(
+    any(test, feature = "tower", feature = "layered"),
+    doc = "Also backs [`RestService::with_max_body_bytes`]."
+)]
 pub async fn serve_http_with_max_body_bytes<B, D>(request: Request<B>, max_body_bytes: usize, transcoder: &D) -> Response<RestBody>
 where
     B: Body,

@@ -182,8 +182,7 @@ interceptors do not execute on REST calls. If an upstream HTTP layer
 guarantees the same authorization, use the deliberately named
 `LibraryRestBridge::externally_authenticated` constructor on the namespaced bridge instead.
 The tonic bridge is emitted by default; call
-[`Generator::builder`][__link20] with
-[`emit_tonic_bridge(false)`][__link21] when
+[`Generator::builder`][__link20] with [`emit_tonic_bridge(false)`][__link21] when
 implementing the generated REST trait directly. See the [complete build
 script][__link22], [generated includes][__link23], and [tonic handler][__link24] for versions that compile.
 
@@ -196,35 +195,34 @@ bridges. [`generate_service.rs`][__link26] demonstrates the lower-level manual
 `HttpRule` API; annotation-driven generation is shown in the [complete build
 script][__link27].
 
+See the [design guide][__link28] for descriptor-based request mapping and OpenAPI
+output, and the [implementation guide][__link29] for traversal and merge order.
+
 ## Limitations
 
 The crate supports unary and server-streaming RPCs only. Client-streaming
 and bidirectional RPCs have no `google.api.http` mapping and are rejected by
-[`build`][__link28].
+[`build`][__link30].
 
 Requests are buffered and parsed as JSON, so there is no incremental request
 body path and binary payloads must fit JSON-friendly encoding.
 
-Query parameter field paths are limited to 64 levels of nesting. A dotted
-key such as `?a.b.c=1` builds one level per segment, so a path deeper than
-the limit is rejected as an invalid request rather than decoded, truncated,
-or allowed to exhaust the stack. The limit is fixed and not configurable: it
-bounds the recursion an untrusted request can drive, and a bound a caller
-could raise would not bound anything. It stays far above the nesting any
-real proto message uses.
-Query inputs also have a fixed aggregate pair and byte budget.
+Generated routes limit queries to 128 non-empty pairs, 4,096 raw name bytes
+in total, 16 KiB of raw query text, and 64 levels per field path. These
+[query limits][__link31] are independent of the
+configurable request-body limit.
 
 ## Cargo features
 
-* `serving` (default): [`serve_http`][__link29], [`serve_http_fn`][__link30], and [`RestBody`][__link31].
-* `tower`: [`RestService`][__link32] as a [`tower_service::Service`][__link33].
-* `layered`: [`RestService`][__link34] as a [`layered::Service`][__link35].
-* `axum`: `IntoResponse` for [`HttpResponse`][__link36], [`StreamingResponse`][__link37], and [`TranscodeResponse`][__link38].
+* `serving` (default): [`serve_http`][__link32], [`serve_http_fn`][__link33], and [`RestBody`][__link34].
+* `tower`: [`RestService`][__link35] as a [`tower_service::Service`][__link36].
+* `layered`: [`RestService`][__link37] as a [`layered::Service`][__link38].
+* `axum`: `IntoResponse` for [`HttpResponse`][__link39], [`StreamingResponse`][__link40], and [`TranscodeResponse`][__link41].
 * `build`: the build-time code generator module.
 * `build-openapi`: `build` plus OpenAPI 3.1 document generation.
 
 `tower` and `layered` imply `serving`. The `axum` feature only adds
-`IntoResponse`; enable `tower` as well to mount [`RestService`][__link39]
+`IntoResponse`; enable `tower` as well to mount [`RestService`][__link42]
 as an Axum fallback service.
 
 
@@ -233,9 +231,9 @@ as an Axum fallback service.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_grpc">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbqNnW3XQuwlwbfc-EP_pFWPMb7cz_Wff7d6UbcV_hslJKE65hZIGCbnJlc3Rfb3Zlcl9ncnBjZTAuMy41
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbYGAhuM5tWLwbJtvQe8HctDAbp6svorLlWTYb9Em5DdLiLQNhZIGCbnJlc3Rfb3Zlcl9ncnBjZTAuMy41
  [__link0]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=handling::Status
- [__link1]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
+ [__link1]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html#method.new
  [__link10]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=transcoding::Transcode::try_transcode
  [__link11]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=transcoding::HttpResponse
  [__link12]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=transcoding::StreamingResponse
@@ -255,20 +253,23 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link25]: https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_grpc_examples#examples
  [__link26]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc/examples/generate_service.rs
  [__link27]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/build.rs
- [__link28]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/
- [__link29]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http.html
+ [__link28]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc/docs/design.md
+ [__link29]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc/docs/implementation.md
  [__link3]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
- [__link30]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http_fn.html
- [__link31]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestBody.html
- [__link32]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
- [__link33]: https://docs.rs/tower-service/latest/tower_service/trait.Service.html
- [__link34]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
- [__link35]: https://docs.rs/layered/latest/layered/trait.Service.html
- [__link36]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=transcoding::HttpResponse
- [__link37]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=transcoding::StreamingResponse
- [__link38]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=transcoding::TranscodeResponse
- [__link39]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
+ [__link30]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/build/
+ [__link31]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/transcoding/index.html#request-size-policy
+ [__link32]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http.html
+ [__link33]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http_fn.html
+ [__link34]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestBody.html
+ [__link35]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
+ [__link36]: https://docs.rs/tower-service/latest/tower_service/trait.Service.html
+ [__link37]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
+ [__link38]: https://docs.rs/layered/latest/layered/trait.Service.html
+ [__link39]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=transcoding::HttpResponse
  [__link4]: https://docs.rs/layered/latest/layered/trait.Service.html
+ [__link40]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=transcoding::StreamingResponse
+ [__link41]: https://docs.rs/rest_over_grpc/0.3.5/rest_over_grpc/?search=transcoding::TranscodeResponse
+ [__link42]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
  [__link5]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/struct.RestService.html
  [__link6]: https://docs.rs/axum-core/latest/axum_core/response/trait.IntoResponse.html
  [__link7]: https://docs.rs/rest_over_grpc/latest/rest_over_grpc/serving/fn.serve_http.html

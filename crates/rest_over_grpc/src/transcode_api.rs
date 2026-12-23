@@ -30,7 +30,9 @@ pub trait Transcode: Sync {
         body: &[u8],
     ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send;
 
-    /// Transcodes a request, returning a JSON `404` for an unmatched route.
+    /// Transcodes a request. By default, when [`try_transcode`](Self::try_transcode)
+    /// returns `None`, this returns a JSON `404`. Implementations can override
+    /// this method to provide a different fallback.
     ///
     /// The runnable [`basic_transcode` example] demonstrates both unary and
     /// streaming responses.
@@ -53,6 +55,7 @@ pub trait Transcode: Sync {
 
 /// Forwards to the wrapped transcoder, so an `Arc`-shared `Transcoder` (cloned
 /// cheaply into an adapter) still implements [`Transcode`].
+/// Forwarding both methods preserves any custom [`Transcode::transcode`] fallback.
 impl<D: Transcode + Send> Transcode for std::sync::Arc<D> {
     fn try_transcode(
         &self,

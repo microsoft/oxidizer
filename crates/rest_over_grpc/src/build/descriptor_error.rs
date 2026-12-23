@@ -43,7 +43,7 @@ enum DescriptorErrorKind {
     },
     RequestFieldConflict {
         rpc: String,
-        detail: String,
+        source: Box<dyn Error + Send + Sync>,
     },
     NoPattern {
         rpc: String,
@@ -62,7 +62,24 @@ enum DescriptorErrorKind {
         field: String,
         message: String,
     },
+    Generation(io::Error),
     Io(io::Error),
+}
+
+#[ohno::error]
+#[display("JSON name `{json_name}` of field `{field}` contains the query path separator `.`")]
+pub(super) struct DottedJsonName {
+    json_name: String,
+    field: String,
+}
+
+#[ohno::error]
+#[display("fields `{previous}` and `{field}` on request message `{message}` both accept `{name}`")]
+pub(super) struct AmbiguousFieldName {
+    previous: String,
+    field: String,
+    message: String,
+    name: String,
 }
 
 impl DescriptorError {
@@ -84,10 +101,10 @@ impl DescriptorError {
         })
     }
 
-    pub(crate) fn request_field_conflict(rpc: &str, detail: String) -> Self {
+    pub(super) fn request_field_conflict(rpc: &str, source: impl Error + Send + Sync + 'static) -> Self {
         Self::new(DescriptorErrorKind::RequestFieldConflict {
             rpc: rpc.to_owned(),
-            detail,
+            source: Box::new(source),
         })
     }
 
@@ -116,6 +133,10 @@ impl DescriptorError {
         })
     }
 
+    pub(super) fn generation(source: io::Error) -> Self {
+        Self::new(DescriptorErrorKind::Generation(source))
+    }
+
     pub(crate) fn io(source: io::Error) -> Self {
         Self::new(DescriptorErrorKind::Io(source))
     }
@@ -130,12 +151,6 @@ impl DescriptorError {
     #[must_use]
     pub fn is_malformed(&self) -> bool {
         matches!(self.kind, DescriptorErrorKind::Malformed { .. })
-    }
-
-    /// Whether a request field name conflicts with another field or the query path separator.
-    #[must_use]
-    pub fn is_request_field_conflict(&self) -> bool {
-        matches!(self.kind, DescriptorErrorKind::RequestFieldConflict { .. })
     }
 
     /// Whether an RPC's `google.api.http` annotation carried no URL pattern.
@@ -164,7 +179,8 @@ impl DescriptorError {
         matches!(self.kind, DescriptorErrorKind::UnknownField { .. })
     }
 
-    /// Whether a generated file could not be written.
+    /// Whether a generated file could not be written. Validation and rendering
+    /// failures before the first write are not I/O errors.
     #[must_use]
     pub fn is_io(&self) -> bool {
         matches!(self.kind, DescriptorErrorKind::Io(_))
@@ -180,8 +196,8 @@ impl fmt::Display for DescriptorError {
             DescriptorErrorKind::Malformed { rpc, detail } => {
                 write!(f, "RPC `{rpc}` has a malformed http annotation: {detail}")
             }
-            DescriptorErrorKind::RequestFieldConflict { rpc, detail } => {
-                write!(f, "RPC `{rpc}` has conflicting request fields: {detail}")
+            DescriptorErrorKind::RequestFieldConflict { rpc, source } => {
+                write!(f, "RPC `{rpc}` has conflicting request fields: {source}")
             }
             DescriptorErrorKind::NoPattern { rpc } => {
                 write!(f, "RPC `{rpc}` http annotation has no URL pattern")
@@ -201,6 +217,7 @@ impl fmt::Display for DescriptorError {
                     "RPC `{rpc}` http annotation `{kind}` names field `{field}`, which does not exist on message `{message}`"
                 )
             }
+            DescriptorErrorKind::Generation(source) => write!(f, "failed to generate service code: {source}"),
             DescriptorErrorKind::Io(source) => {
                 write!(f, "failed to write the generated service code: {source}")
             }
@@ -213,7 +230,8 @@ impl Error for DescriptorError {
         match &self.kind {
             DescriptorErrorKind::Decode(source) => Some(source),
             DescriptorErrorKind::Template { source, .. } => Some(source),
-            DescriptorErrorKind::Io(source) => Some(source),
+            DescriptorErrorKind::RequestFieldConflict { source, .. } => Some(source.as_ref()),
+            DescriptorErrorKind::Generation(source) | DescriptorErrorKind::Io(source) => Some(source),
             _ => None,
         }
     }
@@ -231,17 +249,15 @@ mod tests {
         let errors = [
             DescriptorError::decode(prost_reflect::DescriptorPool::decode(&[0xff][..]).unwrap_err()),
             DescriptorError::malformed("Rpc", "detail"),
-            DescriptorError::request_field_conflict("Rpc", "detail".into()),
             DescriptorError::no_pattern("Rpc"),
             DescriptorError::streaming("pkg.Svc.Rpc"),
             DescriptorError::template("Rpc", "bad", template_source),
             DescriptorError::unknown_field("Rpc", "body", "field", "pkg.Msg"),
             DescriptorError::io(io::Error::other("disk full")),
         ];
-        let predicates: [fn(&DescriptorError) -> bool; 8] = [
+        let predicates: [fn(&DescriptorError) -> bool; 7] = [
             DescriptorError::is_decode,
             DescriptorError::is_malformed,
-            DescriptorError::is_request_field_conflict,
             DescriptorError::is_missing_pattern,
             DescriptorError::is_streaming,
             DescriptorError::is_invalid_template,
