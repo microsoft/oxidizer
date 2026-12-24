@@ -8,7 +8,7 @@ use std::time::Duration;
 use enactor::{Actor, ActorSystem, Context};
 use performables::sync::channel;
 
-use crate::lifecycle::{Ack, LifecycleMessage, completion_timeout, run_lifecycle_test};
+use crate::lifecycle::{Ack, LifecycleMessage, completion_clock, completion_timeout, run_lifecycle_test};
 use crate::support::within_turns;
 
 struct OwnedShutdown {
@@ -73,10 +73,10 @@ fn completion_waits_for_owned_shutdown_after_stop_drain_and_context_stop() {
             }
             within_turns(observed).await.unwrap();
             assert!(actor.is_closed());
-            actor.wait_for_completion(cx.clock(), Duration::ZERO).await.unwrap_err();
+            actor.wait_for_completion(&completion_clock(), Duration::ZERO).await.unwrap_err();
 
             release.send(()).unwrap();
-            actor.wait_for_completion(cx.clock(), completion_timeout()).await.unwrap();
+            actor.wait_for_completion(&completion_clock(), completion_timeout()).await.unwrap();
         }
     });
 }
