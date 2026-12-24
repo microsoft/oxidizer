@@ -302,6 +302,9 @@ fn optional_simple_group_omits_empty_prefix_tokens() {
     let file = syn::parse2::<syn::File>(output).unwrap();
     let output_parameter = render_into_output_parameter(&file);
     let expressions = render_into_expressions(&file);
+
+    // This test deliberately inspects generated code to prevent redundant empty `push_str("")` writes.
+    // The `templated_uri` tests cover runtime separator semantics.
     assert!(
         !expressions.methods.iter().any(|call| {
             call.method == "push_str"
