@@ -835,7 +835,7 @@ files:
     target: test:rt_io
     test: io::external::relocation_to_a_foreign_runtime_preserves_the_original_worker_binding
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::abandoned::abandoned_remote_result_drop_is_contained
   - package: arty
     target: test:rt
@@ -2155,10 +2155,10 @@ files:
     target: lib:arty
     test: runtime::worker::blocking::worker::tests::runtime_releases_pool_even_when_a_scheduler_is_retained
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::shutdown_timer::final_timer_panic_reports_worker_failure_after_joining_blocking_work
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::shutdown_timer::worker_panic_cause_reaches_other_task
   - package: arty
     target: test:rt
@@ -2548,10 +2548,10 @@ files:
     target: lib:arty
     test: runtime::worker::blocking::worker::tests::joinable_pool_attaches_blocking_worker_identity
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::blocking_callback_block_on_rejects_before_factory_invocation
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::blocking_callback_cannot_wait_for_blocking_work
   mutants:
   - id: 1e16ba4a3c70
@@ -2720,10 +2720,10 @@ files:
     target: test:construction
     test: custom_name_is_copied
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::blocking_callback_can_poll_rejected_blocking_join_after_shutdown
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::queued_blocking_work_is_cancelled_but_running_work_finishes
   - package: arty
     target: test:rt
@@ -3019,7 +3019,7 @@ files:
 - path: crates/arty/src/runtime/worker/joiner.rs
   killers:
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::factory_disposal::queued_remote_factory_drop_panic_does_not_interrupt_shutdown
   mutants:
   - id: 553569dbe68b
@@ -3140,22 +3140,22 @@ files:
     target: lib:arty
     test: task::handle::channel::tests::cancelled_sender_publishes_error_and_completed_handle_cannot_be_repolled
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::failure_kinds_are_distinct_and_thread_safe
   - package: arty
     target: test:rt_io
     test: io::failures::driver_failure_is_attached_to_tasks_cancelled_by_shutdown
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::failure_kinds_are_distinct_and_thread_safe
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::shutdown_between_same_worker_tasks_skips_later_factory
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::policy::a_dropped_join_does_not_suppress_default_shutdown
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: spawning::spawn_at_rejects_a_worker_from_another_runtime
   mutants:
   - id: 07deb25f7bed
@@ -3212,16 +3212,16 @@ files:
     target: lib:arty
     test: task::handle::channel::tests::cancelled_sender_publishes_error_and_completed_handle_cannot_be_repolled
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::blocking_callback_cannot_wait_for_blocking_work
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::root_execution_returns_errors_and_preserves_borrowed_storage
   - package: arty
     target: test:rt
     test: relocation::spawn_anywhere_relocates_results_on_the_source_worker
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: spawning::spawn_at_rejects_a_worker_from_another_runtime
   - package: arty
     target: test:rt
@@ -3323,10 +3323,10 @@ files:
     target: lib:arty
     test: runtime::handle::tests::ignored_task_worker_drop_skips_a_later_active_task
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::external_shutdown_skips_registered_deferred_factory_after_blocked_poll
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::abandoned::abandoned_remote_result_drop_is_contained
   mutants:
   - id: 009154a62384
@@ -3433,7 +3433,7 @@ files:
     target: test:rt_macros
     test: join_failures::async_and_blocking_panics_are_join_errors
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::blocking_callback_block_on_rejects_before_factory_invocation
   - package: arty
     target: test:rt
@@ -192296,7 +192296,7 @@ generalized:
     target: lib:arty
     test: task::handle::channel::tests::panic_preserves_the_executor_shutdown_cause_before_joining
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::failure_kinds_are_distinct_and_thread_safe
   - package: arty
     target: lib:arty
@@ -192410,64 +192410,64 @@ generalized:
     target: test:rt_macros
     test: join_failures::async_and_blocking_panics_are_join_errors
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::blocking_callback_block_on_rejects_before_factory_invocation
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::blocking_callback_can_poll_rejected_blocking_join_after_shutdown
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::blocking_callback_cannot_wait_for_blocking_work
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::external_shutdown_skips_registered_deferred_factory_after_blocked_poll
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::failure_kinds_are_distinct_and_thread_safe
   - package: arty
     target: test:behavior_contracts
     test: blocking_callbacks_reject_block_on_before_factory_submission
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::queued_blocking_work_is_cancelled_but_running_work_finishes
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::root_execution_returns_errors_and_preserves_borrowed_storage
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: join_failures::shutdown_between_same_worker_tasks_skips_later_factory
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::abandoned::abandoned_remote_result_drop_is_contained
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::abandoned_payload_drop::abandoned_remote_factory_payload_drop_is_contained
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::factory_disposal::queued_remote_factory_drop_panic_does_not_interrupt_shutdown
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::join_notifications::remote_panicking_join_waker_preserves_published_panic
   - package: arty
     target: test:behavior_contracts
     test: blocking_callbacks_reject_block_on_before_factory_submission
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::payload_chain::remote_secondary_payload_drop_cannot_escape_result_disposal
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::policy::a_dropped_join_does_not_suppress_default_shutdown
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::policy::default_async_panic_preserves_the_panic_join_and_starts_shutdown
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::relocation::runtime_input_relocation_panic_is_a_join_error
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::shutdown_timer::final_timer_panic_reports_worker_failure_after_joining_blocking_work
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: panic::shutdown_timer::worker_panic_cause_reaches_other_task
   - package: arty
     target: test:rt
@@ -192545,7 +192545,7 @@ generalized:
     target: test:scoped_destruction
     test: scoped_return_waits_for_borrowed_non_send_future_destructor
   - package: arty
-    target: test:rt_macros
+    target: test:rt
     test: spawning::spawn_at_rejects_a_worker_from_another_runtime
   - package: arty
     target: test:rt_macros
@@ -192563,8 +192563,8 @@ generalized:
     target: test:rt
     test: thread_teardown::dispatcher_shutdown_rejects_direct_submissions_immediately
   - package: arty
-    target: test:time
-    test: controlled_timer_callback_submission_wakes_bound_worker
+    target: test:rt
+    test: time::controlled_timer_callback_submission_wakes_bound_worker
   - package: arty
     target: test:rt
     test: worker_wait_guards::a_remote_task_wake_is_retained_before_the_runtime_worker_parks
