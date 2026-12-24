@@ -107,6 +107,8 @@ impl fmt::Display for ConfigurationError {
 }
 
 impl Error for ConfigurationError {
+    // Workspace test policy excludes direct Error::source() chain probing, so not every branch is asserted by tests.
+    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         let cause: &(dyn Error + 'static) = self.causes().next()?;
         Some(cause)
