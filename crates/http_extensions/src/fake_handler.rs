@@ -178,6 +178,7 @@ impl FakeHandler {
     /// use http_extensions::{FakeHandler, HttpResponseBuilder};
     ///
     /// let handler = FakeHandler::from_async_fn(|_request| async move {
+    ///     // Yield once to model an async suspension point without adding wall-clock delay.
     ///     tokio::task::yield_now().await;
     ///
     ///     HttpResponseBuilder::new_fake()

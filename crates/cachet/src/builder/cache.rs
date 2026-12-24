@@ -36,14 +36,14 @@ use crate::{Cache, CacheTier};
 /// # #[cfg(not(feature = "memory"))]
 /// # fn main() {}
 /// # #[cfg(feature = "memory")]
-/// # #[tokio::main(flavor = "current_thread")]
-/// # async fn main() {
-/// let clock = Clock::new_tokio();
-/// let cache = Cache::builder::<String, i32>(clock)
-///     .memory()
-///     .ttl(Duration::from_secs(60))
-///     .build();
-/// # }
+/// #[tokio::main(flavor = "current_thread")]
+/// async fn main() {
+///     let clock = Clock::new_tokio();
+///     let cache = Cache::builder::<String, i32>(clock)
+///         .memory()
+///         .ttl(Duration::from_secs(60))
+///         .build();
+/// }
 /// ```
 #[derive(Debug)]
 pub struct CacheBuilder<K, V, CT = ()> {
@@ -87,16 +87,16 @@ impl<K, V> CacheBuilder<K, V, ()> {
     /// # #[cfg(not(feature = "memory"))]
     /// # fn main() {}
     /// # #[cfg(feature = "memory")]
-    /// # #[tokio::main(flavor = "current_thread")]
-    /// # async fn main() {
-    /// use cachet::InMemoryCache;
-    /// use tick::Clock;
+    /// #[tokio::main(flavor = "current_thread")]
+    /// async fn main() {
+    ///     use cachet::InMemoryCache;
+    ///     use tick::Clock;
     ///
-    /// let clock = Clock::new_tokio();
-    /// let cache = Cache::builder::<String, i32>(clock)
-    ///     .storage(InMemoryCache::new())
-    ///     .build();
-    /// # }
+    ///     let clock = Clock::new_tokio();
+    ///     let cache = Cache::builder::<String, i32>(clock)
+    ///         .storage(InMemoryCache::new())
+    ///         .build();
+    /// }
     /// ```
     pub fn storage<CT>(self, storage: CT) -> CacheBuilder<K, V, CT>
     where
@@ -130,11 +130,11 @@ impl<K, V> CacheBuilder<K, V, ()> {
     /// # #[cfg(not(feature = "memory"))]
     /// # fn main() {}
     /// # #[cfg(feature = "memory")]
-    /// # #[tokio::main(flavor = "current_thread")]
-    /// # async fn main() {
-    /// let clock = Clock::new_tokio();
-    /// let cache = Cache::builder::<String, i32>(clock).memory().build();
-    /// # }
+    /// #[tokio::main(flavor = "current_thread")]
+    /// async fn main() {
+    ///     let clock = Clock::new_tokio();
+    ///     let cache = Cache::builder::<String, i32>(clock).memory().build();
+    /// }
     /// ```
     #[cfg(any(test, feature = "memory"))]
     #[must_use]
@@ -168,13 +168,13 @@ impl<K, V> CacheBuilder<K, V, ()> {
     /// # #[cfg(not(feature = "memory"))]
     /// # fn main() {}
     /// # #[cfg(feature = "memory")]
-    /// # #[tokio::main(flavor = "current_thread")]
-    /// # async fn main() {
-    /// let clock = Clock::new_tokio();
-    /// let cache = Cache::builder::<String, i32>(clock)
-    ///     .memory_with(|b| b.max_capacity(1_000).with_eviction_telemetry())
-    ///     .build();
-    /// # }
+    /// #[tokio::main(flavor = "current_thread")]
+    /// async fn main() {
+    ///     let clock = Clock::new_tokio();
+    ///     let cache = Cache::builder::<String, i32>(clock)
+    ///         .memory_with(|b| b.max_capacity(1_000).with_eviction_telemetry())
+    ///         .build();
+    /// }
     /// ```
     #[cfg(any(test, feature = "memory"))]
     #[must_use]
@@ -204,38 +204,45 @@ impl<K, V> CacheBuilder<K, V, ()> {
     ///
     /// # Examples
     ///
-    /// This example uses [`Clock::new_frozen`], which requires the `test-util`
-    /// feature in addition to `service`.
-    ///
     /// ```
-    /// # fn main() {
-    /// # #[cfg(all(feature = "service", feature = "test-util"))] {
+    /// # #[cfg(feature = "service")]
     /// use std::future::ready;
     ///
+    /// # #[cfg(feature = "service")]
     /// use cachet::{Cache, CacheOperation, CacheResponse, Error};
+    /// # #[cfg(feature = "service")]
     /// use layered::Service;
+    /// # #[cfg(feature = "service")]
     /// use tick::Clock;
     ///
+    /// # #[cfg(feature = "service")]
+    /// // This lookup-only stub handles reads. A real backend handles every CacheOperation variant.
     /// struct LocalService;
     ///
+    /// # #[cfg(feature = "service")]
     /// impl Service<CacheOperation<String, i32>> for LocalService {
     ///     type Out = Result<CacheResponse<i32>, Error>;
     ///
     ///     fn execute(
     ///         &self,
-    ///         _input: CacheOperation<String, i32>,
+    ///         input: CacheOperation<String, i32>,
     ///     ) -> impl Future<Output = Self::Out> + Send {
-    ///         ready(Ok(CacheResponse::Get(None)))
+    ///         match input {
+    ///             CacheOperation::Get(_) => ready(Ok(CacheResponse::Get(None))),
+    ///             _ => ready(Err(Error::from_message("unsupported operation"))),
+    ///         }
     ///     }
     /// }
     ///
-    /// let clock = Clock::new_frozen();
-    /// let cache = Cache::builder::<String, i32>(clock)
-    ///     .service(LocalService)
-    ///     .ttl(std::time::Duration::from_secs(300))
-    ///     .build();
-    /// # }
-    /// # }
+    /// # #[cfg(not(feature = "service"))] fn main() {}
+    /// # #[cfg(feature = "service")]
+    /// #[tokio::main(flavor = "current_thread")]
+    /// async fn main() {
+    ///     let clock = Clock::new_tokio();
+    ///     let cache = Cache::builder::<String, i32>(clock)
+    ///         .service(LocalService)
+    ///         .build();
+    /// }
     /// ```
     #[cfg(any(test, feature = "service"))]
     #[must_use]

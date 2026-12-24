@@ -124,6 +124,8 @@ let app = AppState::builder()
     .logger_1(|_| Logger)
     .logger_2(|_| Logger)
     .database(|builder| {
+        // Both fields have type Logger, so no automatic AsRef<Logger> is generated.
+        // Select logger_1 by field name.
         Database::connect(
             "db://localhost",
             AppState!(select(builder) => Logger(logger_1)),
@@ -238,7 +240,7 @@ The name `fundle::bundle` comes from the “Take Your Daughter to Work Day” ep
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fundle">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb-qtD-qIgBzUbdpB_R6UBbsQbUnlmYZxIQ3gbEWcdmG_vSfBhZIGCbWZ1bmRsZV9tYWNyb3NlMC40LjQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbN9gImJNFLDsbK0_sWEJluD4bP4xyl_4UkaAbTs9mGYlNpa1hZIGCbWZ1bmRsZV9tYWNyb3NlMC40LjQ
  [__link0]: https://docs.rs/fundle_macros/0.4.4/fundle_macros/?search=bundle
  [__link1]: https://docs.rs/fundle_macros/0.4.4/fundle_macros/?search=deps
  [__link2]: https://docs.rs/fundle_macros/0.4.4/fundle_macros/?search=newtype

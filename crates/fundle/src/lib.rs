@@ -125,6 +125,8 @@
 //!     .logger_1(|_| Logger)
 //!     .logger_2(|_| Logger)
 //!     .database(|builder| {
+//!         // Both fields have type Logger, so no automatic AsRef<Logger> is generated.
+//!         // Select logger_1 by field name.
 //!         Database::connect(
 //!             "db://localhost",
 //!             AppState!(select(builder) => Logger(logger_1)),

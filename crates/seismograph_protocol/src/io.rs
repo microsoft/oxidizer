@@ -19,6 +19,7 @@
 //! use seismograph_protocol::discovery::Directory;
 //! use seismograph_protocol::io::MonitorIo;
 //!
+//! // A fresh mocked registry starts empty until a monitor registers through the same `io`.
 //! let (io, _) = MonitorIo::new_mocked();
 //! let directory = Directory::current(&io)?;
 //! for descriptor in directory.descriptors()? {

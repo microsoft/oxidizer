@@ -24,7 +24,8 @@ pub struct ClientIdentityError;
 /// ```
 /// use fetch_tls::ClientIdentity;
 ///
-/// // The API permits an empty certificate chain with a synthetic PKCS#8 key.
+/// // These synthetic inputs demonstrate PEM parsing only. Real mTLS requires a
+/// // client certificate chain and matching private key that the TLS backend validates.
 /// let cert_pem = b"";
 /// let key_pem = b"-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-----END PRIVATE KEY-----\n";
 /// let identity = ClientIdentity::from_pem(cert_pem, key_pem)?;

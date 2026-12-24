@@ -35,13 +35,13 @@ struct Inner {
 ///   fn connect() -> Result<(), IoError> {
 ///       Err(IoError::other("network unreachable"))
 ///   }
+///
 ///   fn run() -> Result<(), AppError> {
 ///       connect()?;
 ///       Ok(())
 ///   }
-///   if let Err(error) = run() {
-///       println!("{error}");
-///   }
+///
+///   # assert!(run().is_err());
 ///   # }
 ///   # }
 ///   ```
@@ -71,6 +71,7 @@ struct Inner {
 ///           .into_app_err("failed to read config")?;
 ///       Ok(())
 ///   }
+///
 ///   if let Err(error) = read_config() {
 ///       println!("{error}");
 ///   }

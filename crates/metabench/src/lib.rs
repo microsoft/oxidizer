@@ -166,6 +166,9 @@
 //! inputs with the output if their destruction should happen outside collection.
 //! Functions declared with `const fn` can also have runtime probes.
 //!
+//! Benchmarks that use these configuration types directly declare compatible
+//! `criterion` and `gungraun` dev-dependencies.
+//!
 //! # Configure Criterion
 //!
 //! Provide a Criterion factory to customize measurements or other Criterion
@@ -174,7 +177,7 @@
 //!
 //! ```
 //! # mod example {
-//! # use metabench::__private::criterion::Criterion;
+//! use criterion::Criterion;
 //! #[metabench::benchmark(MEASURE, "measure", "work")]
 //! fn measure() -> u64 {
 //!     std::hint::black_box(42)
@@ -233,7 +236,7 @@
 //!
 //! ```
 //! # mod example {
-//! # use metabench::__private::gungraun::{Dhat, LibraryBenchmarkConfig};
+//! use gungraun::LibraryBenchmarkConfig;
 //! const PARSER_GROUP: &str = "parser";
 //!
 //! fn prepare_input(size: usize) -> Vec<u8> {
@@ -276,8 +279,8 @@
 //!
 //! ```
 //! # mod example {
-//! # use metabench::__private::criterion::{BenchmarkId, Criterion};
-//! # use metabench::__private::gungraun::{Dhat, LibraryBenchmarkConfig};
+//! use criterion::{BenchmarkId, Criterion};
+//! use gungraun::{Dhat, LibraryBenchmarkConfig};
 //!
 //! #[metabench::benchmark(PARSE, "parsers", "parse")]
 //! #[bench::short("hello")]

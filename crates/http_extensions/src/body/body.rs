@@ -400,6 +400,8 @@ impl HttpBody {
     ///     let buffered = body.into_buffered().await?;
     ///
     ///     // The buffered body can be used more than once.
+    ///     let copy = buffered.try_clone();
+    ///     # assert!(copy.is_some());
     ///     Ok(())
     /// }
     /// # #[cfg(not(feature = "test-util"))] fn main() {}

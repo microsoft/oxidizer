@@ -183,7 +183,8 @@
 //! [`emit_tonic_bridge(false)`](build::GeneratorBuilder::emit_tonic_bridge) when
 //! implementing the generated REST trait directly. See the [complete build
 //! script], [generated includes], and [tonic handler] for versions that compile.
-//! The full example includes generated gRPC service code and authorization.
+//! The linked example includes generated gRPC service and bridge wiring. It uses
+//! `externally_authenticated` and assumes authorization is enforced outside the adapter.
 //!
 //! [worked example manifest]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/Cargo.toml
 //! [complete build script]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/build.rs

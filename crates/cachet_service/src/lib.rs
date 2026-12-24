@@ -24,6 +24,7 @@
 //! use cachet_tier::{CacheTier, Error};
 //! use layered::Service;
 //!
+//! // This lookup-only stub handles reads. A real backend handles every CacheOperation variant.
 //! struct LocalService;
 //!
 //! impl Service<CacheOperation<String, i32>> for LocalService {
@@ -31,17 +32,22 @@
 //!
 //!     fn execute(
 //!         &self,
-//!         _input: CacheOperation<String, i32>,
+//!         input: CacheOperation<String, i32>,
 //!     ) -> impl Future<Output = Self::Out> + Send {
-//!         ready(Ok(CacheResponse::Get(None)))
+//!         match input {
+//!             CacheOperation::Get(_) => ready(Ok(CacheResponse::Get(None))),
+//!             _ => ready(Err(Error::from_message("unsupported operation"))),
+//!         }
 //!     }
 //! }
 //!
 //! # fn main() -> Result<(), Error> {
+//! # futures::executor::block_on(async {
 //! let tier = ServiceAdapter::<String, i32, _>::new(LocalService);
-//! let value = futures::executor::block_on(tier.get(&"key".to_string()))?;
+//! let value = tier.get(&"key".to_string()).await?;
 //! assert!(value.is_none());
-//! # Ok(())
+//! # Ok::<(), Error>(())
+//! # })
 //! # }
 //! ```
 //!

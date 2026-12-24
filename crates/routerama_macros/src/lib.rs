@@ -68,15 +68,10 @@ use proc_macro::TokenStream;
 /// [`Option`]: core::option::Option
 /// [`Vec`]: std::vec::Vec
 ///
-/// The obsolete `repeated` marker is rejected because [`Vec`] alone expresses
-/// repeated parameters:
+/// The obsolete `#[query(repeated)]` attribute is rejected because [`Vec`]
+/// already expresses repeated parameters.
 ///
-/// See the [`routerama` query documentation](https://docs.rs/routerama/latest/routerama/query/)
-/// for the rejected form.
-///
-/// Borrowing through distinct query lifetimes is rejected:
-///
-/// The same page also shows why borrowed fields cannot use distinct query lifetimes.
+/// All fields that borrow from the query string must share one lifetime.
 #[proc_macro_derive(FromQuery, attributes(query, serde))]
 pub fn derive_from_query(input: TokenStream) -> TokenStream {
     routerama_build::macro_impl::derive_from_query(input.into()).into()

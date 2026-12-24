@@ -39,7 +39,7 @@ use recoverable::{Recovery, RecoveryInfo};
 ///         _key: String,
 ///         _entry: CacheEntry<i32>,
 ///     ) -> impl Future<Output = Result<InsertOutcome, Error>> + Send {
-///         ready(Ok(InsertOutcome::Accepted))
+///         ready(Ok(InsertOutcome::Rejected))
 ///     }
 ///
 ///     fn invalidate(&self, _key: &String) -> impl Future<Output = Result<(), Error>> + Send {
@@ -68,10 +68,8 @@ use recoverable::{Recovery, RecoveryInfo};
 ///
 /// let error = Error::from_source(std::io::Error::other("lookup failed"));
 ///
-/// if error.is_source::<std::io::Error>() {
-///     let source = error.source_as::<std::io::Error>();
-///     assert!(source.is_some());
-/// }
+/// assert!(error.is_source::<std::io::Error>());
+/// assert!(error.source_as::<std::io::Error>().is_some());
 /// ```
 #[derive(ohno::Error, Clone)]
 #[no_constructors]

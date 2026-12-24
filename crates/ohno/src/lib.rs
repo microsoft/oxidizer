@@ -73,6 +73,7 @@
 //!
 //! ```rust
 //! // Simple error without extra fields
+//! /// Failed to parse the input.
 //! #[ohno::error]
 //! pub struct ParseError;
 //!
@@ -355,11 +356,13 @@
 //!
 //! **Supported syntax patterns:**
 //!
+//! The remaining patterns reuse the `#[ohno::error]` `MyError` declaration.
+//!
 //! 1. **Simple string literals:**
 //!
 //! ```
-//! # #[ohno::error]
-//! # struct MyError;
+//! #[ohno::error]
+//! struct MyError;
 //! #[ohno::enrich_err("failed to process request")]
 //! fn process() -> Result<(), MyError> {
 //!     Err(MyError::caused_by(std::io::Error::other(
@@ -379,7 +382,9 @@
 //! # struct MyError;
 //! #[ohno::enrich_err("failed to read file: {path}")]
 //! fn read_file(path: &str) -> Result<String, MyError> {
-//!     Err(MyError::caused_by(std::io::Error::other(path)))
+//!     Err(MyError::caused_by(std::io::Error::other(
+//!         "permission denied",
+//!     )))
 //! }
 //!
 //! if let Err(error) = read_file("config.toml") {
@@ -397,7 +402,7 @@
 //! #[ohno::enrich_err("failed to read file: {}", path.display())]
 //! fn read_file(path: &Path) -> Result<String, MyError> {
 //!     Err(MyError::caused_by(std::io::Error::other(
-//!         path.display().to_string(),
+//!         "permission denied",
 //!     )))
 //! }
 //!

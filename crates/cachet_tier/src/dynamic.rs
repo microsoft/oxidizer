@@ -17,6 +17,9 @@ use crate::{CacheEntry, CacheTier, Error, InsertOutcome, SizeError};
 ///
 /// # Examples
 ///
+/// `MockCache` requires the `test-util` feature. Without that feature,
+/// `DynamicCache` can wrap any [`CacheTier`] implementation.
+///
 /// ```
 /// # fn main() {
 /// # #[cfg(feature = "test-util")] {

@@ -301,11 +301,12 @@ impl MockProcessor {
 
     /// Returns the single captured event, panicking if the count is not exactly 1.
     ///
-    /// This is a convenience for the common test pattern:
+    /// This replaces the common test pattern of reading all events, asserting
+    /// that exactly one exists, and indexing the returned vector:
     /// ```
     /// # use std::sync::Arc;
-    /// # use observed::{Sink, SinkId, emit};
-    /// # use observed_testing::MockProcessor;
+    /// # use observed::{Severity, Sink, SinkId, emit};
+    /// # use observed_testing::{ExpectedEvent, MockProcessor};
     /// # use observed::event;
     /// # static ID: SinkId = SinkId::new("events_test");
     /// # let processor = MockProcessor::new();
@@ -317,9 +318,9 @@ impl MockProcessor {
     /// # #[info]
     /// # struct TestEvent;
     /// # emit!(sink, TestEvent);
-    /// let events = processor.events();
-    /// assert_eq!(events.len(), 1);
-    /// let event = &events[0];
+    /// let event = processor.single_event();
+    /// let expected = ExpectedEvent::new("events.test", Severity::Info);
+    /// assert_eq!(event, expected);
     /// ```
     #[must_use]
     #[track_caller]

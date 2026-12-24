@@ -264,8 +264,15 @@
 //!     .with_target(attributes::TARGET, tracing::Level::DEBUG);
 //!
 //! // Match specific events in a Visit impl
-//! let event_value = attributes::EVENT_HIT;
-//! if event_value == attributes::EVENT_HIT { /* cache hit */ }
+//! fn is_cache_hit(field: &str, value: &str) -> bool {
+//!     field == attributes::FIELD_EVENT && value == attributes::EVENT_HIT
+//! }
+//!
+//! assert!(is_cache_hit(attributes::FIELD_EVENT, attributes::EVENT_HIT));
+//! assert!(!is_cache_hit(
+//!     attributes::FIELD_EVENT,
+//!     attributes::EVENT_MISS
+//! ));
 //! # }
 //! # }
 //! ```

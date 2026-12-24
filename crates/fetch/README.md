@@ -36,8 +36,10 @@ resilience, telemetry, and test utilities.
 performs I/O at the end of the request pipeline. Resilience, telemetry, routing, logging, and
 retries run above that handler.
 
-* Tokio works with the bundled transport. A custom transport can use another runtime and I/O
-  implementation.
+* Tokio and Arty each have a bundled transport. The Arty integration does not require
+  `fetch`’s `tokio` feature or a running Tokio compatibility runtime. Shared transport or TLS
+  dependencies can still include Tokio crates. A custom transport can support another async
+  runtime and I/O implementation.
 * A transport implements [`RequestHandler`][__link1]. It can use the bundled hyper transport, a custom
   client, or another client such as [`reqwest`][__link2].
 
@@ -53,7 +55,7 @@ custom runtimes and transports. A custom transport can use `reqwest` while the r
 
 |Feature|`fetch`|`reqwest`|
 |-------|-------|---------|
-|Runtime support|Tokio and custom runtimes|Tokio on native targets; browser implementation on `wasm32`|
+|Runtime support|Tokio, Arty, and custom runtimes|Tokio on native targets; browser implementation on `wasm32`|
 |Custom transport or I/O|Built in|Not supported|
 |TLS/HTTPS|rustls or native-tls|rustls or native-tls|
 |Resilience|Retries and circuit breaking are enabled by default; hedging is built in and optional|Built-in retries; circuit breaking and hedging require external middleware|
@@ -76,8 +78,10 @@ custom runtimes and transports. A custom transport can use `reqwest` while the r
 
 ## Getting Started
 
-The bundled transport runs on Tokio. Use a custom transport for another runtime. See the
-[`custom`][__link7] module.
+`fetch` ships bundled integrations for Tokio and Arty. Other runtimes can use a custom transport
+through the [`custom`][__link7] module.
+
+### Tokio
 
 ```rust
 use fetch::{HttpClient, HttpError};
@@ -96,13 +100,67 @@ async fn main() -> Result<(), HttpError> {
 }
 ```
 
- > 
- > **Note**: Use [`HttpClient::builder_tokio`][__link8] to add handlers or change timeouts and other
- > configuration.
+`HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool
+and disables telemetry. Production services should create application-owned dependencies with
+`TokioDeps::new` and pass them to `HttpClient::builder_tokio`.
+
+### Arty
+
+The bundled Arty transport does not require `fetch`’s `tokio` feature, a running Tokio
+runtime, or Arty’s Tokio compatibility runtime. Shared transport or TLS dependencies can
+still resolve Tokio crates, including the `native-tls` adapter. Enable the `arty` feature and
+a TLS backend described in [TLS Support](#tls-support).
+
+Add Arty as a direct application dependency, for example with `cargo add arty`. If the
+application disables Arty’s default features, it must enable Arty’s `macros` feature for the
+`#[arty::main]` attribute below. Then create a client from the task context:
+
+```rust
+use arty::task::Context;
+use fetch::HttpClient;
+use ohno::AppError;
+
+#[arty::main]
+async fn main(cx: Context) -> Result<(), AppError> {
+    let client = HttpClient::new_arty(&cx);
+    let response = client.get("https://example.com").fetch().await?;
+    println!("status: {}", response.status());
+    Ok(())
+}
+```
+
+The getting-started program uses `ohno::AppError` as its application-level error. Enable
+`ohno`’s `app-err` feature in the application dependency.
+
+`HttpClient::new_arty(&context)` is for examples and demos. It creates an instance-local memory
+pool and disables this client’s Fetch and Hyper telemetry. Its sink is also offered when the
+client first initializes Mio. The first successful initialization selects the Mio driver sink
+for the whole Arty runtime. Applications that need driver diagnostics should initialize Mio
+with their application sink before creating a demo client.
+
+Production services should provide application-owned memory and telemetry through
+`ArtyDeps::from_context`, then call `HttpClient::builder_arty`:
+
+```rust
+use arty::task::Context;
+use bytesbuf::mem::OpaqueMemory;
+use fetch::HttpClient;
+use fetch::arty::ArtyDeps;
+use observed::Sink;
+
+fn build_client(context: &Context, memory: impl Into<OpaqueMemory>, sink: Sink) -> HttpClient {
+    let deps = ArtyDeps::from_context(context, memory, sink);
+    HttpClient::builder_arty(deps).build()
+}
+```
+
+A client built on an Arty worker uses that worker’s connection-pool slots. Relocation to
+another active worker in the same Arty runtime uses the destination worker’s slots. Cloning a
+client does not move it to another worker.
 
 ## Making Requests
 
-Use methods such as [`HttpClient::get`][__link9] and [`HttpClient::post`][__link10] for common requests. Each method
+Use methods such as [`HttpClient::get`][__link8] and [`HttpClient::post`][__link9] for common requests. Each method
 returns a builder for request-specific configuration.
 
 ### GET Requests
@@ -127,8 +185,8 @@ let response = client
 
 ### Other request methods
 
-The client has methods such as [`HttpClient::put`][__link11] and [`HttpClient::delete`][__link12]. Use
-[`HttpClient::request`][__link13] for another HTTP method:
+The client has methods such as [`HttpClient::put`][__link10] and [`HttpClient::delete`][__link11]. Use
+[`HttpClient::request`][__link12] for another HTTP method:
 
 ```rust
 // Send a PATCH request.
@@ -153,11 +211,11 @@ let response = client
     .await?;
 ```
 
-These methods return [`HttpRequestBuilder`][__link14], which configures and sends the request.
+These methods return [`HttpRequestBuilder`][__link13], which configures and sends the request.
 
 ### Reuse a base URI
 
-Use [`HttpClientBuilder::base_uri`][__link15] to set one [`BaseUri`][__link16] for all requests.
+Use [`HttpClientBuilder::base_uri`][__link14] to set one [`BaseUri`][__link15] for all requests.
 
 The client base URI overrides a base URI in a request.
 
@@ -172,17 +230,17 @@ let response = client.get("/foo/bar").fetch().await?;
 
 ## Handling Responses
 
-[`HttpRequestBuilder::fetch`][__link17] returns an [`HttpResponse`][__link18] with the body, status code, headers,
-and extensions. `HttpResponse` is a type alias for [`Response<HttpBody>`][__link19].
+[`HttpRequestBuilder::fetch`][__link16] returns an [`HttpResponse`][__link17] with the body, status code, headers,
+and extensions. `HttpResponse` is a type alias for [`Response<HttpBody>`][__link18].
 
 A response supports these operations:
 
-* [`HttpResponse::ensure_success`][__link20] returns an error if the status is not `2xx`.
-* [`HttpResponse::status`][__link21] returns the HTTP status.
-* [`HttpResponse::headers`][__link22] returns the response headers.
-* [`HttpResponse::into_body`][__link23] returns the response body.
-* [`HttpBody::into_text`][__link24] and [`HttpBody::into_bytes`][__link25] convert the body.
-* [`HttpBody::into_json`][__link26] converts the body when the `json` feature is enabled.
+* [`HttpResponse::ensure_success`][__link19] returns an error if the status is not `2xx`.
+* [`HttpResponse::status`][__link20] returns the HTTP status.
+* [`HttpResponse::headers`][__link21] returns the response headers.
+* [`HttpResponse::into_body`][__link22] returns the response body.
+* [`HttpBody::into_text`][__link23] and [`HttpBody::into_bytes`][__link24] convert the body.
+* [`HttpBody::into_json`][__link25] converts the body when the `json` feature is enabled.
 
 ```rust
 // Send a GET request.
@@ -207,13 +265,13 @@ println!("Response body: {}", text);
 
 These methods fetch a response and convert its body:
 
-* [`fetch_text`][__link27] returns a string.
-* [`fetch_bytes`][__link28] returns a `BytesView`.
-* [`fetch_json`][__link29] returns owned JSON and requires `json`.
-* [`fetch_json_ref`][__link30] returns zero-copy JSON and
+* [`fetch_text`][__link26] returns a string.
+* [`fetch_bytes`][__link27] returns a `BytesView`.
+* [`fetch_json`][__link28] returns owned JSON and requires `json`.
+* [`fetch_json_ref`][__link29] returns zero-copy JSON and
   requires `json`.
 
-Each method returns [`Response<T>`][__link31]. The response retains its status, headers, and extensions.
+Each method returns [`Response<T>`][__link30]. The response retains its status, headers, and extensions.
 
 ```rust
 // Return the response with a text body.
@@ -233,12 +291,12 @@ let text: String = response.ensure_success()?.into_body();
 
 ### Body-Only Shortcuts
 
-The `_body` variants call [`ensure_success`][__link32], discard the
+The `_body` variants call [`ensure_success`][__link31], discard the
 response metadata, and return the converted body.
 
-* [`fetch_text_body`][__link33] returns a `String`.
-* [`fetch_bytes_body`][__link34] returns a `BytesView`.
-* [`fetch_json_body`][__link35] returns an owned value and
+* [`fetch_text_body`][__link32] returns a `String`.
+* [`fetch_bytes_body`][__link33] returns a `BytesView`.
+* [`fetch_json_body`][__link34] returns an owned value and
   requires `json`.
 
 ```rust
@@ -252,16 +310,16 @@ println!("body: {text}");
 
 ## URL Handling
 
-The HTTP client uses [`templated_uri`][__link36] for URLs. [`Uri`][__link37] supports dynamic path segments and
+The HTTP client uses [`templated_uri`][__link35] for URLs. [`Uri`][__link36] supports dynamic path segments and
 query parameters through templates.
 
-Templates follow [RFC 6570][__link38] level 3. [`Uri`][__link39] and
+Templates follow [RFC 6570][__link37] level 3. [`Uri`][__link38] and
 string types also support URLs without typed templates. Such a request has no URL template.
 
 The request telemetry records the URL template as `url.template`. A request without a URL
 template records `unknown`.
 
-This example creates a [`Uri`][__link40] with a templated path:
+This example creates a [`Uri`][__link39] with a templated path:
 
 ```rust
 use templated_uri::{BaseUri, EscapedString, PathAndQueryTemplate, Uri, templated};
@@ -290,7 +348,7 @@ client
 ### Classification in URLs
 
 `templated_uri` uses `data_privacy` to classify URL paths and queries. The `classified` attribute
-lets a [`PathAndQueryTemplate`][__link41] use classified
+lets a [`PathAndQueryTemplate`][__link40] use classified
 `data_privacy` types.
 
 ```rust
@@ -309,13 +367,13 @@ struct UserPath {
 
 The `json` feature supports these operations:
 
-* [`HttpRequestBuilder::json`][__link42] serializes a Rust type as JSON.
-* [`HttpRequestBuilder::fetch_json`][__link43] deserializes into an
+* [`HttpRequestBuilder::json`][__link41] serializes a Rust type as JSON.
+* [`HttpRequestBuilder::fetch_json`][__link42] deserializes into an
   owned Rust type. The value can outlive the response. It can cross thread boundaries if its
   type implements `Send`.
-* [`HttpRequestBuilder::fetch_json_ref`][__link44] returns
-  [`Json<T>`][__link45]. It can borrow strings and byte arrays from the response buffer.
-* [`HttpBody::into_json`][__link46] converts a response body into JSON.
+* [`HttpRequestBuilder::fetch_json_ref`][__link43] returns
+  [`Json<T>`][__link44]. It can borrow strings and byte arrays from the response buffer.
+* [`HttpBody::into_json`][__link45] converts a response body into JSON.
 
 ### Owned JSON with `fetch_json`
 
@@ -351,12 +409,12 @@ println!("Person retrieved, name: {}", person.name);
 
 ```
 
-[`fetch_json_body`][__link47] fetches the response, requires a
+[`fetch_json_body`][__link46] fetches the response, requires a
 successful status, and returns the owned value.
 
 ### Zero-Copy JSON with `fetch_json_ref`
 
-Pair `fetch_json_ref` with borrowed string fields such as `Cow<'a, str>`. [`Json<T>`][__link48]
+Pair `fetch_json_ref` with borrowed string fields such as `Cow<'a, str>`. [`Json<T>`][__link47]
 borrows from the response buffer. Prefer `Cow<'a, str>` over `&'a str`. `Cow` uses an owned value
 when an escaped JSON string cannot be borrowed.
 
@@ -400,7 +458,7 @@ buffer.
 
 ## Request Pipeline
 
-Each request passes through a sequence of [`RequestHandler`][__link49] implementations.
+Each request passes through a sequence of [`RequestHandler`][__link48] implementations.
 
 A handler can:
 
@@ -409,10 +467,10 @@ A handler can:
 * Process the response from the next handler.
 * Add logging, metrics, or other shared behavior.
 
-The transport handler is the final [`RequestHandler`][__link50]. It performs I/O and returns a response.
+The transport handler is the final [`RequestHandler`][__link49]. It performs I/O and returns a response.
 `fetch` supplies the resilience, telemetry, routing, and logging layers above it. The transport
 can use the bundled hyper implementation, custom runtime and I/O code, or another client such
-as [`reqwest`][__link51]. See [`custom`][__link52] and [`custom::create_builder`][__link53] for a
+as [`reqwest`][__link50]. See [`custom`][__link51] and [`custom::create_builder`][__link52] for a
 custom transport.
 
 ### Built-in Pipeline Types
@@ -424,17 +482,17 @@ The client supports three pipeline types:
 The standard pipeline is the default. The outermost handler processes the request first and the
 response last.
 
-See [`StandardRequestPipeline`][__link54] and
-[`HttpClientBuilder::standard_pipeline`][__link55].
+See [`StandardRequestPipeline`][__link53] and
+[`HttpClientBuilder::standard_pipeline`][__link54].
 
 #### Custom Pipeline
 
 A custom pipeline contains the handlers that its factory returns. See
-[`HttpClientBuilder::custom_pipeline`][__link56].
+[`HttpClientBuilder::custom_pipeline`][__link55].
 
 #### Minimal Pipeline
 
-The minimal pipeline contains only [`Dispatch`][__link57]. `Dispatch` passes
+The minimal pipeline contains only [`Dispatch`][__link56]. `Dispatch` passes
 each request to the transport.
 
 ```rust
@@ -449,7 +507,7 @@ Use this pipeline when another component supplies all middleware.
 
 ### Creating Custom Handlers
 
-See [`RequestHandler`][__link58] to implement request or response processing.
+See [`RequestHandler`][__link57] to implement request or response processing.
 
 ## Testing with the HTTP Client
 
@@ -463,7 +521,7 @@ A fake client can:
 * Reproduce cases that are difficult to produce with a service.
 
 `HttpClient::new_fake` creates a client from predefined responses or a
-[`FakeHandler`][__link59]:
+[`FakeHandler`][__link58]:
 
 ```rust
 
@@ -499,15 +557,15 @@ let client = HttpClient::new_fake(fake_handler);
 
 ## Memory management with `BytesView`
 
-`fetch` uses [`BytesView`][__link60] for request and response bodies. It provides:
+`fetch` uses [`BytesView`][__link59] for request and response bodies. It provides:
 
 * Memory pooling.
 * Reduced copying.
 * A single view over multiple chunks.
 * Zero-copy operations when the data layout permits them.
-* Compatibility with the [`bytes`][__link61] crate.
+* Compatibility with the [`bytes`][__link60] crate.
 
-[`BytesView`][__link62] implements [`Buf`][__link63]. Use [`BytesBuf`][__link64], which implements [`BufMut`][__link65], to build a
+[`BytesView`][__link61] implements [`Buf`][__link62]. Use [`BytesBuf`][__link63], which implements [`BufMut`][__link64], to build a
 mutable body.
 
 ```rust
@@ -528,17 +586,10 @@ This representation reduces memory use and copies for large bodies.
 
 ## Performance
 
-Reuse clients, parse repeated URIs once, and keep binary data in [`BytesView`][__link66]:
+Reuse clients, parse repeated URIs once, and keep binary data in [`BytesView`][__link65]:
 
 ```rust
-// Create one client and reuse it.
-let response = HttpResponseBuilder::new_fake()
-    .bytes(bytesbuf::BytesView::copied_from_slice(
-        b"binary data",
-        &fetch::HttpBodyBuilder::new_fake(),
-    ))
-    .build()?;
-let client = HttpClient::new_fake(response);
+// Reuse the shared client configured once as in Getting Started.
 
 // Parse repeated URIs once.
 let users_uri: Uri = "https://api.example.com/users".parse()?;
@@ -549,20 +600,20 @@ let bytes = client.get(users_uri.clone()).fetch_bytes_body().await?;
 process_binary_data(bytes);
 ```
 
-Creating an [`HttpClient`][__link67] sets up connection pools and security configuration. Create one client
-and share it across tasks. Parse repeated [`Uri`][__link68] values once. Converting [`BytesView`][__link69] to
-`String` allocates and copies data, so keep binary or large bodies in [`BytesView`][__link70] when possible.
+Creating an [`HttpClient`][__link66] sets up connection pools and security configuration. Create one client
+and share it across tasks. Parse repeated [`Uri`][__link67] values once. Converting [`BytesView`][__link68] to
+`String` allocates and copies data, so keep binary or large bodies in [`BytesView`][__link69] when possible.
 
 ## Integration with the HTTP Ecosystem
 
-`fetch` uses types from [`http`][__link71] and extensions from [`http_extensions`][__link72]. It re-exports common
+`fetch` uses types from [`http`][__link70] and extensions from [`http_extensions`][__link71]. It re-exports common
 types from both crates.
 
 ## Resilience
 
-The [`seatbelt`][__link73] crate provides the built-in resilience layers.
+The [`seatbelt`][__link72] crate provides the built-in resilience layers.
 
-Client handlers and seatbelt middleware implement [`Service`][__link74], so the
+Client handlers and seatbelt middleware implement [`Service`][__link73], so the
 pipeline can combine them without an adapter.
 
 The available patterns include:
@@ -571,26 +622,26 @@ The available patterns include:
 * Timeouts.
 * Circuit breakers.
 
-The [standard pipeline][__link75] configures these patterns by
+The [standard pipeline][__link74] configures these patterns by
 default.
 
 ## TLS Support
 
 The client supports two TLS backends:
 
-* `rustls` is the default. It uses [`rustls`][__link76] with the
-  [`aws-lc-rs`][__link77] crypto provider. The `tls` feature enables it.
+* `rustls` is the default. It uses [`rustls`][__link75] with the
+  [`aws-lc-rs`][__link76] crypto provider. The `tls` feature enables it.
 * `native-tls` uses `SChannel` on Windows, Security Framework on `macOS`, and `OpenSSL` on
   Linux. It is selected when `native-tls` is enabled without `rustls`.
 
-With `rustls`, [`rustls-platform-verifier`][__link78] uses the
+With `rustls`, [`rustls-platform-verifier`][__link77] uses the
 platform trust store. It:
 
 * Validates certificates against the operating system root `CAs`.
 * Validates host names and certificate expiration.
 * Applies TLS security policies.
 
-The default client applies the selected TLS backend:
+Both bundled runtime integrations support each TLS backend:
 
 ```rust
 use fetch::HttpClient;
@@ -606,27 +657,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Enable `tls` and `tokio` to use the default rustls transport:
+Enable `tls` to use rustls with Tokio:
 
 ```toml
 fetch = { version = "*", features = ["tls", "tokio"] }
 ```
 
-Enable `native-tls` and `tokio` to use native TLS:
+Or use rustls with Arty:
+
+```toml
+fetch = { version = "*", features = ["tls", "arty"] }
+```
+
+This Arty configuration still resolves a direct Arty application dependency but requires
+neither a running Tokio runtime nor Arty’s Tokio compatibility runtime. Shared dependencies
+can still include Tokio crates.
+
+Enable `native-tls` to use native TLS with Tokio:
 
 ```toml
 fetch = { version = "*", features = ["native-tls", "tokio"] }
 ```
 
-If both backends are enabled, use
-[`TlsOptions::builder_rustls()`][__link79] or
-`TlsOptions::builder_native_tls()` to select a backend for each client.
+Or use native TLS with Arty:
+
+```toml
+fetch = { version = "*", features = ["native-tls", "arty"] }
+```
+
+The native-TLS adapter can resolve Tokio crates without requiring a running Tokio runtime or
+Arty’s Tokio compatibility runtime.
+
+If both TLS backends are enabled, rustls is the default. To select a backend for one client, use
+`TlsOptions::builder_rustls()` when the `rustls` feature is enabled or
+`TlsOptions::builder_native_tls()` when the `native-tls` feature is enabled.
 
 ## Automatic Response Decompression
 
 Automatic response decompression is off by default. Enable the required `compression-*`
 features, or enable `compression-all`. Then select the formats through
-[`DecompressionOptions`][__link80]:
+[`DecompressionOptions`][__link78]:
 
 ```rust
 let client = builder.decompression(&[DecompressionFormat::Gzip]).build();
@@ -637,7 +707,7 @@ client returns a response that uses a selected format, it removes `Content-Encod
 `Content-Length`. It decodes the body lazily as the caller reads it. If the response uses a
 format that was not selected, the client returns it without changes.
 
-[`DecompressionFormat::ALL`][__link81] asks for everything the build can
+[`DecompressionFormat::ALL`][__link79] asks for everything the build can
 decompress.
 
 A malformed body fails when code reads it, not when the response arrives. This failure does not
@@ -645,17 +715,17 @@ trigger a retry. The client uses the `http_compression` defaults. The decompress
 is 64 MiB. Each decompression stage accepts at most 1,024 concatenated streams. `fetch` does not
 override these defaults.
 
-[`DecompressionOptions`][__link82] sets limits for decompressed output and
+[`DecompressionOptions`][__link80] sets limits for decompressed output and
 compressed streams. Pass `None` to
-[`max_output_len`][__link83] to remove the output limit.
+[`max_output_len`][__link81] to remove the output limit.
 The limits also apply to streamed bodies. Exceeding a limit returns the
 `compression_limit_exceeded` error label.
 
-[`response_body_options`][__link84] separately limits memory
+[`response_body_options`][__link82] separately limits memory
 used to buffer a body. Its default limit is 2 GiB.
 
 For server-side compression and decompression, use the
-[`http_compression`][__link85] crate directly.
+[`http_compression`][__link83] crate directly.
 
 ## Features
 
@@ -670,6 +740,12 @@ fetch = { version = "*", features = ["json", "tokio", "tls", "compression-gzip"]
   `tls` alias to provide `HttpClient::builder_tokio`,
   `HttpClient::builder_tokio_with_options`, and related APIs. The bundled transport requires a
   TLS feature even when the client permits HTTP.
+
+* `arty` enables the Arty runtime integration. It requires no running Tokio runtime or Arty
+  Tokio compatibility runtime, but shared transport or TLS dependencies can still include
+  Tokio crates. Combining `arty` with a TLS backend exposes `HttpClient::builder_arty`,
+  `HttpClient::new_arty`, and the `arty` module. The bundled transport requires a TLS backend
+  even when the client permits plain HTTP.
 
 * `json` enables JSON serialization and deserialization. It provides methods such as
   `HttpRequestBuilder::json` and `HttpRequestBuilder::fetch_json`.
@@ -689,29 +765,29 @@ The `compression-*` features select formats for
 [automatic response decompression](#automatic-response-decompression). They are off by default.
 A build without them links no compression implementation. Enabling a feature makes its format
 available. The client does not decompress a response until
-[`DecompressionOptions::formats`][__link86]
+[`DecompressionOptions::formats`][__link84]
 selects it and the client applies the options with
-[`decompression`][__link87].
+[`decompression`][__link85].
 
 * `compression-gzip` links `gzip` compression (RFC 1952) and adds
-  [`DecompressionFormat::Gzip`][__link88]. The legacy `x-gzip` token also
+  [`DecompressionFormat::Gzip`][__link86]. The legacy `x-gzip` token also
   selects it.
 
 * `compression-deflate` links `deflate` compression and adds
-  [`DecompressionFormat::Deflate`][__link89]. Despite the token, the HTTP
+  [`DecompressionFormat::Deflate`][__link87]. Despite the token, the HTTP
   `deflate` format is zlib-wrapped DEFLATE (RFC 1950), not raw DEFLATE (RFC 1951).
 
 * `compression-brotli` links Brotli compression (`br`, RFC 7932) and adds
-  [`DecompressionFormat::Brotli`][__link90].
+  [`DecompressionFormat::Brotli`][__link88].
 
 * `compression-zstd` links Zstandard compression (`zstd`, RFC 8878) and adds
-  [`DecompressionFormat::Zstd`][__link91].
+  [`DecompressionFormat::Zstd`][__link89].
 
 * `compression-all` enables all four compression features. Use
-  [`DecompressionFormat::ALL`][__link92] to request decompression with all of them.
+  [`DecompressionFormat::ALL`][__link90] to request decompression with all of them.
 
  > 
- > **Note**: Enable `tokio` and `tls` for HTTPS with the bundled transport. Enable `json` for JSON APIs.
+ > **Note**: Enable `tokio` or `arty` together with `tls` (or `native-tls`) for HTTPS with a bundled transport. Enable `json` for JSON APIs.
 
 
 <hr/>
@@ -719,97 +795,95 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbvLXQAHuPQYobXTht0kTlM5kb5LPGHaClZScbmluu0I8nK9VhZIaCaGJ5dGVzYnVmZjAuMTYuMYJlZmV0Y2hmMC4yMy4xgm9odHRwX2V4dGVuc2lvbnNmMC4xNy4xgmdsYXllcmVkZjAuMy4xMoJoc2VhdGJlbHRmMC4xNC4xgm10ZW1wbGF0ZWRfdXJpZTAuOC4x
- [__link0]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient
- [__link1]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=RequestHandler
- [__link10]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient::post
- [__link11]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient::put
- [__link12]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient::delete
- [__link13]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient::request
- [__link14]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpRequestBuilder
- [__link15]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClientBuilder::base_uri
- [__link16]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=BaseUri
- [__link17]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpRequestBuilder::fetch
- [__link18]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpResponse
- [__link19]: https://docs.rs/fetch/0.23.1/fetch/?search=http::Response
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbvmyqHzGCZDYbjAxpzbqr3jEbw-yKfWVYYjcbwsWILe5qimBhZIOCZWZldGNoZjAuMjMuMoJvaHR0cF9leHRlbnNpb25zZjAuMTcuMoJtdGVtcGxhdGVkX3VyaWUwLjguMQ
+ [__link0]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient
+ [__link1]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
+ [__link10]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::put
+ [__link11]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::delete
+ [__link12]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::request
+ [__link13]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpRequestBuilder
+ [__link14]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClientBuilder::base_uri
+ [__link15]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=BaseUri
+ [__link16]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpRequestBuilder::fetch
+ [__link17]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpResponse
+ [__link18]: https://docs.rs/fetch/0.23.2/fetch/?search=http::Response
+ [__link19]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpResponse::ensure_success
  [__link2]: https://docs.rs/reqwest/
- [__link20]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpResponse::ensure_success
- [__link21]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpResponse::status
- [__link22]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpResponse::headers
- [__link23]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpResponse::into_body
- [__link24]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpBody::into_text
- [__link25]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpBody::into_bytes
- [__link26]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=HttpBody::into_json
- [__link27]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpRequestBuilder::fetch_text
- [__link28]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpRequestBuilder::fetch_bytes
- [__link29]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpRequestBuilder::fetch_json
- [__link3]: https://docs.rs/fetch/0.23.1/fetch/custom/index.html
- [__link30]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpRequestBuilder::fetch_json_ref
- [__link31]: https://docs.rs/fetch/0.23.1/fetch/?search=http::Response
- [__link32]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpResponse::ensure_success
- [__link33]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpRequestBuilder::fetch_text_body
- [__link34]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpRequestBuilder::fetch_bytes_body
- [__link35]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpRequestBuilder::fetch_json_body
- [__link36]: https://crates.io/crates/templated_uri/0.8.1
- [__link37]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
- [__link38]: https://datatracker.ietf.org/doc/html/rfc6570
+ [__link20]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpResponse::status
+ [__link21]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpResponse::headers
+ [__link22]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpResponse::into_body
+ [__link23]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpBody::into_text
+ [__link24]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpBody::into_bytes
+ [__link25]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpBody::into_json
+ [__link26]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_text
+ [__link27]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_bytes
+ [__link28]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json
+ [__link29]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json_ref
+ [__link3]: https://docs.rs/fetch/0.23.2/fetch/custom/index.html
+ [__link30]: https://docs.rs/fetch/0.23.2/fetch/?search=http::Response
+ [__link31]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpResponse::ensure_success
+ [__link32]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_text_body
+ [__link33]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_bytes_body
+ [__link34]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json_body
+ [__link35]: https://docs.rs/templated_uri/latest/templated_uri/
+ [__link36]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
+ [__link37]: https://datatracker.ietf.org/doc/html/rfc6570
+ [__link38]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
  [__link39]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
- [__link4]: https://docs.rs/fetch/0.23.1/fetch/?search=custom::create_builder
- [__link40]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
- [__link41]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=PathAndQueryTemplate
- [__link42]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpRequestBuilder::json
- [__link43]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpRequestBuilder::fetch_json
- [__link44]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpRequestBuilder::fetch_json_ref
- [__link45]: https://docs.rs/fetch/0.23.1/fetch/?search=Json
- [__link46]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpBody::into_json
- [__link47]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpRequestBuilder::fetch_json_body
- [__link48]: https://docs.rs/fetch/0.23.1/fetch/?search=Json
- [__link49]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=RequestHandler
+ [__link4]: https://docs.rs/fetch/0.23.2/fetch/?search=custom::create_builder
+ [__link40]: https://docs.rs/templated_uri/latest/templated_uri/trait.PathAndQueryTemplate.html
+ [__link41]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::json
+ [__link42]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json
+ [__link43]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json_ref
+ [__link44]: https://docs.rs/fetch/0.23.2/fetch/?search=Json
+ [__link45]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpBody::into_json
+ [__link46]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json_body
+ [__link47]: https://docs.rs/fetch/0.23.2/fetch/?search=Json
+ [__link48]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
+ [__link49]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
  [__link5]: https://docs.rs/reqwest/
- [__link50]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=RequestHandler
- [__link51]: https://docs.rs/reqwest/
- [__link52]: https://docs.rs/fetch/0.23.1/fetch/custom/index.html
- [__link53]: https://docs.rs/fetch/0.23.1/fetch/?search=custom::create_builder
- [__link54]: https://docs.rs/fetch/0.23.1/fetch/?search=pipeline::StandardRequestPipeline
- [__link55]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClientBuilder::standard_pipeline
- [__link56]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClientBuilder::custom_pipeline
- [__link57]: https://docs.rs/fetch/0.23.1/fetch/?search=handlers::Dispatch
- [__link58]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=RequestHandler
- [__link59]: https://docs.rs/fetch/0.23.1/fetch/?search=fake::FakeHandler
+ [__link50]: https://docs.rs/reqwest/
+ [__link51]: https://docs.rs/fetch/0.23.2/fetch/custom/index.html
+ [__link52]: https://docs.rs/fetch/0.23.2/fetch/?search=custom::create_builder
+ [__link53]: https://docs.rs/fetch/0.23.2/fetch/?search=pipeline::StandardRequestPipeline
+ [__link54]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClientBuilder::standard_pipeline
+ [__link55]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClientBuilder::custom_pipeline
+ [__link56]: https://docs.rs/fetch/0.23.2/fetch/?search=handlers::Dispatch
+ [__link57]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
+ [__link58]: https://docs.rs/fetch/0.23.2/fetch/?search=fake::FakeHandler
+ [__link59]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
  [__link6]: https://docs.rs/hyper/
- [__link60]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link61]: https://docs.rs/bytes
- [__link62]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link63]: https://docs.rs/bytes/latest/bytes/trait.Buf.html
- [__link64]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
- [__link65]: https://docs.rs/bytes/latest/bytes/trait.BufMut.html
- [__link66]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link67]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient
- [__link68]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
- [__link69]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link7]: https://docs.rs/fetch/0.23.1/fetch/custom/index.html
- [__link70]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link71]: https://docs.rs/fetch/0.23.1/fetch/http/index.html
- [__link72]: https://crates.io/crates/http_extensions/0.17.1
- [__link73]: https://crates.io/crates/seatbelt/0.14.1
- [__link74]: https://docs.rs/layered/0.3.12/layered/?search=Service
- [__link75]: https://docs.rs/fetch/0.23.1/fetch/?search=pipeline::StandardRequestPipeline
- [__link76]: https://docs.rs/rustls
- [__link77]: https://docs.rs/aws-lc-rs
- [__link78]: https://docs.rs/rustls-platform-verifier
- [__link79]: https://docs.rs/fetch/0.23.1/fetch/?search=tls::TlsOptions::builder_rustls
- [__link8]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient::builder_tokio
- [__link80]: https://docs.rs/fetch/0.23.1/fetch/?search=options::DecompressionOptions
- [__link81]: https://docs.rs/fetch/0.23.1/fetch/?search=options::DecompressionFormat::ALL
- [__link82]: https://docs.rs/fetch/0.23.1/fetch/?search=options::DecompressionOptions
- [__link83]: https://docs.rs/fetch/0.23.1/fetch/?search=options::DecompressionOptions::max_output_len
- [__link84]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClientBuilder::response_body_options
- [__link85]: https://docs.rs/http_compression
- [__link86]: https://docs.rs/fetch/0.23.1/fetch/?search=options::DecompressionOptions::formats
- [__link87]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClientBuilder::decompression
- [__link88]: https://docs.rs/fetch/0.23.1/fetch/?search=options::DecompressionFormat
- [__link89]: https://docs.rs/fetch/0.23.1/fetch/?search=options::DecompressionFormat
- [__link9]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient::get
- [__link90]: https://docs.rs/fetch/0.23.1/fetch/?search=options::DecompressionFormat
- [__link91]: https://docs.rs/fetch/0.23.1/fetch/?search=options::DecompressionFormat
- [__link92]: https://docs.rs/fetch/0.23.1/fetch/?search=options::DecompressionFormat::ALL
+ [__link60]: https://docs.rs/bytes
+ [__link61]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
+ [__link62]: https://docs.rs/bytes/latest/bytes/trait.Buf.html
+ [__link63]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesBuf.html
+ [__link64]: https://docs.rs/bytes/latest/bytes/trait.BufMut.html
+ [__link65]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
+ [__link66]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient
+ [__link67]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
+ [__link68]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
+ [__link69]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
+ [__link7]: https://docs.rs/fetch/0.23.2/fetch/custom/index.html
+ [__link70]: https://docs.rs/fetch/0.23.2/fetch/http/index.html
+ [__link71]: https://docs.rs/http_extensions/latest/http_extensions/
+ [__link72]: https://docs.rs/seatbelt/latest/seatbelt/
+ [__link73]: https://docs.rs/layered/latest/layered/trait.Service.html
+ [__link74]: https://docs.rs/fetch/0.23.2/fetch/?search=pipeline::StandardRequestPipeline
+ [__link75]: https://docs.rs/rustls
+ [__link76]: https://docs.rs/aws-lc-rs
+ [__link77]: https://docs.rs/rustls-platform-verifier
+ [__link78]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionOptions
+ [__link79]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat::ALL
+ [__link8]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::get
+ [__link80]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionOptions
+ [__link81]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionOptions::max_output_len
+ [__link82]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClientBuilder::response_body_options
+ [__link83]: https://docs.rs/http_compression
+ [__link84]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionOptions::formats
+ [__link85]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClientBuilder::decompression
+ [__link86]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat
+ [__link87]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat
+ [__link88]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat
+ [__link89]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat
+ [__link9]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::post
+ [__link90]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat::ALL

@@ -117,25 +117,15 @@
 //! # fn main() {
 //! # #[cfg(feature = "derive")] {
 //! use thread_aware::ThreadAware;
-//! # #[derive(Debug, Clone)]
-//! # struct Scratch;
-//! # impl ThreadAware for Scratch {
-//! #     fn relocate(
-//! #         &mut self,
-//! #         _source: Option<&thread_aware::Thread>,
-//! #         _destination: &thread_aware::Thread,
-//! #     ) {}
-//! # }
-//! # #[derive(Debug, Clone)]
-//! # struct Dictionary;
-//! # impl ThreadAware for Dictionary {
-//! #     fn relocate(
-//! #         &mut self,
-//! #         _source: Option<&thread_aware::Thread>,
-//! #         _destination: &thread_aware::Thread,
-//! #     ) {}
-//! # }
 //!
+//! #[derive(Debug, Clone, ThreadAware)]
+//! struct Scratch;
+//!
+//! #[derive(Debug, Clone, ThreadAware)]
+//! struct Dictionary;
+//!
+//! // The derive forwards relocation to both fields so they can adapt to the
+//! // destination worker's memory.
 //! #[derive(Debug, Clone, ThreadAware)]
 //! struct Encoder {
 //!     scratch: Scratch,

@@ -35,6 +35,7 @@ use cachet_service::{CacheOperation, CacheResponse, ServiceAdapter};
 use cachet_tier::{CacheTier, Error};
 use layered::Service;
 
+// This lookup-only stub handles reads. A real backend handles every CacheOperation variant.
 struct LocalService;
 
 impl Service<CacheOperation<String, i32>> for LocalService {
@@ -42,14 +43,17 @@ impl Service<CacheOperation<String, i32>> for LocalService {
 
     fn execute(
         &self,
-        _input: CacheOperation<String, i32>,
+        input: CacheOperation<String, i32>,
     ) -> impl Future<Output = Self::Out> + Send {
-        ready(Ok(CacheResponse::Get(None)))
+        match input {
+            CacheOperation::Get(_) => ready(Ok(CacheResponse::Get(None))),
+            _ => ready(Err(Error::from_message("unsupported operation"))),
+        }
     }
 }
 
 let tier = ServiceAdapter::<String, i32, _>::new(LocalService);
-let value = futures::executor::block_on(tier.get(&"key".to_string()))?;
+let value = tier.get(&"key".to_string()).await?;
 assert!(value.is_none());
 ```
 
@@ -65,7 +69,7 @@ assert!(value.is_none());
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/cachet_service">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbCsAPlVjYptEbc9RytgLDAR4b0judqmGwkawbeJrr2b4J-YlhZIKCbmNhY2hldF9zZXJ2aWNlZTAuNi40gmtjYWNoZXRfdGllcmUwLjYuNA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbEKn9mlSFlMEb0v2V5GtZYb8bmhrzUogg28kbefQLn6pZZsFhZIKCbmNhY2hldF9zZXJ2aWNlZTAuNi40gmtjYWNoZXRfdGllcmUwLjYuNA
  [__link0]: https://docs.rs/cachet_service/0.6.4/cachet_service/?search=ServiceAdapter
  [__link1]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheTier
  [__link2]: https://docs.rs/cachet_service/0.6.4/cachet_service/?search=ServiceAdapter

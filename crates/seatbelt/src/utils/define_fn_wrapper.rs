@@ -14,7 +14,7 @@
 ///
 /// See the local unit tests for callable generic and non-generic wrappers.
 ///
-/// This invocation generates `ShouldRetry<Res>` with these methods:
+/// The generated wrapper provides:
 /// - `new<F>(predicate: F) -> Self` where `F: Fn(...) + Send + Sync + 'static`
 /// - `call(&self, args...) -> ReturnType` to invoke the wrapped function
 /// - `Clone` and `Debug` implementations
