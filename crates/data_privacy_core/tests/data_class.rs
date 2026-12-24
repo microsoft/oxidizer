@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![expect(missing_docs, reason = "Test code")]
+#![expect(missing_docs, reason = "integration-test crate has no user-facing API to document")]
 
 use std::collections::HashSet;
 

@@ -10,8 +10,8 @@ use quote::quote;
 use routerama_build::{Generator, Route};
 
 // Generated-code snapshots intentionally depend on implementation details to provide broad
-// coverage at a practical test cost. Generated identifiers and formatting are not public
-// API guarantees.
+// coverage at a practical test cost. Private generated identifiers and formatting are not
+// public API guarantees.
 
 fn rule(name: &str, template: &str) -> Route {
     Route::new(

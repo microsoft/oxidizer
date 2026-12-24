@@ -28,14 +28,18 @@ fn target_reflects_targeting() {
 }
 
 #[test]
-fn log_exclusion_and_metric_dimension_are_opt_in() {
+fn log_exclusion_is_opt_in() {
     let plain = EnrichmentEntry::unclassified("k", 1_i64);
     assert!(!plain.is_excluded_from_logs());
-    assert!(plain.metric_key().is_none());
 
     let excluded = EnrichmentEntry::unclassified("k", 1_i64).exclude_from_logs();
     assert!(excluded.is_excluded_from_logs());
+}
 
+#[test]
+fn metric_dimension_is_opt_in() {
+    let plain = EnrichmentEntry::unclassified("k", 1_i64);
+    assert!(plain.metric_key().is_none());
     let dimension = EnrichmentEntry::unclassified("k", 1_i64).with_metric_dimension("region");
-    assert_eq!(dimension.metric_key().expect("dimension key is set").as_str(), "region");
+    assert_eq!(dimension.metric_key().unwrap().as_str(), "region");
 }

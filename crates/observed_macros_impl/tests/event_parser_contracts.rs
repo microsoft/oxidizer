@@ -11,6 +11,7 @@ use syn::visit::Visit as _;
 /// Records `Arc::from` calls made in optional-value branches.
 struct OptionalArcCalls {
     branches: Vec<String>,
+    /// Pairs of `(enclosing Some binding, bare identifier argument if any)`; equality proves the constructor copies the bound value rather than substituting a literal.
     calls: Vec<(String, Option<String>)>,
     current_binding: Option<String>,
 }
@@ -79,7 +80,7 @@ impl<'ast> syn::visit::Visit<'ast> for OptionalArcCalls {
     }
 }
 
-/// Reports whether a call resolves to `Arc::from`.
+/// Reports whether the callee path ends in `Arc::from`.
 fn is_arc_from_call(call: &syn::ExprCall) -> bool {
     let syn::Expr::Path(path) = &*call.func else {
         return false;

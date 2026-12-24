@@ -249,7 +249,7 @@ impl BlockingFallback {
 impl CacheTier<String, i32> for BlockingFallback {
     async fn get(&self, key: &String) -> Result<Option<CacheEntry<i32>>, Error> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        let started = self.started.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let started = self.started.lock().expect("test lock is not poisoned").take();
         if let Some(started) = started {
             let _ = started.send(());
         }
@@ -282,7 +282,7 @@ impl CacheEventHandler for RefreshCompletion {
 
     fn on_operation_complete(&self, event: &CacheOperationEvent<'_>) {
         if event.operation == "cache.refresh" {
-            let completed = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+            let completed = self.0.lock().expect("test lock is not poisoned").take();
             if let Some(completed) = completed {
                 let _ = completed.send(());
             }
@@ -798,61 +798,80 @@ fn do_refresh_updates_primary_from_fallback() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
-)]
 #[test]
 fn do_refresh_deduplicates_in_flight() {
-    futures::executor::block_on(async {
-        let control = tick::ClockControl::new();
-        let clock = control.to_clock();
-        let fallback_inner = MockCache::<String, i32>::new();
-        fallback_inner.insert("key".to_string(), CacheEntry::new(99)).await.unwrap();
-        let (fallback_storage, refresh_started) = BlockingFallback::new(fallback_inner);
-        let fallback_check = fallback_storage.clone();
-        let primary = MockCache::<String, i32>::new();
-        let primary_check = primary.clone();
-        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    testing::execute_or_terminate_process(|| {
+        futures::executor::block_on(async {
+            // Drive the isolated runtime until the requested phase signals or its task exits.
+            async fn wait_for_signal(receiver: &mut oneshot::Receiver<()>, handle: &tokio::runtime::Handle, phase: &str) {
+                let mut signaled = false;
+                while !signaled && handle.metrics().num_alive_tasks() > 0 {
+                    signaled = receiver.try_recv().is_ok();
+                    if !signaled {
+                        tokio::task::yield_now().await;
+                    }
+                }
 
-        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
-        let ttr = TimeToRefresh::new(Duration::from_nanos(1), Spawner::new_tokio(runtime.handle().clone()));
-        let (completed, refresh_completed) = oneshot::channel();
+                if !signaled {
+                    receiver.try_recv().unwrap_or_else(|_| panic!("missing {phase} signal"));
+                }
+            }
 
-        let cache = Cache::builder::<String, i32>(clock.clone())
-            .storage(primary)
-            .event_handler(RefreshCompletion(Mutex::new(Some(completed))))
-            .fallback(fallback)
-            .time_to_refresh(ttr)
-            .build();
+            let control = tick::ClockControl::new();
+            let clock = control.to_clock();
+            let fallback_inner = MockCache::<String, i32>::new();
+            fallback_inner.insert("key".to_string(), CacheEntry::new(99)).await.unwrap();
+            let (fallback_storage, mut refresh_started) = BlockingFallback::new(fallback_inner);
+            let fallback_check = fallback_storage.clone();
+            let primary = MockCache::<String, i32>::new();
+            let primary_check = primary.clone();
+            let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
 
-        let key = "key".to_string();
-        let mut stale_entry = CacheEntry::new(42);
-        stale_entry.ensure_cached_at(clock.system_time());
-        primary_check.insert(key.clone(), stale_entry).await.unwrap();
-        control.advance(Duration::from_millis(5));
+            let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+            let ttr = TimeToRefresh::new(Duration::from_nanos(1), Spawner::new_tokio(runtime.handle().clone()));
+            let (completed, mut refresh_completed) = oneshot::channel();
 
-        assert_eq!(runtime.metrics().num_alive_tasks(), 0);
-        let stale = cache.get(&key).await.unwrap().unwrap();
-        assert_eq!(*stale.value(), 42);
-        assert_eq!(runtime.metrics().num_alive_tasks(), 1);
+            let cache = Cache::builder::<String, i32>(clock.clone())
+                .storage(primary)
+                .event_handler(RefreshCompletion(Mutex::new(Some(completed))))
+                .fallback(fallback)
+                .time_to_refresh(ttr)
+                .build();
 
-        let still_stale = cache.get(&key).await.unwrap().unwrap();
-        assert_eq!(*still_stale.value(), 42);
-        assert_eq!(runtime.metrics().num_alive_tasks(), 1, "the in-flight refresh must be reused");
+            let key = "key".to_string();
+            let mut stale_entry = CacheEntry::new(42);
+            stale_entry.ensure_cached_at(clock.system_time());
+            primary_check.insert(key.clone(), stale_entry).await.unwrap();
+            control.advance(Duration::from_millis(5));
 
-        runtime.block_on(async {
-            refresh_started.await.unwrap();
+            assert_eq!(runtime.metrics().num_alive_tasks(), 0);
+            let stale = cache.get(&key).await.unwrap().unwrap();
+            assert_eq!(*stale.value(), 42);
+            assert_eq!(runtime.metrics().num_alive_tasks(), 1);
+
+            let still_stale = cache.get(&key).await.unwrap().unwrap();
+            assert_eq!(*still_stale.value(), 42);
+            // Keep the dedicated runtime undriven across the initial reads so the queued
+            // task still represents one deduplicated refresh before the start signal runs.
+            assert_eq!(runtime.metrics().num_alive_tasks(), 1, "the in-flight refresh must be reused");
+
+            runtime.block_on(async {
+                wait_for_signal(&mut refresh_started, runtime.handle(), "refresh start").await;
+            });
+            assert_eq!(fallback_check.calls(), 1);
+
+            let in_flight_stale = cache.get(&key).await.unwrap().unwrap();
+            assert_eq!(*in_flight_stale.value(), 42);
+            assert_eq!(runtime.metrics().num_alive_tasks(), 1);
+
+            fallback_check.release();
+            runtime.block_on(async {
+                wait_for_signal(&mut refresh_completed, runtime.handle(), "refresh completion").await;
+            });
+            assert_eq!(runtime.metrics().num_alive_tasks(), 0);
+            assert_eq!(fallback_check.calls(), 1, "only one fallback refresh may run");
+            assert_eq!(*primary_check.get(&key).await.unwrap().unwrap().value(), 99);
         });
-        assert_eq!(fallback_check.calls(), 1);
-
-        fallback_check.release();
-        runtime.block_on(async {
-            refresh_completed.await.unwrap();
-        });
-        assert_eq!(runtime.metrics().num_alive_tasks(), 0);
-        assert_eq!(fallback_check.calls(), 1, "only one fallback refresh may run");
-        assert_eq!(*primary_check.get(&key).await.unwrap().unwrap().value(), 99);
     });
 }
 

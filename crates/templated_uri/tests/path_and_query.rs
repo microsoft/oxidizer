@@ -73,7 +73,7 @@ fn try_from_uri_with_path_succeeds() {
 }
 
 #[test]
-fn try_from_owned_uri_path_to_path_and_query() {
+fn try_from_owned_and_borrowed_paths_to_http_path_and_query() {
     let path = HttpPathAndQuery::from_static("/owned/path?query=value");
     let target_path: PathAndQuery = path.clone().into();
 

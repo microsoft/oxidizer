@@ -20,27 +20,9 @@ fn as_ref_requires_only_the_selected_field_set() {
         ),
     )
     .unwrap();
-    syn::parse2::<syn::File>(output.clone()).unwrap();
-    // The snapshot intentionally covers generated generic state wiring. Generic parameter
-    // names and formatting are implementation details, not public API guarantees.
-    insta::assert_snapshot!(render_expansion(&output));
-}
-
-#[test]
-fn builder_and_selection_preserve_other_type_states() {
-    let output = bundle(
-        quote!(),
-        quote!(
-            struct Example {
-                a: u32,
-                b: String,
-            }
-        ),
-    )
-    .unwrap();
-    syn::parse2::<syn::File>(output.clone()).unwrap();
-    // The snapshot intentionally covers how unselected type states flow through the
-    // generated builder. Generic parameter names are implementation details.
+    // The snapshot covers generic state preservation through builder and selection
+    // operations as well as `AsRef` bounds. Generic parameter names and formatting are
+    // implementation details, not public API guarantees.
     insta::assert_snapshot!(render_expansion(&output));
 }
 

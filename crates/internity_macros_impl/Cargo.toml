@@ -41,6 +41,7 @@ quote = { workspace = true }
 syn = { workspace = true, features = ["full", "derive", "printing", "parsing", "extra-traits", "proc-macro", "clone-impls"] }
 
 [dev-dependencies]
+# Required by tests/derive_contracts.rs to assert exact error token ranges via Span::byte_range.
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 syn = { workspace = true, features = ["visit"] }
 

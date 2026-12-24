@@ -35,13 +35,28 @@ fn time_sample_runs_all_iterations() {
 
 #[test]
 fn time_sample_async_receives_each_iteration_index() {
-    let mut seen = Vec::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
     _ = block_on(time_sample_async(4, |iteration| {
-        seen.push(iteration);
-        std::future::ready(())
+        events.borrow_mut().push(("started", iteration));
+        let events = Rc::clone(&events);
+        async move {
+            events.borrow_mut().push(("completed", iteration));
+        }
     }));
 
-    assert_eq!(seen, vec![0, 1, 2, 3]);
+    assert_eq!(
+        *events.borrow(),
+        [
+            ("started", 0),
+            ("completed", 0),
+            ("started", 1),
+            ("completed", 1),
+            ("started", 2),
+            ("completed", 2),
+            ("started", 3),
+            ("completed", 3),
+        ]
+    );
 }
 
 struct DropRecorder {

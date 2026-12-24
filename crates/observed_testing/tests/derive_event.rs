@@ -55,15 +55,6 @@ struct ExpectedField {
     value: Value,
 }
 
-#[test]
-fn probe_event_exposes_type_id() {
-    // Compile-time derived events carry their concrete type identity.
-    assert_eq!(
-        <ProbeEvent as Event>::DESCRIPTION.type_id(),
-        Some(std::any::TypeId::of::<ProbeEvent>()),
-    );
-}
-
 /// Helper: sort actual and expected entries by field name, then assert all four
 /// components match exactly.
 fn sort_and_compare(actual: &[CollectedField], expected: &[ExpectedField]) {
@@ -92,6 +83,15 @@ fn sort_and_compare(actual: &[CollectedField], expected: &[ExpectedField]) {
         );
         assert_eq!(a.value, e.value, "value mismatch for field `{}`", e.field_name);
     }
+}
+
+#[test]
+fn probe_event_exposes_type_id() {
+    // Compile-time derived events carry their concrete type identity.
+    assert_eq!(
+        <ProbeEvent as Event>::DESCRIPTION.type_id(),
+        Some(std::any::TypeId::of::<ProbeEvent>()),
+    );
 }
 
 #[test]

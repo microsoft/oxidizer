@@ -223,19 +223,23 @@ fn initialization_during_capture_delivers_the_live_event_once() {
     );
 
     // Capturing the value initializes the processor, so the live event takes the forwarding path.
-    emit!(
-        sink,
-        InitializingEvent {
-            value: InitializingValue {
-                init: Arc::new(PerformablesMutex::new(Some(init))),
-                mock: mock.clone(),
-            },
-            user: "alice",
-        }
-    );
+    let events = testing::execute_or_abandon(move || {
+        emit!(
+            sink,
+            InitializingEvent {
+                value: InitializingValue {
+                    init: Arc::new(PerformablesMutex::new(Some(init))),
+                    mock: mock.clone(),
+                },
+                user: "alice",
+            }
+        );
+        mock.events()
+    })
+    .unwrap();
 
     assert_eq!(
-        mock.events(),
+        events,
         [ExpectedEvent::new("delayed.init-during-capture", Severity::Info)
             .dimension("value", 42i64)
             .dimension("user", "destination")]
@@ -245,12 +249,13 @@ fn initialization_during_capture_delivers_the_live_event_once() {
 #[test]
 fn zero_capacity_drops_pre_init_events_without_blocking_flush() {
     let (processor, init) = DelayedEventProcessor::new(0, RedactionEngine::builder().build());
-    processor.flush().unwrap();
+    let processor = event_processor(processor);
     let sink = Sink::builder(SinkId::new("delayed-zero-capacity"))
-        .processors(vec![Arc::into_std_arc(event_processor(processor))])
+        .processors(vec![Arc::into_std_arc(Arc::clone(&processor))])
         .clock(tick::SimpleClock::new_frozen())
         .build();
     emit!(sink, Ping { n: 1 });
+    processor.flush().unwrap();
 
     let mock = MockProcessor::new();
     let report = init.initialize([event_processor(mock.clone())]);

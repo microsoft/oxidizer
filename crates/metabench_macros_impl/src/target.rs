@@ -760,26 +760,19 @@ mod tests {
 
     #[test]
     fn simple_and_configured_targets_expand() {
-        let simple = expand(quote!(
+        let simple_tokens = expand_tokens(quote!(
             criterion = criterion_benches,
             benchmarks = [ONE, TWO],
             allocator = std::alloc::System
         ))
         .unwrap();
+        let simple = compact(&simple_tokens);
         assert!(simple.contains("criterion=criterion_benches"));
         assert!(simple.contains("allocator=std::alloc::System"));
         assert!(simple.contains("ONE.__in_gungraun_group"));
         assert!(simple.contains("TWO.__in_gungraun_group"));
         assert!(simple.contains("ProbeGroup{benchmarks:&["));
-        let parsed: syn::File = syn::parse2(
-            expand_tokens(quote!(
-                criterion = criterion_benches,
-                benchmarks = [ONE, TWO],
-                allocator = std::alloc::System
-            ))
-            .unwrap(),
-        )
-        .unwrap();
+        let parsed: syn::File = syn::parse2(simple_tokens).unwrap();
         let groups = probe_groups(&parsed);
         assert_eq!(groups.len(), 2);
         for (group, identity) in groups.iter().zip(["ONE", "TWO"]) {

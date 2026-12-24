@@ -474,7 +474,7 @@ fn path_and_query_does_not_implement_serialize() {
 fn deserialize_braces_are_literal_static_content() {
     let paq: PathAndQuery = serde_json::from_str(r#""/users/{id}""#).unwrap();
     assert_eq!(paq.to_string().declassify_ref(), "/users/{id}");
-    assert!(paq.label().is_none(), "deserialized value must be a static path, not a template");
+    assert!(!paq.is_templated(), "deserialized value must be a static path, not a template");
 }
 
 #[test]

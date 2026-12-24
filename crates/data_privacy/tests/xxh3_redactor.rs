@@ -22,7 +22,7 @@ fn accepted_secret_lengths_produce_expected_redacted_output() {
     let data_class = DataClass::new("test_taxonomy", "test_class");
     let input = "sensitive_data";
 
-    // Cover the constructor's accepted range at its lower boundary, recommended interior, and upper boundary.
+    // Cover the constructor's accepted range at its lower boundary, a valid interior length, and upper boundary.
     for secret_len in [136, 190, 256] {
         let secret = vec![0x5a; secret_len];
         let expected = format!("{:016x}", xxh3_64_with_secret(input.as_bytes(), &secret));

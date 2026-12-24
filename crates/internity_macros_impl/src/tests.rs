@@ -50,17 +50,81 @@ fn field_uses_default(tokens: proc_macro2::TokenStream, field: &str) -> bool {
     })
 }
 
-fn field_uses_local_path(tokens: proc_macro2::TokenStream, field: &str) -> bool {
+/// Records generated local bindings without depending on their spelling.
+#[derive(Default)]
+struct LocalBindings(Vec<(String, syn::Expr)>);
+
+impl<'ast> syn::visit::Visit<'ast> for LocalBindings {
+    fn visit_local(&mut self, i: &'ast syn::Local) {
+        if let (syn::Pat::Ident(pat), Some(initializer)) = (&i.pat, &i.init) {
+            self.0.push((pat.ident.to_string(), unwrap_outer_try(&initializer.expr).clone()));
+        }
+        syn::visit::visit_local(self, i);
+    }
+}
+
+/// Removes transparent wrapper expressions from generated initializers.
+fn unwrap_outer_try(mut expression: &syn::Expr) -> &syn::Expr {
+    while let syn::Expr::Try(try_expr) = expression {
+        expression = &try_expr.expr;
+    }
+    expression
+}
+
+/// Reports whether an expression invokes the transparent deserialization seed.
+fn is_transparent_seed_call(expression: &syn::Expr, bindings: &[(String, syn::Expr)]) -> bool {
+    let expression = unwrap_outer_try(expression);
+    if let syn::Expr::Call(call) = expression
+        && let syn::Expr::Path(path) = &*call.func
+        && path.qself.is_none()
+    {
+        return path
+            .path
+            .segments
+            .iter()
+            .rev()
+            .take(2)
+            .map(|segment| segment.ident.to_string())
+            .eq(["deserialize".to_string(), "DeserializeSeed".to_string()]);
+    }
+
+    let syn::Expr::Path(path) = expression else {
+        return false;
+    };
+    if path.qself.is_some() || path.path.segments.len() != 1 {
+        return false;
+    }
+
+    bindings
+        .iter()
+        .find(|(name, _)| name == &path.path.segments[0].ident.to_string())
+        .is_some_and(|(_, initializer)| {
+            matches!(
+                unwrap_outer_try(initializer),
+                syn::Expr::Call(call)
+                    if matches!(
+                        &*call.func,
+                        syn::Expr::Path(path)
+                            if path.qself.is_none()
+                                && path.path.segments.iter().rev().take(2).map(|segment| segment.ident.to_string()).eq([
+                                    "deserialize".to_string(),
+                                    "DeserializeSeed".to_string(),
+                                ])
+                    )
+            )
+        })
+}
+
+fn field_uses_transparent_seed(tokens: proc_macro2::TokenStream, field: &str) -> bool {
     let file: syn::File = syn::parse2(tokens).unwrap();
+    let mut bindings = LocalBindings::default();
+    bindings.visit_file(&file);
     let mut fields = StructFieldValues::default();
     fields.visit_file(&file);
-    fields.0.into_iter().any(|(name, value)| {
-        name == field
-            && matches!(
-                value,
-                syn::Expr::Path(path) if path.qself.is_none() && path.path.segments.len() == 1
-            )
-    })
+    fields
+        .0
+        .into_iter()
+        .any(|(name, value)| name == field && is_transparent_seed_call(&value, &bindings.0))
 }
 
 fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
@@ -569,7 +633,6 @@ fn expands_transparent_named_structs() {
         }
     })
     .unwrap();
-    syn::parse2::<syn::File>(defaulted.clone()).unwrap();
     assert!(
         field_uses_default(defaulted, "tag"),
         "the transparent companion must be constructed from its default"
@@ -583,7 +646,6 @@ fn expands_transparent_named_structs() {
         }
     })
     .unwrap();
-    syn::parse2::<syn::File>(phantom.clone()).unwrap();
     assert!(
         field_uses_default(phantom, "marker"),
         "the transparent PhantomData field must be constructed from its default"
@@ -782,7 +844,7 @@ fn codegen_transparent_targets_the_non_skipped_field() {
     })
     .unwrap();
     assert!(
-        field_uses_local_path(output, "inner"),
+        field_uses_transparent_seed(output, "inner"),
         "transparent must deserialize the non-skipped field"
     );
 }
@@ -842,7 +904,7 @@ fn transparent_named_accepts_non_path_targets() {
         }
     })
     .unwrap();
-    assert!(field_uses_local_path(output, "inner"));
+    assert!(field_uses_transparent_seed(output, "inner"));
 }
 
 #[test]

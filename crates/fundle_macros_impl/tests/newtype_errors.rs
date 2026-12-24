@@ -4,6 +4,7 @@
 #![expect(missing_docs, reason = "Test code")]
 
 use fundle_macros_impl_testing::expand_fundle_newtype;
+use quote::quote;
 use syn::{ItemStruct, ItemUnion, parse_quote};
 
 // Expansion and diagnostic snapshots intentionally depend on generated implementation
@@ -22,6 +23,20 @@ fn empty_structs() {
     };
 
     insta::assert_snapshot!(expand_fundle_newtype!(item));
+}
+
+#[test]
+fn single_field_named_struct_is_rejected() {
+    let output = fundle_macros_impl::newtype(
+        quote!(),
+        quote!(
+            struct Foo {
+                x: String,
+            }
+        ),
+    );
+
+    let _ = output.unwrap_err();
 }
 
 #[test]
