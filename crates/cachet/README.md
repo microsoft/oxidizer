@@ -256,7 +256,10 @@ fn is_cache_hit(field: &str, value: &str) -> bool {
 }
 
 assert!(is_cache_hit(attributes::FIELD_EVENT, attributes::EVENT_HIT));
-assert!(!is_cache_hit(attributes::FIELD_EVENT, attributes::EVENT_MISS));
+assert!(!is_cache_hit(
+    attributes::FIELD_EVENT,
+    attributes::EVENT_MISS
+));
 ```
 
 See the `telemetry_subscriber` example for a complete demonstration.
@@ -286,7 +289,7 @@ See the `telemetry_accumulator` example for a DashMap-based accumulation pattern
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/cachet">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb6w8zcCUy0A8bE61i5Q-nG8wbm9EXLAWCoCoblxHJHn3RnkxhZIiCaGJ5dGVzYnVmZjAuMTYuMoJmY2FjaGV0ZjAuMjEuMYJtY2FjaGV0X21lbW9yeWYwLjExLjKCbmNhY2hldF9zZXJ2aWNlZTAuNi40gmtjYWNoZXRfdGllcmUwLjYuNIJkdGlja2YwLjExLjKCZ3RyYWNpbmdmMC4xLjQ0gml1bmlmbGlnaHRmMC4xMS4y
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb5TKuoGIevBobSO4QmBOAnD0bat9He3hN06Mbk9vqulHl4_xhZIiCaGJ5dGVzYnVmZjAuMTYuMoJmY2FjaGV0ZjAuMjEuMYJtY2FjaGV0X21lbW9yeWYwLjExLjKCbmNhY2hldF9zZXJ2aWNlZTAuNi40gmtjYWNoZXRfdGllcmUwLjYuNIJkdGlja2YwLjExLjKCZ3RyYWNpbmdmMC4xLjQ0gml1bmlmbGlnaHRmMC4xMS4y
  [__link0]: https://docs.rs/cachet/0.21.1/cachet/?search=TimeToRefresh
  [__link1]: https://crates.io/crates/uniflight/0.11.2
  [__link10]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheTier

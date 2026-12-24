@@ -378,7 +378,9 @@ if let Err(error) = process() {
 ```rust
 #[ohno::enrich_err("failed to read file: {path}")]
 fn read_file(path: &str) -> Result<String, MyError> {
-    Err(MyError::caused_by(std::io::Error::other("permission denied")))
+    Err(MyError::caused_by(std::io::Error::other(
+        "permission denied",
+    )))
 }
 
 if let Err(error) = read_file("config.toml") {
@@ -393,7 +395,9 @@ use std::path::Path;
 
 #[ohno::enrich_err("failed to read file: {}", path.display())]
 fn read_file(path: &Path) -> Result<String, MyError> {
-    Err(MyError::caused_by(std::io::Error::other("permission denied")))
+    Err(MyError::caused_by(std::io::Error::other(
+        "permission denied",
+    )))
 }
 
 if let Err(error) = read_file(Path::new("config.toml")) {
@@ -508,7 +512,7 @@ uniformly via [`Labeled::label`][__link26].
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/ohno">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb8oVERhx6F5ob0gOmWbHB1isbFxac615SETwbhVHBK66oaxVhZIKCZG9obm9lMC41LjeCa29obm9fbWFjcm9zZTAuNS43
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbhkURh6pA2MwbyZGUqknUsJUbvB-aNraq4ZobFl8nBhshv-xhZIKCZG9obm9lMC41LjeCa29obm9fbWFjcm9zZTAuNS43
  [__link0]: https://doc.rust-lang.org/stable/std/?search=fmt::Display
  [__link1]: https://doc.rust-lang.org/stable/std/?search=fmt::Debug
  [__link10]: https://doc.rust-lang.org/stable/std/macro.unreachable.html
