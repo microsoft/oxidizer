@@ -44,7 +44,7 @@ pub(super) struct ScriptedServer {
     /// Receives the request log after every scripted conversation completes.
     requests: Requests,
     /// Runs the scripted monitor endpoint.
-    worker: thread::JoinHandle<()>,
+    worker: Option<thread::JoinHandle<()>>,
     /// Signals that the client cannot start any remaining conversations.
     client_done: Arc<AtomicBool>,
 }
@@ -52,18 +52,19 @@ pub(super) struct ScriptedServer {
 impl ScriptedServer {
     /// Signals that the client cannot start more conversations, then collects
     /// the requests and joins the scripted worker.
-    pub(super) fn finish(self) -> Vec<(u64, Request)> {
+    pub(super) fn finish(mut self) -> Vec<(u64, Request)> {
         // Release publishes that the client has finished every conversation it
         // can start; the scripted accept loop acquires this before aborting.
         self.client_done.store(true, Ordering::Release);
+        let worker = self.worker.take().unwrap();
         match testing::recv_with_watchdog(&self.requests) {
             Ok(requests) => {
-                self.worker.join().unwrap();
+                worker.join().unwrap();
                 requests
             }
             // A disconnected worker has exited, so joining cannot stall and surfaces its panic.
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                self.worker.join().unwrap();
+                worker.join().unwrap();
                 panic!("scripted server exited without sending requests");
             }
             // A timed-out worker may still be stalled, so joining would defeat the watchdog.
@@ -71,6 +72,14 @@ impl ScriptedServer {
                 panic!("scripted server did not finish within the watchdog timeout");
             }
         }
+    }
+}
+
+impl Drop for ScriptedServer {
+    fn drop(&mut self) {
+        // Release publishes that the client cannot start any more
+        // conversations to the scripted accept loop that acquires this state.
+        self.client_done.store(true, Ordering::Release);
     }
 }
 
@@ -194,7 +203,7 @@ pub(super) fn serve_script(listener: Listener, conversations: Vec<Vec<(u64, Resp
     });
     ScriptedServer {
         requests: receiver,
-        worker,
+        worker: Some(worker),
         client_done,
     }
 }

@@ -882,7 +882,7 @@ mod tests {
             let handler = HyperTransportBuilder::new(
                 connector,
                 Spawner::new_tokio(None),
-                Clock::new_tokio(),
+                Clock::new_frozen(),
                 HttpBodyBuilder::new_fake(),
                 transport_options,
                 Sink::noop(),
