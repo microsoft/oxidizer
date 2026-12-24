@@ -516,12 +516,15 @@ mod tests {
 
     struct ManualTask {
         future: std::sync::Mutex<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>,
-        queue: ManualTaskQueue,
+        // A weak reference prevents a cycle when a task wakes and re-enqueues itself during teardown.
+        queue: std::sync::Weak<std::sync::Mutex<std::collections::VecDeque<std::sync::Arc<Self>>>>,
     }
 
     impl futures::task::ArcWake for ManualTask {
         fn wake_by_ref(arc_self: &std::sync::Arc<Self>) {
-            arc_self.queue.lock().unwrap().push_back(std::sync::Arc::clone(arc_self));
+            if let Some(queue) = arc_self.queue.upgrade() {
+                queue.lock().unwrap().push_back(std::sync::Arc::clone(arc_self));
+            }
         }
     }
 
@@ -529,7 +532,7 @@ mod tests {
         fn execute(&self, fut: F) {
             self.0.lock().unwrap().push_back(std::sync::Arc::new(ManualTask {
                 future: std::sync::Mutex::new(Box::pin(fut)),
-                queue: std::sync::Arc::clone(&self.0),
+                queue: std::sync::Arc::downgrade(&self.0),
             }));
         }
     }
@@ -807,6 +810,9 @@ mod tests {
                 executor.run_until_stalled();
             }
         }
+
+        drop(client);
+        executor.run_until_stalled();
 
         connector.connection_count()
     }
