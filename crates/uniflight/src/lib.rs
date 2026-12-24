@@ -629,9 +629,9 @@ mod tests {
         assert_eq!(group.len(), 1);
 
         release.send(()).unwrap();
-        assert_eq!(leader.await, Ok("Result".to_string()));
+        assert_eq!(leader.unwrap_ready(), Ok("Result".to_string()));
         for follower in followers {
-            assert_eq!(follower.await, Ok("Result".to_string()));
+            assert_eq!(follower.unwrap_ready(), Ok("Result".to_string()));
         }
 
         assert!(group.is_empty(), "Map should be empty after all concurrent calls complete");
