@@ -14,15 +14,25 @@ static ALLOCATOR: Allocator<std::alloc::System> = Allocator::system();
 #[test]
 fn retained_http_values_return_their_owner() {
     for sensitive in [false, true] {
+        // Use a value longer than inline storage so FieldValue retains the HeaderValue owner.
         let mut original = HeaderValue::from_bytes(&[b'x'; 128]).unwrap();
         original.set_sensitive(sensitive);
         let pointer = original.as_bytes().as_ptr();
-        for value in [FieldValue::from(&original), FieldValue::from(original)] {
-            let converted = HeaderValue::try_from(value).unwrap();
-            assert_eq!(converted.as_bytes(), [b'x'; 128]);
-            assert_eq!(converted.as_bytes().as_ptr(), pointer);
-            assert_eq!(converted.is_sensitive(), sensitive);
-        }
+        let borrowed = FieldValue::from(&original);
+        drop(original);
+
+        let converted = HeaderValue::try_from(borrowed).unwrap();
+        assert_eq!(converted.as_bytes(), [b'x'; 128]);
+        assert_eq!(converted.as_bytes().as_ptr(), pointer);
+        assert_eq!(converted.is_sensitive(), sensitive);
+
+        let mut original = HeaderValue::from_bytes(&[b'x'; 128]).unwrap();
+        original.set_sensitive(sensitive);
+        let pointer = original.as_bytes().as_ptr();
+        let converted = HeaderValue::try_from(FieldValue::from(original)).unwrap();
+        assert_eq!(converted.as_bytes(), [b'x'; 128]);
+        assert_eq!(converted.as_bytes().as_ptr(), pointer);
+        assert_eq!(converted.is_sensitive(), sensitive);
     }
 }
 

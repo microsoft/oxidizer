@@ -251,10 +251,6 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "Miri cannot access native snapshot symbols; native and cargo careful cover task symbolization"
-)]
 fn remote_task_records_spawn_before_the_destination_consumes_its_submission() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
@@ -323,7 +319,7 @@ fn wait_until_async_worker_parks(runtime_id: RuntimeId) {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "Miri cannot access native snapshot symbols; native and cargo careful cover task symbolization"
+    ignore = "multi-task snapshot polling and encoding are costly under Miri and covered at the lifecycle level by monitoring::tests; native and cargo careful retain async queue/poll timing and panic terminal-event coverage"
 )]
 fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
     let _recording = RECORDING.lock().unwrap();
@@ -420,7 +416,7 @@ fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "Miri cannot access native snapshot symbols; native and cargo careful cover task symbolization"
+    ignore = "multi-task snapshot polling and encoding are costly under Miri and covered at the lifecycle level by monitoring::tests; native and cargo careful retain blocking queue/poll timing and panic terminal-event coverage"
 )]
 fn blocking_tasks_record_queue_execution_timing_and_terminal_outcomes() {
     let _recording = RECORDING.lock().unwrap();
@@ -625,10 +621,6 @@ fn a_function_that_an_application_pool_forwards_records_the_thread_pool_thread_t
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "Miri cannot access native snapshot symbols; native and cargo careful cover task symbolization"
-)]
 fn async_worker_drive_reports_executor_cycles_with_task_counts() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
@@ -706,7 +698,7 @@ impl Future for SizedYield {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "Miri cannot access native snapshot symbols; native and cargo careful cover task symbolization"
+    ignore = "snapshot capture overhead and integration breadth make this test costly under Miri; async_worker_drive_reports_executor_cycles_with_task_counts retains Miri task lifecycle coverage, while native and cargo careful retain task-body size reporting across recording start times"
 )]
 fn normal_and_late_recordings_report_the_same_body_size() {
     fn future(_: arty::task::Context, (): ()) -> SizedYield {

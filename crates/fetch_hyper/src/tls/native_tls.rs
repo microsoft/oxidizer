@@ -360,7 +360,7 @@ mod tests {
 
     use super::*;
     use crate::HyperTransportBuilder;
-    use crate::testing::{FakeConnector, FakeStream, TestError};
+    use crate::testing::{FakeConnector, FakeStream, TestError, run_async};
     use crate::tls::connector::TlsConnector;
 
     struct ErrorIo(bool);
@@ -643,7 +643,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover backend selection"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain backend selection"
     )]
     fn new_creates_native_variant() {
         let connector: TlsConnector<FakeConnector, FakeStream> =
@@ -654,7 +654,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS backend construction calls Windows CertOpenStore; native TLS tests cover server-name overrides"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain server-name override coverage"
     )]
     fn server_name_uses_override_without_changing_destination() {
         let destination = Uri::from_static("https://example.com:8443/");
@@ -667,7 +667,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS backend construction calls Windows CertOpenStore; native TLS tests cover destination fallback"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain destination fallback coverage"
     )]
     fn server_name_falls_back_to_destination_host() {
         let destination = Uri::from_static("https://other.example.com:8443/");
@@ -685,7 +685,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover cloning"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain cloning coverage"
     )]
     fn clone_preserves_native_variant_with_override() {
         let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
@@ -702,10 +702,10 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover plaintext passthrough"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain plaintext passthrough coverage"
     )]
     fn plain_http_returns_stream_when_allowed() {
-        crate::testing::run_async(async {
+        run_async(async {
             let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
                 native_tls_backend(),
                 fake_connector(),
@@ -723,10 +723,10 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover scheme rejection"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain scheme rejection coverage"
     )]
     fn unsupported_scheme_is_rejected() {
-        crate::testing::run_async(async {
+        run_async(async {
             let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
                 native_tls_backend(),
                 fake_connector(),
@@ -749,10 +749,10 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover HTTPS filtering"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain HTTPS filtering coverage"
     )]
     fn http_is_rejected_when_https_is_required() {
-        crate::testing::run_async(async {
+        run_async(async {
             let mut connector = NativeTlsConnector::new(native_tls_backend_config_with_override(), fake_connector(), &RequestFilter::Https);
 
             let Err(error) = connector.call(Uri::from_static("http://example.com")).await else {
@@ -766,10 +766,10 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover missing-scheme rejection"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain missing-scheme rejection coverage"
     )]
     fn missing_scheme_is_rejected() {
-        crate::testing::run_async(async {
+        run_async(async {
             let mut connector = NativeTlsConnector::new(
                 native_tls_backend_config_with_override(),
                 fake_connector(),
@@ -844,7 +844,7 @@ mod tests {
         ignore = "native TLS handshake calls Windows platform cryptography FFI; native TLS tests cover connection-reset recovery"
     )]
     fn handshake_connection_reset_is_retryable() {
-        crate::testing::run_async(async {
+        run_async(async {
             let fetch_tls::TlsBackend::NativeTls(backend) = native_tls_backend() else {
                 panic!("expected native TLS backend");
             };
@@ -1017,10 +1017,10 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover connector errors"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain connector error coverage"
     )]
     fn connector_error_propagates() {
-        crate::testing::run_async(async {
+        run_async(async {
             let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
             let connector = FakeConnector::new_connect_failure(TestError::new("fail"), clock);
             let connector: TlsConnector<FakeConnector, FakeStream> =

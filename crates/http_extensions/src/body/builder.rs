@@ -615,7 +615,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "allocation-count performance coverage is native-only; Miri retains body serialization with bounded payloads"
+        ignore = "the large-payload output-slice-count check is native-only; Miri retains small JSON serialization and supplied-memory-provider coverage"
     )]
     fn json_serialization_makes_few_memory_allocations() {
         #[derive(Serialize)]

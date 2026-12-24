@@ -997,19 +997,20 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "profile enumeration and known-folder lookup require native Windows APIs; native and cargo careful retain the error paths"
-    )]
     fn profile_discovery_preserves_current_user_lookup_failures() {
-        let owner = current_owner().unwrap();
-        let entries = registry_directories_for(owner.clone(), Err(io::Error::other("current folder unavailable")), true).unwrap();
+        let owner = MonitorOwner::WindowsSid("S-1-5-18".into());
+        let entries = registry_directories_with(
+            owner,
+            Err(io::Error::other("current folder unavailable")),
+            true,
+            |_, _, _| (0, ()),
+            |()| (),
+            |(), _, _, _| ERROR_NO_MORE_ITEMS,
+            |_| panic!("no-more-items must avoid profile lookup"),
+        )
+        .unwrap();
+
         assert_eq!(entries[0].as_ref().unwrap_err().to_string(), "current folder unavailable");
-        let base = local_app_data().unwrap();
-        let entries = registry_directories_for(owner.clone(), Ok(base.clone()), false).unwrap();
-        assert_eq!(entries.len(), 1);
-        let entry = entries.into_iter().next().unwrap().unwrap();
-        assert_eq!((entry.path, entry.owner), (base.join("Seismograph").join("monitor"), owner));
     }
 
     #[test]

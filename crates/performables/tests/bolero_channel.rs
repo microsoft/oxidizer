@@ -333,7 +333,7 @@ fn fixed_send_receive_close_script_runs_under_miri() {
             Step::PollRecv { receiver: 0 },
             Step::Send { sender: 0 },
             Step::TryRecv { receiver: 1 },
-            Step::TryRecv { receiver: 0 },
+            Step::PollRecv { receiver: 0 },
             Step::Close { from_sender: true },
             Step::TryRecv { receiver: 0 },
         ],

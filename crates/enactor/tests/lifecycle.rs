@@ -558,10 +558,8 @@ async fn builder_capacity_overrides_the_system_capacity(cx: TaskContext) {
 
 #[arty::test]
 async fn drain_spam_preserves_buffered_messages(cx: TaskContext) {
-    // Sixty-five crosses the 64-message inbox batch boundary without
-    // repeating the same drain state under Miri.
-    const BUFFERED_MESSAGES: usize = if cfg!(miri) { 65 } else { 256 };
-    const DRAIN_REQUESTS: usize = if cfg!(miri) { 65 } else { 512 };
+    const BUFFERED_MESSAGES: usize = 256;
+    const DRAIN_REQUESTS: usize = 512;
 
     let system = ActorSystem::new(&cx);
     let actor = spawn_lifecycle_actor_with_capacity(&system, NonZeroUsize::new(BUFFERED_MESSAGES + 1).unwrap());
@@ -588,10 +586,8 @@ async fn drain_spam_preserves_buffered_messages(cx: TaskContext) {
 
 #[arty::test]
 async fn stop_spam_drops_buffered_messages(cx: TaskContext) {
-    // Sixty-five retains a plural buffered workload and crosses the
-    // 64-message inbox batch boundary under Miri.
-    const BUFFERED_MESSAGES: usize = if cfg!(miri) { 65 } else { 256 };
-    const STOP_REQUESTS: usize = if cfg!(miri) { 65 } else { 512 };
+    const BUFFERED_MESSAGES: usize = 256;
+    const STOP_REQUESTS: usize = 512;
 
     let system = ActorSystem::new(&cx);
     let actor = spawn_lifecycle_actor_with_capacity(&system, NonZeroUsize::new(BUFFERED_MESSAGES + 1).unwrap());

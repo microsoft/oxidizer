@@ -198,6 +198,8 @@ required-features = ["hedging"]
 name = "breaker"
 required-features = ["breaker"]
 
+# Each chaos suite exercises layered and Tower paths through a shared helper
+# bounded on both service traits, so the Tower dependency gates the whole suite.
 [[test]]
 name = "chaos_injection"
 required-features = ["chaos-injection", "tower-service"]

@@ -32,7 +32,7 @@ fn taxonomy_snake_case_has_no_leading_underscore() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+    ignore = "native and cargo careful runs verify diagnostics for malformed macro inputs and attribute arguments"
 )]
 fn invalid_rust_is_not_default_input() {
     let mut diagnostics = Vec::new();

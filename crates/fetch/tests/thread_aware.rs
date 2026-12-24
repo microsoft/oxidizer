@@ -49,8 +49,7 @@ fn client_relocation_does_not_reconfigure_pipeline() {
             let builder = builder.clone().with_numa_node(numa_node);
             std::thread::spawn(move || {
                 let thread = builder.build(std::thread::current().id());
-                // Every owning thread reaches this point before relocation. Its live ID stays
-                // distinct while relocation runs on that thread.
+                // Align all worker starts so their relocation operations overlap.
                 barrier.wait();
                 client.relocate(None, &thread);
             })
@@ -61,6 +60,7 @@ fn client_relocation_does_not_reconfigure_pipeline() {
     for handle in handles {
         handle.join().unwrap();
     }
+    // Joining every worker orders its pipeline-factory work before this relaxed read.
     assert_eq!(counts.load(Ordering::Relaxed), 1);
 }
 

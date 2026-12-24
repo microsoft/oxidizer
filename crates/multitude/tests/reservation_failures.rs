@@ -99,7 +99,7 @@ fn standard_vec_growth_returns_allocator_error_not_abort() {
 }
 
 #[test]
-fn standard_vec_growth_deserializes_portable_values() {
+fn standard_vec_deserializes_size_hinted_values() {
     let arena = Arena::new();
     let sequence = serde::de::value::SeqDeserializer::<_, Error>::new([3_u8, 5, 8].into_iter());
     let values = Vec::<u8>::deserialize_in(&arena, sequence).unwrap();

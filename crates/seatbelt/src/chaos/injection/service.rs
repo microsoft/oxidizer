@@ -240,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn injection_future_debug_snapshot() {
+    fn injection_future_returns_inner_output() {
         let future = InjectionFuture::<String> {
             inner: Box::pin(async { "test".to_string() }),
         };

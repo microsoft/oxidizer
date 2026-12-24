@@ -41,7 +41,7 @@ fn public_types_have_their_threading_and_clone_contracts() {
 
 #[cfg_attr(
     miri,
-    ignore = "Miri does not provide host wall-clock conversion from SystemTime; native and cargo careful cover system-time reads"
+    ignore = "requires a live host wall-clock read through SystemTime::now(), which Miri does not support; native and cargo careful retain coverage"
 )]
 #[test]
 fn system_clock_reads_current_system_time() {
@@ -53,7 +53,7 @@ fn system_clock_reads_current_system_time() {
 
 #[cfg_attr(
     miri,
-    ignore = "Miri does not provide host wall-clock conversion from SystemTime; native and cargo careful cover conversion compatibility"
+    ignore = "requires live host wall-clock reads through SystemTime::now(), which Miri does not support; native and cargo careful retain conversion coverage"
 )]
 #[test]
 fn simple_clock_system_time_as_converts_successfully() {
@@ -77,7 +77,7 @@ fn system_clock_instant_uses_the_system_instant_domain() {
 
 #[cfg_attr(
     miri,
-    ignore = "Miri does not provide host wall-clock conversion from SystemTime; native and cargo careful cover public conversion"
+    ignore = "requires a live host wall-clock read through SystemTime::now(), which Miri does not support; native and cargo careful retain public conversion coverage"
 )]
 #[test]
 fn system_time_as_converts_to_a_supported_public_type() {
@@ -88,10 +88,6 @@ fn system_time_as_converts_to_a_supported_public_type() {
     assert!(converted <= SystemTime::now());
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "Miri's Instant::now() shim does not use the host's monotonic OS clock; native and cargo careful cover the system clock"
-)]
 #[test]
 fn simple_system_clock_is_monotonic() {
     let clock = SimpleClock::new_system();

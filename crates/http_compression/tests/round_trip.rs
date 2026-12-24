@@ -26,10 +26,6 @@ const URL: &str = "https://example.com/resource";
 static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
 
 /// Compresses well so each transformation has a visible effect.
-fn portable_formats(formats: &[Format]) -> impl Iterator<Item = Format> + '_ {
-    formats.iter().copied().filter(|format| !cfg!(miri) || *format == Format::Brotli)
-}
-
 fn payload() -> String {
     "the quick brown fox jumps over the lazy dog. ".repeat(if cfg!(miri) { 1 } else { 64 })
 }
@@ -440,7 +436,7 @@ fn an_unsupported_response_format_is_passed_through_by_default() {
 #[test]
 fn a_client_leaves_outgoing_bodies_compressed_and_never_compresses_responses() {
     block_on(async {
-        for format in portable_formats(&[Format::Gzip, Format::Brotli]) {
+        for format in [Format::Gzip, Format::Brotli] {
             let compressed = compress(format, payload().as_bytes());
             let outgoing = compressed.clone();
             let token = format.content_encoding().unwrap();
@@ -569,10 +565,6 @@ fn an_empty_request_is_not_decompressed() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn a_server_can_refuse_a_format_it_does_not_decompress() {
     block_on(async {
@@ -594,7 +586,7 @@ fn a_server_can_refuse_a_format_it_does_not_decompress() {
 #[test]
 fn a_server_never_advertises_or_decompresses_its_responses() {
     block_on(async {
-        for format in portable_formats(&[Format::Gzip, Format::Brotli]) {
+        for format in [Format::Gzip, Format::Brotli] {
             let compressed = compress(format, payload().as_bytes());
             let expected = compressed.clone();
             let token = format.content_encoding().unwrap();
@@ -661,7 +653,7 @@ fn a_server_compresses_the_response_the_caller_accepts() {
 #[test]
 fn response_compression_defaults_to_fast_and_honours_the_configured_level() {
     block_on(async {
-        for format in portable_formats(&[Format::Gzip, Format::Brotli, Format::Zstd, Format::Zlib]) {
+        for format in [Format::Gzip, Format::Brotli, Format::Zstd, Format::Zlib] {
             for (configured, expected_level) in [
                 (None, Level::FAST),
                 (Some(Level::MIN), Level::MIN),
@@ -978,10 +970,6 @@ fn raw_deflate_is_not_used_as_an_http_content_coding() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn a_no_content_response_is_never_given_a_body() {
     block_on(async {
@@ -1015,10 +1003,6 @@ fn a_no_content_response_is_never_given_a_body() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn a_partial_representation_is_not_compressed() {
     block_on(async {
@@ -1079,10 +1063,6 @@ fn a_negotiated_response_says_it_varies_by_accept_encoding() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn an_uncompressed_response_still_says_it_varies() {
     block_on(async {
@@ -1097,10 +1077,6 @@ fn an_uncompressed_response_still_says_it_varies() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn a_body_is_not_returned_when_no_representation_is_acceptable() {
     block_on(async {
@@ -1219,10 +1195,6 @@ fn an_unacceptable_pre_encoded_response_is_replaced_with_406() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn an_error_response_is_not_hidden_by_negotiation_failure() {
     block_on(async {
@@ -1244,10 +1216,6 @@ fn an_error_response_is_not_hidden_by_negotiation_failure() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn rejected_identity_returns_406_for_a_non_compressible_response() {
     block_on(async {
@@ -1270,10 +1238,6 @@ fn rejected_identity_returns_406_for_a_non_compressible_response() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn an_existing_vary_is_kept() {
     block_on(async {
@@ -1298,10 +1262,6 @@ fn an_existing_vary_is_kept() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn an_existing_wildcard_vary_is_not_extended() {
     block_on(async {
@@ -1351,7 +1311,7 @@ impl http_body::Body for TrailingBody {
 #[test]
 fn trailers_survive_every_format() {
     block_on(async {
-        for format in portable_formats(&[Format::Gzip, Format::Brotli, Format::Zstd, Format::Zlib]) {
+        for format in [Format::Gzip, Format::Brotli, Format::Zstd, Format::Zlib] {
             let expected = payload();
             let compressed = compress(format, expected.as_bytes());
             let token = format.content_encoding().unwrap();
@@ -1808,10 +1768,6 @@ fn a_head_response_is_never_decompressed() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn a_head_response_is_never_compressed() {
     block_on(async {
@@ -1830,10 +1786,6 @@ fn a_head_response_is_never_compressed() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn a_head_response_is_not_replaced_when_its_existing_coding_is_unacceptable() {
     block_on(async {
@@ -1887,10 +1839,6 @@ fn a_successful_connect_response_is_never_decompressed() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn a_successful_connect_response_is_never_compressed() {
     block_on(async {

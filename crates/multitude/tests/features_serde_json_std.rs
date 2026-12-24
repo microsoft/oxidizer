@@ -80,13 +80,14 @@ mod multitude_serialization {
             return;
         }
 
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact")
-            .arg("limited_json_error_captures_an_enabled_backtrace")
+            .arg("multitude_serialization::limited_json_error_captures_an_enabled_backtrace")
             .env(CHILD, "1")
             .env("RUST_BACKTRACE", "1")
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
     }
 }

@@ -302,8 +302,9 @@ mod tests {
     use crate::testing::{FailReadyService, expected_event, panicking_sink};
     use crate::typestates::Set;
     use crate::{RecoveryInfo, ResilienceContext};
+
     #[test]
-    fn layer_ensure_defaults() {
+    fn initially_passes_input_to_inner_service() {
         let context = ResilienceContext::<String, String>::new(Clock::new_frozen()).name("test_pipeline");
         let layer: BreakerLayer<String, String, NotSet, NotSet> = Breaker::layer("test_breaker", &context);
         let layer = layer
@@ -313,6 +314,7 @@ mod tests {
         let service = layer.layer(Execute::new(|value: String| async move { value }));
         assert_eq!(block_on(service.execute("accepted".to_owned())), "accepted");
     }
+
     #[test]
     fn before_execute_accepted() {
         let service = create_ready_breaker_layer(&Clock::new_frozen())
@@ -333,6 +335,7 @@ mod tests {
             .unwrap();
         assert_eq!(result, ("test".to_string(), ExecutionMode::Normal));
     }
+
     #[test]
     fn before_execute_accepted_with_probing() {
         let probing_called = Arc::new(AtomicBool::new(false));
@@ -360,6 +363,7 @@ mod tests {
         assert_eq!(result, ("test".to_string(), ExecutionMode::Probe));
         assert!(probing_called_clone.load(std::sync::atomic::Ordering::SeqCst));
     }
+
     #[test]
     fn before_execute_rejected() {
         let service = create_ready_breaker_layer(&Clock::new_frozen())
@@ -375,6 +379,7 @@ mod tests {
             .unwrap();
         assert_eq!(result, "rejected");
     }
+
     #[test]
     fn after_execute_unchanged() {
         let service = create_ready_breaker_layer(&Clock::new_frozen())
@@ -394,6 +399,7 @@ mod tests {
             .shared
             .after_execute(&engine, &"success".to_string(), ExecutionMode::Normal, &BreakerId::default());
     }
+
     #[test]
     fn after_execute_reopened() {
         let service = create_ready_breaker_layer(&Clock::new_frozen())
@@ -413,6 +419,7 @@ mod tests {
             .shared
             .after_execute(&engine, &"success".to_string(), ExecutionMode::Normal, &BreakerId::default());
     }
+
     #[test]
     fn after_execute_opened() {
         let opened_called = Arc::new(AtomicBool::new(false));
@@ -440,6 +447,7 @@ mod tests {
             .after_execute(&engine, &"error_response".to_string(), ExecutionMode::Normal, &BreakerId::default());
         assert!(opened_called_clone.load(Ordering::SeqCst));
     }
+
     #[test]
     fn after_execute_closed() {
         let closed_called = Arc::new(AtomicBool::new(false));
@@ -472,8 +480,8 @@ mod tests {
         assert!(closed_called_clone.load(Ordering::SeqCst));
     }
 
-    // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
-    // feature unification (tokio `net`), which is unsupported under Miri.
+    // `block_on` and a controlled clock avoid starting Tokio's native I/O driver
+    // under Miri with `--all-features`.
     #[test]
     fn breaker_emits_events() {
         block_on(async {
@@ -652,6 +660,7 @@ mod tests {
             })
             .rejected_input(|_, _| "circuit is open".to_string())
     }
+
     #[test]
     fn breaker_future_debug_contains_type_name() {
         let future = BreakerFuture::<String> {
@@ -662,6 +671,7 @@ mod tests {
 
         assert!(debug_output.contains("BreakerFuture"));
     }
+
     #[test]
     fn poll_ready_propagates_inner_error() {
         block_on(async {

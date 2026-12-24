@@ -58,7 +58,6 @@ fn async_plus_impl_as_ref() {
     // This should compile - confirming the function is actually async
     let future = simple_async_failure("test/path/1.txt");
 
-    // We can use future combinator methods
     let error = block_on(future).unwrap_err();
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();

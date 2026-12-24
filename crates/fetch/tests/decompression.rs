@@ -33,7 +33,7 @@ fn payload() -> String {
     // The short interpreted case exercises the codec and output boundary without
     // repeating independent compression work.
     if cfg!(miri) {
-        "x".to_owned()
+        "xx".to_owned()
     } else {
         "the quick brown fox jumps over the lazy dog. ".repeat(64)
     }
@@ -42,8 +42,8 @@ fn payload() -> String {
 fn compress(format: Format, data: &[u8]) -> BytesView {
     #[cfg(miri)]
     if format == Format::Brotli {
-        assert_eq!(data, b"x", "the Miri Brotli fixture encodes a single byte");
-        return inert_body(&[0x0b, 0x00, 0x80, 0x78, 0x03]);
+        assert_eq!(data, b"xx", "the Miri Brotli fixture encodes two bytes");
+        return inert_body(&[0x8f, 0x00, 0x80, 0x78, 0x78, 0x03]);
     }
 
     compressors::format::compress(format, data, &RESOURCES).unwrap()
@@ -199,16 +199,12 @@ fn every_compiled_format_round_trips() {
 
         // The token spelling is part of the wire contract, so it is written out
         // here rather than taken from the same source the client reads.
-        let formats: &[(&str, Format)] = if cfg!(miri) {
-            &[("br", Format::Brotli)]
-        } else {
-            &[
-                ("gzip", Format::Gzip),
-                ("deflate", Format::Zlib),
-                ("br", Format::Brotli),
-                ("zstd", Format::Zstd),
-            ]
-        };
+        let formats: &[(&str, Format)] = &[
+            ("gzip", Format::Gzip),
+            ("deflate", Format::Zlib),
+            ("br", Format::Brotli),
+            ("zstd", Format::Zstd),
+        ];
         for &(token, format) in formats {
             let (client, _) = client_with(Some(token), compress(format, expected.as_bytes()));
             let response = client.get(URL).fetch().await.unwrap();
@@ -295,7 +291,7 @@ fn clearing_formats_disables_decompression_and_advertisement() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "unbounded Brotli decoding exceeds the 10-second Miri test budget; bounded Brotli output-limit coverage and native tests retain option-replacement coverage"
+    ignore = "native and cargo careful tests retain repeated-configuration option-replacement coverage; the bounded Brotli output-limit test retains Miri codec and limit coverage"
 )]
 fn replacing_options_replaces_both_formats_and_limits() {
     futures::executor::block_on(async {
@@ -315,24 +311,32 @@ fn replacing_options_replaces_both_formats_and_limits() {
 
 #[test]
 fn output_limits_apply_at_the_exact_boundary_for_every_format_and_pipeline() {
+    type FormatCase = (&'static str, Format, DecompressionFormat);
+
     futures::executor::block_on(async {
         let expected = payload();
         let len = u64::try_from(expected.len()).unwrap();
-        let formats: &[(&str, Format, DecompressionFormat)] = if cfg!(miri) {
-            &[("br", Format::Brotli, DecompressionFormat::Brotli)]
+
+        // Miri runs standard-pipeline Brotli at exact-cap acceptance and over-limit
+        // rejection to stay within budget. Native and cargo careful tests cover the
+        // remaining codecs and the minimal pipeline.
+        let (formats, pipelines, limits): (&[FormatCase], &[bool], &[u64]) = if cfg!(miri) {
+            (&[("br", Format::Brotli, DecompressionFormat::Brotli)], &[false], &[len, len - 1])
         } else {
-            &[
-                ("gzip", Format::Gzip, DecompressionFormat::Gzip),
-                ("deflate", Format::Zlib, DecompressionFormat::Deflate),
-                ("br", Format::Brotli, DecompressionFormat::Brotli),
-                ("zstd", Format::Zstd, DecompressionFormat::Zstd),
-            ]
+            (
+                &[
+                    ("gzip", Format::Gzip, DecompressionFormat::Gzip),
+                    ("deflate", Format::Zlib, DecompressionFormat::Deflate),
+                    ("br", Format::Brotli, DecompressionFormat::Brotli),
+                    ("zstd", Format::Zstd, DecompressionFormat::Zstd),
+                ],
+                &[false, true],
+                &[len, len - 1],
+            )
         };
         for &(token, compression_format, decompression_format) in formats {
             let compressed = compress(compression_format, expected.as_bytes());
-            let pipelines: &[bool] = if cfg!(miri) { &[false] } else { &[false, true] };
             for &minimal in pipelines {
-                let limits: &[u64] = if cfg!(miri) { &[len] } else { &[len, len - 1] };
                 for &limit in limits {
                     let (client, _) = build(Some(token), compressed.clone(), |builder| {
                         let builder = if minimal { builder.minimal_pipeline() } else { builder };

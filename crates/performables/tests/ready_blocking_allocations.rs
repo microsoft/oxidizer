@@ -20,7 +20,7 @@ static ALLOCATOR: Allocator<std::alloc::System> = Allocator::system();
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while sync_modes.rs covers notification behavior under Miri"
 )]
 fn notification_coalescing_and_ready_waits_do_not_allocate() {
     let sync = Notify::<mode::Sync>::new();
@@ -41,7 +41,7 @@ fn notification_coalescing_and_ready_waits_do_not_allocate() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while portable channel behavior tests run under Miri"
 )]
 fn closing_a_queue_wakes_its_waiting_receives_with_at_most_one_allocation() {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
@@ -77,7 +77,7 @@ fn measure_heap<T>(operation: impl FnOnce() -> T) -> (T, u64, u64) {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while portable channel behavior tests run under Miri"
 )]
 fn lazy_bounded_queue_creation_reserves_no_buffer() {
     let (channel, allocations, bytes) = measure_heap(|| bounded_lazy::<u64>(1024));
@@ -89,7 +89,7 @@ fn lazy_bounded_queue_creation_reserves_no_buffer() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while portable channel behavior tests run under Miri"
 )]
 fn warmed_queue_waits_reuse_their_slot_without_allocating() {
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -118,7 +118,7 @@ fn warmed_queue_waits_reuse_their_slot_without_allocating() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while portable channel behavior tests run under Miri"
 )]
 fn oneshot_round_trip_allocates_one_small_block() {
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -136,7 +136,7 @@ fn oneshot_round_trip_allocates_one_small_block() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while portable channel behavior tests run under Miri"
 )]
 fn warmed_blocking_timeouts_do_not_allocate() {
     let (_sender, receiver) = unbounded::<u64>();
@@ -151,7 +151,7 @@ fn warmed_blocking_timeouts_do_not_allocate() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while portable channel behavior tests run under Miri"
 )]
 fn ready_queue_send_and_receive_do_not_allocate() {
     for (sender, receiver) in [bounded(1), bounded_lazy(1), unbounded()] {
@@ -166,7 +166,7 @@ fn ready_queue_send_and_receive_do_not_allocate() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while portable channel behavior tests run under Miri"
 )]
 fn lazy_bounded_queue_allocates_its_buffer_on_the_first_send() {
     let (eager, lazy) = measure_allocations(|| (bounded::<u64>(1024), bounded_lazy::<u64>(1024))).0;
@@ -179,7 +179,7 @@ fn lazy_bounded_queue_allocates_its_buffer_on_the_first_send() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while portable channel behavior tests run under Miri"
 )]
 fn eager_bounded_queue_takes_values_up_to_its_capacity_without_allocating() {
     let (sender, _receiver) = bounded::<u64>(5);
@@ -192,7 +192,7 @@ fn eager_bounded_queue_takes_values_up_to_its_capacity_without_allocating() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while portable channel behavior tests run under Miri"
 )]
 fn polling_a_queue_again_reuses_its_registration() {
     let (sender, mut receiver) = bounded::<u64>(1);
@@ -214,7 +214,7 @@ fn polling_a_queue_again_reuses_its_registration() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while portable channel behavior tests run under Miri"
 )]
 fn ready_queue_timeout_does_not_allocate_with_zero_or_overflowing_deadline() {
     let (sender, receiver) = bounded(1);
@@ -229,7 +229,7 @@ fn ready_queue_timeout_does_not_allocate_with_zero_or_overflowing_deadline() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while portable channel behavior tests run under Miri"
 )]
 fn ready_oneshot_receives_do_not_allocate() {
     let (sender, receiver) = oneshot();
@@ -249,7 +249,7 @@ fn ready_oneshot_receives_do_not_allocate() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while channel.rs covers watch behavior under Miri"
 )]
 fn ready_watch_change_and_closed_channels_do_not_allocate() {
     let (watch_sender, watch_receiver) = watch(0);
@@ -276,7 +276,7 @@ fn ready_watch_change_and_closed_channels_do_not_allocate() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while channel.rs covers watch behavior under Miri"
 )]
 fn warmed_watch_registration_and_cancellation_reuse_their_slot_without_allocating() {
     let (_sender, receiver) = watch(false);
@@ -297,7 +297,7 @@ fn warmed_watch_registration_and_cancellation_reuse_their_slot_without_allocatin
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable script test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful cover allocation counts, while sync_modes.rs covers barriers and condition variables under Miri"
 )]
 fn single_participant_barriers_and_empty_notifications_do_not_allocate() {
     let native = Barrier::<mode::Sync>::new(1);

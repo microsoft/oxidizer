@@ -596,8 +596,10 @@ mod multitude_arena {
 
         // Miri keeps enough warm-up cycles for the cache class ratchet and a
         // measured reset sample that detects a fresh allocation every cycle.
+        // Keep the batch large enough for the tolerance expression to remain
+        // nonzero and permit sub-linear growth.
         const WARMUP: usize = if cfg!(miri) { 8 } else { 16 };
-        const BATCH: usize = if cfg!(miri) { 8 } else { 64 };
+        const BATCH: usize = if cfg!(miri) { 16 } else { 64 };
 
         let mut arena = Arena::new();
         for _ in 0..WARMUP {

@@ -239,7 +239,7 @@ async fn concurrent_serialize_from_multiple_tasks() {
 
 #[cfg_attr(
     all(miri, windows),
-    ignore = "Tokio multi-thread runtime initialization opens Windows IOCP; native and cargo careful runs cover cross-thread serialization"
+    ignore = "Tokio multi-thread runtime initialization opens Windows IOCP; native and cargo careful runs cover serialized-tier round trips across separate Tokio tasks"
 )]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serialize_on_one_thread_deserialize_on_another() {

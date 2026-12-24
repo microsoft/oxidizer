@@ -766,10 +766,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "seismograph snapshot encode/decode event-count assertion is covered natively; other Miri tests exercise scheduler relocation"
-    )]
     fn same_destination_scheduler_relocation_does_not_clone_a_replacement_blocking_binding() {
         use seismograph::recorder::EventBufferCapacity;
         use seismograph::recorder::event::{EventKind, ObjectId};
@@ -1937,13 +1933,54 @@ mod tests {
 
     #[test]
     fn bounded_command_sequences_preserve_progress_and_close_admission() {
-        for operations in [&[][..], &[0, 1, 2, 3, 4][..], &[4, 3, 2, 1, 0, 0, 2, 3][..]] {
-            let mut scenario = GeneratedWorkerScenario::new();
-            for operation in operations.iter().copied() {
-                scenario.apply(operation);
-            }
-            scenario.finish();
+        const QUEUE_ONE_FACTORY: u8 = 0;
+        const QUEUE_FULL_BATCH: u8 = 15;
+        const READY_TASK: u8 = 1;
+        const READY_TIMER: u8 = 2;
+        const STEP: u8 = 3;
+        const QUEUE_SHUTDOWN: u8 = 4;
+
+        // Empty cleanup completes without command activity.
+        let empty_cleanup = [];
+        let mut scenario = GeneratedWorkerScenario::new();
+        for operation in empty_cleanup {
+            scenario.apply(operation);
         }
+        scenario.finish();
+
+        // Pre-shutdown admission invokes a queued factory before shutdown closes admission.
+        let pre_shutdown = [QUEUE_ONE_FACTORY, READY_TASK, READY_TIMER, STEP, QUEUE_SHUTDOWN];
+        let mut scenario = GeneratedWorkerScenario::new();
+        for operation in pre_shutdown {
+            scenario.apply(operation);
+        }
+        assert!(scenario.factory_invocations.load(Ordering::Relaxed) >= 1);
+        scenario.finish();
+
+        // A full batch still allows ready task and timer work to progress.
+        let full_batch_progress = [READY_TIMER, STEP, READY_TASK, QUEUE_FULL_BATCH, STEP, QUEUE_SHUTDOWN];
+        let mut scenario = GeneratedWorkerScenario::new();
+        for operation in full_batch_progress {
+            scenario.apply(operation);
+        }
+        scenario.finish();
+
+        // Post-shutdown work rejects factories and preserves shutdown progress.
+        let post_shutdown = [
+            QUEUE_SHUTDOWN,
+            STEP,
+            READY_TIMER,
+            READY_TASK,
+            QUEUE_ONE_FACTORY,
+            QUEUE_ONE_FACTORY,
+            READY_TIMER,
+            STEP,
+        ];
+        let mut scenario = GeneratedWorkerScenario::new();
+        for operation in post_shutdown {
+            scenario.apply(operation);
+        }
+        scenario.finish();
     }
 
     #[test]

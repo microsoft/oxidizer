@@ -14,9 +14,9 @@
 //! snapshot files near the number of behaviours instead of the number of inputs, and it puts the
 //! variants of one behaviour on screen together.
 //!
-//! Insta snapshots read files from disk, so Miri ignores each snapshot test. The in-memory
-//! expansion helpers remain available to the test suite, and native and `cargo careful` runs
-//! verify the snapshots.
+//! Anvil excludes `ohno_macros_impl` from Miri runs at the package level. Direct Miri runs
+//! ignore these disk-backed snapshot tests, while native and `cargo careful` runs verify the
+//! snapshots.
 
 use ohno_macros_impl::{derive_error, enrich_err, error};
 use proc_macro2::TokenStream;

@@ -123,7 +123,7 @@ fn idle_observations_reject_each_inconsistent_provenance_field() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "the maximum inventory exercises the production owner limit and native chunk allocation; native and cargo careful retain the maximum boundary while compact round trips run under Miri"
+    ignore = "constructing and round-tripping a production-sized MAX_OWNERS inventory is too costly under Miri; native and cargo careful retain the maximum boundary while compact round trips run under Miri"
 )]
 fn maximum_valid_inventory_round_trips() {
     let snapshot = Snapshot {

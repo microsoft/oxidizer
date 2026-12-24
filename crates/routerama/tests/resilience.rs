@@ -45,6 +45,9 @@ fn resolver() -> AdversarialRouteResolver {
 #[test]
 fn attacker_controlled_paths_remain_bounded_and_non_recursive() {
     let resolver = resolver();
+    // The reduced Miri workloads remain representative of long, repeated, and
+    // empty segments plus large captures while fitting the interpreter budget.
+    // Native and cargo careful runs retain the full stress sizes.
     let large_length = if cfg!(miri) { 4 * 1024 } else { 64 * 1024 };
     let segment_repetitions = if cfg!(miri) { 512 } else { 32 * 1024 };
     let capture_repetitions = if cfg!(miri) { 32 } else { 64 };

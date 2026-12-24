@@ -26,7 +26,7 @@ fn rule(rpc: &str, method: HttpMethod, pattern: &str) -> HttpRule {
 
 #[cfg_attr(
     miri,
-    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    ignore = "full code generation exceeds the Miri budget; native and cargo careful retain this coverage"
 )]
 #[test]
 fn generator_renders_and_inspects_services() {
@@ -53,7 +53,7 @@ fn generator_renders_and_inspects_services() {
 
 #[cfg_attr(
     miri,
-    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    ignore = "temporary filesystem writes are unsupported under Miri; native and cargo careful retain this coverage"
 )]
 #[test]
 fn generator_writes_one_file_per_module() {
@@ -75,7 +75,7 @@ fn generator_writes_one_file_per_module() {
 
 #[cfg_attr(
     miri,
-    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    ignore = "temporary filesystem writes are unsupported under Miri; native and cargo careful retain this coverage"
 )]
 #[test]
 fn generator_concatenates_services_sharing_a_module() {
@@ -178,7 +178,7 @@ mod descriptor {
 
     #[cfg_attr(
         miri,
-        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+        ignore = "temporary filesystem access and in-process protox compilation are unsupported under Miri; native and cargo careful retain this coverage"
     )]
     #[test]
     fn compile_fds_reports_a_write_error() {
@@ -194,7 +194,7 @@ mod descriptor {
     #[cfg(feature = "build-openapi")]
     #[cfg_attr(
         miri,
-        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+        ignore = "temporary filesystem access and in-process protox compilation are unsupported under Miri; native and cargo careful retain this coverage"
     )]
     #[test]
     fn write_emits_openapi_document_for_named_package() {
@@ -222,7 +222,7 @@ mod descriptor {
     #[cfg(feature = "build-openapi")]
     #[cfg_attr(
         miri,
-        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+        ignore = "temporary filesystem access and in-process protox compilation are unsupported under Miri; native and cargo careful retain this coverage"
     )]
     #[test]
     fn write_emits_openapi_document_for_default_package() {
@@ -254,7 +254,7 @@ mod descriptor {
     #[cfg(feature = "build-openapi")]
     #[cfg_attr(
         miri,
-        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+        ignore = "temporary filesystem access and in-process protox compilation are unsupported under Miri; native and cargo careful retain this coverage"
     )]
     #[test]
     fn write_merges_different_verbs_on_one_openapi_path_and_rejects_duplicate_verb() {
@@ -291,7 +291,7 @@ mod descriptor {
     #[cfg(feature = "build-openapi")]
     #[cfg_attr(
         miri,
-        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+        ignore = "temporary filesystem access and in-process protox compilation are unsupported under Miri; native and cargo careful retain this coverage"
     )]
     #[test]
     fn generate_reports_conflicting_operations_in_one_service() {
@@ -321,7 +321,7 @@ mod descriptor {
     #[cfg(feature = "build-openapi")]
     #[cfg_attr(
         miri,
-        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+        ignore = "temporary filesystem access and in-process protox compilation are unsupported under Miri; native and cargo careful retain this coverage"
     )]
     #[test]
     fn generate_exposes_the_openapi_spec_per_service() {

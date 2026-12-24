@@ -18,8 +18,10 @@
 //! - Cross-thread context transfer (`Sink::transfer_context`)
 
 use std::cell::RefCell;
+use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
+use std::thread;
 
 use data_privacy::{DataClass, Sensitive};
 use observed::context::{Transfer, Transferred};
@@ -285,12 +287,8 @@ fn enrich_for_targets_specific_emitter() {
 
 /// Async test: enrichment entries set via `.enrich().attach()` are
 /// visible on a different thread when propagated through `Transfer`.
-#[cfg_attr(
-    miri,
-    ignore = "Tokio's multithread runtime requires the native Windows IOCP implementation; native and cargo careful retain the cross-thread handoff"
-)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn async_enriched_context_transfer_cross_thread() {
+#[test]
+fn async_enriched_context_transfer_cross_thread() {
     use observed::enrichment::EnrichFutureExt;
 
     let sink = processor_free_sink();
@@ -310,9 +308,12 @@ async fn async_enriched_context_transfer_cross_thread() {
     )
     .attach(transfer);
 
-    // Spawn on the multi-thread runtime so it may execute on a different
-    // OS thread than the one that created the future.
-    tokio::spawn(enriched).await.expect("spawned task does not panic");
+    let handle = thread::spawn(move || {
+        let mut enriched = pin!(enriched);
+        let mut context = Context::from_waker(Waker::noop());
+        assert_eq!(enriched.as_mut().poll(&mut context), Poll::Ready(()));
+    });
+    handle.join().unwrap();
 }
 
 /// Each sink owns its own enrichment slot - entries pushed on one

@@ -199,7 +199,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native tests cover connector construction and platform TLS FFI")]
+    #[cfg_attr(
+        miri,
+        ignore = "the fixture uses native certificate parsing FFI to inject a build error; non-Miri tests verify propagation without panicking"
+    )]
     fn native_connector_build_failure_is_returned_without_panicking() {
         let (result, observed) = calls::record(true, || {
             NativeTlsOptions::new().build(&TlsBackendBuilder::new(), &SharedOptions::default())

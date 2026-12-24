@@ -1097,7 +1097,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler fixture compilation exceeds Miri's duration budget; native and cargo careful retain this coverage, while pure path/body checks run under Miri"
     )]
     #[test]
     fn resolve_field_returns_none_for_missing_and_scalar_intermediate_segments() {
@@ -1200,9 +1200,10 @@ mod tests {
             "#/components/schemas/test.Req"
         );
     }
+
     #[cfg_attr(
         miri,
-        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler fixture compilation exceeds Miri's duration budget; native and cargo careful retain this coverage, while pure path/body checks run under Miri"
     )]
     #[test]
     fn unknown_body_field_is_rejected() {
@@ -1265,9 +1266,10 @@ mod tests {
         let sub = &doc["paths"]["/v1/sub"]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
         assert_eq!(sub["$ref"], "#/components/schemas/test.Thing");
     }
+
     #[cfg_attr(
         miri,
-        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler fixture compilation exceeds Miri's duration budget; native and cargo careful retain this coverage, while pure path/body checks run under Miri"
     )]
     #[test]
     fn unknown_response_body_field_is_rejected() {
@@ -1574,9 +1576,10 @@ mod tests {
                 .any(|op| op["path"] == "/v1/files/**" && op["operationId"] == "Rest")
         );
     }
+
     #[cfg_attr(
         miri,
-        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler fixture compilation exceeds Miri's duration budget; native and cargo careful retain this coverage, while pure path/body checks run under Miri"
     )]
     #[test]
     fn client_streaming_is_rejected() {
@@ -1727,6 +1730,7 @@ mod tests {
         };
         assert!(has_path("/a") && has_path("/b"));
     }
+
     #[test]
     fn invalid_descriptor_is_an_error() {
         let err = ServiceDefinition::from_fds(b"not a descriptor set", &DescriptorOptions::new()).expect_err("decode fails");

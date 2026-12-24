@@ -214,6 +214,7 @@ mod tests {
 
         assert!(layer.fallback_action.is_some());
     }
+
     #[test]
     fn fallback_async_ensure_set_correctly() {
         block_on(async {

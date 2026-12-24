@@ -331,6 +331,7 @@ mod tests {
     use crate::ResilienceContext;
     use crate::testing::{FailReadyService, expected_event};
     use crate::typestates::Set;
+
     #[test]
     fn layer_ensure_defaults() {
         let context = ResilienceContext::<String, String>::new(Clock::new_frozen()).name("test_pipeline");
@@ -338,8 +339,14 @@ mod tests {
         let layer = layer.recovery_with(|_, _| RecoveryInfo::never()).clone_input();
 
         let service = layer.layer(Execute::new(|value: String| async move { value }));
+        assert_eq!(service.shared.max_attempts, 4);
+        assert!(matches!(service.shared.backoff.0.backoff_type, Backoff::Exponential));
+        assert_eq!(service.shared.backoff.0.base_delay, Duration::from_millis(10));
+        assert!(service.shared.backoff.0.max_delay.is_none());
+        assert!(service.shared.backoff.0.use_jitter);
         assert_eq!(block_on(service.execute("accepted".to_owned())), "accepted");
     }
+
     #[test]
     fn retries_exhausted_ensure_telemetry_reported() {
         block_on(async {
@@ -389,6 +396,7 @@ mod tests {
             .clone_input()
             .max_delay(Duration::from_secs(9999)) // protect against infinite backoff
     }
+
     #[test]
     fn retry_future_debug_contains_struct_name() {
         let future = RetryFuture::<String> {
@@ -398,6 +406,7 @@ mod tests {
 
         assert!(debug_output.contains("RetryFuture"));
     }
+
     #[test]
     fn poll_ready_propagates_inner_error() {
         block_on(async {

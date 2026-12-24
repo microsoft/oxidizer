@@ -750,6 +750,7 @@ mod tests {
         assert_eq!(compact.matches("TranscodeResponse::Streaming(").count(), 1, "{compact}");
         syn::parse2::<syn::File>(output).unwrap();
     }
+
     #[test]
     fn missing_nested_descriptor_paths_preserve_the_dotted_diagnostic() {
         let pool = nested_descriptor_pool();
@@ -761,6 +762,7 @@ mod tests {
         assert_eq!(enum_field_rust_type(&input, &path, "nested_fields", &[]), None);
         assert_eq!(enum_field_rust_type(&input, &["absent".to_owned()], "nested_fields", &[]), None);
     }
+
     #[test]
     fn binding_parse_failures_remain_recoverable_before_construction() {
         let pool = nested_descriptor_pool();

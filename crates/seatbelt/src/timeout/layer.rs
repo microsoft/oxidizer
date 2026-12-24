@@ -223,11 +223,12 @@ mod tests {
     use tick::Clock;
 
     use super::*;
+
     #[test]
     fn new_needs_timeout_output() {
-        let layer = create_ready_layer();
-        assert_eq!(layer.timeout, Some(Duration::from_millis(3)));
-        assert!(layer.timeout_output.is_some());
+        let layer = TimeoutLayer::new("test".into(), &create_test_context());
+        assert!(layer.timeout.is_none());
+        assert!(layer.timeout_output.is_none());
     }
 
     #[test]
@@ -361,6 +362,7 @@ mod tests {
     fn layer_ok() {
         let _layered = create_ready_layer().layer(Execute::new(|input: String| async move { input }));
     }
+
     #[test]
     fn config_applies_all_settings() {
         let config = TimeoutConfig {

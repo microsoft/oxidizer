@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#![cfg(not(miri))]
+
 //! Snapshot tests for both entry points: what they expand to, and what they reject.
 //!
 //! For a procedural macro the generated code *is* the behaviour, so every case snapshots the
@@ -15,9 +17,8 @@
 //! so a snapshot reads on its own and a diff still names the row that moved. A one-line
 //! diagnostic is asserted inline instead, where the input is already next to it.
 //!
-//! Insta snapshots read files from disk, so Miri ignores each snapshot test. The in-memory
-//! expansion helpers remain available to the test suite, and native and `cargo careful` runs
-//! verify the snapshots.
+//! Every test in this target uses disk-backed `insta` snapshots. Native and `cargo careful`
+//! runs verify macro expansion; the package is also excluded from the Anvil Miri run.
 
 use observed_macros_impl::{derive_enrichment, event};
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
@@ -74,10 +75,6 @@ const ONE_FIELD: &str = "struct Subject { #[unredacted] v: u64 }";
 // ============================================================================================
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_event_re_emits_its_struct_without_the_attributes_it_consumed() {
     // `#[info]`, `#[dimension]`, `#[unredacted]` and `#[data_class]` are consumed by the
     // macro and must not survive into the re-emitted struct, while unrelated attributes
@@ -103,10 +100,6 @@ fn an_event_re_emits_its_struct_without_the_attributes_it_consumed() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn dimension_routes_the_log_and_metric_signals_independently() {
     // Every routing the attribute can express, in one struct: the log key defaults to the
     // field name, can be renamed, or dropped; the metric dimension stays opt-in and keys
@@ -140,10 +133,6 @@ fn dimension_routes_the_log_and_metric_signals_independently() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_histogram_carries_its_boundaries() {
     insta::assert_snapshot!(expand_event(
         r#""operation""#,
@@ -159,10 +148,6 @@ fn a_histogram_carries_its_boundaries() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn every_instrument_kind_records_the_field_it_names() {
     insta::assert_snapshot!(expand_event(
         r#""operation""#,
@@ -187,10 +172,6 @@ fn every_instrument_kind_records_the_field_it_names() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_fieldless_counter_becomes_the_event_level_metric() {
     // No severity attribute, so the event carries a metric and nothing else: `shard` is
     // routed to neither signal and must therefore generate no visit at all.
@@ -207,10 +188,6 @@ fn a_fieldless_counter_becomes_the_event_level_metric() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_event_with_no_signal_at_all_visits_nothing() {
     insta::assert_snapshot!(expand_event(
         r#""silent""#,
@@ -223,10 +200,6 @@ fn an_event_with_no_signal_at_all_visits_nothing() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_disabled_event_records_that_in_its_description() {
     insta::assert_snapshot!(expand_event(
         r#""audit.write", disabled"#,
@@ -241,19 +214,11 @@ fn a_disabled_event_records_that_in_its_description() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_unit_struct_event_expands_to_an_empty_visitor() {
     insta::assert_snapshot!(expand_event(r#""no.fields""#, "#[info] struct NoFields;"));
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_generic_event_spells_out_the_bounds_its_body_relies_on() {
     // Each redaction path expands to a different call and therefore needs different
     // bounds, and only fields that mention a type parameter get any. The pre-existing
@@ -284,10 +249,6 @@ fn a_generic_event_spells_out_the_bounds_its_body_relies_on() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_generic_field_routed_to_no_signal_is_bound_only_by_send_and_sync() {
     // No severity attribute, so `payload` reaches neither signal. The body generates no code
     // for it, so the `where` clause must not ask for the bounds of its redaction path.
@@ -305,10 +266,6 @@ fn a_generic_field_routed_to_no_signal_is_bound_only_by_send_and_sync() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_borrowed_string_is_copied_but_a_static_one_is_not() {
     // `Value` owns its data, so a non-`'static` `&str` has to be copied into an
     // `Arc<str>`. `&'static str` is stored as-is, and a reference to a non-string type
@@ -338,10 +295,6 @@ fn a_borrowed_string_is_copied_but_a_static_one_is_not() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_optional_field_follows_its_if_none_setting() {
     insta::assert_snapshot!(expand_event(
         r#""optional""#,
@@ -367,10 +320,6 @@ fn an_optional_field_follows_its_if_none_setting() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_raw_identifier_field_is_reported_under_its_domain_name() {
     // `r#type` addresses the field, but telemetry must see `type` rather than Rust's
     // raw-identifier escape.
@@ -389,10 +338,6 @@ fn a_raw_identifier_field_is_reported_under_its_domain_name() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn flatten_calls_visit_fields() {
     // The `VisitFields` implementation of the value names and routes its own fields, so the macro hands it the visitor. A
     // type that mentions a type parameter is bound by `VisitFields` instead of a redaction bound. The `CONTAINS_METRICS`
@@ -420,10 +365,6 @@ fn flatten_calls_visit_fields() {
 // ============================================================================================
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_enrichment_pushes_one_entry_per_field() {
     insta::assert_snapshot!(expand_enrichment(
         r#"
@@ -443,10 +384,6 @@ fn an_enrichment_pushes_one_entry_per_field() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_enrichment_routes_the_log_and_metric_signals_independently() {
     insta::assert_snapshot!(expand_enrichment(
         r#"
@@ -471,10 +408,6 @@ fn an_enrichment_routes_the_log_and_metric_signals_independently() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_optional_enrichment_field_follows_its_if_none_setting() {
     insta::assert_snapshot!(expand_enrichment(
         r#"
@@ -491,10 +424,6 @@ fn an_optional_enrichment_field_follows_its_if_none_setting() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_generic_enrichment_spells_out_the_bounds_its_body_relies_on() {
     // Values are moved rather than cloned, so no `Clone` bound appears; the redacted
     // paths store the value as a trait object and so add `Send + Sync + 'static`.
@@ -521,10 +450,6 @@ fn a_generic_enrichment_spells_out_the_bounds_its_body_relies_on() {
 // ============================================================================================
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn each_entry_point_rejects_input_it_cannot_parse() {
     let output = report(
         ["1 + 1", "enum NotAStruct { A }", "fn not_a_struct() {}"]
@@ -540,10 +465,6 @@ fn each_entry_point_rejects_input_it_cannot_parse() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_attribute_the_macro_does_not_own_is_left_untouched() {
     // A multi-segment path has no single identifier to match against a severity or an
     // instrument name, and an unrecognized field attribute belongs to some other macro.
@@ -564,10 +485,6 @@ fn an_attribute_the_macro_does_not_own_is_left_untouched() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn every_severity_attribute_maps_to_its_own_variant() {
     // A dropped arm would leave the attribute unrecognized, silently demoting the event
     // to "no log signal" instead of failing to build.
@@ -583,10 +500,6 @@ fn every_severity_attribute_maps_to_its_own_variant() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_macro_substituted_type_is_seen_through_its_invisible_group() {
     // A `macro_rules!` `$ty:ty` fragment reaches the macro wrapped in an invisible
     // (`Delimiter::None`) group, which `syn` parses as `syn::Type::Group`. Every
@@ -618,10 +531,6 @@ fn a_macro_substituted_type_is_seen_through_its_invisible_group() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_field_type_that_only_resembles_an_option_is_treated_as_a_plain_field() {
     // `Option<T>` is matched syntactically, so each of these has to fall through to the
     // non-optional path rather than being mistaken for an optional field.
@@ -649,10 +558,6 @@ fn a_field_type_that_only_resembles_an_option_is_treated_as_a_plain_field() {
 // ============================================================================================
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn the_event_attribute_arguments_are_validated() {
     let output = report(
         ["", "bare_ident", "42", r#""e", bogus"#]
@@ -663,10 +568,6 @@ fn the_event_attribute_arguments_are_validated() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn the_event_attribute_accepts_the_disabled_flag_and_a_trailing_comma() {
     let output = report(
         [r#""e""#, r#""e","#, r#""e", disabled"#, r#""e", disabled,"#]
@@ -677,10 +578,6 @@ fn the_event_attribute_accepts_the_disabled_flag_and_a_trailing_comma() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_event_requires_named_fields() {
     insta::assert_snapshot!(
         event_error(r#""e""#, "#[info] struct Tuple(#[unredacted] i64);"),
@@ -689,10 +586,6 @@ fn an_event_requires_named_fields() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn the_log_severity_attribute_is_validated() {
     let output = report(
         [
@@ -711,10 +604,6 @@ fn the_log_severity_attribute_is_validated() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn the_instrument_attribute_is_validated() {
     let output = report(
         [
@@ -743,10 +632,6 @@ fn the_instrument_attribute_is_validated() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_instrument_belongs_on_the_struct_not_on_the_field() {
     insta::assert_snapshot!(
         event_error(r#""e""#, "struct Subject { #[counter] v: u64 }"),
@@ -755,10 +640,6 @@ fn an_instrument_belongs_on_the_struct_not_on_the_field() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_instrument_only_accepts_a_field_it_can_take_a_measurement_from() {
     // A metric records a number on every emission. Redaction turns the value into a
     // string, the 128-bit widths have no `Value` conversion, an `Option` can be absent,
@@ -785,10 +666,6 @@ fn an_instrument_only_accepts_a_field_it_can_take_a_measurement_from() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn a_log_message_may_only_reference_an_attribute_that_exists() {
     let subject = |message: &str| {
         format!(
@@ -827,10 +704,6 @@ struct Subject {{
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_instrument_without_a_name_is_named_after_the_event() {
     // Both the event-level counter and a field instrument default their metric name to
     // the event name, so omitting `name = "..."` must not leave an instrument unnamed.
@@ -841,10 +714,6 @@ fn an_instrument_without_a_name_is_named_after_the_event() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_instrument_looks_through_parentheses_around_its_value_type() {
     // Parentheses are transparent to the type, so they must not hide the `u64` from the
     // counter's numeric check. The invisible-group wrapper is covered separately, by
@@ -856,10 +725,6 @@ fn an_instrument_looks_through_parentheses_around_its_value_type() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn flatten_attribute_is_validated() {
     // The value routes and redacts each of its fields, so a flattened field takes no other field attribute. It has
     // no value of its own, so no instrument can record it and no log message can name it.
@@ -886,10 +751,6 @@ fn flatten_attribute_is_validated() {
 // ============================================================================================
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_enrichment_requires_a_struct_with_named_fields() {
     let output = report(
         ["enum Bad { A }", "union Bad { a: i64 }", "struct Bad;", "struct Bad(i64);"]
@@ -904,10 +765,6 @@ fn an_enrichment_requires_a_struct_with_named_fields() {
 // ============================================================================================
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn both_macros_validate_the_shared_field_attributes_identically() {
     // `#[dimension]`, `#[unredacted]`, `#[data_class]` and `#[if_none]` are parsed by one
     // shared implementation, so every diagnostic has to arrive unchanged through either
@@ -948,10 +805,6 @@ fn both_macros_validate_the_shared_field_attributes_identically() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_event_field_may_not_hold_a_mutable_reference() {
     // Fields are read through `&self` while the event is visited, so an exclusive borrow
     // can never be handed out. Rejecting it during parsing names the offending field;
@@ -977,10 +830,6 @@ fn an_event_field_may_not_hold_a_mutable_reference() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
-)]
 fn an_event_field_may_hold_a_shared_reference() {
     // The guard above must not catch the shared references the macro has always accepted.
     insta::assert_snapshot!(expand_event(

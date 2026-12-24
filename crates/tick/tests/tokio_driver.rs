@@ -12,7 +12,7 @@ use tick::Clock;
 
 #[cfg_attr(
     miri,
-    ignore = "Tokio's live timer driver requires native reactor I/O that Miri cannot execute; native and cargo careful cover timer advancement"
+    ignore = "requires Tokio's live runtime and real-time timer setup, which Miri does not support; native and cargo careful retain timer advancement coverage"
 )]
 #[tokio::test]
 async fn tokio_clock_advances_timers() {
@@ -23,7 +23,7 @@ async fn tokio_clock_advances_timers() {
 
 #[cfg_attr(
     miri,
-    ignore = "Tokio's live timer driver requires native reactor I/O that Miri cannot execute; native and cargo careful cover clock relocation"
+    ignore = "requires Tokio's live multithreaded runtime and real-time timer setup, which Miri does not support; native and cargo careful retain clock relocation coverage"
 )]
 #[tokio::test]
 async fn tokio_clock_advances_timers_after_relocation() {
@@ -35,7 +35,7 @@ async fn tokio_clock_advances_timers_after_relocation() {
 
 #[cfg_attr(
     miri,
-    ignore = "Tokio's live timer driver requires native reactor I/O that Miri cannot execute; native and cargo careful cover driver diagnostics"
+    ignore = "requires Tokio's live runtime and real-time timer setup, which Miri does not support; native and cargo careful retain driver diagnostic coverage"
 )]
 #[tokio::test]
 async fn live_tokio_clock_debug_output_reports_an_active_driver() {

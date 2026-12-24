@@ -221,6 +221,7 @@ fn render_files(transcoder: &TokenStream, outputs: Vec<GeneratedOutput>) -> std:
     rendered.push(("transcoder.rest.rs".to_owned(), transcoder.to_string()));
     Ok(rendered)
 }
+
 #[cfg_attr(
     miri,
     ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -441,10 +442,7 @@ mod tests {
         assert!(error.to_string().contains("get /same"), "{error}");
         assert_eq!(writes, 0);
     }
-    #[cfg_attr(
-        miri,
-        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
-    )]
+
     #[test]
     fn new_and_default_builder_share_the_defaults() {
         for generator in [Generator::new(), Generator::builder().build()] {
@@ -462,10 +460,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "build-openapi"))]
-    #[cfg_attr(
-        miri,
-        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
-    )]
     #[test]
     fn emit_openapi_spec_stores_the_optional_info() {
         let none = Generator::builder().emit_openapi_spec(None).build();
@@ -491,6 +485,7 @@ mod tests {
         assert!(merged.contains("/a") && merged.contains("/b"), "{merged}");
         assert!(merged.contains("\"A\"") && merged.contains("\"B\""), "{merged}");
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -547,10 +542,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "build-openapi"))]
-    #[cfg_attr(
-        miri,
-        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
-    )]
     #[test]
     fn merge_openapi_docs_merges_verbs_but_rejects_duplicate_operations() {
         let get = r#"{"paths":{"/x":{"get":{"operationId":"A"}}}}"#.to_owned();
@@ -588,6 +579,7 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(writes, 0);
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -631,10 +623,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "build-openapi"))]
-    #[cfg_attr(
-        miri,
-        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
-    )]
     #[test]
     fn merge_openapi_docs_rejects_invalid_path_items_and_conflicting_schemas() {
         let path = r#"{"paths":{"/x":{"get":{}}}}"#.to_owned();

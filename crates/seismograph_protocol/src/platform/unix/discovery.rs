@@ -625,10 +625,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "native current-directory ownership checks require OS user and filesystem metadata; native and cargo careful retain this coverage"
-    )]
     fn current_directory_rejects_nonunix_owners() {
         let error = current_directory_in(None, Path::new("/tmp"), &MonitorOwner::WindowsSid("S-1-5-18".into())).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);

@@ -1485,6 +1485,10 @@ mod tests {
         worker.join().unwrap().unwrap();
     }
 
+    /// Supplies mock endpoint identity without native owner or registry lookup.
+    ///
+    /// Tests that already own a connected stream need only synthetic identity
+    /// and placeholder endpoint metadata.
     fn test_descriptor() -> MonitorDescriptor {
         let io = MonitorIo::new_mocked().0;
         let owner = io.current_owner().unwrap();
@@ -1495,12 +1499,7 @@ mod tests {
             instance: None,
             process_id,
             instance_id,
-            endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-                std::path::Path::new("mock-registry"),
-                &owner,
-                process_id,
-                instance_id,
-            ),
+            endpoint: MonitorEndpoint::for_instance(Path::new("mock-registry"), &owner, process_id, instance_id),
             owner,
         }
     }

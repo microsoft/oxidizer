@@ -37,8 +37,9 @@ impl Timestamp {
 
         #[cfg(any(miri, not(any(target_os = "linux", windows))))]
         {
-            // Both samples share one representable base and avoid overflowing
-            // an `Instant` with an extreme duration.
+            // Sharing one clock reading makes the pair's difference depend
+            // only on the supplied offsets. Both offsets must remain
+            // representable when added to this reading.
             let base = Instant::now();
             (
                 Self(base.checked_add(start).expect("test start offset must fit the Instant domain")),

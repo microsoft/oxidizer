@@ -52,10 +52,11 @@ mod tests {
     use tick::ClockControl;
 
     use super::*;
+    use crate::testing::run_async;
 
     #[test]
     fn sleep_advances_by_duration() {
-        crate::testing::run_async(async {
+        run_async(async {
             let clock = ClockControl::new().auto_advance_timers(true).to_clock();
             let timer = ClockTimer::new(clock.clone());
 
@@ -67,7 +68,7 @@ mod tests {
 
     #[test]
     fn sleep_until_advances_to_deadline() {
-        crate::testing::run_async(async {
+        run_async(async {
             let clock = ClockControl::new().auto_advance_timers(true).to_clock();
             let timer = ClockTimer::new(clock.clone());
             let now = clock.instant();
@@ -80,7 +81,7 @@ mod tests {
 
     #[test]
     fn sleep_until_past_deadline_returns_immediately() {
-        crate::testing::run_async(async {
+        run_async(async {
             let clock = ClockControl::new().auto_advance_timers(true).to_clock();
             let timer = ClockTimer::new(clock.clone());
 

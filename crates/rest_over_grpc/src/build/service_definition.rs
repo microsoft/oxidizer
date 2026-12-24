@@ -1172,10 +1172,7 @@ fn bridge_type_path(path: &str) -> TokenStream {
     }
     type_path(&format!("super::{trimmed}"))
 }
-#[cfg_attr(
-    miri,
-    ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
-)]
+
 #[test]
 fn bridge_paths_preserve_macro_roots_and_leading_space() {
     for (input, expected) in [
@@ -1257,6 +1254,7 @@ mod tests {
             )
         );
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1304,10 +1302,7 @@ mod tests {
         assert_eq!(tonic_snake_case("AbcServiceX"), "abc_service_x");
         assert_eq!(tonic_snake_case("Self_"), "self_");
     }
-    #[cfg_attr(
-        miri,
-        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
-    )]
+
     #[test]
     fn bridge_type_paths_are_qualified_through_the_package_module() {
         assert_eq!(bridge_type_path("Request").to_string(), "super :: Request");
@@ -1319,6 +1314,7 @@ mod tests {
         assert_eq!(bridge_type_path("::prost_types::Empty").to_string(), ":: prost_types :: Empty");
         assert_eq!(bridge_type_path("crate::pb::Request").to_string(), "crate :: pb :: Request");
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1351,10 +1347,7 @@ mod tests {
         let file: syn::File = syn::parse2(generator.generate(CodegenOptions::default())).expect("gen capture produces valid Rust");
         assert!(prettyplease::unparse(&file).contains("request.r#gen"));
     }
-    #[cfg_attr(
-        miri,
-        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
-    )]
+
     #[test]
     fn qualified_type_path_resolves_relative_and_rooted_paths() {
         let q = |path: &str, module: &str| qualified_type_path(path, module).to_string();
@@ -1381,6 +1374,7 @@ mod tests {
         assert_eq!(route_name(0, "GetShelf"), "GetShelf_0");
         assert_eq!(route_name(3, "ListBooks"), "ListBooks_3");
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1406,6 +1400,7 @@ mod tests {
         assert_eq!(transcoder_field_name(&colliding, 0), "library_0");
         assert_eq!(transcoder_field_name(&colliding, 1), "library_1");
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1428,6 +1423,7 @@ mod tests {
         assert!(flat.contains("Route::GetShelf_0{shelf:__cap0}=>"), "{flat}");
         assert!(flat.contains("Route::GetShelf_0_b1{shelf:__cap0,book:__cap1}=>"), "{flat}");
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1451,6 +1447,7 @@ mod tests {
             "{pretty}"
         );
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1488,6 +1485,7 @@ mod tests {
             "the tonic bridge must reference the sanitized trait: {pretty}"
         );
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1508,6 +1506,7 @@ mod tests {
         assert!(pretty.contains("fn r#match"), "{pretty}");
         assert!(!pretty.contains("fn match("), "keyword must be raw-escaped: {pretty}");
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1545,6 +1544,7 @@ mod tests {
         );
         assert!(flat.contains(".into();"), "{pretty}");
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1567,6 +1567,7 @@ mod tests {
             "{flat}"
         );
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1588,6 +1589,7 @@ mod tests {
             "{flat}"
         );
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1611,6 +1613,7 @@ mod tests {
             "{flat}"
         );
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1639,6 +1642,7 @@ mod tests {
         assert!(pretty.contains("fn try_transcode"));
         assert!(pretty.contains("GetShelfRequest"));
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1655,6 +1659,7 @@ mod tests {
         assert!(!undocumented.contains("#[doc"), "{undocumented}");
         assert!(!undocumented.contains("doc ="), "{undocumented}");
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1684,6 +1689,7 @@ mod tests {
         assert!(!pretty.contains("fn try_transcode_streaming"));
         assert!(pretty.replace(' ', "").contains("StreamingResponse::encode_response"));
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1716,6 +1722,7 @@ mod tests {
         assert!(additional_arm.contains("RequestBodyKind::Field(\"item\","), "{additional_arm}");
         assert!(additional_arm.contains("ResponseBodyKind::Whole"), "{additional_arm}");
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1742,6 +1749,7 @@ mod tests {
         let rest_only = PathTemplate::parse("/v1/{name=**}", Grammar::default()).expect("valid rest capture");
         assert_eq!(capture_signature(&rest_only).1, [true]);
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1770,6 +1778,7 @@ mod tests {
         assert!(flat.contains("__rest_over_grpc_library_convert_status"));
         assert!(flat.contains("::tonic::metadata::MetadataMap::from_headers(cx.take_request_headers())"));
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1800,6 +1809,7 @@ mod tests {
         assert!(pretty.contains("rest_over_grpc::handling::Status::new"));
         assert!(pretty.contains("Code::from_i32"));
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1830,6 +1840,7 @@ mod tests {
                 .contains("library_server::Library")
         );
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1848,6 +1859,7 @@ mod tests {
         assert!(code.contains("Send + :: core :: marker :: Sync") || code.contains("Send + ::core::marker::Sync"));
         assert!(code.matches("marker :: Send").count() >= 2);
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1860,6 +1872,7 @@ mod tests {
             prettyplease::unparse(&syn::parse2(generator.generate(CodegenOptions::default())).expect("still parses with compile_error!"));
         assert!(pretty.contains("compile_error!"));
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1884,6 +1897,7 @@ mod tests {
         assert!(flat.contains("RequestBodyKind::Field(\"book\")"));
         assert!(flat.contains("ResponseBodyKind::Field{name:\"book\",default:\"null\"}"));
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
@@ -1896,6 +1910,7 @@ mod tests {
             prettyplease::unparse(&syn::parse2(generator.generate(CodegenOptions::default())).expect("still parses with compile_error!"));
         assert!(pretty.contains("invalid type path generated for a service method"));
     }
+
     #[cfg_attr(
         miri,
         ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"

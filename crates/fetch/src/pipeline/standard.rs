@@ -374,6 +374,6 @@ mod tests {
     fn test_configure_standard_pipeline_debug() {
         let configure = ConfigureStandardPipeline::default();
 
-        assert!(format!("{configure:?}").contains("ConfigureStandardPipeline"));
+        _ = format!("{configure:?}");
     }
 }

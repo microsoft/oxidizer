@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn propagates_inner_handler_error() {
         futures::executor::block_on(async {
-            let inner = Dispatch::new_fake(FakeHandler::never_completes());
+            let inner = Dispatch::new_fake(FakeHandler::from_fn(|_| panic!("invalid request must not reach the transport")));
             let handler = Buffering { inner };
 
             // Request without scheme/authority triggers a validation error in Dispatch.

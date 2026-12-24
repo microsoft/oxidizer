@@ -548,7 +548,7 @@ mod multitude_serialization {
     }
 
     #[test]
-    fn fixed_malformed_bytes_preserve_dynamic_value_errors() {
+    fn fixed_malformed_json_bytes_are_rejected() {
         for input in [&b"{"[..], &b"[1,"[..], &b"\"unterminated"[..], &b"\xff"[..]] {
             let arena = Arena::new();
             let mut deserializer = serde_json::Deserializer::from_slice(input);

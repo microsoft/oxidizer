@@ -252,10 +252,11 @@ mod multitude_arena {
             // `commit_alloc_after_eviction` branch.
             #[cfg(miri)]
             {
-                // Two plural normal allocations consume enough of the 4-KiB
-                // class to evict the reserved chunk without scalar repetition.
-                let _first = arena_ref.alloc_uninit_slice::<u8>(1024);
-                let _second = arena_ref.alloc_uninit_slice::<u8>(3 * 1024);
+                // This normal uninitialized allocation exceeds the warmed
+                // starter chunk's remaining capacity but remains below the
+                // oversized-allocation cutover, forcing a normal refill that
+                // evicts the reserved chunk.
+                let _evict = arena_ref.alloc_uninit::<[u8; 1024]>();
             }
             #[cfg(not(miri))]
             {

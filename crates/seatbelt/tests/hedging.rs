@@ -472,9 +472,8 @@ fn handle_unavailable_continues_hedging(#[case] use_tower: bool) {
 #[test]
 fn slow_original_accepted_after_hedging_launched(#[case] use_tower: bool) {
     block_on(async {
-        // Scenario: the original request is slow and doesn't finish within the hedging delay.
-        // A hedging attempt is launched and both return successful (non-recoverable) results, but the
-        // original finishes first and its result is accepted.
+        // Launching the hedge releases the original attempt while the hedge remains
+        // pending, and the service returns the original result.
         use tokio::sync::Notify;
 
         let clock = ClockControl::default().auto_advance_timers(true).to_clock();
@@ -515,7 +514,7 @@ fn slow_original_accepted_after_hedging_launched(#[case] use_tower: bool) {
                         go.notified().await;
                         Ok::<_, String>(format!("original:{v}"))
                     } else {
-                        // Hedging attempt: also succeeds, but is slower than the original.
+                        // The hedging attempt remains pending while the original completes.
                         block.notified().await;
                         Ok(format!("hedging:{v}"))
                     }

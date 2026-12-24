@@ -151,6 +151,19 @@ fn stream_frame_capacity_clamps() {
     }
 }
 
+#[test]
+fn stream_frame_capacity_reuses_the_previous_encoded_length() {
+    let frames = block_on(
+        encode_frames(
+            stream::iter([Ok::<_, Status>("x".repeat(256)), Ok("short".into())]),
+            StreamEncoding::NdJson,
+        )
+        .collect::<Vec<_>>(),
+    );
+
+    assert!(frames[1].as_ref().unwrap().capacity() >= frames[0].as_ref().unwrap().len());
+}
+
 struct Bad;
 impl Serialize for Bad {
     fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {

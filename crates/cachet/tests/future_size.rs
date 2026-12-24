@@ -10,7 +10,7 @@ use tick::Clock;
 
 #[cfg_attr(
     miri,
-    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs check cache future-size bounds"
 )]
 #[test]
 fn single_level_future_size_bounded() {
@@ -31,7 +31,7 @@ fn single_level_future_size_bounded() {
 
 #[cfg_attr(
     miri,
-    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs check cache future-size bounds"
 )]
 #[test]
 fn future_size_bounded_with_nesting() {
@@ -56,7 +56,7 @@ fn future_size_bounded_with_nesting() {
 
 #[cfg_attr(
     miri,
-    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs check cache future-size bounds"
 )]
 #[test]
 fn loading_methods_future_size() {

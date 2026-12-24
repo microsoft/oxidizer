@@ -26,10 +26,7 @@ use layered::{Layer, Service};
 use ohno::{ErrorLabel, Labeled as _};
 use seatbelt::RecoveryInfo;
 
-#[cfg(not(miri))]
 const FORMATS: &[Format] = &[Format::Gzip, Format::Brotli, Format::Zstd, Format::Zlib];
-#[cfg(miri)]
-const FORMATS: &[Format] = &[Format::Brotli];
 
 static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
 
@@ -78,7 +75,7 @@ fn receive_burst(mut body: Pin<&mut HttpBody>, expected: &[u8]) {
     let mut received = Vec::new();
     // Use a poll limit instead of EOF or a wall-clock timeout. A cooperative
     // compression engine can return `Pending` before the source pauses.
-    for _ in 0..if cfg!(miri) { 32 } else { 1024 } {
+    for _ in 0..1024 {
         match body.as_mut().poll_frame(&mut cx) {
             Poll::Ready(Some(frame)) => received.extend(frame.unwrap().into_data().unwrap().to_vec()),
             Poll::Ready(None) => break,

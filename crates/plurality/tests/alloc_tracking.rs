@@ -441,10 +441,27 @@ fn portable_pool_release_and_reuse_script_runs_under_miri() {
     drop((first, shared, cloned));
     assert!(pool.is_empty());
 
+    let first = pool.alloc_box(7);
+    let second = pool.alloc_box(11);
+    assert_eq!((*first, *second), (7, 11));
+    assert_eq!(pool.chunks_allocated(), 1);
+    drop((first, second));
+
     let multi = MultiPool::builder().chunk_size(2).build();
-    let narrow = multi.alloc_box(7_u8);
-    let wide = multi.alloc_box(11_u64);
-    assert_eq!((*narrow, *wide), (7, 11));
-    drop((narrow, wide));
+    let narrow_1 = multi.alloc_box(7_u8);
+    let narrow_2 = multi.alloc_box(8_u8);
+    let wide_1 = multi.alloc_box(11_u64);
+    let wide_2 = multi.alloc_box(12_u64);
+    assert_eq!((*narrow_1, *narrow_2, *wide_1, *wide_2), (7, 8, 11, 12));
+    drop((narrow_1, narrow_2, wide_1, wide_2));
     assert!(multi.is_empty());
+
+    let narrow_1 = multi.alloc_box(13_u8);
+    let narrow_2 = multi.alloc_box(17_u8);
+    let wide_1 = multi.alloc_box(19_u64);
+    let wide_2 = multi.alloc_box(23_u64);
+    assert_eq!((*narrow_1, *narrow_2, *wide_1, *wide_2), (13, 17, 19, 23));
+    assert_eq!(multi.chunks_allocated_of::<u8>(), 1);
+    assert_eq!(multi.chunks_allocated_of::<u64>(), 1);
+    drop((narrow_1, narrow_2, wide_1, wide_2));
 }
