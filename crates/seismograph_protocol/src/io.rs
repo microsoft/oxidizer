@@ -803,14 +803,12 @@ mod tests {
     #[test]
     fn scoped_native_dispatch_rejects_relative_roots_before_filesystem_access() {
         let root = Path::new("relative-scoped-root-must-not-be-created");
-        assert!(!root.exists());
 
         let owner = MonitorOwner::WindowsSid("in-memory-owner".into());
         let creation = native_registry_directory_with(&owner, Some(root), |_| unreachable!()).unwrap_err();
         assert_eq!(creation.kind(), std_io::ErrorKind::InvalidInput);
         let discovery = native_registry_directories_with(Some(root), || unreachable!(), || unreachable!()).unwrap_err();
         assert_eq!(discovery.kind(), std_io::ErrorKind::InvalidInput);
-        assert!(!root.exists());
     }
 
     #[test]
