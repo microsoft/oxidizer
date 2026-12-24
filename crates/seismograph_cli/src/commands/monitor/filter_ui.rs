@@ -251,7 +251,17 @@ impl App {
         let deadline = (!testing::watchdogs_disabled()).then(|| Instant::now() + testing::TEST_TIMEOUT);
         let mut completed = false;
         while self.filters.receiver.is_some() {
+            let result_ready = self.filters.receiver.as_ref().is_some_and(|receiver| !receiver.is_empty());
+            let was_queued = self.filters.queued;
             completed |= self.poll_filter();
+            // Fail immediately if a broken poll leaves ready work untouched; watchdogs are disabled during mutation testing.
+            if result_ready {
+                if was_queued {
+                    assert!(!self.filters.queued, "poll_filter did not advance a queued filter request");
+                } else {
+                    assert!(self.filters.receiver.is_none(), "poll_filter did not drain a ready filter result");
+                }
+            }
             if self.filters.receiver.is_some() {
                 if let Some(deadline) = deadline {
                     assert!(Instant::now() < deadline, "timed out waiting for the filter worker");
