@@ -93,19 +93,24 @@ fn write_to_stdout_and_file_initialized(file_name: &str, mutation_testing: bool,
     }
 
     assert_initialized_with(initializer);
+    let guard = start_log_file_scope_at(Path::new(&log_file(file_name)));
     enable_stdout(&STDOUT_ENABLED, mutation_testing);
-    start_log_file_scope_at(Path::new(&log_file(file_name)))
+    guard
 }
 
 /// Enables stdout logging and file logging at an explicit path.
 ///
 /// The parent directory must already exist. This form exists for tests and tools
 /// that own an isolated temporary directory instead of the workspace log directory.
+/// Outside mutation testing, this function creates or truncates the file.
+/// Dropping the returned [`FileGuard`] stops file output while stdout remains enabled.
+/// Under mutation testing, this returns an inert no-op guard.
 ///
 /// # Panics
 ///
-/// Panics if initialization has not completed, another file scope is active, or
-/// the file cannot be created.
+/// Outside mutation testing, panics if initialization has not completed, another
+/// file scope is active, or the file cannot be created. See
+/// [`write_to_stdout_and_file()`] for the corresponding workspace-log behavior.
 pub fn write_to_stdout_and_file_at(path: &Path) -> FileGuard {
     write_to_stdout_and_file_at_mode(path, is_mutation_testing())
 }
@@ -121,9 +126,9 @@ fn write_to_stdout_and_file_at_initialized(path: &Path, mutation_testing: bool, 
     }
 
     assert_initialized_with(initializer);
+    let guard = start_log_file_scope_at(path);
     enable_stdout(&STDOUT_ENABLED, mutation_testing);
-
-    start_log_file_scope_at(path)
+    guard
 }
 
 /// Looks upward in the filesystem from the current directory until it finds a directory with a
@@ -170,6 +175,8 @@ pub fn log_file(file_name: &str) -> String {
 }
 
 fn log_file_in(logs_dir: &str, file_name: &str) -> String {
+    // Concatenation intentionally preserves `logs_dir` even when `file_name` is
+    // rooted; use `write_to_stdout_and_file_at` for an explicit path instead.
     format!("{logs_dir}/{file_name}")
 }
 
@@ -556,29 +563,23 @@ static FILE_ENABLED: AtomicBool = AtomicBool::new(false);
 #[derive(Debug)]
 #[must_use]
 pub struct FileGuard {
+    /// `None` represents the mutation-testing no-op guard.
+    #[cfg_attr(not(test), expect(dead_code, reason = "held for its Drop implementation"))]
     scope: Option<FileScopeGuard<'static, File>>,
-    fake: bool,
 }
 
 impl FileGuard {
     fn new(scope: FileScopeGuard<'static, File>) -> Self {
-        Self {
-            scope: Some(scope),
-            fake: false,
-        }
+        Self { scope: Some(scope) }
     }
 
     const fn fake() -> Self {
-        Self { scope: None, fake: true }
+        Self { scope: None }
     }
 }
 
-impl Drop for FileGuard {
-    fn drop(&mut self) {
-        debug_assert_eq!(self.fake, self.scope.is_none());
-    }
-}
-
+/// Detaches the file scope while holding the slot mutex, as required by
+/// [`start_file_scope_with`].
 #[derive(Debug)]
 struct FileScopeGuard<'a, W> {
     slot: &'a Mutex<Option<W>>,
@@ -590,6 +591,7 @@ impl<W> Drop for FileScopeGuard<'_, W> {
         let was_active = {
             let mut slot = self.slot.lock().expect(LOG_FILE_NEVER_POISONED);
             let occupied = slot.is_some();
+            // `start_file_scope_with` requires `W::drop` to remain under this lock.
             *slot = None;
             self.enabled.store(false, Ordering::Release);
             occupied
@@ -604,43 +606,27 @@ fn start_log_file_scope_at(path: &Path) -> FileGuard {
 }
 
 /// Publishes an injected writer while enforcing the single-active-scope contract.
+///
+/// `create` and `W::drop` execute while holding the slot mutex. Both must not
+/// panic or reenter the slot.
 fn start_file_scope_with<'a, W>(
     slot: &'a Mutex<Option<W>>,
     enabled: &'a AtomicBool,
     create: impl FnOnce() -> io::Result<W>,
 ) -> io::Result<FileScopeGuard<'a, W>> {
-    // Check occupancy and, only if the slot is vacant, create the file and install it -
-    // all under a single lock so the check and install are atomic (a second concurrent
-    // scope observes the first's file and creates nothing, rather than both truncating and
-    // overwriting each other). Creating the file only when vacant also ensures a
-    // `#[serial]` violation never truncates the file the active scope is writing to. The
-    // fallible `File::create` result is captured but *not* unwrapped under the lock, and the
-    // assertion is deferred until after the lock is released, so neither an I/O failure nor
-    // a failed assertion can ever panic while the lock is held and thus poison `LOG_FILE`.
-    let (already_active, create_result) = {
-        let mut slot = slot.lock().expect(LOG_FILE_NEVER_POISONED);
-        if slot.is_some() {
-            (true, None)
-        } else {
-            match create() {
-                Ok(writer) => {
-                    *slot = Some(writer);
-                    enabled.store(true, Ordering::Release);
-                    // #[gamma::skip(option.some_to_none, reason = "After successful file creation, unwrapping Some(Ok(())) is a no-op; None skips only that no-op.")]
-                    (false, Some(Ok(())))
-                }
-                Err(error) => (false, Some(Err(error))),
-            }
-        }
-    };
-    assert!(
-        !already_active,
-        "a log file is already active; multiple tests cannot log to file in parallel within the same process - logging is global state"
-    );
-    // Surface any `File::create` failure now that the lock is released.
-    if let Some(result) = create_result {
-        result?;
+    // Keeping creation and publication under one lock makes the active-scope check
+    // atomic and prevents a duplicate scope from truncating the active file.
+    let mut guard = slot.lock().expect(LOG_FILE_NEVER_POISONED);
+    if guard.is_some() {
+        // Releasing before panic keeps `slot` unpoisoned.
+        drop(guard);
+        panic!(
+            "a log file is already active; multiple tests cannot log to file in parallel within the same process - logging is global state"
+        );
     }
+    *guard = Some(create()?);
+    enabled.store(true, Ordering::Release);
+    drop(guard);
 
     Ok(FileScopeGuard { slot, enabled })
 }
@@ -710,8 +696,8 @@ mod tests {
     #[test]
     fn rooted_log_file_name_preserves_the_logs_directory_prefix() {
         assert_eq!(
-            super::log_file_in("/workspace/test-logs", "/report.log"),
-            "/workspace/test-logs//report.log"
+            std::path::Path::new(&super::log_file_in("/workspace/test-logs", "/report.log")),
+            std::path::Path::new("/workspace/test-logs/report.log")
         );
     }
 
@@ -961,11 +947,15 @@ mod tests {
         assert!(slot.lock().unwrap().is_none());
         assert!(!enabled.load(Ordering::Acquire));
         assert!(STDOUT_ENABLED.load(Ordering::Relaxed));
+    }
 
+    #[test]
+    #[serial_test::serial]
+    fn mutation_mode_suppresses_file_output_before_initialization() {
         let initializer = Once::new();
         let _stdout = RestoreStdout::new(false);
         let suppressed = write_to_stdout_and_file_at_initialized(std::path::Path::new("must_not_be_created.log"), true, &initializer);
-        assert!(suppressed.fake);
+        assert!(suppressed.scope.is_none());
         assert!(!STDOUT_ENABLED.load(Ordering::Relaxed));
         assert!(!initializer.is_completed());
     }
@@ -1018,7 +1008,7 @@ mod tests {
     fn fake_file_guard_drop_never_requires_an_active_file() {
         assert!(LOG_FILE.lock().unwrap().is_none());
         let fake = FileGuard::fake();
-        assert!(fake.fake);
+        assert!(fake.scope.is_none());
         std::panic::catch_unwind(|| drop(fake)).unwrap();
         assert!(LOG_FILE.lock().unwrap().is_none());
         assert!(!FILE_ENABLED.load(Ordering::Acquire));

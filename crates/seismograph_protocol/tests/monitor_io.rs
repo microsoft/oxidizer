@@ -1,7 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Instance-isolated monitor I/O without host files or endpoints.
+//! Instance-isolated mocked monitor I/O without host files or endpoints.
+//!
+//! One native test reads the host clock and uses scoped paths in a temporary
+//! directory to verify the host-backed implementation.
 
 #![cfg(feature = "test-util")]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
@@ -99,7 +102,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native filesystem tempdir and I/O are unsupported under Miri")]
-    fn native_io_uses_isolated_clock_snapshot_cleanup_and_descriptor_paths() {
+    fn native_io_reads_host_clock_and_uses_scoped_temp_directory_paths() {
         #[cfg(unix)]
         let temporary = {
             use std::os::unix::fs::PermissionsExt as _;
@@ -125,6 +128,14 @@ mod tests {
         let (directory, descriptor) = descriptor(&io);
         let direct_path = directory.path().join(descriptor.file_name());
         descriptor.write_file(&io, &direct_path).unwrap();
+        assert_eq!(MonitorDescriptor::read_file(&io, &direct_path).unwrap(), descriptor);
+        let mut collision = descriptor.clone();
+        collision.name = "collision".into();
+        let Err(Error::Registry { path, source }) = collision.write_file(&io, &direct_path) else {
+            panic!("a second descriptor write must fail");
+        };
+        assert_eq!(path, direct_path);
+        assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(MonitorDescriptor::read_file(&io, &direct_path).unwrap(), descriptor);
         io.remove_descriptor(&direct_path).unwrap();
 

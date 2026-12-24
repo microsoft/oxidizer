@@ -21,17 +21,12 @@ impl From<Vec<u8>> for BytesView {
     /// This operation is always zero-copy, though does cost a small dynamic allocation.
     fn from(value: Vec<u8>) -> Self {
         // #[gamma::skip(expr.decrement, reason = "distinguishing BlockSize::MAX from BlockSize::MAX - 1 requires a 4 GiB allocation; splitting and boundary behavior are verified via from_vec_with_max_block_size")]
-        from_vec_with_max_block_size(value, BlockSize::MAX as usize)
+        from_vec_with_max_block_size(value, NonZero::<BlockSize>::MAX)
     }
 }
 
 /// Converts a vector through the production path with a controlled block limit.
-fn from_vec_with_max_block_size(value: Vec<u8>, max_block_size: usize) -> BytesView {
-    debug_assert!(
-        max_block_size <= BlockSize::MAX as usize,
-        "max_block_size must not exceed BlockSize::MAX"
-    );
-
+fn from_vec_with_max_block_size(value: Vec<u8>, max_block_size: NonZero<BlockSize>) -> BytesView {
     // #[gamma::skip(cond.always_false, reason = "VecBlockIterator yields no blocks for an empty vector, so the general path constructs the identical empty view")]
     if value.is_empty() {
         return BytesView::new();
@@ -178,11 +173,11 @@ const BLOCK_REF_FNS: BlockRefVTable<VecBlock> = BlockRefVTable::from_trait();
 /// Returns pieces of a `Vec<u8>` no greater than `BlockSize::MAX` in length.
 struct VecBlockIterator {
     remaining: Vec<u8>,
-    max_block_size: usize,
+    max_block_size: NonZero<BlockSize>,
 }
 
 impl VecBlockIterator {
-    const fn new(vec: Vec<u8>, max_block_size: usize) -> Self {
+    const fn new(vec: Vec<u8>, max_block_size: NonZero<BlockSize>) -> Self {
         Self {
             remaining: vec,
             max_block_size,
@@ -215,8 +210,8 @@ impl Iterator for VecBlockIterator {
     }
 }
 
-fn vector_block_count(remaining: usize, max_block_size: usize) -> usize {
-    remaining.div_ceil(max_block_size)
+fn vector_block_count(remaining: usize, max_block_size: NonZero<BlockSize>) -> usize {
+    remaining.div_ceil(max_block_size.get() as usize)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -227,9 +222,10 @@ mod tests {
     #[test]
     fn vector_block_count_is_exact_at_the_maximum_block_boundary() {
         let maximum = BlockSize::MAX as usize;
-        assert_eq!(vector_block_count(0, maximum), 0);
-        assert_eq!(vector_block_count(maximum - 1, maximum), 1);
-        assert_eq!(vector_block_count(maximum, maximum), 1);
+        let max_cap = NonZero::<BlockSize>::MAX;
+        assert_eq!(vector_block_count(0, max_cap), 0);
+        assert_eq!(vector_block_count(maximum - 1, max_cap), 1);
+        assert_eq!(vector_block_count(maximum, max_cap), 1);
         for (bytes, expected) in [
             maximum.checked_add(1).map(|bytes| (bytes, 2)),
             maximum.checked_mul(2).map(|bytes| (bytes, 2)),
@@ -241,7 +237,7 @@ mod tests {
         .into_iter()
         .flatten()
         {
-            assert_eq!(vector_block_count(bytes, maximum), expected);
+            assert_eq!(vector_block_count(bytes, max_cap), expected);
         }
     }
 
@@ -261,17 +257,18 @@ mod tests {
 
     #[test]
     fn vec_block_iterator_reports_exact_remaining_count() {
-        let mut empty = VecBlockIterator::new(Vec::new(), 2);
+        let block_size = NonZero::new(2).unwrap();
+        let mut empty = VecBlockIterator::new(Vec::new(), block_size);
         assert_eq!(empty.size_hint(), (0, Some(0)));
         assert!(empty.next().is_none());
         assert_eq!(empty.size_hint(), (0, Some(0)));
 
-        let mut single_block = VecBlockIterator::new(vec![1, 2], 2);
+        let mut single_block = VecBlockIterator::new(vec![1, 2], block_size);
         assert_eq!(single_block.size_hint(), (1, Some(1)));
         assert_eq!(single_block.next(), Some(vec![1, 2]));
         assert_eq!(single_block.size_hint(), (0, Some(0)));
 
-        let mut multiple_blocks = VecBlockIterator::new(vec![1, 2, 3, 4, 5], 2);
+        let mut multiple_blocks = VecBlockIterator::new(vec![1, 2, 3, 4, 5], block_size);
         assert_eq!(multiple_blocks.size_hint(), (3, Some(3)));
         assert_eq!(multiple_blocks.next(), Some(vec![1, 2]));
         assert_eq!(multiple_blocks.size_hint(), (2, Some(2)));
@@ -285,7 +282,7 @@ mod tests {
 
     #[test]
     fn vec_conversion_preserves_order_across_small_blocks() {
-        let view = from_vec_with_max_block_size(b"abcdefghij".to_vec(), 3);
+        let view = from_vec_with_max_block_size(b"abcdefghij".to_vec(), NonZero::new(3).unwrap());
         let lengths: Vec<_> = view.slices().map(|(slice, _)| slice.len()).collect();
         let reconstructed: Vec<_> = view.slices().flat_map(|(slice, _)| slice.iter()).copied().collect();
 

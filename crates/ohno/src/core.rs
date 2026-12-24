@@ -292,12 +292,18 @@ mod tests {
             }
         }
 
-        /// Accepts the message but fails when the backtrace heading is written.
-        struct BacktraceFailingSink;
+        /// Accepts the message but fails if formatting exceeds its byte budget.
+        struct BacktraceFailingSink {
+            remaining: usize,
+        }
 
         impl fmt::Write for BacktraceFailingSink {
             fn write_str(&mut self, s: &str) -> fmt::Result {
-                if s.contains("Backtrace") { Err(fmt::Error) } else { Ok(()) }
+                if s.len() > self.remaining {
+                    return Err(fmt::Error);
+                }
+                self.remaining -= s.len();
+                Ok(())
             }
         }
 
@@ -309,7 +315,12 @@ mod tests {
             payload: "synthetic payload",
         };
         write!(&mut rendered, "{display}").unwrap();
-        let result = write!(&mut BacktraceFailingSink, "{display}");
+        let result = write!(
+            &mut BacktraceFailingSink {
+                remaining: "test error".len(),
+            },
+            "{display}"
+        );
 
         assert_eq!(rendered, "test error\n\nBacktrace:\nsynthetic payload");
         assert_eq!(result, Err(fmt::Error));
@@ -332,12 +343,18 @@ mod tests {
             }
         }
 
-        /// Fails only if backtrace output reaches the sink.
-        struct BacktraceFailingSink;
+        /// Accepts the message but fails if formatting exceeds its byte budget.
+        struct BacktraceFailingSink {
+            remaining: usize,
+        }
 
         impl fmt::Write for BacktraceFailingSink {
             fn write_str(&mut self, s: &str) -> fmt::Result {
-                if s.contains("Backtrace") { Err(fmt::Error) } else { Ok(()) }
+                if s.len() > self.remaining {
+                    return Err(fmt::Error);
+                }
+                self.remaining -= s.len();
+                Ok(())
             }
         }
 
@@ -350,11 +367,19 @@ mod tests {
             }
         }
 
-        let error = OhnoCore::from("test error");
+        let error = OhnoCore::without_backtrace("test error");
         for status in [BacktraceStatus::Disabled, BacktraceStatus::Unsupported] {
             let display = ErrorDisplay { core: &error, status };
             assert_eq!(format!("{display}"), "test error");
-            assert_eq!(write!(&mut BacktraceFailingSink, "{display}"), Ok(()));
+            assert_eq!(
+                write!(
+                    &mut BacktraceFailingSink {
+                        remaining: "test error".len(),
+                    },
+                    "{display}"
+                ),
+                Ok(())
+            );
         }
     }
 

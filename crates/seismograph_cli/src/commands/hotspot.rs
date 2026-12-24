@@ -27,6 +27,8 @@ fn run(args: VerbArgs, output: &mut impl Write) -> Result<(), Box<dyn Error>> {
     run_with(args, output, |path| std::fs::read(path))
 }
 
+/// Uses injected file reads so tests can exercise I/O and parsing failures
+/// through the normal command path without touching disk.
 fn run_with(args: VerbArgs, output: &mut impl Write, mut read: impl FnMut(&Path) -> io::Result<Vec<u8>>) -> Result<(), Box<dyn Error>> {
     let config = match args.config {
         Some(path) => {

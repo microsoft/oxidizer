@@ -143,7 +143,13 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing I/O error kind expectation: {kind:?}"));
             let recovery = RecoveryInfo::from(kind);
             assert_eq!(recovery.kind(), *classification, "{kind:?}");
-            assert_eq!(recovery.get_delay(), None, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn from_io_error_kind_has_no_delay() {
+        for &kind in ALL_ERROR_KINDS {
+            assert!(RecoveryInfo::from(kind).get_delay().is_none(), "{kind:?}");
         }
     }
 }

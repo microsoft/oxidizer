@@ -44,14 +44,7 @@ pub(crate) enum LogFile {
     Native(File),
     #[cfg(test)]
     Memory(std::rc::Rc<std::cell::RefCell<io::Cursor<Vec<u8>>>>),
-    #[cfg(test)]
-    Scripted(Box<dyn LogStorage>),
 }
-
-#[cfg(test)]
-pub(crate) trait LogStorage: io::Write + io::Seek {}
-#[cfg(test)]
-impl<T: io::Write + io::Seek> LogStorage for T {}
 
 enum LogReader {
     Native(io::PipeReader),
@@ -65,8 +58,6 @@ impl io::Write for LogFile {
             Self::Native(file) => file.write(buf),
             #[cfg(test)]
             Self::Memory(file) => file.borrow_mut().write(buf),
-            #[cfg(test)]
-            Self::Scripted(file) => file.write(buf),
         }
     }
 
@@ -75,8 +66,6 @@ impl io::Write for LogFile {
             Self::Native(file) => file.flush(),
             #[cfg(test)]
             Self::Memory(file) => file.borrow_mut().flush(),
-            #[cfg(test)]
-            Self::Scripted(file) => file.flush(),
         }
     }
 }
@@ -87,8 +76,6 @@ impl io::Seek for LogFile {
             Self::Native(file) => file.seek(pos),
             #[cfg(test)]
             Self::Memory(file) => file.borrow_mut().seek(pos),
-            #[cfg(test)]
-            Self::Scripted(file) => file.seek(pos),
         }
     }
 }
@@ -315,36 +302,6 @@ fn read_available_windows_with(
 #[cfg(test)]
 mod storage_tests {
     #[test]
-    fn log_storage_preserves_flush_errors_and_exact_seek_results() {
-        use std::io::{Seek as _, Write as _};
-
-        struct Storage(io::Cursor<Vec<u8>>);
-        impl io::Write for Storage {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                self.0.write(buf)
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Err(io::Error::from_raw_os_error(5))
-            }
-        }
-        impl io::Seek for Storage {
-            fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-                self.0.seek(pos)
-            }
-        }
-        let mut file = LogFile::Scripted(Box::new(Storage(io::Cursor::new(vec![2, 3, 5, 7, 11]))));
-        assert_eq!(file.flush().unwrap_err().raw_os_error(), Some(5));
-        assert_eq!(file.seek(io::SeekFrom::Start(3)).unwrap(), 3);
-        assert_eq!(file.seek(io::SeekFrom::Current(1)).unwrap(), 4);
-        assert_eq!(file.seek(io::SeekFrom::End(-3)).unwrap(), 2);
-        assert_eq!(file.seek(io::SeekFrom::Start(0)).unwrap(), 0);
-        assert_eq!(
-            file.seek(io::SeekFrom::Current(-1)).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
-        );
-    }
-
-    #[test]
     fn pipe_preparation_preserves_each_native_error_and_releases_owned_ends_on_every_path_without_pipes() {
         #[derive(Debug)]
         struct Owned(&'static str, std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>);
@@ -446,11 +403,14 @@ mod storage_tests {
     fn persisted_tail_rewinds_and_writes_both_wrapped_slices_and_only_real_truncation_markers() {
         for truncated in [false, true] {
             let mut tail = VecDeque::with_capacity(8);
-            tail.extend(b"abcdef");
-            tail.drain(..4);
-            tail.extend(b"ghijkl");
+            let capacity = tail.capacity();
+            tail.extend((0_u8..).take(capacity));
+            tail.drain(..capacity - 2);
+            let new_byte = u8::try_from(capacity).unwrap();
+            tail.extend([new_byte, new_byte + 1]);
             assert!(!tail.as_slices().0.is_empty());
             assert!(!tail.as_slices().1.is_empty());
+            let retained = (0_u8..).skip(capacity - 2).take(4).collect::<Vec<_>>();
             let output = OutputTail {
                 tail,
                 truncated,
@@ -460,9 +420,9 @@ mod storage_tests {
             writer.set_position(13);
             WorkerLog::persist_output(&output, &mut writer).unwrap();
             let expected = if truncated {
-                [TRUNCATION, b"efghijkl"].concat()
+                [TRUNCATION, retained.as_slice()].concat()
             } else {
-                b"efghijkl".to_vec()
+                retained
             };
             assert_eq!(writer.into_inner(), expected);
         }
@@ -500,9 +460,10 @@ mod storage_tests {
             }
         }
         let mut tail = VecDeque::with_capacity(4);
-        tail.extend(b"abcd");
+        let capacity = tail.capacity();
+        tail.extend((0_u8..).take(capacity));
         tail.pop_front();
-        tail.push_back(b'e');
+        tail.push_back(u8::try_from(capacity).unwrap());
         assert!(!tail.as_slices().1.is_empty());
         let output = OutputTail {
             tail,

@@ -119,8 +119,8 @@ fn test_backtrace_capture() {
     let error_also_with_bt = OhnoCore::from(io::Error::other("test"));
     let error_without_bt = OhnoCore::without_backtrace(io::Error::other("test"));
 
-    // Note: Backtrace capture depends on RUST_BACKTRACE environment variable
-    // We can't test the actual presence but we can test the methods exist
+    // This in-process test leaves the environment unchanged and checks explicit
+    // disabling. `tests/backtrace_capture.rs` verifies native capture in an isolated child.
     let _ = error_with_bt.has_backtrace();
     let _ = error_with_bt.backtrace();
     let _ = error_also_with_bt.has_backtrace();

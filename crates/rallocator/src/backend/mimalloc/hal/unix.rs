@@ -46,6 +46,8 @@ pub(super) fn reserve(size: usize, alignment: usize, committed: bool) -> Option<
         size,
         base: address,
         reserved_size: size,
+        #[cfg(test)]
+        release_count: None,
     })
 }
 

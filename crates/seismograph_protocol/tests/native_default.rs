@@ -53,7 +53,7 @@ fn native_transport_works_without_test_utilities() {
         let permissions = std::fs::Permissions::from_mode(0o700);
         let directory = tempfile::Builder::new()
             .permissions(permissions.clone())
-            .tempdir_in(std::env::temp_dir())
+            .tempdir_in("/tmp")
             .unwrap();
         std::fs::set_permissions(directory.path(), permissions).unwrap();
         directory
@@ -77,7 +77,7 @@ fn isolated_native_transport_child() {
     let root = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let root = root.as_deref().expect("isolated child requires XDG_RUNTIME_DIR");
     let root = root.canonicalize().expect("isolated child root must exist");
-    let temporary = std::env::temp_dir().canonicalize().expect("system temporary directory must exist");
+    let temporary = PathBuf::from("/tmp").canonicalize().expect("Unix temporary directory must exist");
     assert!(root.is_dir(), "isolated child root must be a directory");
     assert!(
         root.starts_with(&temporary),
@@ -88,6 +88,15 @@ fn isolated_native_transport_child() {
     _ = io.system_time();
     io.wait(Duration::ZERO);
     let directory = Directory::current(&io).unwrap();
+    let actual_directory = directory.path().canonicalize().unwrap();
+    let expected_directory = root.join("seismograph").canonicalize().unwrap();
+    assert_eq!(
+        actual_directory,
+        expected_directory,
+        "registry directory mismatch: actual={}, expected={}",
+        actual_directory.display(),
+        expected_directory.display()
+    );
     let owner = directory.owner().clone();
     let snapshot = root.join("snapshot.bin");
     io.write_snapshot(&snapshot, b"snapshot").unwrap();

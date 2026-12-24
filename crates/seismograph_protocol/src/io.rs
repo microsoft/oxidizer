@@ -104,7 +104,7 @@ fn native_registry_directory_with(
     root: Option<&Path>,
     current: impl FnOnce(&MonitorOwner) -> std_io::Result<platform::RegistryDirectory>,
 ) -> std_io::Result<platform::RegistryDirectory> {
-    match root {
+    match scoped_root(root)? {
         Some(root) => platform::current_directory_in(root, owner),
         None => current(owner),
     }
@@ -120,10 +120,21 @@ fn native_registry_directories_with(
     owner: impl FnOnce() -> std_io::Result<MonitorOwner>,
     discover: impl FnOnce() -> std_io::Result<platform::DirectoryEntries>,
 ) -> std_io::Result<platform::DirectoryEntries> {
-    if let Some(root) = root {
+    if let Some(root) = scoped_root(root)? {
         return platform::registry_directories_in(root, &owner()?);
     }
     discover()
+}
+
+/// Rejects relative scoped roots before either native registry path is accessed.
+fn scoped_root(root: Option<&Path>) -> std_io::Result<Option<&Path>> {
+    if root.is_some_and(|root| !root.is_absolute()) {
+        return Err(std_io::Error::new(
+            std_io::ErrorKind::InvalidInput,
+            "scoped registry root must be absolute",
+        ));
+    }
+    Ok(root)
 }
 
 /// Cloneable monitor I/O capability. Construction performs no registry setup.
@@ -157,7 +168,13 @@ impl MonitorIo {
     ///
     /// This test capability never changes process environment. Registry creation
     /// and validation use the same platform security checks as host-native I/O.
-    /// The caller retains ownership of the supplied root.
+    /// `root` must be an existing, writable, absolute base directory that remains
+    /// alive for the capability's lifetime. Registry setup creates platform
+    /// child directories beneath the base and never falls back to a host registry.
+    ///
+    /// On Unix, the caller must own the base directory, keep it private (for
+    /// example, mode `0700`), and choose a path short enough for the generated
+    /// socket pathname.
     #[cfg(any(test, feature = "test-util"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
     #[must_use]
@@ -165,6 +182,12 @@ impl MonitorIo {
         Self {
             core: Core::Native(Some(root)),
         }
+    }
+
+    /// Reports whether native discovery is constrained to a caller-supplied root.
+    #[cfg(unix)]
+    pub(crate) fn is_scoped_native(&self) -> bool {
+        matches!(&self.core, Core::Native(Some(_)))
     }
 
     /// Creates an isolated in-memory registry, transport, and controlled clock.
@@ -738,7 +761,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn actual_native_io_preserves_entropy_bytes_and_registry_errors_before_constructing_owners_without_native_observation() {
+    fn instance_id_with_preserves_entropy_errors_and_bytes() {
         const BYTES: [u8; 16] = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59];
         let Error::Io(error) = instance_id_with(|bytes| {
             assert_eq!(bytes, &[0; 16]);
@@ -748,16 +771,6 @@ mod tests {
             panic!("native entropy failures must remain I/O errors");
         };
         assert_eq!(error.raw_os_error(), Some(5));
-
-        let error = native_registry_directory_with(&MonitorOwner::WindowsSid("in-memory-owner".into()), None, |owner| {
-            assert_eq!(owner, &MonitorOwner::WindowsSid("in-memory-owner".into()));
-            Err(std_io::Error::from_raw_os_error(6))
-        })
-        .unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(6));
-
-        let error = native_registry_directories_with(None, || unreachable!(), || Err(std_io::Error::from_raw_os_error(7))).unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(7));
 
         assert_eq!(
             instance_id_with(|bytes| {
@@ -771,9 +784,43 @@ mod tests {
     }
 
     #[test]
+    fn native_registry_directory_with_preserves_errors() {
+        let error = native_registry_directory_with(&MonitorOwner::WindowsSid("in-memory-owner".into()), None, |owner| {
+            assert_eq!(owner, &MonitorOwner::WindowsSid("in-memory-owner".into()));
+            Err(std_io::Error::from_raw_os_error(6))
+        })
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(6));
+    }
+
+    #[test]
+    fn native_registry_directories_with_preserves_errors() {
+        let error = native_registry_directories_with(None, || unreachable!(), || Err(std_io::Error::from_raw_os_error(7))).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(7));
+    }
+
+    #[test]
+    fn scoped_native_dispatch_rejects_relative_roots_before_filesystem_access() {
+        let root = Path::new("relative-scoped-root-must-not-be-created");
+        assert!(!root.exists());
+
+        let owner = MonitorOwner::WindowsSid("in-memory-owner".into());
+        let creation = native_registry_directory_with(&owner, Some(root), |_| unreachable!()).unwrap_err();
+        assert_eq!(creation.kind(), std_io::ErrorKind::InvalidInput);
+        let discovery = native_registry_directories_with(Some(root), || unreachable!(), || unreachable!()).unwrap_err();
+        assert_eq!(discovery.kind(), std_io::ErrorKind::InvalidInput);
+        assert!(!root.exists());
+    }
+
+    #[test]
     fn scoped_native_discovery_propagates_owner_lookup_errors() {
+        let root = if cfg!(windows) {
+            Path::new(r"C:\unused")
+        } else {
+            Path::new("/unused")
+        };
         let error = native_registry_directories_with(
-            Some(Path::new("unused")),
+            Some(root),
             || Err(std_io::Error::new(std_io::ErrorKind::PermissionDenied, "owner lookup failed")),
             || unreachable!(),
         )
@@ -907,17 +954,5 @@ mod tests {
             Error::InvalidDescriptor.to_string()
         );
         assert!(details.to_string().contains("cleanup refused"));
-    }
-
-    #[test]
-    fn descriptor_writes_flush_in_the_mocked_backend() {
-        let (io, control) = MonitorIo::new_mocked();
-        let directory = Directory::current(&io).unwrap();
-        let path = directory.path().join("file.monitor");
-        let mut file = io.create_descriptor(&path, directory.owner()).unwrap();
-        file.write_all(b"mocked").unwrap();
-        file.flush().unwrap();
-        drop(file);
-        assert_eq!(control.file_bytes(&path).unwrap(), b"mocked");
     }
 }

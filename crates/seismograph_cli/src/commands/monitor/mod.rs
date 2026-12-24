@@ -124,7 +124,6 @@ fn run_terminal<A: TerminalApplication, L: SnapshotLoader, T: TerminalRuntime>(
                     load_error = Some(error);
                 }
             }
-            // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "SnapshotLoader produces one terminal result; retaining the exhausted loader only repeats poll calls that return None and cannot change application state.")]
             loader = SnapshotLoad::Complete;
             redraw = true;
         }

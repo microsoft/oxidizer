@@ -174,7 +174,7 @@ impl Control {
         control_command(&mut native.control, &mut native.acknowledgement, command, |acknowledgement| {
             #[cfg(target_os = "linux")]
             {
-                wait_for_acknowledgement(acknowledgement, poll)
+                wait_for_acknowledgement(acknowledgement)
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -186,10 +186,7 @@ impl Control {
 }
 
 #[cfg(target_os = "linux")]
-fn wait_for_acknowledgement(
-    acknowledgement: &impl AsFd,
-    poll: impl FnOnce(&mut [PollFd<'_>], u16) -> nix::Result<libc::c_int>,
-) -> io::Result<()> {
+fn wait_for_acknowledgement(acknowledgement: &impl AsFd) -> io::Result<()> {
     let mut descriptors = [PollFd::new(acknowledgement.as_fd(), PollFlags::POLLIN)];
     wait_for_poll_result(poll(&mut descriptors, 30_000_u16))
 }
@@ -579,7 +576,6 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    #[cfg_attr(miri, ignore = "native poll descriptors are exercised by native and careful tests")]
     fn acknowledgement_wait_distinguishes_ready_timeout_and_poll_error() {
         for result in [Ok(1), Ok(0), Err(nix::errno::Errno::EINTR)] {
             let outcome = wait_for_poll_result(result);
@@ -604,6 +600,7 @@ mod tests {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetPerfState;
         assert!(ERROR.lock().unwrap().is_none());
+        assert!(matches!(finish_worker(), Err(Error::PerfWorkloadNotMeasured)));
         record_error(io::Error::new(io::ErrorKind::BrokenPipe, "first"));
         record_error(io::Error::new(io::ErrorKind::PermissionDenied, "second"));
         assert!(matches!(finish_worker(), Err(Error::PerfControl(error))

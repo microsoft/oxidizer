@@ -1650,8 +1650,10 @@ mod native_admission_tests {
         directory
     }
 
-    /// Makes a regular-file or FIFO fixture owner-readable and owner-writable.
-    fn secure_admission_file(path: &Path) {
+    /// Resets fixture-file permissions so a restrictive Unix `umask` cannot block admission.
+    ///
+    /// This function does nothing on non-Unix platforms.
+    fn set_fixture_file_permissions(path: &Path) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -1663,12 +1665,14 @@ mod native_admission_tests {
     }
 
     /// Creates one fixture directory with owner-only permissions on Unix.
-    #[cfg(unix)]
     fn create_admission_dir(path: &Path) {
-        use std::os::unix::fs::PermissionsExt as _;
-
         fs::create_dir(path).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
 
     #[test]
@@ -1678,13 +1682,42 @@ mod native_admission_tests {
 
         ArtifactDirectory::create_private_run(&path).unwrap();
         assert!(path.is_dir());
-        ArtifactDirectory::create_private_run(&path).unwrap_err();
+        let Error::ArtifactIo { path: failed_path, source } = ArtifactDirectory::create_private_run(&path).unwrap_err() else {
+            panic!("an existing run must report its file-system error");
+        };
+        assert_eq!(failed_path, path);
+        assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
 
         let file = directory.path().join("file");
         fs::write(&file, b"preserve me").unwrap();
-        secure_admission_file(&file);
-        ArtifactDirectory::create_private_run(&file.join("run")).unwrap_err();
+        set_fixture_file_permissions(&file);
+        let blocked_path = file.join("run");
+        let Error::ArtifactIo { path: failed_path, source } = ArtifactDirectory::create_private_run(&blocked_path).unwrap_err() else {
+            panic!("a file blocking parent creation must report its file-system error");
+        };
+        assert_eq!(failed_path, file);
+        assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(file).unwrap(), b"preserve me");
+    }
+
+    #[test]
+    fn retention_preserves_a_natively_locked_inactive_run() {
+        let directory = admission_tempdir();
+        let runs = directory.path().join("runs");
+        create_admission_dir(&runs);
+        // Exceed retention by enough directories to remove an inactive run after skipping the locked oldest run.
+        let run_count = RETAINED_RUN_DIRECTORIES + 2;
+        let run_paths = (0..run_count).map(|index| runs.join(format!("{index:02}"))).collect::<Vec<_>>();
+        for run in &run_paths {
+            create_admission_dir(run);
+        }
+
+        let _locked = mark_run_active(&run_paths[0]).unwrap();
+        set_fixture_file_permissions(&run_paths[0].join(ACTIVE_RUN_MARKER));
+        ArtifactDirectory::prune_owned_runs(&runs, run_paths.last().unwrap()).unwrap();
+
+        assert!(run_paths[0].is_dir());
+        assert!(!run_paths[1].exists());
     }
 
     #[cfg(unix)]
@@ -1696,7 +1729,7 @@ mod native_admission_tests {
         let path = directory.path().join("artifact.json");
         let link = directory.path().join("link.json");
         fs::write(&path, b"null").unwrap();
-        secure_admission_file(&path);
+        set_fixture_file_permissions(&path);
         symlink(&path, &link).unwrap();
 
         read_json::<serde_json::Value>(&link).unwrap_err();
@@ -1713,7 +1746,7 @@ mod native_admission_tests {
         let directory = admission_tempdir();
         let fifo = directory.path().join("artifact.json");
         mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
-        secure_admission_file(&fifo);
+        set_fixture_file_permissions(&fifo);
         assert_eq!(fs::metadata(&fifo).unwrap().permissions().mode() & 0o777, 0o600);
 
         let error = read_json::<serde_json::Value>(&fifo).unwrap_err().to_string();
@@ -1726,12 +1759,12 @@ mod native_admission_tests {
         let directory = admission_tempdir();
         let path = directory.path().join("artifact.json");
         fs::write(&path, b"null").unwrap();
-        secure_admission_file(&path);
+        set_fixture_file_permissions(&path);
 
         let file = open_regular_file(&path).unwrap();
         assert_eq!(file.metadata().unwrap().length, 4);
         fs::write(&path, b"null      ").unwrap();
-        secure_admission_file(&path);
+        set_fixture_file_permissions(&path);
         assert!(
             read_bounded_stream(file, &path, 4, "JSON")
                 .unwrap_err()
@@ -1747,7 +1780,7 @@ mod native_admission_tests {
         let file = open_regular_file(&path).unwrap();
         fs::rename(&path, directory.path().join("original.json")).unwrap();
         fs::write(&path, b"not the opened artifact").unwrap();
-        secure_admission_file(&path);
+        set_fixture_file_permissions(&path);
         assert_eq!(read_bounded_file(file, &path, 4, "JSON").unwrap(), b"null");
     }
 
@@ -1792,16 +1825,19 @@ mod native_admission_tests {
         let path = directory.path().join("artifact");
         for csv in [false, true] {
             fs::write(&path, [0xff]).unwrap();
-            secure_admission_file(&path);
+            set_fixture_file_permissions(&path);
             let result = if csv {
                 parse_vtune(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
             } else {
                 parse_perf(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
             };
-            result.unwrap_err();
+            assert!(matches!(
+                result,
+                Err(Error::ArtifactIo { source, .. }) if source.kind() == io::ErrorKind::InvalidData
+            ));
 
             fs::File::create(&path).unwrap().set_len(MAX_ARTIFACT_JSON_BYTES + 1).unwrap();
-            secure_admission_file(&path);
+            set_fixture_file_permissions(&path);
             let result = if csv {
                 parse_vtune(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
             } else {
@@ -1828,7 +1864,7 @@ mod native_admission_tests {
                 b"{\"counter-value\":\"1\",\"event\":\"cycles:u\"}\n".as_slice()
             };
             fs::write(&path, contents).unwrap();
-            secure_admission_file(&path);
+            set_fixture_file_permissions(&path);
 
             let direct = if csv {
                 parse_vtune(&path, directory.path(), "group/case".to_owned(), "native/case".to_owned())
@@ -1858,7 +1894,7 @@ mod native_admission_tests {
 
                 let fifo = directory.path().join(if csv { "vtune-fifo" } else { "perf-fifo" });
                 mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
-                secure_admission_file(&fifo);
+                set_fixture_file_permissions(&fifo);
                 let result = if csv {
                     parse_vtune(&fifo, directory.path(), "group/case".to_owned(), "native/case".to_owned())
                 } else {
@@ -1879,8 +1915,8 @@ mod native_admission_tests {
         create_admission_dir(&directory.path().join("a"));
         fs::write(directory.path().join("b/summary.json"), "{}").unwrap();
         fs::write(directory.path().join("a/summary.json"), "{}").unwrap();
-        secure_admission_file(&directory.path().join("b/summary.json"));
-        secure_admission_file(&directory.path().join("a/summary.json"));
+        set_fixture_file_permissions(&directory.path().join("b/summary.json"));
+        set_fixture_file_permissions(&directory.path().join("a/summary.json"));
         symlink(directory.path().join("a"), directory.path().join("linked")).unwrap();
 
         assert_eq!(
@@ -1894,7 +1930,7 @@ mod native_admission_tests {
         let directory = admission_tempdir();
         let path = directory.path().join("allocation.json");
         fs::File::create(&path).unwrap().set_len(MAX_ARTIFACT_JSON_BYTES + 1).unwrap();
-        secure_admission_file(&path);
+        set_fixture_file_permissions(&path);
 
         assert!(
             crate::allocation::read_artifact(&path, "native/case".to_owned(), "allocation.json".to_owned())
@@ -2082,11 +2118,26 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn json_admission_rejects_reparse_attributes_without_symlink_privileges() {
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+        const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
         let path = Path::new("artifact.json");
-        for attributes in [0, 0x80, 0x1000] {
+        for attributes in [
+            0,
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_OFFLINE,
+            FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_OFFLINE,
+        ] {
             reject_windows_reparse_point(path, attributes).unwrap();
         }
-        for attributes in [0x400, 0x480, 0x1400] {
+        // Admission rejects every mask that contains the reparse-point bit.
+        for attributes in [
+            FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE,
+            FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_OFFLINE,
+        ] {
             assert!(matches!(
                 reject_windows_reparse_point(path, attributes),
                 Err(Error::ArtifactFormat { path: failed, message })
@@ -4060,76 +4111,6 @@ mod tests {
     }
 
     #[test]
-    fn discovery_is_sorted_skips_symlinks_and_enforces_limits() {
-        let root = Path::new("root");
-        let discover = || {
-            find_artifact_files_with_io(
-                root,
-                |path| path.ends_with("summary.json"),
-                DiscoveryLimits {
-                    directories: 10,
-                    artifacts: 10,
-                },
-                |_| Ok(true),
-                |directory| {
-                    Ok::<_, io::Error>(match directory {
-                        path if path == root => vec![
-                            Ok(MemoryArtifactEntry::new("root/b", ArtifactKind::Directory)),
-                            Ok(MemoryArtifactEntry::new("root/a", ArtifactKind::Directory)),
-                            Ok(MemoryArtifactEntry::new("root/linked", ArtifactKind::SymbolicLink)),
-                        ],
-                        path if path == Path::new("root/a") => {
-                            vec![Ok(MemoryArtifactEntry::new("root/a/summary.json", ArtifactKind::File))]
-                        }
-                        path if path == Path::new("root/b") => {
-                            vec![Ok(MemoryArtifactEntry::new("root/b/summary.json", ArtifactKind::File))]
-                        }
-                        _ => Vec::new(),
-                    })
-                },
-            )
-        };
-        let paths = discover().unwrap();
-        assert_eq!(paths, [Path::new("root/a/summary.json"), Path::new("root/b/summary.json")]);
-        assert!(matches!(
-            find_artifact_files_with_io(
-                root,
-                |path| path.ends_with("summary.json"),
-                DiscoveryLimits {
-                    directories: 2,
-                    artifacts: 10
-                },
-                |_| Ok(true),
-                |directory| Ok::<_, io::Error>(if directory == root {
-                    vec![
-                        Ok(MemoryArtifactEntry::new("root/a", ArtifactKind::Directory)),
-                        Ok(MemoryArtifactEntry::new("root/b", ArtifactKind::Directory)),
-                    ]
-                } else {
-                    vec![Ok(MemoryArtifactEntry::new(directory.join("summary.json"), ArtifactKind::File))]
-                })
-            ),
-            Err(Error::ArtifactFormat { .. })
-        ));
-        assert!(matches!(
-            find_artifact_files_with_io(
-                root,
-                |path| path.ends_with("summary.json"),
-                DiscoveryLimits {
-                    directories: 10,
-                    artifacts: 1
-                },
-                |_| Ok(true),
-                |_| Ok::<_, io::Error>(vec![
-                    Ok(MemoryArtifactEntry::new("root/b/summary.json", ArtifactKind::File)),
-                    Ok(MemoryArtifactEntry::new("root/a/summary.json", ArtifactKind::File)),
-                ])
-            ),
-            Err(Error::ArtifactFormat { .. })
-        ));
-    }
-
-    #[test]
     fn discovery_depth_boundary_is_exact() {
         for (depth, accepted) in [(MAX_ARTIFACT_DIRECTORY_DEPTH, true), (MAX_ARTIFACT_DIRECTORY_DEPTH + 1, false)] {
             let root = Path::new("root");
@@ -4159,9 +4140,23 @@ mod tests {
 
     #[test]
     fn json_size_limit_is_checked_before_parsing() {
+        let path = Path::new("large.json");
+        let error = read_json_with::<serde_json::Value>(path, |actual_path, limit, format| {
+            assert_eq!(actual_path, path);
+            assert_eq!(limit, MAX_ARTIFACT_JSON_BYTES);
+            assert_eq!(format, "JSON");
+            Err(Error::ArtifactFormat {
+                path: actual_path.to_owned(),
+                message: "JSON file exceeds the configured limit".to_owned(),
+            })
+        })
+        .unwrap_err();
         assert!(matches!(
-            read_bounded_file_with(io::Cursor::new(vec![0; 11]), Path::new("large.json"), 10, "JSON", |_| Ok(11)),
-            Err(Error::ArtifactFormat { .. })
+            error,
+            Error::ArtifactFormat {
+                path: failed_path,
+                message
+            } if failed_path == path && message == "JSON file exceeds the configured limit"
         ));
     }
 

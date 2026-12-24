@@ -12,6 +12,7 @@ use routerama::__rt::{RawResolver, Route};
 #[cfg_attr(miri, ignore = "the fixed regression depth is intentionally large")]
 fn deeply_nested_route_builds_resolves_and_drops_without_overflowing() {
     let mut template = String::new();
+    // This depth leaves a stack-overflow stress margin that exposes recursive dropping or traversal.
     for index in 0..10_000 {
         let _ = write!(template, "/s{index}");
     }

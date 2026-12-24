@@ -2357,6 +2357,7 @@ mod tests {
         multiple.extend_from_slice(&first);
         assert_eq!(directory_names(&multiple).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
+
     #[test]
     fn native_security_pointer_checks_reject_each_missing_component_without_dereferencing() {
         let pointer = NonNull::<c_void>::dangling().as_ptr();

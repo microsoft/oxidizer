@@ -2,7 +2,10 @@
 // Licensed under the MIT License.
 
 #![allow(missing_docs, reason = "test module")]
-#![expect(clippy::unwrap_used, reason = "harness-free integration test target")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "fixture setup and unexpected executor or decoding failures should fail this harness-free test immediately"
+)]
 
 //! Integration tests for [`anyspawn_azure::Runtime`]'s `azure_identity::Executor`
 //! implementation using a controlled self-contained executable.
@@ -42,11 +45,42 @@ fn main() -> ExitCode {
             return run_child(&arguments[1..]);
         }
 
+        let ignored_only = arguments.iter().any(|argument| argument == "--ignored");
+        let list_only = arguments.iter().any(|argument| argument == "--list");
+        if list_only {
+            if !ignored_only {
+                println!("runtime_executor_runs_command: test");
+                println!("runtime_converts_into_dyn_executor: test");
+            }
+            return ExitCode::SUCCESS;
+        }
+        if ignored_only {
+            return ExitCode::SUCCESS;
+        }
+
+        let exact = arguments.iter().any(|argument| argument == "--exact");
+        let filters = arguments
+            .iter()
+            .filter_map(|argument| {
+                let argument = argument.to_str()?;
+                (!argument.starts_with("--")).then_some(argument)
+            })
+            .collect::<Vec<_>>();
+        let should_run = |name: &str| {
+            filters.is_empty()
+                || filters
+                    .iter()
+                    .any(|filter| if exact { name == *filter } else { name.contains(*filter) })
+        };
         let current_exe = std::env::current_exe().unwrap();
         let tokio_runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         tokio_runtime.block_on(async {
-            runtime_executor_runs_command(current_exe.as_os_str()).await;
-            runtime_converts_into_dyn_executor(current_exe.as_os_str()).await;
+            if should_run("runtime_executor_runs_command") {
+                runtime_executor_runs_command(current_exe.as_os_str()).await;
+            }
+            if should_run("runtime_converts_into_dyn_executor") {
+                runtime_converts_into_dyn_executor(current_exe.as_os_str()).await;
+            }
         });
         ExitCode::SUCCESS
     }

@@ -20,8 +20,7 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/metabench_m
 [package.metadata.release-plan]
 private-api = true
 
-# The proc-macro crate has no unsafe code. Consumer fixtures install benchmark
-# global allocators whose Windows teardown triggers Miri UB in empty harnesses.
+# The proc-macro crate forbids unsafe code and has no standalone runtime test paths to interpret.
 [package.metadata.anvil.miri]
 exclude = true
 
