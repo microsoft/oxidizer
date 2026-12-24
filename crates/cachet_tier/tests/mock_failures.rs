@@ -17,7 +17,6 @@ use cachet_tier::{CacheEntry, CacheOp, CacheTier, Error, MockCache};
 async fn failed_operations_are_recorded_and_do_not_mutate_data() {
     let cache = MockCache::with_data(HashMap::from([(7, CacheEntry::new(13))]));
     cache.fail_when(|_| true);
-    assert!(!format!("{cache:?}").is_empty());
     let _ = cache.get(&7).await.unwrap_err();
     let _ = cache.insert(9, CacheEntry::new(19)).await.unwrap_err();
     let _ = cache.invalidate(&7).await.unwrap_err();
@@ -39,7 +38,6 @@ async fn failed_operations_are_recorded_and_do_not_mutate_data() {
     assert!(!cache.contains_key(&9));
     cache.clear_failures();
     cache.clear_operations();
-    assert!(!format!("{cache:?}").is_empty());
     cache.invalidate(&7).await.unwrap();
     cache.clear().await.unwrap();
     assert_eq!(cache.operations(), vec![CacheOp::Invalidate(7), CacheOp::Clear]);

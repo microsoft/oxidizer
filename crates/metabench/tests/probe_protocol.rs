@@ -119,10 +119,12 @@ fn run_parent() {
             assert_rejected(&executable, directory.path(), &arguments);
         }
     }
-    for field in 1..=3 {
-        for index in ["1".to_owned(), usize::MAX.to_string()] {
+    // Positions 1, 2, and 3 select the group, benchmark, and case.
+    // The case position has two fixture cases, so its first invalid index is 2.
+    for (field, first_invalid) in [(1, "1"), (2, "1"), (3, "2")] {
+        for index in [first_invalid.to_owned(), usize::MAX.to_string()] {
             let mut arguments = base.clone();
-            arguments[field] = if field == 3 && index == "1" { "2".into() } else { index };
+            arguments[field] = index;
             assert_rejected(&executable, directory.path(), &arguments);
         }
     }

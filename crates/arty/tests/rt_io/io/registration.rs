@@ -24,7 +24,7 @@ fn options_failure_marks_context_unavailable_without_claiming_primary() {
         })
         .join()
         .unwrap();
-    assert!(!error.to_string().is_empty());
+    assert!(error.to_string().contains("options failed"));
 
     worker
         .spawn({
@@ -404,7 +404,7 @@ fn nested_context_retrieval_returns_error_and_stops_the_runtime() {
     let runtime = runtime(1);
     let scenario = Scenario::options(RolePlan::PreferPrimary);
 
-    let error = runtime
+    _ = runtime
         .scheduler()
         .block_on({
             let scenario = scenario.clone();
@@ -416,7 +416,6 @@ fn nested_context_retrieval_returns_error_and_stops_the_runtime() {
         .unwrap()
         .unwrap_err();
 
-    assert!(!error.to_string().is_empty());
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
     assert_eq!(

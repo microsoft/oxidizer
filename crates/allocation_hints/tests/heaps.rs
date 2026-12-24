@@ -80,7 +80,7 @@ fn bump_option_boundaries_reject_values_outside_the_contract() {
 }
 
 #[test]
-fn active_hint_and_debug_identify_heap() {
+fn active_hint_identifies_heap() {
     let options = general::Options::default()
         .with_locality_segment_bytes(128 * 1024)
         .with_medium_cache_max_bytes(256 * 1024);

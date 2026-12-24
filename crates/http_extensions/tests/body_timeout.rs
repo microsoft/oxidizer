@@ -34,11 +34,19 @@ fn body_debug_hides_payload_and_stream_implementation() {
     let debug = format!("{:?}", builder.bytes(bytes.clone()));
     assert!(!debug.is_empty());
     assert!(!debug.contains("sensitive payload"));
+    // `73656e73` is the hex prefix of the sensitive fixture emitted by `BytesView`/`Span` Debug.
+    assert!(!debug.contains("73656e73"));
     let bytes_debug = format!("{:?}", Content::Bytes(bytes));
     assert!(!bytes_debug.is_empty());
     assert!(!bytes_debug.contains("sensitive payload"));
-    assert!(!format!("{:?}", StreamingBody::new(PendingBody)).is_empty());
-    assert!(!format!("{:?}", Content::Streaming(StreamingBody::new(PendingBody))).is_empty());
+    assert!(!bytes_debug.contains("73656e73"));
+    let streaming_debug = format!("{:?}", StreamingBody::new(PendingBody));
+    let content_debug = format!("{:?}", Content::Streaming(StreamingBody::new(PendingBody)));
+    // Wrapped streaming sources must remain opaque in Debug output.
+    assert!(!streaming_debug.is_empty());
+    assert!(!streaming_debug.contains("PendingBody"));
+    assert!(!content_debug.is_empty());
+    assert!(!content_debug.contains("PendingBody"));
 }
 
 #[test]

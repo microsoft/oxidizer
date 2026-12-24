@@ -372,7 +372,6 @@ mod tests {
         assert!(decompressor.is_none());
         assert!(pool.take_decompressor(Wrapper::Zlib).is_some());
         assert!(pool.take_decompressor(Wrapper::Zlib).is_none());
-        assert!(!format!("{pool:?}").is_empty());
     }
 
     #[test]

@@ -39,11 +39,14 @@ fn failed_deep_literal_restores_the_affix_parent_depth_and_exact_borrowed_captur
 fn dynamic_capture_diagnostics_preserve_both_variants() {
     let mut builder = routerama::__rt::DynBuilder::new();
     builder.add(routerama::HttpMethod::GET, "/{z}/{a}", &["wanted_z", "wanted_a"], "Missing", ());
-    builder.add(routerama::HttpMethod::GET, "/{a}/{z}", &["a"], "Extra", ());
+    builder.add(routerama::HttpMethod::GET, "/{a}/{extra_z}", &["a"], "Extra", ());
     let error = builder.finish().unwrap_err();
     let message = error.to_string();
     assert!(message.contains("Missing"));
     assert!(message.contains("Extra"));
+    assert!(message.contains("wanted_a"));
+    assert!(message.contains("wanted_z"));
+    assert!(message.contains("extra_z"));
     assert!(error.causes().next().is_none());
 }
 

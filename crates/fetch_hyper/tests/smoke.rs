@@ -7,6 +7,8 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyspawn::Spawner;
@@ -33,6 +35,25 @@ impl layered::Service<BaseUri> for TokioConnector {
     async fn execute(&self, input: BaseUri) -> Self::Out {
         let stream = tokio::net::TcpStream::connect((input.authority().host(), input.effective_port().unwrap())).await?;
         Ok(TokioIo::new(stream))
+    }
+}
+
+/// Records connection attempts made through the real Tokio connector.
+#[derive(Clone)]
+struct RecordingConnector {
+    /// Performs the recorded transport operation.
+    inner: TokioConnector,
+    /// Shares the attempt count with each assertion point.
+    connects: Arc<AtomicUsize>,
+}
+
+impl layered::Service<BaseUri> for RecordingConnector {
+    type Out = Result<TokioIo<tokio::net::TcpStream>>;
+
+    async fn execute(&self, input: BaseUri) -> Self::Out {
+        // Sequential consistency orders attempt observations across connector clones used by Hyper.
+        self.connects.fetch_add(1, Ordering::SeqCst);
+        self.inner.execute(input).await
     }
 }
 
@@ -122,11 +143,15 @@ fn real_http_request_succeeds() {
 #[test]
 fn https_only_filter_rejects_http_request() {
     run_smoke_test(async {
+        let connects = Arc::new(AtomicUsize::new(0));
         // No explicit `request_filter` override: defaults to `RequestFilter::Https`.
         let mut opts = TransportOptions::default();
         opts.connect_timeout = Duration::from_secs(5);
         let handler = HyperTransportBuilder::new(
-            TokioConnector,
+            RecordingConnector {
+                inner: TokioConnector,
+                connects: Arc::clone(&connects),
+            },
             Spawner::new_tokio(None),
             test_clock(),
             HttpBodyBuilder::new_fake(),
@@ -145,6 +170,7 @@ fn https_only_filter_rejects_http_request() {
             .unwrap();
 
         _ = handler.execute(request).await.unwrap_err();
+        assert_eq!(connects.load(Ordering::SeqCst), 0);
     });
 }
 
@@ -155,11 +181,15 @@ fn https_only_filter_rejects_http_request() {
 #[test]
 fn http2_only_rejected_when_server_negotiates_http1() {
     run_smoke_test(async {
+        let connects = Arc::new(AtomicUsize::new(0));
         // Wiremock speaks plain HTTP/1.1. The client advertises only HTTP/2 and
         // HTTP/3 (so HTTP/2 prior-knowledge is not auto-enabled), causing
         // post-connect protocol verification to reject the HTTP/1.1 connection.
         let handler = HyperTransportBuilder::new(
-            TokioConnector,
+            RecordingConnector {
+                inner: TokioConnector,
+                connects: Arc::clone(&connects),
+            },
             Spawner::new_tokio(None),
             test_clock(),
             HttpBodyBuilder::new_fake(),
@@ -178,6 +208,7 @@ fn http2_only_rejected_when_server_negotiates_http1() {
             .unwrap();
 
         _ = handler.execute(request).await.unwrap_err();
+        assert_eq!(connects.load(Ordering::SeqCst), 1);
     });
 }
 

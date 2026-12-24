@@ -277,7 +277,8 @@ mod multitude_arena_collections {
             format!("{:?}", widestring::utf16str!("\u{10000}\u{10ffff}zé"))
         );
         assert_eq!(tail.into_rc_utf16_str().to_string(), "\u{10000}\u{10ffff}zé");
-        assert!(!arena.alloc_string_from_utf16le([0x00, 0xd8]).unwrap_err().to_string().is_empty());
+        // `[0x00, 0xd8]` is an unpaired high surrogate in little-endian UTF-16.
+        assert!(arena.alloc_string_from_utf16le([0x00, 0xd8]).is_err());
     }
 }
 mod multitude_arena_rc {

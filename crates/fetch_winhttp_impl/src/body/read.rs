@@ -470,6 +470,7 @@ mod tests {
     use http_body::Body as _;
     use ohno::Labeled as _;
     use plurality::Pool;
+    use recoverable::{Recovery as _, RecoveryInfo};
     use static_assertions::{assert_impl_all, assert_not_impl_any};
     use thread_aware::unaware;
     use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
@@ -494,8 +495,10 @@ mod tests {
     #[test]
     fn pending_read_remains_live_after_another_pending_poll() {
         let BodyHarness { mut body, context, record } = reader([ReadBehavior::Pending], TrailerBehavior::None).into_body();
+        assert!(!body.is_end_stream());
         let mut cx = Context::from_waker(Waker::noop());
         assert!(body.as_mut().poll_frame(&mut cx).is_pending());
+        assert!(!body.is_end_stream());
         assert!(body.as_mut().poll_frame(&mut cx).is_pending());
         assert!(!body.is_end_stream());
         assert_eq!(record.read_calls.load(Ordering::SeqCst), 1);
@@ -504,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn disconnected_read_returns_the_protocol_diagnostic() {
+    fn disconnected_read_returns_a_nonretryable_request_error() {
         let mut harness = reader([ReadBehavior::Pending], TrailerBehavior::None);
         let mut read = Box::pin(harness.reader.read_into(BytesBuf::new()));
         assert!(read.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
@@ -514,25 +517,8 @@ mod tests {
         drop(active);
         let error = drive(read).unwrap_err();
         assert_eq!(error.label(), "request_winhttp");
+        assert_eq!(error.recovery(), RecoveryInfo::never());
         harness.finish();
-    }
-
-    #[test]
-    fn reader_polling_tracks_pending_and_done() {
-        let BodyHarness { mut body, context, record } = reader([ReadBehavior::Pending], TrailerBehavior::None).into_body();
-        assert!(!body.is_end_stream());
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(body.as_mut().poll_frame(&mut cx).is_pending());
-        assert!(!body.is_end_stream());
-        assert!(body.as_mut().poll_frame(&mut cx).is_pending());
-        assert_eq!(record.read_calls.load(Ordering::SeqCst), 1);
-        drop(body);
-        finish_context(context, &record);
-        let BodyHarness { mut body, context, record } = reader([ReadBehavior::data(Vec::new())], TrailerBehavior::None).into_body();
-        assert!(drive(next_frame(&mut body)).is_none());
-        assert!(body.is_end_stream());
-        drop(body);
-        finish_context(context, &record);
     }
 
     #[test]
@@ -1005,6 +991,7 @@ mod tests {
         let BodyHarness { mut body, context, record } = harness;
 
         assert!(drive(next_frame(&mut body)).is_none());
+        assert!(body.is_end_stream());
         assert_eq!(record.trailer_queries.load(Ordering::SeqCst), 1);
 
         drop(body);

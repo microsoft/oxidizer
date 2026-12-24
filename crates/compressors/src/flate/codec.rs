@@ -302,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn finished_encoder_failure_preserves_message_and_source() {
+    fn finished_encoder_rejects_more_input() {
         let mut codec = FlateCompress::new(Wrapper::Zlib, Level::DEFAULT, Pool::disabled().clone());
         let mut output = [MaybeUninit::uninit(); 128];
         assert_eq!(codec.step(b"first", &mut output, Operation::Finish).unwrap().0, Step::StreamEnd);

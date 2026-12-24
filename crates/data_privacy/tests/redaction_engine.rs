@@ -293,9 +293,6 @@ fn test_debug_trait_implementation() {
     // Since HashMap iteration order is not guaranteed, we need to check that both keys are present
     assert!(debug_output.contains("sensitive") || debug_output.contains("Sensitive"));
     assert!(debug_output.contains("personal") || debug_output.contains("Personal"));
-
-    // Should be formatted as a debug list (starts with [ and ends with ])
-    assert!(!debug_output.is_empty());
 }
 
 #[test]
@@ -414,11 +411,6 @@ fn debug_trait_implementation() {
     assert!(debug_output.contains("class1"));
     assert!(debug_output.contains("class2"));
     assert!(debug_output.contains("taxonomy"));
-
-    // Test default builder debug output
-    let default_builder = RedactionEngine::builder().build();
-    let default_builder_debug_output = format!("{default_builder:?}");
-    assert!(!default_builder_debug_output.is_empty());
 }
 
 #[test]

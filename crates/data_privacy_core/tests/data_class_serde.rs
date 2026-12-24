@@ -56,7 +56,7 @@ fn test_deserialize_invalid_name() {
 }
 
 #[test]
-fn test_deserialize_wrong_type_triggers_expecting() {
+fn test_deserialize_rejects_non_string() {
     let err = serde_json::from_str::<DataClass>("42").unwrap_err();
     assert!(err.is_data());
 }

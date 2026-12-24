@@ -31,7 +31,6 @@ fn display_is_non_empty_for_each_variant() {
         ResolveError::UndecodableCapture("c"),
     ] {
         assert!(!error.to_string().is_empty());
-        assert!(!format!("{error:?}").is_empty());
     }
 }
 
@@ -206,13 +205,12 @@ fn a_well_formed_capture_decodes_successfully() {
 }
 
 #[test]
-fn resolve_error_accessors_display_and_source_are_consistent() {
+fn resolve_error_accessors_and_source_are_consistent() {
     use std::error::Error as _;
 
     let not_found = ResolveError::NotFound("/missing");
     assert_eq!(not_found.path(), Some("/missing"));
     assert_eq!(not_found.field(), None);
-    assert!(!not_found.to_string().is_empty());
     assert!(not_found.source().is_none());
 
     let invalid_path = ResolveError::InvalidPath("/books#reviews");
@@ -223,6 +221,5 @@ fn resolve_error_accessors_display_and_source_are_consistent() {
     let capture = ResolveError::InvalidCapture("book");
     assert_eq!(capture.path(), None);
     assert_eq!(capture.field(), Some("book"));
-    assert!(!capture.to_string().is_empty());
     assert!(capture.source().is_none());
 }

@@ -60,16 +60,17 @@ fn exact_and_conditional_reads_report_errors() {
     block_on(async {
         let mut source = SingleRead(Some(Err(StdIoError::other("scripted read failure"))));
         let error = source.read_exactly(2).await.unwrap_err();
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("scripted read failure"));
         let mut source = SingleRead(Some(Err(StdIoError::other("scripted read failure"))));
         let error = source
             .read_at_most_while(2, |_| ReadInspectDecision::Complete(1))
             .await
             .unwrap_err();
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("scripted read failure"));
         // Reuse the source to check that the zero-length read leaves its only response intact.
         let mut source = SingleRead(Some(Ok(())));
         assert!(source.read_exactly(0).await.unwrap().is_empty());
+        assert!(source.0.is_some());
         _ = source.read_exactly(1).await.unwrap_err();
         let mut source = SingleRead(Some(Ok(())));
         _ = source

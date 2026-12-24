@@ -348,6 +348,16 @@ fn codec_errors_expose_typed_categories() {
         assert_eq!(error.kind(), kind);
         assert!(!error.to_string().is_empty());
     }
+
+    let truncated = decode(&[]).unwrap_err();
+    assert_eq!(truncated.kind(), ErrorKind::Truncated);
+    assert!(!truncated.to_string().is_empty());
+
+    let mut zero_owner = good;
+    zero_owner[595..603].fill(0);
+    let duplicate_owner = decode(&zero_owner).unwrap_err();
+    assert_eq!(duplicate_owner.kind(), ErrorKind::DuplicateOwner);
+    assert!(!duplicate_owner.to_string().is_empty());
 }
 
 #[test]
@@ -563,34 +573,6 @@ fn strict_flags_schema_reserved_and_source_tags() {
         let mut malformed = original.clone();
         malformed[offset] = value;
         assert_eq!(decode(&malformed).unwrap_err().kind(), expected, "offset {offset}");
-    }
-}
-
-#[test]
-fn malformed_payload_diagnostics_expose_typed_categories() {
-    let original = bytes(&fixture());
-    let mut invalid_magic = original.clone();
-    invalid_magic[0] = 0;
-    let mut unsupported_schema = original.clone();
-    unsupported_schema[8] = 7;
-    let mut invalid_flag = original.clone();
-    invalid_flag[44] = 2;
-    let mut excessive_count = original.clone();
-    excessive_count[46..50].copy_from_slice(&u32::MAX.to_le_bytes());
-    let mut zero_owner = original;
-    zero_owner[595..603].fill(0);
-    let cases = [
-        (decode(&invalid_magic).unwrap_err(), ErrorKind::InvalidMagic),
-        (decode(&unsupported_schema).unwrap_err(), ErrorKind::UnsupportedSchema(7)),
-        (decode(&[]).unwrap_err(), ErrorKind::Truncated),
-        (encode(&fixture(), &mut []).unwrap_err(), ErrorKind::LengthMismatch),
-        (decode(&excessive_count).unwrap_err(), ErrorKind::LengthOverflow),
-        (decode(&invalid_flag).unwrap_err(), ErrorKind::Malformed),
-        (decode(&zero_owner).unwrap_err(), ErrorKind::DuplicateOwner),
-    ];
-    for (error, expected) in cases {
-        assert_eq!(error.kind(), expected);
-        assert!(!error.to_string().is_empty());
     }
 }
 

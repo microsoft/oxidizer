@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn internal_constructor_reports_io_error_message() {
+    fn internal_constructor_formats_io_error() {
         let error = Error::new(io::Error::from(io::ErrorKind::PermissionDenied));
         assert!(!error.to_string().is_empty());
     }
@@ -191,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn internal_constructor_reports_boxed_error_message() {
+    fn internal_constructor_formats_boxed_error() {
         let source: Box<dyn StdError + Send + Sync> = Box::new(io::Error::from(io::ErrorKind::TimedOut));
         let error = Error::new(source);
         assert!(!error.to_string().is_empty());

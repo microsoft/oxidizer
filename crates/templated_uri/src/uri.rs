@@ -649,8 +649,11 @@ mod tests {
 
     #[test]
     fn test_debug_uri() {
-        let uri = Uri::from_str("https://example.com/path?query=1").unwrap();
-        assert!(!format!("{uri:?}").is_empty());
+        let uri = Uri::from_str("https://example.com/secret-path-marker?token=secret-query-marker").unwrap();
+        let debug = format!("{uri:?}");
+        assert!(!debug.is_empty());
+        assert!(!debug.contains("secret-path-marker"));
+        assert!(!debug.contains("secret-query-marker"));
     }
 
     #[test]

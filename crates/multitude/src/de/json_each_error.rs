@@ -63,7 +63,7 @@ impl<E> fmt::Display for JsonEachError<E> {
 }
 
 impl<E: Error + 'static> Error for JsonEachError<E> {
-    // `Error::source()` is non-contractual error-chain metadata not asserted by tests.
+    // Workspace test policy excludes direct Error::source() chain probing, so not every arm is asserted by tests.
     #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {

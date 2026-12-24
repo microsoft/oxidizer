@@ -165,7 +165,7 @@ fn targeted_future_and_transfer_additions_reach_the_selected_sink() {
 }
 
 #[test]
-fn wrapper_and_entry_debug_is_available_without_disclosing_secrets() {
+fn wrappers_have_debug_output_and_classified_entry_omits_secret() {
     let capture = Arc::new(Capture::default());
     let sink = sink(&capture);
     let enriched = ready(42).enrich(&sink, Layer("value", 1));

@@ -19,6 +19,9 @@ use serde_json::value::RawValue;
 use serde_json::{Deserializer as JsonDeserializer, Error as JsonError, Number, Value, from_slice, from_str};
 use smallvec::{SmallVec, smallvec};
 
+#[cfg(test)]
+use crate::handling::Code;
+
 use super::request_body_kind::RequestBodyKind;
 use super::{TranscodeError, percent};
 
@@ -804,11 +807,10 @@ mod tests {
 
     use super::*;
     use crate::codegen_helpers::decode_request;
-    use crate::handling::Code;
     use crate::path::{MAX_QUERY_KEY_BYTES, MAX_QUERY_PAIRS};
 
     #[test]
-    fn number_conversion_errors_preserve_code_without_calling_the_visitor() {
+    fn unrepresentable_query_number_does_not_call_the_visitor() {
         struct NumericVisitor<'a>(&'a std::cell::Cell<usize>);
         impl Visitor<'_> for NumericVisitor<'_> {
             type Value = f64;
@@ -821,8 +823,7 @@ mod tests {
             }
         }
         let visits = std::cell::Cell::new(0);
-        let error = visit_query_number(None, NumericVisitor(&visits)).unwrap_err();
-        assert!(!error.to_string().is_empty());
+        _ = visit_query_number(None, NumericVisitor(&visits)).unwrap_err();
         assert_eq!(visits.get(), 0);
         assert_eq!(
             visit_query_number(Some(-17.25), NumericVisitor(&visits)).unwrap().to_bits(),
@@ -1074,7 +1075,7 @@ mod tests {
     #[test]
     fn a_repeated_body_key_is_rejected() {
         let body = br#"{"theme":"first","shelf":"7","theme":"second"}"#;
-        let error = try_decode_overlay::<Shelf>(&RequestBodyKind::Whole, &[], body, NO_FIELDS)
+        let error = try_decode_overlay::<Value>(&RequestBodyKind::Whole, &[], body, NO_FIELDS)
             .expect("flat whole-body input takes the overlay path")
             .expect_err("duplicate body fields are rejected");
         assert_eq!(error.code(), Code::InvalidArgument);
@@ -1084,7 +1085,7 @@ mod tests {
     #[test]
     fn query_does_not_rescue_a_repeated_body_key() {
         let body = br#"{"theme":"first","shelf":"body","theme":"second"}"#;
-        let error = decode_flat::<Shelf>(Some(body), &[("shelf", "query")], NO_FIELDS).expect_err("duplicate body fields are rejected");
+        let error = decode_flat::<Value>(Some(body), &[("theme", "query")], NO_FIELDS).expect_err("duplicate body fields are rejected");
         assert_eq!(error.code(), Code::InvalidArgument);
         assert!(!error.to_string().is_empty());
     }

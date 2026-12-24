@@ -277,8 +277,10 @@ fn option_accepts_none_and_unit() {
 }
 
 #[test]
-fn visitors_reject_unexpected_input() {
+fn deserialize_in_rejects_boolean_input() {
     let mut lexicon = LocalLexicon::new();
+    // The value deserializer sends the bool directly to OptionVisitor, while
+    // the JSON cases below send non-null input through visit_some into Sym.
     let option_error = Option::<Sym>::deserialize_in(
         &mut lexicon,
         serde::de::IntoDeserializer::<serde::de::value::Error>::into_deserializer(true),
@@ -287,22 +289,34 @@ fn visitors_reject_unexpected_input() {
     assert!(!option_error.to_string().is_empty());
 
     let cases = [
-        Sym::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
-        Option::<Sym>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
-        Vec::<Sym>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
-        BTreeMap::<String, Sym>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
-        BTreeSet::<String>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
-        <(u32, u32, u32, u32, u32, u32, u32, u32)>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
+        ("Sym", Sym::deserialize_in(&mut lexicon, &mut json("true")).is_err()),
+        (
+            "Option<Sym>",
+            Option::<Sym>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
+        ),
+        ("Vec<Sym>", Vec::<Sym>::deserialize_in(&mut lexicon, &mut json("true")).is_err()),
+        (
+            "BTreeMap<String, Sym>",
+            BTreeMap::<String, Sym>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
+        ),
+        (
+            "BTreeSet<String>",
+            BTreeSet::<String>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
+        ),
+        (
+            "tuple",
+            <(u32, u32, u32, u32, u32, u32, u32, u32)>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
+        ),
     ];
 
-    for rejected in cases {
-        assert!(rejected);
+    for (label, rejected) in cases {
+        assert!(rejected, "{label} should reject boolean input");
     }
 }
 
 #[cfg(feature = "std")]
 #[test]
-fn hash_visitors_reject_unexpected_input() {
+fn hash_collections_reject_boolean_input() {
     use std::collections::{HashMap, HashSet};
 
     let mut lexicon = LocalLexicon::new();

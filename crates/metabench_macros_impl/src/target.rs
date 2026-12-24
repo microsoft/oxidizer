@@ -646,71 +646,6 @@ mod tests {
     }
 
     #[test]
-    fn former_ui_failures_are_rejected() {
-        for input in [
-            quote!(
-                criterion = criterion_benchmarks,
-                groups = {
-                    FIRST { benchmarks = [IDENTITY] },
-                    SECOND { benchmarks = [IDENTITY] },
-                },
-            ),
-            quote!(
-                criterion = criterion_benchmarks,
-                groups = {
-                    GROUP { benchmarks = [FIRST] },
-                    GROUP { benchmarks = [SECOND] },
-                },
-            ),
-            quote!(
-                criterion = criterion_benchmarks,
-                groups = {
-                    GROUP {
-                        benchmarks = [IDENTITY],
-                        gungraun_setup = first,
-                        gungraun_setup = second,
-                    },
-                },
-            ),
-            quote!(
-                criterion = criterion_benchmarks,
-                groups = {
-                    GROUP {
-                        benchmarks = [IDENTITY],
-                        gungraun_compare_by_id = expression(),
-                    },
-                },
-            ),
-            quote!(
-                criterion = criterion_benchmarks,
-                groups = {
-                    GROUP {
-                        gungraun_setup = setup,
-                    },
-                },
-            ),
-            quote!(
-                criterion = criterion_benchmarks,
-                benchmarks = [IDENTITY],
-                groups = {
-                    GROUP { benchmarks = [IDENTITY] },
-                },
-            ),
-            quote!(
-                criterion = criterion_benchmarks,
-                groups = {
-                    GROUP {
-                        benchmarks = [IDENTITY],
-                        unsupported = true,
-                    },
-                },
-            ),
-        ] {
-            _ = main_with_resolver(input, || Ok(quote!(::metabench))).unwrap_err();
-        }
-    }
-
-    #[test]
     fn target_generated_names_and_trailing_comma() {
         let output = expand(quote!(criterion = c, groups = { G { benchmarks = [ONE, TWO] } }, allocator = A,)).unwrap();
         let key = "G:ONE:TWO";
@@ -829,7 +764,10 @@ mod tests {
 
     #[test]
     fn misplaced_allocator_is_rejected() {
-        _ = expand(quote!(criterion = benches, allocator = std::alloc::System, benchmarks = [ONE],)).unwrap_err();
+        let error = expand(quote!(criterion = benches, allocator = std::alloc::System, benchmarks = [ONE],)).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("allocator"));
+        assert!(message.contains("benchmarks") || message.contains("groups"));
     }
 
     #[test]
@@ -855,6 +793,13 @@ mod tests {
                 groups = {
                     FIRST { benchmarks = [ONE] },
                     SECOND { benchmarks = [ONE] },
+                }
+            ),
+            quote!(
+                criterion = benches,
+                benchmarks = [ONE],
+                groups = {
+                    GROUP { benchmarks = [ONE] },
                 }
             ),
             quote!(

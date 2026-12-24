@@ -55,7 +55,8 @@ impl<E> Error for ContextError<E>
 where
     E: Error + 'static,
 {
-    // `Error::source()` is non-contractual error-chain metadata not asserted by tests.
+    // The `Options` and `Driver` error chains are non-contractual and not asserted by
+    // tests. The `Unavailable` branch is tested to ensure it has no source.
     #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
@@ -622,7 +623,7 @@ mod tests {
     fn context_error_options_preserves_provider_error() {
         let options = StdIoError::other("options payload");
         let options = ContextError::Options(options);
-        assert!(!options.to_string().is_empty());
+        assert!(options.to_string().contains("options payload"));
     }
 
     #[test]
@@ -636,7 +637,7 @@ mod tests {
     fn context_error_driver_preserves_driver_error() {
         let driver = ContextError::<StdIoError>::Driver(DriverError::from_message("driver payload"));
 
-        assert!(!driver.to_string().is_empty());
+        assert!(driver.to_string().contains("driver payload"));
     }
 
     #[test]

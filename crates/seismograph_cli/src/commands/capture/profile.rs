@@ -139,42 +139,47 @@ mod tests {
             Configuration::full()
         );
 
-        for error in [
-            load_with(
-                &ProfileArgs {
-                    preset: None,
-                    profile_file: Some(PathBuf::from("missing.json")),
-                },
-                |_path| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing profile")),
-            )
-            .unwrap_err(),
-            load_with(
-                &ProfileArgs {
-                    preset: None,
-                    profile_file: Some(path.clone()),
-                },
-                |_path| Ok(b"not json".to_vec()),
-            )
-            .unwrap_err(),
-            load_with(
-                &ProfileArgs {
-                    preset: None,
-                    profile_file: Some(path),
-                },
-                |_path| Ok(br#"{"runtime_tasks":true,"event_capacity_per_thread":65}"#.to_vec()),
-            )
-            .unwrap_err(),
-            load_with(
-                &ProfileArgs {
-                    preset: None,
-                    profile_file: Some(PathBuf::from("disabled.json")),
-                },
-                |_path| Ok(b"{}".to_vec()),
-            )
-            .unwrap_err(),
-        ] {
-            assert!(!error.to_string().is_empty());
-            assert!(!format!("{error:?}").is_empty());
-        }
+        let error = load_with(
+            &ProfileArgs {
+                preset: None,
+                profile_file: Some(PathBuf::from("missing.json")),
+            },
+            |_path| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing profile")),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("missing.json"));
+        assert!(error.contains("missing profile"));
+
+        let error = load_with(
+            &ProfileArgs {
+                preset: None,
+                profile_file: Some(path.clone()),
+            },
+            |_path| Ok(b"not json".to_vec()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(path.to_string_lossy().as_ref()));
+
+        let error = load_with(
+            &ProfileArgs {
+                preset: None,
+                profile_file: Some(path.clone()),
+            },
+            |_path| Ok(br#"{"runtime_tasks":true,"event_capacity_per_thread":65}"#.to_vec()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(path.to_string_lossy().as_ref()));
+
+        _ = load_with(
+            &ProfileArgs {
+                preset: None,
+                profile_file: Some(PathBuf::from("disabled.json")),
+            },
+            |_path| Ok(b"{}".to_vec()),
+        )
+        .unwrap_err();
     }
 }

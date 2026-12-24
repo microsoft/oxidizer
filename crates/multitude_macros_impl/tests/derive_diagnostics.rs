@@ -4,14 +4,15 @@
 //! In-process tests for the derive entrypoint's diagnostics.
 
 use multitude_macros_impl::derive_deserialize_in;
+use proc_macro2::TokenStream;
 use quote::quote;
-use syn::parse_quote;
+use syn::{ItemMacro, LitStr, parse_quote, parse2};
 
 #[expect(clippy::unwrap_used, reason = "test fixture failures use unwrap for concise backtraces")]
-fn compile_error_message(output: proc_macro2::TokenStream) -> String {
-    let item: syn::ItemMacro = syn::parse2(output).unwrap();
+fn compile_error_message(output: TokenStream) -> String {
+    let item: ItemMacro = parse2(output).unwrap();
     assert_eq!(item.mac.path.segments.last().unwrap().ident, "compile_error");
-    syn::parse2::<syn::LitStr>(item.mac.tokens).unwrap().value()
+    parse2::<LitStr>(item.mac.tokens).unwrap().value()
 }
 
 #[test]
@@ -22,11 +23,11 @@ fn derive_reports_diagnostics() {
         ("#[serde(default)] struct Input(u8);", "default"),
         ("#[serde(default)] struct Input;", "default"),
         ("#[serde(default)] enum Input { Unit }", "default"),
-        ("#[serde(transparent)] enum Input { Unit }", "transparent"),
-        ("#[serde(transparent)] struct Input;", "transparent"),
-        ("#[serde(transparent)] struct Input(u8, u16);", "transparent"),
-        ("#[serde(transparent)] struct Input(#[serde(skip)] u8);", "transparent"),
-        ("#[serde(transparent, default)] struct Input { value: u8 }", "transparent"),
+        ("#[serde(transparent)] enum Input { Unit }", "only for structs"),
+        ("#[serde(transparent)] struct Input;", "one non-skipped field"),
+        ("#[serde(transparent)] struct Input(u8, u16);", "one non-skipped field"),
+        ("#[serde(transparent)] struct Input(#[serde(skip)] u8);", "one non-skipped field"),
+        ("#[serde(transparent, default)] struct Input { value: u8 }", "default"),
         ("enum Input { #[serde(default)] Unit }", "field-only"),
         ("enum Input { #[multitude(via_serde)] Unit }", "field-only"),
         ("struct Input { #[serde(alias = \"second\")] first: u8, second: u8 }", "second"),
@@ -66,7 +67,7 @@ fn derive_propagates_nested_parser_errors() {
         "#[serde(transparent)] struct Input { #[serde(default, default)] value: u8 }",
     ] {
         let output = derive_deserialize_in(source.parse().unwrap(), &parse_quote!(::multitude::de));
-        assert!(compile_error_message(output).contains("default"));
+        assert!(compile_error_message(output).contains("duplicate default"));
     }
 
     let output = derive_deserialize_in(quote! { not a derive input }, &parse_quote!(::multitude::de));

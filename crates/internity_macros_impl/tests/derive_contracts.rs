@@ -659,6 +659,7 @@ fn serialize_in_reports_skip_serializing_if_on_named_and_tuple_fields() {
         let start = input.find(range_text).unwrap();
         let actual = diagnostic_from_str(input);
         assert!(actual.message.contains("skip_serializing_if"));
+        assert!(actual.message.contains("#[serde(skip_serializing)]"));
         assert_eq!(actual.range, start..start + range_text.len());
     }
 }

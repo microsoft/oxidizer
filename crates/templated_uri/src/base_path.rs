@@ -289,6 +289,7 @@ mod tests {
 
     #[test]
     fn invalid_path_with_query() {
+        // The query value ends in `/`, preserving the path's trailing slash so query presence alone rejects this fixture.
         let err: UriError = BasePath::try_from("/invalid/path/?query=/").unwrap_err();
         assert!(!err.to_string().is_empty());
     }

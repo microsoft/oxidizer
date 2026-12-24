@@ -239,7 +239,7 @@ fn clock_gone_error_is_public_and_has_no_source() {
 }
 
 #[test]
-fn system_time_error_conversion_preserves_top_level_error() {
+fn system_time_error_conversion_is_not_timeout() {
     let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
     let source = SystemTime::UNIX_EPOCH.duration_since(later).unwrap_err();
 

@@ -662,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn breaker_future_debug_contains_type_name() {
+    fn breaker_future_formats_with_debug() {
         let future = BreakerFuture::<String> {
             inner: Box::pin(async { "test".to_string() }),
         };

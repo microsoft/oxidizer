@@ -813,7 +813,6 @@ fn custom_display_values_escape_and_propagate_failures() {
         .expect_err("display error propagates");
     assert_eq!(format_error.parameter(), Some("value"));
     assert_eq!(format_error.kind(), ErrorKind::Format);
-    assert_eq!(format_error.kind(), routerama::query::ErrorKind::Format);
     assert!(!format_error.to_string().is_empty());
 
     let mut rejecting = RejectingWriter;

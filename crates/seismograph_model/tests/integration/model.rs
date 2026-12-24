@@ -604,7 +604,7 @@ fn diagnostic_output_summarizes_the_capture_but_keeps_individual_event_evidence(
     assert!(!format!("{range:?}").is_empty());
     let sample = range.iter().next().unwrap();
     assert_eq!(sample.kind(), EventKind::MutexAccess);
-    assert_eq!(sample.call_site().stack_id().unwrap().get(), 0);
+    assert_eq!(sample.stack(), Some(&[Address::new(166)][..]));
     for overview in [
         format!("{model:?}"),
         format!("{capture:?}"),

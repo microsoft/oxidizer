@@ -594,6 +594,7 @@ mod environment_tests {
         let error = required_cargo_var("TARGET", &mut |_| Err(VarError::NotUnicode(OsString::new()))).unwrap_err();
         let message = error.to_string();
         assert!(message.contains("TARGET"), "{message}");
+        assert!(message.contains("Unicode"), "{message}");
         assert_eq!(
             required_cargo_var("TARGET", &mut |_| Ok("exact-target".to_owned())).unwrap(),
             "exact-target"

@@ -45,33 +45,37 @@ async fn operations_receive_distinct_ids_that_match_their_tier_events() {
         .build();
 
     assert!(cache.get(&7).await.unwrap().is_none());
-    let first_operation = *requests
-        .operations
-        .lock()
-        .expect("test callbacks must not panic while holding the operation log")
-        .last()
-        .unwrap();
-    let first_tier = *requests
-        .tiers
-        .lock()
-        .expect("test callbacks must not panic while holding the tier log")
-        .last()
-        .unwrap();
-    assert_eq!(first_tier, first_operation);
+    let (first_operations, first_tiers) = {
+        let mut operations = requests
+            .operations
+            .lock()
+            .expect("test callbacks must not panic while holding the operation log");
+        let mut tiers = requests
+            .tiers
+            .lock()
+            .expect("test callbacks must not panic while holding the tier log");
+        (std::mem::take(&mut *operations), std::mem::take(&mut *tiers))
+    };
+    assert_eq!(first_operations.len(), 1);
+    assert_eq!(first_tiers.len(), 1);
+    let first_operation = first_operations[0];
+    assert_eq!(first_tiers[0], first_operation);
 
     assert!(cache.get(&11).await.unwrap().is_none());
-    let second_operation = *requests
-        .operations
-        .lock()
-        .expect("test callbacks must not panic while holding the operation log")
-        .last()
-        .unwrap();
-    let second_tier = *requests
-        .tiers
-        .lock()
-        .expect("test callbacks must not panic while holding the tier log")
-        .last()
-        .unwrap();
-    assert_eq!(second_tier, second_operation);
+    let (second_operations, second_tiers) = {
+        let mut operations = requests
+            .operations
+            .lock()
+            .expect("test callbacks must not panic while holding the operation log");
+        let mut tiers = requests
+            .tiers
+            .lock()
+            .expect("test callbacks must not panic while holding the tier log");
+        (std::mem::take(&mut *operations), std::mem::take(&mut *tiers))
+    };
+    assert_eq!(second_operations.len(), 1);
+    assert_eq!(second_tiers.len(), 1);
+    let second_operation = second_operations[0];
+    assert_eq!(second_tiers[0], second_operation);
     assert_ne!(first_operation, second_operation);
 }

@@ -888,7 +888,7 @@ mod tests {
 
         #[test]
         fn missing_components() {
-            let uri = http::Uri::from_static("/just-a-path");
+            let uri = http::Uri::from_static("/just-a-path/");
             let err: UriError = BaseUri::try_from(&uri).unwrap_err();
             assert!(!err.to_string().is_empty());
         }
@@ -1013,7 +1013,7 @@ mod tests {
                 .try_effective_port()
                 .expect_err("expected non-http/https URI without explicit port to error");
 
-            assert!(!err.to_string().is_empty());
+            assert!(err.to_string().contains("ftp"));
         }
     }
 

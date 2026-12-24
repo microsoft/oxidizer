@@ -333,7 +333,7 @@ mod tests {
             teardown: |enabled| enabled,
         }];
         let error = run_probe_groups_inner(&groups, |enabled| enabled, |enabled| enabled, &["--metabench-probe-list".into()]).unwrap_err();
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains(&MAX_PROBE_CASES.to_string()));
         assert_eq!(COUNT_CALLS.get(), 1);
         EXECUTIONS.with_borrow(|calls| assert!(calls.is_empty()));
     }
@@ -358,7 +358,7 @@ mod tests {
             teardown: |enabled| enabled,
         }];
         let error = discover_targets(&groups).unwrap_err();
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains(&MAX_PROBE_CASES.to_string()));
         assert_eq!(COUNT_CALLS.get(), 1);
         EXECUTIONS.with_borrow(|calls| assert!(calls.is_empty()));
     }
@@ -491,7 +491,7 @@ mod tests {
                 teardown: |enabled| enabled,
             }];
             let error = discover_targets(&groups).unwrap_err();
-            assert!(!error.to_string().is_empty());
+            assert!(error.to_string().contains("group/iterator/sizes_0"));
             EXECUTIONS.with_borrow(|calls| assert!(calls.is_empty()));
         }
     }
@@ -515,7 +515,7 @@ mod tests {
             teardown: |enabled| enabled,
         }];
         let error = discover_targets(&groups).unwrap_err();
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("native_group/same/case"));
     }
 
     fn setup(enabled: bool) -> bool {

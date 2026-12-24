@@ -47,8 +47,7 @@ mod tests {
     fn test_error_display() {
         let error = UriError::caused_by(ErrorLabel::from_static("test"), "Test validation error");
         let display = error.to_string();
-        assert!(!display.is_empty());
-        assert!(display.contains("Test validation error"));
+        assert!(display.contains("Test validation error"), "got: {display}");
     }
 
     #[test]

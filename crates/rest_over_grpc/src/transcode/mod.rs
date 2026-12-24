@@ -346,7 +346,7 @@ mod tests {
         )
         .expect_err("top-level serialize fails");
         assert_eq!(err.code(), Code::Internal);
-        assert!(!err.to_string().is_empty());
+        assert!(err.to_string().contains("intentional serialize failure"));
     }
 
     #[test]

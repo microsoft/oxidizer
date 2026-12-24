@@ -145,7 +145,7 @@ mod tests {
     use super::*;
 
     // Native coverage retains enough repetitions to detect poll-context drift.
-    const MEASURED_POLLS: usize = 1_000;
+    const POLL_REPETITIONS: usize = 1_000;
 
     struct Layer(&'static str);
 
@@ -161,13 +161,15 @@ mod tests {
 
     #[test]
     fn repeated_single_sink_poll_scopes_restore_worker_context() {
-        let sink = Sink::builder("allocation_test").build();
+        let sink = Sink::builder("poll_context_test").build();
         let task_context = (|| sink.transfer_context()).enrich(&sink, Layer("task"))();
         let mut observer = ObservedTask::new(task_context);
 
         (|| {
-            for _ in 0..MEASURED_POLLS {
+            for _ in 0..POLL_REPETITIONS {
                 let worker_keys = active_keys(&sink);
+                // Distinct keys prove the task scope temporarily replaces the known worker scope.
+                assert_eq!(worker_keys, ["worker"]);
 
                 observer.poll_start();
                 assert_eq!(active_keys(&sink), ["task"]);

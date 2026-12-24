@@ -113,7 +113,8 @@ fn worker_panic_cause_reaches_other_task() {
         let error = task.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        assert!(!error.to_string().is_empty());
+        // A worker panic is a runtime failure, not a contained task panic.
+        assert_eq!(error.shutdown_cause(), None);
         assert_eq!(runtime.stop().unwrap_err().to_string(), "a runtime worker panicked");
         drop(retained_timer);
     })

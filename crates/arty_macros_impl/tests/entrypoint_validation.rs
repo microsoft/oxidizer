@@ -45,12 +45,13 @@ fn controlled_clock_forces_builder() {
 
 #[test]
 fn extra_test_arguments_report_compile_errors() {
+    // Each fragment uniquely identifies one macro-owned validation branch.
     for (input, expected_token) in [
         (
             quote!(
                 async fn example(cx: Context, (clock,): Clock) {}
             ),
-            "identifier",
+            "have an identifier",
         ),
         (
             quote!(
@@ -62,7 +63,7 @@ fn extra_test_arguments_report_compile_errors() {
             quote!(
                 async fn example(cx: Context, clock: Clock, third: Clock) {}
             ),
-            "arguments",
+            "unexpected arguments",
         ),
     ] {
         assert_compile_error(test(quote!(), input), expected_token);
@@ -73,5 +74,5 @@ fn extra_test_arguments_report_compile_errors() {
             async fn example(cx: Context, clock: Clock) {}
         ),
     );
-    assert_compile_error(output, "arguments");
+    assert_compile_error(output, "unexpected arguments");
 }

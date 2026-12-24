@@ -163,7 +163,7 @@ mod tests {
         control.fail_next(IoOperation::CreateDirectory, std::io::Error::other("monitor directory failed"));
 
         let error = Monitoring::with_test_io(io, || Monitoring::from_config(&config(""))).unwrap_err();
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("monitor directory failed"));
     }
 
     #[test]

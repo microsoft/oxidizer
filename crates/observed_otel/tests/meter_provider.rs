@@ -251,7 +251,7 @@ fn provider_flush_errors_are_surfaced_and_do_not_skip_drop() {
     let error = sink.flush().unwrap_err();
     let failure = &error.failures()[0];
     assert_eq!(failure.processor(), "otel-metrics");
-    assert!(!failure.to_string().is_empty());
+    assert!(failure.to_string().contains("test flush failure"));
     drop(sink);
     assert_eq!(*calls.lock(), ["meter", "flush", "flush", "drop"]);
 }

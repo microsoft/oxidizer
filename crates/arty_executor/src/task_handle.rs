@@ -219,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_ownership_and_diagnostics_preserve_identity() {
+    fn raw_ownership_preserves_identity_and_debug_formats() {
         let pool = MultiPool::new();
         let handle = crate::allocate_test_task_in(&pool);
         let pointer = handle.as_ptr();

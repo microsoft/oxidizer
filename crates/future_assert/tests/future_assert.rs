@@ -43,6 +43,14 @@ impl Future for ScriptedFuture {
     }
 }
 
+fn panic_payload(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .expect("panic payload must be a string")
+}
+
 #[test]
 fn poll_once_returns_ready_value() {
     let mut fut = ScriptedFuture::new(vec![Poll::Ready(5)]);
@@ -81,9 +89,11 @@ fn unwrap_ready_works_on_non_unpin_future() {
 }
 
 #[test]
-#[should_panic]
 fn unwrap_ready_panics_when_pending() {
-    std::future::pending::<()>().unwrap_ready();
+    let (fut, polls) = ScriptedFuture::with_poll_count(vec![Poll::Pending]);
+
+    _ = catch_unwind(AssertUnwindSafe(|| fut.unwrap_ready())).unwrap_err();
+    assert_eq!(polls.get(), 1);
 }
 
 #[test]
@@ -123,7 +133,8 @@ fn unwrap_ready_within_stops_polling_once_ready() {
 fn unwrap_ready_within_panics_when_poll_limit_is_exhausted() {
     let (fut, polls) = ScriptedFuture::with_poll_count(vec![Poll::Pending, Poll::Pending]);
 
-    _ = catch_unwind(AssertUnwindSafe(|| fut.unwrap_ready_within(2))).unwrap_err();
+    let payload = catch_unwind(AssertUnwindSafe(|| fut.unwrap_ready_within(2))).unwrap_err();
+    assert!(panic_payload(payload.as_ref()).contains('2'));
     assert_eq!(polls.get(), 2);
 }
 
@@ -138,7 +149,8 @@ fn unwrap_ready_within_accepts_ready_on_last_poll() {
 fn unwrap_ready_within_zero_polls_does_not_poll() {
     let (fut, polls) = ScriptedFuture::with_poll_count(vec![]);
 
-    _ = catch_unwind(AssertUnwindSafe(|| fut.unwrap_ready_within(0))).unwrap_err();
+    let payload = catch_unwind(AssertUnwindSafe(|| fut.unwrap_ready_within(0))).unwrap_err();
+    assert!(panic_payload(payload.as_ref()).contains('0'));
     assert_eq!(polls.get(), 0);
 }
 

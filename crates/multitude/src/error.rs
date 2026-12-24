@@ -216,6 +216,7 @@ mod tests {
             assert!(!error.to_string().is_empty());
             assert!(!format!("{error:?}").is_empty());
         }
+        assert_ne!(AllocError::ALLOCATOR_FAILED.to_string(), AllocError::BUDGET_EXCEEDED.to_string());
     }
 
     #[test]

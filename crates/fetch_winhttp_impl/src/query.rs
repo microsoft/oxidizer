@@ -22,7 +22,6 @@
 //! malformed native output to different `HttpError` classifications
 //! (design.md section 7).
 
-use std::fmt;
 use std::ptr::NonNull;
 
 use http::Version;
@@ -51,24 +50,14 @@ const DWORD_BYTES: u32 = 4;
 /// Separates failed native queries from malformed values they return.
 ///
 /// Query helpers preserve either the original [`WinHttpError`] or the precise
-/// [`ConversionError`], allowing request processing to report the source without
+/// [`ConversionError`]. [`crate::error::query_error`] consumes this routing
+/// enum and forwards the inner error directly into `HttpError` without
 /// conflating an operating-system failure with invalid native output.
 #[derive(Debug)]
 pub(crate) enum QueryError {
     Conversion(ConversionError),
     WinHttp(WinHttpError),
 }
-
-impl fmt::Display for QueryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Conversion(error) => error.fmt(f),
-            Self::WinHttp(error) => error.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for QueryError {}
 
 impl From<ConversionError> for QueryError {
     fn from(error: ConversionError) -> Self {
@@ -230,10 +219,9 @@ mod tests {
     use static_assertions::assert_not_impl_any;
 
     use super::{
-        ConversionError, DWORD_BYTES, ERROR_INSUFFICIENT_BUFFER, ERROR_WINHTTP_HEADER_NOT_FOUND, QueryError, UnexpectedByteLengthError,
-        WINHTTP_OPTION_HTTP_PROTOCOL_USED, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_FLAG_TRAILERS, WINHTTP_QUERY_FLAG_WIRE_ENCODING,
-        WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE, WINHTTP_QUERY_VERSION, query_protocol_used, query_raw_headers,
-        query_raw_trailers, query_status_code,
+        ERROR_INSUFFICIENT_BUFFER, ERROR_WINHTTP_HEADER_NOT_FOUND, QueryError, WINHTTP_OPTION_HTTP_PROTOCOL_USED,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_FLAG_TRAILERS, WINHTTP_QUERY_FLAG_WIRE_ENCODING, WINHTTP_QUERY_RAW_HEADERS_CRLF,
+        WINHTTP_QUERY_STATUS_CODE, WINHTTP_QUERY_VERSION, query_protocol_used, query_raw_headers, query_raw_trailers, query_status_code,
     };
     use crate::bindings::{BindingsFacade, MockBindings};
     use crate::error::{WinHttpError, WinHttpOperation};
@@ -251,6 +239,9 @@ mod tests {
             }
         });
         let error = query_raw_headers(&BindingsFacade::mock(Arc::new(bindings)), raw_handle(3)).unwrap_err();
+        let QueryError::WinHttp(error) = error else {
+            panic!("native query failure must retain its WinHttpError");
+        };
         assert!(error.to_string().contains("Win32 error 5"));
         let mut bindings = MockBindings::new();
         bindings.expect_query_headers().returning(|_, _, buffer, byte_len| {
@@ -263,6 +254,9 @@ mod tests {
             }
         });
         let error = query_raw_headers(&BindingsFacade::mock(Arc::new(bindings)), raw_handle(3)).unwrap_err();
+        let QueryError::Conversion(error) = error else {
+            panic!("out-of-bounds returned length must become a conversion error");
+        };
         assert!(error.to_string().contains("wire-encoded headers"), "{error}");
         assert!(error.to_string().contains("5 bytes"), "{error}");
         let mut bindings = MockBindings::new();
@@ -284,6 +278,9 @@ mod tests {
             }
         });
         let error = query_protocol_used(&BindingsFacade::mock(Arc::new(bindings)), raw_handle(3)).unwrap_err();
+        let QueryError::Conversion(error) = error else {
+            panic!("malformed protocol text must become a conversion error");
+        };
         assert!(error.to_string().contains("HTTP version"), "{error}");
         assert!(error.to_string().contains("6 bytes"), "{error}");
     }
@@ -307,11 +304,11 @@ mod tests {
                 "HTTP version",
             )
             .unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains(if odd { "odd UTF-16 byte length: 3" } else { "Win32 error 5" })
-            );
+            if odd {
+                assert!(matches!(error, QueryError::Conversion(_)));
+            } else {
+                assert!(matches!(error, QueryError::WinHttp(_)));
+            }
         }
     }
 
@@ -400,8 +397,7 @@ mod tests {
         });
 
         let status = query_status_code(&BindingsFacade::mock(Arc::new(status_bindings)), raw_handle(1)).unwrap_err();
-        assert!(matches!(&status, QueryError::Conversion(_)));
-        assert!(!status.to_string().is_empty());
+        assert!(matches!(status, QueryError::Conversion(_)));
 
         let mut protocol_bindings = MockBindings::new();
         protocol_bindings.expect_query_option().once().returning(|_, _, _, byte_len| {
@@ -410,8 +406,7 @@ mod tests {
         });
 
         let protocol = query_protocol_used(&BindingsFacade::mock(Arc::new(protocol_bindings)), raw_handle(2)).unwrap_err();
-        assert!(matches!(&protocol, QueryError::Conversion(_)));
-        assert!(!protocol.to_string().is_empty());
+        assert!(matches!(protocol, QueryError::Conversion(_)));
     }
 
     #[test]
@@ -506,25 +501,6 @@ mod tests {
         let trailers = query_raw_trailers(&BindingsFacade::mock(Arc::new(bindings)), raw_handle(1)).unwrap();
 
         assert_eq!(trailers, None);
-    }
-
-    #[test]
-    fn the_routing_enumeration_forwards_the_wrapped_error_display() {
-        let win_http = QueryError::from(WinHttpError::new(12002, WinHttpOperation::QueryHeaders));
-
-        // The wrapper only routes; it must not decorate the error it carries.
-        assert_eq!(
-            win_http.to_string(),
-            WinHttpError::new(12002, WinHttpOperation::QueryHeaders).to_string()
-        );
-        assert!(matches!(win_http, QueryError::WinHttp(_)));
-
-        let inner = ConversionError::from(UnexpectedByteLengthError::new("a status code", DWORD_BYTES, 3_u32));
-        let expected = inner.to_string();
-        let conversion = QueryError::from(inner);
-
-        assert_eq!(conversion.to_string(), expected);
-        assert!(matches!(conversion, QueryError::Conversion(_)));
     }
 
     #[test]

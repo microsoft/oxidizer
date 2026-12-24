@@ -123,8 +123,6 @@ impl MaybeBacktrace {
 ///
 /// let error = PathTemplate::parse("/a/**/b", Grammar::default()).expect_err("rest is not last");
 /// assert!(error.is_rest_not_last());
-/// assert!(!error.to_string().is_empty());
-/// assert!(!format!("{error:?}").is_empty());
 /// ```
 #[derive(Debug)]
 pub struct ParseError {

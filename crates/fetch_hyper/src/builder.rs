@@ -7,7 +7,6 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
-use std::time::Duration;
 
 use anyspawn::Spawner;
 use fetch_options::{ConnectionIdleTimeout, ConnectionKeepAlive, ConnectionPoolOptions, Http2Options, PoolIndex, TransportOptions};
@@ -267,30 +266,14 @@ where
     hyper_builder
 }
 
-/// Adapts pool configuration for Hyper and test doubles.
-trait HyperPoolBuilder {
-    fn set_pool_idle_timeout(&mut self, timeout: Option<Duration>);
-    fn set_pool_max_idle_per_host(&mut self, max: usize);
-}
-
-impl HyperPoolBuilder for legacy::Builder {
-    fn set_pool_idle_timeout(&mut self, timeout: Option<Duration>) {
-        self.pool_idle_timeout(timeout);
-    }
-
-    fn set_pool_max_idle_per_host(&mut self, max: usize) {
-        self.pool_max_idle_per_host(max);
-    }
-}
-
-fn apply_pool_options(hyper_builder: &mut impl HyperPoolBuilder, pool: &ConnectionPoolOptions) {
+fn apply_pool_options(hyper_builder: &mut legacy::Builder, pool: &ConnectionPoolOptions) {
     let pool_idle_timeout = match pool.connection_idle_timeout {
         ConnectionIdleTimeout::Unlimited => None,
         ConnectionIdleTimeout::Limited(timeout) => Some(timeout),
     };
 
-    hyper_builder.set_pool_idle_timeout(pool_idle_timeout);
-    hyper_builder.set_pool_max_idle_per_host(pool.max_connections);
+    hyper_builder.pool_idle_timeout(pool_idle_timeout);
+    hyper_builder.pool_max_idle_per_host(pool.max_connections);
 }
 
 fn apply_http2_options(hyper_builder: &mut legacy::Builder, http_2: &Http2Options) {
@@ -350,8 +333,9 @@ fn apply_http_version_preference(hyper_builder: &mut legacy::Builder, versions: 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::sync::{Arc, Mutex};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use bytes::Bytes;
     use fetch_options::{ConnectionLifetime, RequestFilter};
@@ -505,12 +489,12 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct ControlledH2Timer {
+    struct RecordingTimer {
         clock: Clock,
         sleeps: futures::channel::mpsc::UnboundedSender<Duration>,
     }
 
-    impl hyper::rt::Timer for ControlledH2Timer {
+    impl hyper::rt::Timer for RecordingTimer {
         fn sleep(&self, duration: Duration) -> std::pin::Pin<Box<dyn hyper::rt::Sleep>> {
             self.sleeps.unbounded_send(duration).unwrap();
             hyper::rt::Timer::sleep(&crate::timer::ClockTimer::new(self.clock.clone()), duration)
@@ -587,7 +571,7 @@ mod tests {
                 .http2_adaptive_window(false)
                 .http2_keep_alive_while_idle(true)
                 .http2_keep_alive_interval(Duration::from_secs(7))
-                .timer(ControlledH2Timer {
+                .timer(RecordingTimer {
                     clock: control.to_clock(),
                     sleeps,
                 });
@@ -660,7 +644,7 @@ mod tests {
                 options.connection_keep_alive = policy;
                 options.http_2.adaptive_window = false;
                 let mut builder = configure_hyper_builder(Spawner::new_tokio(None), &control.to_clock(), &options);
-                builder.timer(ControlledH2Timer {
+                builder.timer(RecordingTimer {
                     clock: control.to_clock(),
                     sleeps,
                 });
@@ -757,43 +741,6 @@ mod tests {
         });
     }
 
-    #[derive(Default)]
-    struct PoolConfiguration {
-        idle_timeout: Option<Duration>,
-        max_connections: usize,
-    }
-
-    impl HyperPoolBuilder for PoolConfiguration {
-        fn set_pool_idle_timeout(&mut self, timeout: Option<Duration>) {
-            self.idle_timeout = timeout;
-        }
-
-        fn set_pool_max_idle_per_host(&mut self, max: usize) {
-            self.max_connections = max;
-        }
-    }
-
-    #[test]
-    fn apply_pool_options_forwards_timeout_and_idle_limit() {
-        for (idle_timeout, expected) in [
-            (
-                ConnectionIdleTimeout::Limited(Duration::from_secs(11)),
-                Some(Duration::from_secs(11)),
-            ),
-            (ConnectionIdleTimeout::Unlimited, None),
-        ] {
-            let mut options = ConnectionPoolOptions::default();
-            options.connection_idle_timeout = idle_timeout;
-            options.max_connections = 7;
-            let mut builder = PoolConfiguration::default();
-
-            apply_pool_options(&mut builder, &options);
-
-            assert_eq!(builder.idle_timeout, expected);
-            assert_eq!(builder.max_connections, 7);
-        }
-    }
-
     #[test]
     fn configured_per_host_idle_limit_is_applied_to_hyper() {
         crate::testing::run_async(async {
@@ -805,6 +752,9 @@ mod tests {
                 let connector = CountingHttp1Connector::new();
                 let client = builder.build::<_, http_body_util::Empty<Bytes>>(connector.clone());
 
+                // The first batch opens two concurrent connections and returns both to the pool.
+                // The second batch therefore observes cumulative connection counts after the
+                // per-host idle cap retains one connection (total 3) or both (total 2).
                 let (first, second) = tokio::join!(
                     client.get("http://in-memory.invalid/one".parse().unwrap()),
                     client.get("http://in-memory.invalid/two".parse().unwrap())
@@ -822,55 +772,67 @@ mod tests {
         });
     }
 
-    #[test]
-    fn configured_pool_idle_timeout_is_applied_to_hyper() {
-        for (idle_timeout, elapsed, expected_connections) in [
-            (ConnectionIdleTimeout::Limited(Duration::from_secs(11)), Duration::from_secs(12), 2),
-            (ConnectionIdleTimeout::Unlimited, Duration::from_mins(2), 1),
-        ] {
-            let control = tick::ClockControl::new();
-            let mut options = TransportOptions::default();
-            options.supported_http_versions = vec![Version::HTTP_11];
-            options.connection_pool.connection_idle_timeout = idle_timeout.clone();
-            let (sleeps, mut observed) = futures::channel::mpsc::unbounded();
-            let executor = ManualExecutor::default();
-            let mut builder = configure_hyper_builder_with_executor(executor.clone(), &control.to_clock(), &options);
-            builder.pool_timer(ControlledH2Timer {
-                clock: control.to_clock(),
-                sleeps,
-            });
-            let connector = CountingHttp1Connector::new();
-            let client = builder.build::<_, http_body_util::Empty<Bytes>>(connector.clone());
+    /// Runs two complete requests around an idle interval and counts established connections.
+    fn connection_count_after_idle(idle_timeout: ConnectionIdleTimeout, elapsed: Duration) -> usize {
+        use http_body_util::BodyExt;
 
+        let control = tick::ClockControl::new();
+        let mut options = TransportOptions::default();
+        options.supported_http_versions = vec![Version::HTTP_11];
+        options.connection_pool.connection_idle_timeout = idle_timeout;
+        let executor = ManualExecutor::default();
+        let builder = configure_hyper_builder_with_executor(executor.clone(), &control.to_clock(), &options);
+        let connector = CountingHttp1Connector::new();
+        let client = builder.build::<_, http_body_util::Empty<Bytes>>(connector.clone());
+
+        for path in ["one", "two"] {
             let (sent, received) = std::sync::mpsc::channel();
             executor.execute({
                 let client = client.clone();
                 async move {
-                    sent.send(client.get("http://in-memory.invalid/one".parse().unwrap()).await)
+                    let response = client
+                        .get(format!("http://in-memory.invalid/{path}").parse().unwrap())
+                        .await
                         .unwrap();
+                    response.into_body().collect().await.unwrap();
+                    sent.send(()).unwrap();
                 }
             });
             executor.run_until_stalled();
-            drop(received.try_recv().unwrap().unwrap());
+            received.try_recv().unwrap();
+            executor.run_until_stalled();
 
-            if matches!(idle_timeout, ConnectionIdleTimeout::Limited(_)) {
-                // Synchronize idle-timer registration before advancing the fake clock.
-                let _ = observed.try_recv().unwrap();
+            if path == "one" {
+                control.advance(elapsed);
+                executor.run_until_stalled();
             }
-
-            control.advance(elapsed);
-            executor.run_until_stalled();
-
-            let (sent, received) = std::sync::mpsc::channel();
-            executor.execute(async move {
-                sent.send(client.get("http://in-memory.invalid/two".parse().unwrap()).await)
-                    .unwrap();
-            });
-            executor.run_until_stalled();
-            drop(received.try_recv().unwrap().unwrap());
-
-            assert_eq!(connector.connection_count(), expected_connections);
         }
+
+        connector.connection_count()
+    }
+
+    #[test]
+    fn configured_limited_pool_idle_timeout_reuses_connection_before_expiry() {
+        assert_eq!(
+            connection_count_after_idle(ConnectionIdleTimeout::Limited(Duration::from_secs(11)), Duration::from_secs(10)),
+            1
+        );
+    }
+
+    #[test]
+    fn configured_limited_pool_idle_timeout_opens_connection_after_expiry() {
+        assert_eq!(
+            connection_count_after_idle(ConnectionIdleTimeout::Limited(Duration::from_secs(11)), Duration::from_secs(12)),
+            2
+        );
+    }
+
+    #[test]
+    fn configured_unlimited_pool_idle_timeout_is_applied_to_hyper() {
+        assert_eq!(
+            connection_count_after_idle(ConnectionIdleTimeout::Unlimited, Duration::from_mins(2)),
+            1
+        );
     }
 
     fn tls() -> TlsBackend {

@@ -198,7 +198,10 @@ mod relocation_tests {
 
     use super::*;
 
-    /// Counts driver notifications without sharing any state with another driver.
+    /// Counts inline driver notifications without publishing other state.
+    ///
+    /// Relaxed ordering is sufficient because each test reads the tally synchronously
+    /// after the wake callback returns, and the atomic does not publish related state.
     #[derive(Debug)]
     struct CountingWake(AtomicUsize);
 
@@ -213,22 +216,25 @@ mod relocation_tests {
         let builder = thread_aware::ThreadBuilder::default();
         let source = builder.build(std::thread::spawn(|| std::thread::current().id()).join().unwrap());
         let destination = builder.build(std::thread::current().id());
-        let mut clock = InactiveClock::new_isolated();
+        let mut inactive = InactiveClock::new_isolated();
+
+        let mut source_inactive = inactive.clone();
+        source_inactive.relocate(None, &source);
         let source_wake = Arc::new(CountingWake(AtomicUsize::new(0)));
-        _ = clock.state.register_driver(Waker::from(Arc::clone(&source_wake)));
-        drop(Clock::new(clock.state.clone()));
-        assert_eq!(source_wake.0.load(Ordering::Relaxed), 1);
+        let _source = source_inactive.activate(Waker::from(Arc::clone(&source_wake)));
 
-        clock.relocate(Some(&source), &destination);
+        inactive.relocate(None, &destination);
+        let destination_inactive = inactive.clone();
         let destination_wake = Arc::new(CountingWake(AtomicUsize::new(0)));
-        _ = clock.state.register_driver(Waker::from(Arc::clone(&destination_wake)));
-        drop(Clock::new(clock.state.clone()));
-        assert_eq!(source_wake.0.load(Ordering::Relaxed), 1);
-        assert_eq!(destination_wake.0.load(Ordering::Relaxed), 1);
+        let _destination = destination_inactive.activate(Waker::from(Arc::clone(&destination_wake)));
 
-        clock.relocate(Some(&destination), &source);
-        drop(Clock::new(clock.state.clone()));
-        assert_eq!(source_wake.0.load(Ordering::Relaxed), 2);
-        assert_eq!(destination_wake.0.load(Ordering::Relaxed), 1);
+        inactive.relocate(Some(&destination), &source);
+        let (clock, _driver) = inactive.activate(Waker::noop().clone());
+        let mut delay = std::pin::pin!(clock.delay(std::time::Duration::from_secs(1)));
+        let mut context = std::task::Context::from_waker(Waker::noop());
+        assert!(delay.as_mut().poll(&mut context).is_pending());
+
+        assert_eq!(source_wake.0.load(Ordering::Relaxed), 1);
+        assert_eq!(destination_wake.0.load(Ordering::Relaxed), 0);
     }
 }

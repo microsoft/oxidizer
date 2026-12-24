@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytesbuf::mem::testing::{FixedBlockMemory, TransparentMemory};
-use bytesbuf::mem::{Block, BlockRef, BlockRefDynamic, BlockRefVTable, CallbackMemory, GlobalPool};
+use bytesbuf::mem::{Block, BlockRef, BlockRefDynamic, BlockRefVTable, GlobalPool};
 use bytesbuf::{BytesBuf, BytesView};
 
 fn segmented(data: &[u8], width: usize) -> BytesView {
@@ -387,7 +387,4 @@ fn pool_reservation_and_live_clone_reuse() {
         assert_eq!(clone.to_vec(), vec![31; capacity]);
         assert_eq!(other.consume_all().to_vec(), vec![97; capacity]);
     }
-    let callback = CallbackMemory::new(TransparentMemory::new(), TransparentMemory::reserve);
-    let rendered = format!("{callback:?}");
-    assert!(!rendered.is_empty());
 }

@@ -490,7 +490,7 @@ mod tests {
         let error = Error::corrupt_data("outer").with_source(inner);
 
         assert!(error.is_corrupt_data());
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("outer"));
 
         let recovered = error.into_source().unwrap().downcast::<std::io::Error>().unwrap();
         assert_eq!(recovered.kind(), std::io::ErrorKind::Other);
@@ -593,7 +593,7 @@ mod tests {
 
         assert_eq!(error.recovery().kind(), RecoveryKind::Unknown);
         assert!(error.is_source());
-        assert!(!error.to_string().is_empty());
+        assert_eq!(error.into_source().unwrap().to_string(), "a plain message");
     }
 
     #[test]

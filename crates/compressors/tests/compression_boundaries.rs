@@ -114,9 +114,6 @@ fn chunked_roundtrip_truncation_and_trailing_data() {
                 error.is_corrupt_data() || error.is_unexpected_end_of_stream(),
                 "{format:?}: {error}"
             );
-            if error.is_unexpected_end_of_stream() {
-                assert!(!error.to_string().is_empty());
-            }
 
             let trailing = BytesView::from_views([compressed.clone(), BytesView::copied_from_slice(b"not a frame", resources.memory())]);
             let decoder = DecompressorBuilder::new()
@@ -136,7 +133,7 @@ fn chunked_roundtrip_truncation_and_trailing_data() {
 }
 
 #[test]
-fn output_limit_exact_boundary_and_message() {
+fn output_limit_exact_boundary() {
     let resources = &RESOURCES;
     for &format in Format::ALL {
         let compressed = compressors::format::compress(format, b"abcdefghijklmnop", resources).unwrap();
@@ -269,7 +266,8 @@ fn stream_source_failure_is_fused() {
         }
         let error = failure.unwrap();
         assert!(error.is_source());
-        assert!(!error.to_string().is_empty());
+        let source = error.into_source().unwrap().downcast::<std::io::Error>().unwrap();
+        assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(stream.next().await.is_none());
         assert!(stream.next().await.is_none());
     });

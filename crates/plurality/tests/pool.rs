@@ -327,7 +327,6 @@ fn alloc_error_reports_capacity_and_supports_error_trait() {
     assert!(err.is_capacity_exhausted());
     assert!(!err.is_allocator_failure());
     assert!(!format!("{err:?}").is_empty());
-    assert!(!format!("{err}").is_empty());
 
     // `AllocError` always implements `core::error::Error` (even in `no_std`),
     // so it can be used as a trait object regardless of the `std` feature.
@@ -341,10 +340,10 @@ fn alloc_error_reports_capacity_and_supports_error_trait() {
 macro_rules! full_panics {
     ($name:ident, $method:ident $(, $arg:expr)?) => {
         #[test]
-        #[should_panic]
         fn $name() {
             let (pool, _held) = full_pool();
-            let _ = pool.$method($($arg)?);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.$method($($arg)?)));
+            assert!(result.is_err());
         }
     };
 }

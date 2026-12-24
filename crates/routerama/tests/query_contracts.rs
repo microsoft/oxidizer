@@ -59,7 +59,11 @@ fn query_errors_have_exact_offsets_and_categories() {
             (Some(offset), kind, parameter),
             "{input}"
         );
-        assert!(!error.to_string().is_empty());
+        let rendered = error.to_string();
+        assert!(rendered.contains(&offset.to_string()));
+        if let Some(param) = parameter {
+            assert!(rendered.contains(param));
+        }
         assert!(std::error::Error::source(&error).is_none());
     }
     for padding in [0, 40] {
@@ -194,7 +198,7 @@ fn query_streaming_encoding_and_failures() {
         (error.kind(), error.parameter(), error.pair_offset()),
         (ErrorKind::TooLong, Some("unsigned"), None)
     );
-    assert!(!error.to_string().is_empty());
+    assert!(error.to_string().contains("unsigned"));
     // Inject writer failure at every byte budget across all four encoded fields
     // ("value=a%2F%C3%A9+%2Bz", "&flag=false", "&signed=-17", "&unsigned=23")
     // and assert exact field attribution regardless of how writes are chunked.

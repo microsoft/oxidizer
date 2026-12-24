@@ -119,7 +119,7 @@ mod error {
         let error = Error::from_message("permanent failure");
         let len_err: SizeError = error.into();
         assert_eq!(SizeErrorKind::Failed, len_err.kind);
-        assert!(!len_err.to_string().is_empty());
+        assert!(len_err.to_string().contains("permanent failure"));
     }
 
     #[test]

@@ -185,7 +185,6 @@ fn scan_ranges_overflow_utf8_and_inline_boundaries() {
     }
     assert_eq!(seg_bytes("/xéz", 2, 4), "é".as_bytes());
     assert_eq!(substr("/xéz", 2, 4), "é");
-    assert!(!format!("{scanned:?}").is_empty());
     for index in [1, 15, 16, 17, 31] {
         for forbidden in ['?', '#'] {
             let body = format!("/{}{forbidden}tail", "a".repeat(index));

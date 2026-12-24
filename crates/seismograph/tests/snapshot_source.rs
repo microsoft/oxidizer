@@ -21,7 +21,7 @@ fn snapshot_file_persistence_uses_the_caller_path() {
 
     let missing_parent = directory.path().join("missing").join("snapshot.bin");
     let error = encoded.write_file(&missing_parent).unwrap_err();
-    assert!(!error.to_string().is_empty());
+    assert!(error.to_string().contains(&missing_parent.display().to_string()));
     assert!(!format!("{error:?}").is_empty());
 }
 

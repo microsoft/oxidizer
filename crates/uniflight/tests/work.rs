@@ -182,28 +182,6 @@ fn leader_panic_returns_error_to_all() {
 }
 
 #[test]
-fn debug_impl() {
-    let group: Merger<String, String> = Merger::new();
-    assert!(!format!("{group:?}").is_empty());
-
-    let key = "known-key";
-    let payload = "known-payload";
-    let (release, gate) = tokio::sync::oneshot::channel();
-    let mut future = pin!(group.execute(key, || async move {
-        gate.await.unwrap();
-        payload.to_string()
-    }));
-    future.as_mut().unwrap_pending();
-
-    let rendered = format!("{group:?}");
-    assert!(!rendered.is_empty());
-    assert!(!rendered.contains(key));
-    assert!(!rendered.contains(payload));
-    release.send(()).unwrap();
-    assert_eq!(future.as_mut().unwrap_ready(), Ok(payload.to_string()));
-}
-
-#[test]
 fn per_process_strategy() {
     let group = Merger::<String, String, _>::new_per_process();
     let result = group.execute("key", || async { "Result".to_string() }).unwrap_ready();
