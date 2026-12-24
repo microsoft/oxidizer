@@ -67,18 +67,31 @@ fn cloned_connection_can_cancel_a_blocked_read() {
     let (_peer, mut server) = seismograph_protocol::testing::connected_pair();
     let cancellation = server.try_clone().unwrap();
     assert!(!seismograph_protocol::testing::read_is_pending(&cancellation).unwrap());
-    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let (completed, completion) = std::sync::mpsc::channel();
     let worker = thread::spawn(move || {
         completed.send(server.read(&mut [0])).unwrap();
     });
     testing::execute_or_terminate_process(|| {
         while !seismograph_protocol::testing::read_is_pending(&cancellation).unwrap() {
+            if worker.is_finished() {
+                return;
+            }
             thread::yield_now();
         }
     });
+    if worker.is_finished() {
+        worker.join().unwrap();
+        panic!("read worker exited before blocking on I/O");
+    }
     cancellation.close().unwrap();
-    assert!(matches!(testing::recv_with_watchdog(&completion).unwrap(), Ok(0) | Err(_)));
+    match testing::recv_with_watchdog(&completion).unwrap() {
+        Ok(0) => {}
+        // Windows reports CancelIoEx cancellation as ERROR_OPERATION_ABORTED (995).
+        #[cfg(windows)]
+        Err(error) if error.raw_os_error() == Some(995) => {}
+        Err(error) if !matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {}
+        result => panic!("close did not cancel the blocked read: {result:?}"),
+    }
     worker.join().unwrap();
 }
 

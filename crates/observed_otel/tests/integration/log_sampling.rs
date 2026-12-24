@@ -8,6 +8,7 @@
 
 //! Integration tests for log samplers attached to log destinations.
 
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, SystemTime};
 use std::{fmt, mem, thread};
 
@@ -832,10 +833,26 @@ fn flush_sends_saved_records_before_returning_provider_error() {
     ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn sample_runs_while_sampler_flush_runs() {
+    /// Reports where the scoped flush reaches while sampling overlaps it.
+    #[derive(Debug, PartialEq)]
+    enum FlushStatus {
+        Paused,
+        Finished,
+    }
+
+    /// Sends the terminal status even when the scoped flush unwinds.
+    struct FlushFinishedGuard(Sender<FlushStatus>);
+
+    impl Drop for FlushFinishedGuard {
+        fn drop(&mut self) {
+            let _ = self.0.send(FlushStatus::Finished);
+        }
+    }
+
     struct PausedFlush {
         sampler: SaveUntilFlush,
-        paused_sender: std::sync::mpsc::Sender<()>,
-        resume_receiver: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        status_sender: Sender<FlushStatus>,
+        resume_receiver: Mutex<Option<Receiver<()>>>,
     }
 
     impl LogSampler for PausedFlush {
@@ -847,7 +864,7 @@ fn sample_runs_while_sampler_flush_runs() {
             let batch = self.sampler.flush();
             let resume_receiver = self.resume_receiver.lock().take();
             if let Some(resume_receiver) = resume_receiver {
-                self.paused_sender.send(()).unwrap();
+                self.status_sender.send(FlushStatus::Paused).unwrap();
                 let _ = resume_receiver.recv();
             }
             batch
@@ -855,11 +872,12 @@ fn sample_runs_while_sampler_flush_runs() {
     }
 
     let probe = LogProbe::default();
-    let (paused_sender, paused_receiver) = std::sync::mpsc::channel();
-    let (resume_sender, resume_receiver) = std::sync::mpsc::channel();
+    let (status_sender, status_receiver) = channel();
+    let flush_status_sender = status_sender.clone();
+    let (resume_sender, resume_receiver) = channel();
     let sampler = PausedFlush {
         sampler: SaveUntilFlush::new(&probe),
-        paused_sender,
+        status_sender,
         resume_receiver: Mutex::<_>::new(Some(resume_receiver)),
     };
     let sink = builder()
@@ -870,8 +888,11 @@ fn sample_runs_while_sampler_flush_runs() {
     emit!(sink, Message { value: 1 });
 
     thread::scope(|scope| {
-        let flush = scope.spawn(|| sink.flush());
-        testing::recv_with_watchdog(&paused_receiver).unwrap();
+        let flush = scope.spawn(|| {
+            let _finished = FlushFinishedGuard(flush_status_sender);
+            sink.flush()
+        });
+        assert_eq!(testing::recv_with_watchdog(&status_receiver).unwrap(), FlushStatus::Paused);
 
         // A time limit turns sampling that waits for the paused flush into a test failure instead of a hang.
         let emitting_sink = sink.clone();

@@ -149,7 +149,6 @@ struct Scenario {
     primary_wait_events: Mutex<Option<mpsc::Sender<()>>>,
     driver_interrupt_events: Mutex<Option<mpsc::Sender<()>>>,
     forbidden_wait_events: Mutex<Option<mpsc::Sender<()>>>,
-    forbid_primary_wait: AtomicBool,
     block_driver_at: AtomicUsize,
     block_waker_at: AtomicUsize,
     driver_gate: Mutex<DriverGate>,
@@ -194,7 +193,6 @@ impl Scenario {
             primary_wait_events: Mutex::new(None),
             driver_interrupt_events: Mutex::new(None),
             forbidden_wait_events: Mutex::new(None),
-            forbid_primary_wait: AtomicBool::new(false),
             block_driver_at: AtomicUsize::new(0),
             block_waker_at: AtomicUsize::new(0),
             driver_gate: Mutex::new(DriverGate::default()),
@@ -236,10 +234,13 @@ impl Scenario {
     }
 
     fn forbid_primary_wait(&self) -> mpsc::Receiver<()> {
-        self.forbid_primary_wait.store(true, Ordering::SeqCst);
         let (sender, receiver) = mpsc::channel();
         *self.forbidden_wait_events.lock().unwrap() = Some(sender);
         receiver
+    }
+
+    fn allow_primary_wait(&self) {
+        *self.forbidden_wait_events.lock().unwrap() = None;
     }
 
     fn roles(&self) -> Vec<DriverRole> {
@@ -579,10 +580,10 @@ impl<M: Marker> Driver for TestDriver<M> {
             if let Some(sender) = self.scenario.primary_wait_events.lock().unwrap().as_ref() {
                 _ = sender.send(());
             }
-            if self.scenario.forbid_primary_wait.load(Ordering::SeqCst) {
-                if let Some(sender) = self.scenario.forbidden_wait_events.lock().unwrap().as_ref() {
-                    _ = sender.send(());
-                }
+            if let Some(sender) = self.scenario.forbidden_wait_events.lock().unwrap().as_ref() {
+                _ = sender.send(());
+                // Record the forbidden wait without blocking so queued work can disarm the probe
+                // and let the test thread observe the channel.
                 return Ok(());
             }
             let block_until_woken = self.scenario.block_primary_until_woken.load(Ordering::SeqCst);

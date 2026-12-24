@@ -49,9 +49,11 @@ async fn no_latency_when_rate_zero(#[case] use_tower: bool) {
     );
 
     let mut service = stack.into_service();
+    let stopwatch = clock.stopwatch();
     let output = execute_service(&mut service, "test input".to_string(), use_tower).await;
 
     assert_eq!(output, Ok("test input".to_string()));
+    assert_eq!(stopwatch.elapsed(), Duration::ZERO);
 }
 
 #[rstest]
@@ -75,8 +77,7 @@ async fn always_latency_when_rate_one(#[case] use_tower: bool) {
     let output = execute_service(&mut service, "test input".to_string(), use_tower).await;
 
     assert_eq!(output, Ok("test input".to_string()));
-    // auto_advance_timers advances exactly to the timer deadline.
-    assert!(stopwatch.elapsed() >= Duration::from_millis(100));
+    assert_eq!(stopwatch.elapsed(), Duration::from_millis(100));
 }
 
 #[rstest]
@@ -102,11 +103,15 @@ async fn latency_with_dynamic_duration(#[case] use_tower: bool) {
 
     let mut service = stack.into_service();
 
+    let stopwatch = clock.stopwatch();
     let output = execute_service(&mut service, "slow_request".to_string(), use_tower).await;
     assert_eq!(output, Ok("slow_request".to_string()));
+    assert_eq!(stopwatch.elapsed(), Duration::from_millis(500));
 
+    let stopwatch = clock.stopwatch();
     let output = execute_service(&mut service, "fast_request".to_string(), use_tower).await;
     assert_eq!(output, Ok("fast_request".to_string()));
+    assert_eq!(stopwatch.elapsed(), Duration::from_millis(50));
 }
 
 #[rstest]
@@ -126,10 +131,12 @@ async fn no_latency_if_disabled(#[case] use_tower: bool) {
     );
 
     let mut service = stack.into_service();
+    let stopwatch = clock.stopwatch();
     let output = execute_service(&mut service, "test input".to_string(), use_tower).await;
 
     // Injection is disabled, so the original output passes through.
     assert_eq!(output, Ok("test input".to_string()));
+    assert_eq!(stopwatch.elapsed(), Duration::ZERO);
 }
 
 #[rstest]
@@ -151,12 +158,16 @@ async fn enable_if_respected(#[case] use_tower: bool) {
     let mut service = stack.into_service();
 
     // Enabled for this input — latency injected
+    let stopwatch = clock.stopwatch();
     let output1 = execute_service(&mut service, "normal".to_string(), use_tower).await;
     assert_eq!(output1, Ok("normal".to_string()));
+    assert_eq!(stopwatch.elapsed(), Duration::from_millis(100));
 
     // Disabled for "bypass" — no latency
+    let stopwatch = clock.stopwatch();
     let output2 = execute_service(&mut service, "bypass".to_string(), use_tower).await;
     assert_eq!(output2, Ok("bypass".to_string()));
+    assert_eq!(stopwatch.elapsed(), Duration::ZERO);
 }
 
 #[rstest]
@@ -208,7 +219,7 @@ async fn config_applies_rate_and_latency(#[case] use_tower: bool) {
     let output = execute_service(&mut service, "test".to_string(), use_tower).await;
 
     assert_eq!(output, Ok("test".to_string()));
-    assert!(stopwatch.elapsed() >= Duration::from_millis(50));
+    assert_eq!(stopwatch.elapsed(), Duration::from_millis(50));
 }
 
 #[rstest]
@@ -230,9 +241,11 @@ async fn config_disabled_passes_through(#[case] use_tower: bool) {
     );
 
     let mut service = stack.into_service();
+    let stopwatch = clock.stopwatch();
     let output = execute_service(&mut service, "test".to_string(), use_tower).await;
 
     assert_eq!(output, Ok("test".to_string()));
+    assert_eq!(stopwatch.elapsed(), Duration::ZERO);
 }
 
 #[rstest]
@@ -281,12 +294,16 @@ async fn rate_with_dynamic_rate(#[case] use_tower: bool) {
     let mut service = stack.into_service();
 
     // "slow_me" starts with "slow" -> rate=1.0 -> always inject
+    let stopwatch = clock.stopwatch();
     let output = execute_service(&mut service, "slow_me".to_string(), use_tower).await;
     assert_eq!(output, Ok("slow_me".to_string()));
+    assert_eq!(stopwatch.elapsed(), Duration::from_millis(100));
 
     // "normal" does not start with "slow" -> rate=0.0 -> never inject
+    let stopwatch = clock.stopwatch();
     let output = execute_service(&mut service, "normal".to_string(), use_tower).await;
     assert_eq!(output, Ok("normal".to_string()));
+    assert_eq!(stopwatch.elapsed(), Duration::ZERO);
 }
 
 #[rstest]
@@ -309,7 +326,7 @@ async fn rate_with_clamps_above_one(#[case] use_tower: bool) {
     let output = execute_service(&mut service, "test".to_string(), use_tower).await;
 
     assert_eq!(output, Ok("test".to_string()));
-    assert!(stopwatch.elapsed() >= Duration::from_millis(50));
+    assert_eq!(stopwatch.elapsed(), Duration::from_millis(50));
 }
 
 #[rstest]

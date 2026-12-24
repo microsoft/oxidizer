@@ -22,7 +22,7 @@ pub(crate) struct Listener {
     #[cfg(test)]
     wait_observer: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     #[cfg(test)]
-    teardown_observer: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    teardown_observer: Option<std::sync::mpsc::Sender<()>>,
 }
 
 impl Listener {
@@ -54,7 +54,7 @@ impl Listener {
             #[cfg(test)]
             wait_observer: Mutex::new(None),
             #[cfg(test)]
-            teardown_observer: Mutex::new(None),
+            teardown_observer: None,
         })
     }
 
@@ -96,6 +96,9 @@ impl Listener {
             {
                 let observer = self.wait_observer.lock().unwrap().take();
                 if let Some(observer) = observer {
+                    // The registry mutex stays held until Condvar::wait atomically
+                    // releases it, so a later connector cannot enqueue and
+                    // notify in the interval between this signal and the wait.
                     let _waiter_connected = observer.send(());
                 }
             }
@@ -117,7 +120,7 @@ impl Drop for Listener {
         let pending = self.runtime.state().listeners.remove(&self.path);
         #[cfg(test)]
         {
-            let observer = self.teardown_observer.lock().unwrap().take();
+            let observer = self.teardown_observer.take();
             if let Some(observer) = observer {
                 let _observer_connected = observer.send(());
             }
@@ -374,6 +377,10 @@ impl Write for Connection {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::sync::mpsc::channel;
+
+    use testing::recv_with_watchdog;
+
     use super::*;
 
     #[test]
@@ -563,20 +570,25 @@ mod tests {
         assert!(runtime.state().listeners.get(&listener.path).unwrap().nonblocking);
         listener.set_nonblocking(false).unwrap();
         assert!(!runtime.state().listeners.get(&listener.path).unwrap().nonblocking);
-        let (waited, wait) = std::sync::mpsc::channel();
+        let (waited, wait) = channel();
         *listener.wait_observer.lock().unwrap() = Some(waited);
-        let (send, receive) = std::sync::mpsc::channel();
+        let (send, receive) = channel();
         let worker = std::thread::spawn(move || send.send(listener.accept()).unwrap());
-        testing::recv_with_watchdog(&wait).unwrap();
-        let mut client = Connection::connect(&runtime, &descriptor).unwrap();
-        let mut server = testing::recv_with_watchdog(&receive).unwrap().unwrap();
-        let (completed, written) = std::sync::mpsc::channel();
-        let writer = std::thread::spawn(move || completed.send(client.write(b"ready")).unwrap());
-        assert_eq!(testing::recv_with_watchdog(&written).unwrap().unwrap(), 5);
+        recv_with_watchdog(&wait).unwrap();
+        let (completed, written) = channel();
+        let writer_runtime = runtime.clone();
+        let writer = std::thread::spawn(move || {
+            let mut client = Connection::connect(&writer_runtime, &descriptor).unwrap();
+            completed.send(client.write(b"ready")).unwrap();
+        });
+        let mut server = recv_with_watchdog(&receive).unwrap().unwrap();
+        assert_eq!(recv_with_watchdog(&written).unwrap().unwrap(), 5);
         writer.join().unwrap();
         let mut bytes = [0; 5];
         assert_eq!(server.read(&mut bytes).unwrap(), 5);
         assert_eq!(&bytes, b"ready");
+        // The accepted connection retains only a weak runtime handle, so keep this handle through the read.
+        drop(runtime);
         worker.join().unwrap();
     }
 
@@ -594,9 +606,9 @@ mod tests {
         assert_eq!(client.write(&[0]).unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
         assert_eq!(client.flush().unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
         assert_eq!(server.write(&[0]).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
-        let (send, receive) = std::sync::mpsc::channel();
+        let (send, receive) = channel();
         let reader = std::thread::spawn(move || send.send(server.read(&mut [0])).unwrap());
-        assert_eq!(testing::recv_with_watchdog(&receive).unwrap().unwrap(), 0);
+        assert_eq!(recv_with_watchdog(&receive).unwrap().unwrap(), 0);
         reader.join().unwrap();
     }
 
@@ -658,13 +670,18 @@ mod tests {
             process_id,
             instance_id,
         };
-        let listener = Listener::bind(&runtime, &descriptor).unwrap();
+        let mut listener = Listener::bind(&runtime, &descriptor).unwrap();
         let client = Connection::connect(&runtime, &descriptor).unwrap();
         let guard = client.channel.state.lock().unwrap();
-        let (teardown_started, teardown) = std::sync::mpsc::channel();
-        *listener.teardown_observer.lock().unwrap() = Some(teardown_started);
+        let (teardown_started, teardown) = channel();
+        listener.teardown_observer = Some(teardown_started);
         let worker = std::thread::spawn(move || drop(listener));
-        testing::recv_with_watchdog(&teardown).unwrap();
+        // Teardown observes after registry removal and unlock, while the held
+        // channel-state guard prevents queued connection cleanup from completing.
+        recv_with_watchdog(&teardown).unwrap();
+        // try_lock must acquire immediately. If teardown retained the registry
+        // mutex after signaling, it returns WouldBlock instead of waiting and
+        // the unwrap fails this test.
         let state = runtime.shared.state.try_lock().unwrap();
         assert!(!state.listeners.contains_key(descriptor.endpoint.path()));
         drop(state);

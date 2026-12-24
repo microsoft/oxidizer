@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use allocator_api2::alloc::{AllocError, Allocator, Global};
 
+use crate::internal::constants::CHUNK_ALIGN;
+
 /// A highly aligned fixture that remains below the smart-pointer cap.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(any(test, feature = "bytemuck"), derive(bytemuck::Zeroable))]
@@ -40,12 +42,12 @@ impl Drop for SmartPtrOverAlignedDrop {
 #[repr(C, align(8192))]
 pub(crate) struct ChunkOverAligned(pub(crate) u8);
 
-// `repr(align)` takes a literal, so the helper types cannot name the cap
-// constants directly. Keep them in step.
+// These portable fixtures stay below the production caps. Their 1:2
+// smart-pointer-to-chunk ratio preserves the boundary used by synthetic-cap tests.
 const _: () = {
-    assert!(align_of::<SmartPtrOverAligned>() == 4096);
-    assert!(align_of::<SmartPtrOverAlignedDrop>() == 4096);
-    assert!(align_of::<ChunkOverAligned>() == 8192);
+    assert!(align_of::<ChunkOverAligned>() < CHUNK_ALIGN);
+    assert!(align_of::<SmartPtrOverAligned>() == align_of::<ChunkOverAligned>() / 2);
+    assert!(align_of::<SmartPtrOverAlignedDrop>() == align_of::<SmartPtrOverAligned>());
 };
 
 /// Send-and-Sync allocator that fails after a fixed number of successful

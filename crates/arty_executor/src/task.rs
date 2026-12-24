@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, OnceCell, UnsafeCell};
+use std::convert::Infallible;
 use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
@@ -369,10 +370,9 @@ pub(crate) fn on_unhandled_task_panic(panic: TaskPanicPayload) -> ! {
     )
 }
 
-fn on_unhandled_task_panic_with(panic: &TaskPanicPayload, report: impl FnOnce(&dyn Any), abort: impl FnOnce()) -> ! {
+fn on_unhandled_task_panic_with(panic: &TaskPanicPayload, report: impl FnOnce(&dyn Any), abort: impl FnOnce() -> Infallible) -> ! {
     report(panic.as_ref());
-    abort();
-    unreachable!("abort dispatch must not return")
+    match abort() {}
 }
 
 /// Stores the future and completion target for a task.

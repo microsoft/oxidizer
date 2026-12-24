@@ -155,19 +155,21 @@ impl ScriptedIo {
         }
     }
 
+    /// Waits until bind has been attempted at least `count` times, including pending or failed calls.
     async fn wait_for_bind_calls(&self, count: usize, server: &mut JoinHandle<io::Result<()>>) {
         let mut calls = self.inner.bind_calls.subscribe();
         tokio::select! {
             result = calls.wait_for(|observed| *observed >= count) => { _ = result.unwrap(); },
-            result = server => panic!("server terminated before binding {count} times: {result:?}"),
+            result = server => panic!("server terminated before attempting to bind {count} times: {result:?}"),
         }
     }
 
+    /// Waits until accept has been attempted at least `count` times, including pending or failed calls.
     async fn wait_for_accept_calls(&self, count: usize, server: &mut JoinHandle<io::Result<()>>) {
         let mut calls = self.inner.accept_calls.subscribe();
         tokio::select! {
             result = calls.wait_for(|observed| *observed >= count) => { _ = result.unwrap(); },
-            result = server => panic!("server terminated before accepting {count} times: {result:?}"),
+            result = server => panic!("server terminated before attempting to accept {count} times: {result:?}"),
         }
     }
 }
@@ -369,11 +371,11 @@ runtime_test!(health_change_cancels_retry_wait, {
     let (_component, mut monitor, mut publisher) = healthy_fixture().await;
     let mut retry_monitor = monitor.clone();
     let clock = Clock::new_frozen();
-    let wait = tokio::spawn(async move { wait_before_retry(&mut retry_monitor, &clock).await });
+    let mut wait = Box::pin(wait_before_retry(&mut retry_monitor, &clock));
 
-    tokio::task::yield_now().await;
+    assert!(matches!(futures::poll!(wait.as_mut()), Poll::Pending));
     publish_and_wait(&mut publisher, &mut monitor, Health::Unhealthy).await;
-    wait.await.unwrap();
+    wait.await;
 });
 
 runtime_test!(healthy_report_change_keeps_retry_waiting, {
@@ -447,6 +449,7 @@ runtime_test!(health_change_after_bind_skips_listening, {
     publish_and_wait(&mut publisher, &mut monitor, Health::Unhealthy).await;
     release.send(()).unwrap();
     wait_listener_dropped.await.unwrap();
+    assert_eq!(*io.inner.accept_calls.borrow(), 0);
     publish_and_wait(&mut publisher, &mut monitor, Health::Healthy).await;
     io.wait_for_bind_calls(2, &mut server).await;
     io.wait_for_accept_calls(1, &mut server).await;

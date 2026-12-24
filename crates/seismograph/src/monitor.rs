@@ -46,15 +46,6 @@ const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_CLIENTS: usize = 16;
 static SNAPSHOT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
-#[cfg(test)]
-fn wait_until_test(mut condition: impl FnMut() -> bool) {
-    testing::execute_or_terminate_process(|| {
-        while !condition() {
-            std::thread::yield_now();
-        }
-    });
-}
-
 /// Running OS-authorized local monitor.
 #[derive(derive_more::Debug)]
 #[non_exhaustive]
@@ -1098,6 +1089,21 @@ impl std::error::Error for StartupFailure {
 }
 
 #[cfg(test)]
+/// Yields while waiting for worker-published state.
+///
+/// The deadline stays local to each test and is disabled under Miri and
+/// mutation testing, where it cannot reliably detect the missing transition.
+fn wait_until_test(description: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = (!testing::watchdogs_disabled()).then(|| Instant::now() + testing::TEST_TIMEOUT);
+    while !condition() {
+        if let Some(deadline) = deadline {
+            assert!(Instant::now() < deadline, "timed out waiting for {description}");
+        }
+        thread::yield_now();
+    }
+}
+
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod io_tests;
 
@@ -1515,7 +1521,7 @@ mod tests {
 
     #[cfg_attr(coverage_nightly, coverage(off))] // OS scheduling makes the number of polling iterations nondeterministic.
     fn wait_for_active_clients(monitor: &Monitor, expected: usize) {
-        wait_until_test(|| {
+        wait_until_test("active client count", || {
             monitor
                 .active_clients
                 .state
@@ -1699,7 +1705,7 @@ mod tests {
 
         let mut stream = Connection::connect(&io, monitor.descriptor(), Duration::from_secs(2)).unwrap();
         seismograph_protocol::write_request(&mut stream, 1, &Request::ReadRecorderStatistics).unwrap();
-        wait_until_test(|| monitor.last_error().is_some());
+        wait_until_test("monitor last error", || monitor.last_error().is_some());
         assert_eq!(monitor.last_error().as_deref(), Some("monitor handshake is required"));
     }
 

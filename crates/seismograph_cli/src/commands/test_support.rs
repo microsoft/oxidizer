@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 use std::io::{self, Read as _};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Instant;
 
@@ -38,7 +39,30 @@ pub(super) fn publish_monitor(io: &MonitorIo) -> (MonitorDescriptor, Listener) {
 
 type Requests = mpsc::Receiver<Vec<(u64, Request)>>;
 
-pub(super) fn serve(listener: Listener, conversations: Vec<Vec<(u64, Response)>>) -> (Requests, thread::JoinHandle<()>) {
+/// Coordinates a scripted monitor worker with the client fixture that finishes it.
+pub(super) struct ScriptedServer {
+    /// Receives the request log after every scripted conversation completes.
+    requests: Requests,
+    /// Runs the scripted monitor endpoint.
+    worker: thread::JoinHandle<()>,
+    /// Signals that the client cannot start any remaining conversations.
+    client_done: Arc<AtomicBool>,
+}
+
+impl ScriptedServer {
+    /// Signals that the client cannot start more conversations, then collects
+    /// the requests and joins the scripted worker.
+    pub(super) fn finish(self) -> Vec<(u64, Request)> {
+        // Release publishes that the client has finished every conversation it
+        // can start; the scripted accept loop acquires this before aborting.
+        self.client_done.store(true, Ordering::Release);
+        let requests = testing::recv_with_watchdog(&self.requests);
+        self.worker.join().unwrap();
+        requests.expect("scripted server did not finish")
+    }
+}
+
+pub(super) fn serve(listener: Listener, conversations: Vec<Vec<(u64, Response)>>) -> ScriptedServer {
     serve_script(listener, conversations, false)
 }
 
@@ -47,6 +71,8 @@ pub(super) fn accept_bounded(listener: &Listener) -> Connection {
 }
 
 pub(super) fn accept_bounded_while(listener: &Listener, mut should_abort: impl FnMut() -> bool) -> Connection {
+    // Nonblocking accept turns a missing connection into `WouldBlock`, allowing
+    // the loop to inspect the abort state and watchdog deadline.
     listener.set_nonblocking(true).unwrap();
     let deadline = if testing::watchdogs_disabled() {
         None
@@ -54,10 +80,10 @@ pub(super) fn accept_bounded_while(listener: &Listener, mut should_abort: impl F
         Some(Instant::now() + testing::TEST_TIMEOUT)
     };
     loop {
-        assert!(!should_abort(), "client worker finished before connecting");
         match listener.accept() {
             Ok(connection) => return connection,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                assert!(!should_abort(), "client worker finished before connecting");
                 if let Some(deadline) = deadline {
                     assert!(Instant::now() < deadline, "client did not connect for the scripted conversation");
                 }
@@ -76,12 +102,18 @@ pub(super) fn recv_worker<T>(receiver: &performables::sync::channel::Receiver<T>
     }
 }
 
-pub(super) fn wait_until(mut condition: impl FnMut() -> bool) {
-    testing::execute_or_terminate_process(move || {
-        while !condition() {
-            thread::yield_now();
+/// Yields until a described test phase completes.
+///
+/// The local deadline is disabled under Miri and mutation testing, where a
+/// watchdog cannot reliably detect the missing transition.
+pub(super) fn wait_until(description: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = (!testing::watchdogs_disabled()).then(|| Instant::now() + testing::TEST_TIMEOUT);
+    while !condition() {
+        if let Some(deadline) = deadline {
+            assert!(Instant::now() < deadline, "timed out waiting for {description}");
         }
-    });
+        thread::yield_now();
+    }
 }
 
 pub(super) fn read_request_bounded(stream: &Connection) -> Result<(u64, Request), seismograph_protocol::Error> {
@@ -114,17 +146,24 @@ fn read_to_end_bounded(stream: &Connection) -> io::Result<Vec<u8>> {
     result.expect("client did not close the connection within the fixture timeout")
 }
 
-pub(super) fn serve_script(
-    listener: Listener,
-    conversations: Vec<Vec<(u64, Response)>>,
-    disconnect_after_hello: bool,
-) -> (Requests, thread::JoinHandle<()>) {
+pub(super) fn serve_script(listener: Listener, conversations: Vec<Vec<(u64, Response)>>, disconnect_after_hello: bool) -> ScriptedServer {
     let (sender, receiver) = mpsc::channel();
+    let client_done = Arc::new(AtomicBool::new(false));
+    let worker_client_done = Arc::clone(&client_done);
     let worker = thread::spawn(move || {
         let mut requests = Vec::new();
-        for conversation in conversations {
+        for (conversation_index, conversation) in conversations.into_iter().enumerate() {
             let disconnect = disconnect_after_hello && matches!(conversation.last(), Some((_, Response::Hello { .. })));
-            let mut connection = accept_bounded(&listener);
+            let mut connection = accept_bounded_while(&listener, || {
+                // Acquire observes the client's release-store of `client_done`.
+                // Each value identifies the scripted conversation the client
+                // omitted, rather than timing out inside the worker.
+                assert!(
+                    !worker_client_done.load(Ordering::Acquire),
+                    "client finished before scripted conversation {conversation_index}"
+                );
+                false
+            });
             for (response_id, response) in conversation {
                 let request = read_request_bounded(&connection).unwrap();
                 requests.push(request);
@@ -141,7 +180,11 @@ pub(super) fn serve_script(
         }
         sender.send(requests).unwrap();
     });
-    (receiver, worker)
+    ScriptedServer {
+        requests: receiver,
+        worker,
+        client_done,
+    }
 }
 
 pub(super) fn hello(descriptor: &MonitorDescriptor, recording: RecordingConfiguration) -> Response {

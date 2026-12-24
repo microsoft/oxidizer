@@ -83,7 +83,7 @@ required-features = ["test-util"]
 
 [[test]]
 name = "controlled_clock"
-required-features = ["test-util", "coarse-time", "tokio"]
+required-features = ["test-util", "coarse-time"]
 
 [[test]]
 name = "timer_boundaries"

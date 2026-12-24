@@ -167,19 +167,6 @@ impl Filters {
             }
         }
     }
-
-    #[cfg(test)]
-    fn wait(&mut self) -> Option<Result<FilterCompletion, String>> {
-        let receiver = self.receiver.as_ref()?;
-        let result = if testing::watchdogs_disabled() {
-            receiver.recv()
-        } else {
-            receiver.recv_timeout(testing::TEST_TIMEOUT)
-        };
-        self.receiver = None;
-        self.started_at = None;
-        Some(result.map_err(|_error| "Filter worker stopped unexpectedly; press F to retry.".into()))
-    }
 }
 
 impl App {
@@ -261,12 +248,16 @@ impl App {
 
     #[cfg(test)]
     pub(super) fn wait_for_filter(&mut self) -> bool {
+        let deadline = (!testing::watchdogs_disabled()).then(|| Instant::now() + testing::TEST_TIMEOUT);
         let mut completed = false;
         while self.filters.receiver.is_some() {
-            let Some(result) = self.filters.wait() else {
-                break;
-            };
-            completed |= self.finish_filter_result(result);
+            completed |= self.poll_filter();
+            if self.filters.receiver.is_some() {
+                if let Some(deadline) = deadline {
+                    assert!(Instant::now() < deadline, "timed out waiting for the filter worker");
+                }
+                thread::yield_now();
+            }
         }
         completed
     }

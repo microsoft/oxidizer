@@ -110,11 +110,13 @@ impl Drop for TokioSupport {
 fn shutdown_owned_runtime_with(state: &StdMutex<RuntimeState>, shutdown: impl FnOnce(Runtime)) {
     let runtime = {
         let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Publishing shutdown and taking the runtime under this mutex prevents late handles from creating a runtime.
         match std::mem::replace(&mut *state, RuntimeState::ShutDown) {
             RuntimeState::Running(runtime) => Some(runtime),
             RuntimeState::Uninitialized | RuntimeState::ShutDown => None,
         }
     };
+    // Teardown callbacks may inspect state, so release the mutex before invoking them.
     if let Some(runtime) = runtime {
         shutdown(runtime);
     }

@@ -42,7 +42,17 @@ fn build_tls() -> TlsBackend {
 }
 
 fn test_clock() -> Clock {
-    ClockControl::new().auto_advance_timers(true).to_clock()
+    ClockControl::new().to_clock()
+}
+
+fn run_smoke_test(test: impl Future<Output = ()>) {
+    testing::execute_or_terminate_process(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(test);
+    });
 }
 
 /// Builds [`TransportOptions`] with `HttpAndHttps`, a 5s connect timeout, and
@@ -75,204 +85,218 @@ async fn serve_with(response: impl wiremock::Respond + 'static) -> MockServer {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn real_http_request_succeeds() {
-    let handler = HyperTransportBuilder::new(
-        TokioConnector,
-        Spawner::new_tokio(None),
-        test_clock(),
-        HttpBodyBuilder::new_fake(),
-        options(&[]),
-        Sink::noop(),
-    )
-    .build(build_tls());
+#[test]
+fn real_http_request_succeeds() {
+    run_smoke_test(async {
+        let handler = HyperTransportBuilder::new(
+            TokioConnector,
+            Spawner::new_tokio(None),
+            test_clock(),
+            HttpBodyBuilder::new_fake(),
+            options(&[]),
+            Sink::noop(),
+        )
+        .build(build_tls());
 
-    let server = serve(Bytes::from_static(b"Hello World!")).await;
+        let server = serve(Bytes::from_static(b"Hello World!")).await;
 
-    let body_builder = HttpBodyBuilder::new_fake();
-    let request = HttpRequestBuilder::new(&body_builder)
-        .method(Method::GET)
-        .uri(server.uri() + "/hello-world")
-        .build()
-        .unwrap();
+        let body_builder = HttpBodyBuilder::new_fake();
+        let request = HttpRequestBuilder::new(&body_builder)
+            .method(Method::GET)
+            .uri(server.uri() + "/hello-world")
+            .build()
+            .unwrap();
 
-    let response = handler.execute(request).await.unwrap();
+        let response = handler.execute(request).await.unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
+    });
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn https_only_filter_rejects_http_request() {
-    // No explicit `request_filter` override: defaults to `RequestFilter::Https`.
-    let mut opts = TransportOptions::default();
-    opts.connect_timeout = Duration::from_secs(5);
-    let handler = HyperTransportBuilder::new(
-        TokioConnector,
-        Spawner::new_tokio(None),
-        test_clock(),
-        HttpBodyBuilder::new_fake(),
-        opts,
-        Sink::noop(),
-    )
-    .build(build_tls());
+#[test]
+fn https_only_filter_rejects_http_request() {
+    run_smoke_test(async {
+        // No explicit `request_filter` override: defaults to `RequestFilter::Https`.
+        let mut opts = TransportOptions::default();
+        opts.connect_timeout = Duration::from_secs(5);
+        let handler = HyperTransportBuilder::new(
+            TokioConnector,
+            Spawner::new_tokio(None),
+            test_clock(),
+            HttpBodyBuilder::new_fake(),
+            opts,
+            Sink::noop(),
+        )
+        .build(build_tls());
 
-    let server = serve(Bytes::from_static(b"Hello World!")).await;
+        let server = serve(Bytes::from_static(b"Hello World!")).await;
 
-    let body_builder = HttpBodyBuilder::new_fake();
-    let request = HttpRequestBuilder::new(&body_builder)
-        .method(Method::GET)
-        .uri(server.uri() + "/hello-world")
-        .build()
-        .unwrap();
+        let body_builder = HttpBodyBuilder::new_fake();
+        let request = HttpRequestBuilder::new(&body_builder)
+            .method(Method::GET)
+            .uri(server.uri() + "/hello-world")
+            .build()
+            .unwrap();
 
-    let error = handler.execute(request).await.unwrap_err();
+        let error = handler.execute(request).await.unwrap_err();
 
-    assert!(error.message().contains("https required but URI was not https"));
+        assert!(error.message().contains("https required but URI was not https"));
+    });
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn http2_only_rejected_when_server_negotiates_http1() {
-    // Wiremock speaks plain HTTP/1.1. The client advertises only HTTP/2 and
-    // HTTP/3 (so HTTP/2 prior-knowledge is not auto-enabled), causing
-    // post-connect protocol verification to reject the HTTP/1.1 connection.
-    let handler = HyperTransportBuilder::new(
-        TokioConnector,
-        Spawner::new_tokio(None),
-        test_clock(),
-        HttpBodyBuilder::new_fake(),
-        options(&[Version::HTTP_2, Version::HTTP_3]),
-        Sink::noop(),
-    )
-    .build(build_tls());
+#[test]
+fn http2_only_rejected_when_server_negotiates_http1() {
+    run_smoke_test(async {
+        // Wiremock speaks plain HTTP/1.1. The client advertises only HTTP/2 and
+        // HTTP/3 (so HTTP/2 prior-knowledge is not auto-enabled), causing
+        // post-connect protocol verification to reject the HTTP/1.1 connection.
+        let handler = HyperTransportBuilder::new(
+            TokioConnector,
+            Spawner::new_tokio(None),
+            test_clock(),
+            HttpBodyBuilder::new_fake(),
+            options(&[Version::HTTP_2, Version::HTTP_3]),
+            Sink::noop(),
+        )
+        .build(build_tls());
 
-    let server = serve(Bytes::from_static(b"Hello World!")).await;
+        let server = serve(Bytes::from_static(b"Hello World!")).await;
 
-    let body_builder = HttpBodyBuilder::new_fake();
-    let request = HttpRequestBuilder::new(&body_builder)
-        .method(Method::GET)
-        .uri(server.uri() + "/hello-world")
-        .build()
-        .unwrap();
+        let body_builder = HttpBodyBuilder::new_fake();
+        let request = HttpRequestBuilder::new(&body_builder)
+            .method(Method::GET)
+            .uri(server.uri() + "/hello-world")
+            .build()
+            .unwrap();
 
-    let error = handler.execute(request).await.unwrap_err();
+        let error = handler.execute(request).await.unwrap_err();
 
-    // Wiremock listens on a dynamic port, so the trailing `server: <uri>`
-    // segment is non-deterministic; assert on the deterministic prefix.
-    let message = error.message();
-    let expected_prefix =
-        "the connection was established with unsupported HTTP version: HTTP/1.1, supported versions are: [HTTP/2.0, HTTP/3.0]";
-    assert!(
-        message.contains(expected_prefix),
-        "expected error message to contain {expected_prefix:?}, got: {message}"
-    );
+        // Wiremock listens on a dynamic port, so the trailing `server: <uri>`
+        // segment is non-deterministic; assert on the deterministic prefix.
+        let message = error.message();
+        let expected_prefix =
+            "the connection was established with unsupported HTTP version: HTTP/1.1, supported versions are: [HTTP/2.0, HTTP/3.0]";
+        assert!(
+            message.contains(expected_prefix),
+            "expected error message to contain {expected_prefix:?}, got: {message}"
+        );
+    });
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn http2_only_with_single_supported_version_uses_prior_knowledge() {
-    // A single supported version of HTTP/2 triggers
-    // `hyper_builder.http2_only(true)` (HTTP/2 prior-knowledge mode).
-    // Wiremock supports HTTP/2, so prior-knowledge succeeds and the response
-    // arrives over HTTP/2. If prior-knowledge were not enabled, the client
-    // would speak HTTP/1.1 and the post-connect protocol verification step
-    // would reject the response, so this test pins down the prior-knowledge
-    // behavior selected by the `len == 1 && [0] == HTTP_2` branch.
-    let handler = HyperTransportBuilder::new(
-        TokioConnector,
-        Spawner::new_tokio(None),
-        test_clock(),
-        HttpBodyBuilder::new_fake(),
-        options(&[Version::HTTP_2]),
-        Sink::noop(),
-    )
-    .build(build_tls());
+#[test]
+fn http2_only_with_single_supported_version_uses_prior_knowledge() {
+    run_smoke_test(async {
+        // A single supported version of HTTP/2 triggers
+        // `hyper_builder.http2_only(true)` (HTTP/2 prior-knowledge mode).
+        // Wiremock supports HTTP/2, so prior-knowledge succeeds and the response
+        // arrives over HTTP/2. If prior-knowledge were not enabled, the client
+        // would speak HTTP/1.1 and the post-connect protocol verification step
+        // would reject the response, so this test pins down the prior-knowledge
+        // behavior selected by the `len == 1 && [0] == HTTP_2` branch.
+        let handler = HyperTransportBuilder::new(
+            TokioConnector,
+            Spawner::new_tokio(None),
+            test_clock(),
+            HttpBodyBuilder::new_fake(),
+            options(&[Version::HTTP_2]),
+            Sink::noop(),
+        )
+        .build(build_tls());
 
-    let server = serve(Bytes::from_static(b"Hello World!")).await;
+        let server = serve(Bytes::from_static(b"Hello World!")).await;
 
-    let body_builder = HttpBodyBuilder::new_fake();
-    let request = HttpRequestBuilder::new(&body_builder)
-        .method(Method::GET)
-        .uri(server.uri() + "/hello-world")
-        .build()
-        .unwrap();
+        let body_builder = HttpBodyBuilder::new_fake();
+        let request = HttpRequestBuilder::new(&body_builder)
+            .method(Method::GET)
+            .uri(server.uri() + "/hello-world")
+            .build()
+            .unwrap();
 
-    let response = handler.execute(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.version(), Version::HTTP_2);
+        let response = handler.execute(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.version(), Version::HTTP_2);
+    });
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn single_http1_version_does_not_enable_http2_only() {
-    // Builder sees a single supported version of HTTP/1.1. Since the version
-    // is not HTTP/2, prior-knowledge mode must NOT be enabled, otherwise the
-    // request would fail against an HTTP/1.1 server.
-    let handler = HyperTransportBuilder::new(
-        TokioConnector,
-        Spawner::new_tokio(None),
-        test_clock(),
-        HttpBodyBuilder::new_fake(),
-        options(&[Version::HTTP_11]),
-        Sink::noop(),
-    )
-    .build(build_tls());
+#[test]
+fn single_http1_version_does_not_enable_http2_only() {
+    run_smoke_test(async {
+        // Builder sees a single supported version of HTTP/1.1. Since the version
+        // is not HTTP/2, prior-knowledge mode must NOT be enabled, otherwise the
+        // request would fail against an HTTP/1.1 server.
+        let handler = HyperTransportBuilder::new(
+            TokioConnector,
+            Spawner::new_tokio(None),
+            test_clock(),
+            HttpBodyBuilder::new_fake(),
+            options(&[Version::HTTP_11]),
+            Sink::noop(),
+        )
+        .build(build_tls());
 
-    let server = serve(Bytes::from_static(b"Hello World!")).await;
+        let server = serve(Bytes::from_static(b"Hello World!")).await;
 
-    let body_builder = HttpBodyBuilder::new_fake();
-    let request = HttpRequestBuilder::new(&body_builder)
-        .method(Method::GET)
-        .uri(server.uri() + "/hello-world")
-        .build()
-        .unwrap();
+        let body_builder = HttpBodyBuilder::new_fake();
+        let request = HttpRequestBuilder::new(&body_builder)
+            .method(Method::GET)
+            .uri(server.uri() + "/hello-world")
+            .build()
+            .unwrap();
 
-    let response = handler.execute(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    // Crucially, the response is HTTP/1.1: prior-knowledge HTTP/2 must NOT
-    // have been enabled (which would have made wiremock answer over HTTP/2).
-    assert_eq!(response.version(), Version::HTTP_11);
+        let response = handler.execute(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        // Crucially, the response is HTTP/1.1: prior-knowledge HTTP/2 must NOT
+        // have been enabled (which would have made wiremock answer over HTTP/2).
+        assert_eq!(response.version(), Version::HTTP_11);
+    });
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn zero_lifetime_poisons_connection_after_request() {
-    // ConnectionLifetime::Fixed(ZERO) makes every connection expired by the
-    // time the response is delivered, exercising the poisoning branch in
-    // hyper_handler::handle_poisoning that calls Connected::poison() and
-    // ConnectionInfo::mark_poisoned().
-    use fetch_options::ConnectionInfo;
+#[test]
+fn zero_lifetime_poisons_connection_after_request() {
+    run_smoke_test(async {
+        // ConnectionLifetime::Fixed(ZERO) makes every connection expired by the
+        // time the response is delivered, exercising the poisoning branch in
+        // hyper_handler::handle_poisoning that calls Connected::poison() and
+        // ConnectionInfo::mark_poisoned().
+        use fetch_options::ConnectionInfo;
 
-    let mut opts = options(&[]);
-    opts.connection_pool.connection_lifetime = fetch_options::ConnectionLifetime::fixed(Duration::ZERO);
-    let control = ClockControl::new();
-    let handler = HyperTransportBuilder::new(
-        TokioConnector,
-        Spawner::new_tokio(None),
-        control.to_clock(),
-        HttpBodyBuilder::new_fake(),
-        opts,
-        Sink::noop(),
-    )
-    .build(build_tls());
+        let mut opts = options(&[]);
+        opts.connection_pool.connection_lifetime = fetch_options::ConnectionLifetime::fixed(Duration::ZERO);
+        let control = ClockControl::new();
+        let handler = HyperTransportBuilder::new(
+            TokioConnector,
+            Spawner::new_tokio(None),
+            control.to_clock(),
+            HttpBodyBuilder::new_fake(),
+            opts,
+            Sink::noop(),
+        )
+        .build(build_tls());
 
-    let server = serve_with(move |_: &wiremock::Request| {
-        control.advance(Duration::from_nanos(1));
-        ResponseTemplate::new(200).set_body_bytes(b"Hello World!".to_vec())
-    })
-    .await;
+        let server = serve_with(move |_: &wiremock::Request| {
+            // Advance only after connection tracking starts, but before response delivery, so
+            // the connection is strictly older than its zero lifetime.
+            control.advance(Duration::from_nanos(1));
+            ResponseTemplate::new(200).set_body_bytes(b"Hello World!".to_vec())
+        })
+        .await;
 
-    let body_builder = HttpBodyBuilder::new_fake();
-    let request = HttpRequestBuilder::new(&body_builder)
-        .method(Method::GET)
-        .uri(server.uri() + "/hello-world")
-        .build()
-        .unwrap();
+        let body_builder = HttpBodyBuilder::new_fake();
+        let request = HttpRequestBuilder::new(&body_builder)
+            .method(Method::GET)
+            .uri(server.uri() + "/hello-world")
+            .build()
+            .unwrap();
 
-    let response = handler.execute(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+        let response = handler.execute(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
 
-    let info = response.extensions().get::<ConnectionInfo>().unwrap();
-    assert!(info.is_poisoned(), "connection should have been poisoned by zero lifetime");
+        let info = response.extensions().get::<ConnectionInfo>().unwrap();
+        assert!(info.is_poisoned(), "connection should have been poisoned by zero lifetime");
+    });
 }

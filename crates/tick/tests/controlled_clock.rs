@@ -308,7 +308,7 @@ fn simple_clock_conversions_preserve_controlled_time() {
 }
 
 #[test]
-fn delay_ignores_real_time_until_controlled_time_advances() {
+fn delay_completes_after_controlled_time_advances_past_deadline() {
     let control = ClockControl::new();
     let clock = control.to_clock();
     let mut delay = Delay::new(&clock, Duration::from_millis(1));
@@ -404,7 +404,7 @@ fn manual_advance_then_evaluates_enabled_automatic_timer_advance() {
 }
 
 #[test]
-fn periodic_timer_ignores_real_time_until_controlled_time_advances() {
+fn periodic_timer_completes_after_controlled_time_advances_past_deadline() {
     let control = ClockControl::new();
     let clock = control.to_clock();
     let mut timer = Timer::new(&clock, Duration::from_millis(1));
@@ -734,9 +734,8 @@ fn public_debug_output_reports_clock_control_offset_and_timer_count() {
     );
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
-fn timeout_and_periodic_timer_cover_both_controlled_outcomes() {
+fn controlled_timeout_expires_at_manual_deadline() {
     let control = ClockControl::new();
     let clock = control.to_clock();
     let mut timeout = std::pin::pin!(
@@ -754,7 +753,13 @@ fn timeout_and_periodic_timer_cover_both_controlled_outcomes() {
     assert!(timeout.is_timeout());
     let source = timeout.source().unwrap().downcast_ref::<std::io::Error>().unwrap();
     assert_eq!(source.kind(), std::io::ErrorKind::TimedOut);
+}
 
+#[test]
+fn controlled_timeout_returns_value_before_deadline() {
+    let control = ClockControl::new();
+    let clock = control.to_clock();
+    let mut context = Context::from_waker(Waker::noop());
     let mut value = std::pin::pin!(
         async {
             clock.delay(Duration::from_millis(1)).await;
@@ -768,7 +773,13 @@ fn timeout_and_periodic_timer_cover_both_controlled_outcomes() {
         panic!("the controlled value must be ready before its timeout");
     };
     assert_eq!(value, 10);
+}
 
+#[test]
+fn controlled_periodic_timer_advances_between_consecutive_ticks() {
+    let control = ClockControl::new();
+    let clock = control.to_clock();
+    let mut context = Context::from_waker(Waker::noop());
     let mut timer = Timer::new(&clock, Duration::from_millis(1));
     let first = {
         let mut next = std::pin::pin!(timer.next());

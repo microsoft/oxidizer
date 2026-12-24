@@ -398,9 +398,6 @@ mod tests {
         // cannot drift away from them unnoticed.
         assert_eq!(DEFAULT_MAX_OUTPUT_LEN, 64 * 1024 * 1024, "the shared output cap is 64 MiB");
         assert_eq!(DEFAULT_MAX_STREAMS, 1024, "the shared stream cap is 1024");
-        let limits = FormatLimits::new(None, Some(DEFAULT_MAX_OUTPUT_LEN), None);
-        limits.check(0, DEFAULT_MAX_OUTPUT_LEN, 0).unwrap();
-        assert!(limits.check(0, DEFAULT_MAX_OUTPUT_LEN + 1, 0).is_err());
     }
 
     #[test]

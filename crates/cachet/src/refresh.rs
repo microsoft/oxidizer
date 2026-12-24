@@ -111,12 +111,11 @@ where
     /// an async task to fetch the value from the fallback tier and promote
     /// it to the primary tier.
     pub(crate) fn do_refresh(&self, key: &K) {
-        if let Some(refresh) = &self.inner.refresh {
-            drop(self.spawn_refresh(refresh, key));
-        }
+        drop(self.spawn_refresh(key));
     }
 
-    fn spawn_refresh(&self, refresh: &TimeToRefresh<K>, key: &K) -> Option<anyspawn::JoinHandle<()>> {
+    fn spawn_refresh(&self, key: &K) -> Option<anyspawn::JoinHandle<()>> {
+        let refresh = self.inner.refresh.as_ref()?;
         if !refresh.try_start_refresh(key) {
             self.inner.telemetry.record_refresh_suppressed(self.inner.name);
             return None;
@@ -395,9 +394,7 @@ mod fetch_and_promote_tests {
 
         let key = "panic_key".to_string();
 
-        let task = fc
-            .spawn_refresh(fc.inner.refresh.as_ref().unwrap(), &key)
-            .expect("the first refresh must start");
+        let task = fc.spawn_refresh(&key).expect("the first refresh must start");
         assert!(task.await.unwrap_err().is_panic());
 
         // The key should NOT be stuck in in_flight.

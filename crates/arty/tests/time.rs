@@ -39,18 +39,26 @@ fn controlled_timers(relocate: bool, count: usize) {
         .build()
         .unwrap();
     let context = runtime.scheduler().block_on(async |cx| cx).unwrap();
+    let source_thread_id = context.thread().id();
     let (registered, registration) = mpsc::channel();
     let handles: Vec<_> = (0..count)
         .map(|_| {
             let registered = registered.clone();
             if relocate {
-                context.scheduler().spawn_anywhere(
-                    (context.clone(), Unaware(registered)),
-                    |(context, Unaware(registered))| async move {
+                let destination = context.control().workers().find(|worker| worker != context.thread()).unwrap();
+                context.scheduler().spawn_at(
+                    &destination,
+                    (context.clone(), Unaware((registered, source_thread_id))),
+                    |(context, Unaware((registered, source_thread_id)))| async move {
+                        assert_eq!(context.thread().id(), std::thread::current().id());
+                        assert_ne!(context.thread().id(), source_thread_id);
                         let mut delay = Box::pin(context.clock().delay(CONTROLLED_TIMER_STEP));
+                        let mut registered = Some(registered);
                         std::future::poll_fn(move |cx| {
                             let poll = delay.as_mut().poll(cx);
-                            if poll.is_pending() {
+                            if poll.is_pending()
+                                && let Some(registered) = registered.take()
+                            {
                                 registered.send(()).unwrap();
                             }
                             poll
@@ -61,9 +69,12 @@ fn controlled_timers(relocate: bool, count: usize) {
             } else {
                 context.scheduler().spawn(move |context| async move {
                     let mut delay = Box::pin(context.clock().delay(CONTROLLED_TIMER_STEP));
+                    let mut registered = Some(registered);
                     std::future::poll_fn(move |cx| {
                         let poll = delay.as_mut().poll(cx);
-                        if poll.is_pending() {
+                        if poll.is_pending()
+                            && let Some(registered) = registered.take()
+                        {
                             registered.send(()).unwrap();
                         }
                         poll

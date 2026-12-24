@@ -258,6 +258,24 @@ mod tests {
         assert!(!shared.should_inject(&()));
     }
 
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn nonempty_latency_range_applies_sampled_duration() {
+        let clock = tick::ClockControl::default().auto_advance_timers(true).to_clock();
+        let context = ResilienceContext::new(&clock);
+        let mut layer = Latency::layer("test_latency", &context).rate(1.0);
+        layer.rnd = Rnd::new_fixed(0.5);
+        let layer = layer.latency_range(Duration::from_millis(100)..Duration::from_millis(500));
+        let stack = (layer, Execute::new(|input: String| async move { input }));
+        let service = stack.into_service();
+        let stopwatch = clock.stopwatch();
+
+        let output = service.execute("original".to_string()).await;
+
+        assert_eq!(output, "original".to_string());
+        assert_eq!(stopwatch.elapsed(), Duration::from_millis(300));
+    }
+
     // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
     // feature unification (tokio `net`), which is unsupported under Miri.
     #[cfg_attr(miri, ignore)]

@@ -648,7 +648,9 @@ mod tests {
 
     #[test]
     fn block_on_allows_a_woken_future_to_make_progress() {
-        assert_eq!(block_on(PendingOnce(false)), 7);
+        testing::execute_or_terminate_process(|| {
+            assert_eq!(block_on(PendingOnce(false)), 7);
+        });
     }
 
     #[test]
@@ -862,7 +864,7 @@ mod tests {
         struct WakeAfterSpawn {
             ready: Arc<AtomicBool>,
             spawned: bool,
-            finished: mpsc::Sender<()>,
+            wake_sent: mpsc::Sender<()>,
         }
 
         impl Future for WakeAfterSpawn {
@@ -877,26 +879,28 @@ mod tests {
                     self.spawned = true;
                     let ready = Arc::clone(&self.ready);
                     let waker = cx.waker().clone();
-                    let finished = self.finished.clone();
+                    let wake_sent = self.wake_sent.clone();
                     std::thread::spawn(move || {
                         ready.store(true, Ordering::Release);
                         waker.wake();
-                        finished.send(()).unwrap();
+                        wake_sent.send(()).unwrap();
                     });
                 }
                 Poll::Pending
             }
         }
 
-        let (finished, finished_rx) = mpsc::channel();
+        let (wake_sent, wake_sent_rx) = mpsc::channel();
         testing::execute_or_terminate_process(|| {
             block_on(WakeAfterSpawn {
                 ready: Arc::new(AtomicBool::new(false)),
                 spawned: false,
-                finished,
+                wake_sent,
             });
         });
-        testing::recv_with_watchdog(&finished_rx).unwrap();
+        // `block_on` can return after it observes `ready`, so the separate
+        // acknowledgement proves the worker executed `waker.wake()`.
+        testing::recv_with_watchdog(&wake_sent_rx).unwrap();
     }
 
     #[test]

@@ -17,13 +17,16 @@ use performables::sync::channel;
 
 use crate::support::within_turns;
 
-/// Upper bound for completion waits that are expected to succeed.
+/// Upper bound on the supplied clock for completion waits that should succeed.
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn completion_timeout() -> Duration {
     COMPLETION_TIMEOUT
 }
 
+/// Keeps success paths frozen so waiters cannot expire before actors are released.
+///
+/// `run_lifecycle_test` uses the process watchdog to detect stalls.
 fn completion_clock() -> tick::Clock {
     tick::ClockControl::new().to_clock()
 }
@@ -36,8 +39,11 @@ where
 {
     testing::execute_or_terminate_process(|| {
         let runtime = arty::runtime::Runtime::new().expect("failed to create lifecycle test runtime");
-        runtime.scheduler().block_on(test).expect("lifecycle test failed");
-        runtime.stop().expect("failed to stop lifecycle test runtime");
+        let result = runtime.scheduler().block_on(test);
+        let shutdown = runtime.stop();
+        result
+            .and(shutdown)
+            .unwrap_or_else(|error| arty::runtime::__private::resume_error(error));
     });
 }
 
@@ -52,8 +58,11 @@ where
             .on(arty::runtime::hook::TaskPanic::ignore())
             .build()
             .expect("failed to create lifecycle panic test runtime");
-        runtime.scheduler().block_on(test).expect("lifecycle panic test failed");
-        runtime.stop().expect("failed to stop lifecycle panic test runtime");
+        let result = runtime.scheduler().block_on(test);
+        let shutdown = runtime.stop();
+        result
+            .and(shutdown)
+            .unwrap_or_else(|error| arty::runtime::__private::resume_error(error));
     });
 }
 

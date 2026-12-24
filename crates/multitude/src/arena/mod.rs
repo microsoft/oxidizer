@@ -582,8 +582,7 @@ impl<A: Allocator + Clone> Arena<A> {
         Self::validate_smart_ptr_align_at(align, self.chunk_align_cap()).is_err()
     }
 
-    /// Validates a smart-pointer alignment against a supplied chunk cap.
-    #[inline(always)]
+    /// Whether `align` is too large for a smart-pointer allocation at `chunk_align_cap`.
     pub(crate) const fn rejects_smart_ptr_align_at(align: usize, chunk_align_cap: usize) -> bool {
         align >= chunk_align_cap / 2
     }
@@ -599,14 +598,12 @@ impl<A: Allocator + Clone> Arena<A> {
         Self::validate_chunk_align_at(align, self.chunk_align_cap()).is_err()
     }
 
-    /// Validates a simple-reference alignment against a supplied chunk cap.
-    #[inline(always)]
+    /// Whether `align` is too large for a chunk allocation at `chunk_align_cap`.
     pub(crate) const fn rejects_chunk_align_at(align: usize, chunk_align_cap: usize) -> bool {
         align >= chunk_align_cap
     }
 
     /// Validates smart-pointer allocation alignment through the same path as production.
-    #[inline(always)]
     pub(crate) const fn validate_smart_ptr_align_at(align: usize, chunk_align_cap: usize) -> Result<(), AllocError> {
         if Self::rejects_smart_ptr_align_at(align, chunk_align_cap) {
             Err(AllocError::ALIGNMENT_TOO_LARGE)
@@ -616,37 +613,12 @@ impl<A: Allocator + Clone> Arena<A> {
     }
 
     /// Validates simple-reference allocation alignment through the same path as production.
-    #[inline(always)]
     pub(crate) const fn validate_chunk_align_at(align: usize, chunk_align_cap: usize) -> Result<(), AllocError> {
         if Self::rejects_chunk_align_at(align, chunk_align_cap) {
             Err(AllocError::ALIGNMENT_TOO_LARGE)
         } else {
             Ok(())
         }
-    }
-
-    /// Runs a fallible smart-pointer allocation after validating `T` against a parameterized chunk cap.
-    #[cfg(any(test, feature = "bytemuck", feature = "zerocopy"))]
-    #[inline(always)]
-    pub(crate) fn try_smart_ptr_alloc_with_cap<T, R>(
-        chunk_align_cap: usize,
-        allocation: impl FnOnce() -> Result<R, AllocError>,
-    ) -> Result<R, AllocError> {
-        // #[gamma::skip(expr.decrement, expr.increment, tag = "equivalent", reason = "chunk_align_cap and align_of::<T>() are powers of two (>= 8), so (chunk_align_cap - 1) / 2 and (chunk_align_cap + 1) / 2 preserve the exact same power-of-two accept/reject boundary.")]
-        Self::validate_smart_ptr_align_at(core::mem::align_of::<T>(), chunk_align_cap)?;
-        allocation()
-    }
-
-    /// Runs a fallible simple-reference slice allocation after validating `T` against a parameterized chunk cap.
-    #[cfg(any(test, feature = "bytemuck", feature = "zerocopy"))]
-    #[inline(always)]
-    pub(crate) fn try_chunk_alloc_with_cap<T, R>(
-        chunk_align_cap: usize,
-        allocation: impl FnOnce() -> Result<R, AllocError>,
-    ) -> Result<R, AllocError> {
-        // #[gamma::skip(expr.decrement, tag = "equivalent", reason = "chunk_align_cap and align_of::<T>() are powers of two (>= 4), so chunk_align_cap - 1 preserves the exact same power-of-two accept/reject boundary.")]
-        Self::validate_chunk_align_at(core::mem::align_of::<T>(), chunk_align_cap)?;
-        allocation()
     }
 
     /// True iff an allocation request of `min_payload` bytes must be routed

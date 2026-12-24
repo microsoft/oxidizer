@@ -411,46 +411,48 @@ mod tests {
         let (reader_paused, paused) = mpsc::channel();
         let (owner_waiting, waiting) = mpsc::channel();
 
-        std::thread::scope(|scope| {
-            scope.spawn({
-                let bitmap = &bitmap;
-                let rendezvous = &rendezvous;
-                let removed = &removed;
-                move || {
-                    assert_eq!(
-                        bitmap.find(0, |_| {
-                            reader_paused.send(()).unwrap();
-                            rendezvous.wait();
-                            assert!(!removed.load(Ordering::Acquire));
-                            false
-                        }),
-                        None
-                    );
-                }
+        testing::execute_or_terminate_process(|| {
+            std::thread::scope(|scope| {
+                scope.spawn({
+                    let bitmap = &bitmap;
+                    let rendezvous = &rendezvous;
+                    let removed = &removed;
+                    move || {
+                        assert_eq!(
+                            bitmap.find(0, |_| {
+                                reader_paused.send(()).unwrap();
+                                rendezvous.wait();
+                                assert!(!removed.load(Ordering::Acquire));
+                                false
+                            }),
+                            None
+                        );
+                    }
+                });
+                paused.recv().unwrap();
+                scope.spawn({
+                    let bitmap = &bitmap;
+                    let removed = &removed;
+                    move || {
+                        let mut first_wait = true;
+                        bitmap.remove_with_wait(31, || {
+                            if first_wait {
+                                first_wait = false;
+                                owner_waiting.send(()).unwrap();
+                            }
+                            std::hint::spin_loop();
+                        });
+                        removed.store(true, Ordering::Release);
+                    }
+                });
+                let release = BarrierRelease {
+                    barrier: &rendezvous,
+                    armed: true,
+                };
+                let waited = testing::recv_with_watchdog(&waiting);
+                release.release();
+                waited.unwrap();
             });
-            paused.recv().unwrap();
-            scope.spawn({
-                let bitmap = &bitmap;
-                let removed = &removed;
-                move || {
-                    let mut first_wait = true;
-                    bitmap.remove_with_wait(31, || {
-                        if first_wait {
-                            first_wait = false;
-                            owner_waiting.send(()).unwrap();
-                        }
-                        std::hint::spin_loop();
-                    });
-                    removed.store(true, Ordering::Release);
-                }
-            });
-            let release = BarrierRelease {
-                barrier: &rendezvous,
-                armed: true,
-            };
-            let waited = testing::recv_with_watchdog(&waiting);
-            release.release();
-            waited.unwrap();
         });
 
         assert!(removed.load(Ordering::Acquire));

@@ -520,17 +520,12 @@ fn flush_during_replay_waits_for_buffered_events() {
     // A new event skips the paused replay.
     emit!(sink, Ping { n: 3 });
 
-    let (flush_done_tx, flush_done) = mpsc::channel();
-    let flusher = thread::spawn(move || {
-        sink.flush().unwrap();
-        flush_done_tx.send(()).unwrap();
-    });
+    let flusher = thread::spawn(move || sink.flush().unwrap());
 
     testing::execute_or_terminate_process(|| {
         release.send(()).unwrap();
         replay.join().unwrap();
         flusher.join().unwrap();
-        testing::recv_with_watchdog(&flush_done).unwrap();
     });
 
     // The flush saw every event, including the buffered one that arrived after the new event.

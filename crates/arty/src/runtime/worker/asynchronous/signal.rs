@@ -17,6 +17,9 @@ pub(crate) struct Signal {
     driver_waker: OnceLock<Waker>,
     #[cfg(test)]
     wait_observer: Option<std::sync::mpsc::Sender<()>>,
+    /// Reports the requested timeout immediately before a timed wait starts.
+    ///
+    /// The report does not establish that the current thread has parked.
     #[cfg(test)]
     timed_wait_observer: Option<std::sync::mpsc::Sender<Duration>>,
 }
@@ -30,6 +33,9 @@ impl Signal {
         }
     }
 
+    /// Reports the requested timeout immediately before a timed wait starts.
+    ///
+    /// The report does not establish that the current thread has parked.
     #[cfg(test)]
     pub(crate) fn with_timed_wait_observer(timed_wait_observer: std::sync::mpsc::Sender<Duration>) -> Self {
         Self {
@@ -57,11 +63,7 @@ impl Signal {
         if let Some(timed_wait_observer) = &self.timed_wait_observer {
             _ = timed_wait_observer.send(timeout);
         }
-        self.wait_with(timeout, |ready, timeout| _ = ready.wait_timeout(timeout));
-    }
-
-    fn wait_with(&self, timeout: Duration, wait: impl FnOnce(&Notify, Duration)) {
-        wait(&self.ready, timeout);
+        _ = self.ready.wait_timeout(timeout);
     }
 
     pub(crate) fn waker(signal: &Arc<Self>) -> Waker {
@@ -187,10 +189,7 @@ mod tests {
     #[test]
     fn an_unnotified_wait_can_time_out() {
         let signal = Signal::default();
-        signal.wait_with(Duration::ZERO, |ready, timeout| {
-            assert_eq!(timeout, Duration::ZERO);
-            assert!(!ready.wait_timeout(timeout));
-        });
+        signal.wait(Duration::ZERO);
         assert!(!signal.is_notified());
     }
 }

@@ -330,6 +330,9 @@ mod tests {
                 let follower = scope.spawn(|| {
                     let mut ready = Some(ready);
                     barrier.wait_with(|phase| {
+                        // Sending while `phase` is held prevents the final
+                        // arrival from advancing until this waiter enters
+                        // `Condvar::wait`; `take()` makes this signal one-shot.
                         if let Some(ready) = ready.take() {
                             ready.send(()).unwrap();
                         }
