@@ -2133,6 +2133,9 @@ mod tests {
         let task_dropped = Arc::new(AtomicBool::new(false));
         let waker = Waker::from(Arc::into_std_arc(Arc::new(PanicWake(Arc::clone(&task_dropped)))));
         assert!(Pin::new(&mut timer).poll(&mut std::task::Context::from_waker(&waker)).is_pending());
+        let registered_at = Instant::now();
+        // Sampling after registration captures the elapsed time across any OS scheduling pause since
+        // the clock was frozen, so the test can advance the frozen clock to the timer's deadline.
         // Forgetting a timer is legal and avoids a second panic from the poisoned timer lock.
         std::mem::forget(timer);
         worker.tasks.add_test({
@@ -2144,7 +2147,9 @@ mod tests {
         });
         _ = worker.prepare_cycle();
 
-        control.advance(duration + Duration::from_secs(1));
+        // Account for elapsed wall-clock time so OS scheduling pauses cannot leave the frozen
+        // clock short of the registered timer's deadline.
+        control.advance(registered_at.saturating_duration_since(worker.cycle_clock.instant()) + duration);
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run()));
