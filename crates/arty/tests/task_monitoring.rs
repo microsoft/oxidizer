@@ -251,6 +251,10 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "MonitorPolicy::enabled() starts the seismograph monitor, which calls std::fs::canonicalize/realpath on the host filesystem under Miri isolation; native and cargo careful retain task monitoring coverage"
+)]
 fn remote_task_records_spawn_before_the_destination_consumes_its_submission() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
@@ -621,6 +625,10 @@ fn a_function_that_an_application_pool_forwards_records_the_thread_pool_thread_t
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "MonitorPolicy::enabled() starts the seismograph monitor, which calls std::fs::canonicalize/realpath on the host filesystem under Miri isolation; native and cargo careful retain task monitoring coverage"
+)]
 fn async_worker_drive_reports_executor_cycles_with_task_counts() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
@@ -698,7 +706,7 @@ impl Future for SizedYield {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "snapshot capture overhead and integration breadth make this test costly under Miri; async_worker_drive_reports_executor_cycles_with_task_counts retains Miri task lifecycle coverage, while native and cargo careful retain task-body size reporting across recording start times"
+    ignore = "MonitorPolicy::enabled() starts the seismograph monitor, which calls std::fs::canonicalize/realpath on the host filesystem under Miri isolation; native and cargo careful retain task-body size reporting across recording start times"
 )]
 fn normal_and_late_recordings_report_the_same_body_size() {
     fn future(_: arty::task::Context, (): ()) -> SizedYield {

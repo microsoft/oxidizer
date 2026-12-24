@@ -152,12 +152,13 @@ The following package-level exclusions are intentional:
   Its custom-global-allocator allocation-count fixture (`borrowed_allocator`)
   runs natively and under `cargo careful`, not Miri, because its counting
   wrapper is not installed during interpreter runs. The `tests/native.rs`
-  suite runs under Miri with `compact_inventory_round_trips` and representative
-  truncation boundaries in `every_truncation_is_rejected`.
-  `maximum_valid_inventory_round_trips`, exhaustive byte-by-byte truncation
-  sweeps, and `tests/borrowed_allocator.rs` remain native and `cargo
-  careful`-only. `seismograph_rallocator` retains borrowed encoding, snapshot,
-  event, publication-control, and error-path coverage under Miri in its unit
+  suite runs `compact_inventory_round_trips` and the exhaustive truncation
+  sweep in `every_truncation_is_rejected` under Miri.
+  `maximum_valid_inventory_round_trips`, the additional truncation sweep in
+  `codec_overwrites_poison_and_preserves_borrowed_fields`, and
+  `tests/borrowed_allocator.rs` remain native and `cargo careful`-only.
+  `seismograph_rallocator` retains borrowed encoding, snapshot, event,
+  publication-control, and error-path coverage under Miri in its unit
   tests and remaining integration suites. This avoids exercising Windows
   `std::alloc::System` allocation-header bookkeeping through the counting
   wrapper during interpreter test-harness teardown and limits pure-safe
