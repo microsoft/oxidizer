@@ -725,6 +725,7 @@ mod tests {
         assert_eq!(restore.call(&mut Err("other".into()), args()), None);
         assert_eq!(restore.call(&mut Ok("success".into()), args()), None);
     }
+
     #[test]
     fn config_applies_all_settings() {
         let config = RetryConfig {

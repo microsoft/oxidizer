@@ -480,31 +480,42 @@ mod multitude_arena_collections {
             } else {
                 Arena::new_in(tracker.clone())
             };
+            // Distinct sentinel values make sampled-position mixups observable.
+            #[cfg(miri)]
+            let sentinels = (len > 3).then(|| [(0, 17_u64), (len / 2, 29), (len - 1, 31)]);
             #[cfg(not(miri))]
             let source: Vec<u64> = (0..len).map(|index| u64::try_from(index + 17).unwrap()).collect();
             #[cfg(miri)]
             let source = {
-                // Bulk initialization avoids a redundant source-building loop;
-                // sentinels cover each raw-copy region.
+                // The large Miri case bulk-initializes `source`, then samples the
+                // first, middle, and last positions after arena drop to bound
+                // interpreted comparison work while exercising the full copy.
                 let mut source = std::vec![23_u64; len];
-                if len > 0 {
-                    source[0] = 17;
-                }
-                if len > 1 {
-                    source[len / 2] = 29;
-                    source[len - 1] = 31;
+                if let Some(sentinels) = sentinels {
+                    for (index, value) in sentinels {
+                        source[index] = value;
+                    }
+                } else {
+                    if len > 0 {
+                        source[0] = 17;
+                    }
+                    if len > 1 {
+                        source[len / 2] = 29;
+                        source[len - 1] = 31;
+                    }
                 }
                 source
             };
             let assert_values = |actual: &[u64]| {
                 assert_eq!(actual.len(), len);
-                if cfg!(miri) && len > 3 {
-                    assert_eq!(actual[0], source[0]);
-                    assert_eq!(actual[len / 2], source[len / 2]);
-                    assert_eq!(actual[len - 1], source[len - 1]);
-                } else {
-                    assert_eq!(actual, source);
+                #[cfg(miri)]
+                if let Some(sentinels) = sentinels {
+                    for (index, expected) in sentinels {
+                        assert_eq!(actual[index], expected);
+                    }
+                    return;
                 }
+                assert_eq!(actual, source);
             };
             let layout = Layout::array::<u64>(len).unwrap();
             let initialize = |ptr: *mut [u64]| {

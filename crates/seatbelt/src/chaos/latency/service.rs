@@ -5,11 +5,15 @@ use std::borrow::Cow;
 use std::fmt::Debug;
 #[cfg(any(feature = "tower-service", test))]
 use std::pin::Pin;
+#[cfg(test)]
+use std::pin::pin;
 use std::sync::Arc;
 #[cfg(any(feature = "tower-service", test))]
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+#[cfg(test)]
+use futures::FutureExt;
 #[cfg(test)]
 use futures::executor::block_on;
 use layered::Service;
@@ -278,8 +282,8 @@ mod tests {
         assert_eq!(stopwatch.elapsed(), Duration::from_millis(300));
     }
 
-    // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
-    // feature unification (tokio `net`), which is unsupported under Miri.
+    // `block_on` and a controlled clock avoid starting Tokio's native I/O driver
+    // under Miri with `--all-features`.
     #[test]
     fn latency_emits_event() {
         block_on(async {
@@ -313,33 +317,34 @@ mod tests {
     }
 
     #[test]
-    fn latency_future_debug_snapshot() {
+    fn latency_future_returns_inner_output() {
         let future = LatencyFuture::<String> {
             inner: Box::pin(async { "test".to_string() }),
         };
 
         assert_eq!(block_on(future), "test");
     }
+
     #[test]
     fn no_latency_when_rnd_equals_rate() {
-        block_on(async {
-            let clock = tick::Clock::new_frozen();
-            let context = ResilienceContext::new(&clock).name("boundary_test");
+        let clock = tick::Clock::new_frozen();
+        let context = ResilienceContext::new(&clock).name("boundary_test");
 
-            let mut layer = Latency::layer("boundary_latency", &context)
-                .rate(0.5)
-                .latency(Duration::from_millis(100));
+        let mut layer = Latency::layer("boundary_latency", &context)
+            .rate(0.5)
+            .latency(Duration::from_millis(100));
 
-            // rnd returns exactly the rate value: 0.5 < 0.5 is false, so no latency.
-            layer.rnd = crate::rnd::Rnd::new_fixed(0.5);
+        // rnd returns exactly the rate value: 0.5 < 0.5 is false, so no latency.
+        layer.rnd = crate::rnd::Rnd::new_fixed(0.5);
 
-            let stack = (layer, Execute::new(|input: String| async move { input }));
+        let stack = (layer, Execute::new(|input: String| async move { input }));
 
-            let service = stack.into_service();
-            let output = service.execute("original".to_string()).await;
-            assert_eq!(output, "original");
-        });
+        let service = stack.into_service();
+        let future = service.execute("original".to_string());
+        let output = pin!(future).now_or_never();
+        assert_eq!(output, Some("original".to_string()));
     }
+
     #[test]
     fn poll_ready_propagates_inner_error() {
         block_on(async {

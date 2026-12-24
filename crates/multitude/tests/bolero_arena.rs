@@ -708,11 +708,11 @@ mod bolero_lifecycle {
         run_ops(&[
             Op::AllocBox(1),
             Op::AllocBox(2),
-            Op::DropBox { idx: 0 },
+            Op::DropBox { idx: 1 },
             Op::DropBox { idx: 0 },
             Op::AllocArc(3),
             Op::CloneArc { idx: 0 },
-            Op::DropArc { idx: 0 },
+            Op::DropArc { idx: 1 },
             Op::DropArc { idx: 0 },
         ]);
     }
@@ -723,9 +723,10 @@ mod bolero_lifecycle {
             Op::AllocBox(1),
             Op::Reset,
             Op::AllocArc(2),
+            Op::BuildVecArc { count: 2, payload: 4 },
+            Op::BuildVecBox { count: 2, payload: 5 },
             Op::Reset,
             Op::DropArc { idx: 0 },
-            Op::BuildVecArc { count: 2, payload: 4 },
         ]);
     }
 }
@@ -1233,6 +1234,8 @@ mod bolero_panic_safety {
                         continue;
                     }
                     let panic_idx = usize::from(panic_at) % n;
+                    let baseline_created = created.load(Ordering::Relaxed);
+                    let baseline_dropped = dropped.load(Ordering::Relaxed);
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         let _slice = arena.alloc_slice_fill_with::<Tracker, _>(n, |i| {
                             if i == panic_idx {
@@ -1241,7 +1244,9 @@ mod bolero_panic_safety {
                             Tracker::new(&created, &dropped, payload.wrapping_add(i as u64))
                         });
                     }));
-                    assert!(result.is_err(), "fill_with panic must propagate");
+                    assert_eq!(result.unwrap_err().downcast_ref::<&str>(), Some(&"fill-panic-injection"));
+                    assert_eq!(created.load(Ordering::Relaxed) - baseline_created, panic_idx);
+                    assert_eq!(dropped.load(Ordering::Relaxed) - baseline_dropped, panic_idx);
                 }
                 Op::CloneSlicePanic { len, panic_at, payload } => {
                     let n = usize::from(len).min(32);
@@ -1263,15 +1268,12 @@ mod bolero_panic_safety {
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         let _slice = arena.alloc_slice_clone::<ClonePanicTracker>(&src);
                     }));
-                    assert!(result.is_err(), "alloc_slice_clone panic must propagate");
-                    drop(src);
+                    assert_eq!(result.unwrap_err().downcast_ref::<&str>(), Some(&"clone-panic-injection"));
                     let after_created = created.load(Ordering::Relaxed);
                     let after_dropped = dropped.load(Ordering::Relaxed);
-                    assert_eq!(
-                        after_created - baseline_created,
-                        after_dropped - baseline_dropped,
-                        "arena must drop the partially-cloned prefix on panic",
-                    );
+                    assert_eq!(after_created - baseline_created, panic_idx);
+                    assert_eq!(after_dropped - baseline_dropped, panic_idx);
+                    drop(src);
                 }
                 Op::FillWithOk { len, payload } => {
                     let n = usize::from(len).min(32);

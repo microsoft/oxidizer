@@ -251,7 +251,7 @@ fn template_and_parameters<'r, 'p>(hit: &RouteHit<'r, 'p>) -> (&'r str, Vec<(&'s
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "Bolero reads and writes a corpus outside Miri isolation; fixed backend-equivalence examples run under Miri, native and scheduled fuzzing cover generated inputs"
+    ignore = "Bolero reads and writes a corpus outside Miri isolation; match_route_agrees_with_resolve_on_parity_corpus covers match_route parity under Miri, native and scheduled fuzzing cover generated inputs"
 )]
 fn raw_match_route_agrees_with_resolve() {
     let resolver = dynamic_resolver();
@@ -294,7 +294,7 @@ enum HybridRoute<'p> {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "Bolero reads and writes a corpus outside Miri isolation; fixed backend-equivalence examples run under Miri, native and scheduled fuzzing cover generated inputs"
+    ignore = "Bolero reads and writes a corpus outside Miri isolation; match_route_agrees_with_resolve_on_parity_corpus covers match_route parity under Miri, native and scheduled fuzzing cover generated inputs"
 )]
 fn generated_match_route_agrees_with_resolve() {
     let resolver = HybridRoute::builder()
@@ -551,7 +551,7 @@ fn typed_static_and_dynamic_agree_on_coercion() {
 }
 
 #[test]
-fn fixed_examples_keep_static_dynamic_and_typed_backends_equivalent() {
+fn fixed_examples_keep_static_and_dynamic_routing_and_captures_equivalent() {
     let resolver = dynamic_resolver();
     for (method, path) in [
         ("GET", "/books"),
@@ -564,7 +564,10 @@ fn fixed_examples_keep_static_dynamic_and_typed_backends_equivalent() {
     ] {
         assert_backends_agree(&resolver, method, path);
     }
+}
 
+#[test]
+fn fixed_examples_keep_typed_backend_coercions_equivalent() {
     let static_resolver = TypedStatic::resolver();
     let dynamic_resolver = build_typed_dyn();
     for (method, path) in [

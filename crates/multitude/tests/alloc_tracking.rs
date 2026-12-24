@@ -55,7 +55,7 @@ fn total_bytes_allocated(session: &Session, operation_name: &str) -> u64 {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover byte counts, while the lifecycle reuse test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover byte counts, while the lifecycle smoke test runs under Miri"
 )]
 fn reset_reuses_chunks_without_reallocating() {
     let mut arena = Arena::new();
@@ -104,7 +104,7 @@ fn reset_reuses_chunks_without_reallocating() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover byte counts, while the lifecycle reuse test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover byte counts, while the lifecycle smoke test runs under Miri"
 )]
 fn dropping_all_arcs_reclaims_chunks_for_reuse() {
     let arena = Arena::new();
@@ -159,7 +159,7 @@ fn dropping_all_arcs_reclaims_chunks_for_reuse() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "measures native global-allocator traffic; native and cargo careful runs cover byte counts, while the lifecycle reuse test runs under Miri"
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover byte counts, while the lifecycle smoke test runs under Miri"
 )]
 fn steady_state_fill_and_drop_does_not_over_allocate() {
     let arena = Arena::new();
@@ -194,7 +194,7 @@ fn steady_state_fill_and_drop_does_not_over_allocate() {
 }
 
 #[test]
-fn short_reset_and_release_lifecycle_reuses_values() {
+fn short_reset_and_arc_release_lifecycle() {
     let mut arena = Arena::new();
     let values: Vec<_> = (0..8).map(|value| arena.alloc(value)).collect();
     assert_eq!(values.iter().map(|value| **value).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>());

@@ -64,6 +64,17 @@ mod tests {
         assert_eq!(options.request_filter, RequestFilter::Https);
         assert!(matches!(options.connection_keep_alive, ConnectionKeepAlive::Disabled));
         assert_eq!(options.supported_http_versions, [Version::HTTP_11, Version::HTTP_2]);
+        assert!(matches!(
+            options.connection_pool.connection_idle_timeout,
+            crate::ConnectionIdleTimeout::Limited(duration) if duration == Duration::from_mins(1)
+        ));
+        assert_eq!(options.connection_pool.max_connections, usize::MAX);
+        assert!(options.connection_pool.multiple_pools.is_none());
+        assert_eq!(options.connection_pool.connection_lifetime.resolve(), None);
+        assert_eq!(options.http_2.initial_max_send_streams, None);
+        assert!(!options.http_2.adaptive_window);
+        assert_eq!(options.http_2.initial_stream_window_size, None);
+        assert!(options.extra.is_empty());
     }
 
     #[test]

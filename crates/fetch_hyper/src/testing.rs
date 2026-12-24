@@ -387,17 +387,20 @@ mod tests {
     use http_body_util::BodyExt;
     use layered::Service as _;
     use observed::Sink;
+    use rustls::{ClientConfig, RootCertStore};
     use seatbelt::RecoveryInfo;
 
     use crate::HyperTransportBuilder;
-    use crate::testing::{FakeConnector, TestError, create_test_request, fake_body_builder};
+    use crate::testing::{FakeConnector, TestError, create_test_request, fake_body_builder, run_async};
 
+    // HyperTransportBuilder requires a TLS backend even though these tests use
+    // plaintext HTTP, so an empty trust store and no client identity are intentional.
     fn build_tls() -> TlsBackend {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        rustls::ClientConfig::builder_with_provider(provider)
+        ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()
-            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_root_certificates(RootCertStore::empty())
             .with_no_client_auth()
             .into()
     }
@@ -412,7 +415,7 @@ mod tests {
         ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native fake-connector tests retain response coverage"
     )]
     fn fake_connector_serves_canned_response() {
-        crate::testing::run_async(async {
+        run_async(async {
             let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
             let mut options = fetch_options::TransportOptions::default();
             options.request_filter = RequestFilter::HttpAndHttps;
@@ -440,7 +443,7 @@ mod tests {
         ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native fake-connector tests retain error coverage"
     )]
     fn fake_connector_propagates_connect_failure() {
-        crate::testing::run_async(async {
+        run_async(async {
             let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
             let mut options = fetch_options::TransportOptions::default();
             options.request_filter = RequestFilter::HttpAndHttps;
@@ -477,7 +480,7 @@ mod tests {
         ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native fake-connector tests retain request-filter coverage"
     )]
     fn https_only_filter_rejects_http_request() {
-        crate::testing::run_async(async {
+        run_async(async {
             let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
             let handler = HyperTransportBuilder::new(
                 FakeConnector::new_success(http_1_response(), clock.clone()),

@@ -221,8 +221,8 @@ mod tests {
     use super::*;
     use crate::testing::{FailReadyService, expected_event};
 
-    // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
-    // feature unification (tokio `net`), which is unsupported under Miri.
+    // `block_on` with an injected auto-advancing clock avoids starting Tokio's
+    // native I/O driver under Miri with `--all-features`.
     #[test]
     fn timeout_emits_event() {
         block_on(async {
@@ -263,6 +263,7 @@ mod tests {
             );
         });
     }
+
     #[test]
     fn timeout_future_debug_contains_struct_name() {
         let future = TimeoutFuture::<String> {
@@ -272,6 +273,7 @@ mod tests {
 
         assert!(debug_output.contains("TimeoutFuture"));
     }
+
     #[test]
     fn poll_ready_propagates_inner_error() {
         block_on(async {

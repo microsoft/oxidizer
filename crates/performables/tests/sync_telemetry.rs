@@ -239,6 +239,8 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
         .map(|event| event.thread_id)
         .collect::<std::collections::HashSet<_>>();
     assert!(arc_events.iter().any(|event| event.kind == EventKind::ArcCreate));
+    // Seismograph uses its no-frame stack-capture fallback under Miri, while
+    // the event-recording behavior remains under test.
     if !cfg!(miri) {
         assert!(
             arc_events

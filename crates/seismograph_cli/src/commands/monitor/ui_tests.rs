@@ -1250,10 +1250,9 @@ fn snapshot_time_does_not_invent_missing_capture_metadata() {
     let now = capture.captured_instant.unwrap();
     capture.captured_at = None;
     capture.captured_instant = None;
-    assert_eq!(
-        snapshot_time_at(&capture, now, TimeZone::get("invalid-zone")),
-        "capture time not recorded"
-    );
+    let timezone_error =
+        Err(Timestamp::try_from(std::time::SystemTime::try_from(Timestamp::MAX).unwrap() + Duration::from_secs(1)).unwrap_err());
+    assert_eq!(snapshot_time_at(&capture, now, timezone_error), "capture time not recorded");
 }
 
 #[test]
@@ -1429,7 +1428,7 @@ fn snapshot_age_uses_compact_units() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "jiff invalid-timezone database lookup exceeds the 10-second Miri test budget; native and cargo careful retain that error path while synthetic timezone errors run under Miri"
+    ignore = "jiff invalid-timezone database lookup exceeds the 10-second Miri test budget; native and cargo careful retain that error path while smaller synthetic timezone-error tests remain eligible under direct Miri runs"
 )]
 fn snapshot_time_reports_timezone_errors() {
     let snapshot = representative_capture();
@@ -2429,7 +2428,7 @@ fn popups_clear_background_and_respect_layout_bounds() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "the combined multi-panel rendering breadth exceeds the 10-second Miri test budget; native and cargo careful retain the full render matrix while smaller formatter tests run under Miri"
+    ignore = "the combined multi-panel rendering breadth exceeds the 10-second Miri test budget; native and cargo careful retain the full render matrix while smaller formatter tests remain eligible under direct Miri runs"
 )]
 fn info_wrapping_footer_and_activity_chart_cover_edge_values() {
     // 1. Info views preserve leading spaces on wrapped continuation lines (`Wrap { trim: false }`).

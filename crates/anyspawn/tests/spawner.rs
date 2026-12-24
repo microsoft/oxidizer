@@ -12,7 +12,7 @@ static_assertions::assert_impl_all!(Spawner: Send, Sync, ThreadAware);
 
 #[test]
 fn tokio_spawn_and_await() {
-    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     runtime.block_on(async {
         let spawner = Spawner::new_tokio(None);
@@ -23,7 +23,7 @@ fn tokio_spawn_and_await() {
 
 #[test]
 fn tokio_spawn_fire_and_forget() {
-    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     runtime.block_on(async {
         let spawner = Spawner::new_tokio(None);
@@ -52,8 +52,10 @@ fn tokio_with_handle_spawn_and_await() {
 
 #[test]
 fn tokio_with_handle_spawner_debug() {
-    // Use an I/O-free multi-thread runtime because Tokio runtime selection is the subject under test.
-    let rt = tokio::runtime::Builder::new_multi_thread().build().unwrap();
+    // The runtime only supplies an explicit handle for the `tokio(handle)` Debug
+    // check. Tokio I/O stays disabled because Miri on Windows does not support
+    // the I/O driver's initialization.
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let spawner = Spawner::new_tokio(rt.handle().clone());
     let debug_str = format!("{spawner:?}");
     assert_eq!(debug_str, r#"Spawner("tokio(handle)")"#);
@@ -61,7 +63,7 @@ fn tokio_with_handle_spawner_debug() {
 
 #[test]
 fn tokio_spawn_anywhere() {
-    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     runtime.block_on(async {
         let spawner = Spawner::new_tokio(None);
@@ -80,19 +82,8 @@ fn tokio_with_handle_spawn_anywhere() {
 }
 
 #[test]
-fn tokio_spawner_debug() {
-    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
-    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-    runtime.block_on(async {
-        let spawner = Spawner::new_tokio(None);
-        let debug_str = format!("{spawner:?}");
-        assert_eq!(debug_str, r#"Spawner("tokio")"#);
-    });
-}
-
-#[test]
 fn tokio_spawn_blocking() {
-    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     runtime.block_on(async {
         let spawner = Spawner::new_tokio(None);

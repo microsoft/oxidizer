@@ -181,7 +181,7 @@ fn read_and_write_deadlines_remain_bounded() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "descriptor claims bind and connect native listener resources; native and cargo careful retain endpoint and owner validation"
+    ignore = "descriptor claim setup uses a native temporary registry, descriptor file, and ownership lookup; native and cargo careful retain endpoint and owner validation"
 )]
 fn descriptor_claims_cannot_change_the_endpoint_or_owner() {
     let directory = seismograph_protocol::testing::Directory::new();

@@ -189,7 +189,7 @@ mod tests {
     use tick::Clock;
 
     use super::*;
-    use crate::testing::{FakeConnector, FakeStream, TestError};
+    use crate::testing::{FakeConnector, FakeStream, TestError, run_async};
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover rustls configuration through native cryptography")]
@@ -327,7 +327,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover ClientHello negotiation through native cryptography")]
     fn rustls_client_hello_alpn_matches_supported_versions() {
-        crate::testing::run_async(async {
+        run_async(async {
             let cases = [
                 (vec![Version::HTTP_11, Version::HTTP_2], vec![b"h2".to_vec(), b"http/1.1".to_vec()]),
                 (vec![Version::HTTP_10, Version::HTTP_2], vec![b"h2".to_vec(), b"http/1.1".to_vec()]),
@@ -355,7 +355,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native connector-selection tests retain HTTPS filtering"
+        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native tests retain Rustls construction with the HTTPS-only filter and both protocol versions, while request filtering and ALPN negotiation have separate tests"
     )]
     fn new_with_rustls_https_only_filter_and_both_versions() {
         let c: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native connector-selection tests retain HTTP/2 filtering"
+        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native tests retain Rustls construction with the HTTP-and-HTTPS filter and HTTP/2 only, while request filtering and ALPN negotiation have separate tests"
     )]
     fn new_with_rustls_http_and_https_filter_h2_only() {
         let c: TlsConnector<FakeConnector, FakeStream> =
@@ -381,7 +381,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native connector-selection tests retain HTTP/1 alias handling"
+        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native tests retain Rustls construction with the HTTPS-only filter and the HTTP/1.0 alias, while request filtering and ALPN negotiation have separate tests"
     )]
     fn new_with_rustls_http1_only_with_http10_alias() {
         let c: TlsConnector<FakeConnector, FakeStream> =
@@ -412,7 +412,7 @@ mod tests {
         ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native connector tests retain plaintext passthrough coverage"
     )]
     fn execute_rustls_with_plain_http_returns_stream() {
-        crate::testing::run_async(async {
+        run_async(async {
             let c: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
                 rustls_backend(),
                 fake_connector(),
@@ -430,7 +430,7 @@ mod tests {
         ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native connector tests retain error propagation"
     )]
     fn execute_rustls_propagates_connector_error() {
-        crate::testing::run_async(async {
+        run_async(async {
             let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
             let connector = FakeConnector::new_connect_failure(TestError::new("fail-rustls"), clock);
             let c: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(

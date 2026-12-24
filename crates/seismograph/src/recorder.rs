@@ -44,9 +44,9 @@ use thread::{ThreadId, ThreadLog};
 
 #[cfg(not(miri))]
 const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = 65_536;
-#[cfg(miri)]
-const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = 64;
 const MIN_EVENT_CAPACITY_PER_THREAD: usize = 64;
+#[cfg(miri)]
+const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = MIN_EVENT_CAPACITY_PER_THREAD;
 const MAX_EVENT_CAPACITY_PER_THREAD: usize = 1_048_576;
 const INVALID_EVENT_BUFFER_CAPACITY: &str = "event buffer capacity must be a power of two between 64 and 1048576";
 pub(crate) const MAX_EVENT_SAMPLING_ONE_IN: usize = 1_048_576;
@@ -63,8 +63,11 @@ const RETIRED_RING_BUDGET_BYTES: usize = 268_435_456;
 pub struct EventBufferCapacity(usize);
 
 impl EventBufferCapacity {
-    /// Default capacity of 65,536 events per participating thread.
-    pub const DEFAULT: Self = Self(DEFAULT_EVENT_CAPACITY_PER_THREAD);
+    /// Default capacity for each participating thread.
+    ///
+    /// Native runs retain 65,536 events. Miri uses a smaller default to keep
+    /// interpreted test workloads practical.
+    pub const DEFAULT: Self = Self::new(DEFAULT_EVENT_CAPACITY_PER_THREAD);
 
     /// Creates a per-thread event buffer capacity.
     ///
@@ -373,6 +376,8 @@ impl Configuration {
     }
 
     /// Sets the event capacity for each participating thread.
+    ///
+    /// The default is [`EventBufferCapacity::DEFAULT`].
     #[must_use]
     pub const fn event_capacity_per_thread(mut self, capacity: EventBufferCapacity) -> Self {
         self.event_capacity_per_thread = capacity;
@@ -1134,12 +1139,8 @@ impl ThreadRecorder {
             .unwrap_or_else(|| panic!("event recorder snapshot did not complete within {RECORDER_WAIT_TIMEOUT:?}"))
     }
 
-    fn snapshot_until(&self, deadline: Instant) -> Option<ThreadSnapshot> {
-        self.snapshot_until_with(deadline)
-    }
-
     /// Captures the recorder and releases a retired ring after reading it.
-    fn snapshot_until_with(&self, deadline: Instant) -> Option<ThreadSnapshot> {
+    fn snapshot_until(&self, deadline: Instant) -> Option<ThreadSnapshot> {
         let _ring = self.ring_lock_until(deadline)?;
         let total_events = self.write_index.load(Ordering::Acquire);
         let Some(ring) = self.ring() else {
@@ -3566,12 +3567,17 @@ mod tests {
                 std::thread::yield_now();
             }
         });
-        // Releasing the ring lets the reader complete its old-session snapshot.
-        // The reset has already contended on the configuration lock, so it
-        // cannot acquire that lock until the reader releases it.
+        // Releasing the ring lets the reader finish reading activity statistics
+        // for the old session. The reset remains blocked on the configuration
+        // lock until the reader releases it.
+        let reset_attempted = RESET_ATTEMPTED.load(Ordering::Acquire);
+        let reset_finished_early = reset.is_finished();
+        let generation_before_release = ACTIVITY_GENERATION.load(Ordering::Acquire);
         drop(ring);
-        let observed = reader.join().unwrap();
-        reset.join().unwrap().unwrap();
+        let (observed, ()) = testing::execute_or_terminate_process(|| (reader.join().unwrap(), reset.join().unwrap().unwrap()));
+        assert!(reset_attempted);
+        assert!(!reset_finished_early);
+        assert_eq!(generation_before_release, before.session_id);
         let cleared = try_activity().unwrap();
         assert_eq!(
             (observed.session_id, observed.class_events),

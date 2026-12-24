@@ -337,7 +337,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS construction calls Windows CertOpenStore; native transport tests retain handler debug coverage"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native transport tests retain handler debug coverage"
     )]
     fn debug_renders_handler_type() {
         let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
@@ -363,7 +363,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS construction calls Windows CertOpenStore; native transport tests retain malformed-response coverage"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native transport tests retain malformed-response coverage"
     )]
     fn malformed_response_yields_hyper_util_error() {
         crate::testing::run_async(async {
@@ -381,7 +381,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS construction calls Windows CertOpenStore; native transport tests retain body-timeout coverage"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native transport tests retain body-timeout coverage"
     )]
     fn request_body_timeout_configures_the_response_body() {
         crate::testing::run_async(async {
@@ -427,7 +427,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS construction calls Windows CertOpenStore; native transport tests retain HTTP/2 configuration coverage"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native transport tests retain HTTP/2 configuration coverage"
     )]
     fn http2_only_configures_hyper_correctly() {
         crate::testing::run_async(async {
@@ -500,7 +500,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "native TLS construction calls Windows CertOpenStore; native transport tests retain end-to-end response coverage"
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native transport tests retain end-to-end response coverage"
     )]
     fn end_to_end_response_is_returned_with_body() {
         crate::testing::run_async(async {

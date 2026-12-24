@@ -417,6 +417,8 @@ fn single_slot_local_exhaustion_and_reuse() {
 
 #[test]
 fn fixed_pool_script_runs_under_miri() {
+    // Fill capacity, attempt to clone a boxed handle, clone a shared handle,
+    // and attempt one allocation while the pool remains at capacity.
     run(&[0, 1, 2, 1, 3, 4, 3, 2, 7]);
 }
 

@@ -212,13 +212,19 @@ fn portable_multi_pool_release_and_reuse_script_runs_under_miri() {
     let shared = pool.alloc_arc(3_u64);
     let clone = shared.clone();
     assert_eq!((*first, *second, *shared, *clone), (1, 2, 3, 3));
+    let initial_chunks = pool.chunks_allocated_of::<u64>();
+    let initial_capacity = pool.capacity_of::<u64>();
     drop((first, second, shared, clone));
     assert!(pool.is_empty());
 
-    let reused = pool.alloc_box(5_u64);
-    assert_eq!(*reused, 5);
-    assert!(pool.capacity_of::<u64>() >= 1);
-    drop(reused);
+    // Holding a full-capacity refill live without allocating another chunk
+    // proves that every released slot was reused.
+    let replacements = (0..initial_capacity).map(|value| pool.alloc_box(value)).collect::<Vec<_>>();
+    assert_eq!(
+        replacements.iter().map(|value| **value).collect::<Vec<_>>(),
+        (0..initial_capacity).collect::<Vec<_>>()
+    );
+    assert_eq!(pool.chunks_allocated_of::<u64>(), initial_chunks);
 }
 
 #[test]

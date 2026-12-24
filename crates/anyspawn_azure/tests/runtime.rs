@@ -28,7 +28,7 @@ impl Drop for AbortDrop {
 
 #[test]
 fn runtime_spawn_runs_task_to_completion() {
-    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     native.block_on(async {
         let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
@@ -46,7 +46,7 @@ fn runtime_spawn_runs_task_to_completion() {
 
 #[test]
 fn runtime_spawn_preserves_task_panics_as_join_errors() {
-    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     native.block_on(async {
         let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
@@ -60,7 +60,7 @@ fn runtime_spawn_preserves_task_panics_as_join_errors() {
 
 #[test]
 fn runtime_shutdown_preserves_the_join_error() {
-    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let runtime = {
         let _entered = native.enter();
@@ -82,7 +82,7 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
 
     use azure_identity::Executor;
 
-    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let runtime = {
         let _entered = native.enter();
@@ -105,7 +105,7 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
 #[test]
 fn runtime_abort_resolves_without_waiting() {
     testing::execute_or_terminate_process(|| {
-        // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+        // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
@@ -183,7 +183,7 @@ fn runtime_yield_now_yields_once_then_completes() {
 
 #[test]
 fn runtime_converts_into_dyn_runtime() {
-    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     native.block_on(async {
         let runtime: Arc<dyn AsyncRuntime> = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio()).into();
@@ -194,7 +194,7 @@ fn runtime_converts_into_dyn_runtime() {
 
 #[test]
 fn runtime_accessors_round_trip() {
-    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     native.block_on(async {
         let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());

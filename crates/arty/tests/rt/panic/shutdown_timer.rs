@@ -63,8 +63,8 @@ impl Drop for CancellationTimer {
         let waker = Waker::from(Arc::new(PanicWake));
         assert!(Pin::new(&mut timer).poll(&mut Context::from_waker(&waker)).is_pending());
         _ = self.control.clone().auto_advance(duration);
-        // The test retains ownership after cancellation so the final callback can
-        // observe the registration and cleanup can release the timer state.
+        // Transfer the delay to the test thread so its drop does not unregister
+        // the timer before worker shutdown wakes it; the test drops it after shutdown.
         self.retained_timer.send(timer).unwrap();
         self.dropped.send(()).unwrap();
     }

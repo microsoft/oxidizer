@@ -234,7 +234,6 @@ fn each_worker_initializes_its_driver_on_first_retrieval() {
     assert_eq!(scenario.option_relocations.load(Ordering::SeqCst), 0);
 
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
-    assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
 
     workers[0]
         .spawn(async |cx| {
@@ -245,10 +244,14 @@ fn each_worker_initializes_its_driver_on_first_retrieval() {
         .join()
         .unwrap();
     workers[1]
-        .spawn(async |cx| {
-            cx.io()
-                .context::<TestContext<CacheContext>>(|| Ok(Scenario::options(RolePlan::PreferPrimary)))
-                .unwrap();
+        .spawn({
+            let scenario = scenario.clone();
+            async move |cx| {
+                assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
+                cx.io()
+                    .context::<TestContext<CacheContext>>(|| Ok(Scenario::options(RolePlan::PreferPrimary)))
+                    .unwrap();
+            }
         })
         .join()
         .unwrap();
@@ -470,10 +473,9 @@ fn inconsistent_primary_role_on_another_worker_is_rejected() {
 
 #[test]
 fn racing_registrations_select_one_consistent_primary() {
-    // Sixteen iterations sample both competing registration orders without
+    // Repeated iterations sample both competing registration orders without
     // turning this integration test into an open-ended stress workload.
-    let iterations = if cfg!(miri) { 1 } else { 16 };
-    for _ in 0..iterations {
+    for _ in 0..16 {
         race_primary_registration_once();
     }
 }

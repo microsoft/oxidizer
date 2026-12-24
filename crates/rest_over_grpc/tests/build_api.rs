@@ -163,7 +163,7 @@ fn rule(rpc: &str, method: HttpMethod, pattern: &str) -> HttpRule {
 
 #[cfg_attr(
     miri,
-    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    ignore = "full code generation exceeds the Miri budget; native and cargo careful retain this coverage"
 )]
 #[test]
 fn generator_renders_and_inspects_services() {
@@ -191,7 +191,7 @@ fn generator_renders_and_inspects_services() {
 
 #[cfg_attr(
     miri,
-    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    ignore = "temporary filesystem writes are unsupported under Miri; native and cargo careful retain this coverage"
 )]
 #[test]
 fn generator_rejects_invalid_service_identifiers_and_escapes_keywords() {
@@ -225,7 +225,7 @@ fn generator_writes_one_file_per_module() {
 
 #[cfg_attr(
     miri,
-    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    ignore = "temporary filesystem writes are unsupported under Miri; native and cargo careful retain this coverage"
 )]
 #[test]
 fn generator_concatenates_services_sharing_a_module() {
@@ -315,7 +315,7 @@ mod descriptor {
 
     #[cfg_attr(
         miri,
-        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+        ignore = "temporary filesystem access and in-process protox compilation are unsupported under Miri; native and cargo careful retain this coverage"
     )]
     #[test]
     fn dotted_json_names_are_rejected_in_query_reachable_messages() {

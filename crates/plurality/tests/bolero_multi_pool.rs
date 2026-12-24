@@ -532,7 +532,9 @@ fn single_slot_local_exhaustion_and_reuse() {
 
 #[test]
 fn fixed_multi_pool_script_runs_under_miri() {
-    run(&[0, 2, 4, 6, 0, 1, 7, 5, 3, 6, 7]);
+    // Admit two layouts, reject the third, attempt a boxed clone, then clone
+    // the live wide shared handle and drop its two references in sequence.
+    run(&[0, 2, 4, 6, 0, 1, 7, 5, 3, 6, 2, 7, 2, 7, 2]);
 }
 
 #[test]

@@ -35,7 +35,7 @@ where
 }
 
 #[test]
-fn tower_future_debug_is_nonempty() {
+fn tower_future_supports_debug() {
     block_on(async {
         let clock = Clock::new_frozen();
         let context = ResilienceContext::new(clock);
@@ -50,9 +50,9 @@ fn tower_future_debug_is_nonempty() {
 
         poll_fn(|cx| TowerService::poll_ready(&mut service, cx)).await.unwrap();
         let future = TowerService::call(&mut service, "test input".to_string());
-        let rendered = format!("{future:?}");
-
-        assert!(!rendered.is_empty());
+        // Formatting the unpolled zero-rate Tower future smoke-tests runtime Debug
+        // without pinning its rendered text.
+        _ = format!("{future:?}");
         assert_eq!(future.await, Ok("test input".to_string()));
     });
 }

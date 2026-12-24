@@ -637,8 +637,8 @@ fn cache_builder_clock_returns_clock() {
 #[test]
 fn fallback_builder_time_to_refresh_does_not_panic() {
     futures::executor::block_on(async {
-        // Exercises time_to_refresh on FallbackBuilder. The background refresh
-        // task is fire-and-forget, we just verify the cache is usable.
+        // The frozen clock leaves the inserted entry fresh, so this checks refresh
+        // configuration and cache usability without invoking the Tokio spawner.
         let clock = Clock::new_frozen();
         let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
         let ttr = TimeToRefresh::new(Duration::from_nanos(1), Spawner::new_tokio(None));

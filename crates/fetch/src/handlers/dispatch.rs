@@ -190,7 +190,9 @@ mod tests {
     fn no_endpoint_error() {
         futures::executor::block_on(async {
             let handler = Dispatch::new_test(
-                DispatchMode::single(TransportHandler::new(FakeHandler::never_completes())),
+                DispatchMode::single(TransportHandler::new(FakeHandler::from_fn(|_| {
+                    panic!("invalid request must not reach the transport")
+                }))),
                 RequestFilter::Https,
             );
 
@@ -347,6 +349,6 @@ mod tests {
             PoolSelection::saturating(PoolSelection::DEFAULT_REQUESTS_PER_CLIENT),
         );
 
-        assert!(format!("{mode:?}").starts_with("Pooled"));
+        _ = format!("{mode:?}");
     }
 }

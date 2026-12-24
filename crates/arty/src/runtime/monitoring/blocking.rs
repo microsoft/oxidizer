@@ -209,10 +209,10 @@ mod tests {
         .unwrap();
 
         let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
-        let events = seismograph::snapshot::decode(bytes.as_bytes()).unwrap().events.events;
         monitoring.finish();
         seismograph::recorder(Configuration::default());
         seismograph::recorder::clear_buffers().unwrap();
+        let events = seismograph::snapshot::decode(bytes.as_bytes()).unwrap().events.events;
         let lifecycle: Vec<_> = events
             .iter()
             .filter(|event| event.thread_id == worker_thread && event.runtime().is_some_and(|payload| payload.runtime_id == runtime_id))

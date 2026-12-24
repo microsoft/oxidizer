@@ -862,91 +862,129 @@ const CYCLE_GAP_MILLIS: ExecutorMetric = ExecutorMetric::CycleGapMillis;
 const CYCLE_OUTCOME_CONTINUE: ExecutorMetric = ExecutorMetric::CycleOutcomeContinue;
 const CYCLE_OUTCOME_SUSPEND: ExecutorMetric = ExecutorMetric::CycleOutcomeSuspend;
 
-impl ExecutorMetric {
-    const fn description(&self) -> ExecutorMetricDescription {
-        match self {
-            Self::TasksAbortedOnShutdown => ExecutorMetricDescription {
-                name: "ae_tasks_aborted_on_shutdown",
-                buckets: &[],
-            },
-            Self::TasksAccepted => ExecutorMetricDescription {
-                name: "ae_tasks_accepted_per_cycle",
-                buckets: TASKS_MANAGED_PER_CYCLE_BUCKETS,
-            },
-            Self::TasksCompleted => ExecutorMetricDescription {
-                name: "ae_tasks_completed_per_cycle",
-                buckets: TASKS_TOUCHED_PER_CYCLE_BUCKETS,
-            },
-            Self::TasksInactivated => ExecutorMetricDescription {
-                name: "ae_tasks_inactivated_per_cycle",
-                buckets: TASKS_TOUCHED_PER_CYCLE_BUCKETS,
-            },
-            Self::TasksDropped => ExecutorMetricDescription {
-                name: "ae_tasks_dropped_per_cycle",
-                buckets: TASKS_MANAGED_PER_CYCLE_BUCKETS,
-            },
-            Self::TasksActivatedViaAwakenedSet => ExecutorMetricDescription {
-                name: "ae_tasks_activated_via_awakened_set",
-                buckets: &[],
-            },
-            Self::CycleDurationMillis => ExecutorMetricDescription {
-                name: "ae_cycle_duration_millis",
-                buckets: MILLIS_BUCKETS,
-            },
-            Self::CycleGapMillis => ExecutorMetricDescription {
-                name: "ae_cycle_gap_millis",
-                buckets: MILLIS_BUCKETS,
-            },
-            Self::CycleOutcomeContinue => ExecutorMetricDescription {
-                name: "ae_cycle_outcome_continue",
-                buckets: &[],
-            },
-            Self::CycleOutcomeSuspend => ExecutorMetricDescription {
-                name: "ae_cycle_outcome_suspend",
-                buckets: &[],
-            },
-        }
-    }
-
-    const fn index(&self) -> usize {
-        match self {
-            Self::TasksAbortedOnShutdown => 0,
-            Self::TasksAccepted => 1,
-            Self::TasksCompleted => 2,
-            Self::TasksInactivated => 3,
-            Self::TasksDropped => 4,
-            Self::TasksActivatedViaAwakenedSet => 5,
-            Self::CycleDurationMillis => 6,
-            Self::CycleGapMillis => 7,
-            Self::CycleOutcomeContinue => 8,
-            Self::CycleOutcomeSuspend => 9,
-        }
-    }
-}
-
-/// Owns one executor pusher and all observations produced on one owner thread.
+/// Keeps executor observations and their shared pusher in one thread-local owner.
 ///
-/// The descriptions are compile-time values. Each thread builds the mutable
-/// observation state only once, which avoids repeated thread-local lookups and
-/// duplicate metric registration setup as new executors start on that thread.
+/// One thread-local owner holds the shared [`MetricsPusher`] and lazily initialized
+/// [`Event`] slots so callers reach both through one thread-local lookup. [`Drop`]
+/// uses `try_with` to skip reporting if thread-local storage has already been
+/// destroyed.
 struct ExecutorMetrics {
     /// Publishes observations after each complete executor cycle.
     pusher: MetricsPusher,
-    /// Lazily initialized observations for the fixed metric set.
-    events: [OnceCell<Event<Push>>; 10],
+    /// Lazily initialized shutdown-abort observations.
+    tasks_aborted_on_shutdown: OnceCell<Event<Push>>,
+    /// Lazily initialized task-acceptance observations.
+    tasks_accepted: OnceCell<Event<Push>>,
+    /// Lazily initialized task-completion observations.
+    tasks_completed: OnceCell<Event<Push>>,
+    /// Lazily initialized task-inactivation observations.
+    tasks_inactivated: OnceCell<Event<Push>>,
+    /// Lazily initialized task-drop observations.
+    tasks_dropped: OnceCell<Event<Push>>,
+    /// Lazily initialized awakened-set activation observations.
+    tasks_activated_via_awakened_set: OnceCell<Event<Push>>,
+    /// Lazily initialized cycle-duration observations.
+    cycle_duration_millis: OnceCell<Event<Push>>,
+    /// Lazily initialized cycle-gap observations.
+    cycle_gap_millis: OnceCell<Event<Push>>,
+    /// Lazily initialized continue-outcome observations.
+    cycle_outcome_continue: OnceCell<Event<Push>>,
+    /// Lazily initialized suspend-outcome observations.
+    cycle_outcome_suspend: OnceCell<Event<Push>>,
 }
 
 impl ExecutorMetrics {
     fn new() -> Self {
         Self {
             pusher: MetricsPusher::new(),
-            events: std::array::from_fn(|_| OnceCell::new()),
+            tasks_aborted_on_shutdown: OnceCell::new(),
+            tasks_accepted: OnceCell::new(),
+            tasks_completed: OnceCell::new(),
+            tasks_inactivated: OnceCell::new(),
+            tasks_dropped: OnceCell::new(),
+            tasks_activated_via_awakened_set: OnceCell::new(),
+            cycle_duration_millis: OnceCell::new(),
+            cycle_gap_millis: OnceCell::new(),
+            cycle_outcome_continue: OnceCell::new(),
+            cycle_outcome_suspend: OnceCell::new(),
         }
     }
 
     fn event(&self, metric: &ExecutorMetric) -> &Event<Push> {
-        self.events[metric.index()].get_or_init(|| {
-            let description = metric.description();
+        let (event, description) = match metric {
+            ExecutorMetric::TasksAbortedOnShutdown => (
+                &self.tasks_aborted_on_shutdown,
+                ExecutorMetricDescription {
+                    name: "ae_tasks_aborted_on_shutdown",
+                    buckets: &[],
+                },
+            ),
+            ExecutorMetric::TasksAccepted => (
+                &self.tasks_accepted,
+                ExecutorMetricDescription {
+                    name: "ae_tasks_accepted_per_cycle",
+                    buckets: TASKS_MANAGED_PER_CYCLE_BUCKETS,
+                },
+            ),
+            ExecutorMetric::TasksCompleted => (
+                &self.tasks_completed,
+                ExecutorMetricDescription {
+                    name: "ae_tasks_completed_per_cycle",
+                    buckets: TASKS_TOUCHED_PER_CYCLE_BUCKETS,
+                },
+            ),
+            ExecutorMetric::TasksInactivated => (
+                &self.tasks_inactivated,
+                ExecutorMetricDescription {
+                    name: "ae_tasks_inactivated_per_cycle",
+                    buckets: TASKS_TOUCHED_PER_CYCLE_BUCKETS,
+                },
+            ),
+            ExecutorMetric::TasksDropped => (
+                &self.tasks_dropped,
+                ExecutorMetricDescription {
+                    name: "ae_tasks_dropped_per_cycle",
+                    buckets: TASKS_MANAGED_PER_CYCLE_BUCKETS,
+                },
+            ),
+            ExecutorMetric::TasksActivatedViaAwakenedSet => (
+                &self.tasks_activated_via_awakened_set,
+                ExecutorMetricDescription {
+                    name: "ae_tasks_activated_via_awakened_set",
+                    buckets: &[],
+                },
+            ),
+            ExecutorMetric::CycleDurationMillis => (
+                &self.cycle_duration_millis,
+                ExecutorMetricDescription {
+                    name: "ae_cycle_duration_millis",
+                    buckets: MILLIS_BUCKETS,
+                },
+            ),
+            ExecutorMetric::CycleGapMillis => (
+                &self.cycle_gap_millis,
+                ExecutorMetricDescription {
+                    name: "ae_cycle_gap_millis",
+                    buckets: MILLIS_BUCKETS,
+                },
+            ),
+            ExecutorMetric::CycleOutcomeContinue => (
+                &self.cycle_outcome_continue,
+                ExecutorMetricDescription {
+                    name: "ae_cycle_outcome_continue",
+                    buckets: &[],
+                },
+            ),
+            ExecutorMetric::CycleOutcomeSuspend => (
+                &self.cycle_outcome_suspend,
+                ExecutorMetricDescription {
+                    name: "ae_cycle_outcome_suspend",
+                    buckets: &[],
+                },
+            ),
+        };
+
+        event.get_or_init(|| {
             Event::builder()
                 .name(description.name)
                 .histogram(description.buckets)

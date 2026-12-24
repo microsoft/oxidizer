@@ -99,7 +99,7 @@ impl Actor for CountingActor {
 
 #[arty::test]
 async fn busy_actor_yields_the_worker_after_every_64_messages(cx: TaskContext) {
-    const MESSAGE_COUNT: u32 = if cfg!(miri) { 129 } else { 256 };
+    const MESSAGE_COUNT: u32 = 256;
     let handled = Arc::new(AtomicUsize::new(0));
     let actor = ActorSystem::new(&cx)
         .builder()
@@ -122,7 +122,7 @@ async fn busy_actor_yields_the_worker_after_every_64_messages(cx: TaskContext) {
     }
     let started = seen.iter().position(|&count| count != 0).unwrap_or(seen.len());
 
-    let expected: &[usize] = if cfg!(miri) { &[64, 128, 129] } else { &[64, 128, 192, 256] };
+    let expected: &[usize] = &[64, 128, 192, 256];
     assert_eq!(seen[started..], *expected);
     actor.stop().await.unwrap();
 }

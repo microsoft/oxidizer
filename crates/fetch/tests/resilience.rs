@@ -31,7 +31,7 @@ const ALL_HTTP_METHODS: &[Method] = &[
     Method::PATCH,
 ];
 
-const BREAKER_MIN_THROUGHPUT: u32 = if cfg!(miri) { 8 } else { 100 };
+const BREAKER_MIN_THROUGHPUT: u32 = 100;
 const BREAKER_WARMUP_REQUESTS: u32 = BREAKER_MIN_THROUGHPUT * 2;
 
 // Retry integration tests.

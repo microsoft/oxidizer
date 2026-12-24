@@ -354,6 +354,7 @@ fn build_tokio_handler(cx: CustomContext<TokioDeps>, options: &TokioTransportOpt
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::future::Ready;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll};
     use std::time::{Duration, SystemTime};
@@ -433,6 +434,8 @@ mod tests {
     use crate::pipeline::Pipeline;
     use crate::{HttpClient, HttpResponseBuilder};
 
+    // This runtime omits Tokio's I/O and time drivers for Miri compatibility.
+    // It is only for runtime-context construction and in-process fake requests.
     fn run_tokio(future: impl Future<Output = ()>) {
         let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
         runtime.block_on(future);
@@ -602,10 +605,16 @@ mod tests {
     fn tokio_client_works_after_relocation() {
         run_tokio(async {
             let clock = Clock::new_tokio();
+            let pipeline_factory_calls = Arc::new(AtomicUsize::new(0));
 
             let mut client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop()))
-                .custom_pipeline(|_root, _ctx| {
-                    FakeHandler::from_fn(|_request| HttpResponseBuilder::new_fake().status(StatusCode::OK).build())
+                .custom_pipeline({
+                    let pipeline_factory_calls = Arc::clone(&pipeline_factory_calls);
+                    move |_root, _ctx| {
+                        // This same-thread smoke check orders no other state through the counter.
+                        pipeline_factory_calls.fetch_add(1, Ordering::Relaxed);
+                        FakeHandler::from_fn(|_request| HttpResponseBuilder::new_fake().status(StatusCode::OK).build())
+                    }
                 })
                 .build();
 
@@ -619,6 +628,9 @@ mod tests {
             // Send a request after relocation.
             let response = client.get("https://example.com/after-relocation").fetch().await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
+            // Relocation and both requests complete on this thread, so a relaxed read
+            // observes the factory invocation without stronger synchronization.
+            assert_eq!(pipeline_factory_calls.load(Ordering::Relaxed), 1);
         });
     }
 

@@ -207,7 +207,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     #[cfg_attr(
         miri,
-        ignore = "native symbol APIs resolve addresses from the producing executable; native and cargo careful retain symbol lookup coverage"
+        ignore = "requires native backtrace symbol lookup for the current executable, which Miri does not support; native and cargo careful retain symbol lookup coverage"
     )]
     #[test]
     #[expect(clippy::allow_attributes, reason = "the cast lint does not fire on every supported toolchain")]

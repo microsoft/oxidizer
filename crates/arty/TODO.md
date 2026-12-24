@@ -5,8 +5,8 @@ The `many_cpus` fake platform in `folo-rs/folo` retains the
 `packages/many_cpus_impl/src/fake/platform.rs` in
 `FakePlatform::pin_current_thread_to`.
 It does not remove an exited thread.
-This retention prevents safe process-wide caching of a fake hardware
-value in Arty.
+A process-wide fake hardware cache would retain pinning records for exited
+workers and accumulate entries as runtimes start and stop.
 Arty uses the process-wide `SystemHardware::current()` cache in production
 and Miri.
 Explicit fake processor sets remain in placement and topology tests.

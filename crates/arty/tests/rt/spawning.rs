@@ -14,7 +14,6 @@ use std::thread;
 use arty::core::{Thread, ThreadAware};
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Scheduler;
-use many_cpus::SystemHardware;
 use testing::YieldFuture;
 
 use crate::support::JoinHandleExt as _;
@@ -161,16 +160,8 @@ fn relocating_factories_remain_deferred_and_preserve_future_borrows() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "processor-affinity queries require native OS integration; native platform tests and cargo careful cover worker pinning"
-)]
-fn test_worker_affinity() {
-    if SystemHardware::current().processors().len() < 6 {
-        eprintln!("requires six processors; two-worker affinity is covered by runtime_contracts");
-        return;
-    }
-    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(6)).build().unwrap();
+fn scheduler_routes_unbound_and_bound_submissions_to_workers() {
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
     let (thread1, scheduler1) = runtime
         .scheduler()
         .spawn_anywhere((), |cx, ()| async move { (thread::current().id(), cx.scheduler().clone()) })

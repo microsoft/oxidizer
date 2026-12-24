@@ -327,6 +327,7 @@ fn apply_http_version_preference(hyper_builder: &mut legacy::Builder, versions: 
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use bytes::Bytes;
@@ -731,6 +732,12 @@ mod tests {
         assert_eq!(builder.options.supported_http_versions, [Version::HTTP_11, Version::HTTP_2]);
     }
 
+    #[test]
+    fn builder_debug_formats_without_panicking() {
+        let builder = make_builder();
+        _ = format!("{builder:?}");
+    }
+
     fn http_and_https_options() -> TransportOptions {
         let mut options = TransportOptions::default();
         options.request_filter = RequestFilter::HttpAndHttps;
@@ -854,9 +861,7 @@ mod tests {
                     event
                         .dimensions()
                         .into_iter()
-                        .filter(|(key, _)| {
-                            ["fetch.runtime", "fetch.transport", "fetch.io", "http.client.name"].contains(&key.as_str())
-                        })
+                        .filter(|(key, _)| ["fetch.runtime", "fetch.transport", "fetch.io", "http.client.name"].contains(&key.as_str()))
                         .collect::<Vec<_>>()
                 })
                 .collect();
@@ -970,9 +975,6 @@ mod tests {
     #[test]
     fn spawner_executor_runs_future() {
         crate::testing::run_async(async {
-            use std::sync::Arc;
-            use std::sync::atomic::{AtomicBool, Ordering};
-
             let executor = SpawnerExecutor(Spawner::new_tokio(None));
             let fired = Arc::new(AtomicBool::new(false));
             let fired_clone = Arc::clone(&fired);

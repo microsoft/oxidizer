@@ -31,9 +31,10 @@ fn record() -> RecordingGuard {
             .general_events(Policy::enabled())
             .event_capacity_per_thread(EventBufferCapacity::new(if cfg!(miri) { 64 } else { 1024 })),
     );
-    let _ = seismograph::snapshot(
+    _ = seismograph::snapshot(
         seismograph::snapshot::SnapshotOptions::default().event_buffers(seismograph::snapshot::EventBufferDisposition::Release),
-    );
+    )
+    .expect("releasing recorder event buffers before a test must succeed");
     guard
 }
 

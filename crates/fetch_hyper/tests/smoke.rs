@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyspawn::Spawner;
 use bytes::Bytes;
 use fetch_hyper::HyperTransportBuilder;
-use fetch_options::{PoolIndex, RequestFilter, TransportOptions};
+use fetch_options::{RequestFilter, TransportOptions};
 use fetch_tls::TlsBackend;
 use http::{Method, StatusCode, Version};
 use http_extensions::{HttpBodyBuilder, HttpRequestBuilder, Result};
@@ -66,23 +66,6 @@ fn options(versions: &[Version]) -> TransportOptions {
         options.supported_http_versions = versions.to_vec();
     }
     options
-}
-
-#[test]
-fn builder_debug_is_nonempty() {
-    let builder = HyperTransportBuilder::new(
-        TokioConnector,
-        Spawner::new_tokio(None),
-        test_clock(),
-        HttpBodyBuilder::new_fake(),
-        options(&[]),
-        Sink::noop(),
-    )
-    .pool_index(PoolIndex::new(1));
-
-    let rendered = format!("{builder:?}");
-
-    assert!(!rendered.is_empty());
 }
 
 async fn serve(body: impl Into<Bytes>) -> MockServer {

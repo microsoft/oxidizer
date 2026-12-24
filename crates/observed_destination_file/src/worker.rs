@@ -1038,6 +1038,8 @@ mod tests {
         let mut log = queued_log("buffered record");
         log.record.set_timestamp(SystemTime::UNIX_EPOCH);
         let mut expected_output = None;
+        // The formatted record and reduced Miri workload spill the small buffer
+        // before flush while still fitting in the whole-workload buffer.
         // Contrast bypass, small batches, and a buffer that holds the entire workload.
         for buffer_size in [0, 64, DEFAULT_BUFFER_SIZE] {
             let record_count = if cfg!(miri) { 4 } else { 1024 };
@@ -1303,7 +1305,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "pure safe bounded-batch backlog drain formatting loop is covered natively; other Miri tests exercise worker batching and flushing"
+        ignore = "formats a full production-size SDK backlog to verify due-flush ordering in serve; native and cargo careful cover it while Miri checks the drain limit with a small batch"
     )]
     fn ready_backlog_is_written_in_bounded_batches_without_waiting() {
         let control = tick::ClockControl::new();

@@ -250,7 +250,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover verifier callbacks"
+        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; non-Miri rustls tests cover verifier callbacks"
     )]
     fn server_certificate_verifier_factory_receives_provider() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -297,7 +297,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover client configuration"
+        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; non-Miri rustls tests cover client configuration"
     )]
     fn build_produces_client_config_without_identity() {
         let _config = TlsOptions::builder_rustls()
@@ -321,7 +321,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover ALPN mapping"
+        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; non-Miri rustls tests cover ALPN mapping"
     )]
     fn build_sets_alpn_from_supported_versions() {
         let rustls_backend = RustlsOptions {
@@ -345,7 +345,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover invalid identities"
+        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; non-Miri rustls tests cover invalid identities"
     )]
     fn build_returns_error_on_invalid_client_identity() {
         let identity = ClientIdentity::from_der(vec![vec![0x30u8, 0x00]], vec![0x30u8, 0x00]);
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover verifier fallback"
+        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; non-Miri rustls tests cover verifier fallback"
     )]
     fn build_falls_back_to_default_verifier() {
         RustlsOptions::new()
@@ -408,7 +408,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover builder provider forwarding"
+        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; non-Miri rustls tests cover successful construction with a configured crypto provider"
     )]
     fn build_uses_builder_crypto_provider_without_defaults() {
         let rustls_backend = RustlsOptions {
@@ -427,7 +427,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "rustls client configuration invokes aws-lc-rs crypto FFI; native TLS tests cover owned preconfiguration"
+        ignore = "rustls client configuration invokes aws-lc-rs crypto FFI; non-Miri rustls tests cover owned preconfiguration"
     )]
     fn tls_options_from_client_config_wraps_as_preconfigured() {
         let config = rustls::ClientConfig::builder_with_provider(provider())
@@ -443,7 +443,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "rustls client configuration invokes aws-lc-rs crypto FFI; native TLS tests cover shared preconfiguration"
+        ignore = "rustls client configuration invokes aws-lc-rs crypto FFI; non-Miri rustls tests cover shared preconfiguration"
     )]
     fn tls_options_from_arc_client_config_wraps_as_preconfigured() {
         let config = Arc::new(
@@ -468,7 +468,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover client-auth resolution"
+        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; non-Miri rustls tests cover client-auth resolution"
     )]
     fn build_uses_resolver_for_client_auth() {
         let rustls_backend = RustlsOptions {
@@ -487,7 +487,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover resolver precedence"
+        ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; non-Miri rustls tests cover resolver precedence"
     )]
     fn build_resolver_takes_precedence_over_identity() {
         // The identity bytes are invalid. The build succeeds only when the

@@ -28,7 +28,7 @@ fn cache_builder_with_storage() {
 
 #[test]
 fn mock_cache_with_storage() {
-    futures::executor::block_on(async {
+    block_on(async {
         let clock = Clock::new_frozen();
         let mock = MockCache::<String, i32>::new();
         let cache = Cache::builder(clock).storage(mock.clone()).build();

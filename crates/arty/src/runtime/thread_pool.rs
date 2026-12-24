@@ -337,12 +337,12 @@ pub(crate) enum AsyncWorkers {
     PerProcessor,
 }
 
-/// Process-wide singleton placements for the immutable system hardware view.
-static SYSTEM_SINGLETON_PLACEMENTS: OnceLock<Vec<ProcessorSet>> = OnceLock::new();
-
 impl AsyncWorkers {
     /// Returns one process-wide placement for each worker.
     fn system_placements(self) -> Vec<ProcessorSet> {
+        /// Process-wide singleton placements for the immutable system hardware view.
+        static SYSTEM_SINGLETON_PLACEMENTS: OnceLock<Vec<ProcessorSet>> = OnceLock::new();
+
         // #[gamma::skip(cond.always_false, reason = "placements_from also returns an empty vector for zero workers; this branch only avoids topology lookup and caching.")]
         if self == Self::Count(0) {
             return Vec::new();
@@ -399,6 +399,9 @@ fn select_stack_size(configured: NonZeroUsize, environment: impl FnOnce(&str) ->
 }
 
 pub(crate) fn available_processors() -> ProcessorSet {
+    // Production and Miri use the current hardware view because the `many_cpus`
+    // fake retains exited worker thread IDs, so a process-wide fake cache would
+    // accumulate pinning records across runtimes (`crates/arty/TODO.md`).
     SystemHardware::current().processors()
 }
 

@@ -109,9 +109,11 @@ where
 #[cfg(test)]
 mod tests {
     use cachet_tier::MockCache;
+    use futures::executor::block_on;
 
     use super::*;
-    use crate::{TransformCodec, TransformEncoder, infallible_owned};
+    use crate::{TransformCodec, TransformEncoder, infallible, infallible_owned};
+
     #[test]
     fn private_transform_adapter_debug_names_every_type_and_inner_tier() {
         let adapter = TransformAdapter::from_boxed(
@@ -150,9 +152,7 @@ mod tests {
 
     #[test]
     fn len_delegates_to_inner() {
-        futures::executor::block_on(async {
-            use crate::infallible;
-
+        block_on(async {
             let data = vec![(1, CacheEntry::new(10)), (2, CacheEntry::new(20))];
             let inner = MockCache::with_data(data.into_iter().collect());
             let adapter = TransformAdapter::from_boxed(
@@ -160,7 +160,7 @@ mod tests {
                 Box::new(TransformEncoder::new(|k: &String| k.parse::<i32>())),
                 Box::new(TransformCodec::new(infallible(|v: &i32| *v), infallible_owned(|v: i32| v))),
             );
-            assert_eq!(adapter.len().await.expect("MockCache::len returns Ok"), 2);
+            assert_eq!(adapter.len().await.unwrap(), 2);
         });
     }
 }

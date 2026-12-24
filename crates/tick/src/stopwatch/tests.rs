@@ -35,10 +35,6 @@ fn coarse_stopwatch_tracks_running_state() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "coarse stopwatch restart depends on real-time Instant::now() or OS clock advancement"
-)]
 fn coarse_start_and_restart_preserve_lifecycle_invariants() {
     // The sentinel is far beyond any plausible system uptime on direct-duration
     // Windows/Linux backends, but is small enough to add to Instant::now() without
