@@ -32,7 +32,6 @@ use crate::{HttpClient, HttpClientBuilder};
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Test-only connector recorder and forwarding traits.
-#[path = "tokio_connector_calls.rs"]
 mod connector_calls;
 #[cfg(test)]
 use connector_calls::HttpConnector;
@@ -376,9 +375,10 @@ mod tests {
     #[cfg_attr(miri, ignore = "real loopback TCP sockets require unsupported OS access under Miri")]
     async fn connected_socket_preserves_nodelay_and_accepts_all_options() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
 
-        for nodelay in [false, true] {
+        for (scheme, nodelay) in [("http", false), ("https", true)] {
+            let endpoint = format!("{scheme}://{address}");
             let options = SocketOptions::default()
                 .receive_buffer_size(64 * 1024)
                 .send_buffer_size(64 * 1024)

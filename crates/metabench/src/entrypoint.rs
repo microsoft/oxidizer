@@ -91,10 +91,6 @@ macro_rules! __metabench_main {
             pub(super) fn run_probe() -> Result<(), String> {
                 $crate::__private::run_probe_groups($probes, __run_setup, __run_teardown)
             }
-
-            pub(super) fn __run_probe_with(arguments: &[::std::string::String]) -> Result<(), String> {
-                $crate::__private::run_probe_groups_with($probes, __run_setup, __run_teardown, arguments)
-            }
         }
 
         pub(crate) fn main() {
@@ -111,16 +107,6 @@ macro_rules! __metabench_main {
                 eprintln!("metabench: {error}");
                 ::std::process::exit(2);
             }
-        }
-
-        #[doc(hidden)]
-        pub(crate) fn __metabench_run_probe() -> Result<(), String> {
-            __metabench_gungraun::run_probe()
-        }
-
-        #[doc(hidden)]
-        pub(crate) fn __metabench_run_probe_with(arguments: &[::std::string::String]) -> Result<(), String> {
-            __metabench_gungraun::__run_probe_with(arguments)
         }
     };
     (@allocator) => {

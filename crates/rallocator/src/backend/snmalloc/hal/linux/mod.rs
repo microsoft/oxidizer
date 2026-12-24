@@ -152,14 +152,13 @@ fn check_wait_error(error: Option<i32>) {
 
 /// Runs the fatal-path fixture for an unexpected futex wake error.
 #[cfg(test)]
-pub(crate) fn fatal_unexpected_wake_error() -> ! {
+pub(crate) fn fatal_unexpected_wake_error() {
     wake_one(std::ptr::without_provenance(1));
-    std::process::exit(3)
 }
 
 /// Runs the fatal-path fixture for an unexpected futex wait error.
 #[cfg(test)]
-pub(crate) fn fatal_unexpected_wait_error() -> ! {
+pub(crate) fn fatal_unexpected_wait_error() {
     // SAFETY: The kernel rejects the null futex address; no Rust reference or
     // memory access is formed from that address.
     let result = unsafe {
@@ -171,8 +170,10 @@ pub(crate) fn fatal_unexpected_wait_error() -> ! {
             std::ptr::null::<libc::timespec>(),
         )
     };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    assert_eq!(result, -1);
+    assert_eq!(error, Some(libc::EFAULT));
     check_wait_result(result);
-    std::process::exit(3)
 }
 
 #[cfg(test)]

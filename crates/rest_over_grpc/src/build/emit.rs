@@ -57,6 +57,7 @@ mod tests {
     use routerama::HttpMethod;
 
     use super::*;
+    use crate::build::Binding;
 
     fn rules(specs: &[(&str, HttpMethod, &str)]) -> Vec<HttpRule> {
         specs
@@ -130,7 +131,7 @@ mod tests {
         let rule = rules(&[("GetShelf", HttpMethod::GET, "/v1/shelves/{shelf}")])
             .pop()
             .expect("one rule was requested")
-            .add_binding(crate::build::Binding::new(
+            .add_binding(Binding::new(
                 HttpMethod::GET,
                 PathTemplate::parse("/v1/libraries/{shelf}", Grammar::default()).expect("valid"),
             ));

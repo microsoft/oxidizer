@@ -75,6 +75,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 [dev-dependencies]
 bolero = { workspace = true, features = ["std"] }
 
+# These targets own `main` and dispatch between parent assertions and generated worker child roles.
 [[test]]
 name = "metabench_probe_protocol"
 path = "tests/probe_protocol.rs"

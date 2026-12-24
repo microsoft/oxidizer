@@ -2818,11 +2818,13 @@ mod tests {
     }
 
     #[test]
-    fn report_publication_is_atomic_and_marks_incomplete_pairs() {
+    fn report_publication_writes_both_reports_without_leaving_a_marker() {
         let json = Path::new("report.json");
         let markdown = Path::new("report.md");
-        let (_, files) = with_in_memory_report_files(BTreeMap::new(), || {
-            report("bench", 1.0, MetricDirection::LowerIsBetter).write_reports(Some(json), Some(markdown))
+        let ((), files) = with_in_memory_report_files(BTreeMap::new(), || {
+            report("bench", 1.0, MetricDirection::LowerIsBetter)
+                .write_reports(Some(json), Some(markdown))
+                .unwrap();
         });
         assert!(files.contains_key(json));
         assert!(
@@ -2834,18 +2836,45 @@ mod tests {
     }
 
     #[test]
-    fn report_size_limit_is_checked_before_deserialization() {
+    fn report_reader_errors_map_to_report_format_with_path_and_message() {
+        let path = Path::new("large.json");
         let error = BenchmarkReport::read_json_with(
-            Path::new("large.json"),
+            path,
             |_| false,
-            |path, limit, format| {
+            |actual_path, limit, format| {
                 Err(Error::ArtifactFormat {
-                    path: path.to_owned(),
+                    path: actual_path.to_owned(),
                     message: format!("{format} file exceeds the {limit}-byte limit"),
                 })
             },
         );
-        assert!(matches!(error, Err(Error::ReportFormat { .. })));
+        assert!(matches!(
+            error,
+            Err(Error::ReportFormat {
+                path: failed_path,
+                message
+            }) if failed_path == path && message == format!("JSON file exceeds the {MAX_REPORT_JSON_BYTES}-byte limit")
+        ));
+    }
+
+    #[test]
+    fn native_report_publication_retains_failed_markers_and_removes_successful_markers() {
+        let directory = tempfile::tempdir().unwrap();
+        let json = directory.path().join("report.json");
+        let markdown = directory.path().join("report.md");
+        let marker = incomplete_marker(&json);
+        fs::create_dir(&json).unwrap();
+
+        let report = report("bench", 1.0, MetricDirection::LowerIsBetter);
+        assert!(report.write_reports(Some(&json), Some(&markdown)).is_err());
+        assert!(marker.is_file());
+
+        fs::remove_dir(&json).unwrap();
+        report.write_reports(Some(&json), Some(&markdown)).unwrap();
+        assert!(json.is_file());
+        assert!(markdown.is_file());
+        assert!(!marker.exists());
+        BenchmarkReport::read_json(&json).unwrap();
     }
 
     #[test]

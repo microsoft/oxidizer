@@ -5,15 +5,17 @@
 
 #![allow(clippy::unwrap_used, reason = "test fixtures must fail immediately")]
 
+use std::fs::{read_to_string, write};
 use std::path::PathBuf;
 
+use protox::Compiler;
 use rest_over_grpc::build::{DescriptorOptions, Generator, OpenApiInfo, ServiceDefinition};
 
 fn compile(source: &str) -> Vec<u8> {
     let fixture = tempfile::tempdir().unwrap();
-    std::fs::write(fixture.path().join("test.proto"), source).unwrap();
+    write(fixture.path().join("test.proto"), source).unwrap();
     let annotations = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("proto");
-    let mut compiler = protox::Compiler::new([fixture.path(), annotations.as_path()]).unwrap();
+    let mut compiler = Compiler::new([fixture.path(), annotations.as_path()]).unwrap();
     compiler.include_imports(true);
     compiler.include_source_info(true);
     compiler.open_file("test.proto").unwrap();
@@ -53,7 +55,7 @@ fn write_merges_openapi_specs_for_services_sharing_a_module() {
 
     generator.write(output.path()).unwrap();
 
-    let spec = std::fs::read_to_string(output.path().join("multi.openapi.json")).unwrap();
-    assert!(spec.contains("/v1/alpha/{a}"), "alpha path merged: {spec}");
-    assert!(spec.contains("/v1/beta/{b}"), "beta path merged: {spec}");
+    let spec: serde_json::Value = serde_json::from_str(&read_to_string(output.path().join("multi.openapi.json")).unwrap()).unwrap();
+    assert!(spec["paths"]["/v1/alpha/{a}"]["get"].is_object());
+    assert!(spec["paths"]["/v1/beta/{b}"]["get"].is_object());
 }

@@ -1456,10 +1456,10 @@ mod tests {
     #[test]
     fn connected_connection_reports_the_seismograph_crate_version_before_capture() {
         let descriptor = test_descriptor();
-        let (mut client, server) = connected_pair();
+        let (io, _control, mut client, server) = controlled_connected_pair();
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let worker_descriptor = descriptor.clone();
-        let worker = thread::spawn(move || handle_client(&MonitorIo::new_mocked().0, server, &worker_descriptor, &AtomicBool::new(false)));
+        let worker = thread::spawn(move || handle_client(&io, server, &worker_descriptor, &AtomicBool::new(false)));
         seismograph_protocol::write_request(&mut client, 1, &Request::Hello).unwrap();
         assert!(matches!(
             seismograph_protocol::read_response(&mut client).unwrap(),
@@ -1901,16 +1901,10 @@ mod tests {
 
         assert_eq!(writer.apply_remaining_timeout().unwrap_err().kind(), io::ErrorKind::TimedOut);
 
-        let (client, mut server) = connected_pair();
+        let (io, _control, client, mut server) = controlled_connected_pair();
         drop(client);
         assert!(matches!(
-            read_request_with_timeout(
-                &MonitorIo::new_mocked().0,
-                &mut server,
-                &AtomicBool::new(false),
-                Duration::from_secs(1),
-                ReadTimeout::Idle
-            ),
+            read_request_with_timeout(&io, &mut server, &AtomicBool::new(false), Duration::from_secs(1), ReadTimeout::Idle),
             Err(ClientError::Disconnected)
         ));
 
@@ -1930,22 +1924,15 @@ mod tests {
         });
         assert!(matches!(result, Err(ClientError::IdleTimedOut)));
 
-        let (client, mut server) = connected_pair();
+        let (io, _control, client, mut server) = controlled_connected_pair();
         server.close().unwrap();
         drop(client);
         assert!(matches!(
-            read_request_with_timeout(
-                &MonitorIo::new_mocked().0,
-                &mut server,
-                &AtomicBool::new(true),
-                Duration::from_secs(1),
-                ReadTimeout::Idle
-            ),
+            read_request_with_timeout(&io, &mut server, &AtomicBool::new(true), Duration::from_secs(1), ReadTimeout::Idle),
             Err(ClientError::Stopped | ClientError::Disconnected)
         ));
     }
 
-    #[cfg_attr(miri, ignore = "requires native local IPC; native and careful suites cover response deadlines")]
     #[test]
     fn response_flush_respects_the_absolute_deadline() {
         let (io, _control, _client, mut server) = controlled_connected_pair();
@@ -2128,7 +2115,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn active_client_limit_rejects_excess_connections() {
         let clients = Arc::new(ActiveClients::new());
         let mut registrations = Vec::new();

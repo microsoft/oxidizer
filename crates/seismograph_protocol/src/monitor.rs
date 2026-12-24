@@ -370,10 +370,9 @@ mod tests {
         assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(source.to_string(), "scripted post-open failure");
         assert_eq!(read_descriptor_bytes(&[17, 23][..], path).unwrap(), [17, 23]);
-        let oversized = vec![7; MAX_DESCRIPTOR_BYTES + 2];
-        let mut reader = io::Cursor::new(oversized);
+        let mut reader = io::repeat(7).take(u64::try_from(MAX_DESCRIPTOR_BYTES + 2).unwrap());
         assert!(matches!(read_descriptor_bytes(&mut reader, path), Err(Error::MessageTooLarge)));
-        assert_eq!(reader.position(), u64::try_from(MAX_DESCRIPTOR_BYTES + 1).unwrap());
+        assert_eq!(reader.limit(), 1);
     }
     #[test]
     fn descriptor_decode_rejects_empty_instance_and_wrong_endpoint_independently() {

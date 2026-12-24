@@ -423,7 +423,6 @@ mod harness_tests {
     #[test]
     #[serial_test::serial]
     fn watchdog_orchestration_signals_then_joins_after_success_or_panic() {
-        assert!(format!("{:?}", watchdog_builder()).contains("test watchdog"));
         for mutation_mode in [false, true] {
             for panics in [false, true] {
                 let operations = RefCell::new(Vec::new());

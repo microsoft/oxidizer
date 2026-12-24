@@ -20,18 +20,13 @@ impl From<Bytes> for BytesView {
     ///
     /// This operation is always zero-copy, though does cost a small dynamic allocation.
     fn from(value: Bytes) -> Self {
-        // #[gamma::skip(expr.decrement, reason = "internal block-size cap of BlockSize::MAX - 1 produces an observably identical result; exercising > BlockSize::MAX requires >4 GiB allocation")]
-        from_bytes_with_max_block_size(value, BlockSize::MAX as usize)
+        // #[gamma::skip(expr.decrement, reason = "distinguishing BlockSize::MAX from BlockSize::MAX - 1 requires a 4 GiB allocation, while bounded tests verify splitting and boundary behavior")]
+        from_bytes_with_max_block_size(value, NonZero::<BlockSize>::MAX)
     }
 }
 
 /// Converts `Bytes` through the production path with a controlled block limit.
-fn from_bytes_with_max_block_size(value: Bytes, max_block_size: usize) -> BytesView {
-    debug_assert!(
-        max_block_size <= BlockSize::MAX as usize,
-        "max_block_size must not exceed BlockSize::MAX"
-    );
-
+fn from_bytes_with_max_block_size(value: Bytes, max_block_size: NonZero<BlockSize>) -> BytesView {
     // A Bytes instance may contain any number of bytes, same as a BytesView. However, each
     // block of memory inside BytesView is limited to BlockSize::MAX, which is a smaller size.
     // Therefore, we may need to chop up the Bytes into smaller slices, so each slice fits in
@@ -173,11 +168,11 @@ const BLOCK_REF_FNS: BlockRefVTable<BytesBlock> = BlockRefVTable::from_trait();
 /// Returns pieces of a `Bytes` no greater than `BlockSize::MAX` in length.
 struct BytesBlockIterator {
     remaining: Bytes,
-    max_block_size: usize,
+    max_block_size: NonZero<BlockSize>,
 }
 
 impl BytesBlockIterator {
-    const fn new(bytes: Bytes, max_block_size: usize) -> Self {
+    const fn new(bytes: Bytes, max_block_size: NonZero<BlockSize>) -> Self {
         Self {
             remaining: bytes,
             max_block_size,
@@ -207,8 +202,8 @@ impl Iterator for BytesBlockIterator {
     }
 }
 
-fn bytes_block_count(remaining: usize, max_block_size: usize) -> usize {
-    remaining.div_ceil(max_block_size)
+fn bytes_block_count(remaining: usize, max_block_size: NonZero<BlockSize>) -> usize {
+    remaining.div_ceil(max_block_size.get() as usize)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -219,9 +214,10 @@ mod tests {
     #[test]
     fn bytes_block_count_is_exact_at_the_maximum_block_boundary() {
         let maximum = BlockSize::MAX as usize;
-        assert_eq!(bytes_block_count(0, maximum), 0);
-        assert_eq!(bytes_block_count(maximum - 1, maximum), 1);
-        assert_eq!(bytes_block_count(maximum, maximum), 1);
+        let max_cap = NonZero::<BlockSize>::MAX;
+        assert_eq!(bytes_block_count(0, max_cap), 0);
+        assert_eq!(bytes_block_count(maximum - 1, max_cap), 1);
+        assert_eq!(bytes_block_count(maximum, max_cap), 1);
         for (bytes, expected) in [
             maximum.checked_add(1).map(|bytes| (bytes, 2)),
             maximum.checked_mul(2).map(|bytes| (bytes, 2)),
@@ -233,7 +229,7 @@ mod tests {
         .into_iter()
         .flatten()
         {
-            assert_eq!(bytes_block_count(bytes, maximum), expected);
+            assert_eq!(bytes_block_count(bytes, max_cap), expected);
         }
     }
 
@@ -249,7 +245,7 @@ mod tests {
         // SAFETY: The original dynamic reference still owns the state.
         assert_eq!(unsafe { state.as_ref() }.ref_count.load(atomic::Ordering::Relaxed), 1);
         <BytesBlock as BlockRefDynamic>::drop(state);
-        let mut iterator = BytesBlockIterator::new(Bytes::from_static(b"abc"), BlockSize::MAX as usize);
+        let mut iterator = BytesBlockIterator::new(Bytes::from_static(b"abc"), NonZero::<BlockSize>::MAX);
         assert_eq!(iterator.size_hint(), (1, Some(1)));
         assert_eq!(iterator.next().unwrap().as_ref(), b"abc");
         assert_eq!(iterator.size_hint(), (0, Some(0)));
@@ -259,7 +255,7 @@ mod tests {
 
     #[test]
     fn bytes_conversion_preserves_order_across_small_blocks() {
-        let view = from_bytes_with_max_block_size(Bytes::from_static(b"abcdefghij"), 3);
+        let view = from_bytes_with_max_block_size(Bytes::from_static(b"abcdefghij"), NonZero::new(3).unwrap());
         let lengths: Vec<_> = view.slices().map(|(slice, _)| slice.len()).collect();
         let reconstructed: Vec<_> = view.slices().flat_map(|(slice, _)| slice.iter()).copied().collect();
 

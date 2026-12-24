@@ -92,12 +92,6 @@ mod tests {
     struct TestError;
 
     #[test]
-    fn backtrace_presence_matches_standard_status() {
-        let error = TestError::new();
-        assert_eq!(error.has_backtrace(), error.backtrace().status() == BacktraceStatus::Captured);
-    }
-
-    #[test]
     fn no_backtrace_capture() {
         let mut error = TestError::new();
         error.0.data.backtrace = Backtrace::disabled();

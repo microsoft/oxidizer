@@ -290,16 +290,6 @@ fn expand_target(target: Target, metabench: &TokenStream2) -> TokenStream2 {
         pub(crate) fn main() {
             #target_module::run();
         }
-
-        #[doc(hidden)]
-        pub(crate) fn __metabench_run_probe() -> ::std::result::Result<(), ::std::string::String> {
-            #target_module::__metabench_run_probe()
-        }
-
-        #[doc(hidden)]
-        pub(crate) fn __metabench_run_probe_with(arguments: &[::std::string::String]) -> ::std::result::Result<(), ::std::string::String> {
-            #target_module::__metabench_run_probe_with(arguments)
-        }
     }
 }
 
@@ -537,7 +527,7 @@ mod tests {
 
     #[test]
     fn former_ui_failures_report_contractual_diagnostics() {
-        // These direct parser assertions intentionally preserve the diagnostics
+        // These macro-entry assertions intentionally preserve the diagnostics
         // that the removed consumer-side Cargo harness checked.
         for (input, expected) in [
             (
@@ -619,7 +609,7 @@ mod tests {
                 "unsupported group option",
             ),
         ] {
-            let error = syn::parse2::<Target>(input).err().unwrap().to_string();
+            let error = main_with_resolver(input, || Ok(quote!(::metabench))).unwrap_err().to_string();
             assert!(error.contains(expected), "expected diagnostic fragment {expected:?}, got {error:?}");
         }
     }

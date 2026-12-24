@@ -5,7 +5,10 @@
 //!
 //! These snapshots intentionally pin the implementation details of generated
 //! code. They make unexpected token-stream changes visible without exposing
-//! those implementation choices through public behavior tests.
+//! those implementation choices through public behavior tests. Fixtures in
+//! `tests/snapshots/` are embedded at build time and are never rewritten by
+//! tests. After an intentional expansion change, edit the expected output below
+//! the YAML front matter and rerun `expansion_snapshots`.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -26,38 +29,7 @@ fn pretty_uri_param(input: TokenStream) -> String {
     prettyplease::unparse(&syn::parse_file(&output.to_string()).expect("macro output must be valid Rust syntax"))
 }
 
-#[expect(clippy::panic, reason = "a missing snapshot mapping identifies an invalid test fixture name")]
-fn assert_snapshot(name: &str, actual: &str) {
-    let expected = match name {
-        "templated_uri_impl" => include_str!("snapshots/expansion_snapshots__templated_uri_impl.snap"),
-        "templated_unredacted_uri_impl" => include_str!("snapshots/expansion_snapshots__templated_unredacted_uri_impl.snap"),
-        "field_level_unredacted" => include_str!("snapshots/expansion_snapshots__field_level_unredacted.snap"),
-        "query_param_is_kv_expansion" => include_str!("snapshots/expansion_snapshots__query_param_is_kv_expansion.snap"),
-        "optional_field_codegen" => include_str!("snapshots/expansion_snapshots__optional_field_codegen.snap"),
-        "optional_field_with_unredacted_codegen" => {
-            include_str!("snapshots/expansion_snapshots__optional_field_with_unredacted_codegen.snap")
-        }
-        "optional_reference_field_codegen" => include_str!("snapshots/expansion_snapshots__optional_reference_field_codegen.snap"),
-        "insufficient_template_impl" => include_str!("snapshots/expansion_snapshots__insufficient_template_impl.snap"),
-        "enum_struct_item_error" => include_str!("snapshots/expansion_snapshots__enum_struct_item_error.snap"),
-        "enum_single_item_only_error" => include_str!("snapshots/expansion_snapshots__enum_single_item_only_error.snap"),
-        "template_enum_impl" => include_str!("snapshots/expansion_snapshots__template_enum_impl.snap"),
-        "raw_impl" => include_str!("snapshots/expansion_snapshots__raw_impl.snap"),
-        "raw_with_custom_type" => include_str!("snapshots/expansion_snapshots__raw_with_custom_type.snap"),
-        "raw_named_fields_error" => include_str!("snapshots/expansion_snapshots__raw_named_fields_error.snap"),
-        "raw_multiple_fields_error" => include_str!("snapshots/expansion_snapshots__raw_multiple_fields_error.snap"),
-        "raw_enum_error" => include_str!("snapshots/expansion_snapshots__raw_enum_error.snap"),
-        "raw_union_error" => include_str!("snapshots/expansion_snapshots__raw_union_error.snap"),
-        "uri_param_impl" => include_str!("snapshots/expansion_snapshots__uri_param_impl.snap"),
-        "uri_param_named_fields_error" => include_str!("snapshots/expansion_snapshots__uri_param_named_fields_error.snap"),
-        "uri_param_enum_error" => include_str!("snapshots/expansion_snapshots__uri_param_enum_error.snap"),
-        "uri_param_union_error" => include_str!("snapshots/expansion_snapshots__uri_param_union_error.snap"),
-        "uri_param_multiple_fields_error" => include_str!("snapshots/expansion_snapshots__uri_param_multiple_fields_error.snap"),
-        "uri_param_zero_fields_error" => include_str!("snapshots/expansion_snapshots__uri_param_zero_fields_error.snap"),
-        "union_not_supported_error" => include_str!("snapshots/expansion_snapshots__union_not_supported_error.snap"),
-        "generic_struct_rejected" => include_str!("snapshots/expansion_snapshots__generic_struct_rejected.snap"),
-        _ => panic!("snapshot fixture is not registered: {name}"),
-    };
+fn assert_snapshot(name: &str, expected: &str, actual: &str) {
     let expected = expected.replace("\r\n", "\n");
     let expected = expected
         .split_once("---\n")
@@ -66,27 +38,52 @@ fn assert_snapshot(name: &str, actual: &str) {
         .split_once("---\n")
         .expect("snapshot frontmatter ends before the expected output")
         .1;
-    assert_eq!(actual.replace("\r\n", "\n"), expected, "snapshot {name}");
+    let actual = actual.replace("\r\n", "\n");
+    if actual != expected {
+        for (index, (expected_line, actual_line)) in expected.lines().zip(actual.lines()).enumerate() {
+            assert_eq!(actual_line, expected_line, "snapshot {name} differs at line {}", index + 1);
+        }
+
+        let expected_lines = expected.lines().count();
+        let actual_lines = actual.lines().count();
+        assert_eq!(
+            actual_lines, expected_lines,
+            "snapshot {name} line count differs (expected {expected_lines}, actual {actual_lines})"
+        );
+        assert_eq!(actual, expected, "snapshot {name} differs");
+    }
 }
 
 macro_rules! assert_paq_snapshot {
     ($name:literal, $attr:tt, $item:item $(,)?) => {{
         let output_pretty = pretty_paq(&quote!$attr, quote! { $item });
-        assert_snapshot($name, &output_pretty);
+        assert_snapshot(
+            $name,
+            include_str!(concat!("snapshots/expansion_snapshots__", $name, ".snap")),
+            &output_pretty,
+        );
     }};
 }
 
 macro_rules! assert_raw_snapshot {
     ($name:literal, $item:item $(,)?) => {{
         let output_pretty = pretty_raw(quote! { $item });
-        assert_snapshot($name, &output_pretty);
+        assert_snapshot(
+            $name,
+            include_str!(concat!("snapshots/expansion_snapshots__", $name, ".snap")),
+            &output_pretty,
+        );
     }};
 }
 
 macro_rules! assert_uri_param_snapshot {
     ($name:literal, $item:item $(,)?) => {{
         let output_pretty = pretty_uri_param(quote! { $item });
-        assert_snapshot($name, &output_pretty);
+        assert_snapshot(
+            $name,
+            include_str!(concat!("snapshots/expansion_snapshots__", $name, ".snap")),
+            &output_pretty,
+        );
     }};
 }
 

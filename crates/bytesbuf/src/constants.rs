@@ -1,6 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use core::num::NonZero;
+
+use crate::mem::BlockSize;
+
 // If a lock is poisoned then safety invariants may have been violated and execution cannot
 // continue because we can no longer uphold our security and privacy guarantees.
 #[cfg(any(test, feature = "std"))]
@@ -33,30 +37,33 @@ pub(crate) const ERR_POISONED_LOCK: &str =
 pub const MAX_INLINE_SPANS: usize = 8;
 
 /// Chooses the next block length without exceeding the configured block limit.
-pub(crate) fn split_block_length(remaining: usize, max_block_size: usize) -> usize {
-    remaining.min(max_block_size)
+pub(crate) fn split_block_length(remaining: usize, max_block_size: NonZero<BlockSize>) -> usize {
+    remaining.min(max_block_size.get() as usize)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    use core::num::NonZero;
+
     use super::split_block_length;
     use crate::mem::BlockSize;
 
     #[test]
     fn split_block_length_handles_synthetic_very_large_lengths() {
         let maximum = BlockSize::MAX as usize;
+        let max_cap = NonZero::<BlockSize>::MAX;
         let cases = [
-            Some(0),
-            Some(maximum - 1),
-            Some(maximum),
-            maximum.checked_add(1),
-            maximum.checked_add(1000),
-            maximum.checked_mul(2),
+            Some((0, 0)),
+            Some((maximum - 1, maximum - 1)),
+            Some((maximum, maximum)),
+            maximum.checked_add(1).map(|input| (input, maximum)),
+            maximum.checked_add(1000).map(|input| (input, maximum)),
+            maximum.checked_mul(2).map(|input| (input, maximum)),
         ];
 
-        for remaining in cases.into_iter().flatten() {
-            assert_eq!(split_block_length(remaining, maximum), remaining.min(maximum));
+        for (remaining, expected) in cases.into_iter().flatten() {
+            assert_eq!(split_block_length(remaining, max_cap), expected);
         }
     }
 }

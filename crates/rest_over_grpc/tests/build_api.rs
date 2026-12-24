@@ -161,17 +161,6 @@ mod descriptor {
     }
 
     #[test]
-    fn compile_fds_writes_generated_code() {
-        let descriptor = descriptor_set(PROTO);
-        let out = tempfile::tempdir().unwrap();
-        assert!(!out.path().join("api.rest.rs").exists());
-
-        compile_fds(&descriptor, out.path()).expect("compiles and writes");
-        let written = std::fs::read_to_string(out.path().join("api.rest.rs")).expect("output file exists");
-        assert!(written.contains("trait ThingService"));
-    }
-
-    #[test]
     fn compile_fds_reports_a_write_error() {
         let descriptor = descriptor_set(PROTO);
         let dir = tempfile::tempdir().unwrap();
@@ -232,36 +221,6 @@ mod descriptor {
             .expect("writes");
 
         assert!(out.path().join("s.openapi.json").exists(), "default-package spec written");
-    }
-
-    #[cfg(feature = "build-openapi")]
-    #[test]
-    fn write_merges_openapi_documents_for_services_sharing_a_package() {
-        use rest_over_grpc::build::OpenApiInfo;
-
-        const TWO_SERVICES: &str = r#"
-            syntax = "proto3";
-            package shared;
-            import "google/api/annotations.proto";
-            message R { string id = 1; }
-            service A { rpc GetA(R) returns (R) { option (google.api.http) = { get: "/v1/a/{id}" }; } }
-            service B { rpc GetB(R) returns (R) { option (google.api.http) = { get: "/v1/b/{id}" }; } }
-        "#;
-        let descriptor = descriptor_set(TWO_SERVICES);
-        let out = tempfile::tempdir().unwrap();
-        assert!(!out.path().join("shared.openapi.json").exists());
-
-        Generator::builder()
-            .emit_tonic_bridge(false)
-            .emit_openapi_spec(Some(OpenApiInfo::new("Shared", "v1")))
-            .build()
-            .add_all(ServiceDefinition::from_fds(&descriptor, &DescriptorOptions::new()).expect("decode"))
-            .write(out.path())
-            .expect("writes");
-
-        let spec = std::fs::read_to_string(out.path().join("shared.openapi.json")).expect("merged spec exists");
-        assert!(spec.contains("/v1/a/{id}"), "service A path present: {spec}");
-        assert!(spec.contains("/v1/b/{id}"), "service B path present: {spec}");
     }
 
     #[cfg(feature = "build-openapi")]

@@ -5,8 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use protox::Error;
 use protox::file::{File, FileResolver, GoogleFileResolver};
+use protox::{Compiler, Error};
 
 /// Resolves test files, checked-in annotation protos, and embedded well-known types.
 struct InMemoryResolver {
@@ -47,7 +47,7 @@ impl FileResolver for InMemoryResolver {
 
 /// Compiles synthetic protobuf files entirely in memory, retaining source information.
 pub(super) fn compile_files(files: &[(&str, &str)]) -> Vec<u8> {
-    let mut compiler = protox::Compiler::with_file_resolver(InMemoryResolver::new(files));
+    let mut compiler = Compiler::with_file_resolver(InMemoryResolver::new(files));
     compiler.include_imports(true);
     compiler.include_source_info(true);
     for (name, _) in files {
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "checks pure-Rust build-time GoogleFileResolver validation without unsafe code; native and cargo careful cover the scenario"
+        ignore = "rest_over_grpc build-time tests are excluded from Miri per docs/runtime-analysis.md and remain covered by native tests and cargo careful"
     )]
     fn resolver_rejects_unknown_imports() {
         let resolver = InMemoryResolver::new(&[]);

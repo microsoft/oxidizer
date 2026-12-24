@@ -142,14 +142,14 @@ impl Body for StreamingBody {
 /// Set it with [`HttpBodyOptions::timeout`].
 /// [`HttpBody::map`] keeps the timeout on the source frames supplied to the mapper.
 ///
-/// The following example writes a downloaded file to disk:
+/// The following example streams a response body into a caller-provided synchronous writer:
 ///
 /// ```
 /// use futures::TryStreamExt; // Provides stream operations.
 /// use http_body_util::BodyExt; // Provides into_data_stream().
 /// use http_extensions::{HttpBody, HttpBodyBuilder, HttpError};
 ///
-/// async fn download_to_file(
+/// async fn download_to_writer(
 ///     body: HttpBody,
 ///     output: &mut impl std::io::Write,
 /// ) -> Result<(), HttpError> {
@@ -169,7 +169,7 @@ impl Body for StreamingBody {
 /// # #[tokio::main]
 /// # async fn main() {
 /// #     let mut output = Vec::new();
-/// #     download_to_file(HttpBodyBuilder::new_fake().text("test"), &mut output).await.unwrap();
+/// #     download_to_writer(HttpBodyBuilder::new_fake().text("test"), &mut output).await.unwrap();
 /// #     assert_eq!(output, b"test");
 /// # }
 /// ```

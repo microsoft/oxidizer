@@ -82,17 +82,12 @@ impl Memory for TransparentMemory {
 }
 
 fn reserve(min_bytes: usize) -> crate::BytesBuf {
-    // #[gamma::skip(expr.decrement, reason = "internal block-size cap of BlockSize::MAX - 1 produces an observably identical result; exercising > BlockSize::MAX requires >4 GiB allocation")]
-    reserve_with_max_block_size(min_bytes, BlockSize::MAX as usize)
+    // #[gamma::skip(expr.decrement, reason = "distinguishing BlockSize::MAX from BlockSize::MAX - 1 requires a 4 GiB allocation, while bounded tests verify splitting and boundary behavior")]
+    reserve_with_max_block_size(min_bytes, NonZero::<BlockSize>::MAX)
 }
 
 /// Runs the reservation path with a controlled block limit for bounded tests.
-fn reserve_with_max_block_size(min_bytes: usize, max_block_size: usize) -> crate::BytesBuf {
-    debug_assert!(
-        max_block_size <= BlockSize::MAX as usize,
-        "max_block_size must not exceed BlockSize::MAX"
-    );
-
+fn reserve_with_max_block_size(min_bytes: usize, max_block_size: NonZero<BlockSize>) -> crate::BytesBuf {
     let Some(min_bytes) = NonZero::new(min_bytes) else {
         return BytesBuf::default();
     };
@@ -115,15 +110,15 @@ fn reserve_with_max_block_size(min_bytes: usize, max_block_size: usize) -> crate
     BytesBuf::from_blocks(blocks)
 }
 
-fn reservation_block_count(bytes: usize, max_block_size: usize) -> usize {
-    bytes.div_ceil(max_block_size)
+fn reservation_block_count(bytes: usize, max_block_size: NonZero<BlockSize>) -> usize {
+    bytes.div_ceil(max_block_size.get() as usize)
 }
 
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the usize never contains a value outside bounds of BlockSize - guarded by min()"
 )]
-fn reservation_block_size(bytes_remaining: usize, max_block_size: usize) -> NonZero<BlockSize> {
+fn reservation_block_size(bytes_remaining: usize, max_block_size: NonZero<BlockSize>) -> NonZero<BlockSize> {
     NonZero::new(crate::constants::split_block_length(bytes_remaining, max_block_size) as BlockSize)
         .expect("ran out of bytes before calculated block count - the math must be wrong")
 }
@@ -131,24 +126,23 @@ fn reservation_block_size(bytes_remaining: usize, max_block_size: usize) -> NonZ
 #[test]
 fn transparent_reservation_plans_keep_exact_block_counts_and_lengths() {
     let maximum = BlockSize::MAX as usize;
+    let max_cap = NonZero::<BlockSize>::MAX;
     let cases = [
         Some((1, 1)),
         Some((maximum - 1, 1)),
         Some((maximum, 1)),
         maximum.checked_add(1).map(|bytes| (bytes, 2)),
         maximum.checked_mul(2).map(|bytes| (bytes, 2)),
-        usize::try_from(5_000_000_000_u64).ok().map(|bytes| {
-            let count = bytes.div_ceil(maximum);
-            (bytes, count)
-        }),
+        // One full BlockSize::MAX block plus a remainder.
+        usize::try_from(5_000_000_000_u64).ok().map(|bytes| (bytes, 2)),
     ];
     for (bytes, expected_count) in cases.into_iter().flatten() {
-        let count = reservation_block_count(bytes, maximum);
+        let count = reservation_block_count(bytes, max_cap);
         assert_eq!(count, expected_count);
         let mut remaining = bytes;
         let mut blocks = Vec::new();
         for _ in 0..count {
-            let size = reservation_block_size(remaining, maximum).get() as usize;
+            let size = reservation_block_size(remaining, max_cap).get() as usize;
             blocks.push(size);
             remaining -= size;
         }
@@ -163,7 +157,7 @@ fn transparent_reservation_plans_keep_exact_block_counts_and_lengths() {
 
 #[test]
 fn transparent_reservation_preserves_contents_across_small_blocks() {
-    let mut buffer = reserve_with_max_block_size(10, 3);
+    let mut buffer = reserve_with_max_block_size(10, NonZero::new(3).unwrap());
     assert_eq!(buffer.capacity(), 10);
     for byte in b"abcdefghij" {
         buffer.put_byte(*byte);

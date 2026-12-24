@@ -40,16 +40,14 @@ fn take_action<F>(action: &mut Option<F>) -> F {
 
 /// Runs the fatal-path fixture for an action that unwinds while holding the combiner.
 #[cfg(test)]
-pub(crate) fn fatal_unwinding_action() -> ! {
+pub(crate) fn fatal_unwinding_action() {
     Combining::new(0).with(|_| panic!("unwind a combining action"));
-    std::process::exit(3)
 }
 
 /// Runs the fatal-path fixture for an action consumed more than once.
 #[cfg(test)]
-pub(crate) fn fatal_consumed_action() -> ! {
+pub(crate) fn fatal_consumed_action() {
     take_action::<fn()>(&mut None);
-    std::process::exit(3)
 }
 
 impl Drop for AbortOnUnwind {

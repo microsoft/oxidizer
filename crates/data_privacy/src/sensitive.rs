@@ -187,25 +187,21 @@ mod tests {
     fn redacted_display_at_exact_buffer_boundary() {
         // STACK_BUFFER_SIZE is 128, so a Display output of exactly 128 bytes tests the `<=` boundary
         let value = "x".repeat(128);
+        let expected = format!("<test/pii:{value}>");
         let sensitive = Sensitive::new(value, DataClass::new("test", "pii"));
         let result = sensitive.to_redacted_string(&TagRedactor);
-        assert_eq!(
-            result,
-            "<test/pii:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>"
-        );
+        assert_eq!(result, expected);
     }
 
     #[test]
     fn redacted_debug_at_exact_buffer_boundary() {
         // Debug of a String adds quotes: "xxx" -> 126 chars + 2 quotes = 128 bytes
         let value = "x".repeat(126);
+        let expected = format!(r#"<test/pii:"{value}">"#);
         let sensitive = Sensitive::new(value, DataClass::new("test", "pii"));
         let redactor: &dyn Redactor = &TagRedactor;
         let result = core::fmt::from_fn(|f| <Sensitive<_> as RedactedDebug>::fmt(&sensitive, redactor, f)).to_string();
-        assert_eq!(
-            result,
-            r#"<test/pii:"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx">"#
-        );
+        assert_eq!(result, expected);
     }
 
     #[test]

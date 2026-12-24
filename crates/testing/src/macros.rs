@@ -13,6 +13,11 @@ macro_rules! assert_panic {
     };
 }
 
+/// Checks a base `Display` message and recognized continuations.
+///
+/// The continuation may contain a backtrace, a cause, or an enrichment entry.
+/// The macro panics for any other continuation. Use `assert_eq!` when the full
+/// rendered output is contractual.
 #[macro_export]
 macro_rules! assert_error_message {
     ($error:expr, $expected:expr) => {{ $crate::assert_error_message_impl(&$error.to_string(), $expected) }};

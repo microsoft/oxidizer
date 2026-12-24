@@ -289,9 +289,9 @@ where
     }
 }
 
-// The scripted-peer test covers forwarding the selected server name into a
-// real ClientHello. A successful platform certificate-validation path remains
-// out of scope because it would require platform-specific trust-store changes.
+// The scripted-peer test covers forwarding the selected server name in
+// ClientHello. The duplex tests cover certificate validation with a
+// connector-local root. Only the host's default trust store remains out of scope.
 #[cfg_attr(coverage_nightly, coverage(off))]
 async fn connect_https<S: HyperIo + Unpin>(
     tls: tokio_native_tls::TlsConnector,
@@ -599,9 +599,15 @@ mod tests {
         }
     }
 
+    /// Supplies an already connected stream for one connection across all clones.
+    ///
+    /// Clones share the one-shot stream slot, which `Mutex` protects, and record
+    /// the destination in a separate mutex because each test attempts one connection.
     #[derive(Clone)]
     struct RecordingDuplexConnector {
+        /// Holds the one shared stream that the first connection attempt takes.
         stream: Arc<Mutex<Option<DuplexIo>>>,
+        /// Records the destination for the test's single connection attempt.
         destination: Arc<Mutex<Option<BaseUri>>>,
     }
 
@@ -619,12 +625,8 @@ mod tests {
 
         async fn execute(&self, input: BaseUri) -> Self::Out {
             *self.destination.lock().unwrap() = Some(input);
-            Ok(self
-                .stream
-                .lock()
-                .unwrap()
-                .take()
-                .expect("the test connector supplies one connection"))
+            let stream = self.stream.lock().unwrap().take();
+            Ok(stream.expect("the test connector supplies one connection"))
         }
     }
 
@@ -746,7 +748,7 @@ mod tests {
         let endpoint = "localhost:8443";
         let expected_server_name = "expected.example.test";
         let destination = Arc::new(Mutex::new(None));
-        let (client, mut server) = duplex(64 * 1024);
+        let (client, server) = duplex(64 * 1024);
         let tcp_connector = RecordingDuplexConnector::new(client, Arc::clone(&destination));
         let options = fetch_tls::TlsOptions::builder_native_tls()
             .server_name_override(endpoint, expected_server_name)
@@ -765,8 +767,15 @@ mod tests {
         let request_authority = request.authority().unwrap().clone();
 
         let peer = tokio::spawn(async move {
-            let server_name = read_client_hello_server_name(&mut server).await;
-            server.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
+            let start = tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), server)
+                .await
+                .unwrap();
+            let server_name = start
+                .client_hello()
+                .server_name()
+                .expect("ClientHello should contain an SNI server name")
+                .to_owned();
+            drop(start);
             server_name
         });
 
@@ -962,115 +971,5 @@ mod tests {
         };
 
         assert!(error.to_string().contains("fail"), "got: {error}");
-    }
-
-    async fn read_client_hello_server_name(stream: &mut DuplexStream) -> String {
-        const MAX_RECORD_LENGTH: usize = 64 * 1024;
-
-        let mut header = [0_u8; 5];
-        stream.read_exact(&mut header).await.unwrap();
-        let record_length = usize::from(u16::from_be_bytes([header[3], header[4]]));
-        assert!(
-            record_length <= MAX_RECORD_LENGTH,
-            "ClientHello record exceeds the test reader's bound"
-        );
-        let mut bytes = Vec::with_capacity(record_length + header.len());
-        bytes.extend_from_slice(&header);
-        bytes.resize(record_length + header.len(), 0);
-        stream.read_exact(&mut bytes[header.len()..]).await.unwrap();
-        parse_client_hello_server_name(&bytes).expect("ClientHello should contain an SNI server name")
-    }
-
-    fn parse_client_hello_server_name(records: &[u8]) -> Option<String> {
-        let mut handshake = Vec::new();
-        let mut record_offset = 0;
-        while records.len().checked_sub(record_offset)? >= 5 {
-            let record_length = usize::from(u16::from_be_bytes([records[record_offset + 3], records[record_offset + 4]]));
-            let payload_start = record_offset + 5;
-            let payload_end = payload_start.checked_add(record_length)?;
-            if records.len() < payload_end {
-                return None;
-            }
-            if records[record_offset] == 22 {
-                handshake.extend_from_slice(&records[payload_start..payload_end]);
-            }
-            record_offset = payload_end;
-        }
-
-        if handshake.len() < 4 || handshake[0] != 1 {
-            return None;
-        }
-        let handshake_length = (usize::from(handshake[1]) << 16) | (usize::from(handshake[2]) << 8) | usize::from(handshake[3]);
-        if handshake.len() < handshake_length + 4 {
-            return None;
-        }
-
-        parse_server_name_extension(&handshake[4..handshake_length + 4])
-    }
-
-    fn parse_server_name_extension(client_hello: &[u8]) -> Option<String> {
-        let mut offset = 2 + 32;
-        offset = skip_u8_length_prefixed(client_hello, offset)?;
-        offset = skip_u16_length_prefixed(client_hello, offset)?;
-        offset = skip_u8_length_prefixed(client_hello, offset)?;
-        let extensions_length = read_u16(client_hello, offset)?;
-        offset += 2;
-        let all_extensions_end = offset.checked_add(extensions_length)?;
-        if client_hello.len() < all_extensions_end {
-            return None;
-        }
-
-        while offset < all_extensions_end {
-            let extension_type = read_u16(client_hello, offset)?;
-            let current_length = read_u16(client_hello, offset + 2)?;
-            offset += 4;
-            let current_end = offset.checked_add(current_length)?;
-            if current_end > all_extensions_end {
-                return None;
-            }
-            if extension_type == 0 {
-                return parse_server_name_list(&client_hello[offset..current_end]);
-            }
-            offset = current_end;
-        }
-        None
-    }
-
-    fn parse_server_name_list(extension: &[u8]) -> Option<String> {
-        let list_length = read_u16(extension, 0)?;
-        let mut offset = 2_usize;
-        let list_end = offset.checked_add(list_length)?;
-        if extension.len() < list_end {
-            return None;
-        }
-
-        while offset < list_end {
-            let name_type = *extension.get(offset)?;
-            let name_length = read_u16(extension, offset + 1)?;
-            offset += 3;
-            let name_end = offset.checked_add(name_length)?;
-            if name_end > list_end {
-                return None;
-            }
-            if name_type == 0 {
-                return std::str::from_utf8(&extension[offset..name_end]).ok().map(str::to_owned);
-            }
-            offset = name_end;
-        }
-        None
-    }
-
-    fn skip_u8_length_prefixed(bytes: &[u8], offset: usize) -> Option<usize> {
-        let length = usize::from(*bytes.get(offset)?);
-        offset.checked_add(1)?.checked_add(length).filter(|end| *end <= bytes.len())
-    }
-
-    fn skip_u16_length_prefixed(bytes: &[u8], offset: usize) -> Option<usize> {
-        let length = read_u16(bytes, offset)?;
-        offset.checked_add(2)?.checked_add(length).filter(|end| *end <= bytes.len())
-    }
-
-    fn read_u16(bytes: &[u8], offset: usize) -> Option<usize> {
-        Some(usize::from(u16::from_be_bytes([*bytes.get(offset)?, *bytes.get(offset + 1)?])))
     }
 }

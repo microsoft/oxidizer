@@ -61,7 +61,9 @@ fn main() {
 
 /// Generates a standalone router from validated route-table entries.
 fn generate_router(routes: &[(&str, &str, &str)]) -> String {
-    let mut generator = routerama_build::Generator::new("Route", true);
+    // Benchmark and integration-test targets import the generated `Route` enum.
+    let public = true;
+    let mut generator = routerama_build::Generator::new("Route", public);
     generator.runtime_path(quote! { ::rest_over_grpc::codegen_helpers });
 
     for &(rpc, method, pattern) in routes {

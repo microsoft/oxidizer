@@ -203,8 +203,11 @@ impl Local {
     }
 
     /// # Safety
-    /// map must be the handle returned by this module's `map()`, not an
-    /// independently reserved map: global refills register in that exact map.
+    ///
+    /// `map` must outlive this local cache and match the backend used by every
+    /// refill and return operation. Ordinary process-global operations require
+    /// the handle returned by [`map()`]; isolated fixtures provide their own
+    /// matching private map.
     pub(crate) const unsafe fn new(map: Map) -> Self {
         Self {
             map,
@@ -234,7 +237,6 @@ impl Local {
     }
 
     /// Allocates from this local cache while injecting the global operation.
-    #[cfg_attr(not(test), inline)]
     fn alloc_with(&mut self, size: usize, mut allocate: impl FnMut(usize) -> usize) -> usize {
         if Self::invalid_alloc_size(size) {
             return 0;
@@ -436,7 +438,8 @@ impl OwnedBackend {
                 ranges: Buddy::new(),
                 requested: 0,
             },
-            // SAFETY: The owned local cache uses only this fixture's private map.
+            // SAFETY: `_map` outlives `local`, and every refill and return path
+            // on this owned backend uses that same private map.
             local: unsafe { Local::new(handle) },
             reservations: Vec::new(),
             _map: map,
@@ -528,8 +531,8 @@ impl OwnedBackend {
         self.local.observe(budget).ranges
     }
 
-    /// Releases the owned reservations after all ranges have returned.
-    pub(crate) fn release(self) {
+    /// Verifies reservation alignment while `Drop` releases the resources.
+    pub(crate) fn assert_reservations_aligned(self) {
         for reservation in &self.reservations {
             assert_eq!(reservation.address % reservation.size, 0);
         }
@@ -937,8 +940,9 @@ mod tests {
 
     #[test]
     fn globally_retired_block_is_observable_and_reused_without_reserving() {
+        let owned_map = OwnedMap::reserve().unwrap();
         let mut global = Global {
-            map: Some(Map::reserve().unwrap()),
+            map: Some(owned_map.handle()),
             ranges: Buddy::new(),
             requested: 0,
         };
@@ -953,6 +957,10 @@ mod tests {
             |_, _| panic!("native commit unexpectedly failed for the owned reservation"),
         );
         assert_ne!(address, 0);
+        let owned_reservation = OwnedReservation {
+            address,
+            size: global.requested,
+        };
         let reserved = observe_global(&global).reserved_bytes;
         assert_eq!(observe_global(&global).ranges.observed_bytes(), 0);
         global_free_with(
@@ -987,8 +995,7 @@ mod tests {
         );
         assert_eq!(observe_global(&global).reserved_bytes, reserved);
         assert_eq!(observe_global(&global).ranges.observed_bytes(), 0);
-        // SAFETY: The owned reservation and every range it contains are unpublished and exclusively owned.
-        unsafe { hal::release(address as *mut u8, global.requested) };
+        drop(owned_reservation);
     }
 
     #[test]
@@ -1020,11 +1027,19 @@ mod tests {
     #[test]
     fn metadata_refill_commit_failure_can_be_retried() {
         let mut backend = OwnedBackend::new();
+        let block_size = 1 << LOCAL_BITS;
+        let retired = backend.allocate(block_size);
+        assert_ne!(retired, 0);
+        // SAFETY: The unpublished block is exclusively owned and returned once.
+        unsafe { backend.deallocate(retired, block_size, decommit) };
+        let reserved = backend.reserved_bytes();
+
         hal::fail_next(hal::Failure::Commit);
         assert_eq!(backend.allocate_meta(16), 0);
         assert_eq!(backend.local.requested, 0);
         let address = backend.allocate_meta(16);
-        assert_ne!(address, 0);
+        assert_eq!(address, retired);
+        assert_eq!(backend.reserved_bytes(), reserved);
         // SAFETY: The unpublished metadata allocation is returned to its owning backend once.
         unsafe { backend.deallocate_meta(address, 16, decommit) };
         backend.local.validate();
@@ -1092,7 +1107,7 @@ mod tests {
         };
         // SAFETY: The test exclusively owns the complete exhausted refill.
         unsafe { backend.deallocate(base, refill, decommit) };
-        backend.release();
+        backend.assert_reservations_aligned();
     }
 
     #[test]
@@ -1117,11 +1132,17 @@ mod tests {
     fn commit_and_decommit_failures_leave_backend_reusable() {
         let mut backend = OwnedBackend::new();
         let size = 1 << LOCAL_BITS;
+        let retired = backend.allocate(size);
+        assert_ne!(retired, 0);
+        // SAFETY: The unpublished block is exclusively owned and returned once.
+        unsafe { backend.deallocate(retired, size, decommit) };
+        let reserved = backend.reserved_bytes();
 
         hal::fail_next(hal::Failure::Commit);
         assert_eq!(backend.allocate(size), 0);
         let address = backend.allocate(size);
-        assert_ne!(address, 0);
+        assert_eq!(address, retired);
+        assert_eq!(backend.reserved_bytes(), reserved);
         // SAFETY: The checked committed block is exclusively owned.
         unsafe { (address as *mut usize).write(0x1234_5678) };
 
@@ -1132,6 +1153,6 @@ mod tests {
         assert_ne!(reused, 0);
         // SAFETY: The test retires its final unpublished block to its owning backend.
         unsafe { backend.deallocate(reused, size, decommit) };
-        backend.release();
+        backend.assert_reservations_aligned();
     }
 }

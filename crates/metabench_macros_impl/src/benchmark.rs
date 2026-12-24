@@ -550,12 +550,8 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the diagnostic table must preserve every removed consumer UI failure in one contract matrix"
-    )]
     fn former_ui_failures_report_contractual_diagnostics() {
-        // These direct expansion assertions intentionally preserve the diagnostics
+        // These macro-entry assertions intentionally preserve the diagnostics
         // that the removed consumer-side Cargo harness checked.
         let cases = [
             (
@@ -564,73 +560,6 @@ mod tests {
                     async fn workload() {}
                 ),
                 "async benchmark functions are unsupported because Gungraun does not await returned futures",
-            ),
-            (
-                quote!(identity = FIRST, identity = SECOND, group_name = "group", benchmark_name = "name"),
-                quote!(
-                    fn workload() {}
-                ),
-                "`identity` may only be specified once",
-            ),
-            (
-                quote!(
-                    identity = IDENTITY,
-                    group_name = "first",
-                    group_name = "second",
-                    benchmark_name = "name"
-                ),
-                quote!(
-                    fn workload() {}
-                ),
-                "`group_name` may only be specified once",
-            ),
-            (
-                quote!(
-                    identity = IDENTITY,
-                    group_name = "group",
-                    benchmark_name = "name",
-                    gungraun_config = first(),
-                    gungraun_config = second()
-                ),
-                quote!(
-                    fn workload() {}
-                ),
-                "`gungraun_config` may only be specified once",
-            ),
-            (
-                quote!(identity = module::IDENTITY, group_name = "group", benchmark_name = "name"),
-                quote!(
-                    fn workload() {}
-                ),
-                "`identity` must be a single Rust identifier",
-            ),
-            (
-                quote!(identity = IDENTITY, group_name = "group", benchmark_name = 42),
-                quote!(
-                    fn workload() {}
-                ),
-                "`benchmark_name` must be a string literal",
-            ),
-            (
-                quote!(identity = IDENTITY, group_name = "group"),
-                quote!(
-                    fn workload() {}
-                ),
-                "missing `benchmark_name`",
-            ),
-            (
-                quote!(IDENTITY, group_name = "group", benchmark_name = "name"),
-                quote!(
-                    fn workload() {}
-                ),
-                "positional and named benchmark arguments cannot be mixed",
-            ),
-            (
-                quote!(identity = IDENTITY, group_name = "group", benchmark_name = "name", unknown = true),
-                quote!(
-                    fn workload() {}
-                ),
-                "unsupported benchmark option",
             ),
             (
                 quote!(CONST_GENERIC, "group", "const-generic"),
@@ -667,7 +596,9 @@ mod tests {
         ];
 
         for (arguments, function, expected) in cases {
-            let error = expand(arguments, function).unwrap_err().to_string();
+            let error = benchmark_with_resolver(arguments, function, || Ok(quote!(::metabench)))
+                .unwrap_err()
+                .to_string();
             assert!(error.contains(expected), "expected diagnostic fragment {expected:?}, got {error:?}");
         }
     }
@@ -1153,6 +1084,15 @@ mod tests {
                 "`identity` may only be specified once",
             ),
             (
+                quote!(
+                    identity = IDENTITY,
+                    group_name = FIRST,
+                    group_name = SECOND,
+                    benchmark_name = "name"
+                ),
+                "`group_name` may only be specified once",
+            ),
+            (
                 quote!(identity = IDENTITY, group_name = GROUP, benchmark_name = "name", unsupported = true),
                 "unsupported benchmark option",
             ),
@@ -1173,6 +1113,10 @@ mod tests {
             (
                 quote!(identity = "not-an-ident", group_name = GROUP, benchmark_name = "name"),
                 "`identity` must be a Rust identifier",
+            ),
+            (
+                quote!(identity = module::IDENTITY, group_name = GROUP, benchmark_name = "name"),
+                "`identity` must be a single Rust identifier",
             ),
             (
                 quote!(identity = IDENTITY, group_name = GROUP, benchmark_name = 1),

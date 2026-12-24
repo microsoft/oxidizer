@@ -1077,7 +1077,8 @@ mod tests {
             assert_eq!(length, 3);
             // SAFETY: The caller supplies exactly three writable bytes to this synchronous fake.
             unsafe { bytes.copy_from_nonoverlapping(b"\x12\x34\x56".as_ptr(), 3) };
-            // SAFETY: The synchronous fake retains the caller's live writable OVERLAPPED storage.
+            // SAFETY: perform supplies writable stack-local OVERLAPPED storage for
+            // this synchronous call, and the fake does not retain the pointer.
             unsafe { (*overlapped).InternalHigh = 3 };
             1
         }

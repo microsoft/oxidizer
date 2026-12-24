@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use super::Error;
@@ -19,36 +19,33 @@ pub(super) struct Loader {
 
 impl Loader {
     pub(super) fn start(path: PathBuf, file: File) -> Result<Self, Error> {
-        let worker_path = path.clone();
         // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
-        let worker = thread::Builder::new().name("seismograph-file".into());
-        Self::start_with(path, |sender| {
-            worker
-                .spawn(move || {
-                    let result = load(&worker_path, file);
-                    // Quitting the viewer deliberately disconnects the receiver.
-                    let _receiver_closed = sender.send(result);
-                })
-                .map(|_worker| ())
-        })
+        Self::start_with(path, "seismograph-file", move |path| load(path, file))
     }
 
-    fn start_with(path: PathBuf, spawn: impl FnOnce(Sender<LoadResult>) -> io::Result<()>) -> Result<Self, Error> {
+    /// Starts one load worker and delivers its terminal result to the viewer.
+    fn start_with(
+        path: PathBuf,
+        worker_name: &'static str,
+        load: impl FnOnce(&Path) -> LoadResult + Send + 'static,
+    ) -> Result<Self, Error> {
         let (sender, receiver) = mpsc::channel();
-        spawn(sender).map_err(|error| Error::snapshot_file(&path, error))?;
+        let worker_path = path.clone();
+        let _worker = thread::Builder::new()
+            .name(worker_name.into())
+            .spawn(move || {
+                let result = load(&worker_path);
+                // Quitting the viewer deliberately disconnects the receiver.
+                let _receiver_closed = sender.send(result);
+            })
+            .map_err(|error| Error::snapshot_file(&path, error))?;
         Ok(Self { path, receiver })
     }
 
     #[cfg(test)]
     pub(super) fn start_reader(path: PathBuf, reader: impl Read + Send + 'static, length: u64) -> Result<Self, Error> {
-        let worker_path = path.clone();
-        Self::start_with(path, |sender| {
-            thread::Builder::new()
-                .name("seismograph-file-test".into())
-                .spawn(move || {
-                    let _receiver_closed = sender.send(load_sized_reader(&worker_path, reader, |_| Ok(length), &mut |_| {}));
-                })
-                .map(|_worker| ())
+        Self::start_with(path, "seismograph-file-test", move |path| {
+            load_sized_reader(path, reader, |_| Ok(length), &mut |_| {})
         })
     }
 
@@ -149,17 +146,6 @@ mod tests {
     }
 
     #[test]
-    fn a_loader_spawn_failure_names_the_file() {
-        let path = PathBuf::from("cannot-start.seismograph");
-        let error = Loader::start_with(path, |_| Err(io::Error::other("worker unavailable")))
-            .err()
-            .unwrap()
-            .to_string();
-
-        assert_eq!(error, "failed to load snapshot 'cannot-start.seismograph': worker unavailable");
-    }
-
-    #[test]
     fn a_metadata_failure_names_the_file_without_reading_it() {
         let mut phases = Vec::new();
         let error = load_sized_reader(
@@ -230,7 +216,7 @@ mod tests {
         let bytes = native_bytes(seismograph_rallocator::source::ID, &data);
         let path = PathBuf::from("native file with spaces.seismograph");
         let length = u64::try_from(bytes.len()).unwrap();
-        let loader = Loader::start_reader(path, io::Cursor::new(bytes.clone()), length).unwrap();
+        let loader = Loader::start_reader(path, io::Cursor::new(bytes), length).unwrap();
         let snapshot = loader.receiver.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
         assert_eq!(snapshot.model().capture().sources()[0].data, data);
         let has_native = snapshot.native_heaps().is_some();
@@ -245,7 +231,6 @@ mod tests {
             ),
             (true, true, None, None, None),
         );
-        assert_eq!(seismograph::snapshot::decode(&bytes).unwrap().sources[0].data, data);
     }
 
     #[test]

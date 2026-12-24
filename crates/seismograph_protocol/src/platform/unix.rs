@@ -224,15 +224,15 @@ impl Listener {
         self.socket.set_nonblocking(nonblocking)
     }
 
-    /// Returns the current native socket status flags for unit tests.
+    /// Reports whether the native listener socket is nonblocking for unit tests.
     #[cfg(test)]
-    pub(crate) fn socket_status_flags(&self) -> io::Result<libc::c_int> {
+    pub(crate) fn is_nonblocking(&self) -> io::Result<bool> {
         // SAFETY: The listener retains a live socket descriptor for this call.
         let flags = unsafe { libc::fcntl(self.socket.as_raw_fd(), libc::F_GETFL) };
         if flags < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(flags)
+        Ok((flags & libc::O_NONBLOCK) != 0)
     }
 
     pub(crate) fn accept(&self) -> io::Result<Connection> {
@@ -333,15 +333,15 @@ impl Connection {
         })
     }
 
-    /// Returns the current native socket status flags for unit tests.
+    /// Reports whether the native connection socket is nonblocking for unit tests.
     #[cfg(test)]
-    pub(crate) fn socket_status_flags(&self) -> io::Result<libc::c_int> {
+    pub(crate) fn is_nonblocking(&self) -> io::Result<bool> {
         // SAFETY: The connection retains a live socket descriptor for this call.
         let flags = unsafe { libc::fcntl(self.stream.as_raw_fd(), libc::F_GETFL) };
         if flags < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(flags)
+        Ok((flags & libc::O_NONBLOCK) != 0)
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -788,7 +788,7 @@ pub(crate) mod test_support {
         Listener::bind_with(
             descriptor,
             |_path| Err(io::ErrorKind::NotFound.into()),
-            |_path, _mode| Err(io::ErrorKind::PermissionDenied.into()),
+            |_path, _mode| panic!("socket protection must not run after identity lookup fails"),
         )
         .expect_err("the injected identity lookup must fail")
     }

@@ -8,11 +8,9 @@ to that check:
 - Miri executes code that owns `unsafe` invariants or supplies a distinct input
   path into such code.
 - `cargo careful` runs the native suite against a standard library built with
-  additional runtime checks, skipping only subprocess-spawning `metabench` /
-  `metabench_macros` tests (`probe_protocol.rs`, `compile.rs`) ignored via
-  `#[cfg_attr(careful, ignore = "...")]` because they spawn cold `cargo build`
-  or `cargo check` invocations that dominate wall-clock time without adding
-  careful-specific coverage.
+  additional runtime checks. Harness-free subprocess tests dispatch their
+  controlled child roles directly without invoking `cargo build` or `cargo
+  check`.
 - Loom exhaustively explores the small concurrency models selected by the
   dedicated `required-features = ["loom"]` targets.
 - Bolero exercises operation sequences that hand-written tests do not cover.
@@ -23,9 +21,8 @@ PR and scheduled Miri use the same bounded workloads and test-level exclusions.
 PR Miri runs when changed Rust files contain unsafe code.
 Scheduled validation runs all four Miri profiles across the whole workspace.
 Careful and Loom run in scheduled validation, not in the PR tier.
-Native tests retain the exhaustive input combinations; `cargo careful` runs
-the same native suite except for the explicitly `#[cfg_attr(careful, ignore = ...)]`
-subprocess-spawning `metabench` tests.
+Native tests retain the exhaustive input combinations, and `cargo careful`
+runs the same native suite.
 The generated helper exports profile-specific `MIRIFLAGS` and `RUSTFLAGS`.
 Cargo Each passes both variables to compilation and test execution.
 
@@ -33,8 +30,7 @@ Use `[package.metadata.anvil.miri] exclude = true` when a package contains no
 runtime `unsafe` code, does not provide a unique path into an unsafe dependency,
 and interpreting its suite would mostly repeat functional coverage. The package
 continues to compile when selected packages depend on it, and its test suite
-continues to run natively and under `cargo careful` (except for any explicitly
-`#[cfg_attr(careful, ignore = ...)]` subprocess-spawning tests).
+continues to run natively and under `cargo careful`.
 
 Package-level exclusions enforce the absence of unsafe code with
 `#![forbid(unsafe_code)]`. `cachet` applies the prohibition to non-test builds

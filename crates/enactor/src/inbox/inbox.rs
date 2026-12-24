@@ -676,8 +676,20 @@ mod tests {
                     steps: full_mailbox,
                 });
 
+                for steps in [
+                    vec![Step::Recv, Step::Send, Step::Recv],
+                    vec![Step::Recv, Step::CloseMailbox, Step::Recv],
+                ] {
+                    run(&Script {
+                        capacity: capacity_index,
+                        steps,
+                    });
+                }
+
                 for (stop, close) in [(false, false), (false, true), (true, false), (true, true)] {
-                    for count in [62, 63, 64] {
+                    for actual_requests in [REQUESTS_PER_RECEIVE - 1, REQUESTS_PER_RECEIVE, REQUESTS_PER_RECEIVE + 1] {
+                        // `run` queues `0..=count % 100` requests.
+                        let count = actual_requests - 1;
                         run(&Script {
                             capacity: capacity_index,
                             steps: vec![

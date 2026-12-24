@@ -5,6 +5,8 @@
 use std::env::args_os as runner_arguments_os;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
+#[cfg(target_os = "linux")]
+use std::fs::File;
 use std::io::{self, Write as _};
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -115,7 +117,15 @@ struct TestChildSources {
 struct PerfFifoOps {
     directory: fn() -> io::Result<PerfFifoDirectory>,
     create: fn(&Path, FileMode) -> io::Result<()>,
-    open: fn(&fs::OpenOptions, &Path) -> io::Result<Box<dyn std::any::Any>>,
+    open: fn(&fs::OpenOptions, &Path) -> io::Result<PerfFifoGuard>,
+}
+
+/// Retains native FIFO peer endpoints for the duration of one perf launch.
+#[cfg(target_os = "linux")]
+enum PerfFifoGuard {
+    Native(#[expect(dead_code, reason = "the file is retained solely to keep the FIFO peer endpoint open")] File),
+    #[cfg(test)]
+    Memory,
 }
 
 #[cfg(target_os = "linux")]
@@ -145,7 +155,7 @@ const NATIVE_PERF_FIFOS: PerfFifoOps = PerfFifoOps {
             .map(PerfFifoDirectory::Native)
     },
     create: |path, mode| mkfifo(path, mode).map_err(io::Error::from),
-    open: |options, path| options.open(path).map(|file| Box::new(file) as Box<dyn std::any::Any>),
+    open: |options, path| options.open(path).map(PerfFifoGuard::Native),
 };
 
 #[cfg(test)]
@@ -2790,6 +2800,20 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    thread_local! {
+        static OWNED_NATIVE_PERF_DIRECTORY: std::cell::RefCell<Option<tempfile::TempDir>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(target_os = "linux")]
+    fn take_owned_native_perf_directory() -> io::Result<PerfFifoDirectory> {
+        OWNED_NATIVE_PERF_DIRECTORY
+            .with_borrow_mut(Option::take)
+            .map(PerfFifoDirectory::Native)
+            .ok_or_else(|| io::Error::other("native perf directory fixture is not installed"))
+    }
+
+    #[cfg(target_os = "linux")]
     const TEST_PERF_FIFOS: PerfFifoOps = PerfFifoOps {
         directory: || Ok(PerfFifoDirectory::Memory(PathBuf::from("metabench-perf-memory"))),
         create: |path, mode| {
@@ -2811,7 +2835,7 @@ mod tests {
                     "open-ack"
                 });
             });
-            Ok(Box::new(()))
+            Ok(PerfFifoGuard::Memory)
         },
     };
 
@@ -5569,7 +5593,6 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    #[cfg_attr(miri, ignore = "native FIFO creation is exercised natively")]
     fn native_perf_launcher_preserves_invalid_arguments_artifact_errors_and_deadlines() {
         let root = Path::new("perf-artifacts");
         let artifact = root.join("perf.json");
@@ -5629,6 +5652,44 @@ mod tests {
                 ]
             );
         });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn native_perf_launcher_creates_fifos_and_retains_nonblocking_peer_endpoints() {
+        use std::os::unix::fs::FileTypeExt as _;
+
+        #[expect(clippy::unnecessary_wraps, reason = "matches ChildSources::spawn signature")]
+        fn inspect_spawn(command: &mut Command) -> io::Result<Box<dyn WorkerProcess>> {
+            let environment = command_env(command);
+            for name in [perf::CONTROL_ENV, perf::ACK_ENV] {
+                let path = Path::new(environment[OsStr::new(name)].as_ref().unwrap());
+                assert!(fs::metadata(path).unwrap().file_type().is_fifo());
+                fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(nix::libc::O_NONBLOCK)
+                    .open(path)
+                    .unwrap();
+            }
+            Ok(Box::new(ObservedChild {
+                pending: 0,
+                terminated: false,
+                exit_code: 0,
+            }))
+        }
+
+        let _scope = ChildScope::new(ChildTrace::default());
+        OWNED_NATIVE_PERF_DIRECTORY.set(Some(tempfile::tempdir().unwrap()));
+        let mut sources = TEST_CHILD_SOURCES.get().unwrap();
+        sources.spawn = inspect_spawn;
+        sources.perf_fifos = PerfFifoOps {
+            directory: take_owned_native_perf_directory,
+            ..NATIVE_PERF_FIFOS
+        };
+        TEST_CHILD_SOURCES.set(Some(sources));
+
+        let root = Path::new("native-perf-artifacts");
+        launch_perf_worker_native(Path::new("worker"), &[], &[], &root.join("perf.json"), root, true, None).unwrap();
     }
 
     #[test]

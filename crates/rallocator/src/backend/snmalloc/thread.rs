@@ -217,9 +217,11 @@ fn inventory_from_pool(
     let total = pool.count as u64;
     let mut address = pool.all;
     while address != 0 && !rows.full() {
-        // SAFETY: Inventory owners persist, and linkage and lease state are pool-protected.
+        // SAFETY: The caller holds the pool lock or exclusively owns the isolated
+        // pool, so inventory owners and their linkage remain stable.
         let owner = unsafe { &*(address as *const Owner) };
-        // SAFETY: Lease generations are serialized by this pool lock.
+        // SAFETY: The caller's held pool lock or exclusive pool ownership
+        // serializes lease-generation access.
         let generation = unsafe { owner.observation().generation() };
         let leased = generation & 1 != 0;
         let (source, observation) = if leased {
@@ -360,10 +362,16 @@ pub(crate) fn allocate_request(request: Request) -> *mut u8 {
 }
 
 pub(crate) fn allocate_zeroed(layout: Layout) -> *mut u8 {
-    allocate_zeroed_with(layout, |request| with_owner(std::ptr::null_mut(), |owner| owner.allocate(request)))
+    // SAFETY: A non-null pointer from `owner.allocate` is a live, exclusively
+    // writable allocation spanning the full request size.
+    unsafe { allocate_zeroed_with(layout, |request| with_owner(std::ptr::null_mut(), |owner| owner.allocate(request))) }
 }
 
-fn allocate_zeroed_with(layout: Layout, allocate: impl FnOnce(Request) -> *mut u8) -> *mut u8 {
+/// # Safety
+///
+/// Every non-null pointer returned by `allocate` must be a live, exclusively
+/// writable allocation of at least `request.size()` bytes.
+unsafe fn allocate_zeroed_with(layout: Layout, allocate: impl FnOnce(Request) -> *mut u8) -> *mut u8 {
     let Some(request) = Request::new(layout) else {
         return std::ptr::null_mut();
     };
@@ -639,7 +647,8 @@ mod tests {
 
     #[test]
     fn zeroed_allocation_clears_a_reused_range_when_decommit_fails() {
-        let layout = Layout::from_size_align(4 << 20, 1 << 26).unwrap();
+        // This size crosses the global-path cutoff at `1 << LOCAL_BITS`.
+        let layout = Layout::from_size_align(4 << 20, 4 << 20).unwrap();
         let request = Request::new(layout).unwrap();
         let mut backend = crate::backend::snmalloc::ranges::OwnedBackend::new();
         let dirty = backend.allocate(request.size()) as *mut u8;
@@ -661,7 +670,9 @@ mod tests {
         assert!(payload.iter().all(|&byte| byte == 0x5a));
         // SAFETY: No payload access remains when this owned range is retired.
         unsafe { backend.deallocate(retained.addr(), request.size(), |_, _| false) };
-        let cleared = allocate_zeroed_with(layout, |_| backend.allocate(request.size()) as *mut u8);
+        // SAFETY: Any non-null pointer from the owned backend is a live,
+        // exclusively writable allocation spanning the full request.
+        let cleared = unsafe { allocate_zeroed_with(layout, |_| backend.allocate(request.size()) as *mut u8) };
         if cleared.is_null() {
             std::alloc::handle_alloc_error(layout);
         }
@@ -672,7 +683,7 @@ mod tests {
         assert!(payload.iter().all(|&byte| byte == 0));
         // SAFETY: This test-owned backend supplied the cleared range and retires it once.
         unsafe { backend.deallocate(cleared.addr(), request.size(), |_, _| false) };
-        backend.release();
+        backend.assert_reservations_aligned();
     }
 
     #[test]
@@ -714,11 +725,14 @@ mod tests {
         );
         assert!(observations.iter().any(|state| !state.slabs_complete));
         for (address, pointer) in allocations {
-            // SAFETY: The pool lock excludes acquisition of this idle endpoint.
+            // SAFETY: This test exclusively owns the isolated endpoints, so no
+            // acquisition can invalidate an idle endpoint reference.
             let owner = unsafe { &*(address as *const Owner) };
-            // SAFETY: The same lock grants exclusive access to the inactive core.
+            // SAFETY: Exclusive ownership of the isolated endpoint grants this
+            // test the sole access to its inactive core.
             let core = unsafe { &mut *owner.core_ptr() };
-            // SAFETY: This test still owns the live allocation and retires it once.
+            // SAFETY: The test still exclusively owns the live allocation and
+            // retires it once.
             unsafe { core.deallocate(pointer.addr()) };
         }
     }
@@ -1094,8 +1108,11 @@ mod tests {
                 core.flush();
                 assert!(core.is_empty());
             }
-            // SAFETY: The last core borrow has ended.
-            unsafe { release(owner) };
+            // SAFETY: The last core borrow has ended, so this isolated pool
+            // takes exclusive ownership of the endpoint's linkage.
+            unsafe { pool.push(owner) };
+            assert_eq!(pool.count, 1);
+            assert_eq!(pool.all, owner);
         }
     }
 

@@ -274,8 +274,13 @@ async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks
     use tokio::io::DuplexStream;
     use tokio::sync::mpsc;
 
+    /// Sends each connection's server half to tonic and returns the client half.
+    ///
+    /// This replaces loopback TCP I/O while retaining real tonic transport and
+    /// interceptor processing.
     #[derive(Clone)]
     struct DuplexConnector {
+        /// Receives server halves for tonic's incoming stream.
         peers: mpsc::UnboundedSender<DuplexStream>,
     }
 

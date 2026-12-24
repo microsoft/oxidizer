@@ -10,7 +10,7 @@ pub use crate::allocation::begin as begin_allocation_measurement;
 pub use crate::allocator::Allocator;
 pub use crate::gungraun_perf::run as run_gungraun_perf;
 pub use crate::perf::begin as begin_perf_measurement;
-pub use crate::probe::{ProbeBenchmark, ProbeGroup, run_probe_groups, run_probe_groups_with};
+pub use crate::probe::{ProbeBenchmark, ProbeGroup, run_probe_groups};
 pub use crate::runner::{EngineSet, run};
 pub use crate::vtune::begin as begin_vtune_measurement;
 
