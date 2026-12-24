@@ -56,9 +56,21 @@ impl ScriptedServer {
         // Release publishes that the client has finished every conversation it
         // can start; the scripted accept loop acquires this before aborting.
         self.client_done.store(true, Ordering::Release);
-        let requests = testing::recv_with_watchdog(&self.requests);
-        self.worker.join().unwrap();
-        requests.expect("scripted server did not finish")
+        match testing::recv_with_watchdog(&self.requests) {
+            Ok(requests) => {
+                self.worker.join().unwrap();
+                requests
+            }
+            // A disconnected worker has exited, so joining cannot stall and surfaces its panic.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.worker.join().unwrap();
+                panic!("scripted server exited without sending requests");
+            }
+            // A timed-out worker may still be stalled, so joining would defeat the watchdog.
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("scripted server did not finish within the watchdog timeout");
+            }
+        }
     }
 }
 
