@@ -6,8 +6,7 @@
 use std::fmt::Write;
 
 use http_headers::headers::*;
-use http_headers::source::FieldLines;
-use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue};
+use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldValue};
 
 use crate::TestMap;
 
@@ -301,25 +300,6 @@ fn hsts_builder_capacity_is_not_the_serialized_length() {
             .map(FieldValue::as_bytes)
             .collect::<Vec<_>>(),
         [format!("max-age=7; custom={value}").as_bytes()]
-    );
-}
-
-#[test]
-fn delimiters_only_treat_backslash_as_an_escape_inside_quotes() {
-    let values = [
-        FieldValue::from_static("first\\,second,\"third\\\",fourth\",last"),
-        FieldValue::from_static("next"),
-    ];
-    let lines = FieldLines::from_slice(&FieldName::Vary, &values).unwrap();
-    assert_eq!(
-        lines.comma_items().collect::<Result<Vec<_>, _>>().unwrap(),
-        [b"first\\".as_slice(), b"second", b"\"third\\\",fourth\"", b"last", b"next"]
-    );
-    let values = [FieldValue::from_static("first\\;second;\"third\\\";fourth\";last")];
-    let lines = FieldLines::from_slice(&FieldName::CacheControl, &values).unwrap();
-    assert_eq!(
-        lines.semicolon_items().collect::<Result<Vec<_>, _>>().unwrap(),
-        [b"first\\".as_slice(), b"second", b"\"third\\\";fourth\"", b"last"]
     );
 }
 

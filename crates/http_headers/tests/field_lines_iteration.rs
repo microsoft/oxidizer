@@ -61,6 +61,25 @@ fn owned_and_borrowed_storage_keep_line_boundaries_sensitivity_and_lifetimes() {
 }
 
 #[test]
+fn delimiters_only_treat_backslash_as_an_escape_inside_quotes() {
+    let values = [
+        FieldValue::from_static("first\\,second,\"third\\\",fourth\",last"),
+        FieldValue::from_static("next"),
+    ];
+    let lines = FieldLines::from_slice(&FieldName::Vary, &values).unwrap();
+    assert_eq!(
+        lines.comma_items().collect::<Result<Vec<_>, _>>().unwrap(),
+        [b"first\\".as_slice(), b"second", b"\"third\\\",fourth\"", b"last", b"next"]
+    );
+    let values = [FieldValue::from_static("first\\;second;\"third\\\";fourth\";last")];
+    let lines = FieldLines::from_slice(&FieldName::CacheControl, &values).unwrap();
+    assert_eq!(
+        lines.semicolon_items().collect::<Result<Vec<_>, _>>().unwrap(),
+        [b"first\\".as_slice(), b"second", b"\"third\\\";fourth\"", b"last"]
+    );
+}
+
+#[test]
 fn exactly_one_rejects_multiple_field_lines_across_sources() {
     let values = [FieldValue::from_static("a=1"), FieldValue::from_static("b=2")];
     let borrowed = values.each_ref().map(FieldValue::as_field_value_ref);

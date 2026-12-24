@@ -7,6 +7,18 @@ use http_headers::sink::EncodedValues;
 use http_headers::{FieldName, FieldSensitivity, FieldValue};
 
 #[test]
+fn serde_malformed_keys_sequences_and_field_name_are_errors_not_panics() {
+    for json in [
+        r#"{"bytes":[],"sensitivity":"NonSensitive", 1:0}"#,
+        r#"{"bytes":[],"sensitivity":"NonSensitive","#,
+        r"[[97], tru]",
+    ] {
+        assert!(serde_json::from_str::<FieldValue>(json).err().is_some(), "{json}");
+    }
+    assert!(serde_json::from_str::<FieldName>("true").err().is_some());
+}
+
+#[test]
 fn core_types_preserve_names_bytes_sensitivity_and_line_boundaries() {
     let name = FieldName::try_from_bytes("X-Example").unwrap();
     let decoded_name: FieldName = serde_json::from_str(&serde_json::to_string(&name).unwrap()).unwrap();

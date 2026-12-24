@@ -4,19 +4,6 @@
 //! Serde rejects malformed values at list and token boundaries.
 
 use http_headers::headers::SetCookieOwned;
-use http_headers::{FieldName, FieldValue};
-
-#[test]
-fn serde_malformed_keys_sequences_and_field_name_are_errors_not_panics() {
-    for json in [
-        r#"{"bytes":[],"sensitivity":"NonSensitive", 1:0}"#,
-        r#"{"bytes":[],"sensitivity":"NonSensitive","#,
-        r"[[97], tru]",
-    ] {
-        assert!(serde_json::from_str::<FieldValue>(json).err().is_some(), "{json}");
-    }
-    assert!(serde_json::from_str::<FieldName>("true").err().is_some());
-}
 
 #[test]
 #[cfg_attr(
