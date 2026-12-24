@@ -61,7 +61,7 @@ pub fn assert_error_message_impl(error_string: &str, expected: &str) {
 /// testing::init_tracing!();
 ///
 /// # #[test]
-/// # fn initializes_tracing() {}
+/// # fn initializes_tracing() { let _ = testing::tracing_logs::Capture::new().subscriber(); }
 /// ```
 #[macro_export]
 macro_rules! init_tracing {

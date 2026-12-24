@@ -87,17 +87,17 @@ TTL/TTI unset or set them to a sufficiently high ceiling.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/cachet_memory">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbPM5AwnbgIcUbpadlWbCxx3kbZYr6bQn_pDAbKgDFZc3rt9RhZIKCbWNhY2hldF9tZW1vcnlmMC4xMS4xgmtjYWNoZXRfdGllcmUwLjYuNA
- [__link0]: https://docs.rs/cachet_memory/0.11.1/cachet_memory/?search=InMemoryCache
- [__link1]: https://docs.rs/cachet_memory/0.11.1/cachet_memory/?search=InMemoryCacheBuilder
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbPM5AwnbgIcUbpadlWbCxx3kbZYr6bQn_pDAbKgDFZc3rt9RhZIKCbWNhY2hldF9tZW1vcnlmMC4xMS4ygmtjYWNoZXRfdGllcmUwLjYuNA
+ [__link0]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=InMemoryCache
+ [__link1]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=InMemoryCacheBuilder
  [__link10]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheEntry::expires_after
- [__link11]: https://docs.rs/cachet_memory/0.11.1/cachet_memory/?search=InMemoryCacheBuilder::time_to_live
- [__link12]: https://docs.rs/cachet_memory/0.11.1/cachet_memory/?search=InMemoryCacheBuilder::time_to_idle
- [__link2]: https://docs.rs/cachet_memory/0.11.1/cachet_memory/?search=policy::EvictionPolicy
+ [__link11]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=InMemoryCacheBuilder::time_to_live
+ [__link12]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=InMemoryCacheBuilder::time_to_idle
+ [__link2]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=policy::EvictionPolicy
  [__link3]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheEntry::expires_after
- [__link4]: https://docs.rs/cachet_memory/0.11.1/cachet_memory/?search=InMemoryCacheBuilder::on_eviction
- [__link5]: https://docs.rs/cachet_memory/0.11.1/cachet_memory/?search=InMemoryCacheBuilder::with_eviction_telemetry
- [__link6]: https://docs.rs/cachet_memory/0.11.1/cachet_memory/?search=InMemoryCacheBuilder::on_eviction
- [__link7]: https://docs.rs/cachet_memory/0.11.1/cachet_memory/?search=notification::RemovalCause
- [__link8]: https://docs.rs/cachet_memory/0.11.1/cachet_memory/?search=InMemoryCacheBuilder::with_eviction_telemetry
- [__link9]: https://docs.rs/cachet_memory/0.11.1/cachet_memory/?search=InMemoryCache
+ [__link4]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=InMemoryCacheBuilder::on_eviction
+ [__link5]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=InMemoryCacheBuilder::with_eviction_telemetry
+ [__link6]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=InMemoryCacheBuilder::on_eviction
+ [__link7]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=notification::RemovalCause
+ [__link8]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=InMemoryCacheBuilder::with_eviction_telemetry
+ [__link9]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=InMemoryCache

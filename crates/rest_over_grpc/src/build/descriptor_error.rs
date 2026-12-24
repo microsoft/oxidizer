@@ -17,6 +17,7 @@ use http_path_template::ParseError;
 /// # #[cfg(feature = "build")] {
 /// use rest_over_grpc::build::{DescriptorError, DescriptorOptions, ServiceDefinition};
 ///
+/// // 0x80 sets the Protobuf varint continuation bit with no following byte.
 /// let descriptor_set = [0x80];
 /// let error: DescriptorError =
 ///     ServiceDefinition::from_fds(&descriptor_set, &DescriptorOptions::new())

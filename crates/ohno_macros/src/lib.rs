@@ -57,9 +57,9 @@ pub fn enrich_err(args: TokenStream, input: TokenStream) -> TokenStream {
 
 /// Attribute macro that adds the `OhnoCore` field to a struct and derives the error traits.
 ///
-/// This allows using regular Rust doc comments with error types:
+/// This allows using regular Rust doc comments with error types.
 ///
-/// See the runnable [`ohno` error example](https://docs.rs/ohno/latest/ohno/).
+/// See the runnable [`ohno` error example](https://docs.rs/ohno/latest/ohno/#ohnoerror).
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[proc_macro_attribute]
 pub fn error(args: TokenStream, input: TokenStream) -> TokenStream {

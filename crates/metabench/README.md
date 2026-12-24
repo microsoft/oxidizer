@@ -171,6 +171,9 @@ Input destruction inside the benchmark function is included; return owned
 inputs with the output if their destruction should happen outside collection.
 Functions declared with `const fn` can also have runtime probes.
 
+Benchmarks that use these configuration types directly declare compatible
+`criterion` and `gungraun` dev-dependencies.
+
 ## Configure Criterion
 
 Provide a Criterion factory to customize measurements or other Criterion
@@ -178,6 +181,7 @@ settings. For custom measurements, set `unit` to the stable base unit
 returned by the measurement’s `to_f64` method:
 
 ```rust
+use criterion::Criterion;
 #[metabench::benchmark(MEASURE, "measure", "work")]
 fn measure() -> u64 {
     std::hint::black_box(42)
@@ -234,6 +238,7 @@ Benchmark-level `gungraun_config`, `gungraun_setup`, and
 `#[benches::...]` cases:
 
 ```rust
+use gungraun::LibraryBenchmarkConfig;
 const PARSER_GROUP: &str = "parser";
 
 fn prepare_input(size: usize) -> Vec<u8> {
@@ -274,6 +279,8 @@ instead of reporting them together.
 own configuration, setup, teardown, comparison, and parallelism:
 
 ```rust
+use criterion::{BenchmarkId, Criterion};
+use gungraun::{Dhat, LibraryBenchmarkConfig};
 
 #[metabench::benchmark(PARSE, "parsers", "parse")]
 #[bench::short("hello")]

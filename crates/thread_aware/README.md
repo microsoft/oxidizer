@@ -124,6 +124,14 @@ implementation manually.
 use thread_aware::ThreadAware;
 
 #[derive(Debug, Clone, ThreadAware)]
+struct Scratch;
+
+#[derive(Debug, Clone, ThreadAware)]
+struct Dictionary;
+
+// The derive forwards relocation to both fields so they can adapt to the
+// destination worker's memory.
+#[derive(Debug, Clone, ThreadAware)]
 struct Encoder {
     scratch: Scratch,
     dictionary: Dictionary,
@@ -136,7 +144,7 @@ struct Encoder {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/thread_aware">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQboKygdzZBRAYbF51TiMXFy1IbVNxRxIOolsYbvAaE-cFpoo5hZIOCbHRocmVhZF9hd2FyZWYwLjEyLjWCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS42gnN0aHJlYWRfYXdhcmVfbWFjcm9zZjAuMTIuNQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb2BSZF1LtetwbabNziVeo7FUb4HntBI8toIobIOHs_7jkN6BhZIOCbHRocmVhZF9hd2FyZWYwLjEyLjWCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS42gnN0aHJlYWRfYXdhcmVfbWFjcm9zZjAuMTIuNQ
  [__link0]: https://docs.rs/thread_aware_core
  [__link1]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware
  [__link10]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware

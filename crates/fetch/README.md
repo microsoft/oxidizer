@@ -678,14 +678,7 @@ This representation reduces memory use and copies for large bodies.
 Reuse clients, parse repeated URIs once, and keep binary data in [`BytesView`][__link68]:
 
 ```rust
-// Create one client and reuse it.
-let response = HttpResponseBuilder::new_fake()
-    .bytes(bytesbuf::BytesView::copied_from_slice(
-        b"binary data",
-        &fetch::HttpBodyBuilder::new_fake(),
-    ))
-    .build()?;
-let client = HttpClient::new_fake(response);
+// Reuse the shared client configured once as in Getting Started.
 
 // Parse repeated URIs once.
 let users_uri: Uri = "https://api.example.com/users".parse()?;
@@ -891,7 +884,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbqCgW_KmbHksb4VF-X-e5j6sb2MK2Sxr22JAbKykXZRgBXchhZIOCZWZldGNoZjAuMjMuMoJvaHR0cF9leHRlbnNpb25zZjAuMTcuMoJtdGVtcGxhdGVkX3VyaWUwLjguMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbtUT7x9ZSVWMbctLEp50WwcUbDLjkVgO-Fc4bm2V7N_EseMphZIOCZWZldGNoZjAuMjMuMoJvaHR0cF9leHRlbnNpb25zZjAuMTcuMoJtdGVtcGxhdGVkX3VyaWUwLjguMQ
  [__link0]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::put

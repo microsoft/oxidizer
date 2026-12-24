@@ -30,18 +30,18 @@
 //! # #[cfg(not(feature = "build"))]
 //! # fn main() {}
 //! # #[cfg(feature = "build")]
-//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! use rest_over_grpc::build::{DescriptorOptions, Generator, ServiceDefinition};
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     use rest_over_grpc::build::{DescriptorOptions, Generator, ServiceDefinition};
 //!
-//! let descriptor_set = std::fs::read("target/file_descriptor_set.bin")?;
-//! Generator::new()
-//!     .add_all(ServiceDefinition::from_fds(
-//!         &descriptor_set,
-//!         &DescriptorOptions::new(),
-//!     )?)
-//!     .write(std::env::var("OUT_DIR")?)?;
-//! Ok(())
-//! # }
+//!     let descriptor_set = std::fs::read("target/file_descriptor_set.bin")?;
+//!     Generator::new()
+//!         .add_all(ServiceDefinition::from_fds(
+//!             &descriptor_set,
+//!             &DescriptorOptions::new(),
+//!         )?)
+//!         .write(std::env::var("OUT_DIR")?)?;
+//!     Ok(())
+//! }
 //! ```
 
 mod binding;

@@ -391,13 +391,13 @@ impl<K, V, H> InMemoryCacheBuilder<K, V, H> {
     /// # Examples
     ///
     /// ```
-    /// use std::hash::{BuildHasherDefault, DefaultHasher};
+    /// use std::collections::hash_map::RandomState;
     ///
     /// use cachet_memory::InMemoryCache;
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let cache = InMemoryCache::<String, i32>::builder()
-    ///     .with_hasher(BuildHasherDefault::<DefaultHasher>::default())
+    ///     .with_hasher(RandomState::new())
     ///     .max_capacity(1000)
     ///     .build()?;
     /// # Ok(())

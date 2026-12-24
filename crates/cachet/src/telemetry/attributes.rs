@@ -20,10 +20,15 @@
 //! use cachet::telemetry::attributes;
 //!
 //! // In a tracing Visit impl, match on field values:
-//! let event_value = attributes::EVENT_HIT;
-//! if event_value == attributes::EVENT_HIT {
-//!     // handle cache hit
+//! fn is_cache_hit(field: &str, value: &str) -> bool {
+//!     field == attributes::FIELD_EVENT && value == attributes::EVENT_HIT
 //! }
+//!
+//! assert!(is_cache_hit(attributes::FIELD_EVENT, attributes::EVENT_HIT));
+//! assert!(!is_cache_hit(
+//!     attributes::FIELD_EVENT,
+//!     attributes::EVENT_MISS
+//! ));
 //! ```
 
 /// Tracing target prefix for all cachet telemetry events.

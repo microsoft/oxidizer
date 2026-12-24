@@ -100,12 +100,13 @@ pub use templated_uri_macros::Raw;
 ///
 /// ```
 /// # use templated_uri::{Escape, EscapedString, templated};
-/// # use data_privacy::{classified, taxonomy};
-/// # #[taxonomy(org_id_taxonomy)]
-/// # enum OrgIdTaxonomy {
-/// #     /// Organizationally identifiable information.
-/// #     Oii,
-/// # }
+/// use data_privacy::{classified, taxonomy};
+/// #[taxonomy(org_id_taxonomy)]
+/// enum OrgIdTaxonomy {
+///     /// Organizationally identifiable information.
+///     Oii,
+/// }
+///
 /// #[classified(OrgIdTaxonomy::Oii)]
 /// #[derive(Escape)]
 /// struct OrgId(EscapedString);
@@ -122,6 +123,8 @@ pub use templated_uri_macros::Raw;
 ///
 /// For enums, each variant must contain exactly one field that implements `PathAndQueryTemplate`.
 /// The macro generates delegating implementations that forward to the inner type.
+/// This example uses `unredacted` only to focus on enum delegation. Real path types with
+/// sensitive IDs should omit it and use classified field types.
 ///
 /// ```
 /// # use templated_uri::{EscapedString, templated};
