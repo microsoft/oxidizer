@@ -71,28 +71,33 @@ fn enrichment_copies_borrowed_strings_only() {
 
 #[test]
 fn message_scan_visits_every_placeholder() {
-    for message in ["{{literal}} {missing}", "{a} {missing}", "{{ {a} {missing}"] {
+    for message in ["{{literal}} {missing}", "{present_field} {missing}", "{{ {present_field} {missing}"] {
         let error = event(
             quote!("example"),
             quote!(
                 #[info(#message)]
                 struct Example {
-                    a: u32,
+                    present_field: u32,
                 }
             ),
         )
         .unwrap_err();
         assert!(error.to_string().contains("missing"));
-        assert!(error.to_string().contains("[a]"));
+        assert!(error.to_string().contains("present_field"));
     }
-    for message in ["literal", "{a}", "{{literal}} {a}", "{a} {unterminated"] {
+    for message in [
+        "literal",
+        "{present_field}",
+        "{{literal}} {present_field}",
+        "{present_field} {unterminated",
+    ] {
         syn::parse2::<syn::File>(
             event(
                 quote!("example"),
                 quote!(
                     #[info(#message)]
                     struct Example {
-                        a: u32,
+                        present_field: u32,
                     }
                 ),
             )
