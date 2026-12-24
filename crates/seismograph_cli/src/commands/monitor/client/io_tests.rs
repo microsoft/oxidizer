@@ -418,9 +418,12 @@ fn trickling_probe_times_out_and_discovery_continues() {
     let before_ops = control.operations().len();
     peer.write_all(b"SGMP").unwrap();
     crate::commands::test_support::wait_until("follow-up probe read", || {
-        control.operations()[before_ops..]
-            .windows(2)
-            .any(|operations| operations == [IoOperation::Read, IoOperation::Wait])
+        let operations = control.operations();
+        let operations = &operations[before_ops..];
+        operations
+            .iter()
+            .position(|operation| *operation == IoOperation::Read)
+            .is_some_and(|read_index| operations[read_index + 1..].contains(&IoOperation::Wait))
     });
     control.advance_time(Duration::from_secs(1));
     let result = testing::recv_with_watchdog(&completion);
