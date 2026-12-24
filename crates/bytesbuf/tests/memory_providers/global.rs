@@ -159,93 +159,16 @@ fn two_large_views_different_patterns() {
 }
 
 #[test]
-fn small_reservation_has_requested_capacity() {
-    let memory = GlobalPool::new();
+fn positive_reservations_have_requested_capacity() {
+    // These sizes exercise the 1 KiB, 4 KiB, 16 KiB, and 64 KiB sub-pool boundaries
+    // and the multi-block path in GlobalPoolInner::reserve / allocate_uniform.
+    for size in [500, 1024, 1025, 4096, 4097, 16_384, 16_385, 65_536, 66_036, 70_000, 200_000] {
+        let memory = GlobalPool::new();
+        let buffer = memory.reserve(size);
 
-    let buf = memory.reserve(500);
-    assert!(buf.capacity() >= 500);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn reservation_at_1k_has_requested_capacity() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(1024);
-    assert!(buf.capacity() >= 1024);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn reservation_over_1k_has_requested_capacity() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(1025);
-    assert!(buf.capacity() >= 1025);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn reservation_at_4k_has_requested_capacity() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(4096);
-    assert!(buf.capacity() >= 4096);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn reservation_over_4k_has_requested_capacity() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(4097);
-    assert!(buf.capacity() >= 4097);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn reservation_at_16k_has_requested_capacity() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(16_384);
-    assert!(buf.capacity() >= 16_384);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn reservation_over_16k_has_requested_capacity() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(16_385);
-    assert!(buf.capacity() >= 16_385);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn reservation_at_64k_has_requested_capacity() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(65_536);
-    assert!(buf.capacity() >= 65_536);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn medium_reservation_has_requested_capacity() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(70_000);
-    assert!(buf.capacity() >= 70_000);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn large_reservation_has_requested_capacity() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(200_000);
-    assert!(buf.capacity() >= 200_000);
-    assert!(buf.is_empty());
+        assert!(buffer.capacity() >= size);
+        assert!(buffer.is_empty());
+    }
 }
 
 #[test]
@@ -253,15 +176,6 @@ fn zero_reservation() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(0);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn reservation_over_64k_has_requested_capacity() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(66_036);
-    assert!(buf.capacity() >= 66_036);
     assert!(buf.is_empty());
 }
 

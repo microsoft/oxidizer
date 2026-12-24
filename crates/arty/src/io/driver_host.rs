@@ -304,7 +304,7 @@ mod tests {
 
         let error = RuntimeDriverHost::execute_cycle_current(Duration::ZERO).unwrap_err();
 
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("cycle failed"));
     }
 
     #[test]

@@ -513,13 +513,14 @@ mod tests {
 
         let called = Arc::new(AtomicBool::new(false));
         let observed = Arc::clone(&called);
+        // `invoke` runs this closure inline on the same thread before the load and publishes no other state.
         let factory = ServerCertVerifierFactory::new(move |_| {
-            observed.store(true, Ordering::SeqCst);
+            observed.store(true, Ordering::Relaxed);
             Arc::new(AcceptAll)
         });
         let verifier = factory.invoke(provider());
 
-        assert!(called.load(Ordering::SeqCst));
+        assert!(called.load(Ordering::Relaxed));
         assert_eq!(verifier.supported_verify_schemes(), AcceptAll.supported_verify_schemes());
     }
 }

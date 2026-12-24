@@ -391,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn a_runtime_creation_error_names_the_failure() {
+    fn runtime_creation_error_display_is_nonempty() {
         let error = RuntimeCreationError(std::io::Error::other("no threads"));
 
         assert!(!error.to_string().is_empty());

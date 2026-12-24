@@ -290,6 +290,7 @@ fn dotted_field_depth_boundary_is_replayable() {
 
 #[test]
 fn direct_decode_enforces_query_work_budget_without_a_bounded_parser() {
+    // `Repeated` and an empty body prevent duplicate-scalar and invalid-body failures from masking the count limit.
     let at_count_limit = vec![("nested.value", "x"); 128];
     let over_count = vec![("nested.value", "x"); 129];
     for kind in [RequestBodyKind::None, RequestBodyKind::Whole, RequestBodyKind::Field("nested")] {

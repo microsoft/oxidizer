@@ -128,7 +128,7 @@ fn malformed_event_and_dimension_arguments() {
         quote!(#[counter(true = "override")]),
         quote!(#[histogram(a, boundaries =)]),
     ] {
-        _ = event(quote!("example"), quote!(#attr struct Example { a: u32 })).unwrap_err();
+        assert!(event(quote!("example"), quote!(#attr struct Example { a: u32 })).is_err(), "{attr}");
     }
     for attrs in [
         quote!(#[dimension("old")]),
@@ -141,8 +141,8 @@ fn malformed_event_and_dimension_arguments() {
         quote!(#[data_class()]),
     ] {
         let input = quote!(struct Example { #attrs a: Option<u32> });
-        _ = event(quote!("example"), input.clone()).unwrap_err();
-        _ = derive_enrichment(input).unwrap_err();
+        assert!(event(quote!("example"), input.clone()).is_err(), "{attrs}");
+        assert!(derive_enrichment(input).is_err(), "{attrs}");
     }
 }
 

@@ -2062,5 +2062,4 @@ fn a_hook_error_from_runtime_error_stops_the_runtime_with_that_error() {
     let error = runtime.stop().unwrap_err();
 
     assert_eq!(error.to_string(), "runtime name must not contain a null character");
-    assert!(!error.to_string().is_empty());
 }

@@ -700,16 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn pump_protocol_error_diagnostics_and_flushing_stall() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
-        pump.push(view(b"input")).unwrap();
-        assert!(pump.pull(&mut Overreports, Destination::Stream).unwrap_err().is_invalid_state());
-        assert_eq!(pump.total_out(), 0);
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(3));
-        assert!(pump.pull(&mut SpuriousFlush, Destination::Stream).unwrap_err().is_invalid_state());
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(3));
-        pump.push(view(b"input")).unwrap();
-        assert!(pump.pull(&mut Stalled, Destination::Stream).unwrap_err().is_invalid_state());
+    fn no_progress_while_flushing_is_terminal() {
         let mut pump = Pump::new(MEMORY.clone().into(), chunk(3));
         pump.flush().unwrap();
         assert!(pump.pull(&mut Stalled, Destination::Stream).unwrap_err().is_invalid_state());

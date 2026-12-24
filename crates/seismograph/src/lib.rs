@@ -250,6 +250,7 @@ mod tests {
             &nested.kind,
             ErrorKind::SourceFailed { source, .. } if *source == source_id
         ));
+        assert!(nested.to_string().contains("nested cause"));
         assert_renderable(&nested);
 
         let duplicate = Error::duplicate_source(source_id);
@@ -266,6 +267,7 @@ mod tests {
             ErrorKind::WriteFile { path, source }
                 if path == &PathBuf::from("snapshot.bin") && source.kind() == std::io::ErrorKind::Other
         ));
+        assert!(write.to_string().contains("write cause"));
         assert_renderable(&write);
     }
 

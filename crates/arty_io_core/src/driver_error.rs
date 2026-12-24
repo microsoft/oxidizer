@@ -40,7 +40,7 @@ impl fmt::Display for DriverError {
 }
 
 impl Error for DriverError {
-    // `Error::source()` is non-contractual error-chain metadata not asserted by tests.
+    // Workspace test policy excludes direct Error::source() chain assertions; DriverError::from_source is covered via Display.
     #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match &self.kind {

@@ -76,7 +76,7 @@ fn test_taxonomy_impl_non_enum_struct() {
 fn test_taxonomy_impl_generic_enum() {
     let input = quote! {
         pub enum MyEnum<T> {
-            VariantOne(T),
+            VariantOne,
             VariantTwo,
         }
     };

@@ -119,7 +119,7 @@ fn set_time_converts_input_before_locking_the_control() {
 }
 
 #[test]
-fn new_at_accepts_system_time_and_format_values() {
+fn new_at_accepts_positive_system_time() {
     let system_time = SystemTime::UNIX_EPOCH + Duration::from_secs(222);
     let direct = ClockControl::new_at(system_time).to_clock();
     assert_eq!(direct.system_time(), system_time);
@@ -696,7 +696,6 @@ fn controlled_driver_has_no_system_parking_deadline() {
 fn public_debug_remains_available_as_clock_timers_change_state() {
     let control = ClockControl::new();
     let controlled = control.to_clock();
-    assert_eq!(controlled.system_time(), SystemTime::UNIX_EPOCH);
     assert!(!format!("{controlled:#?}").is_empty());
 
     let mut first = controlled.delay(Duration::from_secs(100));
@@ -704,6 +703,17 @@ fn public_debug_remains_available_as_clock_timers_change_state() {
     assert_eq!(poll_delay(&mut first), Poll::Pending);
     assert_eq!(poll_delay(&mut second), Poll::Pending);
     assert!(!format!("{controlled:#?}").is_empty());
+}
+
+#[test]
+fn controlled_delays_complete_at_staggered_deadlines() {
+    let control = ClockControl::new();
+    let controlled = control.to_clock();
+    let mut first = controlled.delay(Duration::from_secs(100));
+    let mut second = controlled.delay(Duration::from_secs(200));
+    assert_eq!(poll_delay(&mut first), Poll::Pending);
+    assert_eq!(poll_delay(&mut second), Poll::Pending);
+
     control.advance(Duration::from_secs(100));
     assert_eq!(poll_delay(&mut first), Poll::Ready(()));
     assert_eq!(poll_delay(&mut second), Poll::Pending);
@@ -712,21 +722,24 @@ fn public_debug_remains_available_as_clock_timers_change_state() {
 }
 
 #[test]
-fn public_debug_remains_available_as_clock_control_changes_state() {
+fn clock_control_debug_formats_pending_timer_and_pre_epoch_states() {
     let initial = SystemTime::UNIX_EPOCH + Duration::from_secs(123);
     let control = ClockControl::new_at(initial);
     let clock = control.to_clock();
-    assert_eq!(clock.system_time(), initial);
     let mut delay = clock.delay(Duration::from_secs(100));
     assert_eq!(poll_delay(&mut delay), Poll::Pending);
     assert!(!format!("{control:#?}").is_empty());
-    control.advance(Duration::from_secs(100));
-    assert_eq!(poll_delay(&mut delay), Poll::Ready(()));
 
     let negative_time = SystemTime::UNIX_EPOCH - Duration::from_secs(123);
     let negative = ClockControl::new_at(negative_time);
-    assert_eq!(negative.to_clock().system_time(), negative_time);
     assert!(!format!("{negative:#?}").is_empty());
+}
+
+#[test]
+fn new_at_accepts_pre_epoch_system_time() {
+    let system_time = SystemTime::UNIX_EPOCH - Duration::from_secs(123);
+
+    assert_eq!(ClockControl::new_at(system_time).to_clock().system_time(), system_time);
 }
 
 #[test]

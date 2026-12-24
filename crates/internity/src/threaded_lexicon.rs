@@ -475,6 +475,8 @@ mod tests {
     fn constructor_capacity_forwarding_and_empty_allocations() {
         let empty = ThreadedLexicon::new();
         assert!(empty.0.shards.iter().all(|shard| shard.capacities() == (0, 1, 0)));
+        let below_threshold = ThreadedLexicon::with_capacity_for_size_hint(NUM_SHARDS * super::MIN_PREALLOCATED_STRINGS_PER_SHARD - 1);
+        assert!(below_threshold.0.shards.iter().all(|shard| shard.capacities() == (0, 1, 0)));
         let hinted = ThreadedLexicon::with_capacity_for_size_hint(NUM_SHARDS * super::MIN_PREALLOCATED_STRINGS_PER_SHARD);
         assert!(hinted.0.shards.iter().all(|shard| shard.capacities().2 == 0));
         for (strings, bytes) in [(0, 0), (NUM_SHARDS, NUM_SHARDS)] {
@@ -557,6 +559,8 @@ mod tests {
 
     #[test]
     fn from_iter_deduplicates_with_large_size_hint() {
+        // This is the smallest size hint that triggers eager per-shard
+        // reservation (docs/DESIGN.md, "Capacity and limits").
         let strings = NUM_SHARDS * super::MIN_PREALLOCATED_STRINGS_PER_SHARD;
         let lexicon: ThreadedLexicon = (0..strings).map(|_| "same").collect();
 

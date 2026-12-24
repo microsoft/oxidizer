@@ -698,6 +698,7 @@ mod tests {
 
         assert_eq!(error.label().as_str(), "scheme_not_allowed");
         assert_eq!(error.recovery().kind(), RecoveryKind::Never);
+        assert!(error.to_string().contains("ftp"));
         assert!(connector.calls.lock().unwrap().is_empty());
     }
 

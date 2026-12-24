@@ -439,7 +439,8 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("/same"));
+        assert!(error.to_string().contains("get"));
         assert_eq!(writes, 0);
     }
 
@@ -551,7 +552,8 @@ mod tests {
         assert_eq!(merged["paths"]["/x"]["post"]["operationId"], "B");
         let error = merge_openapi_docs(&[get.clone(), get]).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("/x"));
+        assert!(error.to_string().contains("get"));
     }
 
     #[cfg(any(test, feature = "build-openapi"))]
@@ -629,13 +631,13 @@ mod tests {
         let invalid_path = r#"{"paths":{"/x":null}}"#.to_owned();
         let error = merge_openapi_docs(&[invalid_path, path]).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("/x"));
 
-        let first = r#"{"components":{"schemas":{"R":{"type":"string"}}}}"#.to_owned();
-        let second = r#"{"components":{"schemas":{"R":{"type":"integer"}}}}"#.to_owned();
+        let first = r#"{"components":{"schemas":{"ConflictSchema":{"type":"string"}}}}"#.to_owned();
+        let second = r#"{"components":{"schemas":{"ConflictSchema":{"type":"integer"}}}}"#.to_owned();
         let error = merge_openapi_docs(&[first, second]).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("ConflictSchema"));
     }
 
     #[cfg(any(test, feature = "build-openapi"))]

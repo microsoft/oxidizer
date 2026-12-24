@@ -725,18 +725,19 @@ mod tests {
     )]
     fn unsupported_scheme_is_rejected() {
         run_async(async {
-            let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
-                native_tls_backend(),
+            let mut connector = NativeTlsConnector::new(
+                native_tls_backend_config_with_override(),
                 fake_connector(),
-                RequestFilter::HttpAndHttps,
-                &[Version::HTTP_11],
+                &RequestFilter::HttpAndHttps,
             );
 
-            let result = connector.execute(templated_uri::BaseUri::from_static("ftp://example.com")).await;
-            let Err(error) = result else {
+            let Err(error) = connector.call(Uri::from_static("ftp://example.com")).await else {
                 panic!("unsupported scheme should be rejected");
             };
-            assert!(!error.to_string().is_empty());
+            let Some(unsupported) = error.downcast_ref::<UnsupportedScheme>() else {
+                panic!("expected UnsupportedScheme, got: {error}");
+            };
+            assert_eq!(unsupported.0, "ftp");
         });
     }
 

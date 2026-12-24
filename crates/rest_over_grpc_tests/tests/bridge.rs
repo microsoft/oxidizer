@@ -4,14 +4,18 @@
 //! Proves the `rest_over_grpc::build` `tonic` bridge works end to end: a service
 //! implemented only against tonic's generated `greeter_server::Greeter` trait is,
 //! via the generated guarded adapter, also a `rest_over_grpc` service whose
-//! `transcode` transcodes REST/JSON requests.
+//! `transcode` transcodes REST/JSON requests. It also verifies the generated
+//! custom transcoder's query-pair limit.
 
 use futures::StreamExt as _;
 use futures::executor::block_on;
+use futures::stream::Empty;
 use rest_over_grpc::transcoding::{HttpResponse, Transcode, TranscodeResponse};
+use rest_over_grpc_tests::custom::{InMemoryLibrary, Transcoder as CustomTranscoder};
 use rest_over_grpc_tests::tonic_bridge::greeter::__rest_over_grpc_bridge_Greeter::GreeterRestBridge;
 use rest_over_grpc_tests::tonic_bridge::greeter::{HelloReply, HelloRequest, greeter_server};
 use rest_over_grpc_tests::tonic_bridge::{GreeterService, Transcoder};
+use tonic::{Request, Response, Status};
 
 // Both the protobuf message and the generated adapter must remain addressable.
 const _: Option<rest_over_grpc_tests::tonic_bridge::greeter::GreeterRestBridge> = None;
@@ -25,17 +29,14 @@ struct SecretGreeterService {
 
 #[tonic::async_trait]
 impl greeter_server::Greeter for SecretGreeterService {
-    type StreamGreetingsStream = futures::stream::Empty<Result<HelloReply, tonic::Status>>;
+    type StreamGreetingsStream = Empty<Result<HelloReply, Status>>;
 
-    async fn say_hello(&self, _request: tonic::Request<HelloRequest>) -> Result<tonic::Response<HelloReply>, tonic::Status> {
-        Err(tonic::Status::internal(self.secret))
+    async fn say_hello(&self, _request: Request<HelloRequest>) -> Result<Response<HelloReply>, Status> {
+        Err(Status::internal(self.secret))
     }
 
-    async fn stream_greetings(
-        &self,
-        _request: tonic::Request<HelloRequest>,
-    ) -> Result<tonic::Response<Self::StreamGreetingsStream>, tonic::Status> {
-        Err(tonic::Status::internal(self.secret))
+    async fn stream_greetings(&self, _request: Request<HelloRequest>) -> Result<Response<Self::StreamGreetingsStream>, Status> {
+        Err(Status::internal(self.secret))
     }
 }
 
@@ -497,9 +498,9 @@ fn tonic_bridge_explicitly_acknowledges_external_authentication() {
 }
 
 #[test]
-fn generated_bridge_rejects_oversized_query_before_decoding() {
-    use rest_over_grpc_tests::custom::{InMemoryLibrary, Transcoder as CustomTranscoder};
-
+fn generated_transcoder_enforces_query_pair_limit() {
+    // The documented query budget admits 128 pairs. Repeated `tags` values keep
+    // every pair valid so only the pair count determines the 128/129 boundary.
     let target = format!("/v1/shelves:search?{}", vec!["tags=value"; 128].join("&"));
     let response = unary(block_on(CustomTranscoder::new(InMemoryLibrary).transcode(
         "GET",

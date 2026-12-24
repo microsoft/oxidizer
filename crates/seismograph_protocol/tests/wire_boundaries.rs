@@ -101,7 +101,7 @@ fn write_errors_at_each_frame_field_are_returned() {
         };
         assert_eq!(source.kind(), io::ErrorKind::BrokenPipe);
         assert_eq!(source.to_string(), "field failed");
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("field failed"));
     }
     let error = write_request(&mut FailingWriter { remaining: 20 }, 17, &Request::Hello).unwrap_err();
     let Error::Io(source) = &error else {
@@ -109,7 +109,7 @@ fn write_errors_at_each_frame_field_are_returned() {
     };
     assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
     assert_eq!(source.to_string(), "flush failed");
-    assert!(!error.to_string().is_empty());
+    assert!(error.to_string().contains("flush failed"));
 }
 
 #[test]

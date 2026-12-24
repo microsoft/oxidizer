@@ -355,6 +355,8 @@ mod tests {
             assert!(!format!("{error:?}").is_empty());
         }
 
+        assert!(FieldSerError::Custom("boom".to_owned()).to_string().contains("boom"));
+
         let json_error = serde_json::from_str::<i32>("not-json").expect_err("invalid JSON");
         let wrapped = FieldSerError::Json(json_error);
         assert!(!wrapped.to_string().is_empty());

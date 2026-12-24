@@ -861,13 +861,14 @@ fn flush_reports_failure_from_multiple_inner_processors() {
 
     let err = processor.flush().unwrap_err();
     assert_eq!(err.processor(), "delayed");
-    assert!(!err.to_string().is_empty());
+    let message = err.to_string();
+    assert!(message.contains("alpha unreachable"));
+    assert!(message.contains("beta unreachable"));
 }
 
-/// A processor that flushes cleanly contributes no failure, so only the
-/// failing one is reported.
+/// Flushing reports failure when one inner processor succeeds and another fails.
 #[test]
-fn flush_reports_only_the_failing_inner_processor() {
+fn flush_fails_when_one_inner_processor_fails() {
     let (_sink, processor, init) = delayed_emitter(8);
 
     let inner: Vec<Arc<dyn EventProcessor>> = vec![
@@ -878,7 +879,7 @@ fn flush_reports_only_the_failing_inner_processor() {
 
     let err = processor.flush().unwrap_err();
     assert_eq!(err.processor(), "delayed");
-    assert!(!err.to_string().is_empty());
+    assert!(err.to_string().contains("beta unreachable"));
 }
 
 /// Every inner processor flushing cleanly produces `Ok`.

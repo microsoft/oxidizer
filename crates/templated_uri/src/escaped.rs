@@ -379,7 +379,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encoder_preserves_clean_input() {
+    fn encoder_escapes_space_and_preserves_unreserved_suffix() {
         let input = " abcdefghijklmnopqrst";
         let encoded = percent_encode(input, 0);
         assert_eq!(encoded, "%20abcdefghijklmnopqrst");
@@ -545,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn debug_delegates_to_inner() {
+    fn wrapped_values_format_with_debug() {
         let safe = EscapedString::escape("hello");
         assert!(!format!("{safe:?}").is_empty());
 
@@ -623,18 +623,18 @@ mod tests {
     }
 
     #[test]
-    fn uri_escape_error_display_matches_message() {
-        let err: EscapeError = EscapedString::try_new("hello{world}".to_string()).unwrap_err();
-        assert!(!err.to_string().is_empty());
-    }
-
-    #[test]
     fn try_new_lone_percent_sign_is_unfinished() {
         // Input is exactly `%` (length 1, percent at i=0). Catches mutation that
         // replaces `i + 2 >= bytes.len()` with `i * 2 >= bytes.len()`: the original
         // correctly reports "unfinished", while the mutant computes 0*2=0 < 1 and
         // then indexes out-of-bounds when checking the next two bytes.
         let err: EscapeError = EscapedString::try_new("%").unwrap_err();
+        assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn try_new_one_digit_percent_escape_returns_error() {
+        let err: EscapeError = EscapedString::try_new("hello%3").unwrap_err();
         assert!(!err.to_string().is_empty());
     }
 
@@ -668,9 +668,8 @@ mod tests {
 
     #[test]
     fn test_raw_string_reserved() {
-        let result = EscapedString::try_new("invalid{string}".to_string());
-        assert!(result.is_err());
-        result.unwrap_err();
+        let err: EscapeError = EscapedString::try_new("invalid{string}".to_string()).unwrap_err();
+        assert!(!err.to_string().is_empty());
     }
 
     #[test]

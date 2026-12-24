@@ -13,6 +13,7 @@ use bytesbuf::BytesView;
 use fetch_winhttp::WinHttpTlsConfig;
 use fetch_winhttp_impl::testing::{Http3Server, ResponsePlan, TestServer, client, collect_frames};
 use http::{HeaderMap, HeaderValue, Version};
+use ohno::Labeled as _;
 use tick::Clock;
 
 #[cfg_attr(
@@ -179,7 +180,7 @@ fn required_http3_does_not_fall_back_when_quic_is_unavailable() {
     );
 
     let error = futures::executor::block_on(test_client.client.get(tcp_only_server.url("/http3-required")).fetch()).unwrap_err();
-    assert!(!error.to_string().is_empty());
+    assert!(matches!(error.label().as_str(), "connect" | "request_winhttp"));
 
     assert!(tcp_only_server.finish().requests.is_empty());
 }

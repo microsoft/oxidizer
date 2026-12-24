@@ -265,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn timeout_future_debug_contains_struct_name() {
+    fn timeout_future_formats_with_debug() {
         let future = TimeoutFuture::<String> {
             inner: Box::pin(async { "test".to_string() }),
         };

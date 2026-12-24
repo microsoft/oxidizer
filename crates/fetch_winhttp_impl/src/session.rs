@@ -283,7 +283,8 @@ impl fmt::Display for SessionInitializationFailure {
 }
 
 impl Error for SessionInitializationFailure {
-    // `Error::source()` is non-contractual error-chain metadata not probed in tests per `writing-tests`.
+    // Retain the originating WinHttpError for request diagnostics. Tests assert
+    // the stable operation and native code without probing Error::source().
     #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&self.error)

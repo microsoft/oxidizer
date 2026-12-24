@@ -25,7 +25,7 @@ fn recovery_enum() {
 }
 
 #[test]
-fn recovery_info_display_is_nonempty() {
+fn recovery_info_display_formats_kind_and_delay() {
     for (recovery, kind, delay) in [
         (RecoveryInfo::unknown(), RecoveryKind::Unknown, None),
         (RecoveryInfo::never(), RecoveryKind::Never, None),
@@ -42,9 +42,9 @@ fn recovery_info_display_is_nonempty() {
             Some(Duration::from_mins(5)),
         ),
     ] {
+        assert!(!recovery.to_string().is_empty());
         assert_eq!(recovery.kind(), kind);
         assert_eq!(recovery.get_delay(), delay);
-        assert!(!recovery.to_string().is_empty());
     }
 }
 

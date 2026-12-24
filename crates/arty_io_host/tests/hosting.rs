@@ -35,7 +35,7 @@ struct State {
     driver_threads: Mutex<Vec<(Kind, Thread)>>,
     cycles: Mutex<Vec<(Kind, Duration)>>,
     shutdown_order: Mutex<Vec<Kind>>,
-    nested_context_errors: Mutex<Vec<String>>,
+    nested_context_errors: Mutex<Vec<ContextError<Infallible>>>,
     nested_cycle_errors: Mutex<Vec<String>>,
     driver_waker: Mutex<Option<Waker>>,
     panic_shutdown: Mutex<Option<Kind>>,
@@ -127,7 +127,7 @@ impl IoContext for SameTypeReentrantContext {
                 .err()
                 .unwrap()
         });
-        self.state.nested_context_errors.lock().unwrap().push(error.to_string());
+        self.state.nested_context_errors.lock().unwrap().push(error);
         Ok(TestDriver {
             kind: Kind::First,
             state: Arc::clone(&self.state),
@@ -158,7 +158,7 @@ impl IoContext for SameTypeContextReentrantContext {
             .context::<Self, Infallible>(|| Ok((runtime.clone(), Arc::clone(&state))))
             .err()
             .unwrap();
-        state.nested_context_errors.lock().unwrap().push(error.to_string());
+        state.nested_context_errors.lock().unwrap().push(error);
         Self { state }
     }
 
@@ -492,7 +492,7 @@ fn same_type_context_construction_reentry_returns_an_error() {
         .unwrap();
     let errors = state.nested_context_errors.lock().unwrap();
     assert_eq!(errors.len(), 1);
-    assert!(!errors[0].is_empty());
+    assert!(matches!(errors[0], ContextError::Driver(_)));
 }
 
 fn telemetry_runtime() -> (IoRuntime, MockProcessor) {
@@ -1007,7 +1007,7 @@ fn same_type_retrieval_through_another_host_rejects_reentrant_initialization() {
 
     let errors = state.nested_context_errors.lock().unwrap();
     assert_eq!(errors.len(), 1);
-    assert!(!errors[0].is_empty());
+    assert!(matches!(errors[0], ContextError::Driver(_)));
 }
 
 #[test]
@@ -1022,7 +1022,7 @@ fn same_type_retrieval_during_context_construction_rejects_reentrant_initializat
 
     let errors = state.nested_context_errors.lock().unwrap();
     assert_eq!(errors.len(), 1);
-    assert!(!errors[0].is_empty());
+    assert!(matches!(errors[0], ContextError::Driver(_)));
 }
 
 #[test]

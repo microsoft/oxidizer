@@ -25,7 +25,7 @@ fn reserved_path_keeps_literal_plus_and_encoded_slash() {
 }
 
 #[test]
-fn nested_query_invalid_value_identifies_value_not_key() {
+fn nested_query_rejects_malformed_value() {
     let error = decode_request::<Value>(&[("nested.value", "%GG")], b"", RequestBodyKind::None).unwrap_err();
     assert_eq!(error.code(), Code::InvalidArgument);
     assert!(!error.to_string().is_empty());
@@ -628,6 +628,11 @@ fn serving_incremental_body_and_stream_error() {
 
 #[test]
 fn query_scalar_repeats_eof_and_precise_error_details() {
+    // Both boolean values must parse individually so this row tests repeated-cardinality rejection.
+    let error = decode_request::<BTreeMap<String, bool>>(&[("x", "true"), ("x", "false")], b"", RequestBodyKind::None).unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    assert!(!error.to_string().is_empty());
+
     let pairs = [("x", "1"), ("x", "2")];
     macro_rules! repeated {
         ($($ty:ty),+ $(,)?) => {$(
@@ -636,7 +641,7 @@ fn query_scalar_repeats_eof_and_precise_error_details() {
             assert!(!error.to_string().is_empty());
         )+};
     }
-    repeated!(bool, f32, f64, String, Value, Option<String>, u32);
+    repeated!(f32, f64, String, Value, Option<String>, u32);
     let error = decode_request::<BTreeMap<String, f32>>(&[("x", "1e39")], b"", RequestBodyKind::None).unwrap_err();
     assert_eq!(error.code(), Code::InvalidArgument);
     assert!(!error.to_string().is_empty());

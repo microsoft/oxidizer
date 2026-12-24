@@ -546,7 +546,7 @@ mod tests {
 
     #[cfg(any(test, feature = "serde"))]
     #[test]
-    fn deserialize_hints_reserve_entries_but_not_string_bytes() {
+    fn deserialize_empty_sequence_with_nonzero_hint_stays_empty() {
         struct EmptyHint;
 
         impl<'de> serde::de::SeqAccess<'de> for EmptyHint {
@@ -575,8 +575,16 @@ mod tests {
             assert!(lexicon.buffer.capacity() >= bytes);
             assert!(lexicon.dedup.capacity() >= strings);
         }
+    }
+
+    #[test]
+    fn with_hasher_starts_empty() {
         let lexicon = LocalLexicon::with_hasher(rustc_hash::FxBuildHasher);
         assert!(lexicon.is_empty());
+    }
+
+    #[test]
+    fn from_iter_deduplicates_and_resolves_symbols() {
         let lexicon: LocalLexicon = ["a", "a", "a"].into_iter().collect();
         assert_eq!(lexicon.len(), 1);
         let symbol = lexicon.get("a").unwrap();

@@ -5,6 +5,9 @@
 
 #![cfg(feature = "build")]
 
+#[cfg(feature = "build-openapi")]
+use std::io::ErrorKind;
+
 use http_path_template::{Grammar, PathTemplate};
 use rest_over_grpc::build::{
     Binding, DescriptorError, DescriptorOptions, Generator, HttpRule, RequestBody, ResponseBody, ServiceDefinition,
@@ -349,6 +352,7 @@ fn descriptor_errors_and_body_defaults() {
                     11,
                     &[
                         annotation(2, "/alias/{book_id}", "", ""),
+                        // `additional_bindings` are valid only on the top-level AIP-127 `HttpRule`; this fixture nests one.
                         bytes(11, &annotation(2, "/nested/{book_id}", "", "")),
                     ]
                     .concat(),
@@ -605,7 +609,7 @@ fn openapi_paths_filters_recursive_schema_and_streaming() {
         .add_all(services)
         .generate()
         .unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
     assert!(!error.to_string().is_empty());
 }
 

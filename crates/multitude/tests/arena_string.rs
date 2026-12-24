@@ -54,9 +54,11 @@ fn from_utf16_odd_byte_length_display_is_specific() {
 #[test]
 fn from_utf16_unpaired_surrogate_display_is_specific() {
     let arena = Arena::new();
-    let error = arena.alloc_string_from_utf16le([0, 0xd8]).unwrap_err();
+    let odd = arena.alloc_string_from_utf16le([0]).unwrap_err();
+    let unpaired = arena.alloc_string_from_utf16le([0, 0xd8]).unwrap_err();
 
-    assert!(!error.to_string().is_empty());
+    assert!(!unpaired.to_string().is_empty());
+    assert_ne!(odd.to_string(), unpaired.to_string());
 }
 
 #[test]
@@ -1329,12 +1331,13 @@ mod str_smart_ptr_traits {
     }
 
     #[test]
-    fn arc_str_hash_depends_on_contents() {
+    fn arc_str_hash_matches_borrowed_contents() {
         let arena = Arena::new();
         let a = arena.alloc_str_arc("foo");
         let b = arena.alloc_str_arc("foo");
         assert_eq!(hash_of(&a), hash_of(&b));
-        assert_eq!(hash_of(&a), hash_of::<str>(a.as_ref()));
+        // Hash equality follows from the `Borrow<str>` contract.
+        assert_eq!(hash_of(&a), hash_of::<str>(core::borrow::Borrow::<str>::borrow(&a)));
     }
 
     #[test]

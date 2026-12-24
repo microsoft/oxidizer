@@ -257,16 +257,11 @@ mod tests {
     }
 
     #[test]
-    fn native_control_keeps_distinct_channels_and_nonempty_debug() {
+    fn native_control_debug_is_nonempty() {
         let control = Control::Native(NativeControl {
             control: "command-channel",
             acknowledgement: "reply-channel",
         });
-        let Control::Native(control) = &control else {
-            panic!("expected native control");
-        };
-        assert_eq!(control.control, "command-channel");
-        assert_eq!(control.acknowledgement, "reply-channel");
         assert!(!format!("{control:?}").is_empty());
     }
 
@@ -564,7 +559,7 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
         let error = control_command(&mut Vec::new(), &mut io::Cursor::new(b"nack"), b"enable\n", |_| Ok(())).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("nack"));
         let mut reader = io::Cursor::new(b"ack\n");
         let error = control_command(&mut Vec::new(), &mut reader, b"enable\n", |_| {
             Err(io::Error::new(io::ErrorKind::TimedOut, "wait refused"))

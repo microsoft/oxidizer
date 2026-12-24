@@ -1614,9 +1614,10 @@ fn a_body_without_a_content_type_is_left_alone_once_filtering_is_on() {
 
 #[test]
 fn an_invalid_compressible_type_is_rejected() {
-    let error = server().compressible_types(["application/json", "not a media type"]).unwrap_err();
+    let invalid_type = "invalid@@compression-fixture";
+    let error = server().compressible_types(["application/json", invalid_type]).unwrap_err();
 
-    assert!(error.to_string().contains("not a media type"));
+    assert!(error.to_string().contains(invalid_type));
 }
 
 #[cfg_attr(

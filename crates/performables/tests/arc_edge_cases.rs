@@ -146,17 +146,30 @@ fn shared_nan_values_do_not_become_equal_through_pointer_identity() {
 }
 
 #[test]
-fn shared_errors_keep_their_message() {
+fn shared_errors_forward_display() {
     #[derive(Debug)]
-    struct Outer;
+    struct Inner;
+    impl std::fmt::Display for Inner {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("inner failure")
+        }
+    }
+    impl std::error::Error for Inner {}
+
+    #[derive(Debug)]
+    struct Outer(Inner);
     impl std::fmt::Display for Outer {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("outer failure")
         }
     }
-    impl std::error::Error for Outer {}
+    impl std::error::Error for Outer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
 
-    let shared = Arc::new(Outer);
+    let shared = Arc::new(Outer(Inner));
     let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(shared.clone());
     assert_eq!(boxed.to_string(), "outer failure");
 

@@ -62,9 +62,6 @@ fn async_closures_preserve_their_captured_data() {
     let shared = async_closure(13, |x| Box::pin(async move { *x }));
     let once = async_closure_once(17, |x| Box::pin(async move { x }));
     let mut mutable = async_closure_mut(19, |x| Box::pin(async move { *x }));
-    assert!(!format!("{shared:?}").is_empty());
-    assert!(!format!("{once:?}").is_empty());
-    assert!(!format!("{mutable:?}").is_empty());
     assert_eq!(futures::executor::block_on(shared.call()), 13);
     assert_eq!(futures::executor::block_on(once.call_once()), 17);
     assert_eq!(futures::executor::block_on(mutable.call_mut()), 19);
@@ -72,15 +69,13 @@ fn async_closures_preserve_their_captured_data() {
 
 #[cfg(feature = "test-utils")]
 #[test]
-fn relocator_uses_node_one_and_reenables_source() {
-    let builder = ThreadBuilder::default();
-    let id = std::thread::current().id();
-    let expected_source = builder.clone().with_numa_node(0).build(id);
-    let expected_destination = builder.with_numa_node(1).build(id);
+fn relocator_reenables_source_between_numa_nodes() {
+    let mut relocation = Relocation::default();
     let relocator = thread_aware::Relocator::between_numa_nodes().source(false).source(true);
-    let (source, destination) = relocator.relocate(&mut ());
-    assert_eq!(source.unwrap().numa_node(), expected_source.numa_node());
-    assert_eq!(destination.numa_node(), expected_destination.numa_node());
+    let (source, destination) = relocator.relocate(&mut relocation);
+    let source = source.unwrap();
+    assert_eq!(relocation.observed, Some((Some(source.clone()), destination.clone())));
+    assert_ne!(source.numa_node(), destination.numa_node());
 }
 
 /// Records the exact coordinates forwarded during relocation.

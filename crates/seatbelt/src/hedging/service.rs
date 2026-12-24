@@ -443,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn hedging_future_debug_contains_struct_name() {
+    fn hedging_future_formats_with_debug() {
         let future = HedgingFuture::<String> {
             inner: Box::pin(async { "test".to_string() }),
         };

@@ -123,6 +123,6 @@ mod tests {
 
         let error = result.err().unwrap();
         assert!(!started.load(Ordering::SeqCst));
-        assert!(!error.to_string().is_empty());
+        assert!(error.to_string().contains("runtime monitor startup failed"));
     }
 }

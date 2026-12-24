@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Mock-cache diagnostic field names.
+//! Smoke test for `MockCache` Debug formatting.
 
 #![cfg(feature = "test-util")]
 

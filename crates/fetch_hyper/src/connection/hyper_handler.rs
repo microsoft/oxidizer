@@ -543,12 +543,4 @@ mod tests {
         assert!(!err.to_string().is_empty());
         assert_eq!(err.label().as_str(), "request_hyper");
     }
-
-    #[test]
-    fn hyper_error_display_is_nonempty() {
-        let err = create_hyper_error();
-        let wrapped = HyperError::Hyper(err);
-        let rendered = format!("{wrapped}");
-        assert!(!rendered.is_empty());
-    }
 }

@@ -295,6 +295,7 @@ mod tests {
     use layered::Service as _;
     use observed::Severity;
     use observed_testing::{CapturedEvent, ExpectedEvent, TEST_ID, test_emitter};
+    use seatbelt::{Recovery as _, RecoveryKind};
 
     use super::*;
     use crate::testing::{FakeConnector, FakeStream, TestError, client_attributes};
@@ -320,8 +321,6 @@ mod tests {
 
     #[test]
     fn verify_protocol_version_rejects_unsupported() {
-        use seatbelt::{Recovery as _, RecoveryKind};
-
         let base = BaseUri::from_static("https://example.com");
         let supported = vec![Version::HTTP_2];
 
@@ -422,8 +421,6 @@ mod tests {
 
     #[test]
     fn connect_failure_and_timeout_both_emit_errors() {
-        use seatbelt::{Recovery, RecoveryKind};
-
         let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
         let base = BaseUri::from_static("https://example.test");
         let start = || {
@@ -536,8 +533,6 @@ mod tests {
 
     #[test]
     fn client_connector_execute_rejects_unsupported_version() {
-        use seatbelt::{Recovery as _, RecoveryKind};
-
         crate::testing::run_async(async {
             let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
             let connector = FakeConnector::new_success(Bytes::new(), clock.clone());

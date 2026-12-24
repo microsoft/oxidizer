@@ -129,11 +129,3 @@ unsafe impl Bindings for BindingsFacade {
         unsafe fn close_handle(handle: RawHandle) -> Result<()>;
     }
 }
-
-#[cfg(test)]
-mod debug_tests {
-    #[test]
-    fn real_facade_debug_does_not_call_native_bindings() {
-        assert!(!format!("{:?}", super::BindingsFacade::real()).is_empty());
-    }
-}

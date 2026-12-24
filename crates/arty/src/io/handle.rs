@@ -381,7 +381,9 @@ mod tests {
 
             let error = receive_context(&receiver, &dispatcher).err().unwrap();
 
-            assert!(!error.to_string().is_empty());
+            let message = error.to_string();
+            assert!(!message.is_empty());
+            assert_eq!(message.contains("context worker stopped"), stopped);
         }
     }
 

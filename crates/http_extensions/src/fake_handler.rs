@@ -581,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn debug_is_nonempty_for_every_handler_kind() {
+    fn debug_formatting_does_not_panic_for_any_handler_kind() {
         for handler in [
             FakeHandler::from(StatusCode::NOT_FOUND),
             FakeHandler::from(vec![StatusCode::OK]),

@@ -3405,7 +3405,7 @@ mod utf16_smart_ptr_traits {
     }
 
     #[test]
-    fn arc_utf16_str_hash_depends_on_contents() {
+    fn arc_utf16_str_hash_matches_borrowed_contents() {
         let arena = Arena::new();
         let a: Arc<multitude::strings::Utf16Str> = arena.alloc_utf16_str_arc(utf16str!("foo"));
         let b: Arc<multitude::strings::Utf16Str> = arena.alloc_utf16_str_arc(utf16str!("foo"));
@@ -3430,7 +3430,7 @@ mod utf16_smart_ptr_traits {
     }
 
     #[test]
-    fn box_utf16_str_hash_depends_on_contents() {
+    fn box_utf16_str_hash_matches_borrowed_contents() {
         let arena = Arena::new();
         let a: Box<multitude::strings::Utf16Str> = arena.alloc_utf16_str_box(utf16str!("foo"));
         let b: Box<multitude::strings::Utf16Str> = arena.alloc_utf16_str_box(utf16str!("foo"));

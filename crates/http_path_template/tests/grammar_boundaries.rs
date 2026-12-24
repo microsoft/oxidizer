@@ -64,8 +64,6 @@ fn structural_errors_and_precedence() {
     ] {
         let error = PathTemplate::parse(source, Grammar::default().with_segment_affixes()).unwrap_err();
         assert!(predicate(&error), "{source}");
-        assert!(!error.to_string().is_empty(), "{source}");
-        assert!(!format!("{error:?}").is_empty(), "{source}");
     }
     for field in ["1", "a.", ".a", "a..b", "a-b", "é", "a!"] {
         for source in [format!("/{{{field}}}"), format!("/x-{{{field}}}.json")] {

@@ -335,7 +335,7 @@ fn notify_completed_wait_does_not_reserve_or_return_another_permit() {
 }
 
 #[test]
-fn ready_lock_futures_and_debug_preserve_guard_state() {
+fn ready_lock_futures_format_before_poll_and_preserve_guard_state() {
     let mut cx = Context::from_waker(Waker::noop());
     let mutex = Mutex::<u32, Async>::new(7);
     let mut lock = Box::pin(mutex.lock_async());

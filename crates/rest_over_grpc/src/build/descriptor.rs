@@ -1514,7 +1514,7 @@ mod tests {
         assert!(!err.to_string().is_empty());
 
         let custom_ext = pool.get_extension_by_name("malformed_fields.custom_rule").unwrap();
-        for (present, value) in [("path", "/v1/custom"), ("kind", "REPORT")] {
+        for (present, value, missing) in [("path", "/v1/custom", "kind"), ("kind", "REPORT", "path")] {
             let mut custom = DynamicMessage::new(pool.get_message_by_name("malformed_fields.CustomPattern").unwrap());
             custom.set_field_by_name(present, Value::String(value.into()));
             let mut rule = DynamicMessage::new(pool.get_message_by_name("malformed_fields.CustomRule").unwrap());
@@ -1522,9 +1522,13 @@ mod tests {
             let mut options = DynamicMessage::new(options_desc.clone());
             options.set_extension(&custom_ext, Value::Message(rule));
 
-            let error = read_http_rule("Custom", &options, Some(&custom_ext), &msg, &msg).unwrap_err();
-            assert!(error.is_malformed());
-            assert!(!error.to_string().is_empty());
+            let error = read_http_rule("Custom", &options, Some(&custom_ext), &msg, &msg)
+                .expect_err(&format!("custom pattern missing {missing} is rejected"));
+            assert!(error.is_malformed(), "{missing}: {error}");
+            assert!(
+                error.to_string().contains(missing),
+                "missing field {missing} is identified in {error}"
+            );
             assert!(!format!("{error:?}").is_empty());
         }
 
@@ -1747,10 +1751,10 @@ mod tests {
     )]
     #[test]
     fn path_variable_rejects_unsupported_leaf_shapes() {
-        for (name, field, capture, expected) in [
-            ("repeated", "repeated string values = 1;", "values", "repeated or map"),
-            ("message", "Nested nested = 1;", "nested", "primitive or enum"),
-            ("oneof", "oneof choice { string value = 1; }", "value", "oneof"),
+        for (name, field, capture) in [
+            ("repeated", "repeated string values = 1;", "values"),
+            ("message", "Nested nested = 1;", "nested"),
+            ("oneof", "oneof choice { string value = 1; }", "value"),
         ] {
             let source = format!(
                 r#"
@@ -1768,9 +1772,10 @@ mod tests {
                 "#
             );
             let descriptor = compile_descriptor(name, &source);
-            let error = definitions_from_descriptor(&descriptor, &opts()).expect_err("unsupported capture shape is rejected");
-            assert!(error.is_malformed());
-            assert!(!error.to_string().is_empty(), "{expected}");
+            let error =
+                definitions_from_descriptor(&descriptor, &opts()).expect_err(&format!("{name} unsupported capture shape is rejected"));
+            assert!(error.is_malformed(), "{name}: {error}");
+            assert!(!error.to_string().is_empty(), "{name}: {error}");
         }
     }
 

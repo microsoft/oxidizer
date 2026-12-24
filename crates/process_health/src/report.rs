@@ -204,8 +204,8 @@ mod tests {
         let display = report.to_string();
         assert!(display.contains("db"));
         assert!(display.contains("Unhealthy"));
-        assert!(display.contains("healthy: 1"));
-        assert!(display.contains("degraded: 2"));
-        assert!(display.contains("unhealthy: 3"));
+        assert_eq!(report.publisher_count(Health::Healthy), 1);
+        assert_eq!(report.publisher_count(Health::Degraded), 2);
+        assert_eq!(report.publisher_count(Health::Unhealthy), 3);
     }
 }

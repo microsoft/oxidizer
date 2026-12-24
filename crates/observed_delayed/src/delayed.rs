@@ -404,6 +404,7 @@ mod tests {
         drop(init);
 
         assert!(lock_or_recover(&processor.shared.buffer).is_empty());
+        // `drop(init)` and this read run sequentially on the test thread with no concurrent emitters.
         assert_eq!(processor.shared.dropped.load(Ordering::Relaxed), 1);
     }
 

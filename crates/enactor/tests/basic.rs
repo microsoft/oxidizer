@@ -213,7 +213,7 @@ struct Opaque;
 
 /// Sends the debug output of its context to the test when it starts.
 struct PrintContext {
-    printed: Option<channel::OneshotSender<(ActorId, String)>>,
+    printed: Option<channel::OneshotSender<String>>,
 }
 
 impl Actor for PrintContext {
@@ -221,7 +221,7 @@ impl Actor for PrintContext {
 
     fn on_start(&mut self, ctx: &mut Context<Opaque>) {
         if let Some(printed) = self.printed.take() {
-            let _ = printed.send((ctx.id(), format!("{ctx:?}")));
+            let _ = printed.send(format!("{ctx:?}"));
         }
     }
 
@@ -236,11 +236,8 @@ impl Actor for PrintContext {
 async fn handles_print_without_debug_on_the_message(cx: arty::task::Context) {
     let (printed_tx, printed) = channel::oneshot();
     let spawned = ActorSystem::new(&cx).builder().spawn(PrintContext { printed: Some(printed_tx) });
-    let id = spawned.id();
-    let (context_id, context_debug) = within_turns(printed).await.unwrap();
+    let context_debug = within_turns(printed).await.unwrap();
 
-    assert_eq!(spawned.actor().id(), id);
-    assert_eq!(context_id, id);
     assert!(!format!("{:?}", spawned.actor()).is_empty());
     assert!(!format!("{spawned:?}").is_empty());
     assert!(!context_debug.is_empty());
@@ -355,4 +352,5 @@ async fn context_id_matches_the_spawned_id(cx: arty::task::Context) {
     let id = spawned.actor().ask(Identify::Id).await.unwrap();
 
     assert_eq!(id, spawned.id());
+    assert_eq!(spawned.actor().id(), spawned.id());
 }

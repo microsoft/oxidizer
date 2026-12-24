@@ -215,7 +215,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn error_messages_and_json_causes() {
+    fn error_messages_render() {
         for (error, expected) in [
             (
                 Error::ConflictingOutputOptions,
