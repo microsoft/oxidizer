@@ -915,6 +915,7 @@ impl ExecutorMetrics {
             ExecutorMetric::TasksAbortedOnShutdown => (
                 &self.tasks_aborted_on_shutdown,
                 ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
                     name: "ae_tasks_aborted_on_shutdown",
                     buckets: &[],
                 },
@@ -922,6 +923,7 @@ impl ExecutorMetrics {
             ExecutorMetric::TasksAccepted => (
                 &self.tasks_accepted,
                 ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
                     name: "ae_tasks_accepted_per_cycle",
                     buckets: TASKS_MANAGED_PER_CYCLE_BUCKETS,
                 },
@@ -929,6 +931,7 @@ impl ExecutorMetrics {
             ExecutorMetric::TasksCompleted => (
                 &self.tasks_completed,
                 ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
                     name: "ae_tasks_completed_per_cycle",
                     buckets: TASKS_TOUCHED_PER_CYCLE_BUCKETS,
                 },
@@ -936,6 +939,7 @@ impl ExecutorMetrics {
             ExecutorMetric::TasksInactivated => (
                 &self.tasks_inactivated,
                 ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
                     name: "ae_tasks_inactivated_per_cycle",
                     buckets: TASKS_TOUCHED_PER_CYCLE_BUCKETS,
                 },
@@ -943,6 +947,7 @@ impl ExecutorMetrics {
             ExecutorMetric::TasksDropped => (
                 &self.tasks_dropped,
                 ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
                     name: "ae_tasks_dropped_per_cycle",
                     buckets: TASKS_MANAGED_PER_CYCLE_BUCKETS,
                 },
@@ -950,6 +955,7 @@ impl ExecutorMetrics {
             ExecutorMetric::TasksActivatedViaAwakenedSet => (
                 &self.tasks_activated_via_awakened_set,
                 ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
                     name: "ae_tasks_activated_via_awakened_set",
                     buckets: &[],
                 },
@@ -957,6 +963,7 @@ impl ExecutorMetrics {
             ExecutorMetric::CycleDurationMillis => (
                 &self.cycle_duration_millis,
                 ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
                     name: "ae_cycle_duration_millis",
                     buckets: MILLIS_BUCKETS,
                 },
@@ -964,6 +971,7 @@ impl ExecutorMetrics {
             ExecutorMetric::CycleGapMillis => (
                 &self.cycle_gap_millis,
                 ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
                     name: "ae_cycle_gap_millis",
                     buckets: MILLIS_BUCKETS,
                 },
@@ -971,6 +979,7 @@ impl ExecutorMetrics {
             ExecutorMetric::CycleOutcomeContinue => (
                 &self.cycle_outcome_continue,
                 ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
                     name: "ae_cycle_outcome_continue",
                     buckets: &[],
                 },
@@ -978,6 +987,7 @@ impl ExecutorMetrics {
             ExecutorMetric::CycleOutcomeSuspend => (
                 &self.cycle_outcome_suspend,
                 ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
                     name: "ae_cycle_outcome_suspend",
                     buckets: &[],
                 },
