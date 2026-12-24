@@ -3,6 +3,8 @@
 
 //! Error recovery and helper-name uniqueness for multiple custom variants.
 
+use std::collections::HashSet;
+
 use multitude_macros_impl::derive_deserialize_in;
 use quote::{ToTokens, quote};
 use syn::visit::Visit as _;
@@ -131,7 +133,7 @@ fn custom_variant_seeds_are_unique_for_nonzero_indices() {
         .custom_seed_impls
         .iter()
         .map(|implementation| implementation.self_type.as_str())
-        .collect::<std::collections::HashSet<_>>();
+        .collect::<HashSet<_>>();
     assert_eq!(self_types.len(), 2, "custom variants must use distinct seed types");
     for deserializer in ["decode_first", "decode_second"] {
         let implementations = structure

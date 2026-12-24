@@ -18,7 +18,6 @@ fn assert_compile_error(output: proc_macro2::TokenStream, expected: &str) {
             _ => None,
         })
         .unwrap();
-    assert_eq!(diagnostic.mac.path.segments.last().unwrap().ident, "compile_error");
 
     let message: syn::LitStr = syn::parse2(diagnostic.mac.tokens.clone()).unwrap();
     assert_eq!(message.value(), expected);

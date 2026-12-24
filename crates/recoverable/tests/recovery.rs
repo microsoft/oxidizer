@@ -4,12 +4,10 @@
 //! Tests for public recovery contracts.
 
 use std::fmt::Debug;
-use std::io::ErrorKind;
 use std::time::Duration;
 
 use recoverable::{Recovery, RecoveryInfo, RecoveryKind};
 use static_assertions::{assert_impl_all, assert_not_impl_all};
-use testing::ALL_ERROR_KINDS;
 
 assert_impl_all!(RecoveryInfo: Debug, PartialEq, Clone, Send, Sync, Eq, PartialEq);
 assert_impl_all!(RecoveryKind: Debug, PartialEq, Clone, Eq, Copy, std::hash::Hash);
@@ -116,27 +114,27 @@ fn get_delay_ok() {
 
 #[test]
 fn recover_trait_implementations() {
-    assert_eq!(
-        (Ok(TestType) as Result<TestType, TestType>).recovery().kind(),
-        RecoveryKind::Unknown
-    );
-    assert_eq!(
-        (Err(TestType) as Result<TestType, TestType>).recovery().kind(),
-        RecoveryKind::Unknown
-    );
+    let ok_info = RecoveryInfo::never();
+    let err_info = RecoveryInfo::retry().delay(Duration::from_secs(5));
+
+    assert_eq!(Result::<TestType, TestType>::Ok(TestType(ok_info.clone())).recovery(), ok_info);
+    assert_eq!(Result::<TestType, TestType>::Err(TestType(err_info.clone())).recovery(), err_info);
 }
 
 // Result implements Recovery when both variants implement it.
 #[derive(Debug)]
-struct TestType;
+struct TestType(RecoveryInfo);
 impl Recovery for TestType {
     fn recovery(&self) -> RecoveryInfo {
-        RecoveryInfo::unknown()
+        self.0.clone()
     }
 }
 
 mod io {
-    use super::{ALL_ERROR_KINDS, ErrorKind, RecoveryInfo, RecoveryKind};
+    use std::io::ErrorKind;
+
+    use recoverable::{RecoveryInfo, RecoveryKind};
+    use testing::ALL_ERROR_KINDS;
 
     #[test]
     fn from_io_error_kind() {

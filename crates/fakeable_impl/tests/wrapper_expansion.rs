@@ -31,15 +31,16 @@ fn invalid_arguments_return_diagnostics_not_panics() {
 }
 
 #[test]
-fn tuple_fields_are_visible_to_generated_constructor() {
+fn inner_tuple_fields_are_visible_to_parent_module() {
     let output = fakeable_impl(
         quote!(fake_impl = Fake),
         quote!(
             struct Service(u32, String);
         ),
     );
-    // The expansion snapshot intentionally covers the private wrapper shape. Generated
-    // identifiers, field visibility, and formatting are not public API guarantees.
+    // The snapshot verifies that `pub(super)` lets impl blocks outside the helper module
+    // access the inner tuple struct. Generated identifiers and formatting are not public
+    // API guarantees.
     insta::assert_snapshot!(render_expansion(&output));
 }
 

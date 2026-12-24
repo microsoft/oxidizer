@@ -27,6 +27,98 @@ impl<'ast> syn::visit::Visit<'ast> for CallPaths {
     }
 }
 
+/// Records bindings and constructor arguments within one generated method.
+#[derive(Default)]
+struct ConstructorValues {
+    bindings: Vec<(String, syn::Expr)>,
+    example_arguments: Vec<syn::Expr>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for ConstructorValues {
+    fn visit_local(&mut self, i: &'ast syn::Local) {
+        if let (syn::Pat::Ident(pattern), Some(initializer)) = (&i.pat, &i.init) {
+            self.bindings.push((pattern.ident.to_string(), (*initializer.expr).clone()));
+        }
+        syn::visit::visit_local(self, i);
+    }
+
+    fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*i.func
+            && path.qself.is_none()
+            && path.path.segments.len() == 1
+            && path.path.segments[0].ident == "Example"
+            && let Some(argument) = i.args.first()
+        {
+            self.example_arguments.push(argument.clone());
+        }
+        syn::visit::visit_expr_call(self, i);
+    }
+}
+
+/// Finds defaulted first fields in `Example` constructors at any generated nesting depth.
+#[derive(Default)]
+struct VisitSeqConstructors {
+    first_field_is_defaulted: bool,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for VisitSeqConstructors {
+    fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        if i.sig.ident == "visit_seq" {
+            let mut values = ConstructorValues::default();
+            values.visit_block(&i.block);
+            self.first_field_is_defaulted |= values
+                .example_arguments
+                .iter()
+                .any(|argument| is_default_call(argument, &values.bindings));
+        }
+        syn::visit::visit_impl_item_fn(self, i);
+    }
+}
+
+/// Reports whether an expression or its local binding calls a path ending in `Default::default`.
+fn is_default_call(expression: &syn::Expr, bindings: &[(String, syn::Expr)]) -> bool {
+    fn call_ends_in_default(expression: &syn::Expr) -> bool {
+        let syn::Expr::Call(call) = expression else {
+            return false;
+        };
+        let syn::Expr::Path(path) = &*call.func else {
+            return false;
+        };
+        path.qself.is_none()
+            && path
+                .path
+                .segments
+                .iter()
+                .rev()
+                .take(2)
+                .map(|segment| segment.ident.to_string())
+                .eq(["default".to_string(), "Default".to_string()])
+    }
+
+    if call_ends_in_default(expression) {
+        return true;
+    }
+
+    let syn::Expr::Path(path) = expression else {
+        return false;
+    };
+    if path.qself.is_some() || path.path.segments.len() != 1 {
+        return false;
+    }
+
+    bindings
+        .iter()
+        .find(|(name, _)| name == &path.path.segments[0].ident.to_string())
+        .is_some_and(|(_, initializer)| call_ends_in_default(initializer))
+}
+
+/// Checks the first `Example` argument in the generated `visit_seq` method.
+fn visit_seq_constructs_first_field_from_default(file: &syn::File) -> bool {
+    let mut visitor = VisitSeqConstructors::default();
+    visitor.visit_file(file);
+    visitor.first_field_is_defaulted
+}
+
 /// A macro-owned diagnostic and the source range that it marks.
 #[derive(Debug, Eq, PartialEq)]
 struct Diagnostic {
@@ -370,10 +462,8 @@ fn tuple_skip_default_and_newtype_shape() {
     );
     let deserialize_output = derive_deserialize_in(input.clone(), &root);
     let parsed: syn::File = parse2(deserialize_output.clone()).unwrap();
-    let mut calls = CallPaths::default();
-    calls.visit_file(&parsed);
     assert!(
-        calls.0.iter().any(|path| path.ends_with(&["Default".into(), "default".into()])),
+        visit_seq_constructs_first_field_from_default(&parsed),
         "the skipped tuple field must use its default constructor"
     );
     let deserialize = deserialize_output.to_string();

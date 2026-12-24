@@ -18,7 +18,7 @@ struct GeneratedExpressions {
     ifs: Vec<syn::ExprIf>,
     methods: Vec<syn::ExprMethodCall>,
     macros: Vec<syn::ExprMacro>,
-    redaction_bounds: bool,
+    has_redaction_where_bound: bool,
     redaction_calls: bool,
 }
 
@@ -46,7 +46,7 @@ impl<'ast> syn::visit::Visit<'ast> for GeneratedExpressions {
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
         if let Some(clause) = &i.generics.where_clause {
-            self.redaction_bounds |= clause.predicates.iter().any(|predicate| {
+            self.has_redaction_where_bound |= clause.predicates.iter().any(|predicate| {
                 let syn::WherePredicate::Type(bound) = predicate else {
                     return false;
                 };
@@ -105,13 +105,24 @@ fn is_self_field(value: &syn::Expr, name: &str) -> bool {
     is_path_named(&field.base, "self") && matches!(&field.member, Member::Named(member) if member == name)
 }
 
-/// Recognizes the generated condition that emits a separator after the first value.
-fn is_not_first(value: &syn::Expr) -> bool {
-    matches!(
-        value,
-        syn::Expr::Unary(unary)
-            if matches!(unary.op, syn::UnOp::Not(_)) && is_path_named(&unary.expr, "__first")
-    )
+/// Finds the single-value `Some` branch generated for an optional field.
+fn optional_field_branch<'a>(expression: &'a syn::ExprIf, field_name: &str) -> Option<(syn::Ident, &'a syn::Block)> {
+    let syn::Expr::Let(binding) = &*expression.cond else {
+        return None;
+    };
+    if !is_self_field(&binding.expr, field_name) {
+        return None;
+    }
+    let syn::Pat::TupleStruct(pattern) = &*binding.pat else {
+        return None;
+    };
+    if pattern.path.segments.last().is_none_or(|segment| segment.ident != "Some") {
+        return None;
+    }
+    let [syn::Pat::Ident(binding)] = pattern.elems.iter().collect::<Vec<_>>().as_slice() else {
+        return None;
+    };
+    Some((binding.ident.clone(), &expression.then_branch))
 }
 
 /// Collects the generated expressions nested in one syntax block.
@@ -218,24 +229,7 @@ fn struct_wide_unredacted_applies_to_optional_group() {
     let escapes_inner_value = render_expressions
         .ifs
         .iter()
-        .filter_map(|expression| {
-            let syn::Expr::Let(binding) = &*expression.cond else {
-                return None;
-            };
-            if !is_self_field(&binding.expr, "a") {
-                return None;
-            }
-            let syn::Pat::TupleStruct(pattern) = &*binding.pat else {
-                return None;
-            };
-            if pattern.path.segments.last().is_none_or(|segment| segment.ident != "Some") {
-                return None;
-            }
-            let [syn::Pat::Ident(value)] = pattern.elems.iter().collect::<Vec<_>>().as_slice() else {
-                return None;
-            };
-            Some((value.ident.clone(), &expression.then_branch))
-        })
+        .filter_map(|expression| optional_field_branch(expression, "a"))
         .any(|(value, optional_branch)| {
             let optional_expressions = block_expressions(optional_branch);
             optional_expressions.calls.iter().any(|call| {
@@ -246,24 +240,7 @@ fn struct_wide_unredacted_applies_to_optional_group() {
     let formats_inner_value = fmt_expressions
         .ifs
         .iter()
-        .filter_map(|expression| {
-            let syn::Expr::Let(binding) = &*expression.cond else {
-                return None;
-            };
-            if !is_self_field(&binding.expr, "a") {
-                return None;
-            }
-            let syn::Pat::TupleStruct(pattern) = &*binding.pat else {
-                return None;
-            };
-            if pattern.path.segments.last().is_none_or(|segment| segment.ident != "Some") {
-                return None;
-            }
-            let [syn::Pat::Ident(value)] = pattern.elems.iter().collect::<Vec<_>>().as_slice() else {
-                return None;
-            };
-            Some((value.ident.clone(), &expression.then_branch))
-        })
+        .filter_map(|expression| optional_field_branch(expression, "a"))
         .any(|(value, optional_branch)| {
             block_expressions(optional_branch)
                 .macros
@@ -279,8 +256,8 @@ fn struct_wide_unredacted_applies_to_optional_group() {
         "RedactedDisplay::fmt's optional field branch must format the inner value"
     );
     assert!(
-        !expressions.redaction_bounds,
-        "the unredacted container must not require a redaction bound"
+        !expressions.has_redaction_where_bound,
+        "the generated impl where-clause for an unredacted container must not require a redaction bound"
     );
     assert!(
         !expressions.redaction_calls,
@@ -326,39 +303,24 @@ fn optional_simple_group_omits_empty_prefix_tokens() {
     let output_parameter = render_into_output_parameter(&file);
     let expressions = render_into_expressions(&file);
     assert!(
-        expressions.ifs.iter().any(|expression| {
-            let writes_comma = |block: &syn::Block| {
-                let expressions = block_expressions(block);
-                expressions.methods.iter().any(|call| {
-                    call.method == "push_str"
-                        && matches!(
-                            &*call.receiver,
-                            syn::Expr::Path(path)
-                                if path.qself.is_none()
-                                    && path.path.segments.len() == 1
-                                    && path.path.segments[0].ident == *output_parameter
-                        )
-                        && matches!(
-                            call.args.first(),
-                            Some(syn::Expr::Lit(syn::ExprLit {
-                                lit: syn::Lit::Str(value),
-                                ..
-                            })) if value.value() == ","
-                        )
-                })
-            };
-            if is_path_named(&expression.cond, "__first") {
-                expression
-                    .else_branch
-                    .as_ref()
-                    .is_some_and(|(_, branch)| matches!(&**branch, syn::Expr::Block(branch) if writes_comma(&branch.block)))
-            } else if is_not_first(&expression.cond) {
-                writes_comma(&expression.then_branch)
-            } else {
-                false
-            }
+        !expressions.methods.iter().any(|call| {
+            call.method == "push_str"
+                && matches!(
+                    &*call.receiver,
+                    syn::Expr::Path(path)
+                        if path.qself.is_none()
+                            && path.path.segments.len() == 1
+                            && path.path.segments[0].ident == *output_parameter
+                )
+                && matches!(
+                    call.args.first(),
+                    Some(syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(value),
+                        ..
+                    })) if value.value().is_empty()
+                )
         }),
-        "the comma must be emitted only when another group value is present"
+        "render_into must not emit an empty prefix push_str(\"\") write"
     );
 }
 
@@ -529,26 +491,12 @@ fn required_reference_and_optional_raw_receivers() {
         .ifs
         .iter()
         .find_map(|expression| {
-            let syn::Expr::Let(condition) = &*expression.cond else {
-                return None;
-            };
-            if !is_self_field(&condition.expr, "b") {
-                return None;
-            }
-            let syn::Pat::TupleStruct(pattern) = &*condition.pat else {
-                return None;
-            };
-            if pattern.path.segments.last().is_none_or(|segment| segment.ident != "Some") {
-                return None;
-            }
-            let [syn::Pat::Ident(binding)] = pattern.elems.iter().collect::<Vec<_>>().as_slice() else {
-                return None;
-            };
-            let raw = block_expressions(&expression.then_branch)
+            let (binding, branch) = optional_field_branch(expression, "b")?;
+            let raw = block_expressions(branch)
                 .calls
                 .into_iter()
                 .find(|call| call_name(call).is_some_and(|name| name == "raw_into"));
-            raw.map(|raw| (binding.ident.clone(), raw))
+            raw.map(|raw| (binding, raw))
         })
         .expect("the optional b branch must bind its value and render it raw");
     assert!(

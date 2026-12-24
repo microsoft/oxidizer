@@ -47,6 +47,8 @@ fn sensitive_redaction_traits_forward_the_value_representation() {
 #[test]
 fn sensitive_redaction_traits_handle_exact_stack_buffer_boundary() {
     let redactor: &dyn Redactor = &TagRedactor;
+    // Size each payload to fill the stack buffer exactly after formatting; Debug reserves
+    // two bytes for the quotes around its value.
     let display_value = "x".repeat(128);
     let display_sensitive = Sensitive::new(display_value, DataClass::new("test", "pii"));
     let display = display_sensitive.to_redacted_string(redactor);

@@ -117,7 +117,7 @@ fn field_and_variant_identifiers_emit_string_arms_not_just_byte_string_arms() {
     variant_calls.visit_expr(&variant_arm.body);
     assert!(
         variant_calls.0.iter().any(|call| call.function == "unit_variant"),
-        "the variant discriminator must route wire names through the unit-variant visitor"
+        "the selected `visit_enum` arm must call `unit_variant`"
     );
     let mut paths = ExpressionPaths::default();
     paths.visit_expr(&variant_arm.body);

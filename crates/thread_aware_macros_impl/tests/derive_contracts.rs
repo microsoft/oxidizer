@@ -56,8 +56,8 @@ fn skip_and_enum_arms() {
         assert!(text.contains(&expected.to_string()), "{expected}");
     }
     assert!(!text.contains(&quote!(U: ::thread_aware::ThreadAware).to_string()));
-    // The snapshot intentionally covers relocation across the enum arms without depending
-    // on token spelling. Generated identifiers and formatting are not public API guarantees.
+    // The snapshot intentionally records the generated relocation arms as formatted Rust.
+    // Private identifier spellings and formatting are not public API guarantees.
     insta::assert_snapshot!(render_expansion(&output));
 }
 

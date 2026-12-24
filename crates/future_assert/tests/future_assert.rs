@@ -118,9 +118,22 @@ fn unwrap_ready_within_stops_polling_once_ready() {
 
 #[test]
 #[should_panic(expected = "expected Ready within 2 polls, but no poll returned Ready")]
-fn unwrap_ready_within_panics_on_timeout() {
+fn unwrap_ready_within_panics_when_poll_limit_is_exhausted() {
     let fut = ScriptedFuture::new(vec![Poll::Pending, Poll::Pending]);
     let _ = fut.unwrap_ready_within(2);
+}
+
+#[test]
+fn unwrap_ready_within_accepts_ready_on_last_poll() {
+    let (fut, polls) = ScriptedFuture::with_poll_count(vec![Poll::Pending, Poll::Ready(7)]);
+    assert_eq!(fut.unwrap_ready_within(2), 7);
+    assert_eq!(polls.get(), 2);
+}
+
+#[test]
+#[should_panic(expected = "expected Ready within 0 polls, but no poll returned Ready")]
+fn unwrap_ready_within_zero_polls_does_not_poll() {
+    let _ = ScriptedFuture::new(vec![]).unwrap_ready_within(0);
 }
 
 #[test]
@@ -176,6 +189,19 @@ fn unwrap_ready_after_panics_when_never_ready() {
 }
 
 #[test]
+fn unwrap_ready_after_zero_pending_polls_returns_immediately() {
+    let (fut, polls) = ScriptedFuture::with_poll_count(vec![Poll::Ready(9)]);
+    assert_eq!(fut.unwrap_ready_after(0), 9);
+    assert_eq!(polls.get(), 1);
+}
+
+#[test]
+#[should_panic(expected = "expected Pending on poll 2 of 3, but got Ready")]
+fn unwrap_ready_after_reports_the_failing_poll() {
+    let _ = ScriptedFuture::new(vec![Poll::Pending, Poll::Ready(7)]).unwrap_ready_after(3);
+}
+
+#[test]
 fn unwrap_pending_for_passes() {
     ScriptedFuture::new(vec![Poll::Pending, Poll::Pending]).unwrap_pending_for(2);
 }
@@ -200,35 +226,9 @@ fn unwrap_pending_for_panics_on_zero_polls() {
 }
 
 #[test]
-fn unwrap_ready_within_accepts_ready_on_last_poll() {
-    let (fut, polls) = ScriptedFuture::with_poll_count(vec![Poll::Pending, Poll::Ready(7)]);
-    assert_eq!(fut.unwrap_ready_within(2), 7);
-    assert_eq!(polls.get(), 2);
-}
-
-#[test]
-#[should_panic(expected = "expected Ready within 0 polls, but no poll returned Ready")]
-fn unwrap_ready_within_zero_polls_does_not_poll() {
-    let _ = ScriptedFuture::new(vec![]).unwrap_ready_within(0);
-}
-
-#[test]
-fn unwrap_ready_after_zero_pending_polls_returns_immediately() {
-    let (fut, polls) = ScriptedFuture::with_poll_count(vec![Poll::Ready(9)]);
-    assert_eq!(fut.unwrap_ready_after(0), 9);
-    assert_eq!(polls.get(), 1);
-}
-
-#[test]
 #[should_panic(expected = "expected Pending on poll 2 of 3, but got Ready")]
 fn unwrap_pending_for_reports_the_failing_poll() {
     ScriptedFuture::new(vec![Poll::Pending, Poll::Ready(7)]).unwrap_pending_for(3);
-}
-
-#[test]
-#[should_panic(expected = "expected Pending on poll 2 of 3, but got Ready")]
-fn unwrap_ready_after_reports_the_failing_poll() {
-    let _ = ScriptedFuture::new(vec![Poll::Pending, Poll::Ready(7)]).unwrap_ready_after(3);
 }
 
 #[test]

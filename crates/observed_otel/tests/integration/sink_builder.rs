@@ -84,14 +84,19 @@ fn string_id_propagates_to_emitter() {
 }
 
 #[test]
-fn processor_limit_accepts_64_and_rejects_65() {
-    let with_processors = |count| (0..count).fold(observed_otel::builder(), |builder, _| builder.processor(NoopProcessor));
+fn processor_limit_accepts_64() {
+    (0..64)
+        .fold(observed_otel::builder(), |builder, _| builder.processor(NoopProcessor))
+        .build()
+        .unwrap();
+}
 
-    with_processors(64).build().unwrap();
-    assert!(
-        std::panic::catch_unwind(|| with_processors(65).build()).is_err(),
-        "a sink with more than 64 processors must be rejected"
-    );
+#[test]
+#[should_panic(expected = "at most 64 processors")]
+fn processor_limit_rejects_65() {
+    _ = (0..65)
+        .fold(observed_otel::builder(), |builder, _| builder.processor(NoopProcessor))
+        .build();
 }
 
 #[test]

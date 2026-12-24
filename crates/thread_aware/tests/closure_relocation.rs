@@ -73,30 +73,25 @@ fn relocator_uses_node_one_and_reenables_source() {
     assert_eq!(format!("{:?}", destination.numa_node()), "NumaNode(1)");
 }
 
-#[derive(Debug)]
+/// Records the exact coordinates forwarded during relocation.
+#[derive(Debug, Default)]
 struct Relocation {
-    had_source: bool,
-    crossed_numa_nodes: bool,
+    observed: Option<(Option<Thread>, Thread)>,
 }
 
 impl ThreadAware for Relocation {
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
-        self.had_source = source.is_some();
-        self.crossed_numa_nodes = source.is_some_and(|source| source.numa_node() != destination.numa_node());
+        self.observed = Some((source.cloned(), destination.clone()));
     }
 }
 
 #[test]
 fn between_threads_uses_distinct_threads_on_the_same_numa_node() {
-    let mut relocation = Relocation {
-        had_source: false,
-        crossed_numa_nodes: true,
-    };
+    let mut relocation = Relocation::default();
     let (source, destination) = Relocator::between_threads().relocate(&mut relocation);
+    assert_eq!(relocation.observed, Some((source.clone(), destination.clone())));
     let source = source.unwrap();
 
-    assert!(relocation.had_source);
-    assert!(!relocation.crossed_numa_nodes);
     assert_ne!(source.id(), destination.id());
     assert_eq!(source.owner(), destination.owner());
     assert_eq!(source.numa_node(), destination.numa_node());
@@ -104,15 +99,11 @@ fn between_threads_uses_distinct_threads_on_the_same_numa_node() {
 
 #[test]
 fn between_numa_nodes_uses_distinct_numa_nodes() {
-    let mut relocation = Relocation {
-        had_source: false,
-        crossed_numa_nodes: false,
-    };
+    let mut relocation = Relocation::default();
     let (source, destination) = Relocator::between_numa_nodes().relocate(&mut relocation);
+    assert_eq!(relocation.observed, Some((source.clone(), destination.clone())));
     let source = source.unwrap();
 
-    assert!(relocation.had_source);
-    assert!(relocation.crossed_numa_nodes);
     assert_ne!(source.id(), destination.id());
     assert_eq!(source.owner(), destination.owner());
     assert_ne!(source.numa_node(), destination.numa_node());
@@ -120,14 +111,10 @@ fn between_numa_nodes_uses_distinct_numa_nodes() {
 
 #[test]
 fn source_false_passes_no_source_coordinate() {
-    let mut relocation = Relocation {
-        had_source: true,
-        crossed_numa_nodes: true,
-    };
+    let mut relocation = Relocation::default();
     let (source, destination) = Relocator::between_threads().source(false).relocate(&mut relocation);
 
-    assert!(!relocation.had_source);
-    assert!(!relocation.crossed_numa_nodes);
+    assert_eq!(relocation.observed, Some((None, destination.clone())));
     assert!(source.is_none());
     assert_eq!(destination.id(), std::thread::current().id());
 }
@@ -135,18 +122,14 @@ fn source_false_passes_no_source_coordinate() {
 #[test]
 fn relocator_can_be_reused() {
     let relocator = Relocator::between_threads();
-    let mut first = Relocation {
-        had_source: false,
-        crossed_numa_nodes: true,
-    };
-    let mut second = Relocation {
-        had_source: false,
-        crossed_numa_nodes: true,
-    };
+    let mut first = Relocation::default();
+    let mut second = Relocation::default();
 
     let first_coordinates = relocator.relocate(&mut first);
     let second_coordinates = relocator.relocate(&mut second);
 
+    assert_eq!(first.observed, Some((first_coordinates.0.clone(), first_coordinates.1.clone())));
+    assert_eq!(second.observed, Some((second_coordinates.0.clone(), second_coordinates.1.clone())));
     assert_eq!(first_coordinates, second_coordinates);
 }
 
@@ -161,12 +144,10 @@ fn separate_relocators_share_owner() {
 
 #[test]
 fn different_owner_uses_a_distinct_destination_owner() {
-    let mut relocation = Relocation {
-        had_source: false,
-        crossed_numa_nodes: true,
-    };
+    let mut relocation = Relocation::default();
 
     let (source, destination) = Relocator::between_threads().different_owner().relocate(&mut relocation);
 
+    assert_eq!(relocation.observed, Some((source.clone(), destination.clone())));
     assert_ne!(source.unwrap().owner(), destination.owner());
 }

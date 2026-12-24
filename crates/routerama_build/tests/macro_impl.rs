@@ -10,8 +10,8 @@ use quote::quote;
 use routerama_build::macro_impl::{derive_from_query, derive_to_query, resolver};
 
 // Expansion snapshots intentionally depend on generated implementation details to provide
-// broad coverage at a practical test cost. Generated identifiers and formatting are not
-// public API guarantees.
+// broad coverage at a practical test cost. Private generated identifiers and formatting are
+// not public API guarantees.
 
 #[test]
 fn from_query_expands_a_decoder() {

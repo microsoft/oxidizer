@@ -13,34 +13,35 @@ struct RedactionBounds {
     tuple_redacted: bool,
 }
 
+/// Reports whether a predicate bounds `(T, u32)` by `RedactedDisplay`.
+fn is_tuple_redaction_bound(predicate: &syn::WherePredicate) -> bool {
+    let syn::WherePredicate::Type(bound) = predicate else {
+        return false;
+    };
+    matches!(
+        &bound.bounded_ty,
+        syn::Type::Tuple(tuple)
+            if tuple.elems.len() == 2
+                && matches!(
+                    &tuple.elems[0],
+                    syn::Type::Path(path) if path.qself.is_none() && path.path.is_ident("T")
+                )
+                && matches!(
+                    &tuple.elems[1],
+                    syn::Type::Path(path) if path.qself.is_none() && path.path.is_ident("u32")
+                )
+    ) && bound.bounds.iter().any(|bound| {
+        let syn::TypeParamBound::Trait(bound) = bound else {
+            return false;
+        };
+        bound.path.segments.last().is_some_and(|segment| segment.ident == "RedactedDisplay")
+    })
+}
+
 impl<'ast> syn::visit::Visit<'ast> for RedactionBounds {
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
         if let Some(clause) = &i.generics.where_clause {
-            for predicate in &clause.predicates {
-                let syn::WherePredicate::Type(bound) = predicate else {
-                    continue;
-                };
-                if matches!(
-                    &bound.bounded_ty,
-                    syn::Type::Tuple(tuple)
-                        if tuple.elems.len() == 2
-                            && matches!(
-                                &tuple.elems[0],
-                                syn::Type::Path(path) if path.qself.is_none() && path.path.is_ident("T")
-                            )
-                            && matches!(
-                                &tuple.elems[1],
-                                syn::Type::Path(path) if path.qself.is_none() && path.path.is_ident("u32")
-                            )
-                ) && bound.bounds.iter().any(|bound| {
-                    let syn::TypeParamBound::Trait(bound) = bound else {
-                        return false;
-                    };
-                    bound.path.segments.last().is_some_and(|segment| segment.ident == "RedactedDisplay")
-                }) {
-                    self.tuple_redacted = true;
-                }
-            }
+            self.tuple_redacted |= clause.predicates.iter().any(is_tuple_redaction_bound);
         }
         syn::visit::visit_item_impl(self, i);
     }

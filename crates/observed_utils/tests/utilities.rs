@@ -109,6 +109,9 @@ mod metric_number {
 }
 
 mod otel {
+    use std::ptr;
+    use std::sync::Arc;
+
     use observed::{Severity, Value};
     use observed_utils::{any_value_of, otel_severity_of, otel_value_of};
     use opentelemetry::logs::AnyValue;
@@ -151,11 +154,19 @@ mod otel {
 
     #[test]
     fn shared_text_converts_without_copying_representation() {
-        assert_eq!(any_value_of(Value::from(String::from("owned"))), AnyValue::String("owned".into()));
-        assert_eq!(
-            otel_value_of(Value::from(String::from("owned"))),
-            opentelemetry::Value::String("owned".into())
-        );
+        let shared: Arc<str> = Arc::from("owned");
+
+        let AnyValue::String(any) = any_value_of(Value::from(Arc::clone(&shared))) else {
+            panic!("shared text must convert to AnyValue::String");
+        };
+        assert_eq!(any.as_str(), "owned");
+        assert!(ptr::eq(any.as_str().as_ptr(), shared.as_ptr()));
+
+        let opentelemetry::Value::String(otel) = otel_value_of(Value::from(Arc::clone(&shared))) else {
+            panic!("shared text must convert to opentelemetry::Value::String");
+        };
+        assert_eq!(otel.as_str(), "owned");
+        assert!(ptr::eq(otel.as_str().as_ptr(), shared.as_ptr()));
     }
 
     #[test]
