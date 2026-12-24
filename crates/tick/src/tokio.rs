@@ -53,9 +53,11 @@ async fn run_driver(
         let mut observed_pending = false;
         let outcome = poll_fn(|context| {
             let outcome = wait.as_mut().poll(context);
+            // #[gamma::skip(logical.and_remove_left, logical.and_remove_right, logical.and_to_or, tag = "equivalent", reason = "Clock::new_tokio supplies a no-op wait_observer, so deduplicating pending notifications has no observable effect on production behavior.")]
             if outcome.is_pending() && !observed_pending {
                 // Polling `wait` registered `Notify` interest, so reporting `None` now gives the
                 // shutdown test a safe point to drop the clock and verify wake-on-drop.
+                // #[gamma::skip(stmt.delete_assign, assign_value.default, literal.bool_flip, tag = "equivalent", reason = "Clock::new_tokio supplies a no-op wait_observer, so deduplicating pending notifications has no observable effect on production behavior.")]
                 observed_pending = true;
                 wait_observer(next_timer, None);
             }

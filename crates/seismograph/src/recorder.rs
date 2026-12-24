@@ -1558,6 +1558,7 @@ impl LocalRecorder {
 
 impl Drop for LocalRecorder {
     fn drop(&mut self) {
+        // #[gamma::skip(expr.decrement, expr.increment, reason = "RETIRED_RING_BUDGET_BYTES is an internal heuristic memory cap rather than a byte-exact API contract; exact budget boundaries are tested via retire_with_budget.")]
         let _ = self.retire_with_budget(&RETIRED_RINGS, RETIRED_RING_BUDGET_BYTES);
     }
 }
@@ -5101,6 +5102,110 @@ mod tests {
             assert!(recorder.ring().is_none());
         }
         configure(Configuration::default());
+    }
+
+    #[test]
+    fn retired_budget_retains_two_rings_at_the_exact_limit() {
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                _ = snapshot(crate::snapshot::EventBufferDisposition::Release);
+                configure(Configuration::default());
+            }
+        }
+        let _test = TEST_LOCK.lock().unwrap();
+        let _restore = Restore;
+        configure(
+            Configuration::new()
+                .arc_dereferences(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
+        );
+        let _initial = snapshot(crate::snapshot::EventBufferDisposition::Release);
+        let retired_table = std::sync::Arc::new(Mutex::new(RetiredRings::empty()));
+        let budget = 2 * MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>();
+
+        for object_id in [1, 2] {
+            std::thread::spawn({
+                let retired_table = std::sync::Arc::clone(&retired_table);
+                move || {
+                    record(EventClass::ArcDereference, || {
+                        Some(Record::object(EventKind::ArcDeref, ObjectId::new(object_id)))
+                    });
+                    LOCAL_RECORDER
+                        .with(|local| local.retire_with_budget(&retired_table, budget))
+                        .unwrap()
+                }
+            })
+            .join()
+            .unwrap();
+        }
+
+        let retired = lock_retired_rings(&retired_table);
+        assert_eq!(retired.allocated_bytes, budget);
+        assert_eq!(retired.rings.len(), 2);
+        drop(retired);
+        let captured = snapshot(crate::snapshot::EventBufferDisposition::Retain).unwrap();
+        let mut captured_object_ids = captured
+            .events
+            .iter()
+            .filter_map(Event::object_id)
+            .map(ObjectId::get)
+            .collect::<Vec<_>>();
+        captured_object_ids.sort_unstable();
+        assert_eq!(captured_object_ids, vec![1, 2]);
+    }
+
+    #[test]
+    fn retired_budget_evicts_oldest_ring_when_one_byte_below_two_rings() {
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                _ = snapshot(crate::snapshot::EventBufferDisposition::Release);
+                configure(Configuration::default());
+            }
+        }
+        let _test = TEST_LOCK.lock().unwrap();
+        let _restore = Restore;
+        configure(
+            Configuration::new()
+                .arc_dereferences(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
+        );
+        let _initial = snapshot(crate::snapshot::EventBufferDisposition::Release);
+        let retired_table = std::sync::Arc::new(Mutex::new(RetiredRings::empty()));
+        let budget = 2 * MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>() - 1;
+
+        for object_id in [1, 2] {
+            std::thread::spawn({
+                let retired_table = std::sync::Arc::clone(&retired_table);
+                move || {
+                    record(EventClass::ArcDereference, || {
+                        Some(Record::object(EventKind::ArcDeref, ObjectId::new(object_id)))
+                    });
+                    LOCAL_RECORDER
+                        .with(|local| local.retire_with_budget(&retired_table, budget))
+                        .unwrap()
+                }
+            })
+            .join()
+            .unwrap();
+        }
+
+        let retired = lock_retired_rings(&retired_table);
+        assert_eq!(retired.allocated_bytes, MIN_EVENT_CAPACITY_PER_THREAD * std::mem::size_of::<Slot>());
+        assert_eq!(retired.rings.len(), 1);
+        drop(retired);
+
+        let captured = snapshot(crate::snapshot::EventBufferDisposition::Retain).unwrap();
+        assert_eq!(
+            captured
+                .events
+                .iter()
+                .filter_map(Event::object_id)
+                .map(ObjectId::get)
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
     }
 
     #[test]

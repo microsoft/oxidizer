@@ -279,6 +279,20 @@ mod tests {
     }
 
     #[test]
+    fn disabled_terminal_recording_does_not_sample_time_or_emit_a_record() {
+        let identity = TaskIdentity::from_location(std::panic::Location::caller());
+        let runtime = RuntimeId::from_raw(1).unwrap();
+        let task = Task::new(runtime, identity);
+
+        task.record_terminal_with(
+            false,
+            TaskOutcome::Completed,
+            || panic!("clock must not be sampled when recording is disabled"),
+            |_| panic!("record must not be emitted when recording is disabled"),
+        );
+    }
+
+    #[test]
     fn disabled_poll_finish_clears_timestamps_and_resume_stores_the_new_timestamp() {
         let identity = TaskIdentity::from_location(std::panic::Location::caller());
         let runtime = RuntimeId::from_raw(1).unwrap();
