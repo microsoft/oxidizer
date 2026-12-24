@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 
 use super::Error;
@@ -29,16 +29,22 @@ impl Loader {
         worker_name: &'static str,
         load: impl FnOnce(&Path) -> LoadResult + Send + 'static,
     ) -> Result<Self, Error> {
-        let (sender, receiver) = mpsc::channel();
         let worker_path = path.clone();
-        let _worker = thread::Builder::new()
-            .name(worker_name.into())
-            .spawn(move || {
-                let result = load(&worker_path);
-                // Quitting the viewer deliberately disconnects the receiver.
-                let _receiver_closed = sender.send(result);
-            })
-            .map_err(|error| Error::snapshot_file(&path, error))?;
+        Self::start_with_spawner(path, move |sender| {
+            thread::Builder::new()
+                .name(worker_name.into())
+                .spawn(move || {
+                    let result = load(&worker_path);
+                    // Quitting the viewer deliberately disconnects the receiver.
+                    let _receiver_closed = sender.send(result);
+                })
+                .map(|_worker| ())
+        })
+    }
+
+    fn start_with_spawner(path: PathBuf, spawn: impl FnOnce(Sender<LoadResult>) -> io::Result<()>) -> Result<Self, Error> {
+        let (sender, receiver) = mpsc::channel();
+        spawn(sender).map_err(|error| Error::snapshot_file(&path, error))?;
         Ok(Self { path, receiver })
     }
 
@@ -143,6 +149,17 @@ mod tests {
 
         assert!(error.contains("broken.seismograph"), "{error}");
         assert!(error.contains("scripted read failure"), "{error}");
+    }
+
+    #[test]
+    fn a_loader_spawn_failure_names_the_file() {
+        let path = PathBuf::from("cannot-start.seismograph");
+        let error = Loader::start_with_spawner(path, |_| Err(io::Error::other("worker unavailable")))
+            .err()
+            .unwrap()
+            .to_string();
+
+        assert_eq!(error, "failed to load snapshot 'cannot-start.seismograph': worker unavailable");
     }
 
     #[test]

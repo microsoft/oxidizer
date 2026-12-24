@@ -7,6 +7,7 @@
 
 #[cfg(not(miri))]
 use std::path::Path;
+use std::process::ExitCode;
 #[cfg(not(miri))]
 use std::process::{Command, Output};
 
@@ -160,43 +161,93 @@ fn worker_log_path(stderr: &str) -> std::path::PathBuf {
 }
 
 #[cfg(not(miri))]
-fn main() {
+fn main() -> ExitCode {
     const TEST_NAME: &str = "worker_output_is_captured_by_default_and_failure_excerpts_are_escaped";
 
     // Child dispatch must precede libtest-compatible parent argument handling.
     if std::env::var_os(CHILD).is_some() {
         fixture::main();
-        return;
+        return ExitCode::SUCCESS;
     }
 
-    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let ignored_only = arguments.iter().any(|argument| argument == "--ignored");
-    if arguments.iter().any(|argument| argument == "--list") {
-        if !ignored_only {
+    let mut arguments = std::env::args_os().skip(1);
+    let mut list_only = false;
+    let mut ignored_only = false;
+    let mut exact = false;
+    let mut end_of_options = false;
+    let mut filters = Vec::new();
+    let mut skips = Vec::new();
+    while let Some(argument) = arguments.next() {
+        let argument = argument.to_string_lossy();
+        if end_of_options || !argument.starts_with('-') {
+            filters.push(argument.into_owned());
+            continue;
+        }
+        if argument == "--" {
+            end_of_options = true;
+            continue;
+        }
+
+        let (option, inline_value) = argument
+            .split_once('=')
+            .map_or_else(|| (argument.as_ref(), None), |(option, value)| (option, Some(value)));
+        match option {
+            "--list" if inline_value.is_none() => list_only = true,
+            "--ignored" if inline_value.is_none() => ignored_only = true,
+            "--exact" if inline_value.is_none() => exact = true,
+            "--include-ignored"
+            | "--nocapture"
+            | "--no-capture"
+            | "--show-output"
+            | "--quiet"
+            | "-q"
+            | "--test"
+            | "--shuffle"
+            | "--report-time"
+            | "--ensure-time"
+            | "--force-run-in-process"
+            | "--exclude-should-panic"
+                if inline_value.is_none() => {}
+            "--skip" | "--test-threads" | "--format" | "--color" | "--logfile" | "--shuffle-seed" | "-Z" => {
+                let value = if let Some(value) = inline_value {
+                    value.to_owned()
+                } else {
+                    let Some(value) = arguments.next() else {
+                        eprintln!("missing value for option {option}");
+                        return ExitCode::FAILURE;
+                    };
+                    value.to_string_lossy().into_owned()
+                };
+                if option == "--skip" {
+                    skips.push(value);
+                }
+            }
+            _ => {
+                eprintln!("unknown option: {argument}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let matches = |filter: &str| if exact { TEST_NAME == filter } else { TEST_NAME.contains(filter) };
+    let should_run = (filters.is_empty() || filters.iter().any(|filter| matches(filter))) && !skips.iter().any(|skip| matches(skip));
+    if list_only {
+        if !ignored_only && should_run {
             println!("{TEST_NAME}: test");
         }
-        return;
+        return ExitCode::SUCCESS;
     }
     if ignored_only {
-        return;
+        return ExitCode::SUCCESS;
     }
 
-    let exact = arguments.iter().any(|argument| argument == "--exact");
-    let filters = arguments
-        .iter()
-        .filter_map(|argument| {
-            let argument = argument.to_str()?;
-            (!argument.starts_with("--")).then_some(argument)
-        })
-        .collect::<Vec<_>>();
-    let should_run = filters.is_empty()
-        || filters
-            .iter()
-            .any(|filter| if exact { TEST_NAME == *filter } else { TEST_NAME.contains(*filter) });
     if should_run {
         worker_output_is_captured_by_default_and_failure_excerpts_are_escaped();
     }
+    ExitCode::SUCCESS
 }
 
 #[cfg(miri)]
-fn main() {}
+fn main() -> ExitCode {
+    ExitCode::SUCCESS
+}

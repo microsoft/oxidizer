@@ -45,11 +45,76 @@ fn main() -> ExitCode {
             return run_child(&arguments[1..]);
         }
 
-        let ignored_only = arguments.iter().any(|argument| argument == "--ignored");
-        let list_only = arguments.iter().any(|argument| argument == "--list");
+        let mut arguments = arguments.into_iter();
+        let mut list_only = false;
+        let mut ignored_only = false;
+        let mut exact = false;
+        let mut end_of_options = false;
+        let mut filters = Vec::new();
+        let mut skips = Vec::new();
+        while let Some(argument) = arguments.next() {
+            let argument = argument.to_string_lossy();
+            if end_of_options || !argument.starts_with('-') {
+                filters.push(argument.into_owned());
+                continue;
+            }
+            if argument == "--" {
+                end_of_options = true;
+                continue;
+            }
+
+            let (option, inline_value) = argument
+                .split_once('=')
+                .map_or_else(|| (argument.as_ref(), None), |(option, value)| (option, Some(value)));
+            match option {
+                "--list" if inline_value.is_none() => list_only = true,
+                "--ignored" if inline_value.is_none() => ignored_only = true,
+                "--exact" if inline_value.is_none() => exact = true,
+                "--include-ignored"
+                | "--nocapture"
+                | "--no-capture"
+                | "--show-output"
+                | "--quiet"
+                | "-q"
+                | "--test"
+                | "--shuffle"
+                | "--report-time"
+                | "--ensure-time"
+                | "--force-run-in-process"
+                | "--exclude-should-panic"
+                    if inline_value.is_none() => {}
+                "--skip" | "--test-threads" | "--format" | "--color" | "--logfile" | "--shuffle-seed" | "-Z" => {
+                    let value = if let Some(value) = inline_value {
+                        value.to_owned()
+                    } else {
+                        let Some(value) = arguments.next() else {
+                            eprintln!("missing value for option {option}");
+                            return ExitCode::FAILURE;
+                        };
+                        value.to_string_lossy().into_owned()
+                    };
+                    if option == "--skip" {
+                        skips.push(value);
+                    }
+                }
+                _ => {
+                    eprintln!("unknown option: {argument}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+
+        let matches = |name: &str, filter: &str| {
+            if exact { name == filter } else { name.contains(filter) }
+        };
+        let should_run = |name: &str| {
+            (filters.is_empty() || filters.iter().any(|filter| matches(name, filter))) && !skips.iter().any(|skip| matches(name, skip))
+        };
         if list_only {
-            if !ignored_only {
+            if !ignored_only && should_run("runtime_executor_runs_command") {
                 println!("runtime_executor_runs_command: test");
+            }
+            if !ignored_only && should_run("runtime_converts_into_dyn_executor") {
                 println!("runtime_converts_into_dyn_executor: test");
             }
             return ExitCode::SUCCESS;
@@ -58,20 +123,6 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
 
-        let exact = arguments.iter().any(|argument| argument == "--exact");
-        let filters = arguments
-            .iter()
-            .filter_map(|argument| {
-                let argument = argument.to_str()?;
-                (!argument.starts_with("--")).then_some(argument)
-            })
-            .collect::<Vec<_>>();
-        let should_run = |name: &str| {
-            filters.is_empty()
-                || filters
-                    .iter()
-                    .any(|filter| if exact { name == *filter } else { name.contains(*filter) })
-        };
         let current_exe = std::env::current_exe().unwrap();
         let tokio_runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         tokio_runtime.block_on(async {

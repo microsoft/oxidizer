@@ -131,6 +131,7 @@ fn scoped_root(root: Option<&Path>) -> std_io::Result<Option<&Path>> {
     if root.is_some_and(|root| !root.is_absolute()) {
         return Err(std_io::Error::new(
             std_io::ErrorKind::InvalidInput,
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "Relative scoped roots are rejected with InvalidInput; the exact diagnostic wording is not part of the API contract.")]
             "scoped registry root must be absolute",
         ));
     }
