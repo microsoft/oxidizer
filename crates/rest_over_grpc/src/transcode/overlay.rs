@@ -18,11 +18,10 @@ use serde_json::value::RawValue;
 use serde_json::{Deserializer as JsonDeserializer, Error as JsonError, Number, Value, from_slice, from_str};
 use smallvec::{SmallVec, smallvec};
 
-#[cfg(test)]
-use crate::handling::Code;
-
 use super::request_body_kind::RequestBodyKind;
 use super::{TranscodeError, percent};
+#[cfg(test)]
+use crate::handling::Code;
 /// Decodes through the overlay when the direct field-body path does not apply.
 pub(crate) fn try_decode_overlay<T: DeserializeOwned>(
     body_kind: &RequestBodyKind,
