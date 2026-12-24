@@ -535,7 +535,7 @@ impl<T> PanicAwareCell<T> {
 #[cfg(test)]
 mod tests {
     use std::pin::Pin;
-    use std::task::{Context, Poll};
+    use std::task::Context;
 
     use thread_aware::Relocator;
 
@@ -630,15 +630,9 @@ mod tests {
         assert_eq!(group.len(), 1);
 
         release.send(()).unwrap();
-        assert!(matches!(
-            leader.as_mut().poll(&mut context),
-            Poll::Ready(Ok(ref value)) if value == "Result"
-        ));
-        for follower in &mut followers {
-            assert!(matches!(
-                follower.as_mut().poll(&mut context),
-                Poll::Ready(Ok(ref value)) if value == "Result"
-            ));
+        assert_eq!(leader.await, Ok("Result".to_string()));
+        for follower in followers {
+            assert_eq!(follower.await, Ok("Result".to_string()));
         }
 
         assert!(group.is_empty(), "Map should be empty after all concurrent calls complete");

@@ -356,12 +356,13 @@ mod tests {
             let worker_id = worker.thread().id();
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 let _join = ScopedJoin(destroyed);
-                let _unwind = DropAction(move || unwinding.send(()).unwrap());
+                let _unwind = DropAction(move || _ = unwinding.send(()));
                 panic_any(payload);
             }));
-            let actual = outcome.unwrap_err().downcast::<Arc<()>>().unwrap();
-            assert_eq!((Arc::ptr_eq(&actual, &expected), *record.lock().unwrap()), (true, Some(worker_id)));
+            let dropped_on = *record.lock().unwrap();
             worker.join().unwrap();
+            let actual = outcome.unwrap_err().downcast::<Arc<()>>().unwrap();
+            assert_eq!((Arc::ptr_eq(&actual, &expected), dropped_on), (true, Some(worker_id)));
         });
     }
 

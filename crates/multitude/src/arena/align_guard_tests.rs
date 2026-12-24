@@ -19,6 +19,10 @@ fn production_caps_match_the_constants() {
     let arena = Arena::new();
     assert_eq!(arena.chunk_align_cap(), CHUNK_ALIGN);
     assert_eq!(arena.smart_ptr_align_cap(), max_smart_ptr_align());
+    assert!(!arena.rejects_smart_ptr_align(max_smart_ptr_align() / 2));
+    assert!(arena.rejects_smart_ptr_align(max_smart_ptr_align()));
+    assert!(!arena.rejects_chunk_align(CHUNK_ALIGN / 2));
+    assert!(arena.rejects_chunk_align(CHUNK_ALIGN));
 }
 
 #[test]
@@ -59,26 +63,4 @@ fn production_arena_allocates_alignments_below_each_cap() {
     let chunk = arena.try_alloc_slice_copy(source).unwrap();
 
     assert_eq!((smart.0, smart_drop.0, chunk[0].0), (1, 2, 3));
-}
-
-#[test]
-fn parameterized_allocation_path_propagates_rejection() {
-    let chunk_align_cap = align_of::<ChunkOverAligned>();
-    let mut smart_called = false;
-    let error = Arena::<Global>::try_smart_ptr_alloc_with_cap::<SmartPtrOverAligned, _>(chunk_align_cap, || {
-        smart_called = true;
-        Ok(())
-    })
-    .unwrap_err();
-    assert!(error.is_alignment_too_large());
-    assert!(!smart_called, "rejected alignment must not run allocation");
-
-    let mut chunk_called = false;
-    let error = Arena::<Global>::try_chunk_alloc_with_cap::<ChunkOverAligned, _>(chunk_align_cap, || {
-        chunk_called = true;
-        Ok(())
-    })
-    .unwrap_err();
-    assert!(error.is_alignment_too_large());
-    assert!(!chunk_called, "rejected alignment must not run allocation");
 }

@@ -234,18 +234,22 @@ fn primary_wait_is_interrupted_by_new_runtime_work() {
     scenario.block_primary_until_woken.store(true, Ordering::SeqCst);
     let primary_wait = scenario.primary_wait_events();
     let interrupt = scenario.driver_interrupt_events();
-    let release_waiter = scopeguard::guard(scenario.clone(), |scenario| scenario.release_driver_interrupts());
-
-    worker
+    let control = worker
         .spawn({
             let scenario = scenario.clone();
             async move |cx| {
                 cx.io().context::<TestContext<BlockingPrimary>>(move || Ok(scenario)).unwrap();
+                cx.control().clone()
             }
         })
         .join()
         .unwrap();
+    let release_waiter = scopeguard::guard((control, scenario.clone()), |(control, scenario)| {
+        control.shutdown();
+        scenario.release_driver_interrupts();
+    });
     testing::recv_with_watchdog(&primary_wait).unwrap();
+    // Setup can interrupt the driver; clear those events so a later observation belongs to the new submission.
     while interrupt.try_recv().is_ok() {}
     let wakes_before_submission = scenario.driver_wakes.load(Ordering::SeqCst);
 
@@ -272,9 +276,11 @@ fn notification_during_first_driver_construction_prevents_primary_wait() {
     scenario.block_primary.store(true, Ordering::SeqCst);
     scenario.block_primary_until_woken.store(true, Ordering::SeqCst);
     let forbidden_wait = scenario.forbid_primary_wait();
+    let registration_exit = scenario.observe_registration_exit();
     let initialization = worker.spawn({
         let scenario = scenario.clone();
         async move |cx| {
+            let _registration_exit = registration_exit;
             cx.io().context::<TestContext<BlockingPrimary>>(move || Ok(scenario)).unwrap();
             std::future::pending::<()>().await;
         }
@@ -284,14 +290,16 @@ fn notification_during_first_driver_construction_prevents_primary_wait() {
     let queued = worker.spawn({
         let scenario = scenario.clone();
         async move |_| {
-            scenario.forbid_primary_wait.store(false, Ordering::SeqCst);
+            // Disarm on the worker before signaling completion because the probe covers only
+            // the period before queued work runs; later idle waits are outside this assertion.
+            scenario.allow_primary_wait();
             completed.send(()).unwrap();
         }
     });
 
     scenario.release_driver();
     testing::recv_with_watchdog(&completion).unwrap();
-    assert!(matches!(forbidden_wait.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert!(matches!(forbidden_wait.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
     queued.join().unwrap();
     runtime.stop().unwrap();
     assert!(initialization.join().unwrap_err().is_shutdown());

@@ -16,9 +16,7 @@ use performables::sync::channel::{Receiver, Sender, bounded, bounded_lazy, onesh
 use performables_testing::waker::{clone_hook_waker, panic_on_drop_waker};
 use testing::{execute_or_abandon, watchdogs_disabled};
 
-#[cfg(miri)]
-const TEST_DEADLINE: Duration = Duration::from_secs(120);
-#[cfg(not(miri))]
+// This bounded deadline is used only when `testing::watchdogs_disabled()` is false.
 const TEST_DEADLINE: Duration = Duration::from_secs(2);
 #[cfg(miri)]
 const CHANNEL_ITEMS_PER_PRODUCER: usize = 8;

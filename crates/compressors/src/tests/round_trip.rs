@@ -283,8 +283,8 @@ fn the_crate_level_decompress_applies_the_default_stream_cap_unless_the_caller_d
 #[test]
 fn the_crate_level_decompress_applies_the_default_ceiling_to_runtime_formats_too() {
     // The runtime-format decompressor dispatches to the selected format, so its buffering fallback
-    // must be independently covered. Brotli has no ratio guard that could mask a missing fallback.
-    // Seeding one byte below the ceiling lets two output bytes prove the 64 MiB guard with no
+    // must be independently covered. Brotli has no default ratio bound that could mask a missing output fallback.
+    // Seeding one byte below the ceiling lets two output bytes prove the default output ceiling with no
     // large allocation.
     let compressed = crate::format::compress(Format::Brotli, b"ab".as_slice(), &RESOURCES).unwrap();
 

@@ -3,8 +3,9 @@
 
 //! Tests ownership and shutdown through the public compatibility API.
 
-use std::future::pending;
+use std::future::{Future as _, pending};
 use std::sync::{Arc, mpsc};
+use std::task::Poll;
 
 use arty::runtime::{Runtime, ThreadPool};
 use arty_tokio::TokioCompatExt as _;
@@ -50,8 +51,19 @@ fn worker_shutdown_cancels_arty_task_awaited_by_tokio_blocking_task() {
             .block_on(async move |cx| {
                 let task = cx.scheduler().spawn(async |_| pending::<()>().await);
                 drop(tokio::task::spawn_blocking(move || {
-                    started.send(()).unwrap();
-                    let error = Handle::current().block_on(task).unwrap_err();
+                    let mut task = Box::pin(task);
+                    let mut started = Some(started);
+                    let error = Handle::current()
+                        .block_on(std::future::poll_fn(|cx| match task.as_mut().poll(cx) {
+                            Poll::Pending => {
+                                if let Some(started) = started.take() {
+                                    started.send(()).unwrap();
+                                }
+                                Poll::Pending
+                            }
+                            Poll::Ready(result) => Poll::Ready(result),
+                        }))
+                        .unwrap_err();
                     cancelled.send(error.is_shutdown()).unwrap();
                 }));
                 testing::recv_with_watchdog(&ready).unwrap();

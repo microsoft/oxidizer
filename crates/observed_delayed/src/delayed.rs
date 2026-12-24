@@ -132,8 +132,8 @@ impl EventProcessor for DelayedEventProcessor {
 impl DelayedEventProcessor {
     /// Runs a flush and acquires replay synchronization through `acquire_replay`.
     ///
-    /// Unit tests hold the replay lock and use this private seam to observe
-    /// actual contention before the lock acquisition.
+    /// `initialize` holds the replay lock across replay. Unit tests inject
+    /// `acquire_replay` to observe contention before blocking on that lock.
     fn flush_with_replay_lock(&self, acquire_replay: impl FnOnce(&Mutex<()>) -> MutexGuard<'_, ()>) -> Result<(), FlushError> {
         let inner = {
             let buffer = lock_or_recover(&self.shared.buffer);
@@ -353,6 +353,8 @@ mod tests {
         paused: performables::sync::mutex::Mutex<Option<Weak<Sender<()>>>>,
         /// Releases the replay only after the test observes flush contention.
         release: performables::sync::mutex::Mutex<Option<Receiver<()>>>,
+        /// Records the event count observed by each flush.
+        flushed_event_counts: Arc<Mutex<Vec<usize>>>,
     }
 
     impl EventProcessor for PausingReplayProcessor {
@@ -361,15 +363,16 @@ mod tests {
         }
 
         fn process(&self, event: &EventView<'_>) {
-            self.events.process(event);
             let paused = self.paused.lock().take().expect("replay pauses once");
             let paused = paused.upgrade().expect("the initializer owns the pause sender");
             paused.send(()).expect("the test observes the replay pause");
             let release = self.release.lock().take().expect("replay releases once");
             testing::recv_with_watchdog(&release).expect("the test releases the replay");
+            self.events.process(event);
         }
 
         fn flush(&self) -> Result<(), FlushError> {
+            self.flushed_event_counts.lock().push(self.events.len());
             self.events.flush()
         }
     }
@@ -481,10 +484,12 @@ mod tests {
         let (paused_tx, paused_rx) = std::sync::mpsc::channel();
         let paused_tx = StdArc::new(paused_tx);
         let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let flushed_event_counts = Arc::new(Mutex::new(Vec::new()));
         let inner = Arc::new(PausingReplayProcessor {
             events: events.clone(),
             paused: Mutex::new(Some(StdArc::downgrade(&paused_tx))),
             release: Mutex::new(Some(release_rx)),
+            flushed_event_counts: Arc::clone(&flushed_event_counts),
         });
         let inner = inner.coerce::<dyn EventProcessor>(|arc| arc);
 
@@ -522,6 +527,7 @@ mod tests {
             testing::recv_with_watchdog(&contending_rx).unwrap();
             assert!(matches!(initialized_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
             assert!(matches!(flushed_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            assert!(flushed_event_counts.lock().is_empty());
 
             release_tx.send(()).unwrap();
             let report = testing::recv_with_watchdog(&initialized_rx).unwrap();
@@ -529,6 +535,7 @@ mod tests {
             testing::recv_with_watchdog(&flushed_rx).unwrap();
             initializer.join().unwrap();
             flusher.join().unwrap();
+            assert_eq!(*flushed_event_counts.lock(), [1]);
         });
 
         assert_eq!(events.len(), 1);

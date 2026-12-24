@@ -633,6 +633,8 @@ fn listener_reports_fatal_accept_errors_without_using_native_io() {
         completed.send(()).unwrap();
     });
     let result = testing::recv_with_watchdog(&completion);
+    // The watchdog receive can time out while the listener remains alive, so
+    // request shutdown before propagating that failure.
     stop.store(true, Ordering::Release);
     result.unwrap();
     worker.join().unwrap();
@@ -735,7 +737,16 @@ fn listener_reports_registration_and_rejection_close_failures() {
             run_listener(&io, &listener, &descriptor, &worker_stop, &worker_clients, &worker_error);
             completed.send(()).unwrap();
         });
-        wait_until_test(|| error.lock().unwrap().is_some());
+        wait_until_test("listener injected error", || {
+            error.lock().unwrap().is_some()
+                || worker.is_finished()
+                || control
+                    .operations()
+                    .iter()
+                    .filter(|operation| **operation == IoOperation::Accept)
+                    .count()
+                    >= 2
+        });
         stop.store(true, Ordering::Release);
         testing::recv_with_watchdog(&completion).unwrap();
         worker.join().unwrap();

@@ -196,7 +196,8 @@ mod tests {
                 testing::execute_or_terminate_process(|| {
                     let mut accepted = 0;
                     // Keep the registry alive until the unauthorized peer has tried,
-                    // then accept root's final acknowledgement before shutting down.
+                    // then answer root's final Hello with an acknowledgement before
+                    // shutting down.
                     while accepted != 3 {
                         let mut connection = listener.accept().unwrap();
                         connection.set_read_timeout(Some(Duration::from_secs(1))).unwrap();

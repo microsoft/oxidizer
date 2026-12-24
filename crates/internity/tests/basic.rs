@@ -799,10 +799,15 @@ fn freeze_races_writer_and_stays_prefix_consistent_impl() {
     // A `recv` error means the writer terminated early (e.g. panicked) before the
     // rendezvous — join to surface the underlying failure instead of hanging.
     if reached_rx.recv().is_err() {
-        let join_result = writer.join();
-        assert!(join_result.is_ok(), "writer panicked before the mid rendezvous: {join_result:?}");
-        assert!(join_result.is_err(), "writer dropped the rendezvous channel without panicking");
-        return;
+        match writer.join() {
+            Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+            Ok(()) => {
+                #[expect(clippy::panic, reason = "surface unexpected writer exit before rendezvous as test failure")]
+                {
+                    panic!("writer dropped the rendezvous channel without panicking");
+                }
+            }
+        }
     }
     {
         let reader = freezer_lex.clone().freeze();

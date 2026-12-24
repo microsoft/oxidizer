@@ -50,9 +50,13 @@ async fn run_driver(
 ) {
     while let Ok(next_timer) = driver.advance_timers(now()) {
         let mut wait = std::pin::pin!(wait_for_driver_event(&notify, next_timer));
+        let mut observed_pending = false;
         let outcome = poll_fn(|context| {
             let outcome = wait.as_mut().poll(context);
-            if outcome.is_pending() {
+            if outcome.is_pending() && !observed_pending {
+                // Polling `wait` registered `Notify` interest, so reporting `None` now gives the
+                // shutdown test a safe point to drop the clock and verify wake-on-drop.
+                observed_pending = true;
                 wait_observer(next_timer, None);
             }
             outcome

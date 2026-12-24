@@ -4,6 +4,7 @@
 use std::time::SystemTime;
 
 use super::*;
+use crate::commands::test_support::{accept_bounded_while, recv_worker};
 
 #[test]
 fn cycle_wraps_in_both_directions() {
@@ -3202,7 +3203,7 @@ fn capture_replaces_pending_activity_and_only_stop_marks_recording_unknown() {
         assert_eq!(app.recording_unknown, stop);
         assert!(statistics_sender.send(Ok(recorder_update_with_total(1))).is_err());
         let receiver = app.capture_receiver.as_ref().unwrap();
-        let receive = || crate::commands::test_support::recv_worker(receiver);
+        let receive = || recv_worker(receiver);
         assert!(matches!(receive(), CaptureMessage::Progress(CaptureStep::Capture)));
         if stop {
             assert!(matches!(receive(), CaptureMessage::Recording(Err(_))));
@@ -3470,12 +3471,11 @@ fn stop_worker_after_a_capture_error(cancel_before_reconciliation: bool) {
         endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, process_id, instance_id),
         owner,
     };
-    let listener = Listener::bind(&io, &descriptor).unwrap();
-    listener.set_nonblocking(true).unwrap();
     let (sender, receiver) = unbounded();
     let mut receiver = Some(receiver);
 
     thread::scope(|scope| {
+        let listener = Listener::bind(&io, &descriptor).unwrap();
         let worker = scope.spawn(|| {
             capture_connected_snapshot(&io, &descriptor, CaptureMode::Stop, |message| {
                 send_capture_progress(&sender, message)
@@ -3483,7 +3483,7 @@ fn stop_worker_after_a_capture_error(cancel_before_reconciliation: bool) {
         });
         for stop in [true, false] {
             assert!(!worker.is_finished(), "capture returned before completing policy reconciliation");
-            let mut stream = crate::commands::test_support::accept_bounded_while(&listener, || worker.is_finished());
+            let mut stream = accept_bounded_while(&listener, || worker.is_finished());
             assert_eq!(read_request(&mut stream).unwrap(), (1, Request::Hello));
             if !stop && cancel_before_reconciliation {
                 drop(receiver.take());
@@ -3646,7 +3646,6 @@ fn script_live_capture_with_progress(
     };
     thread::scope(|scope| {
         let listener = Listener::bind(io, &descriptor).unwrap();
-        listener.set_nonblocking(true).unwrap();
         let worker = scope.spawn(|| capture_connected_snapshot(io, &descriptor, mode, report));
         for request in [
             Some(if mode == CaptureMode::Continue {
@@ -3663,7 +3662,7 @@ fn script_live_capture_with_progress(
                 !worker.is_finished(),
                 "capture returned before requesting the snapshot or reconciling recording"
             );
-            let mut stream = crate::commands::test_support::accept_bounded_while(&listener, || worker.is_finished());
+            let mut stream = accept_bounded_while(&listener, || worker.is_finished());
             assert_eq!(read_request(&mut stream).unwrap(), (1, Request::Hello));
             write_response(
                 &mut stream,
@@ -4162,7 +4161,7 @@ fn recording_configuration_apply_starts_a_worker() {
     app.recording_configuration_popup = Some(RecordingConfigurationPopup::new(RecordingConfiguration::default()));
 
     app.apply_recording_configuration_with(configuration, |_descriptor, configuration| Ok(configuration));
-    let result = crate::commands::test_support::recv_worker(&app.recording_receiver.take().unwrap());
+    let result = recv_worker(&app.recording_receiver.take().unwrap());
 
     assert_eq!(
         (app.recording_configuration_popup, result.is_ok(), app.status.as_str(),),
@@ -4424,7 +4423,7 @@ fn recording_worker_uses_readback_instead_of_requested_configuration() {
     };
     app.apply_recording_configuration_with(RecordingConfiguration::default(), move |_, _| Ok(authoritative));
     let receiver = app.recording_receiver.take().unwrap();
-    let result = crate::commands::test_support::recv_worker(&receiver);
+    let result = recv_worker(&receiver);
     assert_eq!(result.unwrap().configuration, authoritative);
 }
 
@@ -4645,7 +4644,7 @@ fn clear_key_starts_the_connected_clear_worker() {
     assert_eq!(app.status, "Clearing server buffers (no snapshot)...");
     assert!(statistics_sender.send(Ok(recorder_update_with_total(1))).is_err());
     let receiver = app.capture_receiver.as_ref().unwrap();
-    let receive = || crate::commands::test_support::recv_worker(receiver);
+    let receive = || recv_worker(receiver);
     assert!(matches!(receive(), CaptureMessage::Recording(Err(_))));
     assert!(matches!(receive(), CaptureMessage::Cleared(Err(_))));
 }

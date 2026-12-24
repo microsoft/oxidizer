@@ -6,11 +6,12 @@
 
 //! Integration tests for [`anyspawn_azure::Runtime`].
 //!
-//! These drive the runtime adapter on a real Tokio spawner and clock.
+//! These drive the runtime adapter on Tokio, using a paused Tokio clock and a
+//! manually advanced `tick` clock where time control is part of the scenario.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
-use std::task::{Context, Waker};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use anyspawn::Spawner;
@@ -129,14 +130,28 @@ fn runtime_abort_resolves_without_waiting() {
 
 #[tokio::test]
 async fn runtime_sleep_completes_when_the_clock_advances() {
+    /// Records whether polling registered a wake through the controlled clock.
+    struct WakeFlag(AtomicBool);
+
+    impl std::task::Wake for WakeFlag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
     let control = ClockControl::new();
     let runtime = Runtime::new(Spawner::new_tokio(None), control.to_clock());
-    let mut sleep = runtime.sleep(AzureDuration::milliseconds(1));
-    let waker = Waker::noop();
+    let delay = AzureDuration::milliseconds(1);
+    let mut sleep = runtime.sleep(delay);
+    let woken = Arc::new(WakeFlag(AtomicBool::new(false)));
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut context = Context::from_waker(&waker);
 
-    assert!(sleep.as_mut().poll(&mut Context::from_waker(waker)).is_pending());
-    control.advance(std::time::Duration::from_millis(1));
-    assert!(sleep.as_mut().poll(&mut Context::from_waker(waker)).is_ready());
+    assert!(matches!(sleep.as_mut().poll(&mut context), Poll::Pending));
+    assert!(!woken.0.load(Ordering::SeqCst));
+    control.advance(Duration::try_from(delay).unwrap());
+    assert!(woken.0.load(Ordering::SeqCst));
+    assert!(matches!(sleep.as_mut().poll(&mut context), Poll::Ready(())));
 }
 
 #[tokio::test]

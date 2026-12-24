@@ -36,6 +36,7 @@ fn coarse_stopwatch_tracks_running_state() {
 
 #[test]
 fn coarse_start_and_restart_preserve_lifecycle_invariants() {
+    // `Duration::MAX` is an unambiguous sentinel that a real monotonic clock cannot reach.
     let existing = crate::coarse_time::Timestamp::for_test(Duration::MAX);
     let mut stopwatch = Stopwatch {
         source: StopwatchSource::Coarse {
@@ -55,5 +56,5 @@ fn coarse_start_and_restart_preserve_lifecycle_invariants() {
     let StopwatchSource::Coarse { started_at } = stopwatch.source else {
         panic!("the test constructs a coarse stopwatch");
     };
-    assert_ne!(started_at, Some(existing));
+    assert_ne!(started_at.unwrap(), existing);
 }

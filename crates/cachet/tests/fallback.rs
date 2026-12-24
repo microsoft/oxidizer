@@ -144,7 +144,12 @@ impl ObservedPrimary {
 
     fn observe_next_insert(&self) -> oneshot::Receiver<()> {
         let (inserted, receiver) = oneshot::channel();
-        *self.next_insert.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(inserted);
+        let previous = self
+            .next_insert
+            .lock()
+            .expect("next_insert mutex is not poisoned")
+            .replace(inserted);
+        drop(previous);
         receiver
     }
 }
@@ -156,10 +161,11 @@ impl CacheTier<String, i32> for ObservedPrimary {
 
     async fn insert(&self, key: String, entry: CacheEntry<i32>) -> Result<InsertOutcome, Error> {
         let result = self.inner.insert(key, entry).await;
-        if result.is_ok()
-            && let Some(inserted) = self.next_insert.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
-        {
-            let _ = inserted.send(());
+        if result.is_ok() {
+            let inserted = self.next_insert.lock().expect("next_insert mutex is not poisoned").take();
+            if let Some(inserted) = inserted {
+                let _ = inserted.send(());
+            }
         }
         result
     }
@@ -583,10 +589,15 @@ fn do_refresh_updates_primary_from_fallback() {
             assert!(result.is_some());
 
             let handle = tokio::runtime::Handle::current();
-            while handle.metrics().num_alive_tasks() > 0 {
+            // This test uses an isolated current-thread runtime with no unrelated long-lived
+            // tasks, so a task count check fails immediately if refresh finishes without promotion.
+            while promoted.try_recv().is_err() {
+                assert!(
+                    handle.metrics().num_alive_tasks() > 0,
+                    "background refresh finished without promoting the entry to primary"
+                );
                 tokio::task::yield_now().await;
             }
-            promoted.try_recv().unwrap();
 
             // Primary should now have the refreshed value from fallback
             let refreshed = primary_check.get(&key).await.unwrap();

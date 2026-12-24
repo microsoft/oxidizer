@@ -67,14 +67,15 @@ fn mutation_testing_from(environment: impl FnOnce(&str) -> Option<String>) -> bo
     environment("MUTATION_TESTING").as_deref() == Some("1")
 }
 
-/// Executes a thread-safe function on a background thread and abandons it if
-/// it does not complete before the provided timeout.
+/// Executes a thread-safe function with a last-chance test deadline.
 ///
-/// Disables the watchdog under Miri and mutation testing.
+/// Ordinary runs execute `f` on a background thread and return `None` when
+/// [`TEST_TIMEOUT`] elapses or the worker panics before sending a result. Miri
+/// and mutation-testing runs execute `f` on the calling thread without a deadline.
 ///
 /// # Panics
 ///
-/// Panics if the test panics or the test timeout is exceeded.
+/// Panics if `f` panics during Miri or mutation testing.
 #[must_use]
 pub fn execute_or_abandon<F, R>(f: F) -> Option<R>
 where
@@ -105,11 +106,11 @@ where
     receiver.recv_timeout(TEST_TIMEOUT).ok()
 }
 
-fn execute_or_abandon_with<F, R>(f: F, mutation_mode: impl FnOnce() -> bool, background: impl FnOnce(F) -> Option<R>) -> Option<R>
+fn execute_or_abandon_with<F, R>(f: F, watchdogs_disabled: impl FnOnce() -> bool, background: impl FnOnce(F) -> Option<R>) -> Option<R>
 where
     F: FnOnce() -> R,
 {
-    if mutation_mode() {
+    if watchdogs_disabled() {
         // Miri cannot rely on wall-clock deadlines during interpretation. Mutation
         // testing needs hangs to reach Gamma so it can report timeout verdicts.
         return Some(f());
@@ -118,17 +119,18 @@ where
     background(f)
 }
 
-/// Executes a function on the current thread and sets up a watchdog timer that terminates the
-/// process if the target function does not complete before the provided timeout.
+/// Executes a function on the current thread with a last-chance watchdog.
 ///
 /// This is a variant of `execute_or_abandon()` that can be used with single-threaded
 /// logic that does not support being moved to a background thread.
 ///
-/// Disables the watchdog under Miri and mutation testing.
+/// Ordinary runs terminate the process if [`TEST_TIMEOUT`] elapses. Miri and
+/// mutation-testing runs execute `f` inline without a watchdog.
 ///
 /// # Panics
 ///
-/// Panics if the test panics or the test timeout is exceeded.
+/// Panics if `f` panics, re-raising the original panic payload after the
+/// watchdog finishes.
 pub fn execute_or_terminate_process<F, R>(f: F) -> R
 where
     F: FnOnce() -> R,
@@ -187,11 +189,11 @@ pub fn recv_with_watchdog<T>(rx: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvTime
 }
 
 fn recv_with_watchdog_with<T>(
-    mutation_mode: impl FnOnce() -> bool,
+    watchdogs_disabled: impl FnOnce() -> bool,
     receive: impl FnOnce() -> Result<T, mpsc::RecvError>,
     receive_timeout: impl FnOnce(Duration) -> Result<T, mpsc::RecvTimeoutError>,
 ) -> Result<T, mpsc::RecvTimeoutError> {
-    if mutation_mode() {
+    if watchdogs_disabled() {
         // Miri cannot rely on wall-clock deadlines during interpretation, and
         // Gamma must distinguish a hang from an ordinary test failure.
         return receive().map_err(|_disconnected| mpsc::RecvTimeoutError::Disconnected);
@@ -200,13 +202,13 @@ fn recv_with_watchdog_with<T>(
     receive_timeout(TEST_TIMEOUT)
 }
 
-fn execute_or_terminate_with<F, R, S, J>(f: F, mutation_mode: impl FnOnce() -> bool, start_watchdog: impl FnOnce() -> (S, J)) -> R
+fn execute_or_terminate_with<F, R, S, J>(f: F, watchdogs_disabled: impl FnOnce() -> bool, start_watchdog: impl FnOnce() -> (S, J)) -> R
 where
     F: FnOnce() -> R,
     S: FnOnce(),
     J: FnOnce(),
 {
-    if mutation_mode() {
+    if watchdogs_disabled() {
         // Miri cannot rely on wall-clock deadlines during interpretation. Mutation
         // testing needs hangs to reach Gamma so it can report timeout verdicts.
         return f();
@@ -222,8 +224,7 @@ where
     // We must wait for this to finish, otherwise Miri leak detection will be angry at us.
     join();
 
-    // This will re-raise any panic if one occurred.
-    result.unwrap()
+    result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
 }
 
 fn finish_watchdog(completion: Result<(), mpsc::RecvTimeoutError>, terminate: impl FnOnce(i32)) {
@@ -244,8 +245,7 @@ pub fn repeating_reverse_incrementing_bytes() -> impl Iterator<Item = u8> {
     (0..=u8::MAX).rev().cycle()
 }
 
-/// Executes an async function on the Miri-compatible `futures` async task runtime,
-/// blocking until it completes and enforcing a test timeout.
+/// Executes an async function with [`execute_or_terminate_process`]'s watchdog policy.
 pub fn async_test<F, FF>(f: F)
 where
     F: FnOnce() -> FF + 'static,
@@ -332,13 +332,12 @@ mod harness_tests {
     #[serial_test::serial]
     fn mutation_mode_runs_the_callback_on_the_calling_thread_without_a_watchdog() {
         let owner = std::thread::current().id();
-        let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let observed = std::sync::Arc::clone(&runs);
+        let runs = Cell::new(0);
         assert_eq!(
             super::execute_or_abandon_with(
-                move || {
+                || {
                     assert_eq!(std::thread::current().id(), owner);
-                    observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    runs.set(runs.get() + 1);
                     79
                 },
                 || true,
@@ -346,7 +345,7 @@ mod harness_tests {
             ),
             Some(79)
         );
-        assert_eq!(runs.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(runs.get(), 1);
     }
 
     #[test]
@@ -384,7 +383,7 @@ mod harness_tests {
     #[test]
     #[serial_test::serial]
     fn abandon_decision_runs_exactly_one_foreground_or_background_path() {
-        for mutation_mode in [false, true] {
+        for watchdogs_disabled in [false, true] {
             let runs = Cell::new(0);
             let background = Cell::new(0);
             let result = execute_or_abandon_with(
@@ -392,7 +391,7 @@ mod harness_tests {
                     runs.set(runs.get() + 1);
                     37
                 },
-                || mutation_mode,
+                || watchdogs_disabled,
                 |f| {
                     background.set(background.get() + 1);
                     Some(f())
@@ -400,14 +399,14 @@ mod harness_tests {
             );
             assert_eq!(result, Some(37));
             assert_eq!(runs.get(), 1);
-            assert_eq!(background.get(), usize::from(!mutation_mode));
+            assert_eq!(background.get(), usize::from(!watchdogs_disabled));
         }
     }
 
     #[test]
     #[serial_test::serial]
     fn watchdog_orchestration_signals_then_joins_after_success_or_panic() {
-        for mutation_mode in [false, true] {
+        for watchdogs_disabled in [false, true] {
             for panics in [false, true] {
                 let operations = RefCell::new(Vec::new());
                 let result = catch_unwind(AssertUnwindSafe(|| {
@@ -417,7 +416,7 @@ mod harness_tests {
                             assert!(!panics, "round2 task panic");
                             41
                         },
-                        || mutation_mode,
+                        || watchdogs_disabled,
                         || {
                             operations.borrow_mut().push("start");
                             (|| operations.borrow_mut().push("signal"), || operations.borrow_mut().push("join"))
@@ -426,20 +425,13 @@ mod harness_tests {
                 }));
                 if panics {
                     let panic = result.unwrap_err();
-                    if mutation_mode {
-                        assert_eq!(panic.downcast_ref::<&str>(), Some(&"round2 task panic"));
-                    } else {
-                        assert_eq!(
-                            panic.downcast_ref::<String>().unwrap(),
-                            "called `Result::unwrap()` on an `Err` value: Any { .. }"
-                        );
-                    }
+                    assert_eq!(panic.downcast_ref::<&str>(), Some(&"round2 task panic"));
                 } else {
                     assert_eq!(result.unwrap(), 41);
                 }
                 assert_eq!(
                     operations.into_inner(),
-                    if mutation_mode {
+                    if watchdogs_disabled {
                         vec!["run"]
                     } else {
                         vec!["start", "run", "signal", "join"]

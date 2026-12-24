@@ -329,7 +329,7 @@ impl Decompressor {
         DecompressorBuilder::new()
     }
 
-    /// Replaces the selected codec's cumulative counters for boundary tests.
+    /// Seeds the selected decompressor pump's cumulative input and output byte totals for limit-boundary tests without advancing codec state.
     #[cfg(test)]
     pub(crate) fn seed_counters(&mut self, total_in: u64, total_out: u64) {
         dispatch!(DecompressorKind, &mut self.kind, codec => codec.seed_counters(total_in, total_out));

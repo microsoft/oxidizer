@@ -139,15 +139,15 @@ fn decommit_with(address: *mut u8, size: usize, decommit: impl FnOnce(*mut u8, u
     decommit(address, size)
 }
 
-/// Rechecks the wait predicate until a platform park observes its change.
+/// Blocks until a shared acquire load observes a value other than `expected`.
 pub(crate) fn wait(word: &AtomicU32, expected: u32) {
     wait_with(word, expected, platform::wait_once);
 }
 
-/// Runs one park at a time so the caller can recheck the predicate between wakes.
+/// Performs one park at a time while the word equals `expected`, rechecking after each return.
 fn wait_with(word: &AtomicU32, expected: u32, mut park: impl FnMut(&AtomicU32, u32)) {
     // Acquire observes the release store that publishes work associated with
-    // changing the futex word away from `expected`.
+    // changing the atomic word away from `expected`.
     while word.load(Ordering::Acquire) == expected {
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Deleting the park call turns the wait loop into an infinite spin while the test waits for the park handshake.")]
         park(word, expected);
@@ -369,8 +369,8 @@ mod tests {
             assert_eq!(park_calls.load(Ordering::Relaxed), 2);
             assert_eq!(word.load(Ordering::Acquire), 1);
 
-            // Exercise the real platform entry points after the deterministic
-            // controlled wait has already changed the word.
+            // Smoke-check the already-changed `wait` fast path (which does not park) and a
+            // `wake_one` call when no waiter exists.
             wait(&word, 0);
             wake_one(std::ptr::from_ref(&word).cast());
         });

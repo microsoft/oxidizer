@@ -65,27 +65,35 @@ impl Task {
     }
 
     /// Records the start of blocking execution on the current thread.
+    ///
+    /// If runtime task recording is disabled, this emits no start event and
+    /// clears any previously recorded start timestamp. A later terminal event
+    /// then reports zero duration unless another start is recorded.
     #[inline]
     pub fn started(&mut self) {
         self.started_with(is_enabled(EventClass::RuntimeTask), EventTimestamp::now, Self::record_event);
     }
 
-    fn started_with(&mut self, recording_enabled: bool, now: impl FnOnce() -> EventTimestamp, record: impl FnOnce(Record)) {
+    fn started_with(&mut self, recording_enabled: bool, now: impl FnOnce() -> EventTimestamp, record: impl FnOnce(&dyn Fn() -> Record)) {
         if !recording_enabled {
+            // An unrecorded start supersedes an earlier recorded start, so a
+            // later terminal event cannot measure from a stale timestamp.
             self.started_at = None;
             return;
         }
         let started_at = now();
         self.started_at = Some(started_at);
-        record(runtime_record(
-            started_at,
-            EventKind::BlockingTaskStarted,
-            self,
-            0,
-            0,
-            self.body_size,
-            BacktraceCapture::Never,
-        ));
+        record(&|| {
+            runtime_record(
+                started_at,
+                EventKind::BlockingTaskStarted,
+                self,
+                0,
+                0,
+                self.body_size,
+                BacktraceCapture::Never,
+            )
+        });
     }
 
     /// Records the terminal task outcome.
@@ -121,12 +129,12 @@ impl Task {
     }
 
     fn record_observation(&self, at: EventTimestamp, kind: EventKind, related_id: u64, value_0: u64, backtrace: BacktraceCapture) {
-        Self::record_event(runtime_record(at, kind, self, related_id, value_0, 0, backtrace));
+        Self::record_event(&|| runtime_record(at, kind, self, related_id, value_0, 0, backtrace));
     }
 
-    /// Sends an already-built event through the runtime recorder.
-    fn record_event(record: Record) {
-        seismograph::record(EventClass::RuntimeTask, || Some(record));
+    /// Sends an event through the runtime recorder after lazily building it.
+    fn record_event(build: &dyn Fn() -> Record) {
+        seismograph::record(EventClass::RuntimeTask, || Some(build()));
     }
 }
 
@@ -178,11 +186,18 @@ mod tests {
         let mut task = Task::new(runtime, identity);
         let recorded = Cell::new(0);
 
-        task.started_with(true, || EventTimestamp::from_ticks(17), |_| recorded.set(recorded.get() + 1));
+        task.started_with(
+            true,
+            || EventTimestamp::from_ticks(17),
+            |build| {
+                _ = build();
+                recorded.set(recorded.get() + 1);
+            },
+        );
         task.started_with(
             false,
             || panic!("disabled recording must not read the clock"),
-            |_| panic!("disabled recording must not record an event"),
+            |_| panic!("disabled recording must not build an event"),
         );
         assert_eq!(recorded.get(), 1);
         assert_eq!(
@@ -190,7 +205,14 @@ mod tests {
             (EventTimestamp::from_ticks(23), 0)
         );
 
-        task.started_with(true, || EventTimestamp::from_ticks(29), |_| recorded.set(recorded.get() + 1));
+        task.started_with(
+            true,
+            || EventTimestamp::from_ticks(29),
+            |build| {
+                _ = build();
+                recorded.set(recorded.get() + 1);
+            },
+        );
         assert_eq!(recorded.get(), 2);
         assert_eq!(
             Task::terminal_timestamp_and_duration(task.started_at, || EventTimestamp::from_ticks(37)),

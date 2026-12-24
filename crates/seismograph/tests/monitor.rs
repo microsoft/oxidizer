@@ -8,7 +8,7 @@
 #![cfg_attr(coverage_nightly, coverage(off))]
 
 use std::io::{self, Read as _, Write as _};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use seismograph::monitor::Monitor;
 #[cfg(unix)]
@@ -142,17 +142,22 @@ fn dropping_a_monitor_cancels_a_client_stalled_mid_handshake() {
     )
     .unwrap();
     connection.write_all(b"SGMP").unwrap();
-    let server = testing::execute_or_terminate_process(|| {
-        loop {
-            if let Some(server) = monitor.client_connections().unwrap().pop()
-                && seismograph_protocol::testing::bytes_read(&server) == 4
-                && seismograph_protocol::testing::read_is_pending(&server).unwrap()
-            {
-                break server;
-            }
-            std::thread::yield_now();
+    let deadline = (!testing::watchdogs_disabled()).then(|| Instant::now() + testing::TEST_TIMEOUT);
+    let server = loop {
+        if let Some(server) = monitor.client_connections().unwrap().pop()
+            && seismograph_protocol::testing::bytes_read(&server) == 4
+            && seismograph_protocol::testing::read_is_pending(&server).unwrap()
+        {
+            break server;
         }
-    });
+        if let Some(deadline) = deadline {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the pending native read after 4 bytes"
+            );
+        }
+        std::thread::yield_now();
+    };
     assert_eq!(seismograph_protocol::testing::close_calls(&server), 0);
     let (completed, completion) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {

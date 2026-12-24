@@ -569,28 +569,6 @@ impl<A: Allocator + Clone> LocalArena<A> {
         }
     }
 
-    /// Runs a fallible smart-pointer allocation after alignment validation.
-    #[cfg(any(test, feature = "bytemuck", feature = "zerocopy"))]
-    pub(crate) fn try_smart_ptr_alloc_with_cap<T, R>(
-        chunk_align_cap: usize,
-        allocation: impl FnOnce() -> Result<R, AllocError>,
-    ) -> Result<R, AllocError> {
-        // #[gamma::skip(expr.decrement, expr.increment, tag = "equivalent", reason = "chunk_align_cap and align_of::<T>() are powers of two (>= 8), so (chunk_align_cap - 1) / 2 and (chunk_align_cap + 1) / 2 preserve the exact same power-of-two accept/reject boundary.")]
-        Self::validate_smart_ptr_align_at(core::mem::align_of::<T>(), chunk_align_cap)?;
-        allocation()
-    }
-
-    /// Runs a fallible simple-reference allocation after alignment validation.
-    #[cfg(any(test, feature = "bytemuck", feature = "zerocopy"))]
-    pub(crate) fn try_chunk_alloc_with_cap<T, R>(
-        chunk_align_cap: usize,
-        allocation: impl FnOnce() -> Result<R, AllocError>,
-    ) -> Result<R, AllocError> {
-        // #[gamma::skip(expr.decrement, tag = "equivalent", reason = "chunk_align_cap and align_of::<T>() are powers of two (>= 4), so chunk_align_cap - 1 preserves the exact same power-of-two accept/reject boundary.")]
-        Self::validate_chunk_align_at(core::mem::align_of::<T>(), chunk_align_cap)?;
-        allocation()
-    }
-
     /// True iff an allocation request of `min_payload` bytes must be routed
     /// to a one-shot oversized chunk instead of the normal size-class pool.
     /// Callers that detect this case should use the matching oversized path

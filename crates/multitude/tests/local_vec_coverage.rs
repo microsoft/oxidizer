@@ -829,6 +829,8 @@ fn split_off_tail_freezes_into_boxed_slice_via_fallback() {
     let mut values = arena.alloc_vec::<u32>();
     values.extend([1, 2, 3, 4]);
 
+    // The nonempty, non-ZST tail lacks the reusable allocation prefix described
+    // by `LocalVec::into_boxed_slice`, so it selects the O(n) copy fallback.
     let tail = values.split_off(1);
     let frozen = tail.into_boxed_slice();
 

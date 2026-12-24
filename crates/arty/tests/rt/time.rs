@@ -75,6 +75,7 @@ fn controlled_timer_callback_submission_wakes_bound_worker() {
     let worker_thread = testing::recv_with_watchdog(&registration).unwrap();
     let control_thread = thread::current().id();
 
+    // Clock advancement stays on this thread for the identity assertion; the watchdog also bounds runtime teardown.
     let observed_threads = testing::execute_or_terminate_process(move || {
         control.advance(CONTROLLED_TIMER_STEP);
         let observed_threads = testing::recv_with_watchdog(&completion);

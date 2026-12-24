@@ -1014,9 +1014,9 @@ mod tests {
         let (completed, received) = channel();
         assert!(pool.execute(move || completed.send(()).unwrap()));
 
+        recv_with_watchdog(&received).unwrap();
         pool.shutdown_and_join();
         drop(pool);
-        received.try_recv().unwrap();
     }
 
     #[test]

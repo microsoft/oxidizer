@@ -593,10 +593,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-    )]
     fn idle_worker_reports_losses_when_the_report_is_due() {
         let control = tick::ClockControl::new();
         let output = Arc::new(Mutex::new(Vec::new()));
@@ -976,6 +972,8 @@ mod tests {
                 DEFAULT_QUEUE_CAPACITY,
             );
             processor.inner.log_tx.send(queued_log("final record")).unwrap();
+            // The closed writer gate prevents shutdown acknowledgement, so a zero API timeout
+            // is deterministic while the process watchdog detects a test that actually stalls.
             assert!(matches!(
                 processor.shutdown_with_timeout(Duration::ZERO),
                 Err(OTelSdkError::Timeout(_))
@@ -1028,10 +1026,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-    )]
     fn shutdown_reports_remaining_losses() {
         let output = Arc::new(Mutex::new(Vec::new()));
         let (worker, inputs) = worker_with_inputs(Box::new(SharedWriter(Arc::clone(&output))), 0, SimpleClock::new_frozen());
@@ -1280,10 +1274,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-    )]
     fn due_drop_warning_write_failure_is_reported_by_flush() {
         // A frozen clock keeps the next deadline fixed between the checks below.
         let control = tick::ClockControl::new();
@@ -1482,10 +1472,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-    )]
     fn dropped_event_warning_takes_counter_since_last_check() {
         let (_log_tx, log_rx) = unbounded();
         let dropped_event_count = Arc::new(AtomicU64::new(3));
@@ -1513,10 +1499,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-    )]
     fn dropped_event_warning_is_written_to_log_file() {
         let (_log_tx, log_rx) = unbounded();
         let writer = Arc::new(Mutex::new(Vec::new()));

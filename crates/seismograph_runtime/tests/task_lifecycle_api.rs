@@ -709,7 +709,7 @@ fn disabled_transitions_do_not_retain_timestamps_after_recording_resumes() {
 }
 
 #[test]
-fn unrecorded_poll_finish_clears_previous_poll_finish_timestamp() {
+fn unrecorded_poll_finish_emits_no_event_and_resumed_completion_is_recorded() {
     let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("stale-poll-finish").build();
@@ -718,7 +718,13 @@ fn unrecorded_poll_finish_clears_previous_poll_finish_timestamp() {
 
     task.poll_started(true);
     task.poll_finished();
-    let first_poll_finished_at = EventTimestamp::now();
+
+    let recorded_before_reset = runtime_events(runtime.id())
+        .into_iter()
+        .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == async_id.id().get()))
+        .map(|event| event.kind)
+        .collect::<Vec<_>>();
+    assert_eq!(recorded_before_reset, [EventKind::TaskPollStarted, EventKind::TaskPollFinished]);
 
     seismograph::recorder(Configuration::default());
     task.poll_finished();
@@ -726,14 +732,14 @@ fn unrecorded_poll_finish_clears_previous_poll_finish_timestamp() {
     enable_recording();
     task.complete(TaskOutcome::Completed);
 
-    let events = runtime_events(runtime.id());
-    let completed = events
-        .iter()
-        .find(|event| {
-            event.kind == EventKind::TaskCompleted && event.runtime().is_some_and(|payload| payload.subject_id == async_id.id().get())
-        })
-        .unwrap();
-    assert!(completed.timestamp >= first_poll_finished_at);
+    let events = runtime_events(runtime.id())
+        .into_iter()
+        .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == async_id.id().get()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events.iter().map(|event| event.kind).collect::<Vec<_>>(),
+        [EventKind::TaskCompleted]
+    );
 }
 
 #[test]

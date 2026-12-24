@@ -13,7 +13,7 @@ testing::init_tracing!();
 
 use std::sync::mpsc;
 
-use cachet::{Cache, CacheEntry};
+use cachet::{Cache, CacheEntry, CacheEventHandler, CacheOperationEvent, CacheTierEvent};
 use serial_test::serial;
 use testing::tracing_logs::write_to_stdout_and_buffer;
 use tick::Clock;
@@ -24,6 +24,19 @@ use tick::Clock;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial]
 async fn memory_size_eviction_wires_telemetry_callback() {
+    /// Signals when the cache reports a standalone eviction event.
+    struct EvictionSignal(mpsc::Sender<()>);
+
+    impl CacheEventHandler for EvictionSignal {
+        fn on_tier_event(&self, event: &CacheTierEvent<'_>) {
+            if event.outcome == cachet::telemetry::attributes::EVENT_EVICTION {
+                let _ = self.0.send(());
+            }
+        }
+
+        fn on_operation_complete(&self, _: &CacheOperationEvent<'_>) {}
+    }
+
     // moka runs the eviction listener on its own background task / worker thread,
     // so a thread-local subscriber (`set_default`) won't see those events. The
     // global capture bridge routes every thread's events into one buffer; this
@@ -35,16 +48,12 @@ async fn memory_size_eviction_wires_telemetry_callback() {
     let cache: Cache<String, i32> = Cache::builder::<String, i32>(clock)
         .name("eviction-test")
         .enable_logs()
+        .event_handler(EvictionSignal(evicted))
         .memory_with(|builder| {
             builder
                 .max_capacity(2)
                 .eviction_policy(cachet_memory::policy::EvictionPolicy::lru())
                 .with_eviction_telemetry()
-                .on_eviction(move |_key, _value, cause| {
-                    if cause == cachet_memory::RemovalCause::Size {
-                        let _ = evicted.send(());
-                    }
-                })
         })
         .build();
 
@@ -54,9 +63,9 @@ async fn memory_size_eviction_wires_telemetry_callback() {
         cache.insert(format!("k{i}"), CacheEntry::new(i)).await.unwrap();
     }
 
-    // Moka's listener runs on its maintenance worker. The user-facing listener is invoked by
-    // the same callback dispatch as cachet's removal observer, so receiving here proves that
-    // callback completed without exposing Moka's private maintenance control.
+    // `record_eviction` emits the tracing event inline before invoking
+    // `CacheEventHandler::on_tier_event`, so receiving the signal guarantees the log snapshot
+    // contains the eviction event.
     testing::recv_with_watchdog(&eviction).unwrap();
     assert!(
         capture

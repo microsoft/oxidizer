@@ -109,7 +109,9 @@ ownership and synchronization paths; native tests and `cargo careful` retain
 platform and stress breadth.
 
 The edge-case fixtures and synchronization registration checks disable progress
-watchdogs during mutation testing while retaining ordinary-run bounds.
+watchdogs under Miri and during mutation testing while retaining ordinary-run
+bounds. Miri avoids fixed-deadline failures from interpreter overhead, and
+mutation testing reports hangs as timeouts.
 Functional timeout tests remain active: an actual timeout contract is distinct
 from a last-chance progress watchdog. See the repository's
 [runtime-analysis policy](https://github.com/microsoft/oxidizer/blob/main/docs/runtime-analysis.md) for the complete

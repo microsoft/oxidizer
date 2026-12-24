@@ -303,7 +303,7 @@ mod tests {
             wait_once_with(word, expected, |address, compare, size, timeout| {
                 assert_eq!(address, std::ptr::from_ref(word).cast());
                 assert_eq!((size, timeout), (size_of::<u32>(), u32::MAX));
-                // SAFETY: wait_with borrows its initialized expected word for the duration of this callback.
+                // SAFETY: wait_once_with passes the address of its initialized, aligned u32 parameter and invokes this callback synchronously while that local remains live.
                 assert_eq!(unsafe { compare.cast::<u32>().read() }, 17);
                 calls += 1;
                 if calls == 3 {

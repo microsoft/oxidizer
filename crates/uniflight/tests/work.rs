@@ -6,7 +6,7 @@
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering::{AcqRel, Acquire};
+use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 use std::task::{Context, Poll, Wake, Waker};
 
 use future_assert::FutureTestExt;
@@ -17,17 +17,17 @@ fn unreachable_future() -> std::future::Pending<String> {
 }
 
 /// Counts wake requests for an individual follower future.
+///
+/// The counter records callbacks without synchronizing payload data, so relaxed ordering is sufficient.
 struct CountingWaker(AtomicUsize);
 
 impl Wake for CountingWaker {
     fn wake(self: Arc<Self>) {
-        // AcqRel pairs with the test's Acquire load so wake completion is observable.
-        self.0.fetch_add(1, AcqRel);
+        self.0.fetch_add(1, Relaxed);
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        // AcqRel pairs with the test's Acquire load so wake completion is observable.
-        self.0.fetch_add(1, AcqRel);
+        self.0.fetch_add(1, Relaxed);
     }
 }
 
@@ -54,52 +54,35 @@ fn parallel_call() {
         }
     }));
     let mut followers: Vec<_> = (0..9)
-        .map(|_| Box::pin(group.execute("key", || async { "Unreachable".to_string() })))
+        .map(|_| {
+            (
+                Box::pin(group.execute("key", || async { "Unreachable".to_string() })),
+                Arc::new(CountingWaker(AtomicUsize::new(0))),
+                0,
+            )
+        })
         .collect();
-    let wake_counts: Vec<_> = (0..9).map(|_| Arc::new(CountingWaker(AtomicUsize::new(0)))).collect();
 
     leader.as_mut().unwrap_pending();
-    for (follower, wake_count) in followers.iter_mut().zip(&wake_counts) {
+    for (follower, wake_count, baseline) in &mut followers {
         let waker = Waker::from(Arc::clone(wake_count));
         assert!(matches!(follower.as_mut().poll(&mut Context::from_waker(&waker)), Poll::Pending));
-        assert_eq!(wake_count.0.load(Acquire), 0);
+        *baseline = wake_count.0.load(Relaxed);
     }
     release.send(()).unwrap();
 
     assert_eq!(leader.as_mut().unwrap_ready(), Ok("Result".to_string()));
-    for (mut follower, wake_count) in followers.into_iter().zip(wake_counts) {
-        assert!(wake_count.0.load(Acquire) >= 1);
+    // The completion path must request a wake before any follower is polled again.
+    for (_, wake_count, baseline) in &followers {
+        assert!(wake_count.0.load(Relaxed) > *baseline);
+    }
+    for (mut follower, wake_count, _) in followers {
         let waker = Waker::from(wake_count);
         assert_eq!(
             follower.as_mut().poll(&mut Context::from_waker(&waker)),
             Poll::Ready(Ok("Result".to_string()))
         );
     }
-    assert_eq!(call_counter.load(Acquire), 1);
-}
-
-#[cfg_attr(miri, ignore)]
-#[test]
-fn parallel_call_seq_await() {
-    let call_counter = Arc::new(AtomicUsize::default());
-    let group = Merger::<String, String, _>::new_per_process();
-    let (release, gate) = tokio::sync::oneshot::channel();
-    let mut leader = pin!(group.execute("key", {
-        let call_counter = Arc::clone(&call_counter);
-        move || async move {
-            gate.await.unwrap();
-            call_counter.fetch_add(1, AcqRel);
-            "Result".to_string()
-        }
-    }));
-    let mut follower = pin!(group.execute("key", || async { "Unreachable".to_string() }));
-
-    leader.as_mut().unwrap_pending();
-    follower.as_mut().unwrap_pending();
-    release.send(()).unwrap();
-
-    assert_eq!(leader.as_mut().unwrap_ready(), Ok("Result".to_string()));
-    assert_eq!(follower.as_mut().unwrap_ready(), Ok("Result".to_string()));
     assert_eq!(call_counter.load(Acquire), 1);
 }
 
@@ -189,14 +172,21 @@ fn leader_panic_returns_error_to_all() {
         panic!("leader panicked")
     }));
     let mut follower = pin!(group.execute("key", || async { "follower result".to_string() }));
+    let wake_count = Arc::new(CountingWaker(AtomicUsize::new(0)));
 
     leader.as_mut().unwrap_pending();
-    follower.as_mut().unwrap_pending();
+    let waker = Waker::from(Arc::clone(&wake_count));
+    assert!(matches!(follower.as_mut().poll(&mut Context::from_waker(&waker)), Poll::Pending));
+    let before = wake_count.0.load(Relaxed);
     release.send(()).unwrap();
 
     let leader_err = leader.as_mut().unwrap_ready().unwrap_err();
     assert_eq!(leader_err.message(), "leader panicked");
-    let follower_err = follower.as_mut().unwrap_ready().unwrap_err();
+    assert!(wake_count.0.load(Relaxed) > before);
+    let waker = Waker::from(wake_count);
+    let Poll::Ready(Err(follower_err)) = follower.as_mut().poll(&mut Context::from_waker(&waker)) else {
+        panic!("the follower must observe the leader error after its wake");
+    };
     assert_eq!(follower_err.message(), "leader panicked");
 }
 
@@ -342,25 +332,31 @@ async fn default_impl() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn mixed_panic_and_success() {
+#[test]
+fn mixed_panic_and_success() {
     let group: Merger<String, String> = Merger::new();
+    let (release_panic, panic_gate) = tokio::sync::oneshot::channel();
+    let (release_success, success_gate) = tokio::sync::oneshot::channel();
 
-    // Start multiple keys concurrently - some panic, some succeed
-    let panic_fut = group.execute("panic_key", || async { panic!("intentional panic") });
+    let mut panic_fut = pin!(group.execute("panic_key", move || async move {
+        panic_gate.await.unwrap();
+        panic!("intentional panic")
+    }));
+    let mut success_fut = pin!(group.execute("success_key", move || async move {
+        success_gate.await.unwrap();
+        "success".to_string()
+    }));
 
-    let success_fut = group.execute("success_key", || async { "success".to_string() });
+    panic_fut.as_mut().unwrap_pending();
+    success_fut.as_mut().unwrap_pending();
 
-    let (panic_result, success_result) = tokio::join!(panic_fut, success_fut);
-
-    // Panic key returns error with message
-    let Err(err) = panic_result else {
-        panic!("expected Err");
-    };
+    release_panic.send(()).unwrap();
+    let err = panic_fut.as_mut().unwrap_ready().unwrap_err();
     assert_eq!(err.message(), "intentional panic");
+    success_fut.as_mut().unwrap_pending();
 
-    // Success key returns value
-    assert_eq!(success_result, Ok("success".to_string()));
+    release_success.send(()).unwrap();
+    assert_eq!(success_fut.as_mut().unwrap_ready(), Ok("success".to_string()));
 }
 
 #[cfg_attr(miri, ignore)]

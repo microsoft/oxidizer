@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use std::any::Any;
+use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// A panic captured while executing or disposing an executor task.
@@ -23,21 +24,21 @@ fn abort_after_disposal_limit(panic: TaskPanicPayload) -> ! {
 /// payload. It aborts the process after a limited number of consecutive destructor
 /// panics. The limit prevents an endless replacement chain during executor cleanup.
 pub fn discard_task_panic_payload(panic: TaskPanicPayload) {
-    discard_task_panic_payload_with(panic, abort_after_disposal_limit);
+    discard_task_panic_payload_with(panic, |panic| abort_after_disposal_limit(panic));
 }
 
 /// The largest consecutive panic-payload replacement chain the executor can dispose.
 const MAX_DISPOSAL_ATTEMPTS: usize = 32;
 
-fn discard_task_panic_payload_with<AbortResult>(mut panic: TaskPanicPayload, abort: impl FnOnce(TaskPanicPayload) -> AbortResult) {
+fn discard_task_panic_payload_with(mut panic: TaskPanicPayload, abort: impl FnOnce(TaskPanicPayload) -> Infallible) {
     for _ in 0..MAX_DISPOSAL_ATTEMPTS {
         match catch_unwind(AssertUnwindSafe(|| drop(panic))) {
             Ok(()) => return,
             Err(secondary) => panic = secondary,
         }
     }
-    abort(panic);
-    unreachable!("abort dispatch must not return")
+    #[expect(unreachable_code, reason = "abort diverges by returning Infallible")]
+    match abort(panic) {}
 }
 
 #[cfg(test)]
@@ -50,13 +51,15 @@ mod tests {
     #[test]
     fn repeated_payload_disposal_requests_abort_after_exactly_32_attempts() {
         struct Repeats {
+            /// Atomics keep the panic payload `Send`; all reads, writes, and drops happen on the test thread.
             attempts: Arc<AtomicUsize>,
             keep_panicking: Arc<std::sync::atomic::AtomicBool>,
         }
 
         impl Drop for Repeats {
             fn drop(&mut self) {
-                if self.keep_panicking.load(Ordering::Relaxed) {
+                // The independent cap stops runaway unwinds if the production disposal limit regresses.
+                if self.keep_panicking.load(Ordering::Relaxed) && self.attempts.load(Ordering::Relaxed) <= MAX_DISPOSAL_ATTEMPTS {
                     self.attempts.fetch_add(1, Ordering::Relaxed);
                     std::panic::panic_any(Self {
                         attempts: Arc::clone(&self.attempts),

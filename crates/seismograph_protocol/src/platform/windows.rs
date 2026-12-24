@@ -885,15 +885,20 @@ impl Read for Connection {
         read_with_native_buffer(buf, |buffer, capacity| {
             let timeout = *self.read_timeout.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             self.perform(Direction::Read, timeout, |handle, overlapped| {
-                // SAFETY: buffer and OVERLAPPED remain live until perform drains the
-                // operation, including on cancellation or a deadline.
+                // SAFETY: read_with_native_buffer supplies a writable pointer valid
+                // for capacity bytes. The exclusive slice and OVERLAPPED remain
+                // live until perform drains the operation, including cancellation
+                // or a deadline.
                 unsafe { ReadFile(handle, buffer, capacity, ptr::null_mut(), overlapped) }
             })
         })
     }
 }
 
-/// Forwards a read-only pointer and writable capacity to the native transfer.
+/// Forwards a writable destination pointer and the maximum bytes the native
+/// transfer may write into it.
+///
+/// The native transfer's capacity is bounded by the live exclusive slice's length.
 fn read_with_native_buffer(buffer: &mut [u8], transfer: impl FnOnce(*mut u8, u32) -> io::Result<usize>) -> io::Result<usize> {
     if buffer.is_empty() {
         return Ok(0);
@@ -1061,12 +1066,12 @@ mod tests {
             assert_eq!(capacity, 3);
             // SAFETY: the adapter forwards the live writable buffer and its exact native capacity.
             let writable = unsafe { std::slice::from_raw_parts_mut(buffer, capacity as usize) };
-            writable.copy_from_slice(b"abc");
-            Ok(writable.len())
+            writable[..2].copy_from_slice(b"ab");
+            Ok(2)
         })
         .unwrap();
-        assert_eq!(result, 3);
-        assert_eq!(&bytes, b"abc");
+        assert_eq!(result, 2);
+        assert_eq!(bytes, [b'a', b'b', 0]);
     }
 
     #[test]

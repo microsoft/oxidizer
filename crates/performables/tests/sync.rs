@@ -24,9 +24,7 @@ type RwLock<T> = lock::RwLock<T, sync::Async>;
 type Barrier = barrier::Barrier<sync::Async>;
 type Condvar = condition::Condvar<sync::Async>;
 
-#[cfg(miri)]
-const TEST_DEADLINE: Duration = Duration::from_secs(120);
-#[cfg(not(miri))]
+// This bounded deadline is used only when `testing::watchdogs_disabled()` is false.
 const TEST_DEADLINE: Duration = Duration::from_secs(2);
 #[cfg(miri)]
 const CONTENTION_ITERATIONS: usize = 8;
@@ -782,7 +780,11 @@ fn condvar_wait_while_sync_rechecks_the_predicate() {
         let (mutex, condition) = &*waiter_pair;
         let guard = mutex.lock();
         started_sender.send(()).unwrap();
-        drop(condition.wait_while(guard, |ready| !*ready));
+        let guard = condition.wait_while(guard, |ready| !*ready);
+        // The notifier must acquire the same mutex to set the flag, so an early
+        // return cannot observe this value.
+        assert!(*guard);
+        drop(guard);
     });
     started_receiver.recv().unwrap();
     let mut guard = pair.0.lock();
@@ -937,6 +939,8 @@ fn condvar_timeout_returns_without_timing_out_after_notification() {
                 condition.notify_one();
             });
 
+            // This timeout is far beyond the hang watchdog, so notification
+            // rather than timeout expiry decides the test.
             let (guard, result) = condition.wait_timeout(guard, Duration::from_hours(1));
             assert!(!result.timed_out());
             assert_eq!(*guard, 7);
@@ -993,7 +997,7 @@ fn once_lock_waits_for_concurrent_initialization() {
 }
 
 #[test]
-fn once_lock_records_concurrent_get_or_init_contention() {
+fn once_lock_concurrent_get_or_init_returns_the_initialized_value() {
     let once = Arc::new(OnceLock::<_>::new());
     let initializer_once = Arc::clone(&once);
     let (entered_sender, entered_receiver) = std::sync::mpsc::channel();

@@ -1591,7 +1591,8 @@ impl Drop for BlockingDrop {
     fn drop(&mut self) {
         if self.retained {
             self.started.send(()).unwrap();
-            testing::recv_with_watchdog(&self.release.lock().unwrap()).unwrap();
+            let result = testing::recv_with_watchdog(&self.release.lock().unwrap());
+            result.unwrap();
         }
     }
 }

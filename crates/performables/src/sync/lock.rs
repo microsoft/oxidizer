@@ -889,6 +889,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn blocking_result_methods_enter_the_injected_wait_path() {
+        testing::execute_or_terminate_process(|| {
+            let lock = StdArc::new(RwLock::<_, Async>::new(11));
+            let writer = lock.write();
+            let read_lock = StdArc::clone(&lock);
+            let (read_parked_sender, read_parked_receiver) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                crate::sync::effects::with_park(
+                    move || {
+                        read_parked_sender.send(()).unwrap();
+                        std::thread::park();
+                    },
+                    || assert_eq!(*read_lock.read_result().unwrap(), 11),
+                );
+            });
+            read_parked_receiver.recv().unwrap();
+            drop(writer);
+            reader.join().unwrap();
+
+            let reader = lock.read();
+            let write_lock = StdArc::clone(&lock);
+            let (write_parked_sender, write_parked_receiver) = std::sync::mpsc::channel();
+            let writer = std::thread::spawn(move || {
+                crate::sync::effects::with_park(
+                    move || {
+                        write_parked_sender.send(()).unwrap();
+                        std::thread::park();
+                    },
+                    || assert_eq!(*write_lock.write_result().unwrap(), 11),
+                );
+            });
+            write_parked_receiver.recv().unwrap();
+            drop(reader);
+            writer.join().unwrap();
+        });
+    }
+
+    #[test]
     fn uncontended_async_rwlock_writer_does_not_wait() {
         let lock = RwLock::<_, Async>::new(11);
         let guard = lock
