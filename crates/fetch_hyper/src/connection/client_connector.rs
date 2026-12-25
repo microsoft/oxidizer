@@ -145,6 +145,7 @@ where
             url_full: &base_uri,
             runtime: client_attributes.map(|attributes| attributes.runtime.clone()),
             transport: client_attributes.map(|attributes| attributes.transport.clone()),
+            io: client_attributes.map(|attributes| attributes.io.clone()),
             client_name: client_attributes.map(|attributes| attributes.client_name.clone()),
         }
     );
@@ -166,6 +167,7 @@ where
                     setup_duration_secs,
                     runtime: client_attributes.map(|attributes| attributes.runtime.clone()),
                     transport: client_attributes.map(|attributes| attributes.transport.clone()),
+                    io: client_attributes.map(|attributes| attributes.io.clone()),
                     client_name: client_attributes.map(|attributes| attributes.client_name.clone()),
                 }
             );
@@ -195,6 +197,7 @@ where
             setup_duration_secs,
             runtime: client_attributes.map(|attributes| attributes.runtime.clone()),
             transport: client_attributes.map(|attributes| attributes.transport.clone()),
+            io: client_attributes.map(|attributes| attributes.io.clone()),
             client_name: client_attributes.map(|attributes| attributes.client_name.clone()),
         }
     );
@@ -247,6 +250,7 @@ impl Drop for ConnectionSetupGuard<'_> {
                 setup_duration_secs: self.stopwatch.elapsed().as_secs_f64(),
                 runtime: self.client_attributes.map(|attributes| attributes.runtime.clone()),
                 transport: self.client_attributes.map(|attributes| attributes.transport.clone()),
+                io: self.client_attributes.map(|attributes| attributes.io.clone()),
                 client_name: self.client_attributes.map(|attributes| attributes.client_name.clone()),
             }
         );
@@ -287,6 +291,7 @@ mod tests {
     use std::future::{pending, ready};
 
     use bytes::Bytes;
+    use future_assert::FutureTestExt;
     use layered::Service as _;
     use observed::Severity;
     use observed_testing::{CapturedEvent, ExpectedEvent, TEST_ID, test_emitter};
@@ -350,6 +355,7 @@ mod tests {
                     .body("connecting to a remote endpoint")
                     .dimension("fetch.runtime", "tokio")
                     .dimension("fetch.transport", "hyper")
+                    .dimension("fetch.io", "test-io")
                     .dimension("http.client.name", "books")
                     .dimension("server.address", "example.com")
                     .dimension("server.port", 80_u16)
@@ -359,6 +365,7 @@ mod tests {
                     .body("connected to server")
                     .dimension("fetch.runtime", "tokio")
                     .dimension("fetch.transport", "hyper")
+                    .dimension("fetch.io", "test-io")
                     .dimension("http.client.connection.setup.duration", 0.0)
                     .dimension("http.client.name", "books")
                     .dimension("network.protocol.version", "1")
@@ -387,6 +394,7 @@ mod tests {
                     .body("connecting to a remote endpoint")
                     .dimension("fetch.runtime", "tokio")
                     .dimension("fetch.transport", "hyper")
+                    .dimension("fetch.io", "test-io")
                     .dimension("http.client.name", "books")
                     .dimension("server.address", "example.com")
                     .dimension("server.port", 8443_u16)
@@ -398,6 +406,7 @@ mod tests {
                     .dimension("exception.message", "connection refused")
                     .dimension("fetch.runtime", "tokio")
                     .dimension("fetch.transport", "hyper")
+                    .dimension("fetch.io", "test-io")
                     .dimension("http.client.connection.setup.duration", 0.0)
                     .dimension("http.client.name", "books")
                     .dimension("server.address", "example.com")
@@ -464,6 +473,56 @@ mod tests {
                         "server connection timeout, endpoint: https://example.test/, connection timeout(s): 2"
                     )
                     .dimension("http.client.connection.setup.duration", 2.0)
+                    .dimension("server.address", "example.test")
+                    .dimension("server.port", 443_u16)
+                    .dimension("url.full", "https://example.test/")
+                    .dimension("url.scheme", "https")
+                    .metric(),
+            ]
+        );
+    }
+
+    #[test]
+    /// Verifies that abandoning setup forwards the I/O label independently of the runtime label.
+    fn abandoned_setup_preserves_distinct_io_attribute() {
+        let clock_control = tick::ClockControl::new();
+        let clock = clock_control.to_clock();
+        let base_uri = BaseUri::from_static("https://example.test");
+        let client_attributes = client_attributes();
+        let (sink, processor) = test_emitter(TEST_ID);
+        let mut setup = Box::pin(connect_with_timeout(
+            pending::<Result<FakeStream>>(),
+            base_uri,
+            &clock,
+            Duration::from_secs(2),
+            &sink,
+            Some(&client_attributes),
+        ));
+
+        setup.as_mut().unwrap_pending();
+        drop(setup);
+
+        assert_eq!(
+            processor.events(),
+            [
+                ExpectedEvent::new("http.client.connection.start", Severity::Debug)
+                    .body("connecting to a remote endpoint")
+                    .dimension("fetch.runtime", "tokio")
+                    .dimension("fetch.transport", "hyper")
+                    .dimension("fetch.io", "test-io")
+                    .dimension("http.client.name", "books")
+                    .dimension("server.address", "example.test")
+                    .dimension("server.port", 443_u16)
+                    .dimension("url.full", "https://example.test/")
+                    .dimension("url.scheme", "https"),
+                ExpectedEvent::new("http.client.connection.abandoned", Severity::Warn)
+                    .body("server connection abandoned")
+                    .dimension("error.type", "abandoned")
+                    .dimension("fetch.runtime", "tokio")
+                    .dimension("fetch.transport", "hyper")
+                    .dimension("fetch.io", "test-io")
+                    .dimension("http.client.connection.setup.duration", 0.0)
+                    .dimension("http.client.name", "books")
                     .dimension("server.address", "example.test")
                     .dimension("server.port", 443_u16)
                     .dimension("url.full", "https://example.test/")

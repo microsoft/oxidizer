@@ -17,16 +17,87 @@ const INPUT_SIMD_THRESHOLD: usize = 40;
 /// ```
 /// use routerama::query::FromQuery;
 ///
-/// #[derive(FromQuery)]
-/// struct Paging {
-///     page: usize,
+/// #[derive(Debug, PartialEq, FromQuery)]
+/// #[query(rename_all = "camelCase", deny_unknown_fields)]
+/// struct Search<'q> {
+///     search_term: &'q str,
+///     #[query(alias = "limit")]
+///     max_results: Option<u32>,
+///     #[query(rename = "tag")]
+///     tags: Vec<String>,
 /// }
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let paging = Paging::from_query("page=3")?;
-/// assert_eq!(paging.page, 3);
+/// let value = Search::from_query("searchTerm=rust&limit=10&tag=fast&tag=safe")?;
+/// assert_eq!(value.search_term, "rust");
+/// assert_eq!(value.max_results, Some(10));
+/// assert_eq!(value.tags, ["fast", "safe"]);
 /// # Ok(())
 /// # }
+/// ```
+///
+/// [`Vec`](alloc::vec::Vec) expresses repeated parameters without an extra attribute:
+///
+/// ```
+/// use routerama::query::FromQuery;
+///
+/// #[derive(Debug, PartialEq, FromQuery)]
+/// struct Supported {
+///     values: Vec<String>,
+/// }
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let parsed = Supported::from_query("values=a&values=b")?;
+/// assert_eq!(parsed.values, ["a", "b"]);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// The obsolete `#[query(repeated)]` attribute is rejected:
+///
+/// ```compile_fail
+/// use routerama::query::FromQuery;
+///
+/// #[derive(FromQuery)]
+/// struct Unsupported {
+///     #[query(repeated)]
+///     values: Vec<String>,
+/// }
+/// ```
+///
+/// All borrowed query fields must share one lifetime parameter (unrelated
+/// skipped lifetimes are unrestricted):
+///
+/// ```
+/// use core::marker::PhantomData;
+///
+/// use routerama::query::FromQuery;
+///
+/// #[derive(Debug, PartialEq, FromQuery)]
+/// struct Supported<'q, 'other> {
+///     first: &'q str,
+///     second: &'q str,
+///     #[query(skip)]
+///     marker: PhantomData<&'other ()>,
+/// }
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let parsed = Supported::from_query("first=one&second=two")?;
+/// assert_eq!((parsed.first, parsed.second), ("one", "two"));
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Borrowing through distinct query lifetimes is rejected:
+///
+/// ```compile_fail
+/// use routerama::query::FromQuery;
+///
+/// #[derive(FromQuery)]
+/// struct Unsupported<'a, 'b> {
+///     first: &'a str,
+///     second: &'b str,
+/// }
 /// ```
 pub trait FromQuery<'q>: DecodeFields<'q> {
     /// Parses with [`QueryLimits::default`].

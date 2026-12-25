@@ -20,32 +20,49 @@ import '.anvil/anvil.just'
 [script("pwsh", "-NoProfile")]
 test-feature-regressions package: anvil-tool-rustc-validate-prereqs
     $ErrorActionPreference = 'Stop'
-    $testArgs = @('--locked', '--package', '{{ package }}', '--no-default-features')
-    switch ('{{ package }}') {
+    $runs = switch ('{{ package }}') {
         'compressors' {
-            $testArgs += @('--features', 'deflate', '--test', 'public_api')
-            $requiredTests = @(
-                'raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
+            @(
+                @{
+                    ExtraArgs = @('--features', 'deflate', '--test', 'public_api')
+                    RequiredTests = @(
+                        'raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
+                    )
+                }
             )
         }
         'fetch' {
-            $testArgs += @('--features', 'tokio,native-tls', '--test', 'native_backend_selection', '--test', 'native_tls_options')
-            $requiredTests = @(
-                'native_only_client_has_a_selected_backend: test',
-                'native_only_unpinned_tls_builds_with_explicit_transport_options_and_alpn: test'
+            @(
+                @{
+                    ExtraArgs = @('--features', 'tokio,native-tls', '--test', 'native_backend_selection', '--test', 'native_tls_options')
+                    RequiredTests = @(
+                        'native_only_client_has_a_selected_backend: test',
+                        'native_only_unpinned_tls_builds_with_explicit_transport_options_and_alpn: test'
+                    )
+                },
+                @{
+                    ExtraArgs = @('--features', 'arty,native-tls', '--test', 'fetch_arty_native_tls')
+                    RequiredTests = @(
+                        'arty_native_tls_automatic_backend_builds: test'
+                    )
+                }
             )
         }
     }
-    $tests = & cargo {{ anvil_stable_toolchain_arg }} test @testArgs -- --list
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    $tests | Write-Output
-    foreach ($required in $requiredTests) {
-        if ($tests -notcontains $required) {
-            throw "required feature regression test is missing: $required"
+    foreach ($run in $runs) {
+        $testArgs = @('--locked', '--package', '{{ package }}', '--no-default-features') + $run.ExtraArgs
+        $tests = & cargo {{ anvil_stable_toolchain_arg }} test @testArgs -- --list
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $tests | Write-Output
+        foreach ($required in $run.RequiredTests) {
+            if ($tests -notcontains $required) {
+                throw "required feature regression test is missing: $required"
+            }
         }
+        & cargo {{ anvil_stable_toolchain_arg }} test @testArgs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
-    & cargo {{ anvil_stable_toolchain_arg }} test @testArgs
-    exit $LASTEXITCODE
+    exit 0
 
 # Apply license boilerplate headers.
 license: anvil-license-headers-validate-prereqs

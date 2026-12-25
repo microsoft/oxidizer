@@ -10,11 +10,17 @@ use super::scan::scan_segments_checked;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidPath;
 
-/// A request path and the segment offsets produced by [`scan_segments`].
+/// A request path and the segment offsets produced by [`scan_segments_checked`].
 ///
-/// The private fields preserve the relationship between the path and its
-/// offsets, allowing generated resolvers to access segments and captures
-/// without emitting unsafe code.
+/// # Offset-prefix invariant
+///
+/// `capacity` is `starts.len().min(ends.len())`, representing the available
+/// offset-pair slots in the backing buffers, while `count` is the total number
+/// of segments in `body` (which may be less than or greater than `capacity`).
+/// Every index `< count.min(capacity)` holds that segment's ordered
+/// UTF-8-boundary `(start, end)` pair within `body`; remaining slots are never
+/// exposed as captures. Keeping these fields private lets generated resolvers
+/// read segments and captures without emitting unsafe code.
 #[doc(hidden)]
 pub struct ScannedPath<'p, 's> {
     body: &'p str,
@@ -26,6 +32,22 @@ pub struct ScannedPath<'p, 's> {
 }
 
 impl<'p> ScannedPath<'p, '_> {
+    /// Returns the scanned path body.
+    #[must_use]
+    #[inline]
+    pub const fn body(&self) -> &'p str {
+        self.body
+    }
+
+    /// Returns the number of available offset-pair slots in this scan.
+    ///
+    /// Captured segments occupy indices below `self.count().min(self.capacity())`.
+    #[must_use]
+    #[inline]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
     /// Returns the total number of path segments.
     #[must_use]
     #[inline]
@@ -48,12 +70,14 @@ impl<'p> ScannedPath<'p, '_> {
         if index >= self.count || index >= self.capacity {
             return None;
         }
-        // SAFETY: the explicit length checks above cover the starts buffer.
+        // SAFETY: `index < self.count.min(self.capacity)` establishes the
+        // `ScannedPath` offset-prefix invariant: `index` is within `starts`
+        // and `ends`, and holds a populated offset pair for `self.body`.
         let start = unsafe { *self.starts.get_unchecked(index) };
-        // SAFETY: the explicit length checks above cover the ends buffer.
+        // SAFETY: see `start` above (`index < self.capacity <= self.ends.len()`).
         let end = unsafe { *self.ends.get_unchecked(index) };
-        // SAFETY: `scan_segments` produced these ordered offsets from `body`;
-        // ASCII separators and string endpoints are UTF-8 boundaries.
+        // SAFETY: by the `ScannedPath` offset-prefix invariant, `(start, end)`
+        // is an ordered UTF-8-boundary range within `self.body`.
         Some(unsafe { self.body.get_unchecked(start..end) })
     }
 
@@ -64,12 +88,14 @@ impl<'p> ScannedPath<'p, '_> {
         if first > last || last >= self.count || last >= self.capacity {
             return None;
         }
-        // SAFETY: the explicit length checks above cover the starts buffer.
+        // SAFETY: `first <= last < self.count.min(self.capacity)` establishes
+        // the `ScannedPath` offset-prefix invariant for both indices.
         let start = unsafe { *self.starts.get_unchecked(first) };
-        // SAFETY: the explicit length checks above cover the ends buffer.
+        // SAFETY: see `start` above (`last < self.capacity <= self.ends.len()`).
         let end = unsafe { *self.ends.get_unchecked(last) };
-        // SAFETY: both offsets came from this scan, and ordered segment indices
-        // imply an ordered range with UTF-8-boundary endpoints.
+        // SAFETY: by the `ScannedPath` offset-prefix invariant and
+        // `first <= last`, `start..end` is an ordered UTF-8-boundary range in
+        // `self.body`.
         Some(unsafe { self.body.get_unchecked(start..end) })
     }
 
@@ -87,10 +113,11 @@ impl<'p> ScannedPath<'p, '_> {
         if first >= self.capacity {
             return None;
         }
-        // SAFETY: `first` was checked against the starts buffer length.
+        // SAFETY: `first < self.count.min(self.capacity)` establishes the
+        // `ScannedPath` offset-prefix invariant for `first`.
         let start = unsafe { *self.starts.get_unchecked(first) };
-        // SAFETY: the start offset came from this scan and is therefore an
-        // in-bounds UTF-8 boundary; the string end is also a boundary.
+        // SAFETY: by the `ScannedPath` offset-prefix invariant, `start` is an
+        // in-bounds UTF-8 boundary in `self.body`, as is `self.body.len()`.
         Some(unsafe { self.body.get_unchecked(start..) })
     }
 
@@ -101,16 +128,19 @@ impl<'p> ScannedPath<'p, '_> {
         if index >= self.count || index >= self.capacity {
             return None;
         }
-        // SAFETY: the explicit length checks above cover the starts buffer.
+        // SAFETY: `index < self.count.min(self.capacity)` establishes the
+        // `ScannedPath` offset-prefix invariant for `index`.
         let segment_start = unsafe { *self.starts.get_unchecked(index) };
-        // SAFETY: the explicit length checks above cover the ends buffer.
+        // SAFETY: see `segment_start` above (`index < self.capacity <= self.ends.len()`).
         let segment_end = unsafe { *self.ends.get_unchecked(index) };
         let start = segment_start.checked_add(prefix_len)?;
         let end = segment_end.checked_sub(suffix_len)?;
         if start > end || !self.body.is_char_boundary(start) || !self.body.is_char_boundary(end) {
             return None;
         }
-        // SAFETY: bounds and UTF-8 boundaries were checked above.
+        // SAFETY: `segment_start..segment_end` is in bounds of `self.body` by
+        // the `ScannedPath` offset-prefix invariant, and `start <= end` plus
+        // UTF-8 boundaries were checked above.
         Some(unsafe { self.body.get_unchecked(start..end) })
     }
 }
@@ -140,6 +170,11 @@ pub fn scan_path<'p, 's>(body: &'p str, starts: &'s mut [usize], ends: &'s mut [
     }
 }
 
+/// Maximum number of path segments scanned inline on the stack before falling
+/// back to heap storage.
+#[doc(hidden)]
+pub const INLINE_SEGMENTS: usize = 16;
+
 /// Scans a path with bounded inline storage and invokes `resolve` with it.
 #[doc(hidden)]
 #[inline]
@@ -148,8 +183,6 @@ pub fn with_scanned_path<'p, R>(
     max_segments: usize,
     resolve: impl for<'s> FnOnce(&ScannedPath<'p, 's>) -> R,
 ) -> Result<R, InvalidPath> {
-    const INLINE_SEGMENTS: usize = 16;
-
     // #[gamma::skip(literal.int_increment, reason = "Scanning overwrites every exposed start offset and ScannedPath hides all unwritten slots")]
     let mut inline_starts = [0_usize; INLINE_SEGMENTS];
     // #[gamma::skip(literal.int_increment, reason = "Scanning overwrites every exposed end offset and ScannedPath hides all unwritten slots")]
