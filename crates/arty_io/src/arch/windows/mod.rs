@@ -2245,9 +2245,12 @@ pub(crate) fn from_sockaddr_in(raw: &SOCKADDR_IN) -> SocketAddr {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use arty::runtime::Runtime;
     use bytesbuf::BytesBuf;
+    use bytesbuf_io::ext::ReadExt as _;
     use bytesbuf_io::{Read as _, Write as _};
 
     use super::windows_context;
@@ -2300,6 +2303,9 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "exercises Windows RIO kernel syscalls unsupported by Miri")]
     fn rio_split_rx_tx_pools_prevent_rx_starvation_and_preserve_zero_copy() {
+        const FIRST_MSG: &[u8] = b"hello-tx-pool";
+        const SECOND_MSG: &[u8] = b"overflow-ok";
+
         let runtime = Runtime::builder().build().unwrap();
         runtime
             .scheduler()
@@ -2316,12 +2322,15 @@ mod tests {
 
                 let mut listener = TcpListener::bind(&cx, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
                 let addr = listener.local_addr().unwrap();
+                let echo_slices = Arc::new(AtomicU64::new(0));
+                let echo_slices_server = Arc::clone(&echo_slices);
                 let server = cx.scheduler().spawn(move |_| async move {
                     let (mut stream, _) = listener.accept().await.unwrap();
-                    let first = stream.read().await.unwrap().into_view();
+                    let first = stream.read_exactly(FIRST_MSG.len()).await.unwrap();
+                    echo_slices_server.store(u64::try_from(first.slices().count()).unwrap(), Ordering::Release);
                     // Forward RX-pool view directly back to client — must be zero-copy via SlabRegistry!
                     stream.write(first).await.unwrap();
-                    let second = stream.read().await.unwrap().into_view();
+                    let second = stream.read_exactly(SECOND_MSG.len()).await.unwrap();
                     stream.shutdown().await.unwrap();
                     second.to_vec()
                 });
@@ -2335,8 +2344,10 @@ mod tests {
 
                 // 1) Allocate from `tx_allocator()` -> zero-copy RIO send!
                 let mut tx_buf = BytesBuf::with_capacity_in(4096, tx_alloc.clone());
-                tx_buf.put_slice(b"hello-tx-pool");
-                client.write(tx_buf.into_view()).await.unwrap();
+                tx_buf.put_slice(FIRST_MSG);
+                let tx_view = tx_buf.into_view();
+                let client_slices = u64::try_from(tx_view.slices().count()).unwrap();
+                client.write(tx_view).await.unwrap();
 
                 // 2) Exhaust ALL 4 TX pool slots concurrently — RX pool must remain completely unstarved!
                 let mut held_tx = Vec::new();
@@ -2346,22 +2357,24 @@ mod tests {
                     held_tx.push(b.into_view());
                 }
                 // Receiving server's echoed RX-pool view still succeeds without WouldBlock!
-                let echoed = client.read().await.unwrap().into_view();
-                assert_eq!(echoed, b"hello-tx-pool");
+                let echoed = client.read_exactly(FIRST_MSG.len()).await.unwrap();
+                assert_eq!(echoed, FIRST_MSG);
 
                 let (zc_mid, sc_mid, _) = win.shared().unwrap().rio_stats();
+                let server_echo_slices = echo_slices.load(Ordering::Acquire);
+                assert!(server_echo_slices >= 1);
                 // Both client's TX-pool send AND server's RX-pool echo hit zero-copy (0 shadow copies)!
-                assert_eq!(zc_mid, zc_before + 2);
+                assert_eq!(zc_mid, zc_before + client_slices + server_echo_slices);
                 assert_eq!(sc_mid, sc_before);
 
                 // 3) Overflowing TX pool falls back gracefully to Global and still sends cleanly!
                 let mut overflow_buf = BytesBuf::with_capacity_in(16 * 1024, tx_alloc);
-                overflow_buf.put_slice(b"overflow-ok");
+                overflow_buf.put_slice(SECOND_MSG);
                 client.write(overflow_buf.into_view()).await.unwrap();
                 client.shutdown().await.unwrap();
                 drop(held_tx);
 
-                assert_eq!(server.await.unwrap(), b"overflow-ok");
+                assert_eq!(server.await.unwrap(), SECOND_MSG);
             })
             .unwrap();
     }
