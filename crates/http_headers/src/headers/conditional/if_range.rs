@@ -5,6 +5,7 @@ use std::fmt;
 use std::time::SystemTime;
 
 use super::shared::{ConditionalTagView, format_http_date, parse_http_date_with};
+use crate::headers::shared::short_type_name;
 use crate::{DecodeError, FieldName, FieldValue, FieldValueRef, SingleValueField};
 
 /// The parsed alternative represented by `If-Range`.
@@ -56,6 +57,11 @@ pub struct IfRange {
 
 /// Owned value for the `If-Range` header.
 ///
+/// HTTP-date parsing delegates non-IMF-fixdate formats to `httpdate`: RFC 850
+/// two-digit years use a fixed `1970..=2069` pivot rather than a rolling
+/// 50-year future window so decoding stays deterministic, and `:60` leap
+/// seconds are rejected.
+///
 /// # Specification
 ///
 /// Defined by [RFC 9110 section 13.1.5].
@@ -82,7 +88,7 @@ pub struct IfRangeOwned {
 }
 
 /// Borrowed value for the `If-Range` header.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 /// # Examples
 ///
 /// ```rust
@@ -99,6 +105,33 @@ pub struct IfRangeOwned {
 pub struct IfRangeView<'a> {
     value: FieldValueRef<'a>,
     parsed: IfRangeValueView<'a>,
+}
+
+struct IfRangeDebugValue<'a>(IfRangeValueView<'a>);
+
+impl fmt::Debug for IfRangeDebugValue<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            IfRangeValueView::EntityTag(tag) => f.debug_struct("EntityTag").field("len", &tag.as_bytes().len()).finish(),
+            IfRangeValueView::Date(date) => f.debug_tuple("Date").field(&date).finish(),
+        }
+    }
+}
+
+fn fmt_if_range_debug<T>(f: &mut fmt::Formatter<'_>, sensitive: bool, value: IfRangeValueView<'_>) -> fmt::Result {
+    let mut debug = f.debug_struct(short_type_name(std::any::type_name::<T>()));
+    if sensitive {
+        debug.field("redacted", &true)
+    } else {
+        debug.field("value", &IfRangeDebugValue(value))
+    }
+    .finish_non_exhaustive()
+}
+
+impl fmt::Debug for IfRangeView<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_if_range_debug::<Self>(f, self.value.is_sensitive(), self.parsed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -118,9 +151,7 @@ impl IfRangeMetadata {
 
 impl fmt::Debug for IfRangeOwned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IfRangeOwned")
-            .field("value", &self.parsed_value())
-            .finish_non_exhaustive()
+        fmt_if_range_debug::<Self>(f, self.value.is_sensitive(), self.parsed_value())
     }
 }
 
@@ -155,11 +186,14 @@ impl IfRangeOwned {
 
     /// Constructs a canonical IMF-fixdate alternative.
     ///
-    /// Fractional seconds are discarded to match the whole-second wire precision.
+    /// Fractional seconds are discarded in both the wire value and the
+    /// [`SystemTime`] returned by [`Self::value`].
     ///
     /// # Errors
     ///
-    /// Returns an error when the date cannot be represented by `httpdate`.
+    /// Returns an error when `date` is before the Unix epoch
+    /// (`1970-01-01 00:00:00 UTC`) or its whole-second value is after
+    /// `9999-12-31 23:59:59 UTC`.
     /// # Examples
     ///
     /// ```rust
@@ -168,20 +202,24 @@ impl IfRangeOwned {
     /// use http_headers::headers::{IfRangeOwned, IfRangeValueView};
     ///
     /// let instant = UNIX_EPOCH + Duration::from_secs(784_111_777);
-    /// let value = IfRangeOwned::date(instant)?;
+    /// let value = IfRangeOwned::date(instant + Duration::from_millis(500))?;
     /// assert!(matches!(value.value()?, IfRangeValueView::Date(date) if date == instant));
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub fn date(date: SystemTime) -> Result<Self, DecodeError> {
-        format_http_date(&FieldName::IfRange, date).and_then(Self::try_from)
+        let (value, date) = format_http_date(&FieldName::IfRange, date)?;
+        Ok(Self {
+            value,
+            parsed: IfRangeMetadata::Date(date),
+        })
     }
 
     /// Returns the parsed alternative.
     ///
     /// # Errors
     ///
-    /// Returns an error if internal preserved offsets no longer agree with
-    /// the field value.
+    /// Infallible for values constructed by this crate; the `Result` return
+    /// type is retained for signature stability.
     /// # Examples
     ///
     /// ```rust
@@ -405,7 +443,7 @@ mod tests {
                 assert_eq!(hash(&constructed), hash(&canonical));
 
                 let wire = constructed.as_field_value();
-                let parsed = IfRangeOwned::try_from(wire.try_as_str().unwrap()).unwrap();
+                let parsed = IfRangeOwned::try_from(wire.to_str().unwrap()).unwrap();
                 assert_eq!(constructed, parsed);
                 assert_eq!(hash(&constructed), hash(&parsed));
                 for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
@@ -475,6 +513,31 @@ mod tests {
         let owned = <IfRange as SingleValueField>::decode_owned(tagged.clone().into_field_value()).expect("owned tag");
         assert_eq!(<IfRange as SingleValueField>::as_field_value(&owned), tagged.as_field_value());
         assert_eq!(<IfRange as SingleValueField>::into_field_value(owned), tagged.into_field_value());
+    }
+
+    #[test]
+    fn debug_summarizes_entity_tags_preserves_dates_and_redacts_sensitive_values() {
+        let long_wire = format!("\"{}\"", "x".repeat(128));
+        let owned_tag = IfRangeOwned::try_from(long_wire.as_str()).unwrap();
+        let owned_tag_debug = format!("{owned_tag:?}");
+        assert_eq!(owned_tag_debug, "IfRangeOwned { value: EntityTag { len: 130 }, .. }");
+
+        let view_tag = IfRange::decode_view(owned_tag.as_field_value().as_field_value_ref()).unwrap();
+        assert_eq!(format!("{view_tag:?}"), "IfRangeView { value: EntityTag { len: 130 }, .. }");
+
+        let instant = UNIX_EPOCH + Duration::from_secs(784_111_777);
+        let owned_date = IfRangeOwned::date(instant).unwrap();
+        let owned_date_debug = format!("{owned_date:?}");
+        assert!(owned_date_debug.starts_with("IfRangeOwned { value: Date("), "{owned_date_debug}");
+        let view_date = IfRange::decode_view(owned_date.as_field_value().as_field_value_ref()).unwrap();
+        let view_date_debug = format!("{view_date:?}");
+        assert!(view_date_debug.starts_with("IfRangeView { value: Date("), "{view_date_debug}");
+
+        let sensitive_value = FieldValue::from_static("\"secret-tag\"").with_sensitive(true);
+        let sensitive_view = IfRange::decode_view(sensitive_value.as_field_value_ref()).unwrap();
+        assert_eq!(format!("{sensitive_view:?}"), "IfRangeView { redacted: true, .. }");
+        let sensitive_owned = IfRange::decode_owned(sensitive_value).unwrap();
+        assert_eq!(format!("{sensitive_owned:?}"), "IfRangeOwned { redacted: true, .. }");
     }
 
     #[test]

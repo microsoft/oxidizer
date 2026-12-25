@@ -16,8 +16,8 @@ macro_rules! unary_case {
     ($identity:ident, $name:ident, $benchmark_name:literal, $length:expr, $scanner:path, $output:ty) => {
         #[metabench::benchmark($identity, NO_STD_DISPATCH, $benchmark_name)]
         fn $name() -> $output {
-            let bytes = black_box([b'a'; $length]);
-            black_box($scanner(&bytes))
+            static BYTES: [u8; $length] = [b'a'; $length];
+            black_box($scanner(black_box(&BYTES[..])))
         }
     };
 }
@@ -26,9 +26,12 @@ macro_rules! equality_case {
     ($identity:ident, $name:ident, $benchmark_name:literal, $length:expr) => {
         #[metabench::benchmark($identity, NO_STD_DISPATCH, $benchmark_name)]
         fn $name() -> bool {
-            let left = black_box([b'a'; $length]);
-            let right = black_box([b'A'; $length]);
-            black_box(http_headers_simd::eq_ignore_ascii_case(&left, &right))
+            static LEFT: [u8; $length] = [b'a'; $length];
+            static RIGHT: [u8; $length] = [b'A'; $length];
+            black_box(http_headers_simd::eq_ignore_ascii_case(
+                black_box(&LEFT[..]),
+                black_box(&RIGHT[..]),
+            ))
         }
     };
 }
@@ -118,15 +121,18 @@ equality_case!(EQUALITY_33, equality_33, "equality_33", 33);
 equality_case!(EQUALITY_47, equality_47, "equality_47", 47);
 equality_case!(EQUALITY_48, equality_48, "equality_48", 48);
 
+static DISPATCH_512_LEFT: [u8; 512] = [b'a'; 512];
+static DISPATCH_512_RIGHT: [u8; 512] = [b'A'; 512];
+
 #[metabench::benchmark(DISPATCH_512, NO_STD_DISPATCH, "dispatch_512")]
 fn dispatch_512() -> usize {
-    let left = black_box([b'a'; 512]);
-    let right = black_box([b'A'; 512]);
-    usize::from(http_headers_simd::is_token(&left))
-        + usize::from(http_headers_simd::is_token68(&left))
-        + usize::from(http_headers_simd::is_field_value(&left))
-        + usize::from(http_headers_simd::eq_ignore_ascii_case(&left, &right))
-        + http_headers_simd::find_interesting(&left).unwrap_or(left.len())
+    let left = black_box(&DISPATCH_512_LEFT[..]);
+    let right = black_box(&DISPATCH_512_RIGHT[..]);
+    usize::from(http_headers_simd::is_token(left))
+        + usize::from(http_headers_simd::is_token68(left))
+        + usize::from(http_headers_simd::is_field_value(left))
+        + usize::from(http_headers_simd::eq_ignore_ascii_case(left, right))
+        + http_headers_simd::find_interesting(left).unwrap_or(left.len())
 }
 
 macro_rules! criterion_cases {

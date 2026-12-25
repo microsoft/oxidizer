@@ -16,10 +16,13 @@ homepage = { workspace = true }
 include = { workspace = true }
 repository = "https://github.com/microsoft/oxidizer/tree/main/crates/http_extensions"
 
-# A doctest in `src/documentation/recipes.rs` uses `uuid`.
-# cargo-machete does not scan doctests, so it reports a false positive.
+# Doctests use `uuid` and `http_headers`.
+# cargo-machete and cargo-udeps do not scan doctests, so they report false positives.
 [package.metadata.cargo-machete]
-ignored = ["uuid"]
+ignored = ["http_headers", "uuid"]
+
+[package.metadata.cargo-udeps.ignore]
+development = ["http_headers"]
 
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
@@ -87,6 +90,14 @@ benchmarking = { path = "../benchmarking" }
 bytesbuf = { path = "../bytesbuf", features = ["bytes-compat", "test-util"] }
 criterion = { workspace = true }
 futures = { workspace = true, features = ["std", "executor"] }
+http_headers = { path = "../http_headers", default-features = false, features = [
+    "http",
+    "headers-authorization",
+    "headers-etag",
+    "headers-location",
+    "headers-set-cookie",
+    "headers-user-agent",
+] }
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["server-auto", "tokio"] }
 layered = { path = "../layered", features = ["intercept", "dynamic-service"] }

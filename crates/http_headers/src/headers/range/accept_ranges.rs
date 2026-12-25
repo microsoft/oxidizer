@@ -1,11 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::hash::{Hash, Hasher};
 use std::{fmt, str};
 
 use super::super::shared::FieldLinesIter;
 use super::super::{invalid_syntax, normalized_comma_value, trim_ows};
 use super::shared::validate_range_unit_for;
+use crate::headers::shared::WireBuf;
 use crate::sink::{EncodedValues, FieldSink, InsertError};
 use crate::source::{FieldLines, FieldSource};
 use crate::{DecodeError, DecodeErrorKind, Field, FieldName, FieldValue, FieldValueRef, validate};
@@ -57,10 +59,26 @@ pub struct AcceptRanges {
 /// extension range unit.
 ///
 /// [RFC 9110 section 14.3]: https://www.rfc-editor.org/rfc/rfc9110#section-14.3
-#[derive(Clone, Eq, Hash, PartialEq)]
+#[derive(Clone)]
 pub struct AcceptRangesOwned {
     values: Option<FieldLinesIter>,
     none: bool,
+    sensitive: bool,
+}
+
+impl PartialEq for AcceptRangesOwned {
+    fn eq(&self, other: &Self) -> bool {
+        self.none == other.none && self.values == other.values
+    }
+}
+
+impl Eq for AcceptRangesOwned {}
+
+impl Hash for AcceptRangesOwned {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.values.hash(state);
+        self.none.hash(state);
+    }
 }
 
 /// Borrowed value for the `Accept-Ranges` header.
@@ -87,8 +105,13 @@ pub struct AcceptRangesOwned {
 pub struct AcceptRangesView<'a> {
     values: Option<FieldLines<'a>>,
     none: bool,
+    sensitive: bool,
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "Debug intentionally summarizes value_count and none without exposing wire values or internal sensitivity state"
+)]
 impl fmt::Debug for AcceptRangesOwned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AcceptRangesOwned")
@@ -126,7 +149,7 @@ impl AcceptRangesOwned {
         let canonical = self
             .values
             .is_none()
-            .then_some(FieldValueRef::new(if self.none { &b"none"[..] } else { &b"bytes"[..] }));
+            .then_some(FieldValueRef::new(if self.none { &b"none"[..] } else { &b"bytes"[..] }).with_sensitive(self.sensitive));
         canonical.into_iter().chain(
             self.values
                 .iter()
@@ -136,7 +159,14 @@ impl AcceptRangesOwned {
     }
 
     pub(crate) fn encoded_value(&self) -> Option<FieldValue> {
-        normalized_comma_value(&FieldName::AcceptRanges, self.units().map(str::as_bytes))
+        if self.values.is_none() {
+            return Some(FieldValue::from_validated_bytes(
+                if self.none { b"none" } else { b"bytes" },
+                self.sensitive,
+            ));
+        }
+        let sensitive = self.sensitive || self.values.iter().flat_map(FieldLinesIter::iter).any(FieldValue::is_sensitive);
+        normalized_comma_value(&FieldName::AcceptRanges, self.units().map(str::as_bytes), sensitive)
             .expect("validated range units remain valid when comma-joined")
     }
 
@@ -152,7 +182,11 @@ impl AcceptRangesOwned {
     /// assert_eq!(value.units().collect::<Vec<_>>(), ["bytes"]);
     /// ```
     pub fn bytes() -> Self {
-        Self { values: None, none: false }
+        Self {
+            values: None,
+            none: false,
+            sensitive: false,
+        }
     }
 
     /// Constructs `Accept-Ranges: none`.
@@ -170,7 +204,11 @@ impl AcceptRangesOwned {
     /// assert!(!bytes.is_none());
     /// ```
     pub fn none() -> Self {
-        Self { values: None, none: true }
+        Self {
+            values: None,
+            none: true,
+            sensitive: false,
+        }
     }
 
     /// Constructs a canonical comma-separated unit list.
@@ -194,43 +232,57 @@ impl AcceptRangesOwned {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let units = units.into_iter();
-        // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_zero, literal.int_to_one, tag = "equivalent", reason = "The iterator hint affects only allocation; every unit is validated and appended independently")]
-        let mut wire = String::with_capacity(units.size_hint().0.saturating_mul(8));
-        let mut count = 0_usize;
-        let mut has_none = false;
+        let mut units = units.into_iter();
+        let Some(first) = units.next() else {
+            return Err(DecodeError::new(&FieldName::AcceptRanges, DecodeErrorKind::MissingValue));
+        };
+        let first_str = first.as_ref();
+        if !validate::token(first_str.as_bytes()) {
+            return Err(DecodeError::new(&FieldName::AcceptRanges, DecodeErrorKind::InvalidToken));
+        }
+        let Some(second) = units.next() else {
+            if let Some(none) = canonical_unit(first_str.as_bytes()) {
+                return Ok(Self {
+                    values: None,
+                    none,
+                    sensitive: false,
+                });
+            }
+            let none = first_str.eq_ignore_ascii_case("none");
+            let value = FieldValue::from_validated_bytes(first_str.as_bytes(), false);
+            return Ok(Self {
+                values: Some(FieldLinesIter::one(value)),
+                none,
+                sensitive: false,
+            });
+        };
+        let second_str = second.as_ref();
+        if !validate::token(second_str.as_bytes()) {
+            return Err(DecodeError::new(&FieldName::AcceptRanges, DecodeErrorKind::InvalidToken));
+        }
+        // Validate `second` before allocating and ignore `units.size_hint()` so an
+        // invalid or overestimated iterator cannot trigger preemptive heap allocation.
+        let mut wire = WireBuf::with_capacity(first_str.len().saturating_add(2).saturating_add(second_str.len()));
+        wire.push_str(first_str);
+        wire.push_bytes(b", ");
+        wire.push_str(second_str);
+        let mut has_none = first_str.eq_ignore_ascii_case("none") || second_str.eq_ignore_ascii_case("none");
         for unit in units {
             let unit = unit.as_ref();
             if !validate::token(unit.as_bytes()) {
                 return Err(DecodeError::new(&FieldName::AcceptRanges, DecodeErrorKind::InvalidToken));
             }
-            if !wire.is_empty() {
-                wire.push_str(", ");
-            }
+            wire.push_bytes(b", ");
             wire.push_str(unit);
-            count += 1;
             has_none |= unit.eq_ignore_ascii_case("none");
         }
-        if wire.is_empty() {
-            return Err(DecodeError::new(&FieldName::AcceptRanges, DecodeErrorKind::MissingValue));
-        }
-        if has_none && count != 1 {
+        if has_none {
             return Err(invalid_syntax(&FieldName::AcceptRanges));
         }
-        if
-        // #[gamma::skip(cond.always_false, literal.str_to_empty, tag = "equivalent", reason = "Declining canonical bytes storage retains the identical validated wire; an empty wire was already rejected")]
-        wire == "bytes" {
-            return Ok(Self::bytes());
-        }
-        if
-        // #[gamma::skip(cond.always_false, literal.str_to_empty, tag = "equivalent", reason = "Declining canonical none storage retains the same validated wire and has_none flag")]
-        wire == "none" {
-            return Ok(Self::none());
-        }
-        let value = validated_units_value(wire);
         Ok(Self {
-            values: Some(FieldLinesIter::one(value)),
-            none: has_none,
+            values: Some(FieldLinesIter::one(wire.into_validated_field_value(false))),
+            none: false,
+            sensitive: false,
         })
     }
 
@@ -282,7 +334,7 @@ impl<'a> AcceptRangesView<'a> {
         let canonical = self
             .values
             .is_none()
-            .then_some(FieldValueRef::new(if self.none { &b"none"[..] } else { &b"bytes"[..] }));
+            .then_some(FieldValueRef::new(if self.none { &b"none"[..] } else { &b"bytes"[..] }).with_sensitive(self.sensitive));
         canonical.into_iter().chain(self.values.iter().flat_map(FieldLines::repeated))
     }
 
@@ -388,13 +440,18 @@ fn accept_ranges_view(values: Option<FieldLines<'_>>) -> Result<Option<AcceptRan
         return Ok(None);
     };
     values.validate_list_item_limit(b',', true)?;
-    if let Some(none) = lone_canonical_unit(&values) {
-        return Ok(Some(AcceptRangesView { values: None, none }));
+    if let Some((none, sensitive)) = lone_canonical_unit(&values) {
+        return Ok(Some(AcceptRangesView {
+            values: None,
+            none,
+            sensitive,
+        }));
     }
     let none = validate_accept_ranges(&values)?;
     Ok(Some(AcceptRangesView {
         values: Some(values),
         none,
+        sensitive: false,
     }))
 }
 
@@ -406,29 +463,30 @@ fn accept_ranges_owned(values: Option<FieldLines<'_>>) -> Result<Option<AcceptRa
     let mut repeated = values.repeated();
     if let Some(first) = repeated.next()
         && repeated.next().is_none()
-        && let Some(none) = canonical_unit(first.as_bytes())
     {
-        return Ok(Some(AcceptRangesOwned { values: None, none }));
-    }
-
-    let mut repeated = values.repeated();
-    if let Some(first) = repeated.next()
-        && repeated.next().is_none()
-        && let Some((units, none)) = {
+        if let Some(none) = canonical_unit(first.as_bytes()) {
+            return Ok(Some(AcceptRangesOwned {
+                values: None,
+                none,
+                sensitive: first.is_sensitive(),
+            }));
+        }
+        if let Some((units, none)) = {
             let bytes = first.as_bytes();
             // #[gamma::skip(call.replace_with_default, call_result.default, tag = "equivalent", reason = "Declining this optional unit scan leaves the complete repeated-line and comma-item validators over the same immutable field lines")]
             scan_units(bytes)
+        } {
+            validate_none_cardinality(units, none)?;
+            // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The successful unit scanner accepts only comma/OWS-separated ASCII HTTP tokens, all valid field-value bytes")]
+            let first_owned = first
+                .try_to_field_value()
+                .expect("scan_units accepts only token bytes, commas, spaces, and tabs, all valid in a field value");
+            return Ok(Some(AcceptRangesOwned {
+                values: Some(FieldLinesIter::one(first_owned)),
+                none,
+                sensitive: false,
+            }));
         }
-    {
-        validate_none_cardinality(units, none)?;
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The successful unit scanner accepts only comma/OWS-separated ASCII HTTP tokens, all valid field-value bytes")]
-        let first_owned = first
-            .try_to_field_value()
-            .expect("scan_units accepts only token bytes, commas, spaces, and tabs, all valid in a field value");
-        return Ok(Some(AcceptRangesOwned {
-            values: Some(FieldLinesIter::one(first_owned)),
-            none,
-        }));
     }
 
     let none = validate_accept_ranges(&values)?;
@@ -438,7 +496,11 @@ fn accept_ranges_owned(values: Option<FieldLines<'_>>) -> Result<Option<AcceptRa
     for (_value, owned) in repeated {
         collected.as_mut().expect("a later value has a preceding first value").push(owned);
     }
-    Ok(Some(AcceptRangesOwned { values: collected, none }))
+    Ok(Some(AcceptRangesOwned {
+        values: collected,
+        none,
+        sensitive: false,
+    }))
 }
 
 super::super::shared::impl_string_conversions!(AcceptRangesOwned, &FieldName::AcceptRanges, invalid_syntax, wire);
@@ -448,7 +510,11 @@ impl TryFrom<FieldValue> for AcceptRangesOwned {
 
     fn try_from(value: FieldValue) -> Result<Self, Self::Error> {
         if let Some(none) = canonical_unit(value.as_bytes()) {
-            return Ok(Self { values: None, none });
+            return Ok(Self {
+                values: None,
+                none,
+                sensitive: value.is_sensitive(),
+            });
         }
         let none = if let Some((units, none)) = {
             let bytes = value.as_bytes();
@@ -463,19 +529,23 @@ impl TryFrom<FieldValue> for AcceptRangesOwned {
         Ok(Self {
             values: Some(FieldLinesIter::one(value)),
             none,
+            sensitive: false,
         })
     }
 }
 
-fn validated_units_value(wire: String) -> FieldValue {
-    FieldValue::try_from(wire).expect("validated range units remain valid when comma-joined")
-}
-
-/// Reports whether the field carries exactly one value that is just `bytes`.
-fn lone_canonical_unit(values: &FieldLines<'_>) -> Option<bool> {
+/// Reports whether the field carries exactly one value that is just `bytes` or `none`.
+///
+/// Returns `Some((is_none, is_sensitive))` for a single canonical `bytes` (`false`)
+/// or `none` (`true`) line, or `None` otherwise.
+fn lone_canonical_unit(values: &FieldLines<'_>) -> Option<(bool, bool)> {
     let mut repeated = values.repeated();
     let first = repeated.next().expect("untyped values always contain a field line");
-    repeated.next().is_none().then(|| canonical_unit(first.as_bytes())).flatten()
+    repeated
+        .next()
+        .is_none()
+        .then(|| canonical_unit(first.as_bytes()).map(|none| (none, first.is_sensitive())))
+        .flatten()
 }
 
 fn canonical_unit(bytes: &[u8]) -> Option<bool> {
@@ -715,14 +785,14 @@ mod tests {
     }
 
     #[test]
-    fn singleton_probes_preserve_exact_units_and_canonical_storage() {
-        for (lines, none, units, canonical) in [
-            (&["bytes"][..], false, &["bytes"][..], true),
-            (&["none"][..], true, &["none"][..], true),
-            (&["Bytes"][..], false, &["Bytes"][..], false),
-            (&[" \tbytes \t"][..], false, &["bytes"][..], false),
-            (&["bytes, items"][..], false, &["bytes", "items"][..], false),
-            (&["bytes", "items", "records"][..], false, &["bytes", "items", "records"][..], false),
+    fn singleton_probes_preserve_exact_units_and_none_semantics() {
+        for (lines, none, units) in [
+            (&["bytes"][..], false, &["bytes"][..]),
+            (&["none"][..], true, &["none"][..]),
+            (&["Bytes"][..], false, &["Bytes"][..]),
+            (&[" \tbytes \t"][..], false, &["bytes"][..]),
+            (&["bytes, items"][..], false, &["bytes", "items"][..]),
+            (&["bytes", "items", "records"][..], false, &["bytes", "items", "records"][..]),
         ] {
             let store = Store::new(lines);
             let borrowed = AcceptRanges::view(&store).unwrap().unwrap();
@@ -731,8 +801,6 @@ mod tests {
             assert_eq!(owned.is_none(), none, "{lines:?}");
             assert_eq!(borrowed.units().collect::<Vec<_>>(), units, "{lines:?}");
             assert_eq!(owned.units().collect::<Vec<_>>(), units, "{lines:?}");
-            assert_eq!(borrowed.values.is_none(), canonical, "{lines:?}");
-            assert_eq!(owned.values.is_none(), canonical, "{lines:?}");
         }
     }
 
@@ -823,9 +891,10 @@ mod tests {
         );
 
         let canonical = AcceptRangesOwned::try_from(FieldValue::from_static("bytes")).expect("canonical");
-        assert!(canonical.values.is_none());
+        assert!(!canonical.is_none());
+        assert_eq!(canonical.units().collect::<Vec<_>>(), ["bytes"]);
         let scanned = AcceptRangesOwned::try_from(FieldValue::from_static("Bytes, items")).expect("fast scanned list");
-        assert!(scanned.values.is_some());
+        assert_eq!(scanned.units().collect::<Vec<_>>(), ["Bytes", "items"]);
         let fallback = AcceptRangesOwned::try_from(FieldValue::from_static("bytes ,\titems")).expect("fallback list");
         assert_eq!(fallback.units().collect::<Vec<_>>(), ["bytes", "items"]);
         assert_eq!(
@@ -937,13 +1006,75 @@ mod tests {
         let values = FieldLines::from_slice(&FieldName::AcceptRanges, &one).expect("one value");
         let view = accept_ranges_view(Some(values)).unwrap().unwrap();
         assert!(!view.is_none());
-        assert!(view.values.is_none());
+        assert_eq!(view.units().collect::<Vec<_>>(), ["bytes"]);
 
         let invalid = [FieldValue::from_static("\"unterminated")];
         let values = FieldLines::from_slice(&FieldName::AcceptRanges, &invalid).expect("one value");
         assert_eq!(
             validate_accept_ranges(&values).expect_err("unterminated quoted member").kind(),
             DecodeErrorKind::UnterminatedQuote
+        );
+    }
+
+    #[test]
+    fn from_units_validates_before_allocating_and_ignores_exaggerated_size_hints() {
+        struct LyingUnits {
+            step: usize,
+            bad_second: String,
+        }
+
+        impl Iterator for LyingUnits {
+            type Item = String;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                let current = self.step;
+                self.step += 1;
+                match current {
+                    0 => Some(String::from("bytes")),
+                    1 => Some(self.bad_second.clone()),
+                    _ => None,
+                }
+            }
+
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                if self.step >= 2 { (usize::MAX, None) } else { (2, Some(2)) }
+            }
+        }
+
+        let long_invalid = format!("bad {}", "x".repeat(128));
+        assert_eq!(
+            AcceptRangesOwned::from_units(LyingUnits {
+                step: 0,
+                bad_second: long_invalid,
+            })
+            .unwrap_err()
+            .kind(),
+            DecodeErrorKind::InvalidToken
+        );
+
+        let short_units = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+        let short = AcceptRangesOwned::from_units(short_units).unwrap();
+        assert_eq!(short.units().collect::<Vec<_>>(), short_units);
+
+        let long_unit_a = "a".repeat(40);
+        let long_unit_b = "b".repeat(40);
+        let spilled = AcceptRangesOwned::from_units([long_unit_a.as_str(), long_unit_b.as_str(), "c"]).unwrap();
+        assert_eq!(
+            spilled.units().collect::<Vec<_>>(),
+            [long_unit_a.as_str(), long_unit_b.as_str(), "c"]
+        );
+
+        assert_eq!(
+            AcceptRangesOwned::from_units(["bytes", "items", "bad unit"]).unwrap_err().kind(),
+            DecodeErrorKind::InvalidToken
+        );
+        assert_eq!(
+            AcceptRangesOwned::from_units(["none", "bad unit"]).unwrap_err().kind(),
+            DecodeErrorKind::InvalidToken
+        );
+        assert_eq!(
+            AcceptRangesOwned::from_units(["bytes", "none"]).unwrap_err().kind(),
+            DecodeErrorKind::InvalidSyntax
         );
     }
 }

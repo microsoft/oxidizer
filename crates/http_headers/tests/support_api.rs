@@ -70,7 +70,7 @@ fn location_and_user_agent_use_public_construction_and_decode() {
     let mut map = http::HeaderMap::new();
     UserAgent::insert(&mut map, UserAgentOwned::try_from("example-client/1.0").expect("valid user agent")).expect("map has capacity");
     assert_eq!(
-        UserAgent::view(&map).expect("valid header").expect("present").as_str(),
+        UserAgent::view(&map).expect("valid header").expect("present").to_str(),
         Ok("example-client/1.0")
     );
     assert_eq!(

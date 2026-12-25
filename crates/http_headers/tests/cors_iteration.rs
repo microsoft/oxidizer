@@ -23,15 +23,15 @@ impl fmt::Write for RejectWriter {
 #[test]
 fn borrowed_owned_collection_iteration_keeps_order_case_duplicates_and_wildcards() {
     macro_rules! check {
-        ($owned:ty, $first:literal, $last:literal, $expected:expr, $debug_name:literal) => {{
-            let value = <$owned>::from_field_values(vec![
+        ($owned:ty, $method:ident, $first:literal, $last:literal, $expected:expr, $canaries:expr) => {{
+            let value = <$owned>::from_field_values([
                 FieldValue::from_static($first),
                 FieldValue::from_static(""),
                 FieldValue::from_static($last),
             ])
             .unwrap();
             let expected = $expected;
-            assert_eq!(value.iter().map(|item| item.as_str()).collect::<Vec<_>>(), expected);
+            assert_eq!(value.$method().map(|item| item.as_str()).collect::<Vec<_>>(), expected);
             assert_eq!((&value).into_iter().map(|item| item.as_str()).collect::<Vec<_>>(), expected);
             let mut seen = Vec::new();
             for item in &value {
@@ -41,61 +41,68 @@ fn borrowed_owned_collection_iteration_keeps_order_case_duplicates_and_wildcards
             assert_eq!(value.field_values().count(), 3);
             assert_eq!(value.len(), expected.len());
             let mut iter = (&value).into_iter();
+            let live_debug = format!("{iter:?}");
+            for canary in $canaries {
+                assert!(!live_debug.contains(canary), "live iterator Debug disclosed {canary}: {live_debug}");
+            }
             for expected in expected {
                 assert_eq!(iter.next().unwrap().as_str(), expected);
             }
             assert!(iter.next().is_none());
             assert!(iter.next().is_none());
-            assert_eq!(format!("{iter:?}"), concat!($debug_name, " { .. }"));
-            assert_eq!(write!(&mut RejectWriter, "{:?}", value.iter()), Err(fmt::Error));
+            assert_eq!(write!(&mut RejectWriter, "{:?}", value.$method()), Err(fmt::Error));
         }};
     }
     check!(
         AccessControlAllowHeadersOwned,
+        header_names,
         " \t, X-Trace,, content-type ,",
         "x-trace,*,",
         ["X-Trace", "content-type", "x-trace", "*"],
-        "CorsHeaderNames"
+        ["X-Trace", "content-type", "x-trace"]
     );
     check!(
         AccessControlExposeHeadersOwned,
+        header_names,
         " \t, X-Trace,, content-type ,",
         "x-trace,*,",
         ["X-Trace", "content-type", "x-trace", "*"],
-        "CorsHeaderNames"
+        ["X-Trace", "content-type", "x-trace"]
     );
     check!(
         AccessControlRequestHeadersOwned,
+        header_names,
         " \t, X-Trace,, content-type ,",
         "x-trace,*,",
         ["X-Trace", "content-type", "x-trace", "*"],
-        "CorsHeaderNames"
+        ["X-Trace", "content-type", "x-trace"]
     );
     check!(
         AccessControlAllowMethodsOwned,
+        methods,
         " \t, GET,, get ,",
         "X-CUSTOM,*,GET",
         ["GET", "get", "X-CUSTOM", "*", "GET"],
-        "CorsMethods"
+        ["GET", "get", "X-CUSTOM"]
     );
 }
 
 #[test]
 fn permitted_empty_collections_are_empty_borrowed_iterators() {
     macro_rules! check {
-        ($owned:ty) => {{
+        ($owned:ty, $method:ident) => {{
             for value in [
                 <$owned>::empty(),
-                <$owned>::from_field_values(vec![FieldValue::from_static(" ,,\t"), FieldValue::from_static("")]).unwrap(),
+                <$owned>::from_field_values([FieldValue::from_static(" ,,\t"), FieldValue::from_static("")]).unwrap(),
             ] {
                 let mut iter = (&value).into_iter();
                 assert!(iter.next().is_none());
                 assert!(iter.next().is_none());
-                assert_eq!(value.iter().count(), 0);
+                assert_eq!(value.$method().count(), 0);
             }
         }};
     }
-    check!(AccessControlAllowHeadersOwned);
-    check!(AccessControlExposeHeadersOwned);
-    check!(AccessControlAllowMethodsOwned);
+    check!(AccessControlAllowHeadersOwned, header_names);
+    check!(AccessControlExposeHeadersOwned, header_names);
+    check!(AccessControlAllowMethodsOwned, methods);
 }

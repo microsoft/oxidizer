@@ -119,16 +119,6 @@ pub(super) struct CorsListView<'a> {
 
 impl CorsList {
     #[inline]
-    fn from_values(values: Vec<FieldValue>) -> Self {
-        let mut values = values;
-        if values.len() == 1 {
-            Self::One(values.pop().expect("length checked above to contain exactly one value"))
-        } else {
-            Self::Many(values)
-        }
-    }
-
-    #[inline]
     pub(super) fn field_values(&self) -> slice::Iter<'_, FieldValue> {
         match self {
             Self::One(value) => slice::from_ref(value).iter(),
@@ -180,9 +170,53 @@ impl CorsList {
         Self::One(FieldValue::from_static(""))
     }
 
-    pub(super) fn from_field_values(name: &'static FieldName, values: Vec<FieldValue>, allow_empty: bool) -> Result<Self, DecodeError> {
-        validate_list(name, values.iter().map(FieldValue::as_field_value_ref), allow_empty)?;
-        Ok(Self::from_values(values))
+    pub(super) fn from_field_values_vec(
+        name: &'static FieldName,
+        mut values: Vec<FieldValue>,
+        allow_empty: bool,
+    ) -> Result<Self, DecodeError> {
+        match values.len() {
+            0 => Err(DecodeError::new(name, DecodeErrorKind::MissingValue)),
+            1 => {
+                let value = values.pop().expect("len == 1 guarantees a single field value");
+                Self::from_field_value(name, value, allow_empty)
+            }
+            _ => {
+                validate_list(name, values.iter().map(FieldValue::as_field_value_ref), allow_empty)?;
+                Ok(Self::Many(values))
+            }
+        }
+    }
+
+    // LLVM emits an uncallable polymorphized instance for this adapter.
+    #[cfg_attr(coverage_nightly, coverage(off))]
+    pub(super) fn from_field_values(
+        name: &'static FieldName,
+        values: impl IntoIterator<Item = FieldValue>,
+        allow_empty: bool,
+    ) -> Result<Self, DecodeError> {
+        let mut values = values.into_iter();
+        Self::from_field_values_source(name, &mut values, allow_empty)
+    }
+
+    fn from_field_values_source(
+        name: &'static FieldName,
+        values: &mut dyn Iterator<Item = FieldValue>,
+        allow_empty: bool,
+    ) -> Result<Self, DecodeError> {
+        let Some(first) = values.next() else {
+            return Err(DecodeError::new(name, DecodeErrorKind::MissingValue));
+        };
+        let Some(second) = values.next() else {
+            return Self::from_field_value(name, first, allow_empty);
+        };
+        // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "This estimate only sizes Vec storage; both leading lines and every remaining line are pushed independently")]
+        let mut collected = Vec::with_capacity(2_usize.saturating_add(values.size_hint().0));
+        collected.push(first);
+        collected.push(second);
+        collected.extend(values);
+        validate_list(name, collected.iter().map(FieldValue::as_field_value_ref), allow_empty)?;
+        Ok(Self::Many(collected))
     }
 
     pub(super) fn from_field_value(name: &'static FieldName, value: FieldValue, allow_empty: bool) -> Result<Self, DecodeError> {
@@ -259,7 +293,7 @@ impl CorsList {
 
 struct ListBuilder {
     name: &'static FieldName,
-    bytes: Vec<u8>,
+    bytes: super::super::shared::WireBuf,
     allow_empty: bool,
 }
 
@@ -297,7 +331,7 @@ fn list_from_source(
 ) -> Result<CorsList, DecodeError> {
     let mut builder = ListBuilder {
         name,
-        bytes: Vec::with_capacity(capacity),
+        bytes: super::super::shared::WireBuf::with_capacity(capacity),
         allow_empty,
     };
     #[cfg(test)]
@@ -309,9 +343,9 @@ fn list_from_source(
 fn append_list_item(builder: &mut ListBuilder, item: &str) -> Result<(), DecodeError> {
     validate_list_item(builder.name, item.as_bytes())?;
     if !builder.bytes.is_empty() {
-        builder.bytes.extend_from_slice(b", ");
+        builder.bytes.push_bytes(b", ");
     }
-    builder.bytes.extend_from_slice(item.as_bytes());
+    builder.bytes.push_str(item);
     Ok(())
 }
 
@@ -319,10 +353,7 @@ fn finish_list_items(builder: ListBuilder) -> Result<CorsList, DecodeError> {
     if builder.bytes.is_empty() && !builder.allow_empty {
         return Err(invalid_syntax(builder.name));
     }
-    Ok(CorsList::One(
-        super::super::value_from_bytes(builder.name, builder.bytes)
-            .expect("validated CORS list items contain only valid field-value bytes"),
-    ))
+    Ok(CorsList::One(builder.bytes.into_validated_field_value(false)))
 }
 
 pub(super) fn view_list_values<'a>(
@@ -462,7 +493,10 @@ macro_rules! define_header_name_list {
             /// use http_headers::headers::AccessControlAllowHeadersOwned;
             ///
             /// let value = AccessControlAllowHeadersOwned::from_header_names(["content-type", "X-Trace-Id"])?;
-            /// let names = value.iter().map(|name| name.as_str()).collect::<Vec<_>>();
+            /// let names = value
+            ///     .header_names()
+            ///     .map(|name| name.as_str())
+            ///     .collect::<Vec<_>>();
             /// assert_eq!(names, ["content-type", "X-Trace-Id"]);
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
@@ -488,13 +522,15 @@ macro_rules! define_header_name_list {
             /// use http_headers::FieldValue;
             /// use http_headers::headers::AccessControlAllowHeadersOwned;
             ///
-            /// let value = AccessControlAllowHeadersOwned::from_field_values(vec![FieldValue::from_static(
+            /// let value = AccessControlAllowHeadersOwned::from_field_values([FieldValue::from_static(
             ///     "content-type, x-trace-id",
             /// )])?;
             /// assert_eq!(value.len(), 2);
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
-            pub fn from_field_values(values: Vec<FieldValue>) -> Result<Self, DecodeError> {
+            // LLVM emits an uncallable polymorphized instance for this adapter.
+            #[cfg_attr(coverage_nightly, coverage(off))]
+            pub fn from_field_values(values: impl IntoIterator<Item = FieldValue>) -> Result<Self, DecodeError> {
                 CorsList::from_field_values($name, values, $allow_empty).map(Self)
             }
 
@@ -508,11 +544,14 @@ macro_rules! define_header_name_list {
             /// use http_headers::headers::AccessControlAllowHeadersOwned;
             ///
             /// let value = AccessControlAllowHeadersOwned::from_header_names(["content-type", "x-trace-id"])?;
-            /// let names = value.iter().map(|name| name.as_str()).collect::<Vec<_>>();
+            /// let names = value
+            ///     .header_names()
+            ///     .map(|name| name.as_str())
+            ///     .collect::<Vec<_>>();
             /// assert_eq!(names, ["content-type", "x-trace-id"]);
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
-            pub fn iter(&self) -> super::CorsHeaderNames<'_> {
+            pub fn header_names(&self) -> super::CorsHeaderNames<'_> {
                 super::CorsHeaderNames::new(self.0.field_values())
             }
 
@@ -532,7 +571,7 @@ macro_rules! define_header_name_list {
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
             pub fn len(&self) -> usize {
-                self.iter().count()
+                self.header_names().count()
             }
 
             /// Returns whether the list has no members.
@@ -550,7 +589,7 @@ macro_rules! define_header_name_list {
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
             pub fn is_empty(&self) -> bool {
-                self.iter().next().is_none()
+                self.header_names().next().is_none()
             }
 
             /// Iterates original field lines in wire order.
@@ -596,12 +635,16 @@ macro_rules! define_header_name_list {
             }
         }
 
+        #[expect(
+            clippy::into_iter_without_iter,
+            reason = "uses domain-specific header_names() iterator method to match other list headers"
+        )]
         impl<'a> IntoIterator for &'a $owned {
             type Item = FieldNameView<'a>;
             type IntoIter = super::CorsHeaderNames<'a>;
 
             fn into_iter(self) -> Self::IntoIter {
-                self.iter()
+                self.header_names()
             }
         }
 
@@ -616,7 +659,6 @@ macro_rules! define_header_name_list {
             /// # #[cfg(feature = "http")]
             /// # fn main() -> Result<(), http_headers::DecodeError> {
             /// use http::HeaderMap;
-            /// use http_headers::Field;
             /// use http_headers::headers::AccessControlAllowHeaders;
             ///
             /// let mut headers = HeaderMap::new();
@@ -625,14 +667,17 @@ macro_rules! define_header_name_list {
             ///     http::HeaderValue::from_static("content-type, x-trace-id"),
             /// );
             /// let value = AccessControlAllowHeaders::view(&headers)?.expect("present");
-            /// let names = value.iter().map(|name| name.as_str()).collect::<Vec<_>>();
+            /// let names = value
+            ///     .header_names()
+            ///     .map(|name| name.as_str())
+            ///     .collect::<Vec<_>>();
             /// assert_eq!(names, ["content-type", "x-trace-id"]);
             /// # Ok::<(), http_headers::DecodeError>(())
             /// # }
             /// # #[cfg(not(feature = "http"))]
             /// # fn main() {}
             /// ```
-            pub fn iter(&self) -> impl Iterator<Item = FieldNameView<'a>> + '_ {
+            pub fn header_names(&self) -> impl Iterator<Item = FieldNameView<'a>> + '_ {
                 self.0
                     .values
                     .repeated()
@@ -650,7 +695,6 @@ macro_rules! define_header_name_list {
             /// # #[cfg(feature = "http")]
             /// # fn main() -> Result<(), http_headers::DecodeError> {
             /// use http::HeaderMap;
-            /// use http_headers::Field;
             /// use http_headers::headers::AccessControlAllowHeaders;
             ///
             /// let mut headers = HeaderMap::new();
@@ -670,7 +714,7 @@ macro_rules! define_header_name_list {
             /// # fn main() {}
             /// ```
             pub fn len(&self) -> usize {
-                self.iter().count()
+                self.header_names().count()
             }
 
             /// Returns whether the list has no members.
@@ -681,7 +725,6 @@ macro_rules! define_header_name_list {
             /// # #[cfg(feature = "http")]
             /// # fn main() -> Result<(), http_headers::DecodeError> {
             /// use http::HeaderMap;
-            /// use http_headers::Field;
             /// use http_headers::headers::AccessControlAllowHeaders;
             ///
             /// let mut headers = HeaderMap::new();
@@ -697,7 +740,7 @@ macro_rules! define_header_name_list {
             /// # fn main() {}
             /// ```
             pub fn is_empty(&self) -> bool {
-                self.iter().next().is_none()
+                self.header_names().next().is_none()
             }
 
             /// Iterates original field lines in wire order.
@@ -786,7 +829,7 @@ macro_rules! define_header_name_list {
             type Error = DecodeError;
 
             fn try_from(values: Vec<FieldValue>) -> Result<Self, Self::Error> {
-                Self::from_field_values(values)
+                CorsList::from_field_values_vec($name, values, $allow_empty).map(Self)
             }
         }
     };
@@ -830,7 +873,7 @@ macro_rules! impl_header_name_wildcard {
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
             pub fn contains_wildcard(&self) -> bool {
-                self.iter().any(|name| name.as_bytes() == b"*")
+                self.header_names().any(|name| name.as_bytes() == b"*")
             }
 
             /// Returns whether `*` is the only list member.
@@ -849,7 +892,7 @@ macro_rules! impl_header_name_wildcard {
             /// # Ok::<(), http_headers::DecodeError>(())
             /// ```
             pub fn is_wildcard(&self) -> bool {
-                let mut names = self.iter();
+                let mut names = self.header_names();
                 names.next().is_some_and(|name| name.as_bytes() == b"*") && names.next().is_none()
             }
         }
@@ -863,7 +906,6 @@ macro_rules! impl_header_name_wildcard {
             /// # #[cfg(feature = "http")]
             /// # fn main() -> Result<(), http_headers::DecodeError> {
             /// use http::HeaderMap;
-            /// use http_headers::Field;
             /// use http_headers::headers::AccessControlAllowHeaders;
             ///
             /// let mut headers = HeaderMap::new();
@@ -879,7 +921,7 @@ macro_rules! impl_header_name_wildcard {
             /// # fn main() {}
             /// ```
             pub fn contains_wildcard(&self) -> bool {
-                self.iter().any(|name| name.as_bytes() == b"*")
+                self.header_names().any(|name| name.as_bytes() == b"*")
             }
 
             /// Returns whether `*` is the only list member.
@@ -890,7 +932,6 @@ macro_rules! impl_header_name_wildcard {
             /// # #[cfg(feature = "http")]
             /// # fn main() -> Result<(), http_headers::DecodeError> {
             /// use http::HeaderMap;
-            /// use http_headers::Field;
             /// use http_headers::headers::AccessControlAllowHeaders;
             ///
             /// let mut headers = HeaderMap::new();
@@ -914,7 +955,7 @@ macro_rules! impl_header_name_wildcard {
             /// # fn main() {}
             /// ```
             pub fn is_wildcard(&self) -> bool {
-                let mut names = self.iter();
+                let mut names = self.header_names();
                 names.next().is_some_and(|name| name.as_bytes() == b"*") && names.next().is_none()
             }
         }
@@ -1153,11 +1194,70 @@ mod tests {
 
     #[test]
     fn cors_source_reserves_the_announced_initial_capacity() {
+        const REQUESTED_CAPACITY: usize = 128;
+
         let mut items = super::ListItemSourceAdapter(["GET"].into_iter());
         INITIAL_LIST_CAPACITY.set(0);
-        let result = super::list_from_source(&crate::FieldName::AccessControlAllowMethods, &mut items, 64, false);
+        let result = super::list_from_source(&crate::FieldName::AccessControlAllowMethods, &mut items, REQUESTED_CAPACITY, false);
         result.unwrap();
-        assert!(INITIAL_LIST_CAPACITY.get() >= 64);
+        assert!(INITIAL_LIST_CAPACITY.get() >= REQUESTED_CAPACITY);
+    }
+
+    #[test]
+    fn validate_list_from_source_rejects_zero_field_lines_as_missing_value() {
+        assert_eq!(
+            super::validate_list_from_source(&crate::FieldName::AccessControlAllowMethods, &mut std::iter::empty(), true)
+                .unwrap_err()
+                .kind(),
+            crate::DecodeErrorKind::MissingValue
+        );
+    }
+
+    #[test]
+    fn try_from_vec_reuses_buffer_for_repeated_lines_and_handles_empty_and_single() {
+        use crate::headers::{AccessControlAllowMethodsOwned, FieldNameView, MethodView};
+
+        assert_eq!(
+            AccessControlAllowMethodsOwned::try_from(Vec::new()).unwrap_err().kind(),
+            DecodeErrorKind::MissingValue
+        );
+        assert_eq!(
+            AccessControlAllowHeadersOwned::try_from(Vec::new()).unwrap_err().kind(),
+            DecodeErrorKind::MissingValue
+        );
+
+        let single = AccessControlAllowMethodsOwned::try_from(vec![FieldValue::from_static("GET")]).unwrap();
+        assert_eq!(single.methods().map(MethodView::as_str).collect::<Vec<_>>(), ["GET"]);
+        assert_eq!(
+            AccessControlAllowMethodsOwned::try_from(vec![FieldValue::from_static("bad method")])
+                .unwrap_err()
+                .kind(),
+            DecodeErrorKind::InvalidToken
+        );
+
+        let method_lines = vec![FieldValue::from_static("GET"), FieldValue::from_static("POST")];
+        let method_ptr = method_lines.as_ptr();
+        let methods = AccessControlAllowMethodsOwned::try_from(method_lines).unwrap();
+        assert_eq!(methods.methods().map(MethodView::as_str).collect::<Vec<_>>(), ["GET", "POST"]);
+        let stored_methods = methods.into_field_values();
+        assert_eq!(stored_methods.as_ptr(), method_ptr);
+
+        let header_lines = vec![FieldValue::from_static("content-type"), FieldValue::from_static("x-trace-id")];
+        let header_ptr = header_lines.as_ptr();
+        let headers = AccessControlAllowHeadersOwned::try_from(header_lines).unwrap();
+        assert_eq!(
+            headers.header_names().map(FieldNameView::as_str).collect::<Vec<_>>(),
+            ["content-type", "x-trace-id"]
+        );
+        let stored_headers = headers.into_field_values();
+        assert_eq!(stored_headers.as_ptr(), header_ptr);
+
+        assert_eq!(
+            AccessControlAllowHeadersOwned::try_from(vec![FieldValue::from_static("content-type"), FieldValue::from_static("bad header"),])
+                .unwrap_err()
+                .kind(),
+            DecodeErrorKind::InvalidToken
+        );
     }
 
     use std::collections::hash_map::DefaultHasher;
@@ -1340,9 +1440,9 @@ mod tests {
             DecodeErrorKind::InvalidToken
         );
         let single = AccessControlAllowHeadersOwned::from_header_names(["content-type"]).expect("valid single-item list");
-        assert_eq!(single.iter().next().expect("field name").as_str(), "content-type");
+        assert_eq!(single.header_names().next().expect("field name").as_str(), "content-type");
         let owned = AccessControlAllowHeadersOwned::from_header_names(vec![String::from("content-type")]).expect("valid owned item list");
-        assert_eq!(owned.iter().next().expect("field name").as_str(), "content-type");
+        assert_eq!(owned.header_names().next().expect("field name").as_str(), "content-type");
         assert_eq!(
             CorsList::from_field_values(&FieldName::AccessControlAllowHeaders, Vec::new(), true,)
                 .err()
@@ -1361,7 +1461,7 @@ mod tests {
         assert_eq!(allow.len(), 3);
         assert!(!allow.is_empty());
         assert_eq!(
-            allow.iter().map(FieldNameView::as_str).collect::<Vec<_>>(),
+            allow.header_names().map(FieldNameView::as_str).collect::<Vec<_>>(),
             ["content-type", "X-Trace-Id", "content-type"]
         );
         assert_eq!(allow.field_values().count(), 1);
@@ -1451,7 +1551,7 @@ mod tests {
             .expect("present");
         assert_eq!(request_view.len(), 2);
         assert!(!request_view.is_empty());
-        assert_eq!(request_view.iter().count(), 2);
+        assert_eq!(request_view.header_names().count(), 2);
         assert_eq!(request_view.field_values().count(), 1);
         assert!(format!("{request_view:?}").contains("header_name_count"));
         let mut request_sink = TestMap::new(&FieldName::Accept, Vec::new());

@@ -43,6 +43,10 @@ pub struct ContentLength {
 
 /// Owned value for the `Content-Length` header.
 ///
+/// This compact scalar stores only the parsed octet count, so any caller
+/// sensitivity marker on a decoded field line is not preserved across
+/// forwarding or Serde serialization.
+///
 /// # Specification
 ///
 /// Defined by [RFC 9110 section 8.6].
@@ -93,9 +97,29 @@ impl fmt::Display for ContentLengthOwned {
     }
 }
 
+impl From<u64> for ContentLengthOwned {
+    #[inline]
+    fn from(length: u64) -> Self {
+        Self::new(length)
+    }
+}
+
+impl From<ContentLengthOwned> for u64 {
+    #[inline]
+    fn from(value: ContentLengthOwned) -> Self {
+        value.get()
+    }
+}
+
 impl FromStr for ContentLengthOwned {
     type Err = DecodeError;
 
+    /// Parses a single unsigned decimal octet count with optional surrounding spaces or tabs.
+    ///
+    /// Unlike the [`ContentLength`] descriptor, this parses only one count and rejects
+    /// comma-separated lists even when all counts agree. Use [`ContentLength`] when decoding
+    /// complete field values that may contain repeated field lines or agreeing comma-separated
+    /// duplicates.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         parse_decimal_ows(value.as_bytes())
             .map(Self)
@@ -119,17 +143,19 @@ impl Field for ContentLength {
         let Some(lines) = source.lines(Self::name()) else {
             return Ok(None);
         };
-        lines.validate_list_item_limit(b',', false)?;
         let mut repeated = lines.repeated();
         let first = repeated.next().expect("FieldLines always contains at least one value");
         let second = repeated.next();
-        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "The general path applies the same decimal parser to the identical sole member and reports the same InvalidNumber at field-line zero")]
-        if second.is_none() && !first.as_bytes().contains(&b',') {
-            return parse_decimal_ows(first.as_bytes())
-                .map(ContentLengthOwned)
-                .map(Some)
-                .ok_or_else(|| DecodeError::new(&FieldName::ContentLength, DecodeErrorKind::InvalidNumber).at_value(0));
+        if second.is_none() {
+            lines.validate_custom_source()?;
+            if let Some(number) = parse_decimal_ows(first.as_bytes()) {
+                return Ok(Some(ContentLengthOwned(number)));
+            }
+            if !first.as_bytes().contains(&b',') {
+                return Err(DecodeError::new(&FieldName::ContentLength, DecodeErrorKind::InvalidNumber).at_value(0));
+            }
         }
+        lines.validate_list_item_limit(b',', false)?;
 
         let mut parsed = None;
         parse_content_length_line(&mut parsed, first.as_bytes(), 0)?;

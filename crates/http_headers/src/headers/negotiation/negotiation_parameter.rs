@@ -1,11 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::hash::{Hash, Hasher};
 use std::iter::{self, FusedIterator};
 use std::slice;
 
 use super::negotiation_token::NegotiationToken;
 use super::shared::{QuotedItems, invalid_syntax, valid_parameter_value};
+use crate::headers::shared::WireBuf;
 use crate::{DecodeError, FieldName, validate};
 
 /// A validated token or quoted negotiation parameter value.
@@ -13,6 +15,17 @@ use crate::{DecodeError, FieldName, validate};
 /// Values are bytes, not necessarily UTF-8. Equality and hashing preserve the
 /// raw spelling; use [`decoded_bytes()`](Self::decoded_bytes) to compare
 /// unescaped bytes.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::NegotiationParameterValue;
+///
+/// let value = NegotiationParameterValue::parse(br#""a\"b""#)?;
+/// assert!(value.is_quoted());
+/// assert_eq!(value.to_decoded_bytes(), b"a\"b");
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct NegotiationParameterValue<'a> {
     raw: &'a [u8],
@@ -84,6 +97,22 @@ impl<'a> NegotiationParameterValue<'a> {
 /// An absent value is permitted for Accept extensions, but not media
 /// parameters. [`AcceptEntry::new`](super::accept_entry::AcceptEntry::new)
 /// validates that distinction and reserves the `q` name.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{
+///     NegotiationParameter, NegotiationParameterValue, NegotiationToken,
+/// };
+///
+/// let param = NegotiationParameter::new(
+///     NegotiationToken::new("level")?,
+///     Some(NegotiationParameterValue::parse(b"1")?),
+/// );
+/// assert_eq!(param.name().as_str(), "level");
+/// assert!(param.value().is_some());
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct NegotiationParameter<'a> {
     name: NegotiationToken<'a>,
@@ -127,12 +156,12 @@ impl<'a> NegotiationParameter<'a> {
         self.name.as_str().len() + self.value.map_or(0, |value| 1 + value.raw.len())
     }
 
-    pub(super) fn append_to(self, bytes: &mut Vec<u8>) {
+    pub(super) fn append_to(self, bytes: &mut WireBuf) {
         bytes.push(b';');
-        bytes.extend_from_slice(self.name.as_str().as_bytes());
+        bytes.push_str(self.name.as_str());
         if let Some(value) = self.value {
             bytes.push(b'=');
-            bytes.extend_from_slice(value.raw);
+            bytes.push_bytes(value.raw);
         }
     }
 }
@@ -154,10 +183,41 @@ impl<'a> ParameterSource<'a> {
     }
 }
 
+impl PartialEq for ParameterSource<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for ParameterSource<'_> {}
+
+impl Hash for ParameterSource<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let mut count = 0_usize;
+        for parameter in self.iter() {
+            parameter.hash(state);
+            count += 1;
+        }
+        count.hash(state);
+    }
+}
+
 /// Allocation-free traversal of media parameters or Accept extensions.
 ///
 /// Order and duplicates are preserved. Each item retains its component
 /// boundaries, so its getters do not repeat parameter parsing.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{AcceptOwned, NegotiationParameters};
+///
+/// let accept = AcceptOwned::try_from("text/html; level=1; q=0.9")?;
+/// let entry = accept.entries().next().expect("expected media range");
+/// let params: NegotiationParameters<'_> = entry.parameters();
+/// assert_eq!(params.count(), 1);
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Debug)]
 pub struct NegotiationParameters<'a> {
     repr: ParameterIterator<'a>,
@@ -180,6 +240,14 @@ impl<'a> Iterator for NegotiationParameters<'a> {
             ParameterIterator::Wire(parameters) => parameters
                 .next()
                 .map(|parameter| NegotiationParameter::from_validated(parameter.expect("header decoding validated every parameter"))),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.repr {
+            ParameterIterator::Empty => (0, Some(0)),
+            ParameterIterator::Components(parameters) => parameters.size_hint(),
+            ParameterIterator::Wire(parameters) => parameters.size_hint(),
         }
     }
 }

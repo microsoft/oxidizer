@@ -1,7 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::cmp::Ordering;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use super::super::MethodView;
@@ -57,8 +59,15 @@ pub struct AccessControlRequestMethod {
 /// `Access-Control-Request-Method: PATCH` requests permission to use `PATCH`;
 /// extension method tokens are also preserved.
 ///
+/// Equality and hashing compare the case-sensitive retained wire bytes,
+/// including any preserved surrounding whitespace, and ordering is
+/// lexicographic on those bytes across registered and extension methods.
+/// Sensitivity metadata does not participate in equality, ordering, or
+/// hashing. Callers that need trimmed token identity should compare
+/// [`method`](Self::method) values instead.
+///
 /// [CORS-preflight fetch section]: https://fetch.spec.whatwg.org/#http-access-control-request-method
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone)]
 pub struct AccessControlRequestMethodOwned {
     method: RequestMethodStore,
 }
@@ -67,13 +76,29 @@ pub struct AccessControlRequestMethodOwned {
 ///
 /// Registered methods are known constants, so they are held by name and the
 /// wire storage is kept only for extension tokens.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone)]
 enum RequestMethodStore {
-    Registered(&'static str),
+    Registered { method: &'static str, sensitive: bool },
     Extension(FieldValue),
 }
 
 impl RequestMethodStore {
+    #[inline]
+    fn wire_bytes(&self) -> &[u8] {
+        match self {
+            Self::Registered { method, .. } => method.as_bytes(),
+            Self::Extension(value) => value.as_bytes(),
+        }
+    }
+
+    #[inline]
+    fn is_sensitive(&self) -> bool {
+        match self {
+            Self::Registered { sensitive, .. } => *sensitive,
+            Self::Extension(value) => value.is_sensitive(),
+        }
+    }
+
     #[expect(clippy::inline_always, reason = "measured: fusing the store into the caller saves 29 Ir")]
     #[inline(always)]
     fn of(values: &FieldLines<'_>) -> Result<Self, DecodeError> {
@@ -83,7 +108,10 @@ impl RequestMethodStore {
             return Err(DecodeError::new(values.name(), DecodeErrorKind::UnexpectedMultipleValues));
         }
         if let Some(method) = registered_method(value.as_bytes()) {
-            return Ok(Self::Registered(method));
+            return Ok(Self::Registered {
+                method,
+                sensitive: value.is_sensitive(),
+            });
         }
         extension_method(value.as_bytes())?;
         // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The sole caller already validates these immutable field lines; the cardinality check above proves exactly one, so exactly_one_owned repeats only successful checks")]
@@ -93,16 +121,62 @@ impl RequestMethodStore {
 
     fn into_field_value(self) -> FieldValue {
         match self {
-            Self::Registered(method) => FieldValue::from_static(method),
+            Self::Registered { method, sensitive } => {
+                let mut value = FieldValue::from_static(method);
+                value.set_sensitive(sensitive);
+                value
+            }
             Self::Extension(value) => value,
         }
     }
 
     fn as_method(&self) -> Result<MethodView<'_>, DecodeError> {
         match self {
-            Self::Registered(method) => Ok(MethodView::from_validated(method.as_bytes())),
+            Self::Registered { method, .. } => Ok(MethodView::from_validated(method.as_bytes())),
             Self::Extension(value) => extension_method(value.as_bytes()),
         }
+    }
+}
+
+impl fmt::Debug for AccessControlRequestMethodOwned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = std::any::type_name::<Self>()
+            .rsplit("::")
+            .next()
+            .expect("type_name always contains a final segment");
+        let mut debug = f.debug_struct(name);
+        if self.method.is_sensitive() {
+            debug.field("redacted", &true);
+        } else {
+            debug.field("method", &self.method.as_method());
+        }
+        debug.finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for AccessControlRequestMethodOwned {
+    fn eq(&self, other: &Self) -> bool {
+        self.method.wire_bytes() == other.method.wire_bytes()
+    }
+}
+
+impl Eq for AccessControlRequestMethodOwned {}
+
+impl PartialOrd for AccessControlRequestMethodOwned {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for AccessControlRequestMethodOwned {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.method.wire_bytes().cmp(other.method.wire_bytes())
+    }
+}
+
+impl Hash for AccessControlRequestMethodOwned {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.method.wire_bytes().hash(state);
     }
 }
 
@@ -128,7 +202,7 @@ fn registered_method(token: &[u8]) -> Option<&'static str> {
 }
 
 /// Borrowed value for the `Access-Control-Request-Method` header.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 /// # Examples
 ///
 /// ```rust
@@ -153,6 +227,25 @@ fn registered_method(token: &[u8]) -> Option<&'static str> {
 pub struct AccessControlRequestMethodView<'a> {
     value: FieldValueRef<'a>,
     method: MethodView<'a>,
+}
+
+impl fmt::Debug for AccessControlRequestMethodView<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = std::any::type_name::<Self>()
+            .rsplit("::")
+            .next()
+            .expect("type_name always contains a final segment")
+            .split('<')
+            .next()
+            .expect("split always yields at least one segment");
+        let mut debug = f.debug_struct(name);
+        if self.value.is_sensitive() {
+            debug.field("redacted", &true);
+        } else {
+            debug.field("method", &self.method);
+        }
+        debug.finish_non_exhaustive()
+    }
 }
 
 impl AccessControlRequestMethodOwned {
@@ -219,7 +312,7 @@ impl AccessControlRequestMethodOwned {
     #[cfg(any(test, all(feature = "serde", feature = "headers-cors")))]
     pub(crate) fn field_value(&self) -> FieldValueRef<'_> {
         match &self.method {
-            RequestMethodStore::Registered(method) => FieldValueRef::new(method.as_bytes()),
+            RequestMethodStore::Registered { method, sensitive } => FieldValueRef::new(method.as_bytes()).with_sensitive(*sensitive),
             RequestMethodStore::Extension(value) => value.as_field_value_ref(),
         }
     }
@@ -403,7 +496,10 @@ impl TryFrom<FieldValue> for AccessControlRequestMethodOwned {
     fn try_from(value: FieldValue) -> Result<Self, Self::Error> {
         if let Some(method) = registered_method(value.as_bytes()) {
             return Ok(Self {
-                method: RequestMethodStore::Registered(method),
+                method: RequestMethodStore::Registered {
+                    method,
+                    sensitive: value.is_sensitive(),
+                },
             });
         }
         extension_method(value.as_bytes())?;

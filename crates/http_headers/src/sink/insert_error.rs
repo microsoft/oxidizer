@@ -3,8 +3,11 @@
 
 //! The error reported when a field cannot be encoded or stored.
 
+use std::collections::TryReserveError;
 use std::error::Error;
 use std::fmt;
+
+use crate::InvalidFieldValue;
 
 /// The category of an encoding or storage failure.
 ///
@@ -113,3 +116,17 @@ impl fmt::Display for InsertError {
 }
 
 impl Error for InsertError {}
+
+impl From<InvalidFieldValue> for InsertError {
+    #[inline]
+    fn from(_error: InvalidFieldValue) -> Self {
+        Self::new(InsertErrorKind::InvalidValue)
+    }
+}
+
+impl From<TryReserveError> for InsertError {
+    #[inline]
+    fn from(_error: TryReserveError) -> Self {
+        Self::new(InsertErrorKind::AllocationFailed)
+    }
+}

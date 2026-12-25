@@ -149,16 +149,16 @@ impl<'a> ServerView<'a> {
     /// use http_headers::{DecodeErrorKind, FieldValueRef, SingleValueField};
     ///
     /// let value = Server::decode_view(FieldValueRef::new(b"nginx/1.25.3"))?;
-    /// assert_eq!(value.as_str()?, "nginx/1.25.3");
+    /// assert_eq!(value.to_str()?, "nginx/1.25.3");
     ///
     /// let binary = Server::decode_view(FieldValueRef::new(b"\xff"))?;
     /// assert_eq!(
-    ///     binary.as_str().unwrap_err().kind(),
+    ///     binary.to_str().unwrap_err().kind(),
     ///     DecodeErrorKind::InvalidUtf8
     /// );
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn as_str(self) -> Result<&'a str, DecodeError> {
+    pub fn to_str(self) -> Result<&'a str, DecodeError> {
         self.0
             .to_str()
             .map_err(|_invalid| invalid(&FieldName::Server, DecodeErrorKind::InvalidUtf8))
@@ -239,7 +239,7 @@ mod tests {
 
     use super::{Server, ServerOwned, validate_server};
     use crate::source::{FieldLines, FieldSource};
-    use crate::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef, SingleValueField};
+    use crate::{DecodeErrorKind, DecodeMode, FieldName, FieldValue, FieldValueRef, SingleValueField};
 
     struct RawSource<'a>(FieldValueRef<'a>);
 
@@ -293,7 +293,7 @@ mod tests {
                     assert_eq!(owned.as_field_value().as_bytes(), wire);
                     assert_eq!(owned.as_field_value().is_sensitive(), sensitive);
                     if wire.contains(&0xff) {
-                        assert_eq!(direct.as_str().unwrap_err().kind(), DecodeErrorKind::InvalidUtf8);
+                        assert_eq!(direct.to_str().unwrap_err().kind(), DecodeErrorKind::InvalidUtf8);
                     }
                     #[cfg(any(test, feature = "http"))]
                     {
@@ -328,7 +328,7 @@ mod tests {
 
         let view = <Server as SingleValueField>::decode_view(FieldValueRef::new(b"server/2")).expect("borrowed server is valid");
         assert_eq!(view.as_bytes(), b"server/2");
-        assert_eq!(view.as_str(), Ok("server/2"));
+        assert_eq!(view.to_str(), Ok("server/2"));
         assert_eq!(view.as_field_value().as_bytes(), b"server/2");
 
         let decoded = <Server as SingleValueField>::decode_owned(FieldValue::from_static("server/3")).expect("owned server");
@@ -372,7 +372,7 @@ mod tests {
         );
         let view = <Server as SingleValueField>::decode_view(FieldValueRef::new(b"\xff")).expect("opaque obs-text is valid");
         assert_eq!(
-            view.as_str().expect_err("obs-text is not UTF-8").kind(),
+            view.to_str().expect_err("obs-text is not UTF-8").kind(),
             DecodeErrorKind::InvalidUtf8
         );
         assert_eq!(<Server as SingleValueField>::name(), &FieldName::Server);

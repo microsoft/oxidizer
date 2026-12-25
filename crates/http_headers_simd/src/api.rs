@@ -42,27 +42,44 @@ pub fn ascii_str(bytes: &[u8]) -> Option<&str> {
 
 /// Returns whether every byte is below `0x80`.
 ///
-/// Chunking keeps the reduction inside a fixed-width accumulator so the
-/// compiler emits one vector OR per block instead of a per-byte compare and
-/// branch.
+/// Reduces 16-byte chunks into a `u128` mask with an overlapping final block
+/// when `bytes.len() >= 16`, uses overlapping `u64`/`u32` SWAR masks for
+/// 4..16 bytes, and checks 0..4 bytes directly with no per-byte branches.
 fn all_ascii(bytes: &[u8]) -> bool {
     const BLOCK: usize = 16;
+    const HIGH_BITS_128: u128 = 0x8080_8080_8080_8080_8080_8080_8080_8080;
+    const HIGH_BITS_64: u64 = 0x8080_8080_8080_8080;
+    const HIGH_BITS_32: u32 = 0x8080_8080;
 
-    let mut chunks = bytes.chunks_exact(
-        // #[gamma::skip(expr.decrement, expr.increment, tag = "equivalent", reason = "Chunk size changes grouping only; every chunk byte and every remainder byte still participate in the OR reduction")]
-        BLOCK,
-    );
-    // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "The result tests only the high bit; starting the OR accumulator with low bit 1 cannot change whether bit 7 is set")]
-    let mut high = 0_u8;
-    for chunk in &mut chunks {
-        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Only bit 7 of the combined OR reduction is observed; an initial low bit 1 cannot affect it")]
-        let mut block = 0_u8;
-        for &byte in chunk {
-            block |= byte;
+    let len = bytes.len();
+    if len >= BLOCK {
+        let mut acc = 0_u128;
+        let mut chunks = bytes.chunks_exact(BLOCK);
+        for chunk in &mut chunks {
+            let block: [u8; BLOCK] = chunk.try_into().expect("chunks_exact yields 16-byte slices");
+            acc |= u128::from_ne_bytes(block);
         }
-        high |= block;
+        if !chunks.remainder().is_empty() {
+            let tail: [u8; BLOCK] = bytes[len - BLOCK..].try_into().expect("len >= BLOCK guarantees a 16-byte tail");
+            acc |= u128::from_ne_bytes(tail);
+        }
+        return (acc & HIGH_BITS_128) == 0;
     }
-    for &byte in chunks.remainder() {
+
+    if len >= 8 {
+        let head = u64::from_ne_bytes(bytes[..8].try_into().expect("len >= 8 guarantees an 8-byte head"));
+        let tail = u64::from_ne_bytes(bytes[len - 8..].try_into().expect("len >= 8 guarantees an 8-byte tail"));
+        return ((head | tail) & HIGH_BITS_64) == 0;
+    }
+
+    if len >= 4 {
+        let head = u32::from_ne_bytes(bytes[..4].try_into().expect("len >= 4 guarantees a 4-byte head"));
+        let tail = u32::from_ne_bytes(bytes[len - 4..].try_into().expect("len >= 4 guarantees a 4-byte tail"));
+        return ((head | tail) & HIGH_BITS_32) == 0;
+    }
+
+    let mut high = 0_u8;
+    for &byte in bytes {
         high |= byte;
     }
     high < 0x80
@@ -333,13 +350,14 @@ pub fn backend() -> Backend {
 /// Reports an available backend tier using the shared byte-scanner cutoff.
 ///
 /// Returns [`Backend::Scalar`] below [`simd_threshold`]. At or above that
-/// cutoff, the reported tier describes available instruction sets, not the
-/// exact kernel every scanner selects: for example, x86 token validation uses
-/// SSE2 even when this helper reports [`Backend::Sse42`].
+/// cutoff, the reported tier describes an available instruction-set tier, not
+/// the exact kernel every scanner selects: [`Backend::Sse42`] does not identify
+/// the token-validation kernel, which selects AVX2 at 32 bytes or more when
+/// available, otherwise SSSE3 when available, and falls back to SSE2.
 ///
-/// Equality, URI-tail, base64, and token-list scanning have separate cutoffs
-/// documented by [`simd_threshold`], so this helper does not predict their
-/// scalar/SIMD choice.
+/// Equality on non-x86 architectures, URI-tail, base64, and token-list scanning
+/// have separate cutoffs documented by [`simd_threshold`], and crossing a cutoff
+/// determines SIMD eligibility rather than the exact kernel selected.
 ///
 /// # Examples
 ///
@@ -363,8 +381,12 @@ pub fn backend_for(len: usize) -> Backend {
 /// [`find_interesting`], and [`find_either`]: 16 bytes on x86/x86-64 and 32 bytes
 /// on other architectures, subject to instruction-set availability.
 ///
-/// [`eq_ignore_ascii_case`] uses a separate 32-byte cutoff. URI-tail scanning,
-/// [`all_base64_alphabet`], and [`scan_token_list`] use 16-byte cutoffs.
+/// [`eq_ignore_ascii_case`] becomes eligible for SIMD at 16 bytes on x86/x86-64
+/// (matching the shared cutoff; AVX2 requires at least 32 bytes) and 32 bytes on
+/// other architectures, subject to instruction-set availability. Crossing a
+/// cutoff makes an input eligible for SIMD without fixing which kernel runs.
+/// URI-tail scanning, [`all_base64_alphabet`], and [`scan_token_list`] use
+/// 16-byte cutoffs.
 /// For [`as_simple_uri_reference`], the URI cutoff applies to the tail after
 /// any absolute authority prefix, not to the length of the whole reference.
 /// Range-window classification in [`scan_byte_range_set`] and ASCII conversion
@@ -857,7 +879,13 @@ mod tests {
                 assert_eq!(is_field_value(left), scalar::is_field_value(left));
                 assert_eq!(eq_ignore_ascii_case(left, right), scalar::eq_ignore_ascii_case(left, right));
                 assert_eq!(find_interesting(left), scalar::find_interesting(left));
+                let first = right.first().copied().unwrap_or(b',');
+                let second = right.get(1).copied().unwrap_or(b';');
+                assert_eq!(find_either(left, first, second), scalar::find_either(left, first, second));
+                assert_eq!(all_base64_alphabet(left), base64::all_base64_alphabet(left));
+                assert_eq!(ascii_str(left), left.is_ascii().then(|| core::str::from_utf8(left).unwrap()));
                 assert_eq!(is_simple_uri_path(left), uri::is_simple_uri_path(left));
+                assert_eq!(as_simple_uri_reference(left).is_some(), uri::is_simple_uri_reference(left));
                 for empty in [EmptyMembers::Skip, EmptyMembers::Reject] {
                     let expected = list::oracle(left, empty);
                     assert_eq!(scan_token_list(left, empty), expected);
@@ -888,12 +916,12 @@ mod tests {
             let selected = backend();
             let baseline_available = crate::dispatch::sse2_available();
             let packed_available = crate::dispatch::sse42_available();
-            let expected = if packed_available {
-                Backend::Sse42
-            } else if baseline_available {
-                Backend::Sse2
-            } else {
+            let expected = if !baseline_available {
                 Backend::Scalar
+            } else if packed_available {
+                Backend::Sse42
+            } else {
+                Backend::Sse2
             };
             assert_eq!(selected, expected);
         }
