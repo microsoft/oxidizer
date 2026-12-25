@@ -226,6 +226,8 @@ dependencies = [
  "azure_core",
  "azure_identity",
  "futures",
+ "offspring",
+ "ohno 0.5.4",
  "tick",
  "tokio",
 ]

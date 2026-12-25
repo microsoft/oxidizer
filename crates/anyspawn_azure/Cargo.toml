@@ -35,11 +35,13 @@ all-features = true
 [features]
 ## Implement [`azure_identity::Executor`] for [`Runtime`], allowing it to run the
 ## subprocesses that developer credentials (e.g. the Azure CLI) rely on.
-azure-identity = ["dep:azure_identity", "dep:async-trait"]
+azure-identity = ["dep:azure_identity", "dep:async-trait", "dep:offspring", "dep:ohno"]
 
 [dependencies]
 # internal
 anyspawn = { workspace = true }
+offspring = { workspace = true, optional = true }
+ohno = { workspace = true, optional = true }
 
 # external
 async-trait = { workspace = true, optional = true }
@@ -51,6 +53,8 @@ tick = { workspace = true }
 [dev-dependencies]
 # internal
 anyspawn = { path = "../anyspawn", features = ["tokio"] }
+offspring = { path = "../offspring", features = ["test-util"] }
+ohno = { workspace = true }
 
 # external
 async-trait = { workspace = true }

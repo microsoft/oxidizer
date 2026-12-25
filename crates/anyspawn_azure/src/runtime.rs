@@ -141,21 +141,41 @@ impl AbortableTask for RuntimeTask {
     }
 }
 
-/// Runs developer-credential commands (e.g. the Azure CLI) on the blocking
-/// pool of the [`Spawner`], so credentials like `DeveloperToolsCredential`
-/// work on the same runtime as the rest of the SDK.
+/// Runs Azure developer credential commands on the blocking pool of the
+/// [`Spawner`].
+///
+/// Credentials like `DeveloperToolsCredential` run tools such as the Azure
+/// CLI, and this lets them work on the same runtime as the rest of the SDK.
+///
+/// Each command runs in its own process tree container. The processes still in
+/// the container stop when the command exits. Dropping the future of `run`
+/// before the command exits requests asynchronous cleanup of the container. A
+/// process that left the container, for example with `setsid` on Unix, keeps
+/// running.
+///
+/// Unlike [`std::process::Command`], the output of a command is bounded: if
+/// stdout or stderr is longer than 16 MiB or cannot be read to completion, for
+/// example because a process that left the container keeps it open, `run`
+/// returns an [`std::io::ErrorKind::Other`] error instead of partial output.
+///
+/// The program is looked up by the rules of
+/// [`offspring`](https://docs.rs/offspring/latest/offspring/), not those of
+/// [`std::process::Command`]. A program name is looked up only in the nonempty
+/// entries of `PATH`. On Windows, the system directories are not searched
+/// first, so `cmd` starts the first `cmd.com` or `cmd.exe` in `PATH`. On Unix,
+/// a name is not looked up in default directories if `PATH` is not set, and
+/// later entries are not tried if the first executable file found cannot
+/// start. If the lookup finds no program, `run` returns an
+/// [`std::io::ErrorKind::NotFound`] error, also when the files it found are
+/// not executable. If the program is found but cannot start, the error keeps
+/// the kind that the operating system reports.
+///
+/// On Unix, when a signal terminates a command, the returned status never
+/// reports a core dump. Error messages do not show the arguments.
 #[cfg(any(test, feature = "azure-identity"))]
 #[async_trait::async_trait]
 impl azure_identity::Executor for Runtime {
     async fn run(&self, program: &std::ffi::OsStr, args: &[&std::ffi::OsStr]) -> std::io::Result<std::process::Output> {
-        // The program and arguments are borrowed, so own them before moving the
-        // blocking work onto the spawner's pool.
-        let program = program.to_os_string();
-        let args: Vec<std::ffi::OsString> = args.iter().map(|arg| (*arg).to_os_string()).collect();
-
-        self.spawner
-            .spawn_blocking(move || std::process::Command::new(&program).args(&args).output())
-            .await
-            .map_err(std::io::Error::other)?
+        crate::executor::run(&self.spawner, offspring::Launcher::new(), program, args).await
     }
 }
