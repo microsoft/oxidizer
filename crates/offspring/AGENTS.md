@@ -21,7 +21,9 @@ callers depend on and the reasons for each decision.
 - `src/native.rs` is the only module that touches real processes. Keep it thin.
   It translates the platform traits to `process-wrap`, `nix`, and the standard
   library. Put every decision (timeouts, ordering, limits, error kinds) in
-  portable code that the fake platform can drive.
+  portable code that the fake platform can drive. Lifecycle decisions for one
+  process (when to poll, kill, and reap the main child) belong in
+  `src/contained.rs`, which unit tests drive with a scripted container.
 - `Process::try_wait` reports the exit of the main child only. On Unix, do not
   reap the main child before the final kill of its group. See "Containment" in
   `docs/DESIGN.md`.
