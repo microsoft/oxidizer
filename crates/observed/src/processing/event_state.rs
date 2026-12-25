@@ -3,6 +3,7 @@
 
 //! Event state machine for lazy and dynamic dispatch.
 
+use std::any::TypeId;
 use std::borrow::Cow;
 use std::ops::ControlFlow;
 
@@ -44,6 +45,18 @@ impl<'a, T: Event, F: FnOnce() -> T> IntermediateEvent<'a, F> {
         match self.inner {
             Inner::NotEvaluated(..) => T::DESCRIPTION,
             Inner::Dyn(event) => event.description(),
+        }
+    }
+
+    /// Returns the type id under which Sinks remember the interest of their
+    /// processors in this event.
+    ///
+    /// Only typed events have one. The description of a dynamic event can
+    /// differ from one event to the next, even with the same type id.
+    pub(crate) fn interest_type_id(&self) -> Option<TypeId> {
+        match self.inner {
+            Inner::NotEvaluated(..) => T::DESCRIPTION.type_id(),
+            Inner::Dyn(_) => None,
         }
     }
 

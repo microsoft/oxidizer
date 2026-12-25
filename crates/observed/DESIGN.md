@@ -106,8 +106,16 @@ Rust services and libraries need structured telemetry that is:
 
 1. **No globals/statics for telemetry configuration.** Global state leads to unexpected behavior,
    complicates testing, and breaks when multiple versions of the crate coexist in the dependency
-   tree. The one shipped exception is a thread-local recursion guard used only while processors
-   run; it drops nested emissions thread-wide across sinks to prevent cross-sink cycles.
+   tree. No configuration lives in statics. Some statics hold internal state:
+
+   - A thread-local recursion guard, used only while processors run. It drops nested emissions
+     thread-wide across sinks to prevent cross-sink cycles.
+   - The enrichment chain heads of each thread, one per sink, in a thread-local vector. A thread
+     drops its heads when it exits. A mutex hands out the index of each sink in that vector.
+   - A thread-local scratch buffer for redacted values.
+
+   Each crate version has its own copies and uses them only for its own sinks, so the copies
+   cannot disagree.
 
 ## *Nice-to-have* requirements
 
@@ -257,7 +265,8 @@ An event can produce any combination of signals defined by its schema. The trace
    meaningful. This is a compile-time error.
 
 1. An instance of a metric instrument is created automatically when a metric is emitted for the first time.
-   Instruments are stored as thread-local instances (we need to check if OTel is already doing this).
+   Each metric processor caches its instruments in one table that all threads share. A recording finds its
+   instrument there without a lock and without thread-local storage.
 
 1. Every processor has its own instance of a metric instrument that publishes results to its own target.
 
@@ -360,6 +369,9 @@ Sink::composite([sink_a, sink_b])
 `Sink::transfer_context` snapshots the current thread's enrichment chain into a sendable `Transfer`.
 `EnrichFutureExt::attach` wraps a future so that snapshot is restored on every poll and removed again
 before the future yields, which keeps it from leaking into unrelated tasks sharing the worker thread.
+Each poll lends the captured chain heads to the thread and takes them back when the poll returns or
+unwinds. The heads move and are not cloned, so a poll does not update a reference count that every
+worker shares.
 
 **Contract.** An integration that adds entries of its own should carry them *inside* the transfer, with
 `Transfer::with_enrichment` (untargeted within the captured sink slots) or `Transfer::with_enrichment_for` (visible only to one `SinkId`,
@@ -406,20 +418,52 @@ In v1, processing will be done on the same thread that calls `emit!`.
 
 A thread-wide recursion guard is held while a sink's event sampler and
 processors run. Any nested emission made during `EventSampler::sample`,
-`EventProcessor::is_interested`, or `EventProcessor::process` is silently
-dropped, even if it targets a different sink; processors should report their
-own failures through a non-`observed` diagnostics channel. Each loaded crate
-version owns a separate thread-local guard flag.
+`EventProcessor::interest`, `EventProcessor::is_interested`, or
+`EventProcessor::process` is silently dropped, even if it targets a different
+sink; processors should report their own failures through a non-`observed`
+diagnostics channel. Each loaded crate version owns a separate thread-local
+guard flag.
+
+Before a sink asks its processors about a typed event, it looks up how they
+answered `EventProcessor::interest` for the event type. Only a sink with a
+processor whose `answers_interest` returns `true` does this. It decides that
+once, when it is built, and every other sink asks its processors as before.
+Such a sink owns a table that keeps the answers by event type id, and all
+threads share it. A lookup takes no lock, writes no shared memory, and uses no
+thread-local storage, so a thread-local destructor can still emit while its
+thread exits. A sequence counter in each entry lets a lookup detect a
+concurrent change, and a mutex orders the writers, which run only after a
+miss. The table has room for 256 event types. A type can take one of the 8
+entries that start at the entry its hash selects. If all 8 hold other types,
+the sink asks every processor about each event of the type, as a sink without
+answering processors does. The table drops with the sink, and no interest
+state lives in statics. `Never` processors are
+skipped, `Always` processors receive the event without a call to
+`is_interested`, and `Sometimes` processors are asked as before. An event that
+no processor can want costs one lookup and returns before the reentrancy guard
+and the sampler. A miss asks the answering processors once for their
+`Interest`, under the reentrancy guard.
+
+A processor whose answers can change owns an `InterestGeneration` and returns
+it from `interest_generation`. The sink collects these when it is built, and a
+remembered answer counts only while the sum of the generations is unchanged.
+An answer given while a generation changes is not kept. Dynamic events and
+`Sink::is_interested` do not use the cache, and a sink with a sampler asks its
+processors for every event.
 
 :::mermaid
 flowchart TD
     emit["<b>Emit Site</b><br/>emit!(sink, HttpRequest { method, url, status, duration_ms })"]
 
-    emit --> sample
+    emit --> remembered
+    remembered{"<b>Remembered interest</b><br/>The EventProcessor::interest answers that the sink remembers for this event type"}
+    dropped["<b>Drop the event</b><br/>Run no processor"]
+    remembered -- "No processor can want it" --> dropped
+    remembered -- "Otherwise" --> sample
 
     subgraph decide ["For each sink with processors"]
         sample{"<b>EventSampler::sample</b><br/>Skipped when no sampler is attached"}
-        interest{"<b>EventProcessor::is_interested</b><br/>Each processor asked once, unless the sampler already asked"}
+        interest{"<b>EventProcessor::is_interested</b><br/>Each Sometimes processor asked once, unless the sampler already asked"}
         skipped["<b>Skip this sink</b><br/>Run no processor"]
 
         sample -- "Drop" --> skipped

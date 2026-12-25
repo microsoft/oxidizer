@@ -23,9 +23,25 @@ use crate::telemetry::cache::{WithRequestIdExt, next_request_id};
 /// cache operation.
 pub type CacheName = &'static str;
 
-/// Mergers for stampede protection on all cache operations.
-/// Only created when `stampede_protection` is enabled.
+/// Selects which cache calls coalesce for stampede protection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StampedeProtection {
+    /// No call coalesces.
+    Off,
+    /// Every `get`, `invalidate`, and get-or-insert call coalesces, hits included.
+    All,
+    /// Only get-or-insert calls that miss storage coalesce.
+    Misses,
+}
+
+/// Mergers for stampede protection on cache operations.
+/// Only created when stampede protection is enabled.
 struct Mergers<K, V> {
+    /// Whether hits coalesce too, as with [`StampedeProtection::All`].
+    ///
+    /// If `false`, `get` and `invalidate` skip their mergers because they compute
+    /// nothing, and a get-or-insert call reads storage before it joins its merger.
+    coalesce_hits: bool,
     get: Merger<K, Result<Option<CacheEntry<V>>, Error>>,
     invalidate: Merger<K, Result<(), Error>>,
     get_or_insert: Merger<K, Result<CacheEntry<V>, Error>>,
@@ -40,8 +56,9 @@ where
     K: Clone + Eq + Hash + Send + Sync + 'static,
     V: Clone + Send + Sync + 'static,
 {
-    fn new() -> Self {
+    fn new(coalesce_hits: bool) -> Self {
         Self {
+            coalesce_hits,
             get: Merger::new(),
             invalidate: Merger::new(),
             get_or_insert: Merger::new(),
@@ -66,7 +83,8 @@ impl<K, V> Debug for Mergers<K, V> {
 /// - "Get or compute" operations (`get_or_insert`, `try_get_or_insert`,
 ///   `optionally_get_or_insert`)
 /// - Optional stampede protection for all of the above (enabled via the builder's
-///   `.stampede_protection()`)
+///   `.stampede_protection()`), or only for "get or compute" misses (enabled via
+///   `.stampede_protection_for_misses()`)
 /// - Clock management for time-based operations
 ///
 /// This type does NOT implement `CacheTier` - it is always the outermost wrapper.
@@ -116,8 +134,8 @@ pub struct Cache<K, V> {
     pub(crate) storage: DynamicCache<K, V>,
     pub(crate) clock: Clock,
     pub(crate) telemetry: CacheTelemetry,
-    /// Mergers for stampede protection on all operations.
-    /// Only present when `stampede_protection` is enabled.
+    /// Mergers for stampede protection.
+    /// Only present when stampede protection is enabled.
     mergers: Option<Mergers<K, V>>,
 }
 
@@ -157,14 +175,19 @@ where
         storage: DynamicCache<K, V>,
         clock: Clock,
         telemetry: CacheTelemetry,
-        stampede_protection: bool,
+        stampede_protection: StampedeProtection,
     ) -> Self {
+        let mergers = match stampede_protection {
+            StampedeProtection::Off => None,
+            StampedeProtection::All => Some(Mergers::new(true)),
+            StampedeProtection::Misses => Some(Mergers::new(false)),
+        };
         Self {
             name,
             storage,
             clock,
             telemetry,
-            mergers: stampede_protection.then(Mergers::new),
+            mergers,
         }
     }
 }
@@ -204,10 +227,13 @@ where
     /// concurrent requests for the same key are merged so only one performs the lookup.
     /// All waiters share the result, including errors.
     ///
+    /// With [`stampede_protection_for_misses()`](crate::CacheBuilder::stampede_protection_for_misses),
+    /// each call reads storage on its own, because a lookup computes nothing.
+    ///
     /// # Errors
     ///
     /// Returns an error if:
-    /// - The underlying cache tier operation fails (error is shared with all waiters)
+    /// - The underlying cache tier operation fails (with `stampede_protection()`, the error is shared with all waiters)
     /// - With stampede protection, if the leader task panics (wrapped as [`uniflight::LeaderPanicked`])
     ///
     /// # Examples
@@ -233,7 +259,9 @@ where
         let request_id = next_request_id();
         let watch = self.clock.stopwatch();
         async {
-            let (result, coalesced) = if let Some(mergers) = &self.mergers {
+            let (result, coalesced) = if let Some(mergers) = &self.mergers
+                && mergers.coalesce_hits
+            {
                 let owned = key.to_owned();
                 let storage = &self.storage;
                 let result = mergers
@@ -326,6 +354,8 @@ where
     /// # Stampede Protection
     ///
     /// When enabled, concurrent invalidations for the same key are merged.
+    /// With [`stampede_protection_for_misses()`](crate::CacheBuilder::stampede_protection_for_misses),
+    /// each invalidation runs on its own, because it computes nothing.
     ///
     /// # Errors
     ///
@@ -341,7 +371,9 @@ where
         let request_id = next_request_id();
         let watch = self.clock.stopwatch();
         async {
-            let (result, coalesced) = if let Some(mergers) = &self.mergers {
+            let (result, coalesced) = if let Some(mergers) = &self.mergers
+                && mergers.coalesce_hits
+            {
                 let owned = key.to_owned();
                 let storage = &self.storage;
                 let result = mergers
@@ -461,6 +493,10 @@ where
     /// concurrent calls for the same missing key are coalesced - only one caller
     /// computes the value while others wait and share the result.
     ///
+    /// With [`stampede_protection_for_misses()`](crate::CacheBuilder::stampede_protection_for_misses),
+    /// each call reads storage first and returns a hit at once. Only a miss joins
+    /// the other callers for the same key.
+    ///
     /// # Errors
     ///
     /// Returns an error if the underlying cache operation fails or (with stampede
@@ -491,7 +527,9 @@ where
         let watch = self.clock.stopwatch();
         async {
             let owned = key.to_owned();
-            let (result, coalesced) = if let Some(mergers) = &self.mergers {
+            let (result, coalesced) = if let Some(result) = self.hit_before_coalescing(&owned).await {
+                (result, false)
+            } else if let Some(mergers) = &self.mergers {
                 let result = mergers
                     .get_or_insert
                     .execute(key, move || async move { self.do_get_or_insert(&owned, f).await })
@@ -521,6 +559,21 @@ where
         self.insert_computed_entry(key, CacheEntry::new(value)).await
     }
 
+    /// Reads storage before a get-or-insert call joins its merger, if only misses coalesce.
+    ///
+    /// Returns `None` when the call must go on to its merger or compute path. That
+    /// happens on a miss, when hits coalesce too, and without stampede protection.
+    /// A miss reads storage again in its `do_*` method, so two misses never both compute.
+    async fn hit_before_coalescing(&self, key: &K) -> Option<Result<CacheEntry<V>, Error>> {
+        if let Some(mergers) = &self.mergers
+            && !mergers.coalesce_hits
+        {
+            self.storage.get(key).await.transpose()
+        } else {
+            None
+        }
+    }
+
     /// Retrieves a value from cache, or computes and caches a [`CacheEntry`] if missing.
     ///
     /// Like [`get_or_insert`](Self::get_or_insert), but the closure returns a full
@@ -544,6 +597,9 @@ where
     /// When enabled via [`stampede_protection()`](crate::CacheBuilder::stampede_protection),
     /// concurrent calls for the same missing key are coalesced - only one caller
     /// computes the value while others wait and share the result.
+    ///
+    /// With [`stampede_protection_for_misses()`](crate::CacheBuilder::stampede_protection_for_misses),
+    /// a hit returns at once and only misses are coalesced.
     ///
     /// # Errors
     ///
@@ -580,7 +636,9 @@ where
         Fut: Future<Output = CacheEntry<V>> + Send,
     {
         let owned = key.to_owned();
-        if let Some(mergers) = &self.mergers {
+        if let Some(result) = self.hit_before_coalescing(&owned).await {
+            result
+        } else if let Some(mergers) = &self.mergers {
             mergers
                 .get_or_insert_with
                 .execute(key, move || async move { self.do_get_or_insert_with(&owned, f).await })
@@ -619,6 +677,9 @@ where
     /// When enabled via [`stampede_protection()`](crate::CacheBuilder::stampede_protection),
     /// concurrent calls for the same missing key are coalesced. If the computation
     /// fails, the error is shared with all waiters but not cached.
+    ///
+    /// With [`stampede_protection_for_misses()`](crate::CacheBuilder::stampede_protection_for_misses),
+    /// a hit returns at once and only misses are coalesced.
     ///
     /// # Errors
     ///
@@ -659,7 +720,9 @@ where
         Fut: Future<Output = Result<CacheEntry<V>, E>> + Send,
     {
         let owned = key.to_owned();
-        if let Some(mergers) = &self.mergers {
+        if let Some(result) = self.hit_before_coalescing(&owned).await {
+            result
+        } else if let Some(mergers) = &self.mergers {
             mergers
                 .try_get_or_insert_with
                 .execute(key, move || async move { self.do_try_get_or_insert_with(&owned, f).await })
@@ -707,6 +770,9 @@ where
     /// concurrent calls for the same missing key are coalesced. If the computation
     /// fails, the error is shared with all waiters but not cached.
     ///
+    /// With [`stampede_protection_for_misses()`](crate::CacheBuilder::stampede_protection_for_misses),
+    /// a hit returns at once and only misses are coalesced.
+    ///
     /// # Errors
     ///
     /// Returns an error if:
@@ -743,7 +809,9 @@ where
         let watch = self.clock.stopwatch();
         async {
             let owned = key.to_owned();
-            let (result, coalesced) = if let Some(mergers) = &self.mergers {
+            let (result, coalesced) = if let Some(result) = self.hit_before_coalescing(&owned).await {
+                (result, false)
+            } else if let Some(mergers) = &self.mergers {
                 let result = mergers
                     .try_get_or_insert
                     .execute(key, move || async move { self.do_try_get_or_insert(&owned, f).await })
@@ -798,6 +866,9 @@ where
     /// When enabled via [`stampede_protection()`](crate::CacheBuilder::stampede_protection),
     /// concurrent calls for the same missing key are coalesced.
     ///
+    /// With [`stampede_protection_for_misses()`](crate::CacheBuilder::stampede_protection_for_misses),
+    /// a hit returns at once and only misses are coalesced.
+    ///
     /// # Errors
     ///
     /// Returns an error if the underlying cache operation fails or (with stampede
@@ -837,7 +908,9 @@ where
         let watch = self.clock.stopwatch();
         async {
             let owned = key.to_owned();
-            let (result, coalesced) = if let Some(mergers) = &self.mergers {
+            let (result, coalesced) = if let Some(result) = self.hit_before_coalescing(&owned).await {
+                (result.map(Some), false)
+            } else if let Some(mergers) = &self.mergers {
                 let result = mergers
                     .optionally_get_or_insert
                     .execute(key, move || async move { self.do_optionally_get_or_insert(&owned, f).await })
@@ -922,7 +995,7 @@ mod tests {
 
     #[test]
     fn mergers_new_and_debug() {
-        let m = Mergers::<String, i32>::new();
+        let m = Mergers::<String, i32>::new(true);
         let debug = format!("{m:?}");
         assert!(debug.contains("Mergers"));
     }

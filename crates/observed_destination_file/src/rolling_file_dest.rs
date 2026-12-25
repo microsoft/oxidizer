@@ -13,7 +13,9 @@ use observed_destination_core::{
 
 use crate::file_writer::FileWriterOpener;
 use crate::worker::background_processor;
-use crate::{DEFAULT_BUFFER_SIZE, DEFAULT_FLUSH_ACK_TIMEOUT, DEFAULT_FLUSH_INTERVAL, DEFAULT_QUEUE_CAPACITY, FileLogInitError};
+use crate::{
+    DEFAULT_BATCH_DELAY, DEFAULT_BUFFER_SIZE, DEFAULT_FLUSH_ACK_TIMEOUT, DEFAULT_FLUSH_INTERVAL, DEFAULT_QUEUE_CAPACITY, FileLogInitError,
+};
 
 /// The rotation size limit must be nonzero.
 #[ohno::error]
@@ -65,6 +67,8 @@ pub(crate) struct InvalidMaxFileSize;
 ///     .buffer_size(256 * 1024)
 ///     // Flush pending bytes even when no more records arrive.
 ///     .flush_interval(Duration::from_secs(5))
+///     // Pause the writer for 1 ms after it empties the queue, so that records collect.
+///     .batch_delay(Duration::from_millis(1))
 ///     // Wait up to 30 seconds for force_flush to be acknowledged.
 ///     .flush_ack_timeout(Duration::from_secs(30))
 ///     // Builds the destination.
@@ -157,6 +161,23 @@ pub struct RollingFileLogDestination {
     #[builder(default = DEFAULT_FLUSH_INTERVAL)]
     flush_interval: Duration,
 
+    /// Sets how long the background writer pauses after it empties the queue
+    /// (default: 1 ms).
+    ///
+    /// During the pause, new records collect in the queue and do not wake the
+    /// writer. The writer then writes them in one batch. This saves most of the
+    /// wake-ups of the writer thread, and each wake-up costs system calls.
+    /// Records reach the write buffer up to this time later. They reach the file
+    /// at the next buffer write or flush, as without the pause. A `force_flush`,
+    /// a shutdown, a full queue, or a due automatic flush ends the pause at once.
+    /// Set to zero to turn the pause off.
+    ///
+    /// On Windows, a pause can last until the next tick of the system timer,
+    /// about 16 ms at the default timer resolution. Keep the delay short. A long
+    /// pause lets a burst of records fill the queue.
+    #[builder(default = DEFAULT_BATCH_DELAY)]
+    batch_delay: Duration,
+
     /// Sets the maximum time `force_flush` waits for the background writer to
     /// acknowledge a flush request.
     #[builder(default = DEFAULT_FLUSH_ACK_TIMEOUT)]
@@ -181,6 +202,7 @@ impl LogDestination for RollingFileLogDestination {
             self.queue_capacity,
             self.buffer_size.min(self.max_file_size),
             self.flush_interval,
+            self.batch_delay,
             self.flush_ack_timeout,
         )
         .map(|processor| {

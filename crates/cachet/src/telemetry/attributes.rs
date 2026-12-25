@@ -51,7 +51,7 @@ pub const FIELD_DURATION_NS: &str = "cache.duration_ns";
 /// Field name for the cache operation name.
 pub const FIELD_OPERATION: &str = "cache.operation";
 
-/// Field name recording whether stampede protection was enabled for the operation.
+/// Field name recording whether the operation went through stampede protection.
 pub const FIELD_COALESCED: &str = "cache.coalesced";
 
 // -- Event values (emitted in the `cache.event` field) --

@@ -117,6 +117,7 @@ impl<T: ?Sized, M: Mode> Mutex<T, M> {
     ///
     /// Panics after acquisition if the mutex is poisoned.
     /// Panics if a native blocking operation fails.
+    #[inline]
     #[track_caller]
     pub fn lock(&self) -> MutexGuard<'_, T, M> {
         match self.lock_result() {
@@ -130,6 +131,7 @@ impl<T: ?Sized, M: Mode> Mutex<T, M> {
     /// # Errors
     ///
     /// Returns [`Error`] containing the acquired guard when poisoned.
+    #[inline]
     #[track_caller]
     pub fn lock_result(&self) -> Result<MutexGuard<'_, T, M>, Error<MutexGuard<'_, T, M>>> {
         M::mutex_lock(self)
@@ -141,6 +143,7 @@ impl<T: ?Sized, M: Mode> Mutex<T, M> {
     ///
     /// Panics after a successful acquisition if the mutex is poisoned.
     #[must_use]
+    #[inline]
     #[track_caller]
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T, M>> {
         match self.try_lock_result() {
@@ -154,6 +157,7 @@ impl<T: ?Sized, M: Mode> Mutex<T, M> {
     /// # Errors
     ///
     /// Returns [`Error`] containing the acquired guard when poisoned.
+    #[inline]
     #[track_caller]
     pub fn try_lock_result(&self) -> Result<Option<MutexGuard<'_, T, M>>, Error<MutexGuard<'_, T, M>>> {
         M::mutex_try_lock(self)
@@ -548,6 +552,7 @@ impl<T: ?Sized> MutexGuard<'_, T, Async> {
 }
 
 impl<T: ?Sized, M: Mode> Drop for MutexGuard<'_, T, M> {
+    #[inline]
     fn drop(&mut self) {
         M::mutex_release(self, super::sealed::Release::new());
     }

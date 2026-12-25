@@ -3,6 +3,7 @@
 
 //! Full providers remain responsible for metering and lifecycle independently of the cache.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::io;
 use std::sync::Arc as StdArc;
@@ -13,9 +14,9 @@ use observed::enrichment::EnrichFnExt;
 use observed::{Enrichment, emit, event};
 use observed_destination_core::{DestinationResult, FlushableMetricsProvider};
 use observed_otel::MetricEventProcessor;
-use opentelemetry::metrics::{InstrumentProvider, Meter, MeterProvider};
+use opentelemetry::metrics::{Counter, InstrumentBuilder, InstrumentProvider, Meter, MeterProvider, SyncInstrument};
 use opentelemetry::{InstrumentationScope, KeyValue};
-use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use performables::arc::Arc;
 use performables::sync::mutex::Mutex;
@@ -323,6 +324,79 @@ fn sink_drop_exports_pending_metrics_and_keeps_shared_provider_usable() {
     provider.shutdown().unwrap();
 }
 
+#[event("thread_exit.request")]
+#[counter(name = "thread_exit.requests")]
+struct ExitRequest {
+    #[unredacted]
+    #[dimension(metric = "outcome")]
+    outcome: &'static str,
+}
+
+/// Records a request when its thread drops it.
+struct RecordsWhenDropped(observed::Sink);
+
+impl Drop for RecordsWhenDropped {
+    fn drop(&mut self) {
+        emit!(self.0, ExitRequest { outcome: "exit" });
+    }
+}
+
+thread_local! {
+    static RECORDS_WHEN_DROPPED: RefCell<Option<RecordsWhenDropped>> = const { RefCell::new(None) };
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn thread_local_destructors_can_record_while_their_thread_exits() {
+    let exporter = InMemoryMetricExporter::default();
+    let reader = PeriodicReader::builder(exporter.clone())
+        .with_interval(Duration::from_hours(1))
+        .build();
+    let provider = SdkMeterProvider::builder().with_reader(reader).build();
+    let sink = observed_otel::builder()
+        .processor(MetricEventProcessor::new(
+            provider.clone(),
+            RedactionEngine::builder().build(),
+            None,
+        ))
+        .clock(SimpleClock::new_frozen())
+        .build()
+        .unwrap();
+
+    // The main thread keeps the last Sink. Dropping the last Sink flushes the
+    // provider and waits for its reader thread. On Windows, thread-local
+    // destructors run under the loader lock, which a reader thread that still
+    // starts waits for, so that wait in a destructor can deadlock.
+    let thread_sink = sink.clone();
+    // A thread joins only after it ran its thread-local destructors.
+    std::thread::spawn(move || {
+        // Set first, so that the thread drops it after any thread-local
+        // state that the recording below creates.
+        RECORDS_WHEN_DROPPED.with(|slot| *slot.borrow_mut() = Some(RecordsWhenDropped(thread_sink.clone())));
+        emit!(thread_sink, ExitRequest { outcome: "run" });
+    })
+    .join()
+    .unwrap();
+    drop(sink);
+
+    provider.force_flush().unwrap();
+    let batches = exporter.get_finished_metrics().unwrap();
+    let requests = batches
+        .iter()
+        .flat_map(ResourceMetrics::scope_metrics)
+        .flat_map(ScopeMetrics::metrics)
+        .find(|metric| metric.name() == "thread_exit.requests")
+        .unwrap();
+    let AggregatedMetrics::F64(MetricData::Sum(sum)) = requests.data() else {
+        panic!("expected a counter");
+    };
+    assert_eq!(sum.data_points().count(), 2);
+    provider.shutdown().unwrap();
+}
+
 #[test]
 fn metric_processor_declines_events_without_metrics() {
     use observed::Event;
@@ -336,6 +410,160 @@ fn metric_processor_declines_events_without_metrics() {
 
     // A sink skips processors that decline an event, so log-only events never reach the metric pipeline.
     assert!(!processor.is_interested(&LogOnly::DESCRIPTION));
+}
+
+#[test]
+fn metric_processor_interest_follows_the_metric_signal() {
+    use observed::Event;
+    use observed::processing::{EventProcessor, Interest};
+
+    #[event("test.interest.log_only")]
+    #[info]
+    struct LogOnly;
+
+    #[event("test.interest.counted")]
+    #[counter]
+    struct Counted;
+
+    #[event("test.interest.disabled", disabled)]
+    #[counter]
+    struct Disabled;
+
+    let processor = MetricEventProcessor::new(SdkMeterProvider::builder().build(), RedactionEngine::builder().build(), None);
+
+    assert!(processor.answers_interest());
+    assert!(processor.interest_generation().is_none());
+    assert_eq!(processor.interest(&Counted::DESCRIPTION), Interest::Always);
+    assert_eq!(processor.interest(&LogOnly::DESCRIPTION), Interest::Never);
+    assert_eq!(processor.interest(&Disabled::DESCRIPTION), Interest::Never);
+}
+
+/// Keeps the attributes of every measurement of the counters it creates.
+#[derive(Debug, Clone, Default)]
+struct CapturedAttributes(Arc<Mutex<Vec<Vec<KeyValue>>>>);
+
+impl SyncInstrument<f64> for CapturedAttributes {
+    fn measure(&self, _measurement: f64, attributes: &[KeyValue]) {
+        self.0.lock().push(attributes.to_vec());
+    }
+}
+
+impl InstrumentProvider for CapturedAttributes {
+    fn f64_counter(&self, _builder: InstrumentBuilder<'_, Counter<f64>>) -> Counter<f64> {
+        Counter::new(StdArc::new(self.clone()))
+    }
+}
+
+impl MeterProvider for CapturedAttributes {
+    fn meter_with_scope(&self, _scope: InstrumentationScope) -> Meter {
+        Meter::new(StdArc::new(self.clone()))
+    }
+}
+
+impl FlushableMetricsProvider for CapturedAttributes {
+    fn force_flush(&self) -> DestinationResult<()> {
+        Ok(())
+    }
+}
+
+/// Eight dimensions that a service attaches to every record of a process.
+#[derive(Enrichment)]
+struct ProcessDimensions {
+    #[unredacted]
+    #[dimension(metric = "service")]
+    service: &'static str,
+    #[unredacted]
+    #[dimension(metric = "version")]
+    version: &'static str,
+    #[unredacted]
+    #[dimension(metric = "region")]
+    region: &'static str,
+    #[unredacted]
+    #[dimension(metric = "cluster")]
+    cluster: &'static str,
+    #[unredacted]
+    #[dimension(metric = "node")]
+    node: &'static str,
+    #[unredacted]
+    #[dimension(metric = "role")]
+    role: &'static str,
+    #[unredacted]
+    #[dimension(metric = "environment")]
+    environment: &'static str,
+    #[unredacted]
+    #[dimension(metric = "instance")]
+    instance: i64,
+}
+
+#[test]
+fn records_with_more_than_8_dimensions_keep_every_attribute_in_order() {
+    #[event("test.wide_request")]
+    #[counter(name = "test.wide_requests")]
+    struct WideRequest {
+        #[unredacted]
+        #[dimension(metric = "status")]
+        status: i64,
+        #[unredacted]
+        #[dimension(metric = "method")]
+        method: &'static str,
+        #[unredacted]
+        #[dimension(metric = "route")]
+        route: &'static str,
+        #[unredacted]
+        #[dimension(metric = "attempt")]
+        attempt: i64,
+    }
+
+    let captured = CapturedAttributes::default();
+    let processor = MetricEventProcessor::new(captured.clone(), RedactionEngine::builder().build(), None);
+    let sink = observed::Sink::builder("wide")
+        .processors(vec![StdArc::new(processor)])
+        .clock(SimpleClock::new_frozen())
+        .build();
+
+    (|| {
+        emit!(
+            sink,
+            WideRequest {
+                status: 200,
+                method: "GET",
+                route: "/items",
+                attempt: 2,
+            }
+        );
+    })
+    .enrich(
+        &sink,
+        ProcessDimensions {
+            service: "store",
+            version: "1.2.3",
+            region: "westeurope",
+            cluster: "c7",
+            node: "n42",
+            role: "reader",
+            environment: "production",
+            instance: 3,
+        },
+    )();
+
+    // The fields of the event come first, then the enrichment, each in declaration order.
+    assert_eq!(
+        *captured.0.lock(),
+        [vec![
+            KeyValue::new("status", 200_i64),
+            KeyValue::new("method", "GET"),
+            KeyValue::new("route", "/items"),
+            KeyValue::new("attempt", 2_i64),
+            KeyValue::new("service", "store"),
+            KeyValue::new("version", "1.2.3"),
+            KeyValue::new("region", "westeurope"),
+            KeyValue::new("cluster", "c7"),
+            KeyValue::new("node", "n42"),
+            KeyValue::new("role", "reader"),
+            KeyValue::new("environment", "production"),
+            KeyValue::new("instance", 3_i64),
+        ]]
+    );
 }
 
 #[test]

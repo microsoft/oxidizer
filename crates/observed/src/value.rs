@@ -94,40 +94,46 @@ impl Value {
     pub fn from_redacted(value: &(impl data_privacy::RedactedDisplay + ?Sized), redactor: &dyn data_privacy::Redactor) -> Self {
         let rendered = fmt::from_fn(|f| data_privacy::RedactedDisplay::fmt(value, redactor, f));
 
-        REDACTION_BUFFER.with(|cell| {
-            // A `RedactedDisplay` impl may emit an event of its own, re-entering
-            // this function while the buffer is already borrowed. That is too
-            // rare to optimize for, but it must not panic - which rules out
-            // `to_string`, since that panics when the impl returns an error.
-            let Ok(mut buffer) = cell.try_borrow_mut() else {
+        REDACTION_BUFFER
+            .try_with(|cell| {
+                // A `RedactedDisplay` impl may emit an event of its own, re-entering
+                // this function while the buffer is already borrowed. That is too
+                // rare to optimize for, but it must not panic.
+                let mut buffer = cell.try_borrow_mut().ok()?;
+
+                buffer.clear();
+                // Writing to a `String` cannot itself fail, but the redaction it
+                // drives can. Discard whatever prefix was already emitted.
+                if write!(&mut *buffer, "{rendered}").is_err() {
+                    buffer.clear();
+                }
+
+                let text = if buffer.is_empty() {
+                    // An erasing redactor writes nothing; no allocation can hold
+                    // fewer than zero bytes.
+                    Text::Static("")
+                } else {
+                    Text::Shared(Arc::from(buffer.as_str()))
+                };
+
+                if buffer.capacity() > MAX_RETAINED_BUFFER {
+                    *buffer = String::new();
+                }
+
+                Some(Self::String(text))
+            })
+            .ok()
+            .flatten()
+            // A thread-local destructor can also redact after its thread dropped
+            // the buffer. Both cases are rare and render into a buffer of their
+            // own, without `to_string`, which panics when the impl returns an error.
+            .unwrap_or_else(|| {
                 let mut scratch = String::new();
                 if write!(&mut scratch, "{rendered}").is_err() {
                     scratch.clear();
                 }
-                return Self::String(Text::from(scratch));
-            };
-
-            buffer.clear();
-            // Writing to a `String` cannot itself fail, but the redaction it
-            // drives can. Discard whatever prefix was already emitted.
-            if write!(&mut *buffer, "{rendered}").is_err() {
-                buffer.clear();
-            }
-
-            let text = if buffer.is_empty() {
-                // An erasing redactor writes nothing; no allocation can hold
-                // fewer than zero bytes.
-                Text::Static("")
-            } else {
-                Text::Shared(Arc::from(buffer.as_str()))
-            };
-
-            if buffer.capacity() > MAX_RETAINED_BUFFER {
-                *buffer = String::new();
-            }
-
-            Self::String(text)
-        })
+                Self::String(Text::from(scratch))
+            })
     }
 }
 

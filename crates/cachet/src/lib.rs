@@ -50,6 +50,10 @@
 //! so that only one computes the value. The rest wait and share the result, including
 //! any error. Enable it with [`CacheBuilder::stampede_protection`].
 //!
+//! If the cache is in memory and most calls are hits, use
+//! [`CacheBuilder::stampede_protection_for_misses`] instead. Then a hit returns without
+//! coalescing, and only misses are coalesced.
+//!
 //! # Flexibility
 //!
 //! `cachet` is designed to adapt to your infrastructure rather than the other way

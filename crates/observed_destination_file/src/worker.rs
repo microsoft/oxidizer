@@ -5,7 +5,7 @@
 //! [`Write`] sink.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -35,6 +35,20 @@ pub(crate) const DEFAULT_BUFFER_SIZE: usize = 256 * 1024;
 /// not a measured optimum.
 pub(crate) const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
+/// Default pause of the worker after a batch that empties the record queue.
+///
+/// A worker that keeps up with its producers empties the queue after almost
+/// every record. Without a pause, it then waits, and the next record must wake
+/// it. A wake costs system calls on both threads. During the pause, records
+/// collect without a wake, and the worker writes them in one batch. Records
+/// reach the write buffer up to this time later, but the file sees them only at
+/// the next buffer write or flush anyway. A longer pause saves few more wakes
+/// and lets a burst fill more of the queue. The pause is a timed wait on the
+/// wake channel. On Windows, such a wait ends at a tick of the system timer, so
+/// at the default timer resolution the pause can last about 16 ms. Initial
+/// tunable policy, not a measured optimum.
+pub(crate) const DEFAULT_BATCH_DELAY: Duration = Duration::from_millis(1);
+
 /// Default maximum time `force_flush` waits for the writer thread to acknowledge
 /// a flush request.
 pub(crate) const DEFAULT_FLUSH_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
@@ -57,6 +71,7 @@ pub(crate) fn background_processor(
     queue_capacity: usize,
     buffer_size: usize,
     flush_interval: Duration,
+    batch_delay: Duration,
     flush_ack_timeout: std::time::Duration,
 ) -> DestinationResult<BackgroundLogProcessor> {
     // Validate before opening, because opening creates the file and its directory.
@@ -73,8 +88,11 @@ pub(crate) fn background_processor(
     let (control_tx, control_rx) = unbounded();
     // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "A wake carries no data and the worker examines both queues after any wake, so a second pending wake only adds an empty loop iteration.")]
     let (wake_tx, wake_rx) = bounded(1);
+    // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "A flag that starts set lets only the first record send one extra wake, which ends a wait or a pause early.")]
+    let worker_waiting = Arc::new(AtomicBool::new(false));
     let dropped_event_count = Arc::new(AtomicU64::new(0));
 
+    let worker_wait_flag = Arc::clone(&worker_waiting);
     let worker_dropped_event_count = Arc::clone(&dropped_event_count);
     let worker_handle = thread::spawn(move || {
         let worker = Worker::new(
@@ -82,9 +100,11 @@ pub(crate) fn background_processor(
             log_rx,
             control_rx,
             wake_rx,
+            worker_wait_flag,
             format_config,
             worker_dropped_event_count,
             flush_interval,
+            batch_delay,
             SimpleClock::new_system(),
         );
         worker.run(Receiver::recv_timeout)
@@ -94,6 +114,7 @@ pub(crate) fn background_processor(
         log_tx,
         control_tx,
         wake_tx,
+        worker_waiting,
         flush_ack_timeout,
         is_shutdown: AtomicBool::new(false),
         worker: Mutex::new(Some(worker_handle)),
@@ -103,15 +124,28 @@ pub(crate) fn background_processor(
     Ok(BackgroundLogProcessor { inner })
 }
 
+/// What one turn of the serve loop did with the record queue.
+enum Batch {
+    /// Records wait for the first resource, so the worker left them queued.
+    Held,
+    /// The queue had no record.
+    Empty,
+    /// The worker wrote records. Unless the batch emptied the queue, it reached its size limit.
+    Written { emptied_queue: bool },
+}
+
 struct Worker {
     log_rx: Receiver<QueuedLog>,
     control_rx: Receiver<ControlMessage>,
     wake_rx: Receiver<()>,
+    /// Set while the worker waits for records, so that the next record wakes it.
+    waiting: Arc<AtomicBool>,
     format_config: LogFormatConfig,
     writer: BufferedWriter,
     clock: SimpleClock,
     shutdown_ack: Option<OneshotSender<Result<(), String>>>,
     flush_interval: Duration,
+    batch_delay: Duration,
     // Scheduled/explicit flush attempt time, not successful byte transfer time.
     // Capacity-triggered writes do not restart the automatic cadence.
     last_flush: Instant,
@@ -128,25 +162,29 @@ impl Worker {
     /// The registration boundary validates that `flush_interval` is nonzero.
     #[expect(
         clippy::too_many_arguments,
-        reason = "The worker owns each channel receiver, its writer, and its scheduling inputs"
+        reason = "The worker owns each channel receiver, its writer, its scheduling inputs, and the state it shares with producers"
     )]
     fn new(
         writer: BufferedWriter,
         log_rx: Receiver<QueuedLog>,
         control_rx: Receiver<ControlMessage>,
         wake_rx: Receiver<()>,
+        waiting: Arc<AtomicBool>,
         format_config: LogFormatConfig,
         dropped_event_count: Arc<AtomicU64>,
         flush_interval: Duration,
+        batch_delay: Duration,
         clock: SimpleClock,
     ) -> Self {
         Self {
             log_rx,
             control_rx,
             wake_rx,
+            waiting,
             format_config,
             writer,
             flush_interval,
+            batch_delay,
             last_flush: clock.instant(),
             resource_header: ResourceHeader::new(),
             resource_received: false,
@@ -182,37 +220,87 @@ impl Worker {
             }
 
             // Records wait for the first resource, so that its header comes before the first record.
-            let processed_log = if self.resource_received {
+            // #[gamma::skip(cond.always_false, cond.negate, tag = "timeout", reason = "The mutants never read records once the resource arrived, so cold runs stall in tests that wait for a real worker to write a record before records_wake_the_worker_only_while_it_waits_for_them detects them.")]
+            let batch = if self.resource_received {
                 match self.log_rx.try_recv() {
                     Ok(log) => {
                         self.write_log(&log);
                         // Drain a bounded batch before checking control messages again
                         // so control stays responsive under sustained logging.
-                        self.drain_ready_logs(MAX_LOG_DRAIN_PER_TICK);
-                        true
+                        Batch::Written {
+                            emptied_queue: self.drain_ready_logs(MAX_LOG_DRAIN_PER_TICK),
+                        }
                     }
-                    Err(error) if error.is_empty() => false,
+                    Err(error) if error.is_empty() => Batch::Empty,
                     Err(error) => {
                         debug_assert!(error.is_closed());
                         return;
                     }
                 }
             } else {
-                false
+                Batch::Held
             };
 
             self.report_dropped_events_if_due();
             self.flush_if_due();
 
-            if !processed_log && !self.wait_for_wake(&mut receive_wake) {
+            let keep_serving = match batch {
+                // Only the control message that brings the resource can end this
+                // wait, and control messages always wake the worker.
+                Batch::Held => self.wait_for_wake(&mut receive_wake),
+                Batch::Empty => self.wait_for_record(&mut receive_wake),
+                // New records collect during the pause, so that one batch takes them all.
+                Batch::Written { emptied_queue: true } if !self.batch_delay.is_zero() => self.pause(&mut receive_wake),
+                // A full batch can leave records queued, so the next batch starts at once.
+                Batch::Written { .. } => true,
+            };
+            if !keep_serving {
                 return;
             }
         }
     }
 
+    /// Waits for a wake or the next deadline.
+    ///
+    /// Returns `false` when the wake input closed, so that the worker stops.
     fn wait_for_wake(&mut self, receive_wake: &mut impl FnMut(&Receiver<()>, Duration) -> Result<(), ChannelError>) -> bool {
-        let timeout = self.wait_timeout(self.clock.instant());
-        match receive_wake(&self.wake_rx, timeout) {
+        let result = receive_wake(&self.wake_rx, self.wait_timeout(self.clock.instant()));
+        self.finish_wait(result)
+    }
+
+    /// Waits like [`Self::wait_for_wake`], but the next queued record also ends the wait.
+    // #[gamma::skip(fn_value.bool_true, tag = "timeout", reason = "The mutant never waits, so cold runs stall in tests whose idle worker then polls without end before the_worker_waits_for_a_record_only_while_the_queue_is_empty detects it.")]
+    fn wait_for_record(&mut self, receive_wake: &mut impl FnMut(&Receiver<()>, Duration) -> Result<(), ChannelError>) -> bool {
+        self.waiting.store(true, Ordering::Relaxed);
+        // Pairs with the fence in `BackgroundWriterInner::wake_waiting_worker`.
+        // Either this check sees a record that a producer queued, or that producer
+        // sees the flag and wakes the worker. So no record waits for the timeout.
+        // #[gamma::skip(stmt.delete_call, reason = "The fence orders the waiting flag against a record that a producer queues at the same time. Only a concurrency model checker can observe a missing fence.")]
+        fence(Ordering::SeqCst);
+        // #[gamma::skip(cond.always_true, cond.negate, unary.remove_not, tag = "timeout", reason = "The mutants skip the wait while the queue is empty, so cold runs stall in tests whose idle worker then polls without end before the_worker_waits_for_a_record_only_while_the_queue_is_empty detects them.")]
+        if !self.log_rx.is_empty() {
+            self.waiting.store(false, Ordering::Relaxed);
+            return true;
+        }
+        let result = receive_wake(&self.wake_rx, self.wait_timeout(self.clock.instant()));
+        self.waiting.store(false, Ordering::Relaxed);
+        self.finish_wait(result)
+    }
+
+    /// Pauses after a batch that emptied the queue, so that new records collect.
+    ///
+    /// The worker does not set its waiting flag, so new records do not wake it.
+    /// Control messages and a full queue still wake it, and the pause ends no
+    /// later than the next deadline. Returns `false` when the wake input closed.
+    fn pause(&mut self, receive_wake: &mut impl FnMut(&Receiver<()>, Duration) -> Result<(), ChannelError>) -> bool {
+        let timeout = self.batch_delay.min(self.wait_timeout(self.clock.instant()));
+        let result = receive_wake(&self.wake_rx, timeout);
+        self.finish_wait(result)
+    }
+
+    /// Returns whether the worker keeps serving after a wait that ended with `result`.
+    fn finish_wait(&mut self, result: Result<(), ChannelError>) -> bool {
+        match result {
             Ok(()) => true,
             Err(error) if error.is_timeout() => {
                 self.flush_if_due();
@@ -282,14 +370,16 @@ impl Worker {
         }
     }
 
-    fn drain_ready_logs(&mut self, max_logs: usize) {
+    /// Writes up to `max_logs` queued records. Returns whether the queue is empty afterwards.
+    fn drain_ready_logs(&mut self, max_logs: usize) -> bool {
         for _ in 0..max_logs {
             let Ok(log) = self.log_rx.try_recv() else {
-                // #[gamma::skip(loop.break_to_continue, reason = "Continuing after an empty receive only polls again within the same bounded batch; it cannot exceed max_logs records or reorder them.")]
-                break;
+                return true;
             };
             self.write_log(&log);
         }
+        // The record at the limit can be the last one.
+        self.log_rx.is_empty()
     }
 
     fn write_log(&mut self, log: &QueuedLog) {
@@ -375,6 +465,7 @@ mod tests {
     use opentelemetry_sdk::error::OTelSdkError;
     use opentelemetry_sdk::logs::{LogProcessor as _, SdkLoggerProvider};
     use performables::sync::channel::{Sender, oneshot};
+    use performables::sync::mutex::MutexGuard;
 
     use super::*;
 
@@ -420,13 +511,21 @@ mod tests {
     #[derive(Clone)]
     struct SharedWriter(Arc<Mutex<Vec<u8>>>);
 
+    /// Locks shared fixture state, even after a failed assertion poisoned it.
+    ///
+    /// Dropping a worker writes its buffered bytes to its writer, also while a
+    /// failed assertion unwinds. A second panic there would abort the test binary.
+    fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+        state.lock_result().unwrap_or_else(performables::Error::into_inner)
+    }
+
     impl Write for SharedWriter {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().write(buf)
+            lock(&self.0).write(buf)
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            self.0.lock().flush()
+            lock(&self.0).flush()
         }
     }
 
@@ -461,9 +560,11 @@ mod tests {
             log_rx,
             control_rx,
             wake_rx,
+            Arc::new(AtomicBool::new(false)),
             LogFormatConfig::minimal(),
             Arc::new(AtomicU64::new(0)),
             DEFAULT_FLUSH_INTERVAL,
+            Duration::ZERO,
             SimpleClock::new_system(),
         )
     }
@@ -474,28 +575,61 @@ mod tests {
         log_tx: Sender<QueuedLog>,
         control_tx: Sender<ControlMessage>,
         wake_tx: Sender<()>,
+        worker_waiting: Arc<AtomicBool>,
         dropped_event_count: Arc<AtomicU64>,
     }
 
+    impl WorkerInputs {
+        /// A processor that sends records and requests through these inputs.
+        fn into_processor(self) -> BackgroundLogProcessor {
+            BackgroundLogProcessor {
+                inner: Arc::new(BackgroundWriterInner {
+                    log_tx: self.log_tx,
+                    control_tx: self.control_tx,
+                    wake_tx: self.wake_tx,
+                    worker_waiting: self.worker_waiting,
+                    flush_ack_timeout: DEFAULT_FLUSH_ACK_TIMEOUT,
+                    is_shutdown: AtomicBool::new(false),
+                    worker: Mutex::new(None),
+                    dropped_event_count: self.dropped_event_count,
+                }),
+            }
+        }
+    }
+
+    /// The worker does not pause after a batch, so scripted waits see no pauses.
     fn worker_with_inputs(writer: Box<dyn Write + Send>, buffer_size: usize, clock: SimpleClock) -> (Worker, WorkerInputs) {
+        batching_worker_with_inputs(writer, buffer_size, clock, Duration::ZERO)
+    }
+
+    fn batching_worker_with_inputs(
+        writer: Box<dyn Write + Send>,
+        buffer_size: usize,
+        clock: SimpleClock,
+        batch_delay: Duration,
+    ) -> (Worker, WorkerInputs) {
         let (log_tx, log_rx) = unbounded();
         let (control_tx, control_rx) = unbounded();
         let (wake_tx, wake_rx) = bounded(1);
+        let worker_waiting = Arc::new(AtomicBool::new(false));
         let dropped_event_count = Arc::new(AtomicU64::new(0));
         let worker = Worker::new(
             BufferedWriter::with_capacity(buffer_size, writer),
             log_rx,
             control_rx,
             wake_rx,
+            Arc::clone(&worker_waiting),
             LogFormatConfig::minimal(),
             Arc::clone(&dropped_event_count),
             DEFAULT_FLUSH_INTERVAL,
+            batch_delay,
             clock,
         );
         let inputs = WorkerInputs {
             log_tx,
             control_tx,
             wake_tx,
+            worker_waiting,
             dropped_event_count,
         };
         (worker, inputs)
@@ -512,14 +646,14 @@ mod tests {
 
     impl Write for CountingWriter {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            let mut stats = self.0.lock();
+            let mut stats = lock(&self.0);
             stats.writes += 1;
             stats.bytes.extend_from_slice(buf);
             Ok(buf.len())
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            self.0.lock().flushes += 1;
+            lock(&self.0).flushes += 1;
             Ok(())
         }
     }
@@ -534,17 +668,7 @@ mod tests {
             control.to_simple_clock(),
         );
         worker.apply_resource(&Resource::builder_empty().build());
-        let mut processor = Some(BackgroundLogProcessor {
-            inner: Arc::new(BackgroundWriterInner {
-                log_tx: inputs.log_tx,
-                control_tx: inputs.control_tx,
-                wake_tx: inputs.wake_tx,
-                flush_ack_timeout: DEFAULT_FLUSH_ACK_TIMEOUT,
-                is_shutdown: AtomicBool::new(false),
-                worker: Mutex::new(None),
-                dropped_event_count: inputs.dropped_event_count,
-            }),
-        });
+        let mut processor = Some(inputs.into_processor());
         let mut waits = 0;
 
         // Drive the real serve loop synchronously. Only the blocking receive is
@@ -610,6 +734,7 @@ mod tests {
 
         worker.serve(|receiver, timeout| {
             waits += 1;
+            assert!(waits <= 2, "the worker must stop when its wake input closes");
             if waits == 1 {
                 // The first report is due one interval after the worker starts, not earlier.
                 assert!(output.lock().is_empty());
@@ -811,10 +936,10 @@ mod tests {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             if self.fail {
                 self.fail = false;
-                self.output.lock().extend_from_slice(&buf[..2]);
+                lock(&self.output).extend_from_slice(&buf[..2]);
                 Err(io::Error::other("indeterminate prefix"))
             } else {
-                self.output.lock().extend_from_slice(buf);
+                lock(&self.output).extend_from_slice(buf);
                 Ok(buf.len())
             }
         }
@@ -861,6 +986,7 @@ mod tests {
             buffer_size,
             // Bytes reach the writer only when a test flushes or the buffer fills.
             Duration::from_hours(1),
+            DEFAULT_BATCH_DELAY,
             DEFAULT_FLUSH_ACK_TIMEOUT,
         )
         .unwrap();
@@ -952,7 +1078,7 @@ mod tests {
                 entered.send(()).unwrap();
                 release.recv().unwrap();
             }
-            self.output.lock().write(buf)
+            lock(&self.output).write(buf)
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -1201,7 +1327,7 @@ mod tests {
                 self.open.load(Ordering::Relaxed),
                 "the worker wrote before the test expected output"
             );
-            self.output.lock().write(buf)
+            lock(&self.output).write(buf)
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -1316,7 +1442,7 @@ mod tests {
                 self.remaining -= 1;
                 self.log_tx.send(queued_log("late record")).unwrap();
             }
-            self.output.lock().write(buf)
+            lock(&self.output).write(buf)
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -1402,6 +1528,191 @@ mod tests {
     }
 
     #[test]
+    fn records_wake_the_worker_only_while_it_waits_for_them() {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let (mut worker, inputs) = batching_worker_with_inputs(
+            Box::new(SharedWriter(Arc::clone(&output))),
+            0,
+            SimpleClock::new_frozen(),
+            DEFAULT_BATCH_DELAY,
+        );
+        worker.apply_resource(&Resource::builder_empty().build());
+        // Queues a record without the wake check of a producer.
+        let log_tx = inputs.log_tx.clone();
+        let mut processor = Some(inputs.into_processor());
+        let mut receives = 0;
+
+        worker.serve(|receiver, timeout| {
+            receives += 1;
+            let producer = processor.as_ref().unwrap();
+            match receives {
+                1 => {
+                    // The worker checked the queue and is about to block. A record now
+                    // sees the waiting flag, so its wake is queued before the worker blocks.
+                    assert_eq!(timeout, DROPPED_EVENT_WARN_INTERVAL);
+                    emit(producer, "first record");
+                    receiver.try_recv().unwrap();
+                    // That producer cleared the flag, so the next record sends no second wake.
+                    emit(producer, "second record");
+                    assert!(receiver.is_empty());
+                    Ok(())
+                }
+                2 => {
+                    // The batch emptied the queue, so the worker pauses, and records do not wake it.
+                    assert_eq!(timeout, DEFAULT_BATCH_DELAY);
+                    assert_eq!(output_text(&output), "<Resource: >\nfirst record\nsecond record\n");
+                    emit(producer, "paused record");
+                    assert!(receiver.is_empty());
+                    receiver.recv_timeout(Duration::ZERO)
+                }
+                3 => {
+                    // The record from the pause made the next batch, and the worker paused again.
+                    assert_eq!(timeout, DEFAULT_BATCH_DELAY);
+                    assert_eq!(output_text(&output), "<Resource: >\nfirst record\nsecond record\npaused record\n");
+                    receiver.recv_timeout(Duration::ZERO)
+                }
+                4 => {
+                    // No producer ends this wait, so the worker must clear its waiting flag itself.
+                    assert_eq!(timeout, DROPPED_EVENT_WARN_INTERVAL);
+                    log_tx.send(queued_log("unannounced record")).unwrap();
+                    receiver.recv_timeout(Duration::ZERO)
+                }
+                5 => {
+                    assert_eq!(timeout, DEFAULT_BATCH_DELAY);
+                    assert_eq!(
+                        output_text(&output),
+                        "<Resource: >\nfirst record\nsecond record\npaused record\nunannounced record\n"
+                    );
+                    emit(producer, "last record");
+                    assert!(receiver.is_empty(), "a pausing worker must not count as waiting");
+                    drop(processor.take());
+                    receiver.recv_timeout(Duration::ZERO)
+                }
+                _ => panic!("the worker must stop when its wake input closes"),
+            }
+        });
+        assert_eq!(receives, 5);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pure safe batch-size loop is covered natively; records_wake_the_worker_only_while_it_waits_for_them retains the pause and the waiting flag under Miri"
+    )]
+    fn the_worker_pauses_only_after_a_batch_that_empties_the_queue() {
+        // A long pause ends by the next deadline, and a zero delay turns the pause off.
+        for (batch_delay, expected_timeout, pauses) in [
+            (DEFAULT_BATCH_DELAY, DEFAULT_BATCH_DELAY, true),
+            (Duration::from_hours(1), DROPPED_EVENT_WARN_INTERVAL, true),
+            (Duration::ZERO, DROPPED_EVENT_WARN_INTERVAL, false),
+        ] {
+            let output = Arc::new(Mutex::new(Vec::new()));
+            let (mut worker, inputs) = batching_worker_with_inputs(
+                Box::new(SharedWriter(Arc::clone(&output))),
+                0,
+                SimpleClock::new_frozen(),
+                batch_delay,
+            );
+            worker.apply_resource(&Resource::builder_empty().build());
+            // The first batch is one record and a full drain, which leaves two records queued.
+            for _ in 0..MAX_LOG_DRAIN_PER_TICK + 3 {
+                inputs.log_tx.send(queued_log("backlog record")).unwrap();
+            }
+            let mut processor = Some(inputs.into_processor());
+            let mut receives = 0;
+
+            worker.serve(|receiver, timeout| {
+                receives += 1;
+                // The full batch went on at once, and the second batch emptied the queue.
+                assert_eq!(output_text(&output).matches("backlog record").count(), MAX_LOG_DRAIN_PER_TICK + 3);
+                assert_eq!(timeout, expected_timeout);
+                // Only a worker that waits, and does not pause, gets a wake for a new record.
+                emit(processor.as_ref().unwrap(), "next record");
+                assert_eq!(receiver.is_empty(), pauses);
+                drop(processor.take());
+                receiver.recv_timeout(Duration::ZERO)
+            });
+            assert_eq!(receives, 1);
+        }
+    }
+
+    #[test]
+    fn the_worker_waits_for_a_record_only_while_the_queue_is_empty() {
+        let (mut worker, inputs) = worker_with_inputs(Box::new(io::sink()), 0, SimpleClock::new_frozen());
+        // A producer that read the waiting flag before the worker set it sends no wake.
+        inputs.log_tx.send(queued_log("unannounced record")).unwrap();
+        let processor = inputs.into_processor();
+
+        // A queued record ends the wait at once.
+        assert!(worker.wait_for_record(&mut |_, _| panic!("a queued record must not wait for a wake")));
+        // The worker did not wait, so the next record must not wake it.
+        emit(&processor, "next record");
+        assert!(worker.wake_rx.is_empty());
+
+        // An empty queue makes the worker wait, and the next record wakes it.
+        worker.log_rx.try_recv().unwrap();
+        worker.log_rx.try_recv().unwrap();
+        let mut waits = 0;
+        assert!(worker.wait_for_record(&mut |receiver, _| {
+            waits += 1;
+            emit(&processor, "waking record");
+            receiver.try_recv().unwrap();
+            Ok(())
+        }));
+        assert_eq!(waits, 1);
+    }
+
+    #[test]
+    fn flush_and_shutdown_requests_end_a_pause_at_once() {
+        let stats = Arc::new(Mutex::new(WriteStats::default()));
+        let (mut worker, inputs) = batching_worker_with_inputs(
+            Box::new(CountingWriter(Arc::clone(&stats))),
+            DEFAULT_BUFFER_SIZE,
+            SimpleClock::new_frozen(),
+            DEFAULT_BATCH_DELAY,
+        );
+        worker.apply_resource(&Resource::builder_empty().build());
+        inputs.log_tx.send(queued_log("first record")).unwrap();
+        let (flush_tx, mut flush_rx) = oneshot();
+        let mut flush_tx = Some(flush_tx);
+        let (shutdown_tx, _shutdown_rx) = oneshot();
+        let mut shutdown_tx = Some(shutdown_tx);
+        // Like `force_flush` and `shutdown`, queue a request and wake the worker.
+        let request = |message| {
+            inputs.control_tx.send(message).unwrap();
+            inputs.wake_tx.try_send(()).unwrap();
+        };
+        let mut receives = 0;
+
+        worker.serve(|receiver, timeout| {
+            receives += 1;
+            match receives {
+                1 => {
+                    assert_eq!(timeout, DEFAULT_BATCH_DELAY);
+                    request(ControlMessage::Flush(flush_tx.take().unwrap()));
+                    receiver.recv_timeout(timeout)
+                }
+                2 => {
+                    // The flush ran before the worker waited again.
+                    assert_eq!(flush_rx.try_recv().unwrap(), Ok(()));
+                    assert_eq!(str::from_utf8(&stats.lock().bytes).unwrap(), "<Resource: >\nfirst record\n");
+                    assert_eq!(timeout, DROPPED_EVENT_WARN_INTERVAL);
+                    inputs.log_tx.send(queued_log("second record")).unwrap();
+                    Ok(())
+                }
+                3 => {
+                    assert_eq!(timeout, DEFAULT_BATCH_DELAY);
+                    request(ControlMessage::Shutdown(shutdown_tx.take().unwrap()));
+                    receiver.recv_timeout(timeout)
+                }
+                _ => panic!("a shutdown request must stop the worker before it waits again"),
+            }
+        });
+        assert_eq!(receives, 3);
+        assert!(worker.shutdown_ack.is_some());
+    }
+
+    #[test]
     #[cfg_attr(
         miri,
         ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
@@ -1458,9 +1769,26 @@ mod tests {
         }
 
         let mut worker = worker_with_writer(Box::new(Vec::new()), log_rx);
-        worker.drain_ready_logs(MAX_LOG_DRAIN_PER_TICK);
+        assert!(!worker.drain_ready_logs(MAX_LOG_DRAIN_PER_TICK));
 
         assert_eq!(worker.log_rx.len(), 1);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
+    fn a_batch_that_takes_the_last_record_at_the_drain_limit_empties_the_queue() {
+        let (log_tx, log_rx) = unbounded();
+        for _ in 0..MAX_LOG_DRAIN_PER_TICK {
+            log_tx.send(queued_log("hello")).unwrap();
+        }
+
+        let mut worker = worker_with_writer(Box::new(Vec::new()), log_rx);
+
+        // The worker then pauses, so that new records collect for one batch.
+        assert!(worker.drain_ready_logs(MAX_LOG_DRAIN_PER_TICK));
     }
 
     #[test]
@@ -1492,9 +1820,11 @@ mod tests {
             log_rx,
             unbounded().1,
             bounded(1).1,
+            Arc::new(AtomicBool::new(false)),
             LogFormatConfig::minimal(),
             Arc::clone(&dropped_event_count),
             DEFAULT_FLUSH_INTERVAL,
+            Duration::ZERO,
             SimpleClock::new_system(),
         );
         let first_check = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10);
@@ -1523,9 +1853,11 @@ mod tests {
             log_rx,
             unbounded().1,
             bounded(1).1,
+            Arc::new(AtomicBool::new(false)),
             LogFormatConfig::minimal(),
             Arc::new(AtomicU64::new(0)),
             DEFAULT_FLUSH_INTERVAL,
+            Duration::ZERO,
             SimpleClock::new_system(),
         );
         let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(70);

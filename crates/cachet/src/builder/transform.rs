@@ -14,6 +14,7 @@ use super::buildable::{Buildable, type_name};
 use super::cache::CacheBuilder;
 use super::fallback::FallbackBuilder;
 use super::sealed::{CacheTierBuilder, Sealed};
+use crate::cache::StampedeProtection;
 use crate::telemetry::CacheTelemetry;
 use crate::transform::TransformAdapter;
 use crate::{CacheTier, Codec, Encoder};
@@ -32,7 +33,7 @@ pub struct TransformBuilder<K, V, KT, VT, Pre, Post = ()> {
     value_codec: Box<dyn Codec<V, VT>>,
     clock: Clock,
     telemetry: CacheTelemetry,
-    stampede_protection: bool,
+    stampede_protection: StampedeProtection,
     _phantom: PhantomData<(K, V, KT, VT)>,
 }
 

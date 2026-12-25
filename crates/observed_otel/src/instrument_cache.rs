@@ -1,22 +1,44 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Thread-local metric instrument cache used by [`MetricEventProcessor`](crate::MetricEventProcessor).
+//! Metric instrument cache used by [`MetricEventProcessor`](crate::MetricEventProcessor).
 //!
-//! Instruments are created lazily on first use per thread and cached for
-//! subsequent recordings. Uses thread-local storage so the hot path is lock-free.
+//! Instruments are created lazily on first use and cached for subsequent
+//! recordings. All threads share the cache. A lookup takes no lock and uses no
+//! thread-local storage, so a thread-local destructor can still record while
+//! its thread exits.
 
 use std::any::type_name;
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::hash::BuildHasher;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use observed::metadata::{InstrumentKind, MetricDescription};
 use opentelemetry::metrics::Meter;
 use opentelemetry_sdk::metrics::InstrumentKind as OtelInstrumentKind;
-use rustc_hash::FxHashMap;
-use thread_local::ThreadLocal;
+use rustc_hash::{FxBuildHasher, FxHashMap};
+
+/// How many descriptions the first table of a cache has room for.
+///
+/// A processor usually records a few dozen metrics, so the first table rarely
+/// fills. When a window is full, the cache links a table with twice the room,
+/// so a larger value only costs memory, about 90 bytes per entry in each
+/// metric processor. The value must be a power of two, because the low bits of
+/// a hash select the first entry of a window.
+const FIRST_CAPACITY: usize = 64;
+
+/// How many entries can hold a description, counted from the entry that the
+/// hash of the description selects.
+///
+/// A lookup for a description that a table does not hold reads up to this
+/// many entries of the table, so the value bounds the cost of such a lookup.
+/// A smaller value fills windows sooner, so the cache links more tables.
+const WINDOW: usize = 8;
 
 /// A cached `OTel` metric instrument.
+///
+/// Cloning shares the underlying `OTel` instrument.
+#[derive(Clone)]
 enum Instrument {
     // TODO: we need to support all numeric types
     Histogram(opentelemetry::metrics::Histogram<f64>),
@@ -41,9 +63,9 @@ impl Instrument {
 /// Copied from `opentelemetry_sdk` 0.31.0 (`metrics::instrument::InstrumentId`),
 /// which is not exported from the crate. The SDK lowercases the name before it
 /// compares two keys, because instrument names are case-insensitive. This key
-/// keeps the name as declared, so that the lookup on every recording does not
-/// allocate. Names that differ only in case get separate cache entries, and the
-/// SDK records both into the instrument that it created first.
+/// keeps the name as declared, so that a lookup does not allocate. Names that
+/// differ only in case get separate cache entries, and the SDK records both
+/// into the instrument that it created first.
 ///
 /// Source: <https://github.com/open-telemetry/opentelemetry-rust/blob/v0.31.0/opentelemetry-sdk/src/metrics/instrument.rs#L331-L358>
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -84,35 +106,182 @@ impl InstrumentId {
     }
 }
 
-/// Thread-local cache of `OTel` metric instruments, keyed by [`InstrumentId`].
+/// Identifies a [`MetricDescription`] by the addresses and lengths of its
+/// static strings and by its kind.
 ///
-/// Each thread maintains its own `FxHashMap` of cached instruments.
-/// No locks or atomics on the hot path.
+/// Static strings never move, so equal addresses and lengths mean equal text.
+/// Hashing and comparing these few words is cheaper than hashing and comparing
+/// the text, which [`InstrumentId`] does. Equal text at another address gets
+/// its own key, but it resolves to the same instrument through
+/// [`InstrumentId`].
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct DescriptionAddress {
+    name: (usize, usize),
+    description: (usize, usize),
+    unit: (usize, usize),
+    kind: InstrumentKind,
+}
+
+impl DescriptionAddress {
+    fn of(metric: &MetricDescription) -> Self {
+        Self {
+            name: address(metric.instrument_name()),
+            description: address(metric.description()),
+            unit: address(metric.unit()),
+            kind: metric.kind(),
+        }
+    }
+}
+
+/// Returns the address and the length of `text`.
+fn address(text: &'static str) -> (usize, usize) {
+    (text.as_ptr().addr(), text.len())
+}
+
+/// An instrument that a cache remembers by the address of its description.
+type Entry = OnceLock<(DescriptionAddress, Instrument)>;
+
+/// Instruments by [`DescriptionAddress`], in entries that are set once and
+/// never cleared.
+///
+/// A description takes the first free entry of its window. If every entry of
+/// the window holds another description, it goes to the next table, which has
+/// twice the room.
+struct Table {
+    /// How many descriptions the table has room for, a power of two.
+    capacity: usize,
+    /// `capacity + WINDOW - 1` entries, so that no window wraps around.
+    entries: Box<[Entry]>,
+    /// The table for descriptions whose window in this table is full.
+    next: OnceLock<Box<Self>>,
+}
+
+impl Table {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            // #[gamma::skip(range.exclusive_to_inclusive, arith.sub_to_add, arith.sub_to_div, expr.increment, literal.int_decrement, tag = "equivalent", reason = "Entries after the end of the last window are never read.")]
+            entries: (0..capacity + WINDOW - 1).map(|_| Entry::new()).collect(),
+            next: OnceLock::new(),
+        }
+    }
+
+    /// Returns the entries that can hold a description with this `hash`, in
+    /// the order of the search.
+    // #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "Any first entry below the capacity keeps every search correct. The hash only spreads descriptions, so that fewer tables link.")]
+    // #[gamma::skip(fn_value.empty_collection, tag = "outofmem", reason = "Without entries, every window is full, so the search links ever larger tables until the memory runs out.")]
+    fn window(&self, hash: u64) -> &[Entry] {
+        #[expect(clippy::cast_possible_truncation, reason = "only the low bits of the hash select the first entry")]
+        let first = hash as usize & (self.capacity - 1);
+        self.entries
+            .get(first..first + WINDOW)
+            .expect("a table has WINDOW - 1 more entries than its capacity, and the first entry is below the capacity")
+    }
+}
+
+/// Cache of `OTel` metric instruments, shared by all threads.
+///
+/// A recording first looks up the instrument by the addresses of the
+/// description's strings. This lookup takes no lock and uses no thread-local
+/// storage. On a miss, the recording looks up or creates the instrument by
+/// [`InstrumentId`] under a lock, so equal descriptions at different addresses
+/// share one instrument, and remembers it by address. Descriptions are
+/// compile-time constants, so each address misses once per cache.
 pub(crate) struct InstrumentCache {
     meter: Meter,
-    cache: ThreadLocal<RefCell<FxHashMap<InstrumentId, Instrument>>>,
+    /// The instruments by description address.
+    by_address: Table,
+    /// The instruments by [`InstrumentId`]. Only a recording that misses
+    /// `by_address` takes the lock.
+    by_id: Mutex<FxHashMap<InstrumentId, Instrument>>,
 }
 
 impl InstrumentCache {
-    /// Creates a new empty instrument slot backed by the given meter.
+    /// Creates a new empty instrument cache backed by the given meter.
     pub(crate) fn new(meter: Meter) -> Self {
+        // #[gamma::skip(expr.increment, expr.decrement, tag = "equivalent", reason = "A capacity that is not a power of two leaves entries unused, but every window stays within its table.")]
+        Self::with_first_capacity(meter, FIRST_CAPACITY)
+    }
+
+    fn with_first_capacity(meter: Meter, capacity: usize) -> Self {
         Self {
             meter,
-            cache: ThreadLocal::new(),
+            by_address: Table::new(capacity),
+            by_id: Mutex::default(),
         }
     }
 
     /// Resolves the instrument for the given metric description (creating and
-    /// caching it on first use per thread), then records the data point.
+    /// caching it on first use), then records the data point.
     pub(crate) fn record(&self, metric: &MetricDescription, value: f64, attributes: &[opentelemetry::KeyValue]) {
-        let cell = self.cache.get_or(|| RefCell::new(FxHashMap::default()));
-        let mut cache = cell.borrow_mut();
+        let address = DescriptionAddress::of(metric);
+        let hash = FxBuildHasher.hash_one(&address);
+        if let Some(instrument) = self.find(&address, hash) {
+            instrument.record(value, attributes);
+            return;
+        }
+        self.insert(metric, address, hash).record(value, attributes);
+    }
 
-        let instrument = cache
-            .entry(InstrumentId::from_metric(metric))
-            .or_insert_with(|| self.create(metric));
+    /// Returns the tables of the cache, the first one first.
+    fn tables(&self) -> impl Iterator<Item = &Table> {
+        std::iter::successors(Some(&self.by_address), |table| table.next.get().map(Box::as_ref))
+    }
 
-        instrument.record(value, attributes);
+    /// Returns the instrument that the cache remembers for `address`.
+    fn find(&self, address: &DescriptionAddress, hash: u64) -> Option<&Instrument> {
+        for table in self.tables() {
+            for entry in table.window(hash) {
+                match entry.get() {
+                    Some((remembered, instrument)) if remembered == address => return Some(instrument),
+                    Some(_) => {}
+                    // A description takes the first free entry of its window,
+                    // and no entry is cleared, so a free entry ends the search.
+                    None => return None,
+                }
+            }
+        }
+        None
+    }
+
+    /// Finds or creates the instrument for `metric`, and remembers it by
+    /// `address`.
+    #[cold]
+    fn insert(&self, metric: &MetricDescription, address: DescriptionAddress, hash: u64) -> Instrument {
+        let mut by_id = self.by_id.lock().unwrap_or_else(PoisonError::into_inner);
+        self.insert_into(&self.by_address, &mut by_id, metric, address, hash)
+    }
+
+    /// Finds or creates the instrument for `metric`, and remembers it by
+    /// `address` in `table` or in a table that `table` links.
+    ///
+    /// The caller holds the lock of `by_id`.
+    fn insert_into(
+        &self,
+        table: &Table,
+        by_id: &mut FxHashMap<InstrumentId, Instrument>,
+        metric: &MetricDescription,
+        address: DescriptionAddress,
+        hash: u64,
+    ) -> Instrument {
+        for entry in table.window(hash) {
+            match entry.get() {
+                // Another thread remembered the address while this one waited for the lock.
+                Some((remembered, instrument)) if *remembered == address => return instrument.clone(),
+                Some(_) => {}
+                None => {
+                    let instrument = by_id
+                        .entry(InstrumentId::from_metric(metric))
+                        .or_insert_with(|| self.create(metric))
+                        .clone();
+                    // Entries are set only under the lock, so the entry is still free.
+                    let _ = entry.set((address, instrument.clone()));
+                    return instrument;
+                }
+            }
+        }
+        let next = table.next.get_or_init(|| Box::new(Table::new(table.capacity * 2)));
+        self.insert_into(next, by_id, metric, address, hash)
     }
 
     fn create(&self, metric: &MetricDescription) -> Instrument {
@@ -164,10 +333,12 @@ impl std::fmt::Debug for InstrumentCache {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, LazyLock};
     use std::time::Duration;
 
-    use opentelemetry::metrics::MeterProvider;
     use opentelemetry::metrics::noop::NoopMeterProvider;
+    use opentelemetry::metrics::{Counter, InstrumentBuilder, InstrumentProvider, MeterProvider};
     use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
     use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 
@@ -236,6 +407,144 @@ mod tests {
         let cache = InstrumentCache::new(NoopMeterProvider::new().meter("cache"));
 
         assert!(format!("{cache:?}").contains("InstrumentCache"));
+    }
+
+    /// Counts the counters that a cache creates, and creates counters that record nothing.
+    #[derive(Debug)]
+    struct CountingInstruments(Arc<AtomicUsize>);
+
+    impl InstrumentProvider for CountingInstruments {
+        fn f64_counter(&self, _builder: InstrumentBuilder<'_, Counter<f64>>) -> Counter<f64> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            NoopMeterProvider::new().meter("noop").f64_counter("noop").build()
+        }
+    }
+
+    #[test]
+    fn equal_descriptions_at_other_addresses_share_an_instrument() {
+        // A heap copy never shares its address with a string literal. A static
+        // with the same bytes can, because optimized builds merge equal
+        // constants.
+        static NAME: LazyLock<String> = LazyLock::new(|| "test.requests".to_owned());
+        let created = Arc::new(AtomicUsize::new(0));
+        let cache = InstrumentCache::new(Meter::new(Arc::new(CountingInstruments(Arc::clone(&created)))));
+        let literal = md("test.requests", InstrumentKind::Counter);
+        let copy = md(NAME.as_str(), InstrumentKind::Counter);
+        assert_ne!(literal.instrument_name().as_ptr(), copy.instrument_name().as_ptr());
+
+        for _ in 0..2 {
+            cache.record(&literal, 1.0, &[]);
+            cache.record(&copy, 1.0, &[]);
+        }
+
+        assert_eq!(created.load(Ordering::Relaxed), 1);
+        assert_eq!(remembered(&cache), 2);
+        assert_eq!(cache.by_id.lock().unwrap().len(), 1);
+    }
+
+    /// Returns how many description addresses `cache` remembers.
+    fn remembered(cache: &InstrumentCache) -> usize {
+        let mut count = 0;
+        let mut table = Some(&cache.by_address);
+        while let Some(current) = table {
+            count += current.entries.iter().filter(|entry| entry.get().is_some()).count();
+            table = current.next.get().map(Box::as_ref);
+        }
+        count
+    }
+
+    #[test]
+    fn threads_share_instruments() {
+        let created = Arc::new(AtomicUsize::new(0));
+        let cache = InstrumentCache::new(Meter::new(Arc::new(CountingInstruments(Arc::clone(&created)))));
+        let metric = md("test.requests", InstrumentKind::Counter);
+
+        cache.record(&metric, 1.0, &[]);
+        std::thread::scope(|scope| {
+            scope.spawn(|| cache.record(&metric, 1.0, &[]));
+        });
+
+        assert_eq!(created.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn full_windows_link_tables_with_twice_the_room() {
+        const NAMES: [&str; 20] = [
+            "m00", "m01", "m02", "m03", "m04", "m05", "m06", "m07", "m08", "m09", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17",
+            "m18", "m19",
+        ];
+        let created = Arc::new(AtomicUsize::new(0));
+        // With room for one description, all descriptions share one window in the first table.
+        let cache = InstrumentCache::with_first_capacity(Meter::new(Arc::new(CountingInstruments(Arc::clone(&created)))), 1);
+
+        for _ in 0..2 {
+            for name in NAMES {
+                cache.record(&md(name, InstrumentKind::Counter), 1.0, &[]);
+            }
+        }
+
+        assert_eq!(created.load(Ordering::Relaxed), NAMES.len());
+        assert_eq!(remembered(&cache), NAMES.len());
+        assert_eq!(cache.by_address.next.get().unwrap().capacity, 2);
+        for name in NAMES {
+            assert!(is_remembered(&cache, &md(name, InstrumentKind::Counter)), "{name}");
+        }
+    }
+
+    /// Returns `true` if a lookup without the lock finds the instrument for `metric`.
+    fn is_remembered(cache: &InstrumentCache, metric: &MetricDescription) -> bool {
+        let address = DescriptionAddress::of(metric);
+        cache.find(&address, FxBuildHasher.hash_one(&address)).is_some()
+    }
+
+    #[test]
+    fn recorded_descriptions_are_found_without_the_lock() {
+        const NAMES: [&str; 5] = ["first", "second", "third", "fourth", "fifth"];
+        let cache = InstrumentCache::new(NoopMeterProvider::new().meter("cache"));
+
+        for name in NAMES {
+            cache.record(&md(name, InstrumentKind::Counter), 1.0, &[]);
+        }
+
+        for name in NAMES {
+            assert!(is_remembered(&cache, &md(name, InstrumentKind::Counter)), "{name}");
+        }
+        // Five descriptions cannot fill a window of eight, so the cache links no table.
+        assert!(cache.by_address.next.get().is_none());
+    }
+
+    #[test]
+    fn a_thread_that_waited_for_the_lock_uses_the_remembered_instrument() {
+        let created = Arc::new(AtomicUsize::new(0));
+        let cache = InstrumentCache::new(Meter::new(Arc::new(CountingInstruments(Arc::clone(&created)))));
+        let metric = md("test.requests", InstrumentKind::Counter);
+        let hash = FxBuildHasher.hash_one(DescriptionAddress::of(&metric));
+
+        // Both threads missed the lookup, then took the lock one after the other.
+        cache.insert(&metric, DescriptionAddress::of(&metric), hash);
+        cache.insert(&metric, DescriptionAddress::of(&metric), hash);
+
+        assert_eq!(created.load(Ordering::Relaxed), 1);
+        assert_eq!(remembered(&cache), 1);
+    }
+
+    #[test]
+    fn descriptions_that_differ_only_in_description_or_unit_get_their_own_instruments() {
+        // Statics share one address for every use, so only the differing text tells the descriptions apart.
+        static NAME: &str = "test.requests";
+        static UNSET: &str = "";
+        let created = Arc::new(AtomicUsize::new(0));
+        let cache = InstrumentCache::new(Meter::new(Arc::new(CountingInstruments(Arc::clone(&created)))));
+
+        for metric in [
+            MetricDescription::new(NAME, InstrumentKind::Counter, UNSET, UNSET),
+            MetricDescription::new(NAME, InstrumentKind::Counter, "Requests", UNSET),
+            MetricDescription::new(NAME, InstrumentKind::Counter, UNSET, "{request}"),
+        ] {
+            cache.record(&metric, 1.0, &[]);
+        }
+
+        assert_eq!(created.load(Ordering::Relaxed), 3);
     }
 
     #[test]

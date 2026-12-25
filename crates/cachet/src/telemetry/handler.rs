@@ -35,7 +35,10 @@ pub struct CacheOperationEvent<'a> {
     pub operation: &'a str,
     /// Total duration of the operation.
     pub duration: Duration,
-    /// Whether this operation ran with stampede protection enabled.
+    /// Whether this operation went through stampede protection.
+    ///
+    /// With [`stampede_protection_for_misses()`](crate::CacheBuilder::stampede_protection_for_misses),
+    /// only get-or-insert calls that miss report `true`.
     pub coalesced: bool,
 }
 

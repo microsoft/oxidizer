@@ -94,6 +94,15 @@ fn noop_and_empty_sinks_are_uninterested() {
 }
 
 #[test]
+fn a_composite_is_noop_only_if_no_child_has_processors() {
+    let empty = Sink::builder("empty").clock(SimpleClock::new_frozen()).build();
+    let processor = Arc::new(ProbeProcessor::new(true));
+
+    assert!(Sink::composite([empty.clone()]).is_noop());
+    assert!(!Sink::composite([empty, leaf(&processor)]).is_noop());
+}
+
+#[test]
 fn leaf_interest_accepts_any_processor_and_preserves_metadata() {
     for (first, second, expected) in [(false, false, false), (false, true, true), (true, false, true), (true, true, true)] {
         let first = Arc::new(ProbeProcessor::new(first));

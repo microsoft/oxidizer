@@ -50,6 +50,15 @@
 //!   returning to control messages, so `force_flush`, `shutdown`, and resource
 //!   updates stay responsive under sustained logging. A `force_flush` writes only
 //!   the records queued when the worker starts it.
+//! * A record wakes the worker only when the worker waits for records. After a
+//!   batch that empties the queue, the worker pauses for the `batch_delay`
+//!   builder option, 1 ms by default. New records collect during the pause and
+//!   do not wake the worker, so that it writes them in one batch. This saves most
+//!   of the wake-ups of the worker thread, and each wake-up costs system calls. A
+//!   `force_flush`, a shutdown, a resource update, a full queue, or a due
+//!   automatic flush ends the pause at once. On Windows, a pause can last until
+//!   the next tick of the system timer, about 16 ms at the default timer
+//!   resolution. Set `batch_delay` to zero to turn the pause off.
 //! * The destination buffers formatted bytes on the worker thread to coalesce
 //!   small writes. Use the `buffer_size` builder option to change it,
 //!   or zero to disable buffering. Pending
@@ -93,7 +102,9 @@ mod worker;
 #[cfg(any(test, feature = "test-util"))]
 pub use file_writer::fakes;
 pub use rolling_file_dest::{Retention, RollingFileLogDestination, RollingFileLogDestinationBuilder, rolling_file_logs};
-pub(crate) use worker::{DEFAULT_BUFFER_SIZE, DEFAULT_FLUSH_ACK_TIMEOUT, DEFAULT_FLUSH_INTERVAL, DEFAULT_QUEUE_CAPACITY};
+pub(crate) use worker::{
+    DEFAULT_BATCH_DELAY, DEFAULT_BUFFER_SIZE, DEFAULT_FLUSH_ACK_TIMEOUT, DEFAULT_FLUSH_INTERVAL, DEFAULT_QUEUE_CAPACITY,
+};
 
 /// Invalid configuration or output-file opening error for a file log destination.
 #[ohno::error]

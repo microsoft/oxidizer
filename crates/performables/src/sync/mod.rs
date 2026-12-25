@@ -280,6 +280,7 @@ mod sealed {
         fn notify_state(state: &<Self as Mode>::NotifyState) -> &notify::State {
             state
         }
+        #[inline]
         #[track_caller]
         fn mutex_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
@@ -287,6 +288,7 @@ mod sealed {
             mutex.lock_result_native()
         }
 
+        #[inline]
         #[track_caller]
         fn mutex_try_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
@@ -303,6 +305,7 @@ mod sealed {
             mutex.clear_poison_native();
         }
 
+        #[inline]
         fn mutex_release<T: ?Sized>(guard: &mut mutex::MutexGuard<'_, T, Self>, _release: Release) {
             guard.release_native();
         }
