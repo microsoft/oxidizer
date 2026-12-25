@@ -1,0 +1,36 @@
+---
+source: crates/fakeable_impl/tests/wrapper_expansion.rs
+expression: render_expansion(&output)
+---
+#[allow(non_snake_case)]
+mod __fakeable__Service {
+    use super::*;
+    pub(super) enum Enum {
+        Real(Service),
+        #[cfg(any(feature = "test-util", test))]
+        Fake(Fake),
+    }
+    pub(super) struct Service(pub(super) u32, pub(super) String);
+    #[cfg(any(feature = "test-util", test))]
+    const _: () = {
+        let fake_size = ::core::mem::size_of::<Fake>();
+        let real_size = ::core::mem::size_of::<Service>();
+        assert!(
+            ! (fake_size > 256 && fake_size >= real_size.saturating_mul(2)),
+            concat!("fakeable: the fake implementation for `", stringify!(Service),
+            "` is larger than 256 bytes and at least 2x the real type, which bloats the wrapper. ",
+            "Wrap the fake behind a pointer instead, e.g. `fake_impl = std::sync::Arc<...>`.")
+        );
+    };
+}
+struct Service {
+    inner: __fakeable__Service::Enum,
+}
+impl Service {
+    #[cfg(any(feature = "test-util", test))]
+    fn fake(fake_impl: Fake) -> Self {
+        Self {
+            inner: __fakeable__Service::Enum::Fake(fake_impl),
+        }
+    }
+}

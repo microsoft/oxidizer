@@ -5,9 +5,211 @@
 
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
+use syn::parse::Parser as _;
 use syn::spanned::Spanned;
+use syn::visit::Visit as _;
 use syn::{Expr, ExprCall, Member, Stmt};
 use templated_uri_macros_impl::{raw_derive_impl, templated_paq_impl, uri_param_derive_impl};
+
+/// Collects generated expressions without naming the local bindings they use.
+#[derive(Default)]
+struct GeneratedExpressions {
+    calls: Vec<syn::ExprCall>,
+    ifs: Vec<syn::ExprIf>,
+    methods: Vec<syn::ExprMethodCall>,
+    macros: Vec<syn::ExprMacro>,
+    has_redaction_where_bound: bool,
+    redaction_calls: bool,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for GeneratedExpressions {
+    fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
+        self.redaction_calls |= is_redacted_display_call(i);
+        self.calls.push(i.clone());
+        syn::visit::visit_expr_call(self, i);
+    }
+
+    fn visit_expr_method_call(&mut self, i: &'ast syn::ExprMethodCall) {
+        self.methods.push(i.clone());
+        syn::visit::visit_expr_method_call(self, i);
+    }
+
+    fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
+        self.ifs.push(i.clone());
+        syn::visit::visit_expr_if(self, i);
+    }
+
+    fn visit_expr_macro(&mut self, i: &'ast syn::ExprMacro) {
+        self.macros.push(i.clone());
+        syn::visit::visit_expr_macro(self, i);
+    }
+
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        if let Some(clause) = &i.generics.where_clause {
+            self.has_redaction_where_bound |= clause.predicates.iter().any(|predicate| {
+                let syn::WherePredicate::Type(bound) = predicate else {
+                    return false;
+                };
+                bound.bounds.iter().any(|bound| {
+                    let syn::TypeParamBound::Trait(bound) = bound else {
+                        return false;
+                    };
+                    bound.path.segments.last().is_some_and(|segment| segment.ident == "RedactedDisplay")
+                })
+            });
+        }
+        syn::visit::visit_item_impl(self, i);
+    }
+}
+
+/// Collects generated expressions from already-parsed macro output.
+fn generated_expressions_from_file(file: &syn::File) -> GeneratedExpressions {
+    let mut expressions = GeneratedExpressions::default();
+    expressions.visit_file(file);
+    expressions
+}
+
+fn call_name(call: &syn::ExprCall) -> Option<&syn::Ident> {
+    let syn::Expr::Path(path) = &*call.func else {
+        return None;
+    };
+    path.path.segments.last().map(|segment| &segment.ident)
+}
+
+/// Reports whether an expression is a single-segment path with the expected identifier.
+fn is_path_named(value: &syn::Expr, name: &str) -> bool {
+    matches!(
+        value,
+        syn::Expr::Path(path) if path.qself.is_none()
+            && path.path.segments.len() == 1
+            && path.path.segments[0].ident == name
+    )
+}
+
+/// Extracts the identifier from a local single-segment path.
+fn single_segment_path_ident(value: &syn::Expr) -> Option<&syn::Ident> {
+    let syn::Expr::Path(path) = value else {
+        return None;
+    };
+    if path.qself.is_some() || path.path.segments.len() != 1 {
+        return None;
+    }
+    Some(&path.path.segments[0].ident)
+}
+
+/// Reports whether an expression reads the named field from the rendered receiver.
+fn is_self_field(value: &syn::Expr, name: &str) -> bool {
+    let syn::Expr::Field(field) = value else {
+        return false;
+    };
+    is_path_named(&field.base, "self") && matches!(&field.member, Member::Named(member) if member == name)
+}
+
+/// Finds the single-value `Some` branch generated for an optional field.
+fn optional_field_branch<'a>(expression: &'a syn::ExprIf, field_name: &str) -> Option<(syn::Ident, &'a syn::Block)> {
+    let syn::Expr::Let(binding) = &*expression.cond else {
+        return None;
+    };
+    if !is_self_field(&binding.expr, field_name) {
+        return None;
+    }
+    let syn::Pat::TupleStruct(pattern) = &*binding.pat else {
+        return None;
+    };
+    if pattern.path.segments.last().is_none_or(|segment| segment.ident != "Some") {
+        return None;
+    }
+    let [syn::Pat::Ident(binding)] = pattern.elems.iter().collect::<Vec<_>>().as_slice() else {
+        return None;
+    };
+    Some((binding.ident.clone(), &expression.then_branch))
+}
+
+/// Collects the generated expressions nested in one syntax block.
+fn block_expressions(block: &syn::Block) -> GeneratedExpressions {
+    let mut expressions = GeneratedExpressions::default();
+    expressions.visit_block(block);
+    expressions
+}
+
+/// Finds the generated method that appends the template to a caller-owned buffer.
+fn render_into_method(file: &syn::File) -> &syn::ImplItemFn {
+    file.items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(item) => Some(item),
+            _ => None,
+        })
+        .flat_map(|item| &item.items)
+        .find_map(|item| {
+            let syn::ImplItem::Fn(method) = item else {
+                return None;
+            };
+            if method.sig.ident != "render_into" {
+                return None;
+            }
+            Some(method)
+        })
+        .expect("the generated expansion must define render_into")
+}
+
+/// Extracts the output parameter from the generated `render_into` method.
+fn render_into_output_parameter(file: &syn::File) -> &syn::Ident {
+    let method = render_into_method(file);
+    let mut inputs = method.sig.inputs.iter();
+    assert!(matches!(inputs.next(), Some(syn::FnArg::Receiver(_))));
+    inputs
+        .next()
+        .and_then(|input| match input {
+            syn::FnArg::Typed(output) => match &*output.pat {
+                syn::Pat::Ident(output) => Some(&output.ident),
+                _ => None,
+            },
+            syn::FnArg::Receiver(_) => None,
+        })
+        .expect("render_into's output parameter must be an identifier pattern")
+}
+
+/// Restricts expression analysis to rendering, excluding `RedactedDisplay::fmt`.
+fn render_into_expressions(file: &syn::File) -> GeneratedExpressions {
+    block_expressions(&render_into_method(file).block)
+}
+
+/// Finds the generated `RedactedDisplay::fmt` implementation method.
+fn redacted_display_fmt(file: &syn::File) -> &syn::ImplItemFn {
+    file.items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(item) => Some(item),
+            _ => None,
+        })
+        .find(|item| {
+            item.trait_
+                .as_ref()
+                .is_some_and(|(path, _)| path.segments.last().is_some_and(|segment| segment.ident == "RedactedDisplay"))
+        })
+        .and_then(|item| {
+            item.items.iter().find_map(|item| {
+                let syn::ImplItem::Fn(method) = item else {
+                    return None;
+                };
+                (method.sig.ident == "fmt").then_some(method)
+            })
+        })
+        .expect("the generated expansion must implement RedactedDisplay::fmt")
+}
+
+/// Checks whether a `write!` invocation formats the named local binding.
+fn write_formats_binding(expression: &syn::ExprMacro, binding: &syn::Ident) -> bool {
+    if expression.mac.path.segments.last().is_none_or(|segment| segment.ident != "write") {
+        return false;
+    }
+
+    let Ok(arguments) = syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated.parse2(expression.mac.tokens.clone()) else {
+        return false;
+    };
+    arguments.iter().nth(2).and_then(single_segment_path_ident) == Some(binding)
+}
 
 #[test]
 fn struct_wide_unredacted_applies_to_optional_group() {
@@ -20,10 +222,57 @@ fn struct_wide_unredacted_applies_to_optional_group() {
             }
         ),
     );
-    syn::parse2::<syn::File>(output.clone()).unwrap();
-    let text = output.to_string();
-    assert!(text.contains(&quote!(::std::write!(f, "{}", __val)?;).to_string()));
-    assert!(!text.contains("as :: templated_uri :: __private :: RedactedDisplay"));
+    let file = syn::parse2::<syn::File>(output).unwrap();
+    let render_expressions = render_into_expressions(&file);
+    let fmt_expressions = block_expressions(&redacted_display_fmt(&file).block);
+    let expressions = generated_expressions_from_file(&file);
+    let escapes_inner_value = render_expressions
+        .ifs
+        .iter()
+        .filter_map(|expression| optional_field_branch(expression, "a"))
+        .any(|(value, optional_branch)| {
+            let optional_expressions = block_expressions(optional_branch);
+            optional_expressions.calls.iter().any(|call| {
+                call_name(call).is_some_and(|name| name == "escape_into")
+                    && call.args.first().and_then(single_segment_path_ident) == Some(&value)
+            })
+        });
+    let formats_inner_value = fmt_expressions
+        .ifs
+        .iter()
+        .filter_map(|expression| optional_field_branch(expression, "a"))
+        .any(|(value, optional_branch)| {
+            block_expressions(optional_branch)
+                .macros
+                .iter()
+                .any(|expression| write_formats_binding(expression, &value))
+        });
+    assert!(
+        escapes_inner_value,
+        "render_into's optional field branch must escape the inner value"
+    );
+    assert!(
+        formats_inner_value,
+        "RedactedDisplay::fmt's optional field branch must format the inner value"
+    );
+    assert!(
+        !expressions.has_redaction_where_bound,
+        "the generated impl where-clause for an unredacted container must not require a redaction bound"
+    );
+    assert!(
+        !expressions.redaction_calls,
+        "the unredacted container must not call RedactedDisplay::fmt"
+    );
+}
+
+/// Reports whether a call targets `RedactedDisplay::fmt`, including qualified paths.
+fn is_redacted_display_call(call: &syn::ExprCall) -> bool {
+    let syn::Expr::Path(path) = &*call.func else {
+        return false;
+    };
+    let mut segments = path.path.segments.iter().rev();
+    segments.next().is_some_and(|segment| segment.ident == "fmt")
+        && segments.next().is_some_and(|segment| segment.ident == "RedactedDisplay")
 }
 
 #[test]
@@ -49,17 +298,33 @@ fn optional_simple_group_omits_empty_prefix_tokens() {
                 b: String,
             }
         ),
-    )
-    .to_string();
-    assert!(
-        output.contains(
-            &quote!(if !__first {
-                __out.push_str(",");
-            })
-            .to_string()
-        )
     );
-    assert!(!output.contains(&quote!(__out.push_str("")).to_string()));
+    let file = syn::parse2::<syn::File>(output).unwrap();
+    let output_parameter = render_into_output_parameter(&file);
+    let expressions = render_into_expressions(&file);
+
+    // This test deliberately inspects generated code to prevent redundant empty `push_str("")` writes.
+    // The `templated_uri` tests cover runtime separator semantics.
+    assert!(
+        !expressions.methods.iter().any(|call| {
+            call.method == "push_str"
+                && matches!(
+                    &*call.receiver,
+                    syn::Expr::Path(path)
+                        if path.qself.is_none()
+                            && path.path.segments.len() == 1
+                            && path.path.segments[0].ident == *output_parameter
+                )
+                && matches!(
+                    call.args.first(),
+                    Some(syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(value),
+                        ..
+                    })) if value.value().is_empty()
+                )
+        }),
+        "render_into must not emit an empty prefix push_str(\"\") write"
+    );
 }
 
 #[cfg(test)]
@@ -198,11 +463,75 @@ fn required_reference_and_optional_raw_receivers() {
                 b: Option<String>,
             }
         ),
-    )
-    .to_string();
-    assert!(output.contains(&quote!(::templated_uri::Escape::escape_into(self.a, __out)).to_string()));
-    assert!(output.contains(&quote!(::templated_uri::Raw::raw_into(__val, __out)).to_string()));
-    assert!(!output.contains(&quote!(::templated_uri::Escape::escape_into(&self.a, __out)).to_string()));
+    );
+    let file = syn::parse2::<syn::File>(output).unwrap();
+    let output_parameter = render_into_output_parameter(&file);
+    let expressions = render_into_expressions(&file);
+    let escape = expressions
+        .calls
+        .iter()
+        .filter(|call| call_name(call).is_some_and(|name| name == "escape_into"))
+        .collect::<Vec<_>>();
+    assert!(escape.iter().any(|call| {
+        matches!(
+            call.args.first(),
+            Some(Expr::Field(field))
+                if matches!(&*field.base, Expr::Path(path) if path.path.is_ident("self"))
+                    && matches!(&field.member, Member::Named(name) if name == "a")
+        ) && call
+            .args
+            .get(1)
+            .and_then(single_segment_path_ident)
+            .is_some_and(|identifier| identifier == output_parameter)
+    }));
+    assert!(escape.iter().all(|call| {
+        call.args
+            .get(1)
+            .and_then(single_segment_path_ident)
+            .is_some_and(|identifier| identifier == output_parameter)
+    }));
+    let (binding, raw) = expressions
+        .ifs
+        .iter()
+        .find_map(|expression| {
+            let (binding, branch) = optional_field_branch(expression, "b")?;
+            let raw = block_expressions(branch)
+                .calls
+                .into_iter()
+                .find(|call| call_name(call).is_some_and(|name| name == "raw_into"));
+            raw.map(|raw| (binding, raw))
+        })
+        .expect("the optional b branch must bind its value and render it raw");
+    assert!(
+        matches!(
+            raw.args.first(),
+            Some(Expr::Path(path)) if path.qself.is_none()
+                && path.path.segments.len() == 1
+                && path.path.segments[0].ident == binding
+        ),
+        "raw_into must receive the value bound by the self.b Some pattern"
+    );
+    let destination = raw
+        .args
+        .get(1)
+        .and_then(single_segment_path_ident)
+        .expect("raw_into must write to one generated output buffer identifier");
+    assert_eq!(
+        destination, output_parameter,
+        "raw_into must write to the render_into output parameter"
+    );
+    assert!(escape.iter().all(|call| {
+        !matches!(
+            call.args.first(),
+            Some(Expr::Reference(reference))
+                if matches!(
+                    &*reference.expr,
+                    Expr::Field(field)
+                        if matches!(&*field.base, Expr::Path(path) if path.path.is_ident("self"))
+                            && matches!(&field.member, Member::Named(name) if name == "a")
+                )
+        )
+    }));
 }
 
 #[test]

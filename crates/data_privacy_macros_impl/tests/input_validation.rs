@@ -10,6 +10,10 @@ use insta::{assert_snapshot, assert_yaml_snapshot};
 use quote::quote;
 use testing::render_expansion;
 
+// Expansion snapshots intentionally cover generated Rust, while diagnostic YAML snapshots
+// cover malformed-input errors. Both kinds of output depend on implementation details:
+// generated identifiers, formatting, and diagnostic data are not public API guarantees.
+
 #[test]
 #[cfg_attr(
     miri,

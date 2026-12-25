@@ -9,33 +9,45 @@ use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 use quote::quote;
 use testing::render_expansion;
 
+// Expansion snapshots intentionally depend on generated implementation details to provide
+// broad coverage at a practical test cost. Generated identifiers and formatting are not
+// public API guarantees.
+
 #[test]
 fn argumentless_entrypoints_preserve_async_body_and_return_type() {
-    for (expand, attrs) in [main, test].into_iter().zip([quote!(), quote!(#[::core::prelude::v1::test])]) {
-        let expansion = expand(
-            TokenStream::new(),
-            quote! {
-                pub async fn run() -> Result<(), Error> {
-                    run_async().await
-                }
-            },
-        );
-        let expected = quote! {
-            #attrs
-            pub fn run() -> Result<(), Error> {
-                let __arty_runtime = ::arty::runtime::Runtime::new()
-                    .expect("failed to create the runtime for the entry point");
-                let __arty_result = __arty_runtime
-                    .scheduler()
-                    .block_on(async move |_| { run_async().await });
-                let __arty_shutdown = __arty_runtime.stop();
-                __arty_result
-                    .and_then(|__arty_value| __arty_shutdown.map(|()| __arty_value))
-                    .unwrap_or_else(|error| ::arty::runtime::__private::resume_error(error))
-            }
-        };
-        assert_eq!(expansion.to_string(), expected.to_string());
+    let input = quote! {
+        pub async fn run() -> Result<(), Error> {
+            run_async().await
+        }
+    };
+
+    assert_snapshot!(render_expansion(&main(TokenStream::new(), input.clone())), @r#"
+    pub fn run() -> Result<(), Error> {
+        let __arty_runtime = ::arty::runtime::Runtime::new()
+            .expect("failed to create the runtime for the entry point");
+        let __arty_result = __arty_runtime
+            .scheduler()
+            .block_on(async move |_| { run_async().await });
+        let __arty_shutdown = __arty_runtime.stop();
+        __arty_result
+            .and_then(|__arty_value| __arty_shutdown.map(|()| __arty_value))
+            .unwrap_or_else(|error| ::arty::runtime::__private::resume_error(error))
     }
+    "#);
+    assert_snapshot!(render_expansion(&test(TokenStream::new(), input)), @r#"
+    #[::core::prelude::v1::test]
+    pub fn run() -> Result<(), Error> {
+        let __arty_runtime = ::arty::runtime::Runtime::new()
+            .expect("failed to create the runtime for the entry point");
+        let __arty_result = __arty_runtime
+            .scheduler()
+            .block_on(async move |_| { run_async().await });
+        let __arty_shutdown = __arty_runtime.stop();
+        __arty_result
+            .and_then(|__arty_value| __arty_shutdown.map(|()| __arty_value))
+            .unwrap_or_else(|error| ::arty::runtime::__private::resume_error(error))
+    }
+    "#);
 }
 
 #[test]
@@ -103,23 +115,22 @@ fn workers_selects_exactly_the_literal_count() {
             }
         },
     );
-    let expected = quote! {
-        pub fn run() -> AppResult {
-            let __arty_runtime = ::arty::runtime::Runtime::builder()
-                .thread_pool(::arty::runtime::ThreadPool::new().async_workers(4usize))
-                .monitor(::arty::runtime::policy::MonitorPolicy::disabled())
-                .build()
-                .expect("failed to create the runtime for the entry point");
-            let __arty_result = __arty_runtime
-                .scheduler()
-                .block_on(async move |cx: <App as Types>::Context| { run(cx).await });
-            let __arty_shutdown = __arty_runtime.stop();
-            __arty_result
-                .and_then(|__arty_value| __arty_shutdown.map(|()| __arty_value))
-                .unwrap_or_else(|error| ::arty::runtime::__private::resume_error(error))
-        }
-    };
-    assert_eq!(expansion.to_string(), expected.to_string());
+    assert_snapshot!(render_expansion(&expansion), @r#"
+    pub fn run() -> AppResult {
+        let __arty_runtime = ::arty::runtime::Runtime::builder()
+            .thread_pool(::arty::runtime::ThreadPool::new().async_workers(4usize))
+            .monitor(::arty::runtime::policy::MonitorPolicy::disabled())
+            .build()
+            .expect("failed to create the runtime for the entry point");
+        let __arty_result = __arty_runtime
+            .scheduler()
+            .block_on(async move |cx: <App as Types>::Context| { run(cx).await });
+        let __arty_shutdown = __arty_runtime.stop();
+        __arty_result
+            .and_then(|__arty_value| __arty_shutdown.map(|()| __arty_value))
+            .unwrap_or_else(|error| ::arty::runtime::__private::resume_error(error))
+    }
+    "#);
 }
 
 #[test]

@@ -2,12 +2,129 @@
 // Licensed under the MIT License.
 
 use quote::quote;
+use syn::visit::Visit as _;
 use syn::{DeriveInput, Field, parse_quote};
 
 use super::{default_root, expand_deserialize, expand_serialize, field_seed, parse_container, parse_field, resolve_de_root};
 
 fn compact(tokens: impl quote::ToTokens) -> String {
     tokens.to_token_stream().to_string().replace(' ', "")
+}
+
+/// Records generated struct field values without depending on generated local bindings.
+#[derive(Default)]
+struct StructFieldValues(Vec<(String, syn::Expr)>);
+
+impl<'ast> syn::visit::Visit<'ast> for StructFieldValues {
+    fn visit_expr_struct(&mut self, i: &'ast syn::ExprStruct) {
+        self.0.extend(i.fields.iter().filter_map(|field| {
+            let syn::Member::Named(name) = &field.member else {
+                return None;
+            };
+            Some((name.to_string(), field.expr.clone()))
+        }));
+        syn::visit::visit_expr_struct(self, i);
+    }
+}
+
+fn field_uses_default(tokens: proc_macro2::TokenStream, field: &str) -> bool {
+    let file: syn::File = syn::parse2(tokens).unwrap();
+    let mut fields = StructFieldValues::default();
+    fields.visit_file(&file);
+    fields.0.into_iter().any(|(name, value)| {
+        if name != field {
+            return false;
+        }
+        let syn::Expr::Call(call) = value else {
+            return false;
+        };
+        let syn::Expr::Path(path) = *call.func else {
+            return false;
+        };
+        path.path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .eq(["Default".to_string(), "default".to_string()])
+            || path.path.segments.last().is_some_and(|segment| segment.ident == "default")
+    })
+}
+
+/// Records generated local bindings without depending on their spelling.
+#[derive(Default)]
+struct LocalBindings(Vec<(String, syn::Expr)>);
+
+impl<'ast> syn::visit::Visit<'ast> for LocalBindings {
+    fn visit_local(&mut self, i: &'ast syn::Local) {
+        if let (syn::Pat::Ident(pat), Some(initializer)) = (&i.pat, &i.init) {
+            self.0.push((pat.ident.to_string(), unwrap_outer_try(&initializer.expr).clone()));
+        }
+        syn::visit::visit_local(self, i);
+    }
+}
+
+/// Removes transparent wrapper expressions from generated initializers.
+fn unwrap_outer_try(mut expression: &syn::Expr) -> &syn::Expr {
+    while let syn::Expr::Try(try_expr) = expression {
+        expression = &try_expr.expr;
+    }
+    expression
+}
+
+/// Reports whether an expression invokes the transparent deserialization seed.
+fn is_transparent_seed_call(expression: &syn::Expr, bindings: &[(String, syn::Expr)]) -> bool {
+    let expression = unwrap_outer_try(expression);
+    if let syn::Expr::Call(call) = expression
+        && let syn::Expr::Path(path) = &*call.func
+        && path.qself.is_none()
+    {
+        return path
+            .path
+            .segments
+            .iter()
+            .rev()
+            .take(2)
+            .map(|segment| segment.ident.to_string())
+            .eq(["deserialize".to_string(), "DeserializeSeed".to_string()]);
+    }
+
+    let syn::Expr::Path(path) = expression else {
+        return false;
+    };
+    if path.qself.is_some() || path.path.segments.len() != 1 {
+        return false;
+    }
+
+    bindings
+        .iter()
+        .find(|(name, _)| name == &path.path.segments[0].ident.to_string())
+        .is_some_and(|(_, initializer)| {
+            matches!(
+                unwrap_outer_try(initializer),
+                syn::Expr::Call(call)
+                    if matches!(
+                        &*call.func,
+                        syn::Expr::Path(path)
+                            if path.qself.is_none()
+                                && path.path.segments.iter().rev().take(2).map(|segment| segment.ident.to_string()).eq([
+                                    "deserialize".to_string(),
+                                    "DeserializeSeed".to_string(),
+                                ])
+                    )
+            )
+        })
+}
+
+fn field_uses_transparent_seed(tokens: proc_macro2::TokenStream, field: &str) -> bool {
+    let file: syn::File = syn::parse2(tokens).unwrap();
+    let mut bindings = LocalBindings::default();
+    bindings.visit_file(&file);
+    let mut fields = StructFieldValues::default();
+    fields.visit_file(&file);
+    fields
+        .0
+        .into_iter()
+        .any(|(name, value)| name == field && is_transparent_seed_call(&value, &bindings.0))
 }
 
 fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
@@ -507,30 +624,32 @@ fn expands_transparent_named_structs() {
     assert!(output.contains("DeserializeSeed::deserialize"));
     assert!(output.contains("Default::default()"));
 
-    let defaulted = compact(
-        expand(&parse_quote! {
-            #[serde(transparent)]
-            struct T {
-                inner: Sym,
-                #[serde(default)]
-                tag: u32,
-            }
-        })
-        .unwrap(),
+    let defaulted = expand(&parse_quote! {
+        #[serde(transparent)]
+        struct T {
+            inner: Sym,
+            #[serde(default)]
+            tag: u32,
+        }
+    })
+    .unwrap();
+    assert!(
+        field_uses_default(defaulted, "tag"),
+        "the transparent companion must be constructed from its default"
     );
-    assert!(defaulted.contains("letinner="));
 
-    let phantom = compact(
-        expand(&parse_quote! {
-            #[serde(transparent)]
-            struct T {
-                inner: Sym,
-                marker: ::core::marker::PhantomData<u32>,
-            }
-        })
-        .unwrap(),
+    let phantom = expand(&parse_quote! {
+        #[serde(transparent)]
+        struct T {
+            inner: Sym,
+            marker: ::core::marker::PhantomData<u32>,
+        }
+    })
+    .unwrap();
+    assert!(
+        field_uses_default(phantom, "marker"),
+        "the transparent PhantomData field must be constructed from its default"
     );
-    assert!(phantom.contains("letinner="));
 
     // More than one transparent field is rejected.
     expand(&parse_quote! {
@@ -715,20 +834,18 @@ fn codegen_container_default_binding_is_omitted_when_unneeded() {
 
 #[test]
 fn codegen_transparent_targets_the_non_skipped_field() {
-    let output = compact(
-        expand(&parse_quote! {
-            #[serde(transparent)]
-            struct T {
-                inner: Sym,
-                #[serde(skip)]
-                tag: u32,
-            }
-        })
-        .unwrap(),
-    );
+    let output = expand(&parse_quote! {
+        #[serde(transparent)]
+        struct T {
+            inner: Sym,
+            #[serde(skip)]
+            tag: u32,
+        }
+    })
+    .unwrap();
     assert!(
-        output.contains("letinner="),
-        "transparent must deserialize the non-skipped field: {output}"
+        field_uses_transparent_seed(output, "inner"),
+        "transparent must deserialize the non-skipped field"
     );
 }
 
@@ -780,16 +897,14 @@ fn deserialize_named_honors_rename_all_and_serialize_only_adapter_names() {
 
 #[test]
 fn transparent_named_accepts_non_path_targets() {
-    let output = compact(
-        expand(&parse_quote! {
-            #[serde(transparent)]
-            struct T {
-                inner: &'static Sym,
-            }
-        })
-        .unwrap(),
-    );
-    assert!(output.contains("letinner="));
+    let output = expand(&parse_quote! {
+        #[serde(transparent)]
+        struct T {
+            inner: &'static Sym,
+        }
+    })
+    .unwrap();
+    assert!(field_uses_transparent_seed(output, "inner"));
 }
 
 #[test]

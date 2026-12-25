@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use msvc_spectre_libs_build::plan::{BuildEnvironment, EnvValue, plan};
+use msvc_spectre_libs_build::resolve::{SpectreArch, override_var_name, spectre_lib_dir};
 use msvc_spectre_libs_build::toolchain::Toolchain;
 
 struct FakeToolchain {
@@ -32,6 +33,49 @@ fn environment() -> BuildEnvironment {
         target_lib_dir: EnvValue::Present(String::from(r"C:\spectre")),
         ..BuildEnvironment::default()
     }
+}
+
+#[test]
+fn maps_known_architectures() {
+    assert_eq!(SpectreArch::from_target_arch("x86_64"), Some(SpectreArch::X64));
+    assert_eq!(SpectreArch::from_target_arch("x86"), Some(SpectreArch::X86));
+    assert_eq!(SpectreArch::from_target_arch("aarch64"), Some(SpectreArch::Arm64));
+    assert_eq!(SpectreArch::from_target_arch("arm64ec"), Some(SpectreArch::Arm64));
+    assert_eq!(SpectreArch::from_target_arch("arm"), Some(SpectreArch::Arm));
+}
+
+#[test]
+fn returns_none_for_unknown_architecture() {
+    assert_eq!(SpectreArch::from_target_arch("riscv64"), None);
+    assert_eq!(SpectreArch::from_target_arch(""), None);
+}
+
+#[test]
+fn renders_the_toolchain_directory_name() {
+    assert_eq!(SpectreArch::X64.dir_name(), "x64");
+    assert_eq!(SpectreArch::X86.dir_name(), "x86");
+    assert_eq!(SpectreArch::Arm64.dir_name(), "arm64");
+    assert_eq!(SpectreArch::Arm.dir_name(), "arm");
+    assert_eq!(SpectreArch::Arm64.to_string(), "arm64");
+}
+
+#[test]
+fn builds_spectre_lib_dir_beneath_the_toolchain_root() {
+    let dir = spectre_lib_dir(Path::new("C:/VC/Tools/MSVC/14.40"), SpectreArch::Arm64);
+    assert!(dir.ends_with("lib/spectre/arm64"));
+    assert!(dir.starts_with("C:/VC/Tools/MSVC/14.40"));
+}
+
+#[test]
+fn builds_target_specific_override_name() {
+    assert_eq!(
+        override_var_name("x86_64-pc-windows-msvc"),
+        "MSVC_SPECTRE_LIB_DIR_x86_64_pc_windows_msvc"
+    );
+    assert_eq!(
+        override_var_name("aarch64-pc-windows-msvc"),
+        "MSVC_SPECTRE_LIB_DIR_aarch64_pc_windows_msvc"
+    );
 }
 
 #[test]

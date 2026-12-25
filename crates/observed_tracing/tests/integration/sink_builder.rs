@@ -25,8 +25,23 @@ use performables::arc::Arc;
 use performables::sync::mutex::Mutex;
 use tick::SimpleClock;
 use tracing::{Level, event, subscriber};
+use tracing_subscriber::layer::SubscriberExt as _;
 
 use crate::support::with_sdk_processors;
+
+#[test]
+fn bridge_builder_debug_identifies_type() {
+    let bridge = EnrichedTracingBridge::new(&Sink::noop());
+
+    assert!(format!("{bridge:?}").contains("EnrichedTracingBridge"));
+}
+
+#[test]
+fn bridge_layer_debug_identifies_type() {
+    let layer = EnrichedTracingBridge::new(&Sink::noop()).build::<tracing_subscriber::Registry>();
+
+    assert!(format!("{layer:?}").contains("EnrichedTracingBridgeLayer"));
+}
 
 #[test]
 fn tracing_bridge_preserves_event_names_for_processors() {
@@ -93,6 +108,59 @@ fn tracing_bridge_reports_emitting_crate_for_custom_targets() {
 
     // The source crate is the integration target selected by Cargo.
     assert_eq!(*crates.lock(), [Some(env!("CARGO_CRATE_NAME").to_owned())]);
+}
+
+#[test]
+fn tracing_event_carries_source_location() {
+    type CapturedLocation = (Option<String>, Option<String>, Option<u32>);
+
+    struct CapturingProcessor {
+        captured: Arc<Mutex<Option<CapturedLocation>>>,
+    }
+
+    impl EventProcessor for CapturingProcessor {
+        fn is_interested(&self, _description: &EventDescription) -> bool {
+            true
+        }
+
+        fn process(&self, event: &EventView<'_>) {
+            assert!(!event.name().is_empty());
+            *self.captured.lock() = Some((
+                event.source_crate().map(std::borrow::Cow::into_owned),
+                event.source_file().map(std::borrow::Cow::into_owned),
+                event.source_line(),
+            ));
+        }
+
+        fn flush(&self) -> Result<(), FlushError> {
+            Ok(())
+        }
+    }
+
+    let captured = Arc::new(Mutex::<_>::new(None));
+    let processor = StdArc::new(CapturingProcessor {
+        captured: Arc::clone(&captured),
+    });
+    let sink = Sink::builder(SinkId::new("tracing-bridge-source-location"))
+        .processors(vec![processor])
+        .clock(SimpleClock::new_frozen())
+        .build();
+    let subscriber = tracing_subscriber::registry().with(EnrichedTracingBridge::new(&sink).build());
+    let expected_crate = env!("CARGO_CRATE_NAME");
+    let expected_file = file!();
+    let mut expected_line = 0;
+
+    subscriber::with_default(subscriber, || {
+        expected_line = line!() + 1;
+        tracing::info!("hello from tracing");
+    });
+
+    let captured = captured.lock();
+    let (source_crate, source_file, source_line) = captured.as_ref().expect("event was processed");
+
+    assert_eq!(source_crate.as_deref(), Some(expected_crate));
+    assert_eq!(source_file.as_deref(), Some(expected_file));
+    assert_eq!(*source_line, Some(expected_line));
 }
 
 #[test]

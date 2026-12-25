@@ -3,6 +3,8 @@
 
 //! Public Brotli format contracts.
 
+use bytesbuf::mem::GlobalPool;
+use compressors::Resources;
 use compressors::brotli::{Quality, WindowSize};
 use compressors::format::Format;
 
@@ -40,4 +42,13 @@ fn every_valid_window_exponent_is_representable() {
 
     let error = WindowSize::try_from(WindowSize::MAX.get() + 1).unwrap_err();
     assert!(error.is_invalid_configuration(), "got {error}");
+}
+
+#[test]
+fn brotli_rejects_corrupt_stream() {
+    let resources = Resources::new(GlobalPool::new());
+    let error = compressors::format::decompress(Format::Brotli, [255; 16].as_slice(), &resources).unwrap_err();
+
+    assert!(error.is_corrupt_data());
+    assert_eq!(error.to_string(), "the compressed data is not a valid brotli stream");
 }

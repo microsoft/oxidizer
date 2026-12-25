@@ -8,6 +8,10 @@ use quote::quote;
 use testing::render_expansion;
 use thread_aware_macros_impl::derive_thread_aware;
 
+// Expansion snapshots intentionally depend on generated implementation details to provide
+// broad coverage at a practical test cost. Generated identifiers and formatting are not
+// public API guarantees.
+
 fn expand(input: proc_macro2::TokenStream) -> String {
     // Use the canonical ::thread_aware root in test snapshots.
     let root: syn::Path = syn::parse_quote!(::thread_aware);

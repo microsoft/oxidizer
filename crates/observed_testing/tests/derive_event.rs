@@ -16,6 +16,7 @@ use std::ops::ControlFlow;
 use observed::metadata::{FieldDescriptor, InstrumentKind};
 use observed::processing::FieldVisitorFn;
 use observed::{Event, Severity, Value, VisitFields, event};
+use observed_testing::events::ProbeEvent;
 use observed_testing::types::{PiiString, PublicString};
 use observed_testing::{ExpectedEventDescription, MicrosoftEnterpriseDataTaxonomy, passthrough_redaction_engine};
 
@@ -82,6 +83,15 @@ fn sort_and_compare(actual: &[CollectedField], expected: &[ExpectedField]) {
         );
         assert_eq!(a.value, e.value, "value mismatch for field `{}`", e.field_name);
     }
+}
+
+#[test]
+fn probe_event_exposes_type_id() {
+    // Compile-time derived events carry their concrete type identity.
+    assert_eq!(
+        <ProbeEvent as Event>::DESCRIPTION.type_id(),
+        Some(std::any::TypeId::of::<ProbeEvent>()),
+    );
 }
 
 #[test]

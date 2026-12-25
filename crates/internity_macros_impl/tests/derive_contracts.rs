@@ -8,7 +8,116 @@ use std::ops::Range;
 use internity_macros_impl::{derive_deserialize_in, derive_serialize_in};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
+use syn::visit::Visit as _;
 use syn::{ItemMacro, LitStr, parse_quote, parse2};
+
+/// Collects called paths without depending on the spelling of generated local variables.
+#[derive(Default)]
+struct CallPaths(Vec<Vec<String>>);
+
+impl<'ast> syn::visit::Visit<'ast> for CallPaths {
+    fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*i.func
+            && path.qself.is_none()
+        {
+            self.0
+                .push(path.path.segments.iter().map(|segment| segment.ident.to_string()).collect());
+        }
+        syn::visit::visit_expr_call(self, i);
+    }
+}
+
+/// Records bindings and constructor arguments within one generated method.
+#[derive(Default)]
+struct ConstructorValues {
+    bindings: Vec<(String, syn::Expr)>,
+    example_arguments: Vec<syn::Expr>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for ConstructorValues {
+    fn visit_local(&mut self, i: &'ast syn::Local) {
+        if let (syn::Pat::Ident(pattern), Some(initializer)) = (&i.pat, &i.init) {
+            self.bindings.push((pattern.ident.to_string(), (*initializer.expr).clone()));
+        }
+        syn::visit::visit_local(self, i);
+    }
+
+    fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*i.func
+            && path.qself.is_none()
+            && path.path.segments.len() == 1
+            && path.path.segments[0].ident == "Example"
+            && let Some(argument) = i.args.first()
+        {
+            self.example_arguments.push(argument.clone());
+        }
+        syn::visit::visit_expr_call(self, i);
+    }
+}
+
+/// Finds defaulted first fields in `Example` constructors at any generated nesting depth.
+#[derive(Default)]
+struct VisitSeqConstructors {
+    first_field_is_defaulted: bool,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for VisitSeqConstructors {
+    fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        if i.sig.ident == "visit_seq" {
+            let mut values = ConstructorValues::default();
+            values.visit_block(&i.block);
+            self.first_field_is_defaulted |= values
+                .example_arguments
+                .iter()
+                .any(|argument| is_default_call(argument, &values.bindings));
+        }
+        syn::visit::visit_impl_item_fn(self, i);
+    }
+}
+
+/// Reports whether an expression or its local binding calls a path ending in `Default::default`.
+fn is_default_call(expression: &syn::Expr, bindings: &[(String, syn::Expr)]) -> bool {
+    fn call_ends_in_default(expression: &syn::Expr) -> bool {
+        let syn::Expr::Call(call) = expression else {
+            return false;
+        };
+        let syn::Expr::Path(path) = &*call.func else {
+            return false;
+        };
+        path.qself.is_none()
+            && path
+                .path
+                .segments
+                .iter()
+                .rev()
+                .take(2)
+                .map(|segment| segment.ident.to_string())
+                .eq(["default".to_string(), "Default".to_string()])
+    }
+
+    if call_ends_in_default(expression) {
+        return true;
+    }
+
+    let syn::Expr::Path(path) = expression else {
+        return false;
+    };
+    if path.qself.is_some() || path.path.segments.len() != 1 {
+        return false;
+    }
+
+    bindings
+        .iter()
+        .find(|(name, _)| name == &path.path.segments[0].ident.to_string())
+        .is_some_and(|(_, initializer)| call_ends_in_default(initializer))
+}
+
+/// Checks the first `Example` argument in the generated `visit_seq` method.
+fn visit_seq_constructs_first_field_from_default(file: &syn::File) -> bool {
+    let mut visitor = VisitSeqConstructors::default();
+    visitor.visit_file(file);
+    visitor.first_field_is_defaulted
+}
 
 /// A macro-owned diagnostic and the source range that it marks.
 #[derive(Debug, Eq, PartialEq)]
@@ -351,7 +460,13 @@ fn tuple_skip_default_and_newtype_shape() {
     let input = quote!(
         struct Example(#[serde(skip)] u32, u32);
     );
-    let deserialize = derive_deserialize_in(input.clone(), &root).to_string();
+    let deserialize_output = derive_deserialize_in(input.clone(), &root);
+    let parsed: syn::File = parse2(deserialize_output.clone()).unwrap();
+    assert!(
+        visit_seq_constructs_first_field_from_default(&parsed),
+        "the skipped tuple field must use its default constructor"
+    );
+    let deserialize = deserialize_output.to_string();
     let serialize = derive_serialize_in(input, &root).to_string();
     assert!(!deserialize.contains("visit_newtype_struct"));
     assert!(serialize.contains("serialize_tuple_struct"));
@@ -366,7 +481,6 @@ fn tuple_skip_default_and_newtype_shape() {
     assert!(skipped.contains("serialize_tuple_struct"));
     assert!(!skipped.contains("serialize_newtype_struct"));
     assert!(deserialize.contains(&quote!(invalid_length(0, &self)).to_string()));
-    assert!(deserialize.contains(&quote!(let __value0 = ::core::default::Default::default()).to_string()));
     let output = derive_deserialize_in(
         quote!(
             struct Example(#[serde(skip)] u32, #[serde(default)] u32, u32);
@@ -396,10 +510,19 @@ fn custom_seed_and_conflicting_modes() {
             }
         ),
         &root,
-    )
-    .to_string();
-    assert!(output.contains("custom (__d)"));
-    assert!(!output.contains("DeserializeInSeed :: < u32"));
+    );
+    let parsed: syn::File = parse2(output).unwrap();
+    let mut calls = CallPaths::default();
+    calls.visit_file(&parsed);
+    assert_eq!(
+        calls.0.iter().filter(|path| path.ends_with(&["custom".into()])).count(),
+        1,
+        "the custom deserializer must be invoked once"
+    );
+    assert!(
+        !calls.0.iter().any(|path| path.iter().any(|segment| segment == "DeserializeInSeed")),
+        "the custom deserializer must replace the default seed"
+    );
     for input in [
         quote!(
             struct Example {
