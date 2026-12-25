@@ -14,7 +14,7 @@ pub(crate) fn lanes(length: usize) -> impl Iterator<Item = usize> {
 }
 
 pub(crate) const fn reduce_miri_probes() -> bool {
-    cfg!(miri)
+    cfg!(all(miri, not(anvil_miri_exhaustive)))
 }
 
 /// Selects every lane in full mode and representative SIMD transitions in reduced mode.
