@@ -1039,6 +1039,46 @@ fn rio_single_rx_slot_read_exactly_larger_than_pool_does_not_deadlock() {
 
 #[cfg(windows)]
 #[test]
+fn rio_concurrent_reader_single_rx_slot_read_exactly_larger_than_pool_does_not_deadlock() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            configure(&cx, IoConfig::new().net(NetBackend::Rio).rx_slab_pool(65536, 1)).unwrap();
+
+            let mut listener = TcpListener::bind(&cx, localhost_any()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let payload: Vec<u8> = (0..(65536 + 1024)).map(|i| u8::try_from((i * 29) % 251).unwrap()).collect();
+            let expected = payload.clone();
+
+            let server = cx.scheduler().spawn(move |_| async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                s.write(BytesBuf::from_slice(&payload).into_view()).await.unwrap();
+                s.write(BytesView::from_static(b"concurrent-tail")).await.unwrap();
+                s.shutdown().await.unwrap();
+            });
+
+            let client = TcpStream::connect(&cx, addr).await.unwrap();
+            let (mut reader, _writer) = client.into_concurrent_reader(1);
+
+            // `read_exactly(slot_size + 1024)` retains the sole 64 KiB RX slot in its
+            // accumulating buffer; `RioConcurrentReader` must stage subsequent receives through
+            // `private_rx_staging_pool` and copy out instead of self-deadlocking.
+            let got = reader.read_exactly(expected.len()).await.unwrap();
+            assert_eq!(got.to_vec(), expected);
+
+            // While `got` still retains the sole RX slot, further reads must keep making progress.
+            let tail = reader.read_exactly(b"concurrent-tail".len()).await.unwrap();
+            assert_eq!(tail.to_vec(), b"concurrent-tail");
+            drop(got);
+            drop(tail);
+            server.await.unwrap();
+        })
+        .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
 fn rio_single_tx_slot_handles_large_unregistered_write() {
     let runtime = Runtime::builder().build().unwrap();
     runtime

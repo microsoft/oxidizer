@@ -362,6 +362,15 @@ fn zero_alloc_invariants_and_boundary_operations() {
     let aligned_slice = abuf.first_unfilled_slice();
     assert!(aligned_slice.len() >= 16);
     assert_eq!(aligned_slice.as_ptr().addr() % 64, 0);
+    // Test an even unaligned offset from a 128-byte-aligned base (bits 0 and 6 both 0) so
+    // higher alignment bits in `(addr & (align - 1)) == 0` are exercised deterministically.
+    let mut even_unaligned = BytesBuf::with_capacity_aligned(128, 128);
+    even_unaligned.put_slice(b"xy"); // addr % 128 == 2
+    assert_eq!(even_unaligned.first_unfilled_slice().as_ptr().addr() % 128, 2);
+    even_unaligned.reserve_aligned(16, 64);
+    let even_slice = even_unaligned.first_unfilled_slice();
+    assert!(even_slice.len() >= 16);
+    assert_eq!(even_slice.as_ptr().addr() % 64, 0);
     // Re-calling with a strictly larger `min_bytes` forces a new block even though already 64-byte aligned.
     let big_need = aligned_slice.len() + 64;
     abuf.reserve_aligned(big_need, 64);

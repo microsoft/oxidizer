@@ -208,9 +208,10 @@ pub(crate) struct RioEngine {
     /// is guaranteed deadlock-free even if user code holds 100% of `tx_pool`.
     private_staging_pool: RecvPool,
     /// Private kernel-only RX staging pool never exposed to caller `BytesBuf`/`BytesView`s.
-    /// Slots are held strictly for in-flight fallback `RIOReceive`s in `read_at_most_into`
-    /// and copied into the caller's destination buffer before returning, so `read_exactly`
-    /// and `read_at_most_into` cannot self-deadlock when the caller holds 100% of `rx_pool`.
+    /// Slots are held strictly for in-flight fallback `RIOReceive`s (`read_at_most_into`,
+    /// `read_any_impl`, and `RioConcurrentReader::read_next`) and copied into a caller-owned
+    /// buffer before returning, so accumulating reads such as `ReadExt::read_exactly` cannot
+    /// self-deadlock when the caller holds 100% of `rx_pool`.
     private_rx_staging_pool: RecvPool,
     pub(crate) registry: Arc<SlabRegistry<RIO_BUFFERID>>,
     register_lock: Mutex<()>,
@@ -417,31 +418,122 @@ impl RioEngine {
     }
 
     #[inline]
-    pub(crate) fn try_acquire_rx_staging_buf(&self, recv_pool: &RecvPool) -> Option<BytesBuf> {
-        recv_pool
-            .try_acquire_buf()
-            .or_else(|| self.private_rx_staging_pool.try_acquire_buf())
+    pub(crate) fn try_acquire_rx_staging_buf_with_origin(&self, recv_pool: &RecvPool) -> Option<(BytesBuf, bool)> {
+        if let Some(buf) = recv_pool.try_acquire_buf() {
+            return Some((buf, false));
+        }
+        self.private_rx_staging_pool.try_acquire_buf().map(|buf| (buf, true))
     }
 
-    pub(crate) async fn acquire_rx_staging_buf_async(&self, recv_pool: &RecvPool) -> BytesBuf {
-        if let Some(buf) = self.try_acquire_rx_staging_buf(recv_pool) {
-            return buf;
+    pub(crate) async fn acquire_rx_staging_buf_with_origin_async(&self, recv_pool: &RecvPool) -> (BytesBuf, bool) {
+        if let Some(item) = self.try_acquire_rx_staging_buf_with_origin(recv_pool) {
+            return item;
         }
         // Wake as soon as either `recv_pool` or the kernel-only `private_rx_staging_pool`
         // frees a slot; because `private_rx_staging_pool` is never exposed to callers,
         // user-held `rx_pool` slots (e.g. inside `ReadExt::read_exactly`) cannot self-deadlock.
         std::future::poll_fn(|cx| {
-            if let Some(buf) = self.try_acquire_rx_staging_buf(recv_pool) {
-                return std::task::Poll::Ready(buf);
+            if let Some(item) = self.try_acquire_rx_staging_buf_with_origin(recv_pool) {
+                return std::task::Poll::Ready(item);
             }
             recv_pool.pool().register_waiter(cx.waker());
             self.private_rx_staging_pool.pool().register_waiter(cx.waker());
-            if let Some(buf) = self.try_acquire_rx_staging_buf(recv_pool) {
-                return std::task::Poll::Ready(buf);
+            if let Some(item) = self.try_acquire_rx_staging_buf_with_origin(recv_pool) {
+                return std::task::Poll::Ready(item);
             }
             std::task::Poll::Pending
         })
         .await
+    }
+
+    pub(crate) async fn acquire_rx_staging_buf_async(&self, recv_pool: &RecvPool) -> BytesBuf {
+        self.acquire_rx_staging_buf_with_origin_async(recv_pool).await.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_stub_for_test(fns: RioFnTable, slot_size: usize, rx_slots: usize, rx_staging_slots: usize) -> io::Result<Arc<Self>> {
+        let rx_pool = PinnedSlabPool::new(slot_size, rx_slots)?;
+        let tx_pool = PinnedSlabPool::new(slot_size, 1)?;
+        let staging_slab = PinnedSlabPool::new(slot_size, 1)?;
+        let rx_staging_slab = PinnedSlabPool::new(slot_size, rx_staging_slots)?;
+        let rx_buf_id: RIO_BUFFERID = 1;
+        let tx_buf_id: RIO_BUFFERID = 2;
+        let staging_buf_id: RIO_BUFFERID = 3;
+        let rx_staging_buf_id: RIO_BUFFERID = 4;
+
+        let registry = Arc::new(SlabRegistry::<RIO_BUFFERID>::new());
+        let _ = registry.register_pool(&rx_pool, rx_buf_id);
+        let _ = registry.register_pool(&tx_pool, tx_buf_id);
+        let _ = registry.register_pool(&staging_slab, staging_buf_id);
+        let _ = registry.register_pool(&rx_staging_slab, rx_staging_buf_id);
+
+        let rx_base = rx_pool.base().as_ptr().addr();
+        let rx_end = rx_base + rx_pool.region().len();
+        let tx_base = tx_pool.base().as_ptr().addr();
+        let tx_end = tx_base + tx_pool.region().len();
+        let staging_base = staging_slab.base().as_ptr().addr();
+        let staging_end = staging_base + staging_slab.region().len();
+        let rx_staging_base = rx_staging_slab.base().as_ptr().addr();
+        let rx_staging_end = rx_staging_base + rx_staging_slab.region().len();
+        // SAFETY: `OVERLAPPED` is valid when zeroed; stub engine never arms IOCP notifications.
+        let notify_overlapped = Box::pin(unsafe { std::mem::zeroed::<OVERLAPPED>() });
+        let recv_pool = RecvPool::new(rx_pool.clone());
+        let tx_staging_pool = RecvPool::new(tx_pool.clone());
+        let private_staging_pool = RecvPool::new(staging_slab);
+        let private_rx_staging_pool = RecvPool::new(rx_staging_slab);
+
+        Ok(Arc::new(Self {
+            fns,
+            cq_lock: Mutex::new(CqState {
+                cq: RIO_INVALID_CQ,
+                _notify_overlapped: PinnedOverlapped(notify_overlapped),
+            }),
+            notify_armed: AtomicBool::new(false),
+            submit_state: Arc::new(AtomicUsize::new(0)),
+            rx_pool,
+            tx_pool,
+            rx_base,
+            rx_end,
+            rx_buf_id,
+            tx_base,
+            tx_end,
+            tx_buf_id,
+            staging_base,
+            staging_end,
+            staging_buf_id,
+            rx_staging_base,
+            rx_staging_end,
+            rx_staging_buf_id,
+            recv_pool,
+            tx_staging_pool,
+            private_staging_pool,
+            private_rx_staging_pool,
+            registry,
+            register_lock: Mutex::new(()),
+            stats: RioStatsAtomic::default(),
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn private_rx_staging_pool(&self) -> &RecvPool {
+        &self.private_rx_staging_pool
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_rx_buf_ids(&self) -> (RIO_BUFFERID, RIO_BUFFERID) {
+        (self.rx_buf_id, self.rx_staging_buf_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_rx_region_ptr(&self, buf_id: RIO_BUFFERID, offset: usize) -> *mut u8 {
+        if buf_id == self.rx_buf_id {
+            // SAFETY: Test offset stays within `self.rx_pool`'s committed region.
+            unsafe { self.rx_pool.base().as_ptr().add(offset) }
+        } else {
+            assert_eq!(buf_id, self.rx_staging_buf_id);
+            // SAFETY: Test offset stays within `self.private_rx_staging_pool`'s committed region.
+            unsafe { self.private_rx_staging_pool.pool().base().as_ptr().add(offset) }
+        }
     }
 
     /// Direct O(1) `RIO_BUF` construction for a freshly popped slot from either

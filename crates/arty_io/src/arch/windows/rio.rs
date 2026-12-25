@@ -50,7 +50,7 @@ struct RioSocketInner {
     rq: Mutex<RIO_RQ>,
     rio: Arc<RioEngine>,
     recv_pool: crate::slab::RecvPool,
-    _context: ContextHandle<WindowsIoContext>,
+    _context: Option<ContextHandle<WindowsIoContext>>,
 }
 
 // SAFETY: `RIO_RQ` is synchronized under `Mutex`; `RioEngine` is `Send + Sync`.
@@ -68,9 +68,11 @@ impl std::fmt::Debug for RioSocketInner {
 
 impl Drop for RioSocketInner {
     fn drop(&mut self) {
-        // SAFETY: Owned Winsock RIO socket closed once on final handle drop.
-        unsafe {
-            closesocket(self.socket);
+        if self.socket != !0usize {
+            // SAFETY: Owned Winsock RIO socket closed once on final handle drop.
+            unsafe {
+                closesocket(self.socket);
+            }
         }
     }
 }
@@ -253,7 +255,7 @@ impl RioTcpListener {
                     rq: Mutex::new(rq),
                     rio: Arc::clone(&self.rio),
                     recv_pool: self.recv_pool.clone(),
-                    _context: self.context.clone(),
+                    _context: Some(self.context.clone()),
                 }),
             },
             peer,
@@ -345,7 +347,7 @@ impl RioTcpStream {
                 rq: Mutex::new(rq),
                 rio,
                 recv_pool,
-                _context: context,
+                _context: Some(context),
             }),
         })
     }
@@ -472,10 +474,32 @@ impl Drop for QueuedRioOp {
     }
 }
 
+/// Copies initialized bytes out of a kernel-only `private_rx_staging_pool` slot into an
+/// owned `Global` [`BytesBuf`] and drops the staging slot immediately so callers can never
+/// retain or exhaust kernel-private staging capacity.
+fn copy_out_private_staging(buf: BytesBuf) -> BytesBuf {
+    let view = buf.into_view();
+    let mut owned = BytesBuf::with_capacity(view.len());
+    for s in view.slices() {
+        owned.put_slice(s);
+    }
+    drop(view);
+    owned
+}
+
+struct PendingRioRecv {
+    buf: BytesBuf,
+    op: QueuedRioOp,
+    /// When `true`, `buf` came from `RioEngine::private_rx_staging_pool` (kernel-only) and
+    /// must be copied out to an owned `Global` buffer on completion so the staging slot is
+    /// never exposed to callers.
+    private_staging: bool,
+}
+
 pub(crate) struct RioConcurrentReader {
     inner: Arc<RioSocketInner>,
     target_in_flight: usize,
-    pending: VecDeque<(BytesBuf, QueuedRioOp)>,
+    pending: VecDeque<PendingRioRecv>,
     eof: bool,
 }
 
@@ -562,7 +586,11 @@ impl RioConcurrentReader {
                 break;
             }
             submitted_count += 1;
-            self.pending.push_back((buf, QueuedRioOp(Some(op))));
+            self.pending.push_back(PendingRioRecv {
+                buf,
+                op: QueuedRioOp(Some(op)),
+                private_staging: false,
+            });
         }
         // Recycle any remaining prepared ops after an early submission error.
         for (_, (_, _, op)) in iter {
@@ -592,10 +620,12 @@ impl RioConcurrentReader {
         }
         self.refill()?;
         if self.pending.is_empty() {
-            // All RX slots were temporarily held by downstream consumers; await a slot release
-            // instead of failing the stream with transient `WouldBlock`, then enqueue the
-            // posted receive so canceling this future never discards in-flight stream bytes.
-            let mut buf = self.inner.recv_pool.acquire_buf_async().await;
+            // All RX slots were temporarily held by downstream consumers (for example
+            // `ReadExt::read_exactly(slot_size + 1)` on a 1-slot RX pool). Fall back to
+            // kernel-private RX staging (preferring `recv_pool` if a slot just became free)
+            // and enqueue the posted receive so canceling this future never discards
+            // in-flight stream bytes.
+            let (mut buf, private_staging) = self.inner.rio.acquire_rx_staging_buf_with_origin_async(&self.inner.recv_pool).await;
             let (ptr, cap) = {
                 let unfilled = buf.first_unfilled_slice();
                 (unfilled.as_ptr().cast::<u8>(), unfilled.len())
@@ -625,18 +655,24 @@ impl RioConcurrentReader {
                 self.inner.rio.end_op();
                 return Err(err);
             }
-            self.pending.push_back((buf, QueuedRioOp(Some(op))));
+            self.pending.push_back(PendingRioRecv {
+                buf,
+                op: QueuedRioOp(Some(op)),
+                private_staging,
+            });
         }
         // Poll the front entry IN PLACE so canceling or dropping this future leaves the
         // in-flight `RIOReceive` and its buffer intact at the head of `self.pending`.
         let res = std::future::poll_fn(|cx| {
             let front = self.pending.front_mut().expect("pending ensured non-empty above");
-            super::poll_rio_op_slot(&mut front.1.0, &self.inner.rio, cx)
+            super::poll_rio_op_slot(&mut front.op.0, &self.inner.rio, cx)
         })
         .await;
         // Remove the front entry immediately after completion (Ok or Err) so a consumed
         // operation is never polled again.
-        let (mut buf, _) = self.pending.pop_front().expect("front checked Some above");
+        let PendingRioRecv {
+            mut buf, private_staging, ..
+        } = self.pending.pop_front().expect("front checked Some above");
         let n = res? as usize;
         if n == 0 {
             self.eof = true;
@@ -646,6 +682,10 @@ impl RioConcurrentReader {
         // SAFETY: Kernel initialized `n` bytes in `buf`.
         unsafe {
             buf.advance(n);
+        }
+        if private_staging {
+            // Release the kernel-private staging slot immediately before returning or refilling.
+            buf = copy_out_private_staging(buf);
         }
         let _ = self.refill();
         Ok(buf)
@@ -755,12 +795,15 @@ async fn read_more_impl<A: Allocator + Clone + Send + 'static>(
 }
 
 async fn read_any_impl(inner: &RioSocketInner) -> io::Result<BytesBuf> {
-    let mut buf = inner.recv_pool.acquire_buf_async().await;
+    let (mut buf, private_staging) = inner.rio.acquire_rx_staging_buf_with_origin_async(&inner.recv_pool).await;
     let cap = buf.remaining_capacity();
     let n = submit_rio_recv_exclusive_slot(inner, &mut buf, cap)?.await? as usize;
     // SAFETY: Kernel initialized `n` bytes in `buf`.
     unsafe {
         buf.advance(n);
+    }
+    if private_staging {
+        buf = copy_out_private_staging(buf);
     }
     Ok(buf)
 }
@@ -1354,5 +1397,226 @@ impl RioUdpSocket {
         }
         let n = RioBorrowOpFuture::new(op, &self.rio).await? as usize;
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future as _;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    use windows_sys::Win32::Networking::WinSock::RIO_EXTENSION_FUNCTION_TABLE;
+
+    use super::*;
+    use crate::arch::windows::RioFnTable;
+
+    struct StubRecvCall {
+        buf: RIO_BUF,
+        op: NonNull<RioOpState>,
+    }
+
+    // SAFETY: `StubRecvCall` is only accessed under `STUB_RECV_QUEUE`'s mutex in synchronized tests.
+    unsafe impl Send for StubRecvCall {}
+
+    static STUB_TEST_LOCK: Mutex<()> = Mutex::new(());
+    static STUB_RECV_QUEUE: Mutex<VecDeque<StubRecvCall>> = Mutex::new(VecDeque::new());
+
+    unsafe extern "system" fn stub_rio_receive(
+        _socket_queue: RIO_RQ,
+        data: *const RIO_BUF,
+        data_buffer_count: u32,
+        _flags: u32,
+        request_context: *const c_void,
+    ) -> i32 {
+        if data_buffer_count == 0 || data.is_null() || request_context.is_null() {
+            return 1;
+        }
+        // SAFETY: Caller passed a valid `&raw const rio_buf`.
+        let buf = unsafe { *data };
+        let op = NonNull::new(request_context.cast_mut().cast::<RioOpState>()).unwrap();
+        STUB_RECV_QUEUE.lock().push_back(StubRecvCall { buf, op });
+        1
+    }
+
+    fn make_stub_fn_table() -> RioFnTable {
+        // SAFETY: `RIO_EXTENSION_FUNCTION_TABLE` is a plain C struct of integers/Option fn pointers.
+        let mut table: RIO_EXTENSION_FUNCTION_TABLE = unsafe { std::mem::zeroed() };
+        table.RIOReceive = Some(stub_rio_receive);
+        RioFnTable(table)
+    }
+
+    fn complete_next_recv(rio: &RioEngine, payload: &[u8]) -> RIO_BUFFERID {
+        let call = STUB_RECV_QUEUE.lock().pop_front().unwrap();
+        assert!(payload.len() <= call.buf.Length as usize);
+        let dst = rio.test_rx_region_ptr(call.buf.BufferId, call.buf.Offset as usize);
+        // SAFETY: `dst` points into the exclusively owned registered slot pinned by `call.op`.
+        unsafe {
+            ptr::copy_nonoverlapping(payload.as_ptr(), dst, payload.len());
+        }
+        // SAFETY: Kernel ref keeps `call.op` valid through `complete`.
+        let op_ref = unsafe { &*call.op.as_ptr() };
+        op_ref.complete(Ok(u32::try_from(payload.len()).unwrap()));
+        // SAFETY: Releasing kernel ref on completion.
+        unsafe {
+            RioOpState::release(call.op);
+        }
+        rio.end_op();
+        call.buf.BufferId
+    }
+
+    #[test]
+    fn rio_concurrent_reader_single_rx_slot_fallback_copies_out_and_preserves_cancellation() {
+        let _guard = STUB_TEST_LOCK.lock();
+        STUB_RECV_QUEUE.lock().clear();
+
+        let slot_size = 4096;
+        let rio = RioEngine::new_stub_for_test(make_stub_fn_table(), slot_size, 1, 1).unwrap();
+        let (rx_buf_id, rx_staging_buf_id) = rio.test_rx_buf_ids();
+        let inner = Arc::new(RioSocketInner {
+            socket: !0usize,
+            rq: Mutex::new(0),
+            rio: Arc::clone(&rio),
+            recv_pool: rio.recv_pool.clone(),
+            _context: None,
+        });
+        let mut reader = RioConcurrentReader {
+            inner,
+            target_in_flight: 1,
+            pending: VecDeque::new(),
+            eof: false,
+        };
+        let mut tcx = Context::from_waker(Waker::noop());
+
+        // 1) First receive claims the sole shared RX slot (`rx_buf_id`) and caller retains it
+        //    (matching `ReadExt::read_exactly(slot_size + 1)` holding chunk 1 in its accumulator).
+        let chunk1 = vec![0xA5_u8; slot_size];
+        let held1 = {
+            let mut fut = pin!(reader.read_next());
+            assert!(matches!(fut.as_mut().poll(&mut tcx), Poll::Pending));
+            assert_eq!(STUB_RECV_QUEUE.lock().len(), 1);
+            assert_eq!(complete_next_recv(&rio, &chunk1), rx_buf_id);
+            match fut.as_mut().poll(&mut tcx) {
+                Poll::Ready(Ok(buf)) => buf,
+                other => panic!("expected Ready(Ok), got {other:?}"),
+            }
+        };
+        assert_eq!(held1.len(), slot_size);
+        assert!(rio.recv_pool.try_acquire_buf().is_none(), "caller retains the sole RX slot");
+        assert!(reader.pending.is_empty());
+
+        // 2) Second receive while the sole RX slot is retained must fall back to the kernel-only
+        //    `private_rx_staging_pool` (`rx_staging_buf_id`). Poll once (`Pending`) and drop
+        //    (cancel) the future to verify cancellation keeps the staged receive queued intact.
+        {
+            let mut canceled_fut = pin!(reader.read_next());
+            assert!(matches!(canceled_fut.as_mut().poll(&mut tcx), Poll::Pending));
+        }
+        assert_eq!(reader.pending.len(), 1, "canceled fallback receive must remain queued");
+        assert_eq!(STUB_RECV_QUEUE.lock().len(), 1);
+        assert!(
+            rio.private_rx_staging_pool().try_acquire_buf().is_none(),
+            "private staging slot is held strictly by the in-flight RIOReceive"
+        );
+
+        // 3) Complete the preserved receive and call `read_next()` again: it must NOT post a
+        //    second receive, must return the exact bytes in a copied Global buffer, and must
+        //    immediately release the `private_rx_staging_pool` slot while `held1` and `held2`
+        //    remain alive.
+        let chunk2 = b"second-chunk-past-slot-size";
+        assert_eq!(complete_next_recv(&rio, chunk2), rx_staging_buf_id);
+        let held2 = {
+            let mut fut = pin!(reader.read_next());
+            match fut.as_mut().poll(&mut tcx) {
+                Poll::Ready(Ok(buf)) => buf,
+                other => panic!("expected Ready(Ok), got {other:?}"),
+            }
+        };
+        assert_eq!(held2.peek().to_vec(), chunk2);
+        assert!(STUB_RECV_QUEUE.lock().is_empty());
+        assert!(
+            rio.private_rx_staging_pool().try_acquire_buf().is_some(),
+            "private RX staging slot must be released immediately after copying out"
+        );
+        assert!(rio.recv_pool.try_acquire_buf().is_none(), "`held1` still owns the sole RX slot");
+
+        // 4) A third receive while both `held1` and `held2` are still retained reuses the
+        //    released `private_rx_staging_pool` slot without deadlocking.
+        let chunk3 = b"third-chunk-reuses-staging";
+        let held3 = {
+            let mut fut = pin!(reader.read_next());
+            assert!(matches!(fut.as_mut().poll(&mut tcx), Poll::Pending));
+            assert_eq!(complete_next_recv(&rio, chunk3), rx_staging_buf_id);
+            match fut.as_mut().poll(&mut tcx) {
+                Poll::Ready(Ok(buf)) => buf,
+                other => panic!("expected Ready(Ok), got {other:?}"),
+            }
+        };
+        assert_eq!(held3.peek().to_vec(), chunk3);
+        assert!(rio.private_rx_staging_pool().try_acquire_buf().is_some());
+
+        // 5) Releasing `held1` returns subsequent receives to the zero-copy `rx_pool` path.
+        drop(held1);
+        drop(held2);
+        drop(held3);
+        let chunk4 = b"back-to-rx-pool";
+        let got4 = {
+            let mut fut = pin!(reader.read_next());
+            assert!(matches!(fut.as_mut().poll(&mut tcx), Poll::Pending));
+            assert_eq!(complete_next_recv(&rio, chunk4), rx_buf_id);
+            match fut.as_mut().poll(&mut tcx) {
+                Poll::Ready(Ok(buf)) => buf,
+                other => panic!("expected Ready(Ok), got {other:?}"),
+            }
+        };
+        assert_eq!(got4.peek().to_vec(), chunk4);
+        drop(got4);
+        // Drain any queued receive posted by `refill()` on drop cleanly.
+        while !STUB_RECV_QUEUE.lock().is_empty() {
+            let _ = complete_next_recv(&rio, b"");
+        }
+    }
+
+    #[test]
+    fn rio_read_any_single_rx_slot_falls_back_to_private_staging_without_deadlock() {
+        let _guard = STUB_TEST_LOCK.lock();
+        STUB_RECV_QUEUE.lock().clear();
+
+        let rio = RioEngine::new_stub_for_test(make_stub_fn_table(), 4096, 1, 1).unwrap();
+        let (rx_buf_id, rx_staging_buf_id) = rio.test_rx_buf_ids();
+        let inner = Arc::new(RioSocketInner {
+            socket: !0usize,
+            rq: Mutex::new(0),
+            rio: Arc::clone(&rio),
+            recv_pool: rio.recv_pool.clone(),
+            _context: None,
+        });
+        let mut tcx = Context::from_waker(Waker::noop());
+
+        let held1 = {
+            let mut fut = pin!(read_any_impl(&inner));
+            assert!(matches!(fut.as_mut().poll(&mut tcx), Poll::Pending));
+            assert_eq!(complete_next_recv(&rio, b"first"), rx_buf_id);
+            match fut.as_mut().poll(&mut tcx) {
+                Poll::Ready(Ok(buf)) => buf,
+                other => panic!("expected Ready(Ok), got {other:?}"),
+            }
+        };
+        assert_eq!(held1.peek().to_vec(), b"first");
+        assert!(rio.recv_pool.try_acquire_buf().is_none());
+
+        let held2 = {
+            let mut fut = pin!(read_any_impl(&inner));
+            assert!(matches!(fut.as_mut().poll(&mut tcx), Poll::Pending));
+            assert_eq!(complete_next_recv(&rio, b"second"), rx_staging_buf_id);
+            match fut.as_mut().poll(&mut tcx) {
+                Poll::Ready(Ok(buf)) => buf,
+                other => panic!("expected Ready(Ok), got {other:?}"),
+            }
+        };
+        assert_eq!(held2.peek().to_vec(), b"second");
+        assert!(rio.private_rx_staging_pool().try_acquire_buf().is_some());
+        drop(held1);
+        drop(held2);
     }
 }
