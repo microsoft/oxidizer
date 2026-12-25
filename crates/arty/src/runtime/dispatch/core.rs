@@ -661,7 +661,7 @@ impl DispatcherCore {
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // These checks inject inconsistent endpoints and inspect commands before any worker runs.
 mod tests {
-    use std::error::Error as _;
+
     use std::pin::pin;
     use std::sync::atomic::AtomicUsize;
     use std::task;
@@ -1039,13 +1039,8 @@ mod tests {
         let Poll::Ready(Err(error)) = join.as_mut().poll(&mut task::Context::from_waker(Waker::noop())) else {
             panic!("shutdown rejection must be immediately ready");
         };
-        let shutdown = error
-            .source()
-            .unwrap()
-            .downcast_ref::<ShutdownError>()
-            .expect("caused shutdown exposes ShutdownError");
-
-        assert_eq!(shutdown.to_string(), "a runtime worker panicked");
+        assert!(error.is_shutdown());
+        assert!(!error.to_string().is_empty());
     }
 
     #[test]

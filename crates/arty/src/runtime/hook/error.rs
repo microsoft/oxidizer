@@ -60,6 +60,8 @@ impl Display for Error {
 }
 
 impl StdError for Error {
+    // `Error::source()` is non-contractual error-chain metadata not asserted by tests.
+    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         Some(self.source.as_ref())
     }

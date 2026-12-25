@@ -3,7 +3,6 @@
 
 //! Full providers remain responsible for metering and lifecycle independently of the cache.
 
-use std::error::Error;
 use std::io;
 use std::sync::Arc as StdArc;
 use std::time::Duration;
@@ -252,10 +251,7 @@ fn provider_flush_errors_are_surfaced_and_do_not_skip_drop() {
     let error = sink.flush().unwrap_err();
     let failure = &error.failures()[0];
     assert_eq!(failure.processor(), "otel-metrics");
-    assert_eq!(
-        failure.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
-        io::ErrorKind::Other
-    );
+    assert!(failure.to_string().contains("test flush failure"));
     drop(sink);
     assert_eq!(*calls.lock(), ["meter", "flush", "flush", "drop"]);
 }

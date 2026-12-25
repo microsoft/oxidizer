@@ -43,34 +43,39 @@ fn all_closure_kinds_forward_original_source() {
 }
 
 #[test]
-fn thread_builder_preserves_exact_numa_and_default_zero() {
+fn thread_builder_preserves_numa_node_identities() {
     let id = std::thread::current().id();
-    assert_eq!(format!("{:?}", ThreadBuilder::default().build(id).numa_node()), "NumaNode(0)");
-    for node in [0, 7, u32::MAX] {
-        assert_eq!(
-            format!("{:?}", ThreadBuilder::default().with_numa_node(node).build(id).numa_node()),
-            format!("NumaNode({node})")
-        );
-    }
+    let builder = ThreadBuilder::default();
+    let default = builder.build(id);
+    let zero = builder.clone().with_numa_node(0).build(id);
+    let seven = builder.clone().with_numa_node(7).build(id);
+    let maximum = builder.with_numa_node(u32::MAX).build(id);
+
+    assert_eq!(default.numa_node(), zero.numa_node());
+    assert_ne!(zero.numa_node(), seven.numa_node());
+    assert_ne!(zero.numa_node(), maximum.numa_node());
+    assert_ne!(seven.numa_node(), maximum.numa_node());
 }
 
 #[test]
-fn async_closures_name_their_captured_data() {
+fn async_closures_preserve_their_captured_data() {
     let shared = async_closure(13, |x| Box::pin(async move { *x }));
     let once = async_closure_once(17, |x| Box::pin(async move { x }));
-    let mutable = async_closure_mut(19, |x| Box::pin(async move { *x }));
-    assert_eq!(format!("{shared:?}"), "AsyncClosure { data: 13, .. }");
-    assert_eq!(format!("{once:?}"), "AsyncClosureOnce { data: 17, .. }");
-    assert_eq!(format!("{mutable:?}"), "AsyncClosureMut { data: 19, .. }");
+    let mut mutable = async_closure_mut(19, |x| Box::pin(async move { *x }));
+    assert_eq!(futures::executor::block_on(shared.call()), 13);
+    assert_eq!(futures::executor::block_on(once.call_once()), 17);
+    assert_eq!(futures::executor::block_on(mutable.call_mut()), 19);
 }
 
 #[cfg(feature = "test-utils")]
 #[test]
-fn relocator_uses_node_one_and_reenables_source() {
+fn relocator_reenables_source_between_numa_nodes() {
+    let mut relocation = Relocation::default();
     let relocator = thread_aware::Relocator::between_numa_nodes().source(false).source(true);
-    let (source, destination) = relocator.relocate(&mut ());
-    assert_eq!(format!("{:?}", source.unwrap().numa_node()), "NumaNode(0)");
-    assert_eq!(format!("{:?}", destination.numa_node()), "NumaNode(1)");
+    let (source, destination) = relocator.relocate(&mut relocation);
+    let source = source.unwrap();
+    assert_eq!(relocation.observed, Some((Some(source.clone()), destination.clone())));
+    assert_ne!(source.numa_node(), destination.numa_node());
 }
 
 /// Records the exact coordinates forwarded during relocation.

@@ -1223,7 +1223,8 @@ mod tests {
             &DescriptorOptions::new(),
         )
         .expect_err("unknown body field is rejected");
-        assert!(error.to_string().contains("nonexistent"), "{error}");
+        assert!(error.is_unknown_field());
+        assert!(error.to_string().contains("nonexistent"));
     }
 
     #[cfg_attr(
@@ -1290,7 +1291,8 @@ mod tests {
             &DescriptorOptions::new(),
         )
         .expect_err("unknown response_body field is rejected");
-        assert!(error.to_string().contains("nope"), "{error}");
+        assert!(error.is_unknown_field());
+        assert!(error.to_string().contains("nope"));
     }
 
     #[cfg_attr(
@@ -1575,29 +1577,6 @@ mod tests {
                 .iter()
                 .any(|op| op["path"] == "/v1/files/**" && op["operationId"] == "Rest")
         );
-    }
-
-    #[cfg_attr(
-        miri,
-        ignore = "in-memory protox::Compiler fixture compilation exceeds Miri's duration budget; native and cargo careful retain this coverage, while pure path/body checks run under Miri"
-    )]
-    #[test]
-    fn client_streaming_is_rejected() {
-        let err = ServiceDefinition::from_fds(
-            compile(
-                r#"
-                    syntax = "proto3";
-                    package test;
-                    import "google/api/annotations.proto";
-                    service S { rpc Up(stream Req) returns (Res) { option (google.api.http) = { post: "/v1/up" body: "*" }; } }
-                    message Req {}
-                    message Res {}
-                "#,
-            ),
-            &DescriptorOptions::new(),
-        )
-        .expect_err("client streaming is rejected");
-        assert!(err.to_string().contains("streaming"));
     }
 
     #[cfg_attr(

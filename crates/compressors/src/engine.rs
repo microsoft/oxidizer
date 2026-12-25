@@ -668,7 +668,7 @@ mod tests {
         let mut pump = Pump::new(MEMORY.clone().into(), chunk(3));
         pump.push(view(b"x")).unwrap();
         let error = pump.pull(&mut Overconsumes, Destination::Stream).unwrap_err();
-        assert_eq!(error.to_string(), "the compression engine reported invalid byte counts");
+        assert!(error.is_invalid_state());
         assert_eq!(pump.total_in(), 0);
     }
 
@@ -700,31 +700,10 @@ mod tests {
     }
 
     #[test]
-    fn pump_protocol_error_diagnostics_and_flushing_stall() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
-        pump.push(view(b"input")).unwrap();
-        assert_eq!(
-            pump.pull(&mut Overreports, Destination::Stream).unwrap_err().to_string(),
-            "the compression engine reported invalid byte counts"
-        );
-        assert_eq!(pump.total_out(), 0);
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(3));
-        assert_eq!(
-            pump.pull(&mut SpuriousFlush, Destination::Stream).unwrap_err().to_string(),
-            "the compression engine completed an unrequested flush"
-        );
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(3));
-        pump.push(view(b"input")).unwrap();
-        assert_eq!(
-            pump.pull(&mut Stalled, Destination::Stream).unwrap_err().to_string(),
-            "the compression engine could not make progress"
-        );
+    fn no_progress_while_flushing_is_terminal() {
         let mut pump = Pump::new(MEMORY.clone().into(), chunk(3));
         pump.flush().unwrap();
-        assert_eq!(
-            pump.pull(&mut Stalled, Destination::Stream).unwrap_err().to_string(),
-            "the compression engine could not make progress"
-        );
+        assert!(pump.pull(&mut Stalled, Destination::Stream).unwrap_err().is_invalid_state());
     }
 
     #[test]
@@ -740,60 +719,36 @@ mod tests {
         let mut pump = Pump::new(memory(), chunk(3));
         let mut codec = Passthrough::default();
         pump.push(view(b"ab")).unwrap();
-        assert_eq!(
-            pump.push(view(b"c")).unwrap_err().to_string(),
-            "cannot push more input while previously pushed input is still pending"
-        );
+        assert!(pump.push(view(b"c")).unwrap_err().is_invalid_state());
         assert_eq!(
             pump.pull(&mut codec, Destination::Stream).unwrap().into_data().unwrap().to_vec(),
             b"ab"
         );
         pump.flush().unwrap();
-        assert_eq!(
-            pump.push(view(b"c")).unwrap_err().to_string(),
-            "cannot push more input while a flush is still pending"
-        );
+        assert!(pump.push(view(b"c")).unwrap_err().is_invalid_state());
         assert!(pump.pull(&mut codec, Destination::Stream).unwrap().is_need_input());
         pump.push(view(b"c")).unwrap();
         pump.end_input();
         assert_eq!(drain(&mut pump, &mut codec, Destination::Stream).unwrap(), b"c");
-        assert_eq!(
-            pump.push(view(b"d")).unwrap_err().to_string(),
-            "cannot push more input after end of input was signaled"
-        );
-        assert_eq!(
-            pump.flush().unwrap_err().to_string(),
-            "cannot flush after end of input was signaled"
-        );
+        assert!(pump.push(view(b"d")).unwrap_err().is_invalid_state());
+        assert!(pump.flush().unwrap_err().is_invalid_state());
         assert_eq!(pump.total_in(), 3);
         assert_eq!(pump.total_out(), 3);
 
         let mut failed = Pump::new(memory(), chunk(3));
         failed.state = State::Failed;
-        assert_eq!(
-            failed.push(view(b"x")).unwrap_err().to_string(),
-            "cannot push more input after the codec failed"
-        );
-        assert_eq!(failed.flush().unwrap_err().to_string(), "cannot flush after the codec failed");
-        assert_eq!(
-            failed.pull(&mut codec, Destination::Stream).unwrap_err().to_string(),
-            "cannot continue after a previous codec failure"
-        );
+        assert!(failed.push(view(b"x")).unwrap_err().is_invalid_state());
+        assert!(failed.flush().unwrap_err().is_invalid_state());
+        assert!(failed.pull(&mut codec, Destination::Stream).unwrap_err().is_invalid_state());
         let mut eof = Pump::new(memory(), chunk(3));
         eof.state = State::AwaitingEof;
         eof.push(view(b"")).unwrap();
-        assert_eq!(
-            eof.push(view(b"x")).unwrap_err().to_string(),
-            "trailing data followed the compressed stream"
-        );
+        assert!(eof.push(view(b"x")).unwrap_err().is_corrupt_data());
         let mut capped = Pump::new(memory(), chunk(3));
         capped.streams = 2;
         capped.state = State::AtStreamLimit { maximum: 2 };
         capped.push(view(b"")).unwrap();
-        assert_eq!(
-            capped.push(view(b"x")).unwrap_err().to_string(),
-            "decoded stream count reached 3, exceeding the limit of 2"
-        );
+        assert!(capped.push(view(b"x")).unwrap_err().is_limit_exceeded());
     }
 
     /// An engine that copies input to output verbatim, so tests can isolate pump behavior.

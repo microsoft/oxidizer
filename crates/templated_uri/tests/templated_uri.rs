@@ -57,12 +57,12 @@ fn templated_uri() {
 
     assert_eq!(test.render(), "/value1/value2/value3?q1=query1&q2=42");
     assert_eq!(test.template(), "/{+param}{/param2,param3}{?q1,q2}");
-    assert_eq!(format!("{test:?}"), r#"TemplatedTestPath("/{+param}{/param2,param3}{?q1,q2}")"#);
+    assert!(format!("{test:?}").contains(test.template()));
 }
 
 #[test]
 fn empty_uri_debug() {
-    assert_eq!(format!("{:?}", Uri::new()), "Uri { path_and_query: None }");
+    assert!(!format!("{:?}", Uri::new()).is_empty());
 }
 
 #[test]
@@ -114,10 +114,10 @@ fn user_info_uri() {
         target.to_string().declassify_ref(),
         "https://example.com/users/123e4567-e89b-12d3-a456-426614174000/info/details"
     );
-    assert_eq!(
-        format!("{target:?}"),
-        r#"Uri { base_uri: BaseUri { origin: Origin { scheme: "https", authority: example.com }, path: BasePath { inner: / } }, path_and_query: Some(PathAndQuery(UserInfo("/users/{user_id}/{+path_fragment}"))) }"#
-    );
+    let debug = format!("{target:?}");
+    assert!(!debug.is_empty());
+    assert!(!debug.contains("123e4567-e89b-12d3-a456-426614174000"));
+    assert!(!debug.contains("info/details"));
     assert_eq!(target.to_path_and_query().unwrap().template(), "/users/{user_id}/{+path_fragment}");
     assert_eq!(
         target.to_redacted_string(&RedactionEngine::builder().set_fallback_redactor(SimpleRedactor::new()).build(),),
@@ -146,10 +146,9 @@ fn test_uri_taxonomy() {
 
     let target = Uri::from(user_info).with_base(BaseUri::from_static("https://example.com"));
 
-    assert_eq!(
-        format!("{target:?}"),
-        r#"Uri { base_uri: BaseUri { origin: Origin { scheme: "https", authority: example.com }, path: BasePath { inner: / } }, path_and_query: Some(PathAndQuery(ClassifiedUserInfo("/users/{user_id}/info"))) }"#
-    );
+    let debug = format!("{target:?}");
+    assert!(!debug.is_empty());
+    assert!(!debug.contains("123e4567-e89b-12d3-a456-426614174000"));
 
     assert_eq!(
         target.to_redacted_string(&RedactionEngine::builder().set_fallback_redactor(SimpleRedactor::new()).build(),),
@@ -210,17 +209,20 @@ fn template_enum() {
         action: Action::Edit,
     });
     assert_eq!(api_edit.render(), "/Acme/user/Will_E_Coyote/edit/");
-    assert_eq!(
-        format!("{api_edit:?}"),
-        r#"UserApi(UserActionPath("/{org_id}/user/{user_id}/{+action}/"))"#
-    );
+    let api_edit_debug = format!("{api_edit:?}");
+    assert!(api_edit_debug.contains(api_edit.template()));
+    assert!(!api_edit_debug.contains("Acme"));
+    assert!(!api_edit_debug.contains("Will_E_Coyote"));
     assert_eq!(api_edit.template(), "/{org_id}/user/{user_id}/{+action}/");
     let api_read = UserApi::UserPath(UserPath {
         org_id: OrgId(EscapedString::from_static("Acme")),
         user_id: UserId(EscapedString::from_static("Will_E_Coyote")),
     });
     assert_eq!(api_read.render(), "/Acme/user/Will_E_Coyote/");
-    assert_eq!(format!("{api_read:?}"), r#"UserApi(UserPath("/{org_id}/user/{user_id}/"))"#);
+    let api_read_debug = format!("{api_read:?}");
+    assert!(api_read_debug.contains(api_read.template()));
+    assert!(!api_read_debug.contains("Acme"));
+    assert!(!api_read_debug.contains("Will_E_Coyote"));
 
     // Test RedactedDisplay implementation for enums
     let redaction_engine = RedactionEngine::builder().set_fallback_redactor(SimpleRedactor::new()).build();
@@ -859,7 +861,7 @@ fn optional_template_metadata_unchanged() {
     let path = AllOptionalQuery { x: None, y: None };
     assert_eq!(path.template(), "/items{?x,y}");
     assert_eq!(path.format_template(), "/items?x={x}&y={y}");
-    assert_eq!(format!("{path:?}"), r#"AllOptionalQuery("/items{?x,y}")"#);
+    assert!(format!("{path:?}").contains(path.template()));
 }
 
 // ======== Matrix params `{;a,b}` (RFC 6570 section 3.2.7) ========

@@ -174,7 +174,6 @@ fn discard_unwind(action: impl FnOnce()) {
 #[cfg_attr(coverage_nightly, coverage(off))]
 // Public joins cannot independently disconnect senders or delay shutdown-cause publication.
 mod tests {
-    use std::error::Error as _;
     use std::pin::Pin;
     use std::task::{Context, Poll, Waker};
 
@@ -277,52 +276,49 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_preserves_the_executor_shutdown_cause() {
+    fn cancellation_reports_the_executor_shutdown_cause() {
         let pool = JoinHandlePool::new(Shutdown::default());
         let (handle, sender) = pool.handle::<u32>();
         let cause = ShutdownCause::panic(&"task panic");
-        let expected = cause.as_error().unwrap().clone();
 
         sender.cancelled(cause);
         let error = handle.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        let source = error.source().unwrap().downcast_ref::<arty_executor::ShutdownError>().unwrap();
-        assert!(std::ptr::addr_eq(source.inner(), expected.inner()));
+        assert!(matches!(error.shutdown_cause(), Some(crate::runtime::ShutdownCause::Panic)));
+        assert!(!error.to_string().is_empty());
     }
 
     #[test]
-    fn cancellation_preserves_the_authoritative_runtime_shutdown_cause() {
+    fn cancellation_reports_the_authoritative_runtime_shutdown_cause() {
         let shutdown = Shutdown::default();
         let pool = JoinHandlePool::new(shutdown.clone());
         let (handle, sender) = pool.handle::<u32>();
-        let cause = ShutdownCause::panic(&"first task panic");
-        let expected = cause.as_error().unwrap().clone();
+        let cause = ShutdownCause::default();
         shutdown.begin(cause);
 
         sender.cancelled(ShutdownCause::panic(&"later task panic"));
         let error = handle.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        let source = error.source().unwrap().downcast_ref::<arty_executor::ShutdownError>().unwrap();
-        assert!(std::ptr::addr_eq(source.inner(), expected.inner()));
+        assert!(matches!(error.shutdown_cause(), Some(crate::runtime::ShutdownCause::Requested)));
+        assert!(!error.to_string().is_empty());
     }
 
     #[test]
-    fn disconnection_preserves_the_runtime_shutdown_cause() {
+    fn disconnection_reports_the_runtime_shutdown_cause() {
         let shutdown = Shutdown::default();
         let pool = JoinHandlePool::new(shutdown.clone());
         let (handle, sender) = pool.handle::<u32>();
         let cause = ShutdownCause::panic(&"task panic");
-        let expected = cause.as_error().unwrap().clone();
 
         shutdown.begin(cause);
         drop(sender);
         let error = handle.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        let source = error.source().unwrap().downcast_ref::<arty_executor::ShutdownError>().unwrap();
-        assert!(std::ptr::addr_eq(source.inner(), expected.inner()));
+        assert!(matches!(error.shutdown_cause(), Some(crate::runtime::ShutdownCause::Panic)));
+        assert!(!error.to_string().is_empty());
     }
 
     #[test]

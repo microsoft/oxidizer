@@ -303,41 +303,102 @@ impl Debug for ConfigureStandardPipeline {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::future::{pending, ready};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
+    use http::StatusCode;
+    use layered::{Execute, Service, Stack};
+    use observed::{Sink, Value};
+    use observed_testing::{TEST_ID, test_emitter};
+    use ohno::Labeled as _;
+    use seatbelt::{Recovery as _, RecoveryKind};
+    use tick::{Clock, ClockControl};
+
     use super::*;
+    use crate::{HttpRequest, HttpRequestBuilder, HttpResponseBuilder};
 
-    #[test]
-    fn test_new_with_clock_creates_pipeline() {
-        let pipeline = StandardRequestPipeline::new(&PipelineContext::for_test());
+    /// Builds the standard pipeline with controlled observation dependencies.
+    fn controlled_pipeline(clock: &Clock, sink: Sink) -> StandardRequestPipeline {
+        StandardRequestPipeline::new(&PipelineContext::for_test_with_clock(clock.clone(), sink))
+    }
 
-        assert!(format!("{:?}", pipeline.total_timeout).contains("timeout: Some(30s)"));
-        assert!(format!("{:?}", pipeline.total_timeout).contains("standard.total_timeout"));
+    /// Verifies one default timeout layer's boundary, error classification, and event.
+    fn assert_default_timeout_boundary(attempt: bool, duration: Duration, name: &'static str) {
+        let control = ClockControl::new();
+        let (sink, processor) = test_emitter(TEST_ID);
+        let pipeline = controlled_pipeline(&control.to_clock(), sink);
+        let timeout = if attempt {
+            pipeline.attempt_timeout
+        } else {
+            pipeline.total_timeout
+        };
+        let service = (
+            timeout,
+            Execute::new(|_request: HttpRequest| pending::<crate::Result<HttpResponse>>()),
+        )
+            .into_service();
+        let request = HttpRequestBuilder::new_fake().get("https://example.com").build().unwrap();
+        let mut future = Box::pin(service.execute(request));
+        let mut context = Context::from_waker(Waker::noop());
 
-        assert!(format!("{:?}", pipeline.retry).contains("max_attempts: 4"));
-        assert!(format!("{:?}", pipeline.attempt_timeout).contains("timeout: Some(10s)"));
-        assert!(format!("{:?}", pipeline.attempt_timeout).contains("standard.attempt_timeout"));
+        assert!(future.as_mut().poll(&mut context).is_pending());
+        control.advance(duration.checked_sub(Duration::from_millis(1)).unwrap());
+        assert!(future.as_mut().poll(&mut context).is_pending());
+        assert!(processor.events().iter().all(|event| event.name() != "seatbelt.timeout"));
+
+        control.advance(Duration::from_millis(1));
+        let Poll::Ready(Err(error)) = future.as_mut().poll(&mut context) else {
+            panic!("timeout layer must complete with an error at its boundary");
+        };
+        assert_eq!(error.recovery().kind(), RecoveryKind::Retry);
+        assert_eq!(error.label().as_str(), "response_timeout");
+
+        let events = processor.events();
+        let event = events.iter().find(|event| event.name() == "seatbelt.timeout").unwrap();
+        let dimensions: Vec<_> = event.dimensions().into_iter().collect();
+        assert!(dimensions.contains(&(String::from("resilience.strategy.name"), Value::from(name))));
+        assert!(dimensions.contains(&(
+            String::from("resilience.timeout.ms"),
+            Value::from(u64::try_from(duration.as_millis()).unwrap())
+        )));
     }
 
     #[test]
-    fn test_default_timeout_constants() {
-        assert_eq!(TOTAL_TIMEOUT_DURATION, Duration::from_secs(30));
-        assert_eq!(ATTEMPT_TIMEOUT_DURATION, Duration::from_secs(10));
-        assert!(TOTAL_TIMEOUT_DURATION > ATTEMPT_TIMEOUT_DURATION);
+    fn default_attempt_timeout_applies_documented_boundary_and_name() {
+        assert_default_timeout_boundary(true, Duration::from_secs(10), "standard.attempt_timeout");
     }
 
     #[test]
-    fn test_multiple_pipelines_are_independent() {
-        let pipeline1 = StandardRequestPipeline::new(&PipelineContext::for_test());
-        let pipeline2 = StandardRequestPipeline::new(&PipelineContext::for_test());
+    fn default_total_timeout_applies_documented_boundary_and_name() {
+        assert_default_timeout_boundary(false, Duration::from_secs(30), "standard.total_timeout");
+    }
 
-        // Format two separately created pipelines.
-        let debug1 = format!("{pipeline1:?}");
-        let debug2 = format!("{pipeline2:?}");
+    #[test]
+    fn default_retry_layer_attempts_four_times_for_retryable_get() {
+        let control = ClockControl::default().auto_advance_timers(true);
+        let pipeline = controlled_pipeline(&control.to_clock(), Sink::noop());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = (
+            pipeline.retry,
+            Execute::new({
+                let calls = Arc::clone(&calls);
+                move |_request: HttpRequest| {
+                    // The test executor completes each dispatch before the next, so the counter needs no cross-thread ordering.
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    ready(HttpResponseBuilder::new_fake().status(StatusCode::INTERNAL_SERVER_ERROR).build())
+                }
+            }),
+        )
+            .into_service();
+        let request = HttpRequestBuilder::new_fake().get("https://example.com").build().unwrap();
 
-        // Both pipelines contain the standard structure.
-        assert!(debug1.contains("StandardRequestPipeline"));
-        assert!(debug2.contains("StandardRequestPipeline"));
+        let response = futures::executor::block_on(service.execute(request)).unwrap();
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        // The same sequential test executor makes relaxed access sufficient for observing the final count.
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
     }
 
     #[test]
@@ -356,8 +417,6 @@ mod tests {
 
     #[test]
     fn test_attempt_intercept_closure_is_invoked() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
         let invocations = Arc::new(AtomicUsize::new(0));
         let intercept_flag = Arc::clone(&invocations);
 
@@ -371,9 +430,10 @@ mod tests {
     }
 
     #[test]
-    fn test_configure_standard_pipeline_debug() {
-        let configure = ConfigureStandardPipeline::default();
+    fn test_configure_standard_pipeline_applies_configuration() {
+        let configure = ConfigureStandardPipeline::default().combine(|pipeline, _context| pipeline.recovery_mode(RecoveryMode::Hedging));
+        let pipeline = configure.create(PipelineContext::for_test());
 
-        _ = format!("{configure:?}");
+        assert_eq!(pipeline.recovery_mode, RecoveryMode::Hedging);
     }
 }

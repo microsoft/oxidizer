@@ -38,7 +38,7 @@ where
     scenario.wake_owners();
     let cancellation = cancelled.join().unwrap_err();
 
-    assert_eq!(cancellation.source().unwrap().to_string(), "normal driver cycle failed");
+    assert!(cancellation.is_shutdown());
     assert_eq!(runtime.stop().unwrap_err().to_string(), "normal driver cycle failed");
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
 }
@@ -71,7 +71,7 @@ fn a_cycle_failure_on_an_attached_thread_finishes_its_tasks_before_run_returns()
     futures::FutureExt::now_or_never(install).unwrap().unwrap();
     // The worker finished its task before `run` returned.
     let cancellation = futures::FutureExt::now_or_never(cancelled).unwrap().unwrap_err();
-    assert_eq!(cancellation.source().unwrap().to_string(), "normal driver cycle failed");
+    assert!(cancellation.is_shutdown());
     assert_eq!(runtime.stop().unwrap_err().to_string(), "normal driver cycle failed");
 }
 
@@ -159,7 +159,7 @@ fn secondary_only_worker_is_woken_for_another_cycle() {
     secondary.fail_normal_cycle.store(true, Ordering::SeqCst);
     secondary.wake_owners();
     let cancellation = cancelled.join().unwrap_err();
-    assert_eq!(cancellation.source().unwrap().to_string(), "normal driver cycle failed");
+    assert!(cancellation.is_shutdown());
     assert_eq!(runtime.stop().unwrap_err().to_string(), "normal driver cycle failed");
     assert_eq!(secondary.shutdowns.load(Ordering::SeqCst), 1);
 }
@@ -188,7 +188,7 @@ fn cycle_failure_remains_primary_when_driver_shutdown_also_fails() {
     scenario.wake_owners();
     let cancellation = cancelled.join().unwrap_err();
 
-    assert_eq!(cancellation.source().unwrap().to_string(), "normal driver cycle failed");
+    assert!(cancellation.is_shutdown());
     assert_eq!(runtime.stop().unwrap_err().to_string(), "normal driver cycle failed");
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
 }

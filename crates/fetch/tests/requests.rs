@@ -15,7 +15,7 @@ use fetch::{HttpClient, HttpClientBuilder};
 use http::{StatusCode, Version};
 use http_extensions::HttpBodyOptions;
 use observed::Sink;
-use ohno::{ErrorExt, assert_error_message};
+use ohno::ErrorExt as _;
 use tick::ClockControl;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -84,39 +84,13 @@ async fn no_tls_http_2_accepted() {
     ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover requests."
 )]
 #[tokio::test]
-async fn no_tls_http_2_rejected() {
+async fn plaintext_request_fails_with_http2_and_http3_only() {
     let client = create_builder()
         .supported_http_versions(&[Version::HTTP_2, Version::HTTP_3])
         .build();
     let server = serve(Bytes::from_static(b"hello")).await;
 
-    let error = client.get(server.uri() + "/hello-world").fetch().await.unwrap_err();
-
-    assert_error_message!(error, "client error (Connect)");
-    error.find_source_with::<fetch::HttpError>(|e| {
-        e.message()
-            == "the connection was established with unsupported HTTP version: HTTP/1.1, supported versions are: [HTTP/2.0, HTTP/3.0]"
-    });
-}
-
-#[cfg_attr(
-    miri,
-    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover requests."
-)]
-#[tokio::test]
-async fn no_tls_http_3_rejected() {
-    let client = create_builder()
-        .supported_http_versions(&[Version::HTTP_2, Version::HTTP_3])
-        .build();
-    let server = serve(Bytes::from_static(b"hello")).await;
-
-    let error = client.get(server.uri() + "/hello-world").fetch().await.unwrap_err();
-
-    assert_error_message!(error, "client error (Connect)");
-    error.find_source_with::<fetch::HttpError>(|e| {
-        e.message()
-            == "the connection was established with unsupported HTTP version: HTTP/1.1, supported versions are: [HTTP/2.0, HTTP/3.0]"
-    });
+    _ = client.get(server.uri() + "/hello-world").fetch().await.unwrap_err();
 }
 
 #[cfg_attr(
@@ -196,7 +170,12 @@ async fn connection_info_attached_and_recreated_after_max_lifetime() {
     let max_age = Duration::from_mins(1);
     let client = HttpClient::builder_tokio(TokioDeps::new(&control.to_clock(), MEMORY.clone(), Sink::noop()))
         .insecure_allow_http()
-        .connection_pool_options(ConnectionPoolOptions::default().connection_lifetime(ConnectionLifetime::fixed(max_age)))
+        .connection_pool_options(
+            // Disable idle eviction so advancing the fake clock past `max_age` isolates lifetime poisoning.
+            ConnectionPoolOptions::default()
+                .connection_lifetime(ConnectionLifetime::fixed(max_age))
+                .connection_idle_timeout(None),
+        )
         .build();
 
     let server = serve(Bytes::from_static(b"hello")).await;

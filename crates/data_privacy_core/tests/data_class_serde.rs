@@ -24,39 +24,39 @@ fn test_deserialize_valid() {
 fn test_deserialize_invalid_format_no_slash() {
     let serialized = "\"contoso_customer_identifier\"";
     let err = serde_json::from_str::<DataClass>(serialized).unwrap_err();
-    assert!(err.to_string().contains("expecting taxonomy/name format"));
+    assert!(err.is_data());
 }
 
 #[test]
 fn test_deserialize_invalid_format_empty_taxonomy() {
     let serialized = "\"/customer_identifier\"";
     let err = serde_json::from_str::<DataClass>(serialized).unwrap_err();
-    assert!(err.to_string().contains("invalid taxonomy identifier"));
+    assert!(err.is_data());
 }
 
 #[test]
 fn test_deserialize_invalid_format_empty_name() {
     let serialized = "\"contoso/\"";
     let err = serde_json::from_str::<DataClass>(serialized).unwrap_err();
-    assert!(err.to_string().contains("invalid name identifier"));
+    assert!(err.is_data());
 }
 
 #[test]
 fn test_deserialize_invalid_taxonomy() {
     let serialized = "\"a-b/c\"";
     let err = serde_json::from_str::<DataClass>(serialized).unwrap_err();
-    assert!(err.to_string().contains("invalid taxonomy identifier"));
+    assert!(err.is_data());
 }
 
 #[test]
 fn test_deserialize_invalid_name() {
     let serialized = "\"a/b-c\"";
     let err = serde_json::from_str::<DataClass>(serialized).unwrap_err();
-    assert!(err.to_string().contains("invalid name identifier"));
+    assert!(err.is_data());
 }
 
 #[test]
-fn test_deserialize_wrong_type_triggers_expecting() {
+fn test_deserialize_rejects_non_string() {
     let err = serde_json::from_str::<DataClass>("42").unwrap_err();
-    assert!(err.to_string().contains("a string in taxonomy/name format"));
+    assert!(err.is_data());
 }

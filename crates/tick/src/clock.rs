@@ -500,7 +500,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clock_relocation_preserves_isolated_source_storage_without_time_queries() {
+    fn clock_relocation_preserves_isolated_source_storage() {
         let builder = thread_aware::ThreadBuilder::default();
         let source = builder.build(std::thread::spawn(|| std::thread::current().id()).join().unwrap());
         let destination = builder.build(std::thread::current().id());
@@ -509,20 +509,16 @@ mod tests {
             time: SimpleClock::new_frozen(),
         };
         clock.state.activate_clock_owner();
-        assert_eq!(
-            format!("{:?}", clock.state.register_driver(std::task::Waker::noop().clone())),
-            "Some(0)"
-        );
+        let mut delay = Box::pin(clock.delay(std::time::Duration::from_secs(1)));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        // Polling registers a timer on the delay's cloned source clock. Keep the delay
+        // alive across both relocations so its Drop does not unregister the timer early.
+        assert_eq!(delay.as_mut().poll(&mut context), std::task::Poll::Pending);
+        assert_eq!(clock.state.timers_len(), 1);
         clock.relocate(Some(&source), &destination);
-        assert_eq!(
-            format!("{:?}", clock.state.register_driver(std::task::Waker::noop().clone())),
-            "Some(0)"
-        );
+        assert_eq!(clock.state.timers_len(), 0);
         clock.relocate(Some(&destination), &source);
-        assert_eq!(
-            format!("{:?}", clock.state.register_driver(std::task::Waker::noop().clone())),
-            "Some(1)"
-        );
+        assert_eq!(clock.state.timers_len(), 1);
     }
 
     #[test]
@@ -530,9 +526,8 @@ mod tests {
         // No supported public API creates a system clock without activating its driver.
         let clock = Clock::new_system_frozen();
 
-        assert_eq!(
-            format!("{clock:#?}"),
-            "Clock {\n    kind: \"system\",\n    timers: 0,\n    alive: false,\n    ..\n}"
-        );
+        assert_eq!(clock.state.timers_len(), 0);
+        assert!(!clock.state.alive());
+        assert!(!format!("{clock:#?}").is_empty());
     }
 }

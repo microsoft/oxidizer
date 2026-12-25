@@ -485,12 +485,16 @@ mod tests {
     }
 
     #[test]
-    fn source_is_exposed_when_present() {
+    fn attaching_a_source_preserves_the_error_kind_and_message() {
         let inner = std::io::Error::other("inner failure");
         let error = Error::corrupt_data("outer").with_source(inner);
 
-        let source = error.source().unwrap();
-        assert_eq!(source.to_string(), "inner failure");
+        assert!(error.is_corrupt_data());
+        assert!(error.to_string().contains("outer"));
+
+        let recovered = error.into_source().unwrap().downcast::<std::io::Error>().unwrap();
+        assert_eq!(recovered.kind(), std::io::ErrorKind::Other);
+        assert_eq!(recovered.to_string(), "inner failure");
     }
 
     #[test]
@@ -576,11 +580,11 @@ mod tests {
         );
 
         assert_eq!(error.recovery().kind(), RecoveryKind::Retry);
-        assert_eq!(
-            error.source().unwrap().to_string(),
-            "wrapped",
-            "the wrapper itself stays the reported cause, not the io::Error the heuristic reached through it"
-        );
+        assert!(error.is_source());
+        assert!(!error.to_string().is_empty());
+
+        let recovered = error.into_source().unwrap().downcast::<Wrapper>().unwrap();
+        assert_eq!(recovered.0.kind(), std::io::ErrorKind::WouldBlock);
     }
 
     #[test]
@@ -588,7 +592,8 @@ mod tests {
         let error = Error::other("something else failed", "a plain message");
 
         assert_eq!(error.recovery().kind(), RecoveryKind::Unknown);
-        assert_eq!(error.source().unwrap().to_string(), "a plain message");
+        assert!(error.is_source());
+        assert_eq!(error.into_source().unwrap().to_string(), "a plain message");
     }
 
     #[test]

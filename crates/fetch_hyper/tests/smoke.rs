@@ -7,6 +7,8 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyspawn::Spawner;
@@ -19,7 +21,6 @@ use http_extensions::{HttpBodyBuilder, HttpRequestBuilder, Result};
 use hyper_util::rt::TokioIo;
 use layered::Service as _;
 use observed::Sink;
-use ohno::ErrorExt;
 use templated_uri::BaseUri;
 use tick::{Clock, ClockControl};
 use wiremock::matchers::{method, path};
@@ -34,6 +35,25 @@ impl layered::Service<BaseUri> for TokioConnector {
     async fn execute(&self, input: BaseUri) -> Self::Out {
         let stream = tokio::net::TcpStream::connect((input.authority().host(), input.effective_port().unwrap())).await?;
         Ok(TokioIo::new(stream))
+    }
+}
+
+/// Records connection attempts made through the real Tokio connector.
+#[derive(Clone)]
+struct RecordingConnector {
+    /// Performs the recorded transport operation.
+    inner: TokioConnector,
+    /// Shares the attempt count with each assertion point.
+    connects: Arc<AtomicUsize>,
+}
+
+impl layered::Service<BaseUri> for RecordingConnector {
+    type Out = Result<TokioIo<tokio::net::TcpStream>>;
+
+    async fn execute(&self, input: BaseUri) -> Self::Out {
+        // Sequential consistency orders attempt observations across connector clones used by Hyper.
+        self.connects.fetch_add(1, Ordering::SeqCst);
+        self.inner.execute(input).await
     }
 }
 
@@ -123,11 +143,15 @@ fn real_http_request_succeeds() {
 #[test]
 fn https_only_filter_rejects_http_request() {
     run_smoke_test(async {
+        let connects = Arc::new(AtomicUsize::new(0));
         // No explicit `request_filter` override: defaults to `RequestFilter::Https`.
         let mut opts = TransportOptions::default();
         opts.connect_timeout = Duration::from_secs(5);
         let handler = HyperTransportBuilder::new(
-            TokioConnector,
+            RecordingConnector {
+                inner: TokioConnector,
+                connects: Arc::clone(&connects),
+            },
             Spawner::new_tokio(None),
             test_clock(),
             HttpBodyBuilder::new_fake(),
@@ -145,9 +169,8 @@ fn https_only_filter_rejects_http_request() {
             .build()
             .unwrap();
 
-        let error = handler.execute(request).await.unwrap_err();
-
-        assert!(error.message().contains("https required but URI was not https"));
+        _ = handler.execute(request).await.unwrap_err();
+        assert_eq!(connects.load(Ordering::SeqCst), 0);
     });
 }
 
@@ -158,11 +181,15 @@ fn https_only_filter_rejects_http_request() {
 #[test]
 fn http2_only_rejected_when_server_negotiates_http1() {
     run_smoke_test(async {
+        let connects = Arc::new(AtomicUsize::new(0));
         // Wiremock speaks plain HTTP/1.1. The client advertises only HTTP/2 and
         // HTTP/3 (so HTTP/2 prior-knowledge is not auto-enabled), causing
         // post-connect protocol verification to reject the HTTP/1.1 connection.
         let handler = HyperTransportBuilder::new(
-            TokioConnector,
+            RecordingConnector {
+                inner: TokioConnector,
+                connects: Arc::clone(&connects),
+            },
             Spawner::new_tokio(None),
             test_clock(),
             HttpBodyBuilder::new_fake(),
@@ -180,17 +207,8 @@ fn http2_only_rejected_when_server_negotiates_http1() {
             .build()
             .unwrap();
 
-        let error = handler.execute(request).await.unwrap_err();
-
-        // Wiremock listens on a dynamic port, so the trailing `server: <uri>`
-        // segment is non-deterministic; assert on the deterministic prefix.
-        let message = error.message();
-        let expected_prefix =
-            "the connection was established with unsupported HTTP version: HTTP/1.1, supported versions are: [HTTP/2.0, HTTP/3.0]";
-        assert!(
-            message.contains(expected_prefix),
-            "expected error message to contain {expected_prefix:?}, got: {message}"
-        );
+        _ = handler.execute(request).await.unwrap_err();
+        assert_eq!(connects.load(Ordering::SeqCst), 1);
     });
 }
 

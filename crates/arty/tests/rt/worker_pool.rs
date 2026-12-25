@@ -7,7 +7,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::error::Error as StdError;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Poll, Waker};
@@ -265,18 +264,16 @@ fn a_start_error_stops_attached_workers_and_returns_from_build() {
         .unwrap_err();
 
     assert_eq!(error.to_string(), "the second processor is offline");
-    assert!(error.source().unwrap().downcast_ref::<io::Error>().is_some());
     let thread = started.lock().unwrap().take().unwrap();
     // The thread ends only after `run` returned, because build stopped the runtime.
     thread.join().unwrap();
 }
 
 #[test]
-fn a_thread_error_shows_and_returns_its_source() {
+fn a_thread_error_reports_its_message() {
     let error = Error::from(io::Error::other("no processor is available"));
 
     assert_eq!(error.to_string(), "no processor is available");
-    assert!(error.source().unwrap().downcast_ref::<io::Error>().is_some());
 }
 
 /// Requests runtime shutdown through a worker, and then starts the workers of a `ThreadPool`.

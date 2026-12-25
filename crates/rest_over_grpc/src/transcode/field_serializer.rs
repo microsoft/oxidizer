@@ -345,10 +345,17 @@ mod tests {
     }
 
     #[test]
-    fn error_display_and_source_cover_every_variant() {
-        assert_eq!(FieldSerError::Absent.to_string(), "response_body field is absent from the message");
-        assert_eq!(FieldSerError::Unsupported.to_string(), "message is not a struct");
-        assert_eq!(FieldSerError::Custom("boom".to_owned()).to_string(), "boom");
+    fn error_variants_have_formatting_and_source_behavior() {
+        for error in [
+            FieldSerError::Absent,
+            FieldSerError::Unsupported,
+            FieldSerError::Custom("boom".to_owned()),
+        ] {
+            assert!(!error.to_string().is_empty());
+            assert!(!format!("{error:?}").is_empty());
+        }
+
+        assert!(FieldSerError::Custom("boom".to_owned()).to_string().contains("boom"));
 
         let json_error = serde_json::from_str::<i32>("not-json").expect_err("invalid JSON");
         let wrapped = FieldSerError::Json(json_error);

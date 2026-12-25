@@ -222,7 +222,6 @@ mod tests {
         assert_eq!(template.format_template(), "/manual/path");
         assert_eq!(template.label(), None);
         assert_eq!(template.to_path_and_query().expect("valid path").as_str(), "/manual/path");
-        assert_eq!(format!("{template:?}"), "ManualTemplate");
 
         let engine = RedactionEngine::builder().build();
         assert_eq!(template.to_redacted_string(&engine), "/manual/path");

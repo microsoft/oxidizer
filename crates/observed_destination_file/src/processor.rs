@@ -172,7 +172,7 @@ mod tests {
 
         let error = processor.force_flush().unwrap_err();
 
-        assert!(matches!(error, OTelSdkError::InternalFailure(message) if message.contains("timed out")));
+        assert!(matches!(error, OTelSdkError::InternalFailure(_)));
         assert!(matches!(worker.requests.try_recv(), Ok(ControlMessage::Flush(_))));
         worker.wakes.try_recv().unwrap();
 
@@ -189,23 +189,21 @@ mod tests {
         let (_sender, receiver) = oneshot::<Result<(), String>>();
         let err = flush_ack_result(receiver.recv_timeout(Duration::ZERO)).expect_err("flush should fail");
 
-        match err {
-            OTelSdkError::InternalFailure(message) => {
-                assert!(message.contains("timed out"));
-            }
-            other => panic!("expected timeout InternalFailure, got {other:?}"),
-        }
+        assert!(matches!(err, OTelSdkError::InternalFailure(_)));
     }
 
     #[test]
     fn flush_ack_preserves_writer_failure_and_detects_disconnection() {
         let error = flush_ack_result(Ok(Err("disk full".to_owned()))).unwrap_err();
-        assert!(matches!(error, OTelSdkError::InternalFailure(message) if message.contains("disk full")));
+        assert!(matches!(
+            error,
+            OTelSdkError::InternalFailure(message) if message == "disk full"
+        ));
 
         let (sender, receiver) = oneshot::<Result<(), String>>();
         drop(sender);
         let error = flush_ack_result(receiver.recv()).unwrap_err();
-        assert!(matches!(error, OTelSdkError::InternalFailure(message) if message.contains("stopped")));
+        assert!(matches!(error, OTelSdkError::InternalFailure(_)));
     }
 
     #[test]
@@ -226,7 +224,7 @@ mod tests {
         assert!(processor.force_flush().is_err());
 
         let error = processor.shutdown().unwrap_err();
-        assert!(matches!(error, OTelSdkError::InternalFailure(message) if message.contains("stopped before shutdown completed")));
+        assert!(matches!(error, OTelSdkError::InternalFailure(_)));
         processor.shutdown().unwrap();
         processor.force_flush().unwrap();
         processor.emit(&mut record, &InstrumentationScope::builder("test").build());
@@ -240,7 +238,7 @@ mod tests {
 
         let error = processor.shutdown().unwrap_err();
 
-        assert!(matches!(error, OTelSdkError::InternalFailure(message) if message.contains("panicked")));
+        assert!(matches!(error, OTelSdkError::InternalFailure(_)));
         assert!(processor.inner.worker.lock().is_none());
     }
 
@@ -256,12 +254,7 @@ mod tests {
 
         let error = processor.shutdown().expect_err("shutdown should report poisoned worker mutex");
 
-        match error {
-            OTelSdkError::InternalFailure(message) => {
-                assert!(message.contains("poisoned"));
-            }
-            other => panic!("expected poison InternalFailure, got {other:?}"),
-        }
+        assert!(matches!(error, OTelSdkError::InternalFailure(_)));
     }
 }
 

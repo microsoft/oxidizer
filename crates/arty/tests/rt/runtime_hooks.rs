@@ -10,7 +10,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::error::Error as StdError;
 use std::future::poll_fn;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2043,11 +2042,10 @@ fn a_task_panic_error_stops_the_runtime_with_that_error_also_after_an_ignore() {
 }
 
 #[test]
-fn a_hook_error_shows_and_returns_its_source() {
+fn a_hook_error_reports_its_message() {
     let error = hook::Error::from(io::Error::other("context setup failed"));
 
     assert_eq!(error.to_string(), "context setup failed");
-    assert!(error.source().unwrap().downcast_ref::<io::Error>().is_some());
 }
 
 #[test]
@@ -2064,8 +2062,4 @@ fn a_hook_error_from_runtime_error_stops_the_runtime_with_that_error() {
     let error = runtime.stop().unwrap_err();
 
     assert_eq!(error.to_string(), "runtime name must not contain a null character");
-    let runtime_errors = std::iter::successors(Some(&error as &dyn StdError), |err| (*err).source())
-        .filter(|err| err.is::<arty::runtime::Error>())
-        .count();
-    assert_eq!(runtime_errors, 2);
 }

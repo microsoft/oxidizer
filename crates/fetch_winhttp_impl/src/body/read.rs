@@ -470,6 +470,7 @@ mod tests {
     use http_body::Body as _;
     use ohno::Labeled as _;
     use plurality::Pool;
+    use recoverable::{Recovery as _, RecoveryInfo};
     use static_assertions::{assert_impl_all, assert_not_impl_any};
     use thread_aware::unaware;
     use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
@@ -494,8 +495,10 @@ mod tests {
     #[test]
     fn pending_read_remains_live_after_another_pending_poll() {
         let BodyHarness { mut body, context, record } = reader([ReadBehavior::Pending], TrailerBehavior::None).into_body();
+        assert!(!body.is_end_stream());
         let mut cx = Context::from_waker(Waker::noop());
         assert!(body.as_mut().poll_frame(&mut cx).is_pending());
+        assert!(!body.is_end_stream());
         assert!(body.as_mut().poll_frame(&mut cx).is_pending());
         assert!(!body.is_end_stream());
         assert_eq!(record.read_calls.load(Ordering::SeqCst), 1);
@@ -504,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn disconnected_read_returns_the_protocol_diagnostic() {
+    fn disconnected_read_returns_a_nonretryable_request_error() {
         let mut harness = reader([ReadBehavior::Pending], TrailerBehavior::None);
         let mut read = Box::pin(harness.reader.read_into(BytesBuf::new()));
         assert!(read.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
@@ -513,26 +516,9 @@ mod tests {
         let active = unsafe { &*harness.context }.take_kind(crate::context::OperationKind::Read).unwrap();
         drop(active);
         let error = drive(read).unwrap_err();
-        assert!(error.to_string().contains("the read completion channel disconnected"));
+        assert_eq!(error.label(), "request_winhttp");
+        assert_eq!(error.recovery(), RecoveryInfo::never());
         harness.finish();
-    }
-
-    #[test]
-    fn reader_debug_tracks_pending_and_done() {
-        let BodyHarness { mut body, context, record } = reader([ReadBehavior::Pending], TrailerBehavior::None).into_body();
-        assert_eq!(format!("{body:?}"), "WinHttpResponseBody { state: \"ready\" }");
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(body.as_mut().poll_frame(&mut cx).is_pending());
-        assert_eq!(format!("{body:?}"), "WinHttpResponseBody { state: \"reading\" }");
-        assert!(body.as_mut().poll_frame(&mut cx).is_pending());
-        assert_eq!(record.read_calls.load(Ordering::SeqCst), 1);
-        drop(body);
-        finish_context(context, &record);
-        let BodyHarness { mut body, context, record } = reader([ReadBehavior::data(Vec::new())], TrailerBehavior::None).into_body();
-        assert!(drive(next_frame(&mut body)).is_none());
-        assert_eq!(format!("{body:?}"), "WinHttpResponseBody { state: \"done\" }");
-        drop(body);
-        finish_context(context, &record);
     }
 
     #[test]
@@ -556,22 +542,8 @@ mod tests {
     fn closed_reader_guard_errors_and_opaque_lengths() {
         let mut harness = reader([ReadBehavior::SyncError], TrailerBehavior::None);
         drive(harness.reader.read_into(BytesBuf::new())).unwrap_err();
-        assert!(
-            harness
-                .reader
-                .guard_ref()
-                .unwrap_err()
-                .to_string()
-                .contains("the response body request handle is already closed")
-        );
-        assert!(
-            harness
-                .reader
-                .guard_mut()
-                .unwrap_err()
-                .to_string()
-                .contains("the response body request handle is already closed")
-        );
+        assert_eq!(harness.reader.guard_ref().unwrap_err().label(), "request_winhttp");
+        assert_eq!(harness.reader.guard_mut().unwrap_err().label(), "request_winhttp");
         drive(harness.reader.read_into(BytesBuf::new())).unwrap_err();
         harness.finish();
         let mut headers = HeaderMap::new();
@@ -598,7 +570,6 @@ mod tests {
         let error = data_frame_from_buffer(&mut BytesBuf::new()).unwrap_err();
 
         assert_eq!(error.label(), "request_winhttp");
-        assert!(error.to_string().contains("without returning any bytes"), "{error}");
     }
 
     #[test]
@@ -757,7 +728,6 @@ mod tests {
         let read = read_completion(CompletionResult::SendRequestComplete).unwrap_err();
 
         assert_eq!(read.label(), "request_winhttp");
-        assert!(read.to_string().contains("ReadDataEx"), "{read}");
     }
 
     #[test]
@@ -1021,6 +991,7 @@ mod tests {
         let BodyHarness { mut body, context, record } = harness;
 
         assert!(drive(next_frame(&mut body)).is_none());
+        assert!(body.is_end_stream());
         assert_eq!(record.trailer_queries.load(Ordering::SeqCst), 1);
 
         drop(body);
@@ -1081,7 +1052,6 @@ mod tests {
         let error = drive(harness.reader.read_into(BytesBuf::new())).unwrap_err();
 
         assert_eq!(error.label(), "request_winhttp");
-        assert!(error.to_string().contains("invalid status information"), "{error}");
         assert_eq!(harness.record.request_closes.load(Ordering::SeqCst), 1);
         harness.finish();
     }

@@ -1070,7 +1070,7 @@ fn json_each_error_preserves_display_sources_and_conversions() {
     let arena = Arena::new();
     let callback = arena.try_deserialize_json_each("[1]", |_: u64| Err(CallbackFailure)).unwrap_err();
     assert_eq!(callback.to_string(), "JSON element callback failed");
-    assert_eq!(std::error::Error::source(&callback).unwrap().to_string(), "callback detail");
+    assert_eq!(callback.callback_error(), Some(&CallbackFailure));
 
     let source = serde_json::from_str::<u64>("not JSON").unwrap_err();
     let json: JsonEachError<CallbackFailure> = JsonError::from(source).into();
@@ -1207,7 +1207,6 @@ fn limited_json_errors_classify_resources_and_preserve_json_errors() {
     #[cfg(not(feature = "std"))]
     assert!(!rendered.contains("Backtrace:"));
     assert!(rendered.contains("expected value"));
-    assert!(error.source().unwrap().to_string().contains("expected value"));
 }
 
 #[test]

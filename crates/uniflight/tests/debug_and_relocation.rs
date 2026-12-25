@@ -1,23 +1,54 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Stable opaque debug output.
+//! Opaque debug output and relocation behavior.
+
+use std::future::Future as _;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
 use uniflight::Merger;
 
 #[test]
-fn debug_names_inner_without_exposing_keys() {
+fn debug_does_not_expose_operation_data() {
     let merger = Merger::<String, String, _>::new_per_process();
-    assert_eq!(format!("{merger:?}"), "Merger { inner: DashMap<...> }");
+    assert!(!format!("{merger:?}").is_empty());
+
+    let key = String::from("known-key");
+    let payload = String::from("known-payload");
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let mut leader = pin!(merger.execute(key.as_str(), {
+        let payload = payload.clone();
+        move || async move {
+            gate.await.unwrap();
+            payload
+        }
+    }));
+    let mut context = Context::from_waker(Waker::noop());
+    assert_eq!(leader.as_mut().poll(&mut context), Poll::Pending);
+
+    let mut follower = pin!(merger.execute(key.as_str(), || async { String::from("unexpected-follower-result") }));
+    assert_eq!(follower.as_mut().poll(&mut context), Poll::Pending);
+
+    let rendered = format!("{merger:?}");
+    assert!(!rendered.is_empty());
+    assert!(!rendered.contains(&key));
+
+    release.send(()).unwrap();
+    assert_eq!(leader.as_mut().poll(&mut context), Poll::Ready(Ok(payload.clone())));
+
+    let rendered = format!("{merger:?}");
+    assert!(!rendered.is_empty());
+    assert!(!rendered.contains(&key));
+    assert!(!rendered.contains(&payload));
+
+    assert_eq!(follower.as_mut().poll(&mut context), Poll::Ready(Ok(payload)));
 }
 
 #[test]
 fn relocation_preserves_source_partition_for_existing_followers() {
-    use std::future::Future as _;
-    use std::pin::pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::task::{Context, Poll, Waker};
 
     use performables::arc::PerNuma;
     use thread_aware::{ThreadAware as _, ThreadBuilder};

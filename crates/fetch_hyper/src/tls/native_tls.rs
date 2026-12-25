@@ -341,8 +341,6 @@ fn server_name(backend: &fetch_tls::NativeTlsBackend, destination: &Uri) -> Stri
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::error::Error as _;
-
     use anyspawn::Spawner;
     use bytes::Bytes;
     use fetch_options::TransportOptions;
@@ -727,22 +725,19 @@ mod tests {
     )]
     fn unsupported_scheme_is_rejected() {
         run_async(async {
-            let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
-                native_tls_backend(),
+            let mut connector = NativeTlsConnector::new(
+                native_tls_backend_config_with_override(),
                 fake_connector(),
-                RequestFilter::HttpAndHttps,
-                &[Version::HTTP_11],
+                &RequestFilter::HttpAndHttps,
             );
 
-            let Err(error) = connector.execute(templated_uri::BaseUri::from_static("ftp://example.com")).await else {
+            let Err(error) = connector.call(Uri::from_static("ftp://example.com")).await else {
                 panic!("unsupported scheme should be rejected");
             };
-
-            let cause = error
-                .source()
-                .and_then(|source| source.downcast_ref::<UnsupportedScheme>())
-                .expect("unsupported scheme cause should be preserved");
-            assert_eq!(cause.0, "ftp");
+            let Some(unsupported) = error.downcast_ref::<UnsupportedScheme>() else {
+                panic!("expected UnsupportedScheme, got: {error}");
+            };
+            assert_eq!(unsupported.0, "ftp");
         });
     }
 
@@ -760,6 +755,7 @@ mod tests {
             };
 
             assert!(error.downcast_ref::<HttpsRequired>().is_some(), "got: {error}");
+            assert!(!error.to_string().is_empty());
         });
     }
 

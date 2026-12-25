@@ -13,14 +13,14 @@ use arty::core::{Thread, ThreadAware};
 use arty::runtime::thread::Registry;
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Context;
-use arty_tokio::TokioCompatExt as _;
+use arty_tokio::{TokioCompatExt as _, TokioHandle};
 use static_assertions::assert_impl_all;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::{Builder, Handle};
 
 use crate::support::{build_attachable, stop_bounded};
 
-assert_impl_all!(arty_tokio::TokioHandle: Send, Sync);
+assert_impl_all!(TokioHandle: Send, Sync);
 assert_impl_all!(arty_tokio::TokioCompat: Send, Sync, Unpin);
 
 struct Sender<T>(mpsc::SyncSender<T>);
@@ -501,6 +501,10 @@ fn tokio_join_handles_keep_native_panic_semantics() {
 
 #[test]
 fn tokio_handle_debug_is_opaque() {
-    let tokio = Builder::new_multi_thread().build().unwrap();
-    assert_eq!(format!("{:?}", arty_tokio::TokioHandle::from(tokio.handle())), "TokioHandle { .. }");
+    let first = Builder::new_current_thread().build().unwrap();
+    let second = Builder::new_current_thread().build().unwrap();
+    let debug = format!("{:?}", TokioHandle::from(first.handle()));
+
+    assert!(!debug.is_empty());
+    assert_eq!(debug, format!("{:?}", TokioHandle::from(second)));
 }

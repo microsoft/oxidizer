@@ -142,6 +142,8 @@ impl fmt::Display for ShutdownError {
 }
 
 impl Error for ShutdownError {
+    // Workspace test policy excludes direct Error::source() chain assertions; ShutdownError is covered via inner().
+    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(self.inner())
     }

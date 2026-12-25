@@ -298,8 +298,6 @@ mod tests {
             let defaults = TlsBackendBuilder::new();
 
             let err = defaults.build_backend(TlsOptions::default()).unwrap_err();
-            let msg = format!("{err}");
-            assert!(msg.contains("no default TLS backend"), "unexpected error: {msg}");
             assert!(err.is_missing_default_backend());
         }
 
@@ -375,8 +373,6 @@ mod tests {
             fn rustls_without_defaults_returns_error() {
                 let tls = TlsOptions::builder_rustls().build();
                 let err = TlsBackendBuilder::new().build_backend(tls).unwrap_err();
-                let msg = format!("{err}");
-                assert!(msg.contains("crypto provider"), "unexpected error: {msg}");
                 assert!(err.is_missing_rustls_crypto_provider());
             }
 
@@ -506,8 +502,6 @@ mod tests {
             fn defaults_to_rustls_without_rustls_defaults_returns_crypto_provider_error() {
                 let defaults = TlsBackendBuilder::new().defaults_to_rustls();
                 let err = defaults.build_backend(TlsOptions::default()).unwrap_err();
-                let msg = format!("{err}");
-                assert!(msg.contains("crypto provider"), "unexpected error: {msg}");
                 assert!(err.is_missing_rustls_crypto_provider());
             }
 

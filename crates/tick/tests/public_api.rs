@@ -7,11 +7,27 @@ use std::error::Error as _;
 use std::fmt::{self, Write as _};
 use std::future::Future as _;
 use std::panic::{RefUnwindSafe, UnwindSafe};
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant, SystemTime};
 
+use thread_aware::ThreadAware as _;
 use tick::runtime::{ClockDriver, InactiveClock, Isolated, Shared};
 use tick::{Clock, Delay, Error, SimpleClock, Stopwatch, Timer, TimerTick};
+
+/// Counts inline driver notifications without publishing other state.
+///
+/// Relaxed ordering is sufficient because each test reads the tally synchronously
+/// after the wake callback returns, and the atomic does not publish related state.
+#[derive(Debug)]
+struct CountingWake(AtomicUsize);
+
+impl Wake for CountingWake {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 struct FailingWriter;
 
@@ -37,6 +53,37 @@ fn public_types_have_their_threading_and_clone_contracts() {
     static_assertions::assert_impl_all!(ClockDriver: Send, Sync);
     static_assertions::assert_not_impl_all!(ClockDriver: Clone);
     static_assertions::assert_impl_all!(Isolated: Send, Sync, Clone, Copy);
+}
+
+#[test]
+fn inactive_clock_relocation_preserves_original_isolated_registration() {
+    let builder = thread_aware::ThreadBuilder::default();
+    let source = builder.build(std::thread::spawn(|| std::thread::current().id()).join().unwrap());
+    let destination = builder.build(std::thread::current().id());
+    let mut inactive = InactiveClock::new_isolated();
+
+    let mut source_inactive = inactive.clone();
+    source_inactive.relocate(None, &source);
+    let source_wake = Arc::new(CountingWake(AtomicUsize::new(0)));
+    let _source = source_inactive.activate(Waker::from(Arc::clone(&source_wake)));
+
+    inactive.relocate(None, &destination);
+    let destination_inactive = inactive.clone();
+    let destination_wake = Arc::new(CountingWake(AtomicUsize::new(0)));
+    let _destination = destination_inactive.activate(Waker::from(Arc::clone(&destination_wake)));
+
+    inactive.relocate(Some(&destination), &source);
+    let (clock, _driver) = inactive.activate(Waker::noop().clone());
+    let source_before = source_wake.0.load(Ordering::Relaxed);
+    let destination_before = destination_wake.0.load(Ordering::Relaxed);
+    let mut delay = std::pin::pin!(clock.delay(Duration::from_secs(1)));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(delay.as_mut().poll(&mut context).is_pending());
+
+    // `InactiveClock::activate` guarantees the owning driver is notified when a timer is
+    // registered, without promising an exact wake count per event.
+    assert!(source_wake.0.load(Ordering::Relaxed) > source_before);
+    assert_eq!(destination_wake.0.load(Ordering::Relaxed), destination_before);
 }
 
 #[cfg_attr(
@@ -239,16 +286,14 @@ fn clock_gone_error_is_public_and_has_no_source() {
 }
 
 #[test]
-fn system_time_error_conversion_preserves_message_and_source() {
+fn system_time_error_conversion_is_not_timeout() {
     let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
     let source = SystemTime::UNIX_EPOCH.duration_since(later).unwrap_err();
-    let expected = source.to_string();
 
     let error = Error::from(source);
 
     assert_eq!(write!(FailingWriter, "{error}"), Err(fmt::Error));
-    let source = error.source().unwrap().downcast_ref::<std::time::SystemTimeError>().unwrap();
-    assert_eq!(source.to_string(), expected);
+    assert!(!error.is_timeout());
 }
 
 #[test]

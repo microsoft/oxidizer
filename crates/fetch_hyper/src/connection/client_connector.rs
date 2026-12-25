@@ -295,7 +295,7 @@ mod tests {
     use layered::Service as _;
     use observed::Severity;
     use observed_testing::{CapturedEvent, ExpectedEvent, TEST_ID, test_emitter};
-    use ohno::ErrorExt;
+    use seatbelt::{Recovery as _, RecoveryKind};
 
     use super::*;
     use crate::testing::{FakeConnector, FakeStream, TestError, client_attributes};
@@ -324,8 +324,10 @@ mod tests {
         let base = BaseUri::from_static("https://example.com");
         let supported = vec![Version::HTTP_2];
 
-        let err = verify_protocol_version(&Connected::new(), &base, &supported).unwrap_err().message();
-        assert!(err.contains("unsupported HTTP version"));
+        let error = verify_protocol_version(&Connected::new(), &base, &supported).unwrap_err();
+
+        assert_eq!(collect_error_labels(&error), LABEL_HTTP_VERSION_UNSUPPORTED);
+        assert_eq!(error.recovery().kind(), RecoveryKind::Never);
     }
 
     #[test]
@@ -419,8 +421,6 @@ mod tests {
 
     #[test]
     fn connect_failure_and_timeout_both_emit_errors() {
-        use seatbelt::{Recovery, RecoveryKind};
-
         let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
         let base = BaseUri::from_static("https://example.test");
         let start = || {
@@ -551,7 +551,8 @@ mod tests {
                 .execute(BaseUri::from_static("https://example.com"))
                 .await
                 .expect_err("HTTP/1.1 should be rejected");
-            assert!(err.to_string().contains("unsupported HTTP version"));
+            assert_eq!(collect_error_labels(&err), LABEL_HTTP_VERSION_UNSUPPORTED);
+            assert_eq!(err.recovery().kind(), RecoveryKind::Never);
 
             let _ = Bytes::new();
         });

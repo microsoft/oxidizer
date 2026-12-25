@@ -3,7 +3,6 @@
 
 //! A timer installed during cancellation runs only after task retirement.
 
-use std::error::Error as _;
 use std::future::pending;
 use std::pin::Pin;
 use std::sync::{Arc, mpsc};
@@ -114,7 +113,8 @@ fn worker_panic_cause_reaches_other_task() {
         let error = task.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        assert_eq!(error.source().unwrap().to_string(), "a runtime worker panicked");
+        // A worker panic is a runtime failure, not a contained task panic.
+        assert_eq!(error.shutdown_cause(), None);
         assert_eq!(runtime.stop().unwrap_err().to_string(), "a runtime worker panicked");
         drop(retained_timer);
     })
