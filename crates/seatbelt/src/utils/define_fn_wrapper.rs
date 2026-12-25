@@ -8,17 +8,13 @@
 ///
 /// # Syntax
 ///
-/// ```rust,ignore
+/// ```text
 /// define_fn_wrapper!(TypeName<Generics>(Fn(args) -> ReturnType));
 /// ```
 ///
-/// # Example
+/// See the local unit tests for callable generic and non-generic wrappers.
 ///
-/// ```rust,ignore
-/// define_fn_wrapper!(ShouldRetry<Res>(Fn(&Res, ShouldRetryArgs) -> Recovery));
-/// ```
-///
-/// This invocation generates `ShouldRetry<Res>` with these methods:
+/// The generated wrapper provides:
 /// - `new<F>(predicate: F) -> Self` where `F: Fn(...) + Send + Sync + 'static`
 /// - `call(&self, args...) -> ReturnType` to invoke the wrapped function
 /// - `Clone` and `Debug` implementations
@@ -164,6 +160,7 @@ mod tests {
     use std::fmt::Debug;
 
     define_fn_wrapper!(InOut<In, Out>(Fn(&In) -> Out));
+    define_fn_wrapper!(TwoArgs<Value>(Fn(Value, usize) -> Value));
     define_fn_wrapper!(NoGeneric(Fn(&str) -> String));
 
     #[test]
@@ -181,6 +178,13 @@ mod tests {
         let wrapper = wrapper;
         let result = wrapper.call(&"Hello, World!".to_string());
         assert_eq!(result, "Hello, World!".to_string());
+    }
+
+    #[test]
+    fn generic_two_argument_call_ok() {
+        let wrapper = TwoArgs::new(|input: String, count: usize| format!("{input}:{count}"));
+
+        assert_eq!(wrapper.call("attempt".to_owned(), 2), "attempt:2");
     }
 
     #[test]

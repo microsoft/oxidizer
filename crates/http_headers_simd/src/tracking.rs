@@ -105,7 +105,7 @@ pub struct AllocationStats {
 ///
 /// # Examples
 ///
-/// ```no_run
+/// ```
 /// # #[cfg(all(feature = "private-test-util", feature = "std"))]
 /// # {
 /// use http_headers_simd::tracking::TrackingAllocator;
@@ -250,7 +250,8 @@ pub fn allocation_stats() -> AllocationStats {
 ///
 /// reset_peak_live_bytes();
 /// let stats = allocation_stats();
-/// assert_eq!(stats.peak_live_bytes, stats.live_bytes);
+/// // Equality holds during reset, but concurrent allocations can raise the peak before this snapshot.
+/// assert!(stats.peak_live_bytes >= stats.live_bytes);
 /// # }
 /// ```
 pub fn reset_peak_live_bytes() {

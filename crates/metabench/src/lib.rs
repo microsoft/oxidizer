@@ -166,21 +166,44 @@
 //! inputs with the output if their destruction should happen outside collection.
 //! Functions declared with `const fn` can also have runtime probes.
 //!
+//! Benchmarks that use these configuration types directly declare compatible
+//! `criterion` and `gungraun` dev-dependencies.
+//!
 //! # Configure Criterion
 //!
 //! Provide a Criterion factory to customize measurements or other Criterion
 //! settings. For custom measurements, set `unit` to the stable base unit
 //! returned by the measurement's `to_f64` method:
 //!
-//! ```ignore
+//! ```
+//! # mod example {
+//! use criterion::Criterion;
+//! #[metabench::benchmark(MEASURE, "measure", "work")]
+//! fn measure() -> u64 {
+//!     std::hint::black_box(42)
+//! }
+//!
+//! fn configured_criterion() -> Criterion {
+//!     Criterion::default()
+//! }
+//!
+//! fn criterion_benchmarks(criterion: &mut Criterion) {
+//!     let mut group = criterion.benchmark_group(MEASURE.group_name());
+//!     group.bench_function(MEASURE.benchmark_name(), |bencher| {
+//!         bencher.iter(measure);
+//!     });
+//!     group.finish();
+//! }
+//!
 //! metabench::main!(
 //!     criterion = {
 //!         factory = configured_criterion,
 //!         benchmarks = criterion_benchmarks,
-//!         unit = "cycles",
+//!         unit = "ns",
 //!     },
 //!     benchmarks = [MEASURE],
 //! );
+//! # }
 //! ```
 //!
 //! # Configure Gungraun
@@ -211,15 +234,34 @@
 //! `gungraun_teardown` options work with native `#[bench::...]` and
 //! `#[benches::...]` cases:
 //!
-//! ```ignore
+//! ```
+//! # mod example {
+//! use gungraun::LibraryBenchmarkConfig;
+//! const PARSER_GROUP: &str = "parser";
+//!
+//! fn prepare_input(size: usize) -> Vec<u8> {
+//!     vec![1; size]
+//! }
+//!
+//! fn clean_up((_input, checksum): (Vec<u8>, u64)) {
+//!     assert!(checksum > 0);
+//! }
+//!
 //! #[metabench::benchmark(CHECKSUM, PARSER_GROUP, "checksum",
 //!     gungraun_config = benchmark_config(),
 //!     gungraun_setup = prepare_input,
 //!     gungraun_teardown = clean_up,
 //! )]
-//! fn checksum_benchmark() -> u64 {
-//!     calculate_checksum(std::hint::black_box(b"a shared input"))
+//! #[bench::small(16)]
+//! fn checksum_benchmark(input: Vec<u8>) -> (Vec<u8>, u64) {
+//!     let checksum = input.iter().map(|byte| u64::from(*byte)).sum();
+//!     (input, checksum)
 //! }
+//!
+//! fn benchmark_config() -> LibraryBenchmarkConfig {
+//!     LibraryBenchmarkConfig::default()
+//! }
+//! # }
 //! ```
 //!
 //! When a function uses `#[bench::case_name(...)]` or
@@ -235,7 +277,49 @@
 //! [`main!`] accepts suite-level Gungraun settings and named groups with their
 //! own configuration, setup, teardown, comparison, and parallelism:
 //!
-//! ```ignore
+//! ```
+//! # mod example {
+//! use criterion::{BenchmarkId, Criterion};
+//! use gungraun::{Dhat, LibraryBenchmarkConfig};
+//!
+//! #[metabench::benchmark(PARSE, "parsers", "parse")]
+//! #[bench::short("hello")]
+//! fn parse(input: &str) -> usize {
+//!     input.split_whitespace().count()
+//! }
+//!
+//! #[metabench::benchmark(PARSE_PREFIX, "parsers", "parse_prefix")]
+//! #[bench::short("hello")]
+//! fn parse_prefix(input: &str) -> usize {
+//!     input.len()
+//! }
+//!
+//! fn criterion_benchmarks(criterion: &mut Criterion) {
+//!     let mut group = criterion.benchmark_group("parsers");
+//!     group.bench_with_input(
+//!         BenchmarkId::new(PARSE.benchmark_name(), "short"),
+//!         &"hello",
+//!         |bencher, input| bencher.iter(|| parse(input)),
+//!     );
+//!     group.bench_with_input(
+//!         BenchmarkId::new(PARSE_PREFIX.benchmark_name(), "short"),
+//!         &"hello",
+//!         |bencher, input| bencher.iter(|| parse_prefix(input)),
+//!     );
+//!     group.finish();
+//! }
+//!
+//! fn prepare_suite() {}
+//! fn clean_up_suite() {}
+//! fn prepare_group() {}
+//! fn clean_up_group() {}
+//!
+//! fn parser_group_config() -> LibraryBenchmarkConfig {
+//!     LibraryBenchmarkConfig::default()
+//! }
+//!
+//! const PARSERS: &str = "parsers";
+//!
 //! metabench::main!(
 //!     criterion = criterion_benchmarks,
 //!     gungraun = {
@@ -255,6 +339,7 @@
 //!         },
 //!     },
 //! );
+//! # }
 //! ```
 //!
 //! Use the shorter `benchmarks = [PARSE, PARSE_PREFIX]` form when no shared

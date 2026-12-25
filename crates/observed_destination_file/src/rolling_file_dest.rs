@@ -41,7 +41,7 @@ pub(crate) struct InvalidMaxFileSize;
 ///
 /// Set every option:
 ///
-/// ```no_run
+/// ```
 /// use std::time::Duration;
 ///
 /// use log::LevelFilter;

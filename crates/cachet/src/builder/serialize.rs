@@ -27,11 +27,16 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use bytesbuf::mem::GlobalPool;
     /// use cachet::Cache;
     /// use tick::Clock;
     ///
+    /// # #[cfg(not(all(feature = "memory", feature = "serialize")))]
+    /// # fn main() {}
+    /// # #[cfg(all(feature = "memory", feature = "serialize"))]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let clock = Clock::new_tokio();
     /// let memory = GlobalPool::new();
     /// let remote = Cache::builder::<bytesbuf::BytesView, bytesbuf::BytesView>(clock.clone()).memory();
@@ -41,6 +46,7 @@ where
     ///     .serialize(memory)
     ///     .fallback(remote)
     ///     .build();
+    /// # }
     /// ```
     #[must_use]
     pub fn serialize(self, memory: impl Into<OpaqueMemory>) -> TransformBuilder<K, V, BytesView, BytesView, Self>

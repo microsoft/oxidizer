@@ -77,6 +77,7 @@ error: it is passed to the generated constructors like any other field, appears 
 
 ```rust
 // Simple error without extra fields
+/// Failed to parse the input.
 #[ohno::error]
 pub struct ParseError;
 
@@ -353,18 +354,38 @@ the function returns an error, the macro injects a message, including file and l
 
 **Supported syntax patterns:**
 
+The remaining patterns reuse the `#[ohno::error]` `MyError` declaration.
+
 1. **Simple string literals:**
 
 ```rust
-#[enrich_err("failed to process request")]
-fn process() -> Result<(), MyError> { /* ... */ }
+#[ohno::error]
+struct MyError;
+#[ohno::enrich_err("failed to process request")]
+fn process() -> Result<(), MyError> {
+    Err(MyError::caused_by(std::io::Error::other(
+        "request rejected",
+    )))
+}
+
+if let Err(error) = process() {
+    println!("{error}");
+}
 ```
 
 2. **Parameter interpolation:**
 
 ```rust
-#[enrich_err("failed to read file: {path}")]
-fn read_file(path: &str) -> Result<String, MyError> { /* ... */ }
+#[ohno::enrich_err("failed to read file: {path}")]
+fn read_file(path: &str) -> Result<String, MyError> {
+    Err(MyError::caused_by(std::io::Error::other(
+        "permission denied",
+    )))
+}
+
+if let Err(error) = read_file("config.toml") {
+    println!("{error}");
+}
 ```
 
 3. **Complex expressions with method calls:**
@@ -372,22 +393,52 @@ fn read_file(path: &str) -> Result<String, MyError> { /* ... */ }
 ```rust
 use std::path::Path;
 
-#[enrich_err("failed to read file: {}", path.display())]
-fn read_file(path: &Path) -> Result<String, MyError> { /* ... */ }
+#[ohno::enrich_err("failed to read file: {}", path.display())]
+fn read_file(path: &Path) -> Result<String, MyError> {
+    Err(MyError::caused_by(std::io::Error::other(
+        "permission denied",
+    )))
+}
+
+if let Err(error) = read_file(Path::new("config.toml")) {
+    println!("{error}");
+}
 ```
 
 4. **Multiple expressions and calculations:**
 
 ```rust
-#[enrich_err("processed {} items with total size {} bytes", items.len(), total_size)]
-fn process_items(items: &[String], total_size: usize) -> Result<(), MyError> { /* ... */ }
+#[ohno::enrich_err(
+    "processed {} items with total size {} bytes",
+    items.len(),
+    total_size
+)]
+fn process_items(items: &[String], total_size: usize) -> Result<(), MyError> {
+    let _ = (items, total_size);
+    Err(MyError::caused_by(std::io::Error::other(
+        "processing failed",
+    )))
+}
+
+if let Err(error) = process_items(&["one".into(), "two".into()], 7) {
+    println!("{error}");
+}
 ```
 
 5. **Mixed parameter interpolation and format expressions:**
 
 ```rust
-#[enrich_err("user {user} failed operation with {} items", items.len())]
-fn user_operation(user: &str, items: &[String]) -> Result<(), MyError> { /* ... */ }
+#[ohno::enrich_err("user {user} failed operation with {} items", items.len())]
+fn user_operation(user: &str, items: &[String]) -> Result<(), MyError> {
+    let _ = (user, items);
+    Err(MyError::caused_by(std::io::Error::other(
+        "operation failed",
+    )))
+}
+
+if let Err(error) = user_operation("Ada", &["one".into()]) {
+    println!("{error}");
+}
 ```
 
 All patterns include file and line information automatically:
@@ -461,7 +512,7 @@ uniformly via [`Labeled::label`][__link26].
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/ohno">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbHQshbe2z1FMb1RINJX7CoRcb3kYqfKsLgdAbw1peOrMcwzVhZIKCZG9obm9lMC41LjeCa29obm9fbWFjcm9zZTAuNS43
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbhkURh6pA2MwbyZGUqknUsJUbvB-aNraq4ZobFl8nBhshv-xhZIKCZG9obm9lMC41LjeCa29obm9fbWFjcm9zZTAuNS43
  [__link0]: https://doc.rust-lang.org/stable/std/?search=fmt::Display
  [__link1]: https://doc.rust-lang.org/stable/std/?search=fmt::Debug
  [__link10]: https://doc.rust-lang.org/stable/std/macro.unreachable.html

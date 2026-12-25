@@ -23,14 +23,25 @@
 //! [`GeneratorBuilder::emit_tonic_bridge`] with `false` when implementing the
 //! generated REST trait directly or using another gRPC stack.
 //!
-//! ```ignore
-//! use rest_over_grpc::build::{DescriptorOptions, Generator, ServiceDefinition};
+//! This example reads the Cargo build environment and writes generated files, so it is
+//! compile-only:
 //!
-//! let descriptor_set = std::fs::read("target/file_descriptor_set.bin")?;
-//! Generator::new()
-//!     .add_all(ServiceDefinition::from_fds(&descriptor_set, &DescriptorOptions::new())?)
-//!     .write(std::env::var("OUT_DIR")?)?;
-//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```rust,no_run
+//! # #[cfg(not(feature = "build"))]
+//! # fn main() {}
+//! # #[cfg(feature = "build")]
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     use rest_over_grpc::build::{DescriptorOptions, Generator, ServiceDefinition};
+//!
+//!     let descriptor_set = std::fs::read("target/file_descriptor_set.bin")?;
+//!     Generator::new()
+//!         .add_all(ServiceDefinition::from_fds(
+//!             &descriptor_set,
+//!             &DescriptorOptions::new(),
+//!         )?)
+//!         .write(std::env::var("OUT_DIR")?)?;
+//!     Ok(())
+//! }
 //! ```
 
 mod binding;

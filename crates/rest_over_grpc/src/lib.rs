@@ -147,7 +147,7 @@
 //! 4. Implement the generated `tonic` server trait as usual, then wrap that
 //!    implementation in the generated transcoder:
 //!
-//! ```ignore
+//! ```text
 //! #[derive(Clone)]
 //! struct LibraryService;
 //!
@@ -164,7 +164,10 @@
 //!     }
 //! }
 //!
-//! let bridge = library::__rest_over_grpc_bridge_Library::LibraryRestBridge::with_guard(LibraryService, authorize_rest_metadata);
+//! let bridge = library::__rest_over_grpc_bridge_Library::LibraryRestBridge::with_guard(
+//!     LibraryService,
+//!     authorize_rest_metadata,
+//! );
 //! let transcoder = rest::Transcoder::new(bridge);
 //! let service = rest_over_grpc::serving::RestService::new(transcoder)
 //!     .with_max_body_bytes(1 << 20);
@@ -180,6 +183,8 @@
 //! [`emit_tonic_bridge(false)`](build::GeneratorBuilder::emit_tonic_bridge) when
 //! implementing the generated REST trait directly. See the [complete build
 //! script], [generated includes], and [tonic handler] for versions that compile.
+//! The linked example includes generated gRPC service and bridge wiring. It uses
+//! `externally_authenticated` and assumes authorization is enforced outside the adapter.
 //!
 //! [worked example manifest]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/Cargo.toml
 //! [complete build script]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/build.rs

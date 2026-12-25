@@ -24,14 +24,38 @@ use crate::{CacheOperation, CacheResponse, GetRequest, InsertRequest, Invalidate
 ///
 /// # Examples
 ///
-/// ```ignore
-/// // Convert any Service<CacheOperation> to a CacheTier
-/// let adapter = ServiceAdapter::new(redis_service);
+/// ```
+/// use std::future::ready;
 ///
-/// // Use as cache storage
-/// let cache = Cache::builder(clock)
-///     .storage(adapter)
-///     .build();
+/// use cachet_service::{CacheOperation, CacheResponse, ServiceAdapter};
+/// use cachet_tier::{CacheTier, Error};
+/// use layered::Service;
+///
+/// // This lookup-only stub handles reads. A real backend handles every CacheOperation variant.
+/// struct LocalService;
+///
+/// impl Service<CacheOperation<String, i32>> for LocalService {
+///     type Out = Result<CacheResponse<i32>, Error>;
+///
+///     fn execute(
+///         &self,
+///         input: CacheOperation<String, i32>,
+///     ) -> impl Future<Output = Self::Out> + Send {
+///         match input {
+///             CacheOperation::Get(_) => ready(Ok(CacheResponse::Get(None))),
+///             _ => ready(Err(Error::from_message("unsupported operation"))),
+///         }
+///     }
+/// }
+///
+/// # fn main() -> Result<(), Error> {
+/// # futures::executor::block_on(async {
+/// let adapter = ServiceAdapter::<String, i32, _>::new(LocalService);
+/// let value = adapter.get(&"key".to_string()).await?;
+/// assert!(value.is_none());
+/// # Ok::<(), Error>(())
+/// # })
+/// # }
 /// ```
 #[derive(Debug, Clone)]
 pub struct ServiceAdapter<K, V, S> {

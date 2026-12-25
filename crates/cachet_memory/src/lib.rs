@@ -11,27 +11,26 @@
 //!
 //! # Quick Start
 //!
-//! ```no_run
+//! ```
 //! use std::time::Duration;
 //!
 //! use cachet_memory::InMemoryCacheBuilder;
 //! use cachet_tier::{CacheEntry, CacheTier};
 //!
-//! # async {
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # futures::executor::block_on(async {
 //!
 //! let cache = InMemoryCacheBuilder::<String, i32>::new()
 //!     .max_capacity(1000)
 //!     .time_to_live(Duration::from_secs(300))
-//!     .build()
-//!     .expect("Failed to build cache");
+//!     .build()?;
 //!
-//! cache
-//!     .insert("key".to_string(), CacheEntry::new(42))
-//!     .await
-//!     .unwrap();
-//! let value = cache.get(&"key".to_string()).await.unwrap();
-//! assert_eq!(*value.unwrap().value(), 42);
-//! # };
+//! cache.insert("key".to_string(), CacheEntry::new(42)).await?;
+//! let value = cache.get(&"key".to_string()).await?;
+//! assert_eq!(value.as_ref().map(|entry| *entry.value()), Some(42));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! # })
+//! # }
 //! ```
 //!
 //! # Features

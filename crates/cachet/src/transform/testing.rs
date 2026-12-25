@@ -13,18 +13,8 @@ use crate::{Codec, Encoder, Error};
 ///
 /// Encode is identity (clones the value). Decode returns the configured [`DecodeOutcome`].
 ///
-/// # Examples
-///
-/// ```ignore
-/// use cachet::transform::testing::MockCodec;
-/// use cachet::DecodeOutcome;
-///
-/// // A codec that always succeeds
-/// let codec = MockCodec::<i32>::value();
-///
-/// // A codec that always returns a soft failure
-/// let codec = MockCodec::<i32>::soft_failure("version mismatch");
-/// ```
+/// The unit tests in this module exercise both successful and failed decode
+/// outcomes through this codec.
 pub(crate) struct MockCodec<T> {
     soft_failure: Option<&'static str>,
     _phantom: PhantomData<T>,
