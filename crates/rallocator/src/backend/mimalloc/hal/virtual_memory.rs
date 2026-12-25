@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 #[cfg(test)]
+use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Reservation;
@@ -19,6 +21,9 @@ pub(in super::super) struct VirtualMemory {
     commit_calls: AtomicUsize,
     #[cfg(test)]
     reservations: [AtomicUsize; 4],
+    /// Shared with reservations so their test-only drops update this counter.
+    #[cfg(test)]
+    release_count: Option<Arc<AtomicUsize>>,
 }
 
 impl VirtualMemory {
@@ -34,6 +39,8 @@ impl VirtualMemory {
             commit_calls: AtomicUsize::new(0),
             #[cfg(test)]
             reservations: [const { AtomicUsize::new(0) }; 4],
+            #[cfg(test)]
+            release_count: None,
         }
     }
 
@@ -42,6 +49,7 @@ impl VirtualMemory {
         Self {
             reserve_failures,
             commit_failures,
+            release_count: Some(Arc::new(AtomicUsize::new(0))),
             ..Self::native()
         }
     }
@@ -64,11 +72,20 @@ impl VirtualMemory {
                 return None;
             }
         }
-        if committed {
+        let reservation = if committed {
             super::reserve_committed(size, alignment)
         } else {
             super::reserve(size, alignment)
-        }
+        };
+        #[cfg(test)]
+        let reservation = {
+            let mut reservation = reservation;
+            if let (Some(reservation), Some(release_count)) = (&mut reservation, &self.release_count) {
+                reservation.release_count = Some(Arc::into_raw(Arc::clone(release_count)));
+            }
+            reservation
+        };
+        reservation
     }
 
     /// # Safety
@@ -97,6 +114,12 @@ impl VirtualMemory {
             self.commit_calls.load(Ordering::Relaxed),
             std::array::from_fn(|index| self.reservations[index].load(Ordering::Relaxed)),
         )
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn releases(&self) -> usize {
+        // The counter only communicates a test-local total and requires no ordering.
+        self.release_count.as_ref().map_or(0, |count| count.load(Ordering::Relaxed))
     }
 }
 

@@ -35,6 +35,7 @@ enum KnownFolder {
 }
 
 impl Drop for KnownFolder {
+    #[cfg_attr(coverage_nightly, coverage(off))]
     fn drop(&mut self) {
         match self {
             Self::Native(pointer) => {
@@ -134,9 +135,21 @@ fn registry_path(base: &Path) -> PathBuf {
     base.join("Seismograph").join("monitor")
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) fn current_directory(owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
     finish_current_directory(
         prepare_current_directory(owner, local_app_data, create_directory, open_directory),
+        |path, file| RegistryDirectory {
+            path,
+            file,
+            temporary: None,
+        },
+    )
+}
+
+pub(crate) fn current_directory_in_root(root: &Path, owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+    finish_current_directory(
+        prepare_current_directory(owner, || Ok(root.to_owned()), create_directory, open_directory),
         |path, file| RegistryDirectory {
             path,
             file,
@@ -167,6 +180,17 @@ fn prepare_current_directory<T>(
 
 pub(crate) fn registry_directories() -> io::Result<DirectoryEntries> {
     discover_directories_with(current_owner, local_app_data, is_elevated, registry_directories_for)
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the shared scoped-registry API matches the fallible host discovery API"
+)]
+pub(crate) fn registry_directories_in(root: &Path, owner: &MonitorOwner) -> io::Result<DirectoryEntries> {
+    Ok(vec![Ok(DirectoryEntry {
+        path: registry_path(root),
+        owner: owner.clone(),
+    })])
 }
 
 fn discover_directories_with<D>(

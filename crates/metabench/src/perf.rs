@@ -174,7 +174,7 @@ impl Control {
         control_command(&mut native.control, &mut native.acknowledgement, command, |acknowledgement| {
             #[cfg(target_os = "linux")]
             {
-                wait_for_acknowledgement(acknowledgement, poll)
+                wait_for_acknowledgement(acknowledgement)
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -186,12 +186,14 @@ impl Control {
 }
 
 #[cfg(target_os = "linux")]
-fn wait_for_acknowledgement(
-    acknowledgement: &impl AsFd,
-    poll: impl FnOnce(&mut [PollFd<'_>], u16) -> nix::Result<libc::c_int>,
-) -> io::Result<()> {
+fn wait_for_acknowledgement(acknowledgement: &impl AsFd) -> io::Result<()> {
     let mut descriptors = [PollFd::new(acknowledgement.as_fd(), PollFlags::POLLIN)];
-    if poll(&mut descriptors, 30_000_u16).map_err(io::Error::other)? == 0 {
+    wait_for_poll_result(poll(&mut descriptors, 30_000_u16))
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_poll_result(result: nix::Result<libc::c_int>) -> io::Result<()> {
+    if result.map_err(io::Error::other)? == 0 {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "timed out waiting for perf acknowledgement",
@@ -290,8 +292,6 @@ mod tests {
         assert_eq!(*commands.lock().unwrap(), [b"enable\n".to_vec(), b"disable\n".to_vec()]);
         finish_worker().unwrap();
     }
-
-    use std::process::Command;
 
     use super::*;
 
@@ -576,16 +576,9 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    #[cfg_attr(miri, ignore = "native poll descriptors are exercised by native and careful tests")]
     fn acknowledgement_wait_distinguishes_ready_timeout_and_poll_error() {
-        let (acknowledgement, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
         for result in [Ok(1), Ok(0), Err(nix::errno::Errno::EINTR)] {
-            let outcome = wait_for_acknowledgement(&acknowledgement, |descriptors, timeout| {
-                assert_eq!(descriptors.len(), 1);
-                assert_eq!(descriptors[0].events(), PollFlags::POLLIN);
-                assert_eq!(timeout, 30_000);
-                result
-            });
+            let outcome = wait_for_poll_result(result);
             match result {
                 Ok(1) => outcome.unwrap(),
                 Ok(0) => {
@@ -607,6 +600,7 @@ mod tests {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetPerfState;
         assert!(ERROR.lock().unwrap().is_none());
+        assert!(matches!(finish_worker(), Err(Error::PerfWorkloadNotMeasured)));
         record_error(io::Error::new(io::ErrorKind::BrokenPipe, "first"));
         record_error(io::Error::new(io::ErrorKind::PermissionDenied, "second"));
         assert!(matches!(finish_worker(), Err(Error::PerfControl(error))
@@ -617,45 +611,34 @@ mod tests {
 
     #[test]
     fn collector_activation_and_failed_begin_are_isolated() {
-        const FIXTURE: &str = "METABENCH_TEST_PERF_STATE";
-        if let Some(scenario) = env::var_os(FIXTURE) {
-            if scenario == "forced" {
-                ACTIVE.store(true, Ordering::Relaxed);
-                assert!(begin().is_none());
-                assert!(MEASURED.load(Ordering::Relaxed));
-                assert!(matches!(
-                    finish_worker(),
-                    Err(Error::PerfControl(error)) if error.kind() == io::ErrorKind::NotFound
-                ));
-                assert!(begin().is_none());
-                return;
-            }
-            ACTIVE.store(true, Ordering::Relaxed);
-            prime();
-            assert_eq!(
-                ACTIVE.load(Ordering::Relaxed),
-                scenario == "configured" && cfg!(target_os = "linux")
-            );
-            assert!(begin().is_none());
-            assert_eq!(
-                MEASURED.load(Ordering::Relaxed),
-                scenario == "configured" && cfg!(target_os = "linux")
-            );
-            assert!(finish_worker().is_err());
-            return;
-        }
-        let directory = tempfile::tempdir().unwrap();
-        for scenario in ["disabled", "configured", "forced"] {
-            let mut command = Command::new(env::current_exe().unwrap());
-            command
-                .args(["--exact", "perf::tests::collector_activation_and_failed_begin_are_isolated"])
-                .env(FIXTURE, scenario)
-                .env_remove(CONTROL_ENV)
-                .env_remove(ACK_ENV);
-            if scenario == "configured" {
-                command.env(CONTROL_ENV, directory.path().join("missing-control"));
-            }
-            assert!(command.status().unwrap().success());
-        }
+        let active = AtomicBool::new(true);
+        let measured = AtomicBool::new(false);
+        prime_with(false, |_| None, &active);
+        assert!(!active.load(Ordering::Relaxed));
+        assert!(begin_with(&active, &measured, || Ok(()), |_control, _command| Ok(()), |_| panic!("disabled")).is_none());
+
+        prime_with(true, |_| Some("configured".into()), &active);
+        assert!(active.load(Ordering::Relaxed));
+        let mut recorded = None;
+        let guard = begin_with(
+            &active,
+            &measured,
+            || Err(io::Error::new(io::ErrorKind::NotFound, "missing control")),
+            |_control: &mut (), _command| Ok(()),
+            |error| recorded = Some(error),
+        );
+        assert!(guard.is_none());
+        assert!(measured.load(Ordering::Relaxed));
+        assert_eq!(recorded.unwrap().kind(), io::ErrorKind::NotFound);
+        assert!(
+            begin_with(
+                &active,
+                &measured,
+                || Ok(()),
+                |_control, _command| Ok(()),
+                |_| panic!("already measured")
+            )
+            .is_none()
+        );
     }
 }

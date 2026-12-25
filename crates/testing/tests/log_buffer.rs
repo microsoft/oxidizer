@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::fmt;
 
 use serial_test::serial;
-use testing::tracing_logs::{log_file, write_to_stdout_and_buffer, write_to_stdout_and_file};
+use testing::tracing_logs::{write_to_stdout_and_buffer, write_to_stdout_and_file_at};
 
 // The capture bridge asserts the subscriber was installed at process start, so install it
 // here. Integration binaries do not run any crate-root `#[cfg(test)]` initialization. See
@@ -121,9 +121,9 @@ fn formats_once_with_stdout_and_buffer_enabled() {
     ignore = "file output is covered by native tests and cargo careful; Miri retains buffer routing tests"
 )]
 fn formats_once_with_stdout_file_and_buffer_enabled() {
-    let directory = tempfile::tempdir_in(log_file("")).unwrap();
-    let file_name = format!("{}/formatting.log", directory.path().file_name().unwrap().to_str().unwrap());
-    let file_guard = write_to_stdout_and_file(&file_name);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("formatting.log");
+    let file_guard = write_to_stdout_and_file_at(&path);
     let buffer_guard = write_to_stdout_and_buffer();
     let formats = Cell::new(0);
     let value = FormatProbe(&formats);
@@ -141,7 +141,7 @@ fn formats_once_with_stdout_file_and_buffer_enabled() {
     assert!(lines[3].contains("after-file-marker"));
 
     if !testing::is_mutation_testing() {
-        let file_output = std::fs::read_to_string(directory.path().join("formatting.log")).unwrap();
+        let file_output = std::fs::read_to_string(path).unwrap();
         assert_eq!(file_output, format!("{}\n", lines[..3].join("\n")));
     }
 }

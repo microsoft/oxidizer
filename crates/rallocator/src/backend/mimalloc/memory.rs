@@ -975,7 +975,10 @@ mod tests {
 
         let failed = pool.allocate(SLICE, 2 * SLICE, 1).is_none();
 
-        assert_eq!((failed, pool.0.vm.calls()), (true, (1, 1, [3 * SLICE, 0, 0, 0])));
+        assert_eq!(
+            (failed, pool.0.vm.calls(), pool.0.vm.releases()),
+            (true, (1, 1, [3 * SLICE, 0, 0, 0]), 1)
+        );
     }
 
     #[test]
@@ -984,7 +987,10 @@ mod tests {
 
         let failed = pool.allocate(SLICE, 2 * SLICE, 1).is_none();
 
-        assert_eq!((failed, pool.0.vm.calls()), (true, (1, 2, [3 * SLICE, 0, 0, 0])));
+        assert_eq!(
+            (failed, pool.0.vm.calls(), pool.0.vm.releases()),
+            (true, (1, 2, [3 * SLICE, 0, 0, 0]), 1)
+        );
     }
 
     #[test]
@@ -1154,7 +1160,7 @@ mod tests {
 
     #[test]
     fn empty_arena_search_has_no_rotation_division() {
-        assert_eq!(arena_order(0, usize::MAX).collect::<Vec<_>>(), []);
+        assert!(arena_order(0, usize::MAX).next().is_none());
     }
 
     #[test]

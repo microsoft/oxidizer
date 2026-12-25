@@ -20,6 +20,10 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/metabench_m
 [package.metadata.release-plan]
 private-api = true
 
+# The proc-macro crate forbids unsafe code and has no standalone runtime test paths to interpret.
+[package.metadata.anvil.miri]
+exclude = true
+
 [package.metadata.cargo_check_external_types]
 allowed_external_types = []
 
@@ -39,9 +43,6 @@ proc-macro = true
 
 [dependencies]
 metabench_macros_impl = { workspace = true }
-
-[dev-dependencies]
-tempfile = { workspace = true }
 
 # >>> anvil-managed: anvil-lints
 [lints]

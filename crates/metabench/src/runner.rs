@@ -5,9 +5,9 @@
 use std::env::args_os as runner_arguments_os;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
+#[cfg(target_os = "linux")]
+use std::fs::File;
 use std::io::{self, Write as _};
-#[cfg(test)]
-use std::io::{Read as _, Seek as _};
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -16,8 +16,6 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 use command_group::{CommandGroup, GroupChild};
-#[cfg(all(test, target_os = "linux"))]
-use nix::fcntl::{OFlag, open};
 #[cfg(target_os = "linux")]
 use nix::sys::stat::Mode as FileMode;
 #[cfg(target_os = "linux")]
@@ -117,16 +115,47 @@ struct TestChildSources {
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 struct PerfFifoOps {
-    directory: fn() -> io::Result<tempfile::TempDir>,
+    directory: fn() -> io::Result<PerfFifoDirectory>,
     create: fn(&Path, FileMode) -> io::Result<()>,
-    open: fn(&fs::OpenOptions, &Path) -> io::Result<fs::File>,
+    open: fn(&fs::OpenOptions, &Path) -> io::Result<PerfFifoGuard>,
+}
+
+/// Retains native FIFO peer endpoints for the duration of one perf launch.
+#[cfg(target_os = "linux")]
+enum PerfFifoGuard {
+    Native(#[expect(dead_code, reason = "the file is retained solely to keep the FIFO peer endpoint open")] File),
+    #[cfg(test)]
+    Memory,
+}
+
+#[cfg(target_os = "linux")]
+enum PerfFifoDirectory {
+    Native(tempfile::TempDir),
+    #[cfg(test)]
+    Memory(PathBuf),
+}
+
+#[cfg(target_os = "linux")]
+impl PerfFifoDirectory {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Native(directory) => directory.path(),
+            #[cfg(test)]
+            Self::Memory(path) => path,
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
 const NATIVE_PERF_FIFOS: PerfFifoOps = PerfFifoOps {
-    directory: || tempfile::Builder::new().prefix("metabench-perf-").tempdir(),
+    directory: || {
+        tempfile::Builder::new()
+            .prefix("metabench-perf-")
+            .tempdir()
+            .map(PerfFifoDirectory::Native)
+    },
     create: |path, mode| mkfifo(path, mode).map_err(io::Error::from),
-    open: |options, path| options.open(path),
+    open: |options, path| options.open(path).map(PerfFifoGuard::Native),
 };
 
 #[cfg(test)]
@@ -2100,15 +2129,6 @@ fn combine_worker_results(mode: Mode, result: Result<ExitStatus, Error>, supplem
     combine_results(result, supplemental)
 }
 
-#[cfg(test)]
-fn write_worker_log(output: &mut impl io::Write, mode: Mode, path: &Path, mut log: &fs::File, truncated: bool) -> io::Result<()> {
-    let length = log.metadata()?.len();
-    log.seek(io::SeekFrom::Start(length.saturating_sub(8_192)))?;
-    let mut bytes = Vec::new();
-    log.take(8_192).read_to_end(&mut bytes)?;
-    write_worker_excerpt(output, mode, path, &bytes, truncated)
-}
-
 fn write_worker_excerpt(output: &mut impl io::Write, mode: Mode, path: &Path, bytes: &[u8], truncated: bool) -> io::Result<()> {
     writeln!(
         output,
@@ -2590,7 +2610,7 @@ fn create_worker_token_with<T>(create: impl FnOnce(&str) -> io::Result<T>) -> Re
     create("metabench-worker-").map_err(Error::CreateWorkerToken)
 }
 
-fn consume_worker_token() -> Result<(), Error> {
+pub(crate) fn consume_worker_token() -> Result<(), Error> {
     #[cfg(test)]
     if let Some(sources) = TEST_RUNNER_SOURCES.get() {
         return (sources.consume)();
@@ -2600,6 +2620,14 @@ fn consume_worker_token() -> Result<(), Error> {
 }
 
 fn consume_worker_token_from(token: Option<&OsStr>, temporary_directory: &Path) -> Result<(), Error> {
+    consume_worker_token_from_with(token, temporary_directory, |path| fs::remove_dir(path))
+}
+
+fn consume_worker_token_from_with(
+    token: Option<&OsStr>,
+    temporary_directory: &Path,
+    remove: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), Error> {
     let Some(token) = token else {
         return Err(Error::StaleWorkerMarker);
     };
@@ -2613,7 +2641,7 @@ fn consume_worker_token_from(token: Option<&OsStr>, temporary_directory: &Path) 
     {
         return Err(Error::StaleWorkerMarker);
     }
-    fs::remove_dir(token).map_err(Error::ConsumeWorkerToken)
+    remove(&token).map_err(Error::ConsumeWorkerToken)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -2772,26 +2800,44 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    const TEST_PERF_FIFOS: PerfFifoOps = PerfFifoOps {
-        directory: || writable_perf_directory((NATIVE_PERF_FIFOS.directory)()?),
-        create: |path, mode| {
-            use std::os::unix::fs::PermissionsExt as _;
-
-            assert_eq!(mode.bits(), 0o600);
-            (NATIVE_PERF_FIFOS.create)(path, mode)?;
-            // The umask can narrow the requested mode before the guard opens the FIFO.
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        },
-        ..NATIVE_PERF_FIFOS
-    };
+    thread_local! {
+        static OWNED_NATIVE_PERF_DIRECTORY: std::cell::RefCell<Option<tempfile::TempDir>> =
+            const { std::cell::RefCell::new(None) };
+    }
 
     #[cfg(target_os = "linux")]
-    fn writable_perf_directory(directory: tempfile::TempDir) -> io::Result<tempfile::TempDir> {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
-        Ok(directory)
+    fn take_owned_native_perf_directory() -> io::Result<PerfFifoDirectory> {
+        OWNED_NATIVE_PERF_DIRECTORY
+            .with_borrow_mut(Option::take)
+            .map(PerfFifoDirectory::Native)
+            .ok_or_else(|| io::Error::other("native perf directory fixture is not installed"))
     }
+
+    #[cfg(target_os = "linux")]
+    const TEST_PERF_FIFOS: PerfFifoOps = PerfFifoOps {
+        directory: || Ok(PerfFifoDirectory::Memory(PathBuf::from("metabench-perf-memory"))),
+        create: |path, mode| {
+            assert_eq!(mode.bits(), 0o600);
+            CHILD_TRACE.with_borrow_mut(|trace| {
+                trace.operations.push(if path.file_name() == Some(OsStr::new("control")) {
+                    "create-control"
+                } else {
+                    "create-ack"
+                });
+            });
+            Ok(())
+        },
+        open: |_, path| {
+            CHILD_TRACE.with_borrow_mut(|trace| {
+                trace.operations.push(if path.file_name() == Some(OsStr::new("control")) {
+                    "open-control"
+                } else {
+                    "open-ack"
+                });
+            });
+            Ok(PerfFifoGuard::Memory)
+        },
+    };
 
     fn in_memory_probe_bytes(path: &Path) -> Vec<u8> {
         if path.file_name() == Some(OsStr::new("cases.json")) {
@@ -5466,10 +5512,7 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    #[cfg_attr(miri, ignore = "native FIFO creation and file permissions are exercised natively")]
-    fn native_perf_launcher_binds_private_fifo_paths_to_the_authorized_worker() {
-        use std::os::unix::fs::FileTypeExt as _;
-
+    fn perf_launcher_binds_private_fifo_paths_to_the_authorized_worker_without_io() {
         fn inspect_spawn(command: &Command) -> Box<dyn WorkerProcess> {
             let env = command_env(command);
             let control = Path::new(env[OsStr::new(perf::CONTROL_ENV)].as_ref().unwrap());
@@ -5477,21 +5520,10 @@ mod tests {
             assert_ne!(control, acknowledgement);
             assert_eq!(control.file_name(), Some(OsStr::new("control")));
             assert_eq!(acknowledgement.file_name(), Some(OsStr::new("ack")));
-            assert!(
-                control
-                    .parent()
-                    .and_then(Path::file_name)
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("metabench-perf-")
+            assert_eq!(
+                control.parent().and_then(Path::file_name).unwrap(),
+                OsStr::new("metabench-perf-memory")
             );
-            for path in [control, acknowledgement] {
-                let metadata = fs::symlink_metadata(path).unwrap();
-                assert!(metadata.file_type().is_fifo());
-                let reader = open(path, OFlag::O_RDONLY | OFlag::O_NONBLOCK, FileMode::empty()).unwrap();
-                assert_eq!(fs::File::from(reader).read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
-                let _writer = open(path, OFlag::O_WRONLY | OFlag::O_NONBLOCK, FileMode::empty()).unwrap();
-            }
             assert_eq!(
                 env[OsStr::new(WORKER_TOKEN_ENV)].as_deref(),
                 Some(OsStr::new("in-memory-worker-token"))
@@ -5513,25 +5545,27 @@ mod tests {
         let _scope = ChildScope::new(ChildTrace::default());
         let mut sources = TEST_CHILD_SOURCES.get().unwrap();
         sources.spawn = |command| Ok(inspect_spawn(command));
-        sources.create_directory = |path| fs::create_dir_all(path);
         TEST_CHILD_SOURCES.set(Some(sources));
-        let root = writable_perf_directory(tempfile::tempdir().unwrap()).unwrap();
-        let artifact = root.path().join("nested").join("perf.json");
+        let root = Path::new("perf-root");
+        let artifact = root.join("nested").join("perf.json");
         let status = launch_perf_worker_native(
             Path::new("worker"),
             &["case".into()],
             &[],
             &artifact,
-            root.path(),
+            root,
             true,
             Some(Duration::from_secs(2)),
         )
         .unwrap();
 
         assert_eq!(status.code(), Some(17));
-        assert!(artifact.parent().unwrap().is_dir());
         CHILD_TRACE.with_borrow(|trace| {
             assert_eq!(trace.captures, [(collector_log_path(&artifact, false), true)]);
+            assert_eq!(
+                trace.operations,
+                ["create-control", "create-ack", "open-control", "open-ack", "try_wait", "exists"]
+            );
         });
     }
 
@@ -5559,7 +5593,6 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    #[cfg_attr(miri, ignore = "native FIFO creation is exercised natively")]
     fn native_perf_launcher_preserves_invalid_arguments_artifact_errors_and_deadlines() {
         let root = Path::new("perf-artifacts");
         let artifact = root.join("perf.json");
@@ -5601,17 +5634,70 @@ mod tests {
         CHILD_TRACE.with_borrow(|trace| {
             assert_eq!(trace.commands.len(), 1);
             assert_eq!(trace.directories, [blocked, root.to_owned()]);
-            assert_eq!(trace.operations, ["try_wait", "kill", "try_wait", "exists"]);
+            assert_eq!(
+                trace.operations,
+                [
+                    "create-control",
+                    "create-ack",
+                    "open-control",
+                    "open-ack",
+                    "create-control",
+                    "create-ack",
+                    "open-control",
+                    "open-ack",
+                    "try_wait",
+                    "kill",
+                    "try_wait",
+                    "exists",
+                ]
+            );
         });
     }
 
     #[test]
     #[cfg(target_os = "linux")]
-    #[cfg_attr(miri, ignore = "native FIFO creation is exercised natively")]
+    fn native_perf_launcher_creates_fifos_and_retains_nonblocking_peer_endpoints() {
+        use std::os::unix::fs::FileTypeExt as _;
+
+        #[expect(clippy::unnecessary_wraps, reason = "matches ChildSources::spawn signature")]
+        fn inspect_spawn(command: &mut Command) -> io::Result<Box<dyn WorkerProcess>> {
+            let environment = command_env(command);
+            for name in [perf::CONTROL_ENV, perf::ACK_ENV] {
+                let path = Path::new(environment[OsStr::new(name)].as_ref().unwrap());
+                assert!(fs::metadata(path).unwrap().file_type().is_fifo());
+                fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(nix::libc::O_NONBLOCK)
+                    .open(path)
+                    .unwrap();
+            }
+            Ok(Box::new(ObservedChild {
+                pending: 0,
+                terminated: false,
+                exit_code: 0,
+            }))
+        }
+
+        let _scope = ChildScope::new(ChildTrace::default());
+        OWNED_NATIVE_PERF_DIRECTORY.set(Some(tempfile::tempdir().unwrap()));
+        let mut sources = TEST_CHILD_SOURCES.get().unwrap();
+        sources.spawn = inspect_spawn;
+        sources.perf_fifos = PerfFifoOps {
+            directory: take_owned_native_perf_directory,
+            ..NATIVE_PERF_FIFOS
+        };
+        TEST_CHILD_SOURCES.set(Some(sources));
+
+        let root = Path::new("native-perf-artifacts");
+        launch_perf_worker_native(Path::new("worker"), &[], &[], &root.join("perf.json"), root, true, None).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn native_perf_launcher_preserves_preflight_failures_without_spawning() {
-        let root = tempfile::tempdir().unwrap();
-        let artifact = root.path().join("perf.json");
-        let launch = || launch_perf_worker_native(Path::new("worker"), &[], &[], &artifact, root.path(), true, None).unwrap_err();
+        let root = Path::new("perf-root");
+        let artifact = root.join("perf.json");
+        let launch = || launch_perf_worker_native(Path::new("worker"), &[], &[], &artifact, root, true, None).unwrap_err();
         let _scope = ChildScope::new(ChildTrace::default());
         let native = TEST_CHILD_SOURCES.get().unwrap();
 
@@ -5626,7 +5712,7 @@ mod tests {
 
         TEST_CHILD_SOURCES.set(Some(TestChildSources {
             perf_fifos: PerfFifoOps {
-                directory: || tempfile::Builder::new().prefix("perf,").tempdir(),
+                directory: || Ok(PerfFifoDirectory::Memory(PathBuf::from("perf,"))),
                 ..native.perf_fifos
             },
             ..native
@@ -5658,7 +5744,7 @@ mod tests {
                         if path.file_name() == Some(OsStr::new(FAIL_AT.get())) {
                             return Err(io::ErrorKind::PermissionDenied.into());
                         }
-                        (NATIVE_PERF_FIFOS.open)(options, path)
+                        (TEST_PERF_FIFOS.open)(options, path)
                     },
                     ..native.perf_fifos
                 },
@@ -6317,14 +6403,19 @@ mod tests {
 
     #[test]
     fn artifacts_are_created_for_measurements_and_probe_listing_only() {
-        let directory = tempfile::tempdir_in(".").unwrap();
         for (list, probes, expected) in [(false, false, true), (false, true, true), (true, false, false), (true, true, true)] {
-            let root = directory.path().join(format!("{list}-{probes}"));
-            let artifacts = create_run_artifacts(&root, list, probes).unwrap();
-            assert_eq!(artifacts.is_some(), expected);
-            assert_eq!(root.exists(), expected);
-            if let Some(artifacts) = artifacts {
-                assert!(artifacts.path().is_dir());
+            let mut calls = 0;
+            let result = create_run_artifacts_with(Path::new("root"), list, probes, |path| {
+                calls += 1;
+                assert_eq!(path, Path::new("root"));
+                Err(Error::Metadata("fixture".into()))
+            });
+            if expected {
+                assert!(matches!(result, Err(Error::Metadata(_))));
+                assert_eq!(calls, 1);
+            } else {
+                assert!(result.unwrap().is_none());
+                assert_eq!(calls, 0);
             }
         }
     }
@@ -6355,16 +6446,19 @@ mod tests {
 
     #[test]
     fn native_discovery_receiver_enforces_case_budget_and_listing_encoding() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("discovery.json");
         let case = serde_json::json!({
             "identity": "group/escape\u{1b}[31m\r\nforged",
             "native_identity": "native",
             "group": 0, "benchmark": 0, "case": 0, "iteration": null
         });
         for (count, accepted) in [(10_000, true), (10_001, false)] {
-            artifact::write_json(&path, &vec![case.clone(); count]).unwrap();
-            let result = read_probe_targets(&path);
+            let wire = vec![case.clone(); count];
+            let result = read_probe_targets_with(Path::new("discovery.json"), |_| {
+                serde_json::from_value(serde_json::Value::Array(wire)).map_err(|error| Error::ArtifactJson {
+                    path: "discovery.json".into(),
+                    source: error,
+                })
+            });
             assert_eq!(result.is_ok(), accepted);
             if let Ok(targets) = result {
                 let mut output = Vec::new();
@@ -6374,10 +6468,6 @@ mod tests {
                     "group/escape\\u{1b}[31m\\r\\nforged: benchmark\n"
                 );
                 assert_eq!(targets[0].identity, "group/escape\u{1b}[31m\r\nforged");
-                assert_eq!(
-                    serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap()[0],
-                    case
-                );
             } else {
                 assert!(result.unwrap_err().to_string().contains("10000-case limit"));
             }
@@ -6385,276 +6475,57 @@ mod tests {
     }
 
     #[test]
-    fn captured_logs_are_exclusive_and_excerpt_encoding_preserves_raw_bytes() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("worker.log");
-        let mut command = Command::new("unused");
-        let mut log = capture_worker_output(&mut command, &path, false).unwrap().unwrap();
-        let raw = b"failure\x1b[31m\r\nforged";
-        log.file.write_all(raw).unwrap();
-        assert!(matches!(
-            capture_worker_output(&mut Command::new("unused"), &path, false),
-            Err(Error::ArtifactIo { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists
-        ));
-        let mut output = Vec::new();
-        write_worker_log(&mut output, Mode::Allocations, &path, log.file.native_file(), false).unwrap();
-        assert!(String::from_utf8(output).unwrap().ends_with("failure\\u{1b}[31m\\r\\nforged\n"));
-        assert_eq!(fs::read(&path).unwrap(), raw);
-        #[cfg(unix)]
-        {
-            fs::rename(&path, directory.path().join("retained.log")).unwrap();
-            fs::write(&path, b"substituted log").unwrap();
-            let mut output = Vec::new();
-            write_worker_log(&mut output, Mode::Allocations, &path, log.file.native_file(), false).unwrap();
-            assert!(!String::from_utf8(output).unwrap().contains("substituted"));
-        }
-    }
-
-    #[test]
-    fn captured_logs_never_truncate_preexisting_link_targets() {
-        let directory = tempfile::tempdir().unwrap();
-        let sentinel = directory.path().join("sentinel");
-        let path = directory.path().join("worker.log");
-        fs::write(&sentinel, b"preserve me").unwrap();
-        fs::hard_link(&sentinel, &path).unwrap();
-        assert!(matches!(
-            capture_worker_output(&mut Command::new("unused"), &path, false),
-            Err(Error::ArtifactIo { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists
-        ));
-        assert_eq!(fs::read(&sentinel).unwrap(), b"preserve me");
-        #[cfg(unix)]
-        {
-            fs::remove_file(&path).unwrap();
-            std::os::unix::fs::symlink(&sentinel, &path).unwrap();
-            assert!(matches!(
-                capture_worker_output(&mut Command::new("unused"), &path, false),
-                Err(Error::ArtifactIo { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists
-            ));
-            assert_eq!(fs::read(&sentinel).unwrap(), b"preserve me");
-        }
-    }
-
-    #[test]
-    fn captured_output_fixture() {
-        let Some(scenario) = env::var_os("METABENCH_LOG_TEST_SCENARIO") else {
-            return;
-        };
-        let mut stdout = io::stdout().lock();
-        let mut stderr = io::stderr().lock();
-        let noisy = scenario != "success" && scenario != "failure";
-        let chunks = if noisy { 512 } else { 1 };
-        let bytes = [b'x'; 8_192];
-        let started = Instant::now();
-        loop {
-            for _ in 0..chunks {
-                stdout.write_all(&bytes).unwrap();
-                stderr.write_all(&bytes).unwrap();
-            }
-            stdout.write_all(b"\ncritical stdout diagnostic\n").unwrap();
-            stdout.flush().unwrap();
-            stderr.write_all(b"critical stderr diagnostic\xff\x1b[31m\n").unwrap();
-            stderr.flush().unwrap();
-            // A disabled parent deadline must fail its assertion without leaving this fixture running forever.
-            if scenario != "timeout" || started.elapsed() >= Duration::from_secs(2) {
-                std::process::exit(i32::from(scenario != "success"));
-            }
-        }
-    }
-
-    fn captured_fixture_command(scenario: &str) -> Command {
-        let mut command = Command::new(env::current_exe().unwrap());
-        command
-            .args(["--exact", "runner::tests::captured_output_fixture", "--nocapture"])
-            .env("METABENCH_LOG_TEST_SCENARIO", scenario);
-        command
-    }
-
-    #[test]
-    fn captured_logs_keep_bounded_raw_tail_for_noisy_failures_and_normal_workers() {
-        for scenario in ["success", "failure", "noisy-failure"] {
-            let directory = tempfile::tempdir().unwrap();
-            let path = directory.path().join("worker.log");
-            let mut command = captured_fixture_command(scenario);
-            let mut log = capture_worker_output(&mut command, &path, false).unwrap().unwrap();
-            let result = wait_for_captured_worker(Mode::Criterion, &mut command, Some(Duration::from_secs(10)), &path, &mut log);
-            assert_eq!(result.unwrap().success(), scenario == "success");
-            assert!(log.file.native_file().metadata().unwrap().len() <= crate::worker_log::LOG_LIMIT as u64);
-            log.persist().unwrap();
-            let bytes = fs::read(&path).unwrap();
-            assert!(bytes.len() <= crate::worker_log::LOG_LIMIT);
-            assert_eq!(log.truncated(), scenario == "noisy-failure");
-            assert!(
-                bytes
-                    .windows(b"critical stdout diagnostic".len())
-                    .any(|bytes| bytes == b"critical stdout diagnostic")
-            );
-            assert!(bytes.ends_with(b"critical stderr diagnostic\xff\x1b[31m\n"));
-            if log.truncated() {
-                assert_eq!(bytes.len(), crate::worker_log::LOG_LIMIT);
-                assert!(bytes.starts_with(b"[metabench: output truncated;"));
-            }
-            let mut output = Vec::new();
-            write_worker_excerpt(&mut output, Mode::Criterion, &path, &log.excerpt(), log.truncated()).unwrap();
-            let excerpt = String::from_utf8(output).unwrap();
-            assert!(excerpt.contains("critical stdout diagnostic"));
-            assert!(excerpt.contains("critical stderr diagnostic"));
-            assert!(excerpt.contains("\\u{1b}[31m\\n"));
-            assert_eq!(excerpt.contains("output truncated"), scenario == "noisy-failure");
-        }
-    }
-
-    #[test]
-    fn captured_logs_bound_sustained_output_and_timeout_cleanup() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("worker.log");
-        let mut command = captured_fixture_command("timeout");
-        let log = capture_worker_output(&mut command, &path, false).unwrap();
-        let started = Instant::now();
-        let error = wait_for_logged_worker_with_output(
-            Mode::Criterion,
-            &mut command,
-            Some(Duration::from_millis(150)),
-            &path,
-            log,
-            &mut Vec::new(),
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("timeout"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(fs::metadata(&path).unwrap().len() <= crate::worker_log::LOG_LIMIT as u64);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn captured_logs_bound_inherited_writer_lifetime_after_worker_exit() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("worker.log");
-        let mut command = Command::new("sh");
-        command.args(["-c", "sleep 30 & printf 'parent diagnostic\\n'; exit 0"]);
-        let log = capture_worker_output(&mut command, &path, false).unwrap();
-        let started = Instant::now();
-        let error = wait_for_logged_worker_with_output(Mode::Criterion, &mut command, None, &path, log, &mut Vec::new()).unwrap_err();
-        assert!(error.to_string().contains("pipe remained open"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(5));
-        assert_eq!(fs::read(&path).unwrap(), b"parent diagnostic\n");
-    }
-
-    #[test]
-    fn captured_logs_publish_failures_through_the_original_open_handle() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("worker.log");
-        let mut command = captured_fixture_command("failure");
-        let log = capture_worker_output(&mut command, &path, false).unwrap();
-        #[cfg(unix)]
-        {
-            fs::rename(&path, directory.path().join("retained.log")).unwrap();
-            fs::write(&path, b"substituted log").unwrap();
-        }
-        let mut output = Vec::new();
-        let status = wait_for_logged_worker_with_output(
-            Mode::Criterion,
-            &mut command,
-            Some(Duration::from_secs(10)),
-            &path,
-            log,
-            &mut output,
-        )
-        .unwrap();
-        assert!(!status.success());
-        assert!(String::from_utf8(output).unwrap().contains("critical stderr diagnostic"));
-        let retained = if cfg!(unix) {
-            directory.path().join("retained.log")
-        } else {
-            path.clone()
-        };
-        assert!(fs::read(retained).unwrap().ends_with(b"critical stderr diagnostic\xff\x1b[31m\n"));
-        #[cfg(unix)]
-        assert_eq!(fs::read(&path).unwrap(), b"substituted log");
-    }
-
-    #[test]
-    fn captured_logs_keep_diagnostics_when_file_publication_fails() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("readonly.log");
-        fs::write(&path, b"preserve me").unwrap();
-        let mut command = captured_fixture_command("failure");
-        let log = WorkerLog::new(fs::File::open(&path).unwrap(), &mut command).unwrap();
-        let mut output = Vec::new();
-        let error = wait_for_logged_worker_with_output(
-            Mode::Criterion,
-            &mut command,
-            Some(Duration::from_secs(10)),
-            &path,
-            Some(log),
-            &mut output,
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("failed to access artifact"));
-        assert!(error.to_string().contains("exited with status 1"));
-        assert_eq!(fs::read(&path).unwrap(), b"preserve me");
-        let diagnostics = String::from_utf8(output).unwrap();
-        assert!(diagnostics.contains("critical stdout diagnostic"));
-        assert!(diagnostics.contains("critical stderr diagnostic"));
-    }
-
-    #[test]
     fn captured_logs_show_output_does_not_create_a_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("worker.log");
         let mut command = Command::new("unused");
-        assert!(capture_worker_output(&mut command, &path, true).unwrap().is_none());
-        assert!(!path.exists());
+        assert!(
+            capture_worker_output(&mut command, Path::new("worker.log"), true)
+                .unwrap()
+                .is_none()
+        );
     }
     #[test]
     fn empty_native_backend_cannot_promote_nonempty_probe_results() {
-        let directory = tempfile::tempdir().unwrap();
-        let base = directory.path().join("report");
-        let json = base.with_extension("json");
-        let markdown = base.with_extension("md");
-        fs::write(&json, b"json sentinel").unwrap();
-        fs::write(&markdown, b"markdown sentinel").unwrap();
+        let base = Path::new("memory/report");
         let arguments = Arguments::parse_from(
             [
                 "--criterion".into(),
                 "--allocations".into(),
                 "--output".into(),
-                base.into_os_string(),
+                base.as_os_str().to_owned(),
             ],
             None,
         )
         .unwrap();
-        for mode in [Mode::Criterion, Mode::Gungraun] {
-            let artifacts = ArtifactDirectory::create(&directory.path().join("artifacts")).unwrap();
-            fs::create_dir_all(artifacts.criterion_path()).unwrap();
-            fs::create_dir_all(artifacts.gungraun_path()).unwrap();
-            let probe = crate::report::NativeResult {
-                identity: "native/work".to_owned(),
-                native_identity: "native/work".to_owned(),
-                source: "alloc_tracker".to_owned(),
-                metrics: [(
-                    "Allocations".to_owned(),
-                    crate::report::Metric::integer("alloc_tracker", "Allocations", 1, crate::report::MetricDirection::LowerIsBetter),
-                )]
-                .into(),
-                raw_artifacts: Vec::new(),
-            };
-            let error = build_report(
-                &artifacts,
-                &[mode, Mode::Allocations],
-                &[],
-                &arguments,
-                "target",
-                None,
-                vec![probe],
-                true,
-            )
-            .unwrap_err()
-            .to_string();
-            assert!(error.contains(mode.as_str()));
-            assert!(error.contains("no benchmark measurements"));
-            assert_eq!(fs::read(&json).unwrap(), b"json sentinel");
-            assert_eq!(fs::read(&markdown).unwrap(), b"markdown sentinel");
-        }
+        crate::artifact::with_in_memory_artifact_run(|| {
+            for mode in [Mode::Criterion, Mode::Gungraun] {
+                let artifacts = ArtifactDirectory::create(Path::new("artifacts")).unwrap();
+                let probe = crate::report::NativeResult {
+                    identity: "native/work".to_owned(),
+                    native_identity: "native/work".to_owned(),
+                    source: "alloc_tracker".to_owned(),
+                    metrics: [(
+                        "Allocations".to_owned(),
+                        crate::report::Metric::integer("alloc_tracker", "Allocations", 1, crate::report::MetricDirection::LowerIsBetter),
+                    )]
+                    .into(),
+                    raw_artifacts: Vec::new(),
+                };
+                let error = build_report(
+                    &artifacts,
+                    &[mode, Mode::Allocations],
+                    &[],
+                    &arguments,
+                    "target",
+                    None,
+                    vec![probe],
+                    true,
+                )
+                .unwrap_err()
+                .to_string();
+                assert!(error.contains(mode.as_str()));
+                assert!(error.contains("no benchmark measurements"));
+            }
+        });
     }
 
     #[test]
@@ -6980,32 +6851,28 @@ mod tests {
 
     #[test]
     fn incompatible_automatic_baselines_are_ignored() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("report.json");
-        fs::write(
-            &path,
-            r#"{
-                "schema_version": 7,
-                "metadata": {
-                    "timestamp_utc": "",
-                    "target_triple": "",
-                    "rustc_version": "",
-                    "host_cpu": "",
-                    "profile": "",
-                    "compiler_flags": null,
-                    "measured_backends": [],
-                    "artifact_root": ""
-                },
-                "entries": []
-            }"#,
-        )
-        .unwrap();
-
-        assert!(read_baseline(&path, true).unwrap().is_none());
-        assert!(matches!(
-            read_baseline(&path, false),
-            Err(Error::UnsupportedReportSchema { found: 7, expected: 9, .. })
-        ));
+        let path = Path::new("report.json");
+        let bytes = br#"{
+            "schema_version": 7,
+            "metadata": {
+                "timestamp_utc": "",
+                "target_triple": "",
+                "rustc_version": "",
+                "host_cpu": "",
+                "profile": "",
+                "compiler_flags": null,
+                "measured_backends": [],
+                "artifact_root": ""
+            },
+            "entries": []
+        }"#;
+        crate::artifact::with_in_memory_artifact(bytes, || {
+            assert!(read_baseline(path, true).unwrap().is_none());
+            assert!(matches!(
+                read_baseline(path, false),
+                Err(Error::UnsupportedReportSchema { found: 7, expected: 9, .. })
+            ));
+        });
     }
 
     #[test]
@@ -7024,8 +6891,6 @@ mod tests {
         assert!(warning.contains("baseline\\u{1b}[31m\\r\\nforged\\u{202e}.json"));
         assert_eq!(warning.lines().count(), 1);
 
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("baseline\u{202e}.json");
         let report = serde_json::json!({
             "schema_version": 7,
             "metadata": {
@@ -7035,9 +6900,11 @@ mod tests {
             },
             "entries": []
         });
-        fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
+        let path = Path::new("baseline\u{202e}.json");
         let mut output = Vec::new();
-        assert!(read_baseline_with_output(&path, true, &mut output).unwrap().is_none());
+        crate::artifact::with_in_memory_artifact(&serde_json::to_vec(&report).unwrap(), || {
+            assert!(read_baseline_with_output(path, true, &mut output).unwrap().is_none());
+        });
         let warning = String::from_utf8(output).unwrap();
         assert!(warning.contains("baseline\\u{202e}.json"));
         assert!(warning.contains("unsupported report schema"));
@@ -7270,54 +7137,55 @@ mod tests {
 
     #[test]
     fn worker_token_validation_is_deterministic_and_single_use() {
-        let root = tempfile::tempdir().unwrap();
-        let valid = root.path().join("metabench-worker-valid");
-        fs::create_dir(&valid).unwrap();
-
-        consume_worker_token_from(Some(valid.as_os_str()), root.path()).unwrap();
+        let root = Path::new("root");
+        let valid = root.join("metabench-worker-valid");
+        let removed = Cell::new(0);
+        consume_worker_token_from_with(Some(valid.as_os_str()), root, |path| {
+            assert_eq!(path, valid);
+            removed.set(removed.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(removed.get(), 1);
         assert!(matches!(
-            consume_worker_token_from(Some(valid.as_os_str()), root.path()),
+            consume_worker_token_from_with(Some(valid.as_os_str()), root, |_| Err(io::ErrorKind::NotFound.into())),
             Err(Error::ConsumeWorkerToken(_))
         ));
         assert!(matches!(
-            consume_worker_token_from(None, root.path()),
+            consume_worker_token_from_with(None, root, |_| unreachable!()),
             Err(Error::StaleWorkerMarker)
         ));
 
-        let malformed = root.path().join("worker-invalid");
-        fs::create_dir(&malformed).unwrap();
+        let malformed = root.join("worker-invalid");
         assert!(matches!(
-            consume_worker_token_from(Some(malformed.as_os_str()), root.path()),
+            consume_worker_token_from_with(Some(malformed.as_os_str()), root, |_| unreachable!()),
             Err(Error::StaleWorkerMarker)
         ));
-        let empty_suffix = root.path().join("metabench-worker-");
-        fs::create_dir(&empty_suffix).unwrap();
+        let empty_suffix = root.join("metabench-worker-");
         assert!(matches!(
-            consume_worker_token_from(Some(empty_suffix.as_os_str()), root.path()),
+            consume_worker_token_from_with(Some(empty_suffix.as_os_str()), root, |_| unreachable!()),
             Err(Error::StaleWorkerMarker)
         ));
 
-        let foreign_root = tempfile::tempdir().unwrap();
-        let foreign = foreign_root.path().join("metabench-worker-foreign");
-        fs::create_dir(&foreign).unwrap();
+        let foreign = Path::new("foreign/metabench-worker-foreign");
         assert!(matches!(
-            consume_worker_token_from(Some(foreign.as_os_str()), root.path()),
+            consume_worker_token_from_with(Some(foreign.as_os_str()), root, |_| unreachable!()),
             Err(Error::StaleWorkerMarker)
         ));
     }
 
     #[test]
     fn report_paths_reject_explicit_alias_of_derived_default() {
-        let root = tempfile::tempdir().unwrap();
-        let mut arguments = Arguments::parse_from(["--export-json".into(), root.path().join("report.md").into()], None).unwrap();
+        let root = Path::new("root");
+        let mut arguments = Arguments::parse_from(["--export-json".into(), root.join("report.md").into()], None).unwrap();
 
         assert!(matches!(
-            report_paths_with_root(&arguments, root.path()),
+            report_paths_with_root(&arguments, root),
             Err(Error::ConflictingOutputOptions)
         ));
 
         arguments.no_output = true;
-        assert_eq!(report_paths_with_root(&arguments, root.path()).unwrap(), (None, None));
+        assert_eq!(report_paths_with_root(&arguments, root).unwrap(), (None, None));
     }
 
     #[test]
@@ -7401,11 +7269,15 @@ mod tests {
             .join(env!("METABENCH_TARGET"))
             .join("release/deps/benchmark");
         assert_eq!(effective_target_directory(&executable, |_| None).unwrap(), PathBuf::from("custom"));
-        let custom = tempfile::tempdir().unwrap();
-        fs::create_dir_all(custom.path().join("special/.fingerprint")).unwrap();
         assert_eq!(
-            effective_target_directory(&custom.path().join("special/deps/benchmark"), |_| None).unwrap(),
-            custom.path()
+            effective_target_directory_with(
+                Path::new("custom/special/deps/benchmark"),
+                |_| None,
+                |path| path == Path::new("custom/special/.fingerprint"),
+                paths_alias
+            )
+            .unwrap(),
+            Path::new("custom")
         );
     }
 

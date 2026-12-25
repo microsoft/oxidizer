@@ -553,10 +553,15 @@ fn monitor_reader_propagates_mock_deadline_configuration_error() {
     assert_eq!(error.to_string(), "gamma timeout refused");
 }
 
-fn wait_for_blocked(control: &MonitorIoControl) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+fn wait_for_blocked(control: &MonitorIoControl, is_finished: impl Fn() -> bool) {
     while !control.operations().contains(&IoOperation::Wait) {
-        assert!(Instant::now() < deadline, "mock transport did not block");
+        if is_finished() {
+            // The worker can finish immediately after recording the operation.
+            if control.operations().contains(&IoOperation::Wait) {
+                break;
+            }
+            panic!("worker exited before recording expected wait");
+        }
         thread::yield_now();
     }
 }
@@ -569,7 +574,7 @@ fn request_deadlines_use_the_injected_clock_for_handshake_and_idle_timeouts() {
         let worker = thread::spawn(move || {
             read_request_with_timeout(&io, &mut server, &AtomicBool::new(false), Duration::from_secs(5), timeout_kind)
         });
-        wait_for_blocked(&control);
+        wait_for_blocked(&control, || worker.is_finished());
         control.advance_time(Duration::from_secs(5));
         let error = worker.join().unwrap().unwrap_err();
         assert!(matches!(

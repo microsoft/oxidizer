@@ -229,6 +229,34 @@ fn stamp_observation(observation: &mut Observation, generation: u64, session: u6
     observation.captured_nanos = captured_nanos;
 }
 
+/// Publishes an observed value for the caller's exclusively owned lease.
+///
+/// # Safety
+///
+/// The caller holds the metadata owner's unique lease, with no core borrow retained.
+unsafe fn publish_slot(metadata: &Metadata, round: u64, observe: impl FnOnce() -> (u64, u64, Observation)) {
+    // SAFETY: The caller holds the metadata owner's unique lease.
+    let generation = unsafe { metadata.generation() };
+    // SAFETY: No native core borrow is retained across slot initialization.
+    let Some(slot) = (unsafe { metadata.slot() }) else { return };
+    if already_published(slot, round, generation) {
+        return;
+    }
+    without_recording(|| {
+        let (thread_id, captured_nanos, mut observation) = observe();
+        stamp_observation(&mut observation, generation, 0, round, thread_id, captured_nanos);
+        match slot.value.try_lock() {
+            Ok(mut value) => {
+                *value = Some(observation);
+                slot.generation.store(generation, Ordering::Relaxed);
+                slot.round.store(round, Ordering::Relaxed);
+            }
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Poisoned(_)) => crate::backend::snmalloc::abort::abort(),
+        }
+    });
+}
+
 /// Publishes at most once per lease and requested round after a native operation.
 pub(crate) fn publish() {
     if !seismograph_rallocator::native::publication_enabled() || !is_enabled(EventClass::Allocation) {
@@ -237,33 +265,64 @@ pub(crate) fn publish() {
     let round = seismograph_rallocator::native::observation_round();
     crate::backend::snmalloc::thread::observe_current(|owner| {
         let metadata = owner.observation();
-        // SAFETY: observe_current lends this thread's existing exclusive owner lease.
-        let generation = unsafe { metadata.generation() };
-        // SAFETY: No native core borrow is retained across slot initialization.
-        let Some(slot) = (unsafe { metadata.slot() }) else { return };
-        if already_published(slot, round, generation) {
-            return;
-        }
-        without_recording(|| {
+        let observe = || {
             // Metadata follows observation rounds, not event sampling or recorder epochs.
             let thread_id = seismograph::recorder::thread_id().get();
             let captured_nanos = seismograph_rallocator::native::captured_nanos();
             let mut budget = WALK_BUDGET;
             // SAFETY: The current thread holds the sole core lease; copying ends
             // before publishing, locking, serializing, or invoking any callback.
-            let mut observation = unsafe { (&*owner.core_ptr()).observe(&mut budget) };
-            stamp_observation(&mut observation, generation, 0, round, thread_id, captured_nanos);
-            match slot.value.try_lock() {
-                Ok(mut value) => {
-                    *value = Some(observation);
-                    slot.generation.store(generation, Ordering::Relaxed);
-                    slot.round.store(round, Ordering::Relaxed);
-                }
-                Err(TryLockError::WouldBlock) => {}
-                Err(TryLockError::Poisoned(_)) => crate::backend::snmalloc::abort::abort(),
-            }
-        });
+            let observation = unsafe { (&*owner.core_ptr()).observe(&mut budget) };
+            (thread_id, captured_nanos, observation)
+        };
+        // SAFETY: observe_current lends this thread's existing exclusive owner lease.
+        unsafe {
+            publish_slot(metadata, round, observe);
+        }
     });
+}
+
+#[cfg(test)]
+pub(crate) fn fatal_poisoned_publication_copy() {
+    let metadata = Metadata::new();
+    // SAFETY: This child process exclusively owns the metadata through termination.
+    let slot = unsafe { metadata.slot() }.expect("fatal fixture must allocate its publication slot");
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = slot.value.lock().unwrap();
+        panic!("poison the test child's publication slot");
+    }));
+    assert!(poisoned.is_err());
+    metadata.published();
+}
+
+#[cfg(test)]
+pub(crate) fn fatal_poisoned_publisher() {
+    // SAFETY: The process uses one immutable snmalloc backend for this isolated fatal fixture.
+    const ALLOCATOR: crate::Rallocator<crate::backend::Snmalloc> = unsafe { crate::Rallocator::new(crate::backend::Snmalloc) };
+
+    seismograph_rallocator::native::set_publication_enabled(true);
+    seismograph::recorder(
+        seismograph::recorder::Configuration::default().allocations(seismograph::recorder::Policy::enabled().capture_backtraces(true)),
+    );
+    // SAFETY: The fatal-child fixture uses a valid, nonzero layout.
+    let pointer = unsafe { ALLOCATOR.alloc(Layout::from_size_align(32, 16).unwrap()) };
+    assert!(!pointer.is_null());
+    crate::backend::snmalloc::thread::observe_current(|owner| {
+        // SAFETY: The callback holds the current owner's exclusive lease.
+        let slot = unsafe { owner.observation().slot() }.expect("fatal fixture must allocate its publication slot");
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = slot.value.lock().unwrap();
+            panic!("poison the test child's publication slot");
+        }));
+        assert!(poisoned.is_err());
+    });
+    seismograph_rallocator::native::request_observation();
+    publish();
+}
+
+#[cfg(test)]
+pub(crate) fn fatal_generation_overflow() {
+    next_generation(u64::MAX);
 }
 
 #[cfg(test)]
@@ -377,9 +436,6 @@ mod tests {
 
     use super::*;
 
-    // SAFETY: These tests keep every block within this linked snmalloc instance.
-    const ALLOCATOR: crate::Rallocator<crate::backend::Snmalloc> = unsafe { crate::Rallocator::new(crate::backend::Snmalloc) };
-
     #[test]
     fn an_unleased_owner_can_be_returned_before_its_first_lease() {
         let metadata = Metadata::new();
@@ -420,123 +476,73 @@ mod tests {
 
     #[test]
     fn contended_publisher_preserves_the_previous_round_and_retries_after_unlock() {
-        const CASE: &str = "RALLOCATOR_PUBLICATION_CASE";
-        if std::env::var_os(CASE).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "backend::snmalloc::observation::tests::contended_publisher_preserves_the_previous_round_and_retries_after_unlock",
-                ])
-                .env(CASE, "1")
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
-            return;
+        let metadata = Metadata::new();
+        // SAFETY: This test exclusively owns the metadata and starts its sole lease.
+        unsafe { metadata.begin_lease() };
+        let mut observations = 0;
+        let mut first = Observation::EMPTY;
+        first.large.counts[9] = 37;
+        // SAFETY: The test retains its exclusive metadata lease throughout publication.
+        unsafe {
+            publish_slot(&metadata, 1, || {
+                observations += 1;
+                (101, 1001, first)
+            });
         }
-        seismograph_rallocator::native::set_publication_enabled(true);
-        seismograph::recorder(
-            seismograph::recorder::Configuration::default().allocations(seismograph::recorder::Policy::enabled().capture_backtraces(true)),
-        );
-        let layout = Layout::from_size_align(32, 16).unwrap();
-        // SAFETY: The layout is valid and nonzero.
-        let pointer = unsafe { ALLOCATOR.alloc(layout) };
-        assert!(!pointer.is_null());
-        let mut observed = false;
-        crate::backend::snmalloc::thread::observe_current(|owner| {
-            observed = true;
-            // SAFETY: The existing current-thread lease remains live throughout
-            // this callback, which retains no core borrow across publication.
-            let slot = unsafe { owner.observation().slot() }.unwrap();
-            let original = *slot.value.lock().unwrap();
-            let second_layout = Layout::from_size_align(64, 16).unwrap();
-            // SAFETY: The second allocation has a valid independent layout.
-            let second = unsafe { ALLOCATOR.alloc(second_layout) };
-            assert!(!second.is_null());
-            assert_eq!(*slot.value.lock().unwrap(), original);
-            // SAFETY: This distinct allocation is uniquely owned and retired once.
-            unsafe { ALLOCATOR.dealloc(second, second_layout) };
-            assert_eq!(*slot.value.lock().unwrap(), original);
-            let previous = slot.value.lock().unwrap();
-            let round = slot.round.load(Ordering::Relaxed);
-            let generation = slot.generation.load(Ordering::Relaxed);
-            assert_eq!(previous.as_ref().unwrap().round, round);
-            seismograph_rallocator::native::request_observation();
-            publish();
-            assert_eq!(slot.round.load(Ordering::Relaxed), round);
-            assert_eq!(slot.generation.load(Ordering::Relaxed), generation);
-            assert_eq!(previous.as_ref().unwrap().round, round);
-            drop(previous);
-            publish();
-            assert_eq!(
-                slot.round.load(Ordering::Relaxed),
-                seismograph_rallocator::native::observation_round()
-            );
-            assert_ne!(slot.round.load(Ordering::Relaxed), round);
-            assert_eq!(
-                slot.value.lock().unwrap().as_ref().unwrap().round,
-                slot.round.load(Ordering::Relaxed)
-            );
-        });
-        assert!(observed);
-        // SAFETY: The allocation is exclusively owned and has no remaining accesses.
-        unsafe { ALLOCATOR.dealloc(pointer, layout) };
-    }
+        // SAFETY: The test still retains exclusive ownership of the metadata lease.
+        let slot = unsafe { metadata.slot() }.unwrap();
+        let generation = slot.generation.load(Ordering::Relaxed);
+        assert_eq!(generation, 1);
+        assert_eq!(slot.round.load(Ordering::Relaxed), 1);
+        assert_eq!(slot.value.lock().unwrap().unwrap().round, 1);
+        assert_eq!(slot.value.lock().unwrap().unwrap().thread_id, 101);
+        assert_eq!(slot.value.lock().unwrap().unwrap().captured_nanos, 1001);
+        assert_eq!(slot.value.lock().unwrap().unwrap().large.counts[9], 37);
 
-    fn poison_slot(slot: &Slot) {
-        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = slot.value.lock().unwrap();
-            panic!("poison an exclusively owned publication slot");
-        }));
-        assert!(poisoned.is_err());
-        assert!(slot.value.is_poisoned());
+        // SAFETY: The metadata generation and requested round already identify a publication.
+        unsafe {
+            publish_slot(&metadata, 1, || panic!("an already-published round must not be observed"));
+        }
+        assert_eq!(observations, 1);
+
+        let previous = slot.value.lock().unwrap();
+        let mut second = Observation::EMPTY;
+        second.remote.budget_remaining = 41;
+        // SAFETY: The test retains exclusive ownership of the metadata lease; only the value lock contends.
+        unsafe {
+            publish_slot(&metadata, 2, || {
+                observations += 1;
+                (202, 2002, second)
+            });
+        }
+        assert_eq!(slot.round.load(Ordering::Relaxed), 1);
+        assert_eq!(slot.generation.load(Ordering::Relaxed), generation);
+        assert_eq!(previous.as_ref().unwrap().round, 1);
+        drop(previous);
+        // SAFETY: The test retains exclusive ownership of the metadata lease after releasing value contention.
+        unsafe {
+            publish_slot(&metadata, 2, || {
+                observations += 1;
+                (303, 3003, second)
+            });
+        }
+        assert_eq!(slot.round.load(Ordering::Relaxed), 2);
+        assert_eq!(slot.generation.load(Ordering::Relaxed), generation);
+        let published = slot.value.lock().unwrap().unwrap();
+        assert_eq!(published.round, 2);
+        assert_eq!(published.thread_id, 303);
+        assert_eq!(published.captured_nanos, 3003);
+        assert_eq!(published.remote.budget_remaining, 41);
+
+        let pointer = metadata.slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        // SAFETY: No publication reader or slot borrow remains, and this test owns the slot.
+        unsafe { pointer.drop_in_place() };
+        // SAFETY: The dropped slot retains the System allocation layout.
+        unsafe { System.dealloc(pointer.cast(), Layout::new::<Slot>()) };
     }
 
     #[test]
-    fn poisoned_publication_copy_aborts_instead_of_reporting_empty_state() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::observation::tests::poisoned_publication_copy_aborts_instead_of_reporting_empty_state",
-            || {
-                let metadata = Metadata::new();
-                // SAFETY: This subprocess exclusively owns the metadata and its slot through termination.
-                let slot = unsafe { metadata.slot() }.unwrap();
-                poison_slot(slot);
-                metadata.published();
-            },
-        );
-    }
-
-    #[test]
-    fn poisoned_publisher_aborts_instead_of_overwriting_failed_state() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::observation::tests::poisoned_publisher_aborts_instead_of_overwriting_failed_state",
-            || {
-                seismograph_rallocator::native::set_publication_enabled(true);
-                seismograph::recorder(
-                    seismograph::recorder::Configuration::default()
-                        .allocations(seismograph::recorder::Policy::enabled().capture_backtraces(true)),
-                );
-                // SAFETY: The layout is valid and nonzero.
-                let pointer = unsafe { ALLOCATOR.alloc(Layout::from_size_align(32, 16).unwrap()) };
-                assert!(!pointer.is_null());
-                crate::backend::snmalloc::thread::observe_current(|owner| {
-                    // SAFETY: The callback holds this existing owner's exclusive lease, outside its core action.
-                    let slot = unsafe { owner.observation().slot() }.unwrap();
-                    poison_slot(slot);
-                });
-                seismograph_rallocator::native::request_observation();
-                publish();
-            },
-        );
-    }
-
-    #[test]
-    fn generation_overflow_aborts_instead_of_reusing_a_lease_identity() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::observation::tests::generation_overflow_aborts_instead_of_reusing_a_lease_identity",
-            || {
-                next_generation(u64::MAX);
-            },
-        );
+    fn next_generation_advances_to_max_boundary() {
         assert_eq!(next_generation(u64::MAX - 1), u64::MAX);
     }
 

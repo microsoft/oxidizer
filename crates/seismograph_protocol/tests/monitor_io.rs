@@ -1,7 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Instance-isolated monitor I/O without host files or endpoints.
+//! Instance-isolated mocked monitor I/O without host files or endpoints.
+//!
+//! One native test reads the host clock and uses scoped paths in a temporary
+//! directory to verify the host-backed implementation.
 
 #![cfg(feature = "test-util")]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
@@ -13,8 +16,8 @@ mod tests {
     use std::io::{self, Read as _, Write as _};
     use std::path::Path;
     use std::sync::mpsc;
-    use std::thread;
     use std::time::{Duration, Instant, UNIX_EPOCH};
+    use std::{fs, thread};
 
     use seismograph_protocol::discovery::{self, Directory};
     use seismograph_protocol::io::{IoOperation, MonitorIo, MonitorIoControl};
@@ -95,6 +98,58 @@ mod tests {
         control.advance_time(Duration::from_secs(7));
         assert_eq!(io.instant().duration_since(start), Duration::from_secs(7));
         assert_eq!(io.system_time().duration_since(UNIX_EPOCH).unwrap(), Duration::from_secs(7));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "native filesystem tempdir and I/O are unsupported under Miri")]
+    fn native_io_reads_host_clock_and_uses_scoped_temp_directory_paths() {
+        #[cfg(unix)]
+        let temporary = {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let permissions = fs::Permissions::from_mode(0o700);
+            let temporary = tempfile::Builder::new()
+                .permissions(permissions.clone())
+                .tempdir_in("/tmp")
+                .unwrap();
+            fs::set_permissions(temporary.path(), permissions).unwrap();
+            temporary
+        };
+        #[cfg(not(unix))]
+        let temporary = tempfile::tempdir().unwrap();
+        let io = MonitorIo::new_native_in(temporary.path().to_owned());
+
+        assert_eq!(io.current_exe().unwrap(), std::env::current_exe().unwrap());
+        assert!(io.system_time() >= UNIX_EPOCH);
+        let snapshot = temporary.path().join("snapshot.bin");
+        io.write_snapshot(&snapshot, b"snapshot").unwrap();
+        assert_eq!(fs::read(&snapshot).unwrap(), b"snapshot");
+
+        let (directory, descriptor) = descriptor(&io);
+        let direct_path = directory.path().join(descriptor.file_name());
+        descriptor.write_file(&io, &direct_path).unwrap();
+        assert_eq!(MonitorDescriptor::read_file(&io, &direct_path).unwrap(), descriptor);
+        let mut collision = descriptor.clone();
+        collision.name = "collision".into();
+        let Err(Error::Registry { path, source }) = collision.write_file(&io, &direct_path) else {
+            panic!("a second descriptor write must fail");
+        };
+        assert_eq!(path, direct_path);
+        assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(MonitorDescriptor::read_file(&io, &direct_path).unwrap(), descriptor);
+        io.remove_descriptor(&direct_path).unwrap();
+
+        let path = io.publish_descriptor(&directory, &descriptor).unwrap();
+        assert_eq!(MonitorDescriptor::read_file(&io, &path).unwrap(), descriptor);
+    }
+
+    #[test]
+    fn wait_records_the_mocked_operation() {
+        let (io, control) = MonitorIo::new_mocked();
+
+        io.wait(Duration::ZERO);
+
+        assert_eq!(control.operations(), [IoOperation::Wait]);
     }
 
     #[test]

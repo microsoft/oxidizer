@@ -231,6 +231,8 @@ fn raw_reservation(size: usize, alignment: usize, committed: bool) -> Option<Res
         size,
         base: address.as_ptr(),
         reserved_size: size,
+        #[cfg(test)]
+        release_count: None,
     })
 }
 

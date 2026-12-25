@@ -589,17 +589,11 @@ fn rooted_descriptor_paths_allow_leading_whitespace() {
 #[cfg(test)]
 #[cfg(not(miri))]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::{env, fs, process};
+    use std::path::Path;
 
     use super::*;
-    #[cfg(any(test, feature = "build-openapi"))]
-    use crate::build::OpenApiInfo;
     use crate::build::generator::CodegenOptions;
     use crate::build::{Generator, compile_fds};
-
-    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
     fn nested_descriptor_pool() -> DescriptorPool {
         use prost_types::field_descriptor_proto::{Label, Type};
@@ -804,58 +798,13 @@ mod tests {
         assert_eq!(root_path("superb::Type"), "::superb::Type");
     }
 
-    fn scratch_dir(name: &str) -> PathBuf {
-        let suffix = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("rest_over_grpc_codegen_tests")
-            .join(format!("{name}-{}-{suffix}", process::id()));
-        fs::create_dir_all(&dir).expect("scratch directory is created under target");
-        dir
-    }
-
-    fn annotations_include() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("proto")
-    }
-
-    fn compile_descriptor(name: &str, source: &str, include_annotations: bool) -> Vec<u8> {
-        let root = scratch_dir(name);
+    fn compile_descriptor(name: &str, source: &str) -> Vec<u8> {
         let proto_name = format!("{name}.proto");
-        fs::write(root.join(&proto_name), source).expect("test proto is written under target");
-
-        let mut includes = vec![root];
-        if include_annotations {
-            includes.push(annotations_include());
-        }
-        let include_refs: Vec<_> = includes.iter().map(PathBuf::as_path).collect();
-
-        let mut compiler = protox::Compiler::new(include_refs).expect("protox compiler initializes");
-        compiler.include_imports(true);
-        compiler.include_source_info(true);
-        compiler.open_file(&proto_name).expect("test proto compiles");
-        compiler.encode_file_descriptor_set()
+        crate::build::test_proto::compile_files(&[(&proto_name, source)])
     }
 
     fn opts() -> DescriptorOptions {
         DescriptorOptions::new()
-    }
-
-    /// Compiles several `(filename, source)` proto files (each importing the http
-    /// annotations) into one `FileDescriptorSet`, retaining source info.
-    fn compile_descriptor_files(name: &str, files: &[(&str, &str)]) -> Vec<u8> {
-        let root = scratch_dir(name);
-        for (file_name, source) in files {
-            fs::write(root.join(file_name), source).expect("test proto is written under target");
-        }
-        let annotations = annotations_include();
-        let includes = [root.as_path(), annotations.as_path()];
-        let mut compiler = protox::Compiler::new(includes).expect("protox compiler initializes");
-        compiler.include_imports(true);
-        compiler.include_source_info(true);
-        for (file_name, _) in files {
-            compiler.open_file(file_name).expect("test proto compiles");
-        }
-        compiler.encode_file_descriptor_set()
     }
 
     /// Concatenates generated code with the default code-generation options.
@@ -953,7 +902,6 @@ mod tests {
                   rpc NoAnnotation(Request) returns (Response);
                 }
             "#,
-            true,
         )
     }
 
@@ -974,7 +922,6 @@ mod tests {
                   }
                 }
             "#,
-            true,
         );
         let err = definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect_err("unknown body field is rejected");
         let message = err.to_string();
@@ -999,7 +946,6 @@ mod tests {
                   }
                 }
             "#,
-            true,
         );
         let err = definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect_err("unknown response_body field is rejected");
         let message = err.to_string();
@@ -1032,7 +978,6 @@ mod tests {
                   }
                 }
             "#,
-            true,
         );
         let err = definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect_err("nested additional_bindings are rejected");
         assert!(err.to_string().contains("additional_bindings may not be nested"), "{err}");
@@ -1055,7 +1000,6 @@ mod tests {
                   }
                 }
             "#,
-            true,
         );
         let definitions =
             definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect("snake_case body/response_body fields are accepted");
@@ -1091,7 +1035,7 @@ mod tests {
                 "#,
             ),
         ];
-        let descriptor = compile_descriptor_files("cross_pkg", files);
+        let descriptor = crate::build::test_proto::compile_files(files);
         let defs = definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect("valid annotations");
         let mut generator = Generator::new();
         generator.add_all(defs);
@@ -1131,7 +1075,7 @@ mod tests {
                 }
             "#,
         );
-        let descriptor = compile_descriptor_files("multi_file_docs", &[one, two]);
+        let descriptor = crate::build::test_proto::compile_files(&[one, two]);
         let definitions = definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect("valid annotations");
 
         let doc_of = |trait_name: &str| {
@@ -1173,7 +1117,6 @@ mod tests {
                   }
                 }
             "#,
-            true,
         );
         let definitions = definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect("valid annotations");
         let rendered = definitions[0].trait_code().to_string();
@@ -1202,7 +1145,6 @@ mod tests {
                   rpc Get(Req) returns (Resp) { option (google.api.http) = { get: "/v2/items/{name}" }; }
                 }
             "#,
-            true,
         );
         let definitions = definitions_from_descriptor(&descriptor, &DescriptorOptions::new()).expect("valid annotations");
         let library = definitions.iter().find(|d| d.trait_name() == "Library").expect("Library");
@@ -1271,7 +1213,6 @@ mod tests {
                   rpc Unannotated(Request) returns (Response);
                 }
             "#,
-            false,
         );
 
         let services = definitions_from_descriptor(&descriptor, &opts()).expect("descriptor is valid");
@@ -1301,7 +1242,6 @@ mod tests {
                   }
                 }
             "#,
-            true,
         );
 
         let err = definitions_from_descriptor(&descriptor, &opts()).expect_err("streaming is rejected");
@@ -1332,7 +1272,6 @@ mod tests {
                   }
                 }
             "#,
-            true,
         );
 
         let err = definitions_from_descriptor(&descriptor, &opts()).expect_err("pattern is required");
@@ -1363,7 +1302,6 @@ mod tests {
                   }
                 }
             "#,
-            true,
         );
 
         let err = definitions_from_descriptor(&descriptor, &opts()).expect_err("bad template is rejected");
@@ -1387,7 +1325,6 @@ mod tests {
                   optional string scalar_http = 50001;
                 }
             "#,
-            false,
         );
         let pool = DescriptorPool::decode(descriptor.as_slice()).expect("descriptor pool decodes");
         let options_desc = pool
@@ -1426,7 +1363,6 @@ mod tests {
                   optional FakeHttp fake_http = 50002;
                 }
             "#,
-            false,
         );
         let pool = DescriptorPool::decode(descriptor.as_slice()).expect("descriptor pool decodes");
         let options_desc = pool
@@ -1487,7 +1423,6 @@ mod tests {
                   optional CustomRule custom_rule = 50006;
                 }
             "#,
-            false,
         );
         let pool = DescriptorPool::decode(descriptor.as_slice()).expect("descriptor pool decodes");
         let options_desc = pool
@@ -1623,7 +1558,6 @@ mod tests {
                     }
                 }
             "#,
-            true,
         );
 
         let code = generated(&descriptor, &opts());
@@ -1655,7 +1589,6 @@ mod tests {
                     }
                 }
             "#,
-            true,
         );
 
         let code = generated(&descriptor, &opts());
@@ -1685,7 +1618,6 @@ mod tests {
                     }
                 }
             "#,
-            true,
         );
 
         let code = generated(&descriptor, &opts());
@@ -1713,7 +1645,6 @@ mod tests {
                     }
                 }
             "#,
-            true,
         );
 
         let error = definitions_from_descriptor(&descriptor, &opts()).expect_err("scalar-intermediate path is rejected");
@@ -1738,7 +1669,6 @@ mod tests {
                     }
                 }
             "#,
-            true,
         );
 
         let error = definitions_from_descriptor(&descriptor, &opts()).expect_err("missing capture field is rejected");
@@ -1770,7 +1700,7 @@ mod tests {
                     }}
                 "#
             );
-            let descriptor = compile_descriptor(name, &source, true);
+            let descriptor = compile_descriptor(name, &source);
             let error = definitions_from_descriptor(&descriptor, &opts()).expect_err("unsupported capture shape is rejected");
             assert!(error.is_malformed());
             assert!(error.to_string().contains(expected), "{error}");
@@ -1794,7 +1724,6 @@ mod tests {
                     }
                 }
             "#,
-            true,
         );
 
         let definitions = definitions_from_descriptor(&descriptor, &opts()).expect("synthetic optional oneof is accepted");
@@ -1826,7 +1755,6 @@ mod tests {
                     }
                 }
             "#,
-            true,
         );
 
         let code = generated(&descriptor, &opts());
@@ -1860,7 +1788,6 @@ mod tests {
                     Color enum_f = 12;
                 }
             "#,
-            false,
         );
         let pool = prost_reflect::DescriptorPool::decode(descriptor.as_slice()).expect("descriptor pool decodes");
         let message = pool.get_message_by_name("defaultjson.All").expect("All message exists");
@@ -1893,7 +1820,6 @@ mod tests {
                 package emptypath;
                 message Req { string a = 1; }
             "#,
-            false,
         );
         let pool = prost_reflect::DescriptorPool::decode(descriptor.as_slice()).expect("descriptor pool decodes");
         let message = pool.get_message_by_name("emptypath.Req").expect("Req message exists");
@@ -1913,7 +1839,6 @@ mod tests {
                 message Inner { string leaf = 1; }
                 message Req { string scalar = 1; Inner inner = 2; }
             "#,
-            false,
         );
         let pool = prost_reflect::DescriptorPool::decode(descriptor.as_slice()).expect("descriptor pool decodes");
         let message = pool.get_message_by_name("enumpath.Req").expect("Req message exists");
@@ -1932,36 +1857,11 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
-    #[test]
-    fn compile_fds_writes_module_and_transcoder_files() {
-        let descriptor = compile_descriptor(
-            "compilefds",
-            r#"
-                syntax = "proto3";
-                package compilefds;
-                import "google/api/annotations.proto";
-                message GetReq { string name = 1; }
-                message GetResp { string value = 1; }
-                service OneShot {
-                    rpc Get(GetReq) returns (GetResp) {
-                        option (google.api.http) = { get: "/v1/{name}" };
-                    }
-                }
-            "#,
-            true,
-        );
-        let out = scratch_dir("compilefds-out");
-        compile_fds(&descriptor, &out).expect("descriptor compiles and writes");
-        assert!(out.join("compilefds.rest.rs").exists(), "the service module is written");
-        assert!(out.join("transcoder.rest.rs").exists(), "the transcoder is written");
-    }
-
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn compile_fds_propagates_a_descriptor_decode_error() {
-        let out = scratch_dir("compilefds-bad");
-        compile_fds(b"\xff\xff not a FileDescriptorSet", &out).expect_err("invalid descriptor bytes error");
+        let error =
+            compile_fds(b"\xff\xff not a FileDescriptorSet", Path::new("unused-output")).expect_err("invalid descriptor bytes error");
+        assert!(error.is_decode(), "expected decode error, got: {error}");
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
@@ -1970,50 +1870,9 @@ mod tests {
         let descriptor = compile_descriptor(
             "blankdoc",
             "syntax = \"proto3\";\npackage blankdoc;\nimport \"google/api/annotations.proto\";\nmessage R { string name = 1; }\n//\u{20}\nservice Blank {\n  rpc Get(R) returns (R) { option (google.api.http) = { get: \"/v1/{name}\" }; }\n}\n",
-            true,
         );
         let code = generated(&descriptor, &opts());
         assert!(code.contains("trait Blank"), "{code}");
-    }
-
-    #[cfg(any(test, feature = "build-openapi"))]
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
-    #[test]
-    fn write_merges_openapi_specs_for_services_sharing_a_module() {
-        let descriptor = compile_descriptor(
-            "multi",
-            r#"
-                syntax = "proto3";
-                package multi;
-                import "google/api/annotations.proto";
-                message AReq { string a = 1; }
-                message AResp { string va = 1; }
-                message BReq { string b = 1; }
-                message BResp { string vb = 1; }
-                service Alpha {
-                    rpc GetA(AReq) returns (AResp) {
-                        option (google.api.http) = { get: "/v1/alpha/{a}" };
-                    }
-                }
-                service Beta {
-                    rpc GetB(BReq) returns (BResp) {
-                        option (google.api.http) = { get: "/v1/beta/{b}" };
-                    }
-                }
-            "#,
-            true,
-        );
-        let definitions = ServiceDefinition::from_fds(&descriptor, &opts()).expect("decodes");
-        let mut generator = Generator::builder()
-            .emit_openapi_spec(Some(OpenApiInfo::new("Multi", "v1")))
-            .build();
-        generator.add_all(definitions);
-        let out = scratch_dir("multi-out");
-        generator.write(&out).expect("writes merged output");
-
-        let spec = fs::read_to_string(out.join("multi.openapi.json")).expect("merged openapi document exists");
-        assert!(spec.contains("/v1/alpha/{a}"), "alpha path merged: {spec}");
-        assert!(spec.contains("/v1/beta/{b}"), "beta path merged: {spec}");
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
@@ -2111,7 +1970,6 @@ mod tests {
                     }
                 }
             "#,
-            true,
         );
 
         let code = generated(&descriptor, &opts());

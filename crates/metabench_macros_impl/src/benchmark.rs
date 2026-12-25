@@ -442,7 +442,7 @@ mod tests {
     use quote::{ToTokens, quote};
     use syn::{Expr, GenericArgument, Item, ItemFn, Stmt};
 
-    use super::{BenchmarkArguments, adapter_signature, expand_benchmark, partition_attributes};
+    use super::{BenchmarkArguments, adapter_signature, benchmark_with_resolver, expand_benchmark, partition_attributes};
 
     #[test]
     fn item_parse_errors_follow_successful_dependency_resolution() {
@@ -464,6 +464,22 @@ mod tests {
 
     fn compact(tokens: &proc_macro2::TokenStream) -> String {
         tokens.to_string().split_whitespace().collect()
+    }
+
+    #[test]
+    fn benchmark_expansion_uses_resolved_dependency_name() {
+        let output = benchmark_with_resolver(
+            quote!(IDENTITY, GROUP, "name"),
+            quote!(
+                fn workload() {}
+            ),
+            || Ok(quote!(::renamed_metabench)),
+        )
+        .unwrap();
+        let output = compact(&output);
+
+        assert!(output.contains("::renamed_metabench::BenchmarkIdentity"));
+        assert!(!output.contains("::metabench"));
     }
 
     fn expand(arguments: proc_macro2::TokenStream, function: proc_macro2::TokenStream) -> syn::Result<String> {
@@ -521,6 +537,7 @@ mod tests {
                 assert_eq!(result.err().unwrap().to_string(), expected, "{input}");
             }
         }
+
         for input in ["identity = ID, group_name =", "ID,", "ID, \"g\", 1", "ID, \"g\", \"b\", x"] {
             assert!(syn::parse_str::<BenchmarkArguments>(input).is_err(), "{input}");
         }
@@ -530,6 +547,60 @@ mod tests {
             super::native_argument(invalid).err().unwrap().to_string(),
             "unsupported benchmark option"
         );
+    }
+
+    #[test]
+    fn former_ui_failures_report_contractual_diagnostics() {
+        // These macro-entry assertions intentionally preserve the diagnostics
+        // that the removed consumer-side Cargo harness checked.
+        let cases = [
+            (
+                quote!(IDENTITY, "group", "async"),
+                quote!(
+                    async fn workload() {}
+                ),
+                "async benchmark functions are unsupported because Gungraun does not await returned futures",
+            ),
+            (
+                quote!(CONST_GENERIC, "group", "const-generic"),
+                quote!(
+                    fn workload<const N: usize>(value: [u8; N]) -> usize {
+                        value.len()
+                    }
+                ),
+                "const-generic benchmark functions are unsupported because Gungraun cannot forward the adapter const parameter",
+            ),
+            (
+                quote!(IDENTITY, "group", "receiver"),
+                quote!(
+                    fn workload(&self) {}
+                ),
+                "benchmark functions cannot have a receiver",
+            ),
+            (
+                quote!(IDENTITY, "group", "unsafe"),
+                quote!(
+                    unsafe fn workload(value: u64) -> u64 {
+                        value
+                    }
+                ),
+                "unsafe benchmark functions are unsupported because the generated adapter cannot uphold their safety contract",
+            ),
+            (
+                quote!(IDENTITY, "group", "variadic"),
+                quote!(
+                    unsafe extern "C" fn workload(first: u64, ...) {}
+                ),
+                "variadic benchmark functions are unsupported because their arguments cannot be forwarded",
+            ),
+        ];
+
+        for (arguments, function, expected) in cases {
+            let error = benchmark_with_resolver(arguments, function, || Ok(quote!(::metabench)))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "expected diagnostic fragment {expected:?}, got {error:?}");
+        }
     }
 
     #[test]
@@ -1013,6 +1084,15 @@ mod tests {
                 "`identity` may only be specified once",
             ),
             (
+                quote!(
+                    identity = IDENTITY,
+                    group_name = FIRST,
+                    group_name = SECOND,
+                    benchmark_name = "name"
+                ),
+                "`group_name` may only be specified once",
+            ),
+            (
                 quote!(identity = IDENTITY, group_name = GROUP, benchmark_name = "name", unsupported = true),
                 "unsupported benchmark option",
             ),
@@ -1033,6 +1113,10 @@ mod tests {
             (
                 quote!(identity = "not-an-ident", group_name = GROUP, benchmark_name = "name"),
                 "`identity` must be a Rust identifier",
+            ),
+            (
+                quote!(identity = module::IDENTITY, group_name = GROUP, benchmark_name = "name"),
+                "`identity` must be a single Rust identifier",
             ),
             (
                 quote!(identity = IDENTITY, group_name = GROUP, benchmark_name = 1),

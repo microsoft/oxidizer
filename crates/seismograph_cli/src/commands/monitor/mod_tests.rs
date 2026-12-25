@@ -195,7 +195,12 @@ struct FakeLoader {
 impl SnapshotLoader for FakeLoader {
     fn poll(&mut self) -> Option<Result<Box<data::CapturedSnapshot>, Error>> {
         if self.delay == 0 {
-            self.result.take()
+            self.result.take().or_else(|| {
+                Some(Err(Error::snapshot_file(
+                    std::path::Path::new("fake-loader.seismograph"),
+                    "snapshot loader stopped unexpectedly",
+                )))
+            })
         } else {
             self.delay -= 1;
             None
@@ -525,19 +530,19 @@ fn terminal_construction_preserves_size_and_clear_errors() {
 
 #[test]
 fn offline_loader_adapter_returns_the_worker_result() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("monitor-loader-{}.seismograph", std::process::id()));
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, b"invalid snapshot").unwrap();
-    let mut loader = super::offline::Loader::start(path.clone(), std::fs::File::open(&path).unwrap()).unwrap();
+    let path = PathBuf::from("monitor-loader.seismograph");
+    let bytes = b"invalid snapshot".to_vec();
+    let mut loader = super::offline::Loader::start_reader(
+        path.clone(),
+        std::io::Cursor::new(bytes.clone()),
+        u64::try_from(bytes.len()).unwrap(),
+    )
+    .unwrap();
     let mut result = None;
     poll_until_complete(|| {
         result = <super::offline::Loader as SnapshotLoader>::poll(&mut loader);
         result.is_some()
     });
-    std::fs::remove_file(&path).unwrap();
-
     let error = match result.unwrap() {
         Ok(_) => panic!("invalid snapshot unexpectedly loaded"),
         Err(error) => error.to_string(),
@@ -615,7 +620,7 @@ fn snapshot_loader_success_and_failure_update_the_app_before_exit() {
     let app_state = Rc::new(RefCell::new(FakeAppState::default()));
     let terminal_state = Rc::new(RefCell::new(FakeTerminalState::default()));
     let app = FakeApp::new(Rc::clone(&app_state));
-    let terminal = FakeTerminal::new(Rc::clone(&terminal_state), [quit()]);
+    let terminal = FakeTerminal::new(Rc::clone(&terminal_state), [crossterm::event::Event::FocusGained, quit()]);
     run_terminal(
         app,
         SnapshotLoad::Pending(FakeLoader {
@@ -630,7 +635,7 @@ fn snapshot_loader_success_and_failure_update_the_app_before_exit() {
     let app_state = Rc::new(RefCell::new(FakeAppState::default()));
     let terminal_state = Rc::new(RefCell::new(FakeTerminalState::default()));
     let app = FakeApp::new(Rc::clone(&app_state));
-    let terminal = FakeTerminal::new(Rc::clone(&terminal_state), [quit()]);
+    let terminal = FakeTerminal::new(Rc::clone(&terminal_state), [crossterm::event::Event::FocusGained, quit()]);
     let error = run_terminal(
         app,
         SnapshotLoad::Pending(FakeLoader {

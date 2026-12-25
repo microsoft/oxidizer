@@ -28,6 +28,41 @@ struct Entry {
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) struct Map(usize);
 
+/// Owns a test pagemap reservation and releases it on drop.
+///
+/// Every handle copied from this owner must cease to be used before the owner
+/// is dropped.
+#[cfg(test)]
+pub(crate) struct OwnedMap {
+    map: Map,
+}
+
+#[cfg(test)]
+impl OwnedMap {
+    /// Reserves an independent pagemap for an isolated test fixture.
+    pub(crate) fn reserve() -> Option<Self> {
+        Map::reserve().map(|map| Self { map })
+    }
+
+    /// Returns the non-owning handle used by test cache nodes.
+    ///
+    /// The caller must keep this `OwnedMap` alive for all uses of the returned
+    /// `Map` and every copy of it.
+    pub(crate) fn handle(&self) -> Map {
+        self.map
+    }
+}
+
+#[cfg(test)]
+impl Drop for OwnedMap {
+    fn drop(&mut self) {
+        // SAFETY: This owner exclusively retains the reservation created by
+        // `reserve`, and the fixture's field drop order releases cache handles
+        // and reservations that refer to it before this owner.
+        unsafe { hal::release(self.map.0 as *mut u8, MAP_BYTES) };
+    }
+}
+
 impl Map {
     pub(crate) fn reserve() -> Option<Self> {
         let ptr = hal::reserve(MAP_BYTES, hal::RESERVE_MIN);

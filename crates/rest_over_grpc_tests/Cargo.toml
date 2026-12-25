@@ -29,7 +29,9 @@ ignored = [
     "prost",
     "prost-build",
     "protox",
+    "quote",
     "routerama",
+    "routerama_build",
     "serde",
     "tonic-prost",
     "tonic-prost-build",
@@ -56,8 +58,10 @@ http_path_template = { workspace = true }
 pbjson-build = { workspace = true }
 prost-build = { workspace = true }
 protox = { workspace = true }
-rest_over_grpc = { workspace = true, features = ["build-openapi", "private-test-util"] }
+quote = { workspace = true }
+rest_over_grpc = { workspace = true, features = ["build-openapi"] }
 routerama = { workspace = true }
+routerama_build = { workspace = true, features = ["codegen"] }
 tonic-prost-build = { workspace = true }
 
 [dev-dependencies]
@@ -66,12 +70,12 @@ criterion = { workspace = true }
 futures = { workspace = true, features = ["std", "executor"] }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
+hyper-util = { workspace = true, features = ["tokio"] }
 matchit = { workspace = true }
 metabench = { path = "../metabench" }
 protox = { workspace = true }
 rest_over_grpc = { path = "../rest_over_grpc", features = ["build-openapi"] }
-tokio = { workspace = true, features = ["rt", "macros", "net", "sync"] }
-tokio-stream = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "sync", "io-util"] }
 tonic = { workspace = true, features = ["router", "transport"] }
 tower-service = { workspace = true }
 

@@ -2109,6 +2109,14 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "calls ConvertStringSecurityDescriptorToSecurityDescriptorW via Windows FFI")]
+    fn malformed_sddl_reports_an_error() {
+        let Err(_) = Attributes::from_sddl("not-sddl") else {
+            panic!("malformed SDDL must fail to construct security attributes");
+        };
+    }
+
+    #[test]
     fn directory_header_fields_fit_before_the_smallest_nonempty_name() {
         let name = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
         let length = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileNameLength);
@@ -2202,27 +2210,6 @@ mod tests {
         ] {
             assert_eq!(owner_sid(&owner).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native Windows descriptor conversion and directory enumeration")]
-    fn native_security_rejects_bad_descriptors_traversal_and_nondirectories() {
-        Attributes::from_sddl("invalid security descriptor").unwrap_err();
-        let temporary = tempfile::tempdir().unwrap();
-        assert_eq!(
-            directory_file(&temporary.path().join("..")).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        let path = temporary.path().join("file");
-        std::fs::write(&path, b"keep").unwrap();
-        let file = File::open(&path).unwrap();
-        assert_eq!(ordinary_directory(&file).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        let entries = read_directory(&file, &path).unwrap();
-        assert_eq!(entries.len(), 1);
-        entries.into_iter().next().unwrap().unwrap_err();
-        create_directory(&path, &current_owner().unwrap()).unwrap_err();
-        assert_eq!(std::fs::read(&path).unwrap(), b"keep");
-        create_directory(Path::new(r"C:\"), &current_owner().unwrap()).unwrap_err();
     }
 
     #[test]
@@ -2371,223 +2358,6 @@ mod tests {
         assert_eq!(directory_names(&multiple).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore = "native and careful tests exercise handle-based Windows directory enumeration")]
-    fn enumeration_uses_the_handle_not_the_display_path_and_reads_all_pages() {
-        let temporary = tempfile::tempdir().unwrap();
-        let display = Path::new(r"\\must-not-be-contacted.invalid\share");
-        let mut expected = Vec::new();
-        for index in 0..80 {
-            let name = format!("{index:02}-{}.monitor", "x".repeat(120));
-            std::fs::write(temporary.path().join(&name), b"entry").unwrap();
-            expected.push(display.join(name));
-        }
-        let file = directory_file(temporary.path()).unwrap();
-        let mut actual = read_directory(&file, display)
-            .unwrap()
-            .into_iter()
-            .collect::<io::Result<Vec<_>>>()
-            .unwrap();
-        actual.sort();
-        expected.sort();
-        assert_eq!(actual, expected);
-        let mut actual = directory_entries(temporary.path())
-            .unwrap()
-            .into_iter()
-            .collect::<io::Result<Vec<_>>>()
-            .unwrap();
-        let mut expected = expected
-            .iter()
-            .map(|path| temporary.path().join(path.file_name().unwrap()))
-            .collect::<Vec<_>>();
-        actual.sort();
-        expected.sort();
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native Windows named-pipe security descriptors")]
-    fn native_pipe_attributes_grant_only_the_owner_administrators_and_system() {
-        let directory = crate::testing::Directory::new();
-        let descriptor = directory.descriptor();
-        let listener = super::super::Listener::bind(&descriptor).unwrap();
-        let file = File::from(listener.accept.lock().unwrap().handle.try_clone().unwrap());
-        assert_eq!(verify_access(&file, &descriptor.owner).unwrap(), descriptor.owner);
-    }
-
-    fn junction(path: &Path, target: &Path) {
-        use windows_sys::Win32::Storage::FileSystem::{
-            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, OPEN_EXISTING,
-        };
-        use windows_sys::Win32::System::IO::DeviceIoControl;
-        use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
-
-        std::fs::create_dir(path).unwrap();
-        let target = target.canonicalize().unwrap();
-        let target = target.to_str().unwrap();
-        let target = target.strip_prefix(r"\\?\").unwrap_or(target);
-        let substitute = format!(r"\??\{target}").encode_utf16().chain([0]).collect::<Vec<_>>();
-        let print = target.encode_utf16().chain([0]).collect::<Vec<_>>();
-        // Windows mount-point reparse data: tag, payload length, name offsets, UTF-16 names.
-        let mut data = 0xa000_0003_u32.to_le_bytes().to_vec();
-        data.extend_from_slice(&u16::try_from(8 + (substitute.len() + print.len()) * 2).unwrap().to_le_bytes());
-        data.extend_from_slice(&0_u16.to_le_bytes());
-        for value in [0, (substitute.len() - 1) * 2, substitute.len() * 2, (print.len() - 1) * 2] {
-            data.extend_from_slice(&u16::try_from(value).unwrap().to_le_bytes());
-        }
-        for unit in substitute.into_iter().chain(print) {
-            data.extend_from_slice(&unit.to_le_bytes());
-        }
-        let path = wide(path.as_os_str()).unwrap();
-        // SAFETY: path is terminated; this new directory's non-inheritable handle is owned.
-        let handle = unsafe {
-            CreateFileW(
-                path.as_ptr(),
-                GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                ptr::null(),
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                ptr::null_mut(),
-            )
-        };
-        let handle = owned_handle(handle).unwrap();
-        let mut returned = 0;
-        // SAFETY: the complete mount-point buffer and output count outlive the synchronous call.
-        let result = unsafe {
-            DeviceIoControl(
-                handle.as_raw_handle(),
-                FSCTL_SET_REPARSE_POINT,
-                data.as_ptr().cast(),
-                u32::try_from(data.len()).unwrap(),
-                ptr::null_mut(),
-                0,
-                &raw mut returned,
-                ptr::null_mut(),
-            )
-        };
-        assert_ne!(result, 0, "{}", io::Error::last_os_error());
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native Windows reparse-point traversal is covered by native and careful tests")]
-    fn directory_open_rejects_an_intermediate_junction() {
-        let temporary = tempfile::tempdir().unwrap();
-        let target = temporary.path().join("target");
-        let registry = target.join("monitor");
-        std::fs::create_dir_all(&registry).unwrap();
-        directory_file(&registry).unwrap();
-        let redirect = temporary.path().join("redirect");
-        junction(&redirect, &target);
-        directory_file(&redirect.join("monitor")).unwrap_err();
-        std::fs::remove_dir(&redirect).unwrap();
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native and careful suites exercise Windows token access checks")]
-    fn pipe_and_directory_reject_a_token_without_the_allowed_identities() {
-        use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
-        use windows_sys::Win32::Security::{
-            CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, ImpersonateLoggedOnUser, RevertToSelf, SID_AND_ATTRIBUTES, TOKEN_DUPLICATE,
-        };
-
-        struct Revert;
-        impl Drop for Revert {
-            fn drop(&mut self) {
-                // SAFETY: restores only this test thread's original security context.
-                assert_ne!(unsafe { RevertToSelf() }, 0);
-            }
-        }
-
-        let directory = crate::testing::Directory::new();
-        let descriptor = directory.descriptor();
-        let _listener = crate::transport::Listener::bind(&crate::io::MonitorIo::new_native(), &descriptor).unwrap();
-        let user = current_owner().unwrap().to_string();
-        let sids = [user.as_str(), ADMINISTRATORS, SYSTEM].map(|sid| {
-            let text = wide(std::ffi::OsStr::new(sid)).unwrap();
-            let mut sid = ptr::null_mut();
-            // SAFETY: text is terminated and sid is a writable output pointer.
-            assert_ne!(unsafe { ConvertStringSidToSidW(text.as_ptr(), &raw mut sid) }, 0);
-            LocalAllocation::Native(sid)
-        });
-        let disabled = sids.each_ref().map(|sid| SID_AND_ATTRIBUTES {
-            Sid: sid.pointer(),
-            Attributes: 0,
-        });
-        // SAFETY: GetCurrentProcess returns a non-owning pseudo-handle.
-        let process = unsafe { GetCurrentProcess() };
-        let mut token = ptr::null_mut();
-        // SAFETY: process and the token output pointer are valid.
-        let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &raw mut token) };
-        assert_ne!(opened, 0);
-        let token = owned_handle(token).unwrap();
-        let mut restricted = ptr::null_mut();
-        // SAFETY: all disabled SID allocations outlive token creation; remaining
-        // arrays have zero lengths and null pointers.
-        let created = unsafe {
-            CreateRestrictedToken(
-                token.as_raw_handle(),
-                DISABLE_MAX_PRIVILEGE,
-                u32::try_from(disabled.len()).unwrap(),
-                disabled.as_ptr(),
-                0,
-                ptr::null(),
-                0,
-                ptr::null(),
-                &raw mut restricted,
-            )
-        };
-        assert_ne!(created, 0);
-        let restricted = owned_handle(restricted).unwrap();
-        // SAFETY: this restricted version of our own token is valid for impersonation.
-        assert_ne!(unsafe { ImpersonateLoggedOnUser(restricted.as_raw_handle()) }, 0);
-        let _revert = Revert;
-        assert_eq!(
-            crate::transport::Connection::connect(&crate::io::MonitorIo::new_native(), &descriptor, std::time::Duration::from_secs(1))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        assert_eq!(
-            open_directory(directory.path(), &descriptor.owner).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native and careful suites verify Windows registry ACLs")]
-    fn unsafe_registry_permissions_and_owner_types_are_rejected() {
-        let temporary = tempfile::tempdir().unwrap();
-        let path = temporary.path().join("monitor");
-        let owner = current_owner().unwrap();
-        let sid = owner_sid(&owner).unwrap();
-        let attributes = Attributes::from_sddl(&format!(
-            "O:{sid}D:P(A;OICI;GA;;;{sid})(A;OICI;GA;;;BA)(A;OICI;GA;;;SY)(A;OICI;GR;;;WD)"
-        ))
-        .unwrap();
-        make_directory(&path, &attributes).unwrap();
-        assert_eq!(open_directory(&path, &owner).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-
-        let ordinary = temporary.path().join("ordinary");
-        // No symlink privilege is required to create an ordinary child.
-        create_directory(&ordinary, &owner).unwrap();
-        assert_eq!(
-            open_directory(&ordinary, &MonitorOwner::UnixUser(1001)).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native Windows ACL inheritance")]
-    fn safe_inherited_user_permissions_do_not_require_reprovisioning() {
-        let temporary = tempfile::tempdir().unwrap();
-        let owner = current_owner().unwrap();
-        let parent = temporary.path().join("application");
-        create_directory(&parent, &owner).unwrap();
-        let child = parent.join("monitor");
-        std::fs::create_dir(&child).unwrap();
-        open_directory(&child, &owner).unwrap();
-    }
     #[test]
     fn native_security_pointer_checks_reject_each_missing_component_without_dereferencing() {
         let pointer = NonNull::<c_void>::dangling().as_ptr();

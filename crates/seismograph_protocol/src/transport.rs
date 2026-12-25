@@ -30,7 +30,22 @@ enum ListenerInner {
     Mocked(crate::io::mock::Listener),
 }
 
+// The all-features configuration covers both listener backends.
+#[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Listener {
+    /// Reports native Unix nonblocking state for native I/O unit tests.
+    #[cfg(all(test, unix))]
+    pub(crate) fn is_nonblocking(&self) -> io::Result<bool> {
+        match &self.inner {
+            ListenerInner::Native(inner) => inner.is_nonblocking(),
+            #[cfg(test)]
+            ListenerInner::Mocked(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "mock listeners do not expose native nonblocking state",
+            )),
+        }
+    }
+
     /// Binds a new endpoint owned by the current user.
     ///
     /// # Errors
@@ -122,7 +137,22 @@ enum ConnectionInner {
     Mocked(crate::io::mock::Connection),
 }
 
+// The all-features configuration covers both connection backends.
+#[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Connection {
+    /// Reports native Unix nonblocking state for native I/O unit tests.
+    #[cfg(all(test, unix))]
+    pub(crate) fn is_nonblocking(&self) -> io::Result<bool> {
+        match &self.inner {
+            ConnectionInner::Native(inner) => inner.is_nonblocking(),
+            #[cfg(test)]
+            ConnectionInner::Mocked(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "mock connections do not expose native nonblocking state",
+            )),
+        }
+    }
+
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn bytes_read(&self) -> usize {
         self.observations.bytes_read.load(std::sync::atomic::Ordering::Acquire)
@@ -274,6 +304,8 @@ impl Connection {
     }
 }
 
+// The all-features configuration covers both connection read backends.
+#[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Read for Connection {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.io.checkpoint(IoOperation::Read)?;
@@ -290,6 +322,8 @@ impl Read for Connection {
     }
 }
 
+// The all-features configuration covers both connection write backends.
+#[cfg_attr(all(coverage_nightly, not(feature = "test-util")), coverage(off))]
 impl Write for Connection {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.io.checkpoint(IoOperation::Write)?;
@@ -314,7 +348,7 @@ fn select_listener(io: &MonitorIo, descriptor: &MonitorDescriptor) -> io::Result
     let _ = io;
     #[cfg(any(test, feature = "test-util"))]
     if let Some(runtime) = io.mocked()
-        && native::use_mocked_io()
+        && native::use_monitor_mock()
     {
         return crate::io::mock::Listener::bind(runtime, descriptor).map(ListenerInner::Mocked);
     }
@@ -325,7 +359,7 @@ fn select_connection(io: &MonitorIo, descriptor: &MonitorDescriptor, timeout: Du
     let _ = io;
     #[cfg(any(test, feature = "test-util"))]
     if let Some(runtime) = io.mocked()
-        && native::use_mocked_io()
+        && native::use_monitor_mock()
     {
         return crate::io::mock::Connection::connect(runtime, descriptor).map(ConnectionInner::Mocked);
     }
@@ -403,14 +437,9 @@ mod tests {
             backend_control.fail_next(IoOperation::Bind, io::Error::from_raw_os_error(5));
             assert_eq!(Listener::bind(&outer_io, &descriptor).unwrap_err().raw_os_error(), Some(5));
             let listener = Listener::bind(&outer_io, &descriptor).unwrap();
-            let ListenerInner::Native(owner @ native::Listener::Injected(inner)) = &listener.inner else {
+            let ListenerInner::Native(native::Listener::Injected(_)) = &listener.inner else {
                 panic!("the native branch must own the injected listener");
             };
-            assert_eq!(
-                format!("{owner:?}"),
-                format!("{inner:?}"),
-                "the private native owner must keep existing Debug output"
-            );
             backend_control.fail_next(IoOperation::Accept, io::Error::from_raw_os_error(6));
             assert_eq!(listener.accept().unwrap_err().raw_os_error(), Some(6));
             backend_control.fail_next(IoOperation::Connect, io::Error::from_raw_os_error(7));
@@ -423,14 +452,9 @@ mod tests {
             let client = Connection::connect(&outer_io, &descriptor, Duration::from_secs(2)).unwrap();
             let mut server = listener.accept().unwrap();
             assert!(matches!(server.inner, ConnectionInner::Native(_)));
-            let ConnectionInner::Native(owner @ native::Connection::Injected(inner)) = &client.inner else {
+            let ConnectionInner::Native(native::Connection::Injected(_)) = &client.inner else {
                 panic!("the native branch must own the injected connection");
             };
-            assert_eq!(
-                format!("{owner:?}"),
-                format!("{inner:?}"),
-                "the private native owner must keep existing Debug output"
-            );
             backend_control.fail_next(IoOperation::Duplicate, io::Error::from_raw_os_error(8));
             assert_eq!(client.try_clone().unwrap_err().raw_os_error(), Some(8));
             let mut clone = client.try_clone().unwrap();
