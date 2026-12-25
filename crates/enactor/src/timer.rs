@@ -38,7 +38,8 @@ const CANCELS_PER_POLL: usize = 64;
 /// If you drop the handle, the timer continues. Every timer ends when its actor
 /// ends, so a timer cannot outlive its actor.
 ///
-/// See [`Context::start_timer`](crate::Context::start_timer) for an example.
+/// See [`Context::start_timer`](crate::Context::start_timer) and
+/// [`cancel`](Self::cancel) for examples.
 #[derive(Debug, Clone)]
 pub struct TimerHandle {
     id: TimerId,
@@ -48,10 +49,53 @@ pub struct TimerHandle {
 impl TimerHandle {
     /// Cancels the timer.
     ///
-    /// If a handler of the actor cancels the timer, the actor gets no more
-    /// messages from it. If another task cancels the timer, the actor can still
-    /// get one message that it took before the cancel. A second call does
-    /// nothing.
+    /// If the actor's own handler cancels the timer, the actor gets no more
+    /// messages from it. A call from another task queues a cancellation
+    /// request. If the inbox already checked for cancellations, it can still
+    /// select one more message from that timer after `cancel` returns.
+    /// A second call has no effect.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use enactor::{Actor, Context, TimerHandle};
+    ///
+    /// enum Message {
+    ///     Activity,
+    ///     Idle,
+    /// }
+    ///
+    /// /// Stops after 30 seconds without activity.
+    /// struct Session {
+    ///     idle: Option<TimerHandle>,
+    /// }
+    ///
+    /// impl Session {
+    ///     fn reset_idle_timer(&mut self, ctx: &Context<Message>) {
+    ///         if let Some(idle) = self.idle.take() {
+    ///             idle.cancel();
+    ///         }
+    ///         self.idle = Some(ctx.start_timer(Duration::from_secs(30), Message::Idle));
+    ///     }
+    /// }
+    ///
+    /// impl Actor for Session {
+    ///     type Message = Message;
+    ///
+    ///     fn on_start(&mut self, ctx: &mut Context<Message>) {
+    ///         self.reset_idle_timer(ctx);
+    ///     }
+    ///
+    ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
+    ///         match message {
+    ///             Message::Activity => self.reset_idle_timer(ctx),
+    ///             Message::Idle => ctx.stop(),
+    ///         }
+    ///     }
+    /// }
+    /// ```
     pub fn cancel(&self) {
         // The send fails only when the actor has ended, and its timers with it.
         let _ = self.cancels.unbounded_send(self.id);

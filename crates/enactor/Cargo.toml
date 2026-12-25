@@ -3,7 +3,7 @@
 
 [package]
 name = "enactor"
-description = "Typed actors with prioritized lifecycle control for the Arty thread-per-core runtime."
+description = "Actors for the Arty thread-per-core runtime."
 version = "0.4.1"
 readme = "README.md"
 keywords = ["oxidizer", "actor", "async", "arty", "thread-per-core"]
@@ -14,16 +14,15 @@ rust-version = { workspace = true }
 authors = { workspace = true }
 license = { workspace = true }
 homepage = { workspace = true }
-# The workspace allowlist without `/tests/**`. The integration tests need
-# path-only development dependencies that publishing removes, so they cannot
-# build from the published crate. Bolero keeps its corpus in a `__fuzz__`
-# folder next to the source file of a fuzz target, so the list leaves out
-# every such folder under `src/`, not only the top one.
+# The integration tests need path-only development dependencies that Cargo
+# removes at publication. Bolero stores each corpus next to its fuzz target.
+# Keep the implementation guide in the package. The crate docs link to
+# the design notes and comparison on GitHub.
 include = [
     "/src/**",
     "!/src/**/__fuzz__/**",
     "/build.rs",
-    "/docs/**/*.md",
+    "/docs/implementation.md",
     "/Cargo.toml",
     "/README.md",
     "/LICENSE*",

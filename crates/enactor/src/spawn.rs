@@ -171,7 +171,32 @@ impl ActorBuilder<'_, NoStream> {
     /// Arty records the source location of this call for the actor task,
     /// not the location where the builder was created.
     ///
-    /// See the [`ActorBuilder`] example.
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, ActorExit, ActorSystem, Context};
+    ///
+    /// struct Printer;
+    ///
+    /// impl Actor for Printer {
+    ///     type Message = String;
+    ///
+    ///     async fn handle(&mut self, line: String, _ctx: &mut Context<String>) {
+    ///         println!("{line}");
+    ///     }
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ///     // A builder spawn returns a handle that can wait for the end.
+    ///     let printer = ActorSystem::new(&cx).builder().spawn(Printer);
+    ///
+    ///     printer.tell("hello".to_owned()).await?;
+    ///     printer.drain().await?;
+    ///     assert_eq!(printer.exit().await, ActorExit::Drained);
+    ///     Ok(())
+    /// }
+    /// ```
     #[track_caller]
     pub fn spawn<A>(self, actor: A) -> SpawnedActor<A::Message>
     where
@@ -186,31 +211,64 @@ impl<T> ActorBuilder<'_, NoStream, T> {
     /// Spawns an actor that `make` creates from `data` on its worker, with the
     /// options of this builder.
     ///
-    /// `make` runs inside the actor task, on the worker of the actor, before
-    /// [`Actor::on_start`] and before the actor gets any message. Only `data`
-    /// and `make` move to the worker, so the actor need not be [`Send`]. If
+    /// `make` creates the actor inside its task, before [`Actor::on_start`]
+    /// and before the first message. The actor need not be [`Send`]. If
     /// `make` panics, the actor ends with [`ActorExit::Panicked`].
     ///
     /// If [`thread`](Self::thread) puts the actor on another worker, Arty
-    /// relocates `data` to that worker before `make` runs. Arty does the same
-    /// with the data of
-    /// [`Scheduler::spawn_at`](arty::task::Scheduler::spawn_at). On the worker
-    /// that the system is bound to, Arty does not relocate `data`.
+    /// calls [`ThreadAware::relocate`] on `data` there before `make` runs.
+    /// For example, an [`ActorSystem`] binds to the new worker, while an
+    /// [`ActorRef`] keeps its target. On the worker that the system is
+    /// bound to, Arty skips relocation.
     ///
-    /// `make` is a plain function, not a closure, so it cannot capture state.
-    /// A closure could capture state that Arty does not relocate, and that
-    /// state would then reach the other worker unchanged. With data and a
-    /// function, everything that reaches the other worker is in `data`, and
-    /// Arty relocates it. To create state that belongs to the worker, such as
-    /// Arty I/O, put a clone of the Arty task context or of an
-    /// [`ActorSystem`] in `data`. It arrives bound to the worker of the actor.
-    /// A closure that captures nothing converts to a function.
+    /// `make` is a function pointer, so it cannot capture values that would
+    /// bypass relocation. Pass those values in `data` instead. A closure that
+    /// captures nothing also works.
     ///
     /// Arty records the source location of this call for the actor task,
     /// not the location where the builder was created.
     ///
-    /// [Worker threads](crate#worker-threads) has an example.
-    /// [`ActorSystem::spawn_with`] has an example of an actor that is not `Send`.
+    /// # Examples
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    ///
+    /// use enactor::{Actor, ActorSystem, Context};
+    ///
+    /// /// Holds an `Rc`, so it is not `Send` and must be created on its worker.
+    /// struct Cache {
+    ///     names: Rc<Vec<String>>,
+    /// }
+    ///
+    /// impl Actor for Cache {
+    ///     type Message = usize;
+    ///
+    ///     async fn handle(&mut self, index: usize, _ctx: &mut Context<usize>) {
+    ///         println!("{:?}", self.names.get(index));
+    ///     }
+    /// }
+    ///
+    /// fn make_cache(names: Vec<String>) -> Cache {
+    ///     Cache {
+    ///         names: Rc::new(names),
+    ///     }
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ///     let cache = ActorSystem::new(&cx)
+    ///         .builder()
+    ///         .spawn_with(vec!["a".to_owned(), "b".to_owned()], make_cache);
+    ///
+    ///     cache.tell(1).await?;
+    ///     cache.drain().await?;
+    ///     cache.exit().await;
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// [Create the actor on its worker](crate#create-the-actor-on-its-worker)
+    /// has an example that uses another worker.
     #[track_caller]
     pub fn spawn_with<A, D>(self, data: D, make: fn(D) -> A) -> SpawnedActor<A::Message>
     where
@@ -232,6 +290,36 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     /// not the location where the builder was created.
     ///
     /// See [`stream`](ActorBuilder::stream) for how stream items arrive.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, ActorSystem, Context};
+    ///
+    /// struct StartupLog;
+    ///
+    /// impl Actor for StartupLog {
+    ///     type Message = &'static str;
+    ///
+    ///     async fn handle(&mut self, line: &'static str, ctx: &mut Context<Self::Message>) {
+    ///         println!("{line}");
+    ///         // The end of the stream alone does not stop the actor.
+    ///         if line == "ready" {
+    ///             ctx.stop();
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) {
+    ///     let lines = futures::stream::iter(["start", "ready"]);
+    ///     let logger = ActorSystem::new(&cx)
+    ///         .builder()
+    ///         .stream(lines)
+    ///         .spawn(StartupLog);
+    ///     logger.exit().await;
+    /// }
+    /// ```
     #[track_caller]
     pub fn spawn<A>(self, actor: A) -> SpawnedActor<M>
     where
@@ -252,6 +340,38 @@ impl<M: Message, T> ActorBuilder<'_, WithStream<M>, T> {
     /// relocates `data`.
     /// Arty records the source location of this call for the actor task,
     /// not the location where the builder was created.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    ///
+    /// use enactor::{Actor, ActorSystem, Context};
+    ///
+    /// /// Holds an `Rc`, so it is not `Send` and must be created on its worker.
+    /// struct Tagger(Rc<str>);
+    ///
+    /// impl Actor for Tagger {
+    ///     type Message = &'static str;
+    ///
+    ///     async fn handle(&mut self, line: &'static str, ctx: &mut Context<Self::Message>) {
+    ///         println!("[{}] {line}", self.0);
+    ///         if line == "ready" {
+    ///             ctx.stop();
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) {
+    ///     let lines = futures::stream::iter(["start", "ready"]);
+    ///     let tagger = ActorSystem::new(&cx)
+    ///         .builder()
+    ///         .stream(lines)
+    ///         .spawn_with("app".to_owned(), |tag| Tagger(tag.into()));
+    ///     tagger.exit().await;
+    /// }
+    /// ```
     #[track_caller]
     pub fn spawn_with<A, D>(self, data: D, make: fn(D) -> A) -> SpawnedActor<M>
     where
@@ -271,6 +391,31 @@ impl<'sys, S, T> ActorBuilder<'sys, S, T> {
     /// The value replaces [`ActorSystem::capacity`] for this actor only.
     /// A larger mailbox lets senders run further ahead of the actor. A smaller
     /// one makes [`ActorRef::tell`] wait sooner.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    ///
+    /// use enactor::{Actor, ActorSystem, Context};
+    ///
+    /// struct Writer;
+    ///
+    /// impl Actor for Writer {
+    ///     type Message = Vec<u8>;
+    ///
+    ///     async fn handle(&mut self, _bytes: Vec<u8>, _ctx: &mut Context<Vec<u8>>) {}
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) {
+    ///     // Let callers queue up to 1024 writes before `tell` waits.
+    ///     let _writer = ActorSystem::new(&cx)
+    ///         .builder()
+    ///         .capacity(NonZeroUsize::new(1024).expect("1024 is not zero"))
+    ///         .spawn(Writer);
+    /// }
+    /// ```
     #[must_use]
     pub const fn capacity(mut self, capacity: NonZeroUsize) -> Self {
         self.capacity = capacity;
@@ -541,18 +686,49 @@ impl<M: Message> SpawnedActor<M> {
     }
 
     /// Returns the [`ActorRef`] inside this handle.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorRef, SpawnedActor};
+    /// // Keep the handle that waits for the end, and give out a plain handle.
+    /// fn sender(worker: &SpawnedActor<u32>) -> ActorRef<u32> {
+    ///     worker.actor().clone()
+    /// }
+    /// ```
     #[must_use]
     pub const fn actor(&self) -> &ActorRef<M> {
         &self.actor
     }
 
     /// Returns the id of the actor, as [`ActorRef::id`] does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::SpawnedActor;
+    /// async fn report(worker: &SpawnedActor<u32>) {
+    ///     let exit = worker.exit().await;
+    ///     println!("actor {} ended: {exit}", worker.id());
+    /// }
+    /// ```
     #[must_use]
     pub const fn id(&self) -> ActorId {
         self.actor.id()
     }
 
     /// Returns `true` if the mailbox no longer accepts messages, as [`ActorRef::is_closed`] does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{SpawnedActor, TellError};
+    /// async fn retire(worker: &SpawnedActor<u32>) -> Result<(), TellError> {
+    ///     worker.drain().await?;
+    ///     assert!(worker.is_closed());
+    ///     Ok(())
+    /// }
+    /// ```
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.actor.is_closed()
@@ -563,6 +739,15 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns [`TellError`] if the mailbox is closed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{SpawnedActor, TellError};
+    /// async fn record(metrics: &SpawnedActor<u64>, latency_ms: u64) -> Result<(), TellError> {
+    ///     metrics.tell(latency_ms).await
+    /// }
+    /// ```
     pub fn tell(&self, message: M) -> impl Future<Output = Result<(), TellError>> {
         self.actor.tell(message)
     }
@@ -572,6 +757,16 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns the message if the mailbox is closed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::SpawnedActor;
+    /// // Returns the job if the worker no longer takes work.
+    /// async fn submit(worker: &SpawnedActor<String>, job: String) -> Option<String> {
+    ///     worker.tell_owned(job).await.err()
+    /// }
+    /// ```
     pub fn tell_owned(&self, message: M) -> impl Future<Output = Result<(), M>> {
         self.actor.tell_owned(message)
     }
@@ -581,6 +776,16 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns a [`TryTellError`] that gives the message back, as [`ActorRef::try_tell`] does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::SpawnedActor;
+    /// // Never wait for a busy metrics actor: skip the sample instead.
+    /// fn sample(metrics: &SpawnedActor<u64>, value: u64) -> bool {
+    ///     metrics.try_tell(value).is_ok()
+    /// }
+    /// ```
     pub fn try_tell(&self, message: M) -> Result<(), TryTellError<M>> {
         self.actor.try_tell(message)
     }
@@ -590,6 +795,19 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns the same errors as [`ActorRef::ask`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{AskError, Reply, SpawnedActor};
+    /// enum Message {
+    ///     Count(Reply<u64>),
+    /// }
+    ///
+    /// async fn count(counter: &SpawnedActor<Message>) -> Result<u64, AskError> {
+    ///     counter.ask(Message::Count).await
+    /// }
+    /// ```
     pub fn ask<R>(&self, request: impl FnOnce(Reply<R>) -> M) -> impl Future<Output = Result<R, AskError>>
     where
         R: Send + 'static,
@@ -602,6 +820,19 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns the same errors as [`ActorRef::ask`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{AskError, Reply, SpawnedActor};
+    /// enum Message {
+    ///     Lookup(u32, Reply<Option<String>>),
+    /// }
+    ///
+    /// async fn lookup(store: &SpawnedActor<Message>, key: u32) -> Result<Option<String>, AskError> {
+    ///     store.ask_with(key, Message::Lookup).await
+    /// }
+    /// ```
     pub fn ask_with<A, R>(&self, payload: A, request: impl FnOnce(A, Reply<R>) -> M) -> impl Future<Output = Result<R, AskError>>
     where
         A: Send + 'static,
@@ -618,6 +849,23 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns the same errors as [`ActorRef::ask_timeout`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use enactor::{AskError, Reply, SpawnedActor};
+    /// # use tick::Clock;
+    /// enum Message {
+    ///     Health(Reply<bool>),
+    /// }
+    ///
+    /// async fn healthy(service: &SpawnedActor<Message>, clock: &Clock) -> Result<bool, AskError> {
+    ///     service
+    ///         .ask_timeout(clock, Duration::from_millis(500), Message::Health)
+    ///         .await
+    /// }
+    /// ```
     pub fn ask_timeout<R>(
         &self,
         clock: &Clock,
@@ -638,6 +886,27 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns the same errors as [`ActorRef::ask_with_timeout`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use enactor::{AskError, Reply, SpawnedActor};
+    /// # use tick::Clock;
+    /// enum Message {
+    ///     Price(String, Reply<u64>),
+    /// }
+    ///
+    /// async fn price(
+    ///     quotes: &SpawnedActor<Message>,
+    ///     item: String,
+    ///     clock: &Clock,
+    /// ) -> Result<u64, AskError> {
+    ///     quotes
+    ///         .ask_with_timeout(item, clock, Duration::from_secs(1), Message::Price)
+    ///         .await
+    /// }
+    /// ```
     pub fn ask_with_timeout<A, R>(
         &self,
         payload: A,
@@ -660,6 +929,17 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns [`TellError`] if the actor already left its message loop.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorExit, SpawnedActor};
+    /// async fn stop_now(worker: &SpawnedActor<u32>) -> ActorExit {
+    ///     // An error means that the worker already left its message loop.
+    ///     let _ = worker.stop().await;
+    ///     worker.exit().await
+    /// }
+    /// ```
     pub fn stop(&self) -> impl Future<Output = Result<(), TellError>> {
         self.actor.stop()
     }
@@ -672,6 +952,17 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns [`TellError`] if the actor already left its message loop.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorExit, SpawnedActor};
+    /// async fn finish(worker: &SpawnedActor<u32>) -> ActorExit {
+    ///     // An error means that the worker already left its message loop.
+    ///     let _ = worker.drain().await;
+    ///     worker.exit().await
+    /// }
+    /// ```
     pub fn drain(&self) -> impl Future<Output = Result<(), TellError>> {
         self.actor.drain()
     }
@@ -680,6 +971,34 @@ impl<M: Message> SpawnedActor<M> {
     ///
     /// Pass a clone to [`ActorBuilder::thread`] to put another actor on the
     /// same worker.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, ActorSystem, Context};
+    ///
+    /// struct Stage;
+    ///
+    /// impl Actor for Stage {
+    ///     type Message = u32;
+    ///
+    ///     async fn handle(&mut self, _item: u32, _ctx: &mut Context<u32>) {}
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) {
+    ///     let system = ActorSystem::new(&cx);
+    ///     let first = system.builder().spawn(Stage);
+    ///
+    ///     // Put the second stage on the worker of the first.
+    ///     let second = system
+    ///         .builder()
+    ///         .thread(first.thread().clone())
+    ///         .spawn_with((), |()| Stage);
+    ///
+    ///     assert_eq!(first.thread(), second.thread());
+    /// }
+    /// ```
     #[must_use]
     pub const fn thread(&self) -> &Thread {
         &self.thread

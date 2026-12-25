@@ -12,6 +12,28 @@ use crate::inbox::SendError as ChannelSendError;
 /// [`SpawnedActor::wait_for_completion`](crate::SpawnedActor::wait_for_completion)
 /// returns this error. The actor can still be running. A later wait can still
 /// see the end.
+///
+/// # Examples
+///
+/// ```
+/// # use std::time::Duration;
+/// # use enactor::SpawnedActor;
+/// # use tick::Clock;
+/// async fn stop_within(worker: &SpawnedActor<u32>, clock: &Clock) {
+///     // An error means that the worker already left its message loop.
+///     let _ = worker.stop().await;
+///     if let Err(error) = worker
+///         .wait_for_completion(clock, Duration::from_secs(5))
+///         .await
+///     {
+///         eprintln!(
+///             "worker {} still runs after {:?}",
+///             worker.id(),
+///             error.timeout()
+///         );
+///     }
+/// }
+/// ```
 #[ohno::error]
 #[display("completion wait timed out after {} ms", timeout.as_millis())]
 pub struct CompletionTimeoutError {
@@ -22,6 +44,22 @@ impl CompletionTimeoutError {
     /// Returns the timeout that the caller set for the wait.
     ///
     /// It is not the time that the actor ran.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use enactor::SpawnedActor;
+    /// # use tick::Clock;
+    /// async fn wait(worker: &SpawnedActor<u32>, clock: &Clock) {
+    ///     let result = worker
+    ///         .wait_for_completion(clock, Duration::from_secs(5))
+    ///         .await;
+    ///     if let Err(error) = result {
+    ///         assert_eq!(error.timeout(), Duration::from_secs(5));
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub const fn timeout(&self) -> Duration {
         self.timeout
@@ -34,6 +72,18 @@ impl CompletionTimeoutError {
 /// [`ActorRef::tell`](crate::ActorRef::tell),
 /// [`ActorRef::stop`](crate::ActorRef::stop), and
 /// [`ActorRef::drain`](crate::ActorRef::drain) return this error.
+///
+/// # Examples
+///
+/// ```
+/// # use enactor::ActorRef;
+/// async fn log(logger: &ActorRef<String>, line: String) {
+///     // The logger stopped, so the line has nowhere to go.
+///     if let Err(error) = logger.tell(line).await {
+///         eprintln!("dropped a log line: {error}");
+///     }
+/// }
+/// ```
 #[ohno::error]
 #[display("the actor inbox is closed")]
 pub struct TellError;
@@ -90,7 +140,7 @@ pub(crate) struct AskTimeoutError {
 ///             if error.is_timeout() {
 ///                 "the quote service is busy"
 ///             } else if error.is_closed() {
-///                 "the quote service stopped"
+///                 "the quote service is not accepting requests"
 ///             } else {
 ///                 "the quote service dropped the request"
 ///             }
@@ -118,6 +168,23 @@ enum AskErrorKind {
 
 impl AskError {
     /// Returns `true` if the mailbox was closed, so the actor did not get the request.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorRef, Reply};
+    /// enum Message {
+    ///     Ping(Reply<()>),
+    /// }
+    ///
+    /// async fn status(actor: &ActorRef<Message>) -> &'static str {
+    ///     match actor.ask(Message::Ping).await {
+    ///         Ok(()) => "running",
+    ///         Err(error) if error.is_closed() => "not accepting requests",
+    ///         Err(_) => "dropped the ping",
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.kind == AskErrorKind::Closed
@@ -127,12 +194,60 @@ impl AskError {
     ///
     /// This also happens when the actor ends with the request still in its
     /// mailbox, for example after a stop.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorRef, AskError, Reply};
+    /// enum Message {
+    ///     // The store replies with None if the key is missing.
+    ///     Find(u32, Reply<Option<String>>),
+    /// }
+    ///
+    /// async fn find(store: &ActorRef<Message>, key: u32) -> Result<Option<String>, AskError> {
+    ///     store
+    ///         .ask_with(key, Message::Find)
+    ///         .await
+    ///         .inspect_err(|error| {
+    ///             if error.is_canceled() {
+    ///                 eprintln!("the store did not reply for key {key}");
+    ///             }
+    ///         })
+    /// }
+    /// ```
     #[must_use]
     pub fn is_canceled(&self) -> bool {
         self.kind == AskErrorKind::Canceled
     }
 
     /// Returns `true` if the deadline of an ask passed before the answer arrived.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use enactor::{ActorRef, AskError, Reply};
+    /// # use tick::Clock;
+    /// enum Message {
+    ///     Price(String, Reply<u64>),
+    /// }
+    ///
+    /// async fn fresh_price(
+    ///     quotes: &ActorRef<Message>,
+    ///     item: String,
+    ///     clock: &Clock,
+    /// ) -> Result<Option<u64>, AskError> {
+    ///     match quotes
+    ///         .ask_with_timeout(item, clock, Duration::from_millis(100), Message::Price)
+    ///         .await
+    ///     {
+    ///         Ok(price) => Ok(Some(price)),
+    ///         // The caller uses a cached price instead.
+    ///         Err(error) if error.is_timeout() => Ok(None),
+    ///         Err(error) => Err(error),
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub fn is_timeout(&self) -> bool {
         self.kind == AskErrorKind::Timeout
