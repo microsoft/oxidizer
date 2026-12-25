@@ -890,20 +890,43 @@ impl BytesBuf {
 
     /// Consumes `len` bytes from the first span builder and moves it to the frozen spans list.
     fn freeze_from_first(&mut self, len: NonZero<BlockSize>) {
-        let span_builder = self
-            .span_builders_reversed
-            .last_mut()
-            .expect("there must be at least one span builder for it to be possible to freeze bytes");
+        // An entirely frozen builder with no spare capacity can transfer its owned block reference
+        // instead of cloning it for the span and immediately dropping the builder's reference.
+        let can_transfer_builder = {
+            let span_builder = self
+                .span_builders_reversed
+                .last()
+                .expect("there must be at least one span builder for it to be possible to freeze bytes");
 
-        debug_assert!(len.get() <= span_builder.len());
+            debug_assert!(len.get() <= span_builder.len());
 
-        let span = span_builder.consume(len);
+            len.get() == span_builder.len() && span_builder.remaining_capacity() == 0
+        };
+
+        let span = if can_transfer_builder {
+            let span_builder = self
+                .span_builders_reversed
+                .pop()
+                .expect("the builder was present when checked above and no mutation occurred between checks");
+
+            span_builder.into_span()
+        } else {
+            let span_builder = self
+                .span_builders_reversed
+                .last_mut()
+                .expect("there must be at least one span builder for it to be possible to freeze bytes");
+
+            let span = span_builder.consume(len);
+
+            if span_builder.remaining_capacity() == 0 {
+                // No more capacity left in this builder, so drop it.
+                self.span_builders_reversed.pop();
+            }
+
+            span
+        };
+
         self.frozen_spans.push(span);
-
-        if span_builder.remaining_capacity() == 0 {
-            // No more capacity left in this builder, so drop it.
-            self.span_builders_reversed.pop();
-        }
 
         self.frozen = self
             .frozen
@@ -1711,6 +1734,8 @@ mod tests {
         // The sequence builder was destroyed and all BlockRefs it was holding are gone.
         // However, the lifetime guard is still alive and has a BlockRef.
 
+        assert_eq!(block1.clone_count(), 1);
+        assert_eq!(block2.clone_count(), 1);
         assert_eq!(block1.ref_count(), 1);
         assert_eq!(block2.ref_count(), 1);
 

@@ -31,6 +31,11 @@ const MAX_INLINE_SPANS: usize = bytesbuf::MAX_INLINE_SPANS;
 // This should be more than MAX_INLINE_SPANS.
 const MANY_SPANS: usize = 32;
 
+// A small block keeps the measured copy short while still exercising a complete fill-freeze-consume cycle.
+const FREEZE_BLOCK_SIZE: NonZero<BlockSize> = nz!(64);
+const FREEZE_FULL_DATA: &[u8] = &[0xAB; FREEZE_BLOCK_SIZE.get() as usize];
+const FREEZE_PARTIAL_DATA: &[u8] = &[0xAB; FREEZE_BLOCK_SIZE.get() as usize - 1];
+
 #[expect(clippy::too_many_lines, reason = "Is fine - lots of benchmarks to do!")]
 fn entrypoint(c: &mut Criterion) {
     let allocs = Session::new();
@@ -194,6 +199,42 @@ fn entrypoint(c: &mut Criterion) {
                 inputs,
                 |sample_iters| allocs_op.measure_thread().iterations(sample_iters),
                 BytesBuf::consume_all,
+            )
+        });
+    });
+
+    let allocs_op = allocs.operation("freeze_full_cycle");
+    group.bench_function("freeze_full_cycle", |b| {
+        let memory = FixedBlockMemory::new(FREEZE_BLOCK_SIZE);
+
+        b.iter_custom(|iters| {
+            let inputs = (0..iters).map(|_| memory.reserve(FREEZE_BLOCK_SIZE.get() as usize)).collect();
+
+            time_sample_with_inputs(
+                inputs,
+                |sample_iters| allocs_op.measure_thread().iterations(sample_iters),
+                |buf| {
+                    buf.put_slice(FREEZE_FULL_DATA);
+                    buf.consume_all()
+                },
+            )
+        });
+    });
+
+    let allocs_op = allocs.operation("freeze_partial_cycle");
+    group.bench_function("freeze_partial_cycle", |b| {
+        let memory = FixedBlockMemory::new(FREEZE_BLOCK_SIZE);
+
+        b.iter_custom(|iters| {
+            let inputs = (0..iters).map(|_| memory.reserve(FREEZE_BLOCK_SIZE.get() as usize)).collect();
+
+            time_sample_with_inputs(
+                inputs,
+                |sample_iters| allocs_op.measure_thread().iterations(sample_iters),
+                |buf| {
+                    buf.put_slice(FREEZE_PARTIAL_DATA);
+                    buf.consume_all()
+                },
             )
         });
     });

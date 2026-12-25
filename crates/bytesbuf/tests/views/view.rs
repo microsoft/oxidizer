@@ -158,6 +158,8 @@ fn extend_lifetime_references_all_blocks() {
     // The sequence was destroyed and all BlockRefs it was holding are gone.
     // However, the lifetime guard is still alive and has a BlockRef.
 
+    assert_eq!(block1.clone_count(), 1);
+    assert_eq!(block2.clone_count(), 1);
     assert_eq!(block1.ref_count(), 1);
     assert_eq!(block2.ref_count(), 1);
 
