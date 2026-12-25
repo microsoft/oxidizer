@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.2] - 2026-12-25
+
+- ✨ Features
+
+  - implement ThreadAware for ActorRef and expand the docs ([#1202](https://github.com/microsoft/oxidizer/pull/1202))
+
+- ⚡ Performance
+
+  - skip idle timer and control queue work on receive ([#1206](https://github.com/microsoft/oxidizer/pull/1206))
+
+- ✔️ Tasks
+
+  - Release 2026-12-20 ([#1207](https://github.com/microsoft/oxidizer/pull/1207))
+
 ## [0.3.0] - 2026-12-17
 
 - ⚠️ Breaking
