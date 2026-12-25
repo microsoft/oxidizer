@@ -45,6 +45,23 @@ impl DescriptorOptions {
     /// Use this for well-known types or messages generated in another crate, e.g.
     /// `.extern_path(".google.protobuf.Empty", "::prost_types::Empty")` or a whole
     /// package `.extern_path(".google.protobuf", "::prost_types")`.
+    ///
+    /// External request types must accept the descriptor's JSON field names
+    /// when deserializing query parameters, even without a request body.
+    /// For example, the dispatcher passes `?book_id=7` to Serde as `bookId`
+    /// by default. Add `#[serde(alias = "bookId")]` to a `book_id` field to
+    /// accept both spellings. If the proto specifies a custom `json_name`,
+    /// use that name as the alias instead. Map keys remain literal.
+    ///
+    /// The dispatcher preserves explicit `self::` request and enum paths.
+    /// A request type named `self::SharedInput` must also be in scope in the
+    /// service module, which can import it privately.
+    ///
+    /// Request overrides starting with `super::` resolve from the service
+    /// package. Enum overrides for path variables now resolve from the dispatcher
+    /// instead. For a service in `demo.api`, use `crate::demo::SharedState`
+    /// to keep the previous target of `super::SharedState` when `demo` is a
+    /// module at the crate root.
     #[must_use]
     pub fn extern_path(mut self, proto_path: impl Into<String>, rust_path: impl Into<String>) -> Self {
         self.extern_paths.push((proto_path.into(), rust_path.into()));

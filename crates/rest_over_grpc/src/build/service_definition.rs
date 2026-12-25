@@ -1,18 +1,19 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use foldhash::{HashSet, HashSetExt};
 use http_path_template::{PathTemplate, Segment};
-use proc_macro2::{Ident, Span, TokenStream};
+use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::quote;
 
 #[cfg(any(test, feature = "build-openapi"))]
 use super::OpenApiInfo;
 use super::emit::generate_router_with_visibility;
-use super::http_rule::HttpRule;
+use super::http_rule::{HttpRule, ScopedTypePath};
 use super::request_body::RequestBody;
 use super::response_body::ResponseBody;
 use super::route::Route;
-use super::service_method::ServiceMethod;
+use super::service_method::{QueryFields, QueryTransitionKind, ServiceMethod};
 use super::{DescriptorError, DescriptorOptions};
 
 /// Defines an individual REST service and its mapping to an existing gRPC service.
@@ -20,6 +21,18 @@ use super::{DescriptorError, DescriptorOptions};
 /// Build one by hand with [`new`](Self::new) + [`add_method`](Self::add_method),
 /// or decode a batch from a `.proto` file descriptor set with
 /// [`from_fds`](Self::from_fds).
+///
+/// For manual registrations, ensure that distinct request fields in the same
+/// message have distinct names after converting `snake_case` to `lowerCamelCase`.
+/// This applies to aliases and custom JSON names too. Reserve `.` for nested
+/// query paths; do not use it in JSON names. Manual registrations treat
+/// nested keys as message field names.
+///
+/// [`from_fds`](Self::from_fds) matches exact proto and JSON names, checks
+/// for conflicting spellings in all nested request messages (including list
+/// elements), and treats protobuf map keys literally. It rejects `.` in JSON
+/// names only in messages reachable by a query path. A query path cannot
+/// enter a repeated field's elements.
 ///
 /// # Examples
 ///
@@ -58,16 +71,27 @@ pub struct ServiceDefinition {
     trait_name: String,
     module: String,
     doc: Option<String>,
-    methods: Vec<ServiceMethod>,
+    pub(super) methods: Vec<ServiceMethod>,
     // OpenAPI schema state, populated only by `from_fds` (from a
     // `FileDescriptorSet`); there is no manual API to set it.
     #[cfg(any(test, feature = "build-openapi"))]
-    openapi: Option<super::openapi::Builder>,
+    pub(super) openapi: Option<super::openapi::Builder>,
+}
+
+#[ohno::error]
+#[display("invalid service name `{name}`: expected a Rust identifier with a snake-case spelling and no `r#` prefix")]
+pub(super) struct InvalidServiceName {
+    pub(super) name: String,
 }
 
 impl ServiceDefinition {
-    /// Creates an empty definition for the service whose generated trait is named
-    /// `trait_name`.
+    /// Creates an empty definition for a REST service.
+    ///
+    /// `trait_name` registers the service name. Supply a single Rust identifier
+    /// without an `r#` prefix. [`Generator::generate`](super::Generator::generate)
+    /// rejects invalid names and names without a snake-case spelling. It converts
+    /// keywords to valid trait identifiers: `type` becomes `r#type`, while
+    /// `Self` becomes `Self_`.
     ///
     /// `doc` documents the generated trait, applied verbatim (one `#[doc]` per
     /// line); `None` emits no doc comment.
@@ -109,10 +133,24 @@ impl ServiceDefinition {
         self
     }
 
-    /// The name of the generated service trait.
+    /// Returns the registered service name, not the sanitized Rust trait identifier.
     #[must_use]
     pub fn trait_name(&self) -> &str {
         &self.trait_name
+    }
+
+    pub(crate) fn validate_name(&self) -> std::io::Result<()> {
+        let name = self.trait_name();
+        if !name.starts_with("r#")
+            && name.parse::<TokenStream>().is_ok_and(|tokens| {
+                let mut tokens = tokens.into_iter();
+                matches!(tokens.next(), Some(TokenTree::Ident(value)) if value == name)
+            })
+            && !to_snake_case(name).is_empty()
+        {
+            return Ok(());
+        }
+        Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, InvalidServiceName::new(name)))
     }
 
     /// The module name used to group this service's output file.
@@ -138,6 +176,15 @@ impl ServiceDefinition {
     }
 
     /// Registers one REST RPC on the service.
+    ///
+    /// Relative request and response type paths resolve from the service module.
+    /// If a manual `self::Input` registration previously referred to a type next
+    /// to the dispatcher, use its crate path instead, such as `crate::Input`.
+    ///
+    /// Enum paths passed to [`HttpRule::path_field_enum`] instead resolve from
+    /// the transcoder's scope. If you previously relied on a service module
+    /// such as `catalog` to qualify `path_field_enum("state", "State")`,
+    /// use `path_field_enum("state", "crate::catalog::State")` instead.
     ///
     /// Returns `&mut Self` so calls can be chained or issued in a loop.
     ///
@@ -175,18 +222,13 @@ impl ServiceDefinition {
         response_type: impl Into<String>,
         doc: Option<String>,
     ) -> &mut Self {
-        let name = rule.name().to_owned();
-        let enum_fields = rule.enum_path_fields().to_vec();
-        let response_body_defaults = rule.response_body_defaults();
         self.methods.push(ServiceMethod::new(
-            name,
-            request_type,
+            rule,
+            ScopedTypePath::Service(request_type.into()),
             response_type,
-            rule.lower(),
             false,
             doc,
-            enum_fields,
-            response_body_defaults,
+            None,
         ));
         self
     }
@@ -202,18 +244,13 @@ impl ServiceDefinition {
         response_type: impl Into<String>,
         doc: Option<String>,
     ) -> &mut Self {
-        let name = rule.name().to_owned();
-        let enum_fields = rule.enum_path_fields().to_vec();
-        let response_body_defaults = rule.response_body_defaults();
         self.methods.push(ServiceMethod::new(
-            name,
-            request_type,
+            rule,
+            ScopedTypePath::Service(request_type.into()),
             response_type,
-            rule.lower(),
             true,
             doc,
-            enum_fields,
-            response_body_defaults,
+            None,
         ));
         self
     }
@@ -223,7 +260,8 @@ impl ServiceDefinition {
     ///
     /// # Errors
     ///
-    /// Returns a [`DescriptorError`] if descriptor processing fails.
+    /// Returns a [`DescriptorError`] if descriptor processing fails, including
+    /// when two request fields share a proto or JSON name.
     #[cfg(any(test, feature = "build"))]
     pub fn from_fds(descriptor_set: impl AsRef<[u8]>, options: &DescriptorOptions) -> Result<Vec<Self>, DescriptorError> {
         super::descriptor::definitions_from_descriptor(descriptor_set.as_ref(), options)
@@ -462,7 +500,7 @@ impl ServiceDefinition {
                 unused,
                 reason = "code generated by rest_over_grpc::build"
             )]
-            impl<T, G> #our_trait for #bridge<T, G>
+            impl<T, G> super::#our_trait for #bridge<T, G>
             where
                 T: #tonic_trait,
                 G: ::core::ops::Fn(&::tonic::metadata::MetadataMap)
@@ -537,21 +575,23 @@ impl ServiceDefinition {
 
 /// Renders the top-level `Transcoder` across all services.
 pub(crate) fn generate_transcoder(services: &[ServiceDefinition]) -> TokenStream {
+    let transcoder = ident("Transcoder");
     let send_bound = ServiceDefinition::send_bound();
 
     let generics: Vec<Ident> = (0..services.len()).map(|i| ident(&format!("T{i}"))).collect();
-    let fields: Vec<Ident> = (0..services.len()).map(|i| ident(&transcoder_field_name(services, i))).collect();
+    let fields = transcoder_fields(services);
     let bounds: Vec<TokenStream> = services
         .iter()
         .zip(&generics)
         .map(|(svc, g)| {
-            let trait_path = qualified_type_path(&svc.trait_name, &svc.module);
+            let trait_path = qualified_type_path(&prost_identifier(&svc.trait_name), &svc.module);
             quote! { #g: #trait_path }
         })
         .collect();
 
     // Route tags identify the service and RPC selected by the merged router.
     let mut merged_routes: Vec<Route> = Vec::new();
+    let mut decoders = Vec::new();
     let mut arms: Vec<TokenStream> = Vec::new();
     for (i, svc) in services.iter().enumerate() {
         let receiver = {
@@ -560,15 +600,15 @@ pub(crate) fn generate_transcoder(services: &[ServiceDefinition]) -> TokenStream
         };
         for method in &svc.methods {
             let base = route_name(i, method.rpc());
-            let req_ty = qualified_type_path(method.request_type(), &svc.module);
+            let req_ty = dispatcher_type_path(&method.request_type, &svc.module);
             let (variants, routes) = assign_method_variants(&base, method, &svc.module);
             merged_routes.extend(routes);
-            arms.push(transcode_arm(&variants, &receiver, &req_ty, method));
+            arms.push(transcode_arm(&variants, &receiver, &req_ty, method, &mut decoders));
         }
     }
 
     let resolve = generate_router_with_visibility(&merged_routes, false);
-    let try_transcode_method = transcoder_try_transcode_method(&arms, &send_bound);
+    let try_transcode_method = transcoder_try_transcode_method(&decoders, &arms, &send_bound);
 
     // Omit the `<…>` / `where` entirely for a service-less generator so the
     // emitted struct/impl stay valid Rust.
@@ -582,7 +622,7 @@ pub(crate) fn generate_transcoder(services: &[ServiceDefinition]) -> TokenStream
     } else {
         quote! { where #(#bounds,)* }
     };
-    let transcode_impl = transcoder_transcode_impl(&try_transcode_method, &generic_params, &where_clause);
+    let transcode_impl = transcoder_transcode_impl(&transcoder, &try_transcode_method, &generic_params, &where_clause);
 
     quote! {
         #resolve
@@ -597,11 +637,16 @@ pub(crate) fn generate_transcoder(services: &[ServiceDefinition]) -> TokenStream
             clippy::restriction,
             dead_code,
             unused,
-            missing_debug_implementations,
             reason = "code generated by rest_over_grpc::build"
         )]
-        pub struct Transcoder #generic_params {
+        pub struct #transcoder #generic_params {
             #(#fields: #generics,)*
+        }
+
+        impl #generic_params ::core::fmt::Debug for #transcoder #generic_params {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct(::core::stringify!(#transcoder)).finish_non_exhaustive()
+            }
         }
 
         #[allow(
@@ -613,7 +658,7 @@ pub(crate) fn generate_transcoder(services: &[ServiceDefinition]) -> TokenStream
             unused,
             reason = "code generated by rest_over_grpc::build"
         )]
-        impl #generic_params Transcoder #generic_params #where_clause {
+        impl #generic_params #transcoder #generic_params #where_clause {
             /// Creates a transcoder owning the given service handlers.
             pub fn new(#(#fields: #generics,)*) -> Self {
                 Self { #(#fields,)* }
@@ -627,7 +672,12 @@ pub(crate) fn generate_transcoder(services: &[ServiceDefinition]) -> TokenStream
 /// The generated `Transcoder`'s
 /// [`Transcode`](::rest_over_grpc::transcoding::Transcode) impl (`try_transcode`,
 /// with `transcode` defaulted).
-fn transcoder_transcode_impl(try_transcode_method: &TokenStream, generic_params: &TokenStream, where_clause: &TokenStream) -> TokenStream {
+fn transcoder_transcode_impl(
+    transcoder: &Ident,
+    try_transcode_method: &TokenStream,
+    generic_params: &TokenStream,
+    where_clause: &TokenStream,
+) -> TokenStream {
     quote! {
         #[allow(
             clippy::all,
@@ -638,7 +688,7 @@ fn transcoder_transcode_impl(try_transcode_method: &TokenStream, generic_params:
             unused,
             reason = "code generated by rest_over_grpc::build"
         )]
-        impl #generic_params ::rest_over_grpc::transcoding::Transcode for Transcoder #generic_params #where_clause {
+        impl #generic_params ::rest_over_grpc::transcoding::Transcode for #transcoder #generic_params #where_clause {
             #try_transcode_method
         }
     }
@@ -650,7 +700,7 @@ fn transcoder_transcode_impl(try_transcode_method: &TokenStream, generic_params:
 /// [`TranscodeResponse`](::rest_over_grpc::transcoding::TranscodeResponse) so a
 /// single transcode call serves both unary and server-streaming RPCs.
 /// `transcode` is a default trait method.
-fn transcoder_try_transcode_method(arms: &[TokenStream], send_bound: &TokenStream) -> TokenStream {
+fn transcoder_try_transcode_method(decoders: &[TokenStream], arms: &[TokenStream], send_bound: &TokenStream) -> TokenStream {
     quote! {
         /// Transcodes an HTTP request to the matching service, returning
         /// [`None`](::core::option::Option::None) if no route matches the method
@@ -676,6 +726,8 @@ fn transcoder_try_transcode_method(arms: &[TokenStream], send_bound: &TokenStrea
             headers: ::rest_over_grpc::codegen_helpers::HeaderMap,
             body: &[u8],
         ) -> impl ::core::future::Future<Output = ::core::option::Option<::rest_over_grpc::transcoding::TranscodeResponse>> #send_bound {
+            #(#decoders)*
+
             async move {
                 let (path, query) = ::rest_over_grpc::codegen_helpers::split_query(target);
 
@@ -721,16 +773,27 @@ fn transcoder_try_transcode_method(arms: &[TokenStream], send_bound: &TokenStrea
     }
 }
 
-/// The transcoder field / constructor-parameter name for the service at `index`
-/// — the snake-cased trait name, suffixed with the index only if another service
-/// shares that name.
-fn transcoder_field_name(services: &[ServiceDefinition], index: usize) -> String {
-    let base = to_snake_case(&services[index].trait_name);
-    let unique = services
+/// Keep natural names for unique services and use a distinct suffix namespace for duplicates.
+fn transcoder_fields(services: &[ServiceDefinition]) -> Vec<Ident> {
+    let mut seen = HashSet::new();
+    let mut duplicates = HashSet::new();
+    let names: Vec<_> = services.iter().map(|service| to_snake_case(service.trait_name())).collect();
+    for name in &names {
+        if !seen.insert(name) {
+            duplicates.insert(name);
+        }
+    }
+    names
         .iter()
         .enumerate()
-        .all(|(i, other)| i == index || to_snake_case(&other.trait_name) != base);
-    if unique { base } else { format!("{base}_{index}") }
+        .map(|(index, name)| {
+            if !duplicates.contains(name) {
+                return ident(name);
+            }
+            // Natural snake-case names never end in a digit followed by an underscore.
+            ident(&format!("{name}_{index}_"))
+        })
+        .collect()
 }
 
 /// A globally-unique transcode name for the `rpc` of the service at `index`, used
@@ -810,16 +873,21 @@ fn assign_method_variants(base: &str, method: &ServiceMethod, module: &str) -> (
 }
 
 /// The module-qualified generated Rust enum type for the capture at `path`, or
-/// `None` if that capture does not target a proto `enum` field. The raw type
-/// comes from the method's [`enum_fields`](ServiceMethod::enum_fields) and is
-/// resolved into the transcoder's scope via [`qualified_type_path`] (the same
-/// resolution the request type uses).
+/// `None` if that capture does not target a proto `enum` field. Only package-relative
+/// paths need to move from the service module into the transcoder's scope.
 fn enum_type_for(method: &ServiceMethod, path: &[String], module: &str) -> Option<TokenStream> {
     method
         .enum_fields()
         .iter()
         .find(|(field_path, _)| field_path.as_slice() == path)
-        .map(|(_, enum_type)| qualified_type_path(enum_type, module))
+        .map(|(_, enum_type)| dispatcher_type_path(enum_type, module))
+}
+
+fn dispatcher_type_path(path: &ScopedTypePath, module: &str) -> TokenStream {
+    match path {
+        ScopedTypePath::Service(path) => qualified_type_path(path, module),
+        ScopedTypePath::Transcoder(path) => type_path(path),
+    }
 }
 
 /// The `Route` enum field identifier for a captured path variable, built from
@@ -939,10 +1007,14 @@ fn rename_route(route: &Route, name: &str) -> Route {
     )
 }
 
+pub(super) fn rust_module_segments(module: &str) -> impl Iterator<Item = String> {
+    module.split_terminator('.').map(prost_snake_identifier)
+}
+
 /// Qualifies a generated type/trait path for use from the transcoder's scope
 /// (which sits outside the per-package service modules).
 ///
-/// A rooted path (`::`, `crate`, `self`, `$crate`) — an extern override or a
+/// A rooted path (`::`, `crate`, `$crate`) — an extern override or a
 /// manual crate-relative path — is already absolute and used as-is. Otherwise
 /// the path is package-relative (as produced by `relative_type_path`): it is
 /// resolved into an absolute path by consuming each leading `super::` against a
@@ -950,40 +1022,46 @@ fn rename_route(route: &Route, name: &str) -> Route {
 /// prefixing the remaining package segments. This yields the correct path for
 /// same-package, nested, sub-package, parent, and sibling-package types alike.
 fn qualified_type_path(path: &str, module: &str) -> TokenStream {
-    let trimmed = path.trim_start();
-    if trimmed.starts_with("::")
-        || trimmed == "crate"
-        || trimmed.starts_with("crate::")
-        || trimmed == "self"
-        || trimmed.starts_with("self::")
-        || trimmed.starts_with("$crate")
-    {
+    if module.is_empty() {
+        // In the same scope, `self::T0` must not bind to the dispatcher's generic `T0`.
         return type_path(path);
     }
+    let segments = rust_module_segments(module).map(|segment| type_path(&segment)).collect();
+    resolve_type_path(path, Some(segments))
+}
 
-    let mut segments: Vec<&str> = if module.is_empty() {
-        Vec::new()
-    } else {
-        module.split('.').collect()
-    };
-    let mut remainder = trimmed;
-    while let Some(rest) = remainder.strip_prefix(
-        // #[gamma::skip(literal.str_to_empty, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-        "super::",
-    ) {
-        // Each `super::` steps up one package segment toward the common root.
-        segments.pop();
-        // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-        remainder = rest;
+/// `Some(package)` supplies the service module segments for dispatcher emission.
+/// `None` emits from a bridge one module below the service, so relative paths
+/// need an extra `super::`.
+fn resolve_type_path(path: &str, mut package: Option<Vec<TokenStream>>) -> TokenStream {
+    let tokens = type_path(path);
+    let mut rest = tokens.clone().into_iter().peekable();
+    match rest.peek() {
+        Some(TokenTree::Ident(root)) if root == "crate" => return tokens,
+        Some(TokenTree::Ident(_)) => {}
+        _ => return tokens,
     }
-
-    let mut absolute = String::new();
-    for segment in segments {
-        absolute.push_str(&prost_snake_identifier(segment));
-        absolute.push_str("::");
+    while let Some(TokenTree::Ident(root)) = rest.peek() {
+        match root.to_string().as_str() {
+            "self" => {}
+            "super" if package.as_mut().and_then(Vec::pop).is_some() => {}
+            "super" if package.is_some() => return rest.collect(),
+            // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "Continuing without consuming the non-qualifier revisits the same token forever")]
+            _ => break,
+        }
+        // Consume the qualifier and both colons, independent of source whitespace.
+        let second_colon = rest.nth(2);
+        if second_colon.is_none() {
+            return tokens;
+        }
     }
-    absolute.push_str(remainder);
-    type_path(&absolute)
+    let rest: TokenStream = rest.collect();
+    match package {
+        // At dispatcher scope, an unqualified name can resolve to a handler generic.
+        Some(prefix) if prefix.is_empty() => quote! { self :: #rest },
+        Some(prefix) => quote! { #(#prefix ::)* #rest },
+        None => quote! { super :: #rest },
+    }
 }
 
 /// The `let __stream_encoding = …;` binding for a server-streaming arm. It
@@ -997,15 +1075,70 @@ fn stream_encoding_binding() -> TokenStream {
     }
 }
 
+// Serde does not distinguish map visitors from custom message visitors, or
+// enum names from numbers in deserialize_any. Supply both from the descriptor.
+fn query_lookups(table: &QueryFields) -> TokenStream {
+    let json_name = if table.aliases.is_empty() {
+        quote! { |_, field| field }
+    } else {
+        let aliases = table.aliases.iter().map(|(id, name, json)| quote! { (#id, #name) => #json, });
+        quote! {
+            |message, field| match (message, field) {
+                #(#aliases)*
+                _ => field,
+            }
+        }
+    };
+    let children = table.messages.iter().map(|row| {
+        let source = row.source;
+        let (child, is_map) = row.target();
+        let field = match &row.kind {
+            QueryTransitionKind::NamedMessage(name) | QueryTransitionKind::NamedMap(name) => quote! { #name },
+            QueryTransitionKind::MapKeyToMessage => quote! { _ },
+        };
+        quote! { (#source, #field) => ::core::option::Option::Some((#child, #is_map)), }
+    });
+    // The overlay builds ordinary dotted objects without message IDs. Transitions
+    // identify map boundaries and carry IDs into nested alias and special enum lookups.
+    let needs_children = table
+        .messages
+        .iter()
+        .any(|row| matches!(row.kind, QueryTransitionKind::NamedMap(_)) || !table.values.is_empty() || !table.aliases.is_empty());
+    let child_lookup = if needs_children {
+        quote! {
+            |message, field| match (message, field) {
+                #(#children)*
+                _ => ::core::option::Option::None,
+            }
+        }
+    } else {
+        quote! { |_, _| ::core::option::Option::None }
+    };
+    if table.values.is_empty() {
+        return quote! { #json_name, #child_lookup, |_, _, _| ::core::option::Option::None };
+    }
+    let values = table.values.iter().map(|(id, field, name, number)| {
+        let field = field.as_ref().map_or_else(|| quote! { _ }, |name| quote! { #name });
+        quote! { (#id, #field, #name) => ::core::option::Option::Some(#number), }
+    });
+    quote! {
+        #json_name, #child_lookup,
+        |message, field, value| match (message, field, value) {
+            #(#values)*
+            _ => ::core::option::Option::None,
+        }
+    }
+}
+
 /// The expression that decodes the request body + query into `req_ty` and then
 /// pokes this `variant`'s captured path variables into it, yielding a
 /// `Result<#req_ty, Status>`. Wrapped in an immediately-invoked closure so the
 /// `?` operator on the decode and each poke can early-return a status.
-fn decode_and_poke(variant: &RouteVariant, req_ty: &TokenStream, body_kind: &TokenStream) -> TokenStream {
+fn decode_and_poke(variant: &RouteVariant, req_ty: &TokenStream, decode: &TokenStream) -> TokenStream {
     let pokes = variant_pokes(variant);
     quote! {
         (|| -> ::core::result::Result<#req_ty, ::rest_over_grpc::handling::Status> {
-            let mut request = ::rest_over_grpc::codegen_helpers::decode_request::<#req_ty>(query_pairs.as_slice(), body, #body_kind)
+            let mut request = #decode
                 .map_err(::rest_over_grpc::codegen_helpers::TranscodeError::into_status)?;
             #pokes
             ::core::result::Result::Ok(request)
@@ -1028,16 +1161,51 @@ fn decode_and_poke(variant: &RouteVariant, req_ty: &TokenStream, body_kind: &Tok
 /// on success (an initiation/decode failure stays a unary status response); a
 /// unary method yields a
 /// [`TranscodeResponse::Unary`](rest_over_grpc::transcoding::TranscodeResponse::Unary).
-fn transcode_arm(variants: &[RouteVariant], receiver: &TokenStream, req_ty: &TokenStream, m: &ServiceMethod) -> TokenStream {
+fn transcode_arm(
+    variants: &[RouteVariant],
+    receiver: &TokenStream,
+    req_ty: &TokenStream,
+    m: &ServiceMethod,
+    decoders: &mut Vec<TokenStream>,
+) -> TokenStream {
     let fn_ident = ident(&to_snake_case(m.rpc()));
+    let lookups = m.query_fields.as_ref().map(query_lookups);
+    // Bindings share the RPC's query schema, but each supplies its own body
+    // mapping and applies its own captures after decoding.
+    let shared = if let (Some(query), [_, _, ..]) = (&lookups, variants) {
+        let name = ident(&format!("__decode_{}", decoders.len()));
+        decoders.push(quote! {
+            fn #name(
+                pairs: &[(&str, &str)],
+                body: &[u8],
+                kind: ::rest_over_grpc::codegen_helpers::RequestBodyKind,
+            ) -> ::core::result::Result<#req_ty, ::rest_over_grpc::codegen_helpers::TranscodeError> {
+                ::rest_over_grpc::codegen_helpers::decode_request_with_fields::<#req_ty>(pairs, body, kind, #query)
+            }
+        });
+        Some(name)
+    } else {
+        None
+    };
+    let decode = |variant: &RouteVariant| {
+        let kind = body_kind_tokens(&variant.body);
+        let args = quote! { query_pairs.as_slice(), body, #kind };
+        let call = if let Some(name) = &shared {
+            quote! { #name(#args) }
+        } else if let Some(query) = &lookups {
+            quote! { ::rest_over_grpc::codegen_helpers::decode_request_with_fields::<#req_ty>(#args, #query) }
+        } else {
+            quote! { ::rest_over_grpc::codegen_helpers::decode_request::<#req_ty>(#args) }
+        };
+        decode_and_poke(variant, req_ty, &call)
+    };
 
     if m.server_streaming() {
         let stream_encoding = stream_encoding_binding();
         let arms = variants.iter().map(|variant| {
             let pattern = variant_pattern(variant);
-            let body_kind = body_kind_tokens(&variant.body);
             let response_kind = response_kind_tokens(&variant.response_body, variant.response_body_default.as_deref());
-            let decoded = decode_and_poke(variant, req_ty, &body_kind);
+            let decoded = decode(variant);
             quote! {
                 #pattern => {
                     #stream_encoding
@@ -1074,8 +1242,7 @@ fn transcode_arm(variants: &[RouteVariant], receiver: &TokenStream, req_ty: &Tok
 
     let arms = variants.iter().map(|variant| {
         let pattern = variant_pattern(variant);
-        let body_kind = body_kind_tokens(&variant.body);
-        let decoded = decode_and_poke(variant, req_ty, &body_kind);
+        let decoded = decode(variant);
         let resp_kind = response_kind_tokens(&variant.response_body, variant.response_body_default.as_deref());
         quote! {
             #pattern => {
@@ -1163,14 +1330,7 @@ pub(crate) fn prost_type_identifier(name: &str) -> String {
 /// Resolves a package-relative message path from inside a generated bridge
 /// module nested one level below the protobuf package.
 fn bridge_type_path(path: &str) -> TokenStream {
-    let trimmed = path.trim_start();
-    if trimmed.starts_with("::") || trimmed.starts_with("crate::") || trimmed.starts_with("$crate") {
-        return type_path(path);
-    }
-    if let Some(relative) = trimmed.strip_prefix("self::") {
-        return type_path(&format!("super::{relative}"));
-    }
-    type_path(&format!("super::{trimmed}"))
+    resolve_type_path(path, None)
 }
 
 #[test]
@@ -1180,6 +1340,8 @@ fn bridge_paths_preserve_macro_roots_and_leading_space() {
         ("  crate::pb::Input", "crate :: pb :: Input"),
         ("  ::external::Input", ":: external :: Input"),
         ("  self::Input", "super :: Input"),
+        (" self :: Input", "super :: Input"),
+        (" super :: Input", "super :: super :: Input"),
         ("  Input", "super :: Input"),
     ] {
         assert_eq!(bridge_type_path(input).to_string(), expected);
@@ -1269,17 +1431,29 @@ mod tests {
         assert_eq!(variant_pattern(&variant).to_string(), "Route :: Fetch");
         let output = generate_transcoder(&[]);
         let file = syn::parse2::<syn::File>(output).unwrap();
-        let mut implementations = 0;
+        let mut traits = HashSet::new();
+        let mut public_new = false;
         for item in file.items {
             if let syn::Item::Impl(item) = item
                 && matches!(&*item.self_ty, syn::Type::Path(path) if path.path.is_ident("Transcoder"))
             {
                 assert!(item.generics.params.is_empty());
                 assert!(item.generics.where_clause.is_none());
-                implementations += 1;
+                if let Some((path, _)) = item.trait_ {
+                    traits.insert(path.segments.last().unwrap().ident.to_string());
+                } else {
+                    public_new |= item.items.iter().any(|member| {
+                        matches!(member, syn::ImplItem::Fn(method)
+                            if method.sig.ident == "new"
+                                && method.sig.inputs.is_empty()
+                                && matches!(method.vis, syn::Visibility::Public(_)))
+                    });
+                }
             }
         }
-        assert_eq!(implementations, 2);
+        assert!(public_new);
+        assert!(traits.contains("Transcode"));
+        assert!(traits.contains("Debug"));
     }
 
     #[test]
@@ -1349,12 +1523,15 @@ mod tests {
         assert_eq!(q("Foo", "a.b"), "a :: b :: Foo");
         assert_eq!(q("Foo", ""), "Foo");
         assert_eq!(q("super::Foo", "a.b"), "a :: Foo");
-        assert_eq!(q("super::super::x::y::Foo", "a.b"), "x :: y :: Foo");
+        assert_eq!(q("super::super::x::y::Foo", "a.b"), "self :: x :: y :: Foo");
         assert_eq!(q("::prost_types::Empty", "library"), ":: prost_types :: Empty");
         assert_eq!(q("crate::pb::Shelf", "library_service"), "crate :: pb :: Shelf");
         assert_eq!(q("crate", "library"), "crate");
         assert_eq!(q("self", "library"), "self");
-        assert_eq!(q("self::Inner", "library"), "self :: Inner");
+        assert_eq!(q("self::Inner", "library"), "library :: Inner");
+        assert_eq!(q("self :: Inner", "library"), "library :: Inner");
+        assert_eq!(q("super :: super :: Input", "a.b.c"), "a :: Input");
+        assert_eq!(q("super::super::Input", "library"), "super :: Input");
         assert!(
             !q("$crate::Macro", "library").contains("library"),
             "$crate path must pass through unprefixed"
@@ -1379,14 +1556,17 @@ mod tests {
     }
 
     #[test]
-    fn transcoder_field_name_suffixes_only_on_collision() {
+    fn transcoder_field_names_are_distinct_valid_identifiers() {
         let distinct = vec![ServiceDefinition::new("Library", None), ServiceDefinition::new("Catalog", None)];
-        assert_eq!(transcoder_field_name(&distinct, 0), "library");
-        assert_eq!(transcoder_field_name(&distinct, 1), "catalog");
+        assert_eq!(transcoder_fields(&distinct), ["library", "catalog"]);
 
         let colliding = vec![ServiceDefinition::new("Library", None), ServiceDefinition::new("Library", None)];
-        assert_eq!(transcoder_field_name(&colliding, 0), "library_0");
-        assert_eq!(transcoder_field_name(&colliding, 1), "library_1");
+        let fields = transcoder_fields(&colliding);
+        assert_eq!(fields.len(), colliding.len());
+        assert_ne!(fields[0], fields[1]);
+        for field in fields {
+            syn::parse2::<Ident>(quote! { #field }).unwrap();
+        }
     }
 
     #[test]
@@ -1725,7 +1905,7 @@ mod tests {
         let file: syn::File = syn::parse2(bridge).expect("bridge must be valid Rust");
         let pretty = prettyplease::unparse(&file);
 
-        assert!(pretty.contains("impl<T, G> Library for LibraryRestBridge<T, G>"));
+        assert!(pretty.contains("impl<T, G> super::Library for LibraryRestBridge<T, G>"));
         assert!(pretty.contains("T: super::library_server::Library"));
         assert!(pretty.contains("pub fn externally_authenticated"));
         assert!(pretty.contains("pub fn with_guard"));

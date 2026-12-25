@@ -8,6 +8,7 @@ exclude-files = [
     "crates/fakeable_test/**",
     "crates/observed_testing/**",
     "crates/rest_over_grpc_examples/**",
+    "crates/rest_over_grpc_fixtures/**",
     "crates/rest_over_grpc_tests/**",
     "crates/testing_aids/**",
     # Keep the existing package exclusions.

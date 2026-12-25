@@ -5185,6 +5185,7 @@ dependencies = [
  "axum-core",
  "base64 0.23.1",
  "bytes",
+ "foldhash 0.2.0",
  "futures",
  "futures-core",
  "futures-util",
@@ -5194,18 +5195,21 @@ dependencies = [
  "http-body-util",
  "http_path_template",
  "layered",
+ "ohno 0.5.4",
+ "pin-project-lite",
  "prettyplease 0.3.0",
  "proc-macro2",
  "prost-reflect",
  "prost-types",
- "protox",
  "quote",
+ "rest_over_grpc_fixtures",
  "routerama",
  "routerama_build",
  "serde",
  "serde_json",
  "smallvec",
  "syn 3.0.9",
+ "tempfile",
  "tokio",
  "tower-service",
 ]
@@ -5237,9 +5241,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rest_over_grpc_fixtures"
+version = "0.0.0"
+dependencies = [
+ "protox",
+]
+
+[[package]]
 name = "rest_over_grpc_tests"
 version = "0.0.0"
 dependencies = [
+ "alloc_tracker",
  "bytes",
  "criterion",
  "futures",
@@ -5248,6 +5260,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "http_path_template",
+ "hyper-util",
  "matchit 0.9.2",
  "metabench",
  "pbjson",
@@ -5260,10 +5273,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tokio-stream",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+ "tower",
  "tower-service",
 ]
 

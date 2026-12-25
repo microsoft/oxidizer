@@ -67,16 +67,141 @@ impl Drop for ScratchDir {
 }
 
 #[test]
-fn scratch_directories_are_fresh_and_cleaned_up() {
-    let old_path = {
-        let old = ScratchDir::new("owned");
-        std::fs::write(old.join("stale.rest.rs"), "stale").unwrap();
-        let fresh = ScratchDir::new("owned");
-        assert_ne!(old.0, fresh.0);
-        assert!(!fresh.join("stale.rest.rs").exists());
-        old.0.clone()
+fn supplied_annotation_sources_override_vendored_defaults() {
+    let files = [
+        ("google/api/http.proto", r#"syntax = "proto3"; message CustomRule {}"#),
+        ("google/api/annotations.proto", r#"syntax = "proto3"; message CustomAnnotation {}"#),
+    ];
+    let descriptor = rest_over_grpc_fixtures::compile_files(&files, true);
+    let pool = prost_reflect::DescriptorPool::decode(descriptor.as_slice()).unwrap();
+    assert!(pool.get_message_by_name("CustomRule").is_some());
+    assert!(pool.get_message_by_name("CustomAnnotation").is_some());
+}
+
+#[test]
+fn generated_trait_names_must_be_unique_within_each_module() {
+    let services = |module: &str| {
+        let mut first = ServiceDefinition::new("Self", None);
+        first.set_module_name("library");
+        let mut second = ServiceDefinition::new("Self_", None);
+        second.set_module_name(module);
+        [first, second]
     };
-    assert!(!old_path.exists());
+    let mut generator = Generator::builder().emit_tonic_bridge(false).build();
+    generator.add_all(services("library"));
+    let error = generator.generate().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        "services `Self` in `library` and `Self_` in `library` both generate trait `Self_` in the same Rust module"
+    );
+    Generator::new().add_all(services("catalog")).generate().unwrap();
+}
+
+#[test]
+fn trait_collisions_use_the_dispatchers_rust_module_path() {
+    let mut first = ServiceDefinition::new("Library", None);
+    first.set_module_name("DemoApi.BookStore");
+    let mut second = ServiceDefinition::new("Library", None);
+    second.set_module_name("demo_api.book_store");
+    let error = Generator::new().add_all([first, second]).generate().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        "services `Library` in `DemoApi.BookStore` and `Library` in `demo_api.book_store` both generate trait `Library` in the same Rust module"
+    );
+}
+
+#[test]
+fn dispatcher_request_paths_cannot_be_shadowed_by_handler_generics() {
+    for (module, request, expected) in [
+        ("", "self::T0", "self::T0"),
+        ("catalog", "super::T0", "self::T0"),
+        ("catalog.books", "super::super::T0", "self::T0"),
+        ("catalog", "super::super::super::T0", "super::super::T0"),
+    ] {
+        let mut service = ServiceDefinition::new("Library", None);
+        service
+            .set_module_name(module)
+            .add_method(rule("Read", HttpMethod::GET, "/read"), request, "Reply", None);
+        let (dispatcher, _) = Generator::new().add(service).generate().unwrap();
+        let compact: String = dispatcher.to_string().split_whitespace().collect();
+        syn::parse2::<syn::File>(dispatcher).unwrap();
+        let decoder_type = compact.split_once("decode_request::<").unwrap().1.split_once('>').unwrap().0;
+        assert_eq!(decoder_type, expected, "{module} {request}");
+    }
+}
+
+#[test]
+fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
+    use syn::visit::Visit;
+
+    struct DispatchArms(Vec<String>);
+
+    impl<'ast> Visit<'ast> for DispatchArms {
+        fn visit_arm(&mut self, i: &'ast syn::Arm) {
+            let body = &i.body;
+            let compact: String = quote::quote!(#body).to_string().split_whitespace().collect();
+            if compact.contains(".keyword_service(") {
+                self.0.push(compact);
+            }
+        }
+    }
+
+    let services = [("a", "Library"), ("b", "Library"), ("c", "Library_0"), ("t", "T"), ("g", "G")];
+    let mut generator = Generator::new();
+    for (module, name) in services {
+        let mapping = rule("KeywordService", HttpMethod::GET, &format!("/{module}/{{state}}")).path_field_enum("state", "super :: State");
+        let mut service = ServiceDefinition::new(name, None);
+        service
+            .set_module_name(module)
+            .add_method(mapping, "self :: Input", "self :: Output", None);
+        generator.add(service);
+    }
+    let (dispatcher, outputs) = generator.generate().unwrap();
+    let file = syn::parse2::<syn::File>(dispatcher).unwrap();
+    let fields = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Struct(item) if item.ident == "Transcoder" => Some(&item.fields),
+            _ => None,
+        })
+        .unwrap();
+    let fields: Vec<_> = fields.iter().map(|field| field.ident.as_ref().unwrap()).collect();
+    assert_eq!(fields.len(), services.len());
+    for (index, field) in fields.iter().enumerate() {
+        assert!(!fields[..index].contains(field), "duplicate handler {field}");
+    }
+    let mut arms = DispatchArms(Vec::new());
+    arms.visit_file(&file);
+    assert_eq!(arms.0.len(), services.len());
+    let dispatcher = prettyplease::unparse(&file);
+    assert_eq!(outputs.len(), services.len());
+    let compact: String = dispatcher.split_whitespace().collect();
+    let enum_paths: Vec<_> = compact
+        .split("::parse_path_enum_value(")
+        .skip(1)
+        .map(|call| call.split_once(',').unwrap().1.split_once(')').unwrap().0.trim_end_matches(','))
+        .collect();
+    assert_eq!(enum_paths, vec!["super::State::from_str_name"; services.len()]);
+    for (((module, name), output), field) in services.into_iter().zip(outputs).zip(fields) {
+        let request = format!("{module}::Input");
+        let arm = arms.0.iter().find(|arm| arm.contains(&request)).unwrap();
+        assert!(arm.contains(&format!("self.{field}.keyword_service(")), "{request}: {arm}");
+        let bridge = prettyplease::unparse(&syn::parse2(output.tonic_bridge().unwrap().clone()).unwrap());
+        let signature: String = bridge.split_whitespace().collect();
+        let signature = signature
+            .split_once("asyncfnkeyword_service(")
+            .unwrap()
+            .1
+            .split_once('{')
+            .unwrap()
+            .0;
+        assert!(signature.starts_with("&self,request:super::Input,"), "{signature}");
+        assert!(signature.contains("->::core::result::Result<super::Output,"), "{signature}");
+        assert!(bridge.contains(&format!("super::{name} for {name}RestBridge")), "{name}");
+    }
 }
 
 fn rule(rpc: &str, method: HttpMethod, pattern: &str) -> HttpRule {
@@ -94,7 +219,7 @@ fn generator_renders_and_inspects_services() {
         rule("GetShelf", HttpMethod::GET, "/v1/shelves/{shelf}"),
         "crate::pb::GetShelfRequest",
         "crate::pb::Shelf",
-        None,
+        Some("Fetch a shelf by ID.".into()),
     );
 
     let mut generator = Generator::new();
@@ -105,9 +230,22 @@ fn generator_renders_and_inspects_services() {
     assert!(transcoder.to_string().contains("struct Transcoder"));
     let library = generated.iter().find(|g| g.trait_name() == "Library").expect("Library generated");
     assert_eq!(library.module_name(), "library");
+    assert!(library.service_trait().to_string().contains(r#"doc = "Fetch a shelf by ID.""#));
     assert!(library.service_trait().to_string().contains("get_shelf"));
     assert!(library.tonic_bridge().is_some());
     assert!(library.service_trait().to_string().contains("pub trait Library"));
+}
+
+#[test]
+fn generator_rejects_invalid_service_identifiers_and_escapes_keywords() {
+    for name in ["", "Bad-Name", "Name ", "r#type", "__"] {
+        let error = Generator::new().add(ServiceDefinition::new(name, None)).generate().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains(&format!("service name `{name}`")), "{error}");
+    }
+    let (transcoder, output) = Generator::new().add(ServiceDefinition::new("type", None)).generate().unwrap();
+    assert!(output[0].service_trait().to_string().contains("trait r#type"));
+    assert!(transcoder.to_string().contains("r#type :: r#type"));
 }
 
 #[test]
@@ -196,15 +334,7 @@ mod descriptor {
     /// Compiles an inline proto (with the vendored `google.api` annotations) into
     /// an encoded `FileDescriptorSet`, mirroring what a `build.rs` produces.
     fn descriptor_set(source: &str) -> Vec<u8> {
-        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let scratch = super::ScratchDir::new("descriptor");
-        std::fs::write(scratch.join("api.proto"), source).expect("write proto");
-
-        let annotations = manifest.join("tests").join("proto");
-        let mut compiler = protox::Compiler::new([scratch.0.as_path(), annotations.as_path()]).expect("compiler");
-        compiler.include_imports(true);
-        compiler.open_file("api.proto").expect("proto compiles");
-        compiler.encode_file_descriptor_set()
+        rest_over_grpc_fixtures::compile_files(&[("api.proto", source)], true)
     }
 
     const PROTO: &str = r#"
@@ -232,14 +362,84 @@ mod descriptor {
     }
 
     #[test]
+    fn dotted_json_names_are_rejected_in_query_reachable_messages() {
+        let decode = |extra_field: &str| {
+            let descriptor = descriptor_set(&format!(
+                r#"
+                syntax = "proto3";
+                import "google/api/annotations.proto";
+                message Metadata {{ string name = 1 [json_name = "metadata.name"]; }}
+                message Item {{ Metadata details = 1; Item next = 2; }}
+                message Request {{ repeated Item items = 1; {extra_field} }}
+                service Items {{ rpc Put(Request) returns (Request) {{ option (google.api.http) = {{ put: "/items" body: "*" }}; }} }}
+                "#
+            ));
+            ServiceDefinition::from_fds(descriptor, &DescriptorOptions::new())
+        };
+
+        decode("").unwrap();
+        let error = decode("Item primary = 2;").unwrap_err();
+        assert!(!error.is_malformed(), "{error}");
+        assert!(error.to_string().contains("metadata.name"), "{error}");
+    }
+
+    #[test]
+    fn revisiting_a_message_does_not_skip_other_list_elements() {
+        let descriptor = descriptor_set(
+            r#"
+            syntax = "proto3";
+            import "google/api/annotations.proto";
+            message Item { string book_id = 1; string other = 2 [json_name = "book_id"]; }
+            // Revisit Request before Item so stopping at the recursive edge would miss the conflict.
+            message Request { repeated Request children = 1; repeated Item items = 2; }
+            service Items { rpc Put(Request) returns (Request) { option (google.api.http) = { put: "/items" body: "*" }; } }
+            "#,
+        );
+        let error = ServiceDefinition::from_fds(descriptor, &DescriptorOptions::new()).unwrap_err();
+        assert!(!error.is_malformed(), "{error}");
+        assert!(error.to_string().contains("book_id"), "{error}");
+    }
+
+    #[test]
     fn compile_fds_writes_generated_code() {
         let descriptor = descriptor_set(PROTO);
         let out = super::ScratchDir::new("compile_fds");
         assert!(!out.join("api.rest.rs").exists());
 
-        compile_fds(&descriptor, &out).expect("compiles and writes");
-        let written = std::fs::read_to_string(out.join("api.rest.rs")).expect("output file exists");
-        assert!(written.contains("trait ThingService"));
+        compile_fds(&descriptor, &out).unwrap();
+        let parse = |name: &str| syn::parse_file(&std::fs::read_to_string(out.join(name)).unwrap()).unwrap();
+        assert!(
+            parse("api.rest.rs")
+                .items
+                .iter()
+                .any(|item| matches!(item, syn::Item::Trait(t) if t.ident == "ThingService"))
+        );
+        assert!(
+            parse("transcoder.rest.rs")
+                .items
+                .iter()
+                .any(|item| matches!(item, syn::Item::Struct(s) if s.ident == "Transcoder"))
+        );
+    }
+
+    #[test]
+    fn decode_error_retains_the_descriptor_pool_cause() {
+        let error = ServiceDefinition::from_fds([0xff], &DescriptorOptions::new()).unwrap_err();
+        assert!(error.is_decode());
+        let source = std::error::Error::source(&error).unwrap();
+        assert!(source.is::<prost_reflect::DescriptorError>());
+        assert_eq!(error.to_string(), format!("failed to decode the descriptor set: {source}"));
+    }
+
+    #[test]
+    fn compile_fds_rejects_a_package_named_like_the_dispatcher_before_writing() {
+        let descriptor = descriptor_set(&PROTO.replace("package api;", "package Transcoder;"));
+        let dir = tempfile::tempdir().unwrap();
+        let error = compile_fds(&descriptor, &dir).unwrap_err();
+        assert!(!error.is_io(), "{error}");
+        assert!(error.to_string().contains("module `Transcoder`"), "{error}");
+        assert!(error.to_string().contains("transcoder.rest.rs"), "{error}");
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
     }
 
     #[test]
@@ -249,6 +449,7 @@ mod descriptor {
         let bad = dir.join("missing").join("nested");
         assert!(!bad.exists());
         let error = compile_fds(&descriptor, &bad).expect_err("write fails");
+        assert!(error.is_io(), "{error}");
         assert!(error.to_string().contains("failed to write"));
         assert!(std::error::Error::source(&error).is_some());
     }

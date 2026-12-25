@@ -2,6 +2,9 @@
 // Licensed under the MIT License.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::fmt;
+use std::sync::Arc;
 
 use http_path_template::{PathTemplate, Segment, Variable};
 use prost_reflect::{EnumDescriptor, FieldDescriptor, Kind, MessageDescriptor};
@@ -18,8 +21,13 @@ use super::{RequestBody, ResponseBody};
 /// deployment-specific security schemes or tags; post-process the emitted JSON
 /// when those are required. Fixed-prefix captures such as `{name=items/*}`
 /// appear as `/items/{name}` with a capture-prefix extension on the parameter.
-/// Unrepresentable wildcard or multi-segment capture operations are excluded
-/// from `paths` and recorded in the
+/// Equivalent paths share the first template's parameter names. The primary
+/// operation uses the RPC name. Additional bindings append `.2`, `.3`, and
+/// so on in declaration order. RPC names shared by multiple services in one
+/// document are prefixed with the full service name. These rules also apply
+/// to omitted operations.
+/// Operations with unsupported HTTP methods, unnamed wildcards or
+/// multi-segment captures are excluded from `paths` and recorded in the
 /// `x-rest-over-grpc-omitted-operations` document extension.
 ///
 /// # Examples
@@ -79,18 +87,73 @@ impl OpenApiInfo {
 /// is decoded from a descriptor.
 #[derive(Default, Clone, Debug)]
 pub(crate) struct Builder {
+    service: Arc<str>,
     paths: BTreeMap<String, BTreeMap<String, Operation>>,
+    path_names: PathNames,
     schemas: BTreeMap<String, Schema>,
     omitted_operations: Vec<OmittedOperation>,
-    conflicting_operation: Option<String>,
+    conflicting_operation: Option<Box<OperationConflict>>,
 }
 
+#[derive(Clone, Debug)]
+struct OperationConflict {
+    verb: String,
+    canonical_path: String,
+    first: Binding,
+    second: Binding,
+}
+
+impl fmt::Display for OperationConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "conflicting OpenAPI operation {} {}: {} and {}",
+            self.verb, self.canonical_path, self.first, self.second
+        )
+    }
+}
+
+impl std::error::Error for OperationConflict {}
+
 #[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OmittedOperation {
-    operation_id: String,
-    method: String,
+struct Binding {
+    #[serde(skip)]
+    service: Arc<str>,
+    #[serde(rename = "operationId")]
+    id: String,
+    #[serde(skip)]
+    index: usize,
     path: String,
+}
+
+impl Binding {
+    fn serialize_id<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.id)
+    }
+}
+
+impl fmt::Display for Binding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{} ({})", self.service, self.id, self.path)
+    }
+}
+
+#[derive(Debug)]
+struct SchemaConflict(String);
+
+impl fmt::Display for SchemaConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "conflicting OpenAPI schema {}", self.0)
+    }
+}
+
+impl std::error::Error for SchemaConflict {}
+
+#[derive(Clone, Debug, Serialize)]
+struct OmittedOperation {
+    #[serde(flatten)]
+    binding: Binding,
+    method: String,
     reason: &'static str,
 }
 
@@ -103,19 +166,46 @@ struct QueryFilter<'a> {
 }
 
 impl Builder {
+    pub(super) fn for_service(service: &str) -> Self {
+        Self {
+            service: service.into(),
+            ..Self::default()
+        }
+    }
+
     /// Adds one route as an OpenAPI operation, collecting any referenced schemas.
-    pub(crate) fn add_operation(&mut self, route: &Route, input: &MessageDescriptor, output: &MessageDescriptor, streaming: bool) {
-        if route.template().segments().iter().any(|segment| match segment {
+    pub(super) fn add_operation(
+        &mut self,
+        route: &Route,
+        input: &MessageDescriptor,
+        output: &MessageDescriptor,
+        streaming: bool,
+        index: usize,
+    ) {
+        let method = route.method().as_str();
+        let omission = if !matches!(method, "GET" | "PUT" | "POST" | "DELETE" | "OPTIONS" | "HEAD" | "PATCH" | "TRACE") {
+            // Router tokens are case-sensitive. Keep differently cased omitted methods distinguishable.
+            Some((method.to_owned(), "OpenAPI 3.1 does not support this HTTP method"))
+        } else if route.template().segments().iter().any(|segment| match segment {
             Segment::Literal(_) => false,
             Segment::Variable(variable) => !representable_capture(variable),
             _ => true,
         }) {
-            self.omitted_operations.push(OmittedOperation {
-                operation_id: route.rpc().to_owned(),
-                method: route.method().as_str().to_ascii_lowercase(),
-                path: route.pattern().to_owned(),
-                reason: "OpenAPI path parameters cannot capture multiple segments or unnamed wildcards",
-            });
+            Some((
+                method.to_ascii_lowercase(),
+                "OpenAPI path parameters cannot capture multiple segments or unnamed wildcards",
+            ))
+        } else {
+            None
+        };
+        let binding = Binding {
+            service: Arc::clone(&self.service),
+            id: route.rpc().to_owned(),
+            index,
+            path: route.pattern().to_owned(),
+        };
+        if let Some((method, reason)) = omission {
+            self.omitted_operations.push(OmittedOperation { binding, method, reason });
             return;
         }
         let parameters = self.parameters(route, input);
@@ -123,23 +213,41 @@ impl Builder {
         let responses = self.responses(route, output, streaming);
 
         let operation = Operation {
-            id: route.rpc().to_owned(),
+            binding,
             parameters,
             request_body,
             responses,
         };
 
-        let path = openapi_path(&route.template());
-        let verb = route.method().as_str().to_ascii_lowercase();
-        if self
-            .paths
-            .entry(path.clone())
-            .or_default()
-            .insert(verb.clone(), operation)
-            .is_some()
-        {
-            self.conflicting_operation.get_or_insert_with(|| format!("{verb} {path}"));
+        self.insert_operation(&openapi_path(&route.template()), &method.to_ascii_lowercase(), operation);
+    }
+
+    fn insert_operation(&mut self, path: &str, verb: &str, mut operation: Operation) {
+        let canonical = self.path_names.resolve(path);
+        let slot = match self.paths.entry(canonical.to_owned()).or_default().entry(verb.to_owned()) {
+            Entry::Vacant(slot) => slot,
+            Entry::Occupied(existing) => {
+                self.conflicting_operation.get_or_insert_with(|| {
+                    Box::new(OperationConflict {
+                        verb: verb.to_owned(),
+                        canonical_path: canonical.to_owned(),
+                        first: existing.get().binding.clone(),
+                        second: operation.binding,
+                    })
+                });
+                return;
+            }
+        };
+        // #[gamma::skip(cond.always_true, reason = "Reassigning the original capture names only repeats work")]
+        if canonical != path {
+            let parameters = operation.parameters.iter_mut().filter(|p| p.location == "path");
+            // Both sequences have one item per rendered capture, left to right. Canonicalization
+            // preserves capture positions, so keep this order until the names have been paired.
+            for (parameter, name) in parameters.zip(capture_names(canonical)) {
+                name.clone_into(&mut parameter.name);
+            }
         }
+        slot.insert(operation);
     }
 
     /// Builds the path and query parameters for a route.
@@ -214,49 +322,42 @@ impl Builder {
                 continue;
             }
 
-            let mut json_path = json_prefix.to_vec();
-            json_path.push(field.json_name().to_owned());
-
-            let nested_message = match field.kind() {
-                Kind::Message(nested) if well_known_schema(nested.full_name()).is_none() => Some(nested),
-                _ => None,
-            };
-
-            // A singular (non-repeated, non-map) message expands into nested
-            // dotted query parameters.
-            if let Some(nested) = &nested_message
-                && !field.is_list()
-                && !field.is_map()
-            {
-                // Cycle guard: a message reachable from itself (directly or
-                // mutually) would otherwise recurse forever.
-                if
-                // #[gamma::skip(cond.always_false, iter.any_to_all, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
-                visited.iter().any(|name| name == nested.full_name()) {
-                    // #[gamma::skip(loop.delete_continue, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
-                    continue;
-                }
-                let mut next_visited = visited.to_vec();
-                // #[gamma::skip(stmt.delete_call, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
-                next_visited.push(nested.full_name().to_owned());
-                self.collect_query(nested, &proto_path, &json_path, filter, parameters, &next_visited);
-                continue;
-            }
-
-            // Maps, and repeated non-well-known messages, have no query form.
             if field.is_map() {
                 continue;
             }
-            // #[gamma::skip(logical.and_remove_left, reason = "The preceding singular-message branch continues for every non-list non-map nested message, and the preceding map branch continues for every map; a remaining nested_message therefore already proves is_list")]
-            if field.is_list() && nested_message.is_some() {
-                continue;
-            }
+
+            let mut json_path = json_prefix.to_vec();
+            json_path.push(field.json_name().to_owned());
+
+            let schema = match field.kind() {
+                Kind::Message(nested) => {
+                    let Some(schema) = well_known_schema(nested.full_name()) else {
+                        // Only singular messages can expand into dotted query parameters.
+                        if field.is_list() {
+                            continue;
+                        }
+                        if
+                        // #[gamma::skip(cond.always_false, iter.any_to_all, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
+                        visited.iter().any(|name| name == nested.full_name()) {
+                            // #[gamma::skip(loop.delete_continue, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
+                            continue;
+                        }
+                        let mut next_visited = visited.to_vec();
+                        // #[gamma::skip(stmt.delete_call, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
+                        next_visited.push(nested.full_name().to_owned());
+                        self.collect_query(&nested, &proto_path, &json_path, filter, parameters, &next_visited);
+                        continue;
+                    };
+                    schema
+                }
+                kind => self.kind_schema(kind),
+            };
 
             parameters.push(Parameter {
                 name: json_path.join("."),
                 location: "query",
                 required: false,
-                schema: self.field_schema(&field),
+                schema: if field.is_list() { Schema::array(schema) } else { schema },
                 capture_prefix: None,
                 capture_suffix: None,
             });
@@ -267,7 +368,7 @@ impl Builder {
     fn request_body(&mut self, route: &Route, input: &MessageDescriptor) -> Option<RequestBodyObject> {
         let schema = match route.body() {
             RequestBody::None => return None,
-            RequestBody::Whole => self.message_ref(input),
+            RequestBody::Whole => self.message_schema(input),
             RequestBody::Field(field) => {
                 let field_desc = input
                     .get_field_by_name(field.as_str())
@@ -285,13 +386,13 @@ impl Builder {
     /// Builds the responses map for a route: a `200` and a `default` error.
     fn responses(&mut self, route: &Route, output: &MessageDescriptor, streaming: bool) -> BTreeMap<String, ResponseObject> {
         let payload = match route.response_body() {
-            ResponseBody::Whole => self.message_ref(output),
+            ResponseBody::Whole => self.message_schema(output),
             ResponseBody::Field(field) => {
                 let field_desc = output
-                    .get_field_by_name(field.as_str())
-                    .or_else(|| output.get_field_by_json_name(field.as_str()))
-                    .expect("response_body field is validated to exist on the response message by read_http_rule");
-                self.field_schema(&field_desc)
+                    .get_field_by_json_name(field.as_str())
+                    .expect("read_http_rule replaces the selected response field with its canonical JSON name");
+                let schema = self.field_schema(&field_desc);
+                if field_desc.supports_presence() { schema.or_null() } else { schema }
             }
         };
 
@@ -362,13 +463,16 @@ impl Builder {
             Kind::Bool => Schema::scalar("boolean", None),
             Kind::String => Schema::scalar("string", None),
             Kind::Bytes => Schema::scalar("string", Some("byte")),
-            Kind::Message(message) => well_known_schema(message.full_name()).unwrap_or_else(|| self.message_ref(&message)),
+            Kind::Message(message) => self.message_schema(&message),
             Kind::Enum(enumeration) => self.enum_ref(&enumeration),
         }
     }
 
-    /// Returns a `$ref` to `message`'s component schema, building it on first use.
-    fn message_ref(&mut self, message: &MessageDescriptor) -> Schema {
+    /// Inlines well-known JSON shapes and references other messages by name.
+    fn message_schema(&mut self, message: &MessageDescriptor) -> Schema {
+        if let Some(schema) = well_known_schema(message.full_name()) {
+            return schema;
+        }
         let name = message.full_name().to_owned();
         if !self.schemas.contains_key(&name) {
             // Insert a placeholder first so recursive references resolve.
@@ -416,8 +520,37 @@ impl Builder {
         Schema::reference(name)
     }
 
-    /// Finalizes the document with `info`.
-    fn finish(self, info: &OpenApiInfo) -> Document {
+    /// Combine service models before assigning document-wide operation IDs.
+    pub(super) fn merge(&mut self, other: &Self) -> std::io::Result<()> {
+        self.validate()?;
+        other.validate()?;
+        for (name, schema) in &other.schemas {
+            if let Some(existing) = self.schemas.get(name)
+                && existing != schema
+            {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, SchemaConflict(name.clone())));
+            }
+        }
+        for (path, methods) in &other.paths {
+            for (verb, operation) in methods {
+                self.insert_operation(path, verb, operation.clone());
+            }
+        }
+        self.validate()?;
+        for (name, schema) in &other.schemas {
+            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Preflight proved shared schemas identical; replacing one only clones it again")]
+            if !self.schemas.contains_key(name) {
+                self.schemas.insert(name.clone(), schema.clone());
+            }
+        }
+        self.omitted_operations.extend_from_slice(&other.omitted_operations);
+        Ok(())
+    }
+
+    fn finish(mut self, info: &OpenApiInfo) -> Document {
+        let emitted = self.paths.values_mut().flat_map(BTreeMap::values_mut).map(|op| &mut op.binding);
+        let omitted = self.omitted_operations.iter_mut().map(|op| &mut op.binding);
+        assign_operation_ids(emitted.chain(omitted));
         Document {
             openapi: "3.1.0",
             info: Info {
@@ -435,18 +568,65 @@ impl Builder {
     /// the title, version, and servers. Borrows `self` so a stored builder can be
     /// rendered repeatedly (e.g. per generator configuration).
     pub(crate) fn render(&self, info: &OpenApiInfo) -> std::io::Result<String> {
+        self.clone().into_json(info)
+    }
+
+    pub(super) fn into_json(self, info: &OpenApiInfo) -> std::io::Result<String> {
         self.validate()?;
-        Ok(render(&self.clone().finish(info)))
+        Ok(render(&self.finish(info)))
     }
 
     pub(crate) fn validate(&self) -> std::io::Result<()> {
-        if let Some(operation) = &self.conflicting_operation {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("conflicting OpenAPI operation {operation}"),
-            ));
+        if let Some(conflict) = self.conflicting_operation.as_deref() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, conflict.clone()));
         }
         Ok(())
+    }
+}
+
+/// OpenAPI compares templates by literal text and capture positions, not names.
+#[derive(Default, Clone, Debug)]
+struct PathNames(BTreeMap<String, String>);
+
+impl PathNames {
+    fn resolve<'a>(&'a mut self, path: &'a str) -> &'a str {
+        let Some((prefix, captures)) = path.split_once('{') else {
+            return path;
+        };
+        let mut shape = prefix.to_owned();
+        for capture in captures.split('{') {
+            shape.push_str("{}");
+            let (_, suffix) = capture
+                .split_once('}')
+                .expect("rendered OpenAPI captures always have a closing brace");
+            shape.push_str(suffix);
+        }
+        self.0.entry(shape).or_insert_with(|| path.to_owned())
+    }
+}
+
+fn capture_names(path: &str) -> impl Iterator<Item = &str> {
+    path.split('{').filter_map(|capture| capture.split_once('}').map(|(name, _)| name))
+}
+
+/// Path order must not let an alias take the primary's ID. A dot cannot
+/// occur in a proto RPC name, so numeric suffixes cannot shadow another RPC.
+fn assign_operation_ids<'a>(bindings: impl Iterator<Item = &'a mut Binding>) {
+    let mut by_rpc = BTreeMap::<String, Vec<&mut Binding>>::new();
+    for binding in bindings {
+        by_rpc.entry(binding.id.clone()).or_default().push(binding);
+    }
+    for (rpc, group) in by_rpc {
+        let qualify = group.iter().any(|binding| binding.service != group[0].service);
+        for binding in group {
+            if qualify {
+                binding.id = format!("{}.{rpc}", binding.service);
+            }
+            if binding.index != 0 {
+                binding.id.push('.');
+                binding.id.push_str(&(binding.index + 1).to_string());
+            }
+        }
     }
 }
 
@@ -465,8 +645,8 @@ fn well_known_schema(full_name: &str) -> Option<Schema> {
     let schema = match full_name {
         "google.protobuf.Timestamp" => Schema::scalar("string", Some("date-time")),
         "google.protobuf.Duration" | "google.protobuf.FieldMask" | "google.protobuf.StringValue" => Schema::scalar("string", None),
-        "google.protobuf.DoubleValue" => Schema::scalar("number", Some("double")),
-        "google.protobuf.FloatValue" => Schema::scalar("number", Some("float")),
+        "google.protobuf.DoubleValue" => Schema::float_wrapper("double"),
+        "google.protobuf.FloatValue" => Schema::float_wrapper("float"),
         "google.protobuf.Int32Value" => Schema::scalar("integer", Some("int32")),
         "google.protobuf.UInt32Value" => Schema::scalar("integer", Some("uint32")),
         "google.protobuf.Int64Value" => Schema::scalar("string", Some("int64")),
@@ -506,9 +686,11 @@ fn capture_literal<'a>(part: &Segment<'a>) -> Option<&'a str> {
 /// Reconstructs the OpenAPI path string from a representable path template.
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn openapi_path(template: &PathTemplate<'_>) -> String {
-    let mut path = String::new();
-    for segment in template.segments() {
-        path.push('/');
+    let mut path = String::from("/");
+    for (index, segment) in template.segments().iter().enumerate() {
+        if index > 0 {
+            path.push('/');
+        }
         match segment {
             Segment::Literal(literal) => path.push_str(literal),
             Segment::Variable(variable) => {
@@ -579,8 +761,8 @@ struct Components {
 
 #[derive(Serialize, Clone, Debug)]
 struct Operation {
-    #[serde(rename = "operationId")]
-    id: String,
+    #[serde(rename = "operationId", serialize_with = "Binding::serialize_id")]
+    binding: Binding,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     parameters: Vec<Parameter>,
     #[serde(rename = "requestBody", skip_serializing_if = "Option::is_none")]
@@ -626,7 +808,7 @@ impl MediaType {
     }
 }
 
-#[derive(Serialize, Default, Clone, Debug)]
+#[derive(Serialize, Default, Clone, Debug, PartialEq, Eq)]
 struct Schema {
     #[serde(rename = "$ref", skip_serializing_if = "Option::is_none")]
     reference: Option<String>,
@@ -642,9 +824,28 @@ struct Schema {
     properties: Option<BTreeMap<String, Self>>,
     #[serde(rename = "enum", skip_serializing_if = "Option::is_none")]
     enum_values: Option<Vec<String>>,
+    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
+    any_of: Vec<Self>,
 }
 
 impl Schema {
+    fn float_wrapper(format: &'static str) -> Self {
+        Self {
+            any_of: vec![
+                Self::scalar("number", Some(format)),
+                Self::enumeration(vec!["NaN".into(), "Infinity".into(), "-Infinity".into()]),
+            ],
+            ..Self::default()
+        }
+    }
+
+    fn or_null(self) -> Self {
+        Self {
+            any_of: vec![self, Self::scalar("null", None)],
+            ..Self::default()
+        }
+    }
+
     fn scalar(ty: &'static str, format: Option<&'static str>) -> Self {
         Self {
             ty: Some(ty),
@@ -693,8 +894,104 @@ impl Schema {
     }
 }
 
-#[cfg(all(test, not(miri)))]
-mod tests {
+#[cfg(test)]
+mod model_tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    #[test]
+    fn path_identity_preserves_capture_positions_and_literal_suffixes() {
+        let mut paths = PathNames::default();
+        for path in ["/a/{id}/b", "/a//b", "/a/{id}/c", "/a//b{id}", "/a/{id}/b{key}"] {
+            assert_eq!(paths.resolve(path), path);
+        }
+        assert_eq!(paths.resolve("/a/{other}/b"), "/a/{id}/b");
+        assert_eq!(paths.resolve("/a//b{other}"), "/a//b{id}");
+        assert_eq!(paths.resolve("/a/{x}/b{y}"), "/a/{id}/b{key}");
+
+        // A literal segment must not be mistaken for a capture in the other position.
+        assert_eq!(paths.resolve("/a/{id}/xyzzy"), "/a/{id}/xyzzy");
+        assert_eq!(paths.resolve("/a/xyzzy/{id}"), "/a/xyzzy/{id}");
+    }
+
+    fn operation(service: &str, id: &str, path: &str) -> Operation {
+        Operation {
+            binding: Binding {
+                service: service.into(),
+                id: id.into(),
+                index: 0,
+                path: path.into(),
+            },
+            parameters: Vec::new(),
+            request_body: None,
+            responses: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn conflict_preserves_both_original_bindings_after_path_canonicalization() {
+        let mut first = Builder::default();
+        first.insert_operation("/pets/{id}", "put", operation("Pets", "Update", "/pets/{id}"));
+        first.insert_operation("/pets/{key}", "get", operation("Pets", "Fetch", "/{key=pets/*}"));
+        let mut second = Builder::default();
+        second.insert_operation("/pets/{ref}", "delete", operation("Store", "Remove", "/pets/{ref}"));
+        second.insert_operation("/pets/{name}", "get", operation("Store", "Lookup", "/pets/{name}"));
+
+        let error = first.merge(&second).unwrap_err();
+        let conflict = error.get_ref().unwrap().downcast_ref::<OperationConflict>().unwrap();
+        assert_eq!(
+            conflict.to_string(),
+            "conflicting OpenAPI operation get /pets/{id}: Pets.Fetch (/{key=pets/*}) and Store.Lookup (/pets/{name})"
+        );
+    }
+
+    #[test]
+    fn merged_services_share_identical_schemas_and_keep_omissions_in_order() {
+        let mut module = Builder::default();
+        module.insert_operation("/items", "get", operation("Catalog", "Lookup", "/items"));
+        for name in ["A", "B"] {
+            let mut service = Builder::default();
+            service.schemas.insert(name.into(), Schema::default());
+            service.schemas.insert("R".into(), Schema::scalar("string", None));
+            service.omitted_operations.push(OmittedOperation {
+                binding: Binding {
+                    service: name.into(),
+                    id: "Lookup".into(),
+                    index: 0,
+                    path: format!("/{name}/{{p=**}}"),
+                },
+                method: "get".into(),
+                reason: "wildcard",
+            });
+            module.merge(&service).unwrap();
+        }
+        module.merge(&Builder::default()).unwrap();
+        let json: Value = serde_json::from_str(&module.render(&OpenApiInfo::new("Test", "v1")).unwrap()).unwrap();
+        assert_eq!(
+            json["components"]["schemas"],
+            serde_json::json!({"A": {}, "B": {}, "R": {"type":"string"}})
+        );
+        let omitted = json["x-rest-over-grpc-omitted-operations"].as_array().unwrap();
+        assert_eq!(omitted.len(), 2);
+        assert_eq!(json["paths"]["/items"]["get"]["operationId"], "Catalog.Lookup");
+        assert_eq!(omitted[0]["operationId"], "A.Lookup");
+        assert_eq!(omitted[1]["operationId"], "B.Lookup");
+        assert_eq!(omitted[0]["path"], "/A/{p=**}");
+        assert_eq!(omitted[1]["path"], "/B/{p=**}");
+
+        let mut conflict = Builder::default();
+        conflict.schemas.insert("C".into(), Schema::default());
+        conflict.schemas.insert("R".into(), Schema::scalar("integer", None));
+        conflict.insert_operation("/incoming", "get", operation("Incoming", "Fetch", "/incoming"));
+        let error = module.merge(&conflict).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.get_ref().unwrap().is::<SchemaConflict>());
+        assert!(error.to_string().contains("schema R"));
+        let after: Value = serde_json::from_str(&module.render(&OpenApiInfo::new("Test", "v1")).unwrap()).unwrap();
+        assert_eq!(after, json);
+    }
+
     #[test]
     fn status_reference_preserves_an_existing_schema() {
         let mut builder = super::Builder::default();
@@ -711,17 +1008,14 @@ mod tests {
             assert_eq!(serde_json::to_value(&builder.schemas).unwrap(), before);
         }
     }
+}
 
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::{env, fs, process};
-
+#[cfg(all(test, not(miri)))]
+mod tests {
     use serde_json::Value;
 
     use super::*;
     use crate::build::{DescriptorOptions, Generator, ServiceDefinition};
-
-    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
     fn message_and_enum_cache_hits_retain_the_exact_preexisting_schema() {
@@ -756,7 +1050,7 @@ mod tests {
             .insert("cached.Choice".into(), Schema::scalar("integer", Some("enum-sentinel")));
         let before = serde_json::to_value(&builder.schemas).unwrap();
         for _ in 0..2 {
-            let message = builder.message_ref(&pool.get_message_by_name("cached.Message").unwrap());
+            let message = builder.message_schema(&pool.get_message_by_name("cached.Message").unwrap());
             let enumeration = builder.enum_ref(&pool.get_enum_by_name("cached.Choice").unwrap());
             assert_eq!(
                 serde_json::to_value(message).unwrap(),
@@ -889,24 +1183,7 @@ mod tests {
     }
 
     fn compile_files(files: &[(&str, &str)]) -> Vec<u8> {
-        let suffix = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("openapi_tests")
-            .join(format!("{}-{suffix}", process::id()));
-        fs::create_dir_all(&dir).expect("scratch dir");
-        for (name, source) in files {
-            fs::write(dir.join(name), source).expect("write proto");
-        }
-
-        let annotations = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("proto");
-        let includes = [dir.as_path(), annotations.as_path()];
-        let mut compiler = protox::Compiler::new(includes).expect("compiler");
-        compiler.include_imports(true);
-        for (name, _) in files {
-            compiler.open_file(name).expect("proto compiles");
-        }
-        compiler.encode_file_descriptor_set()
+        crate::build::compile_files(files, true)
     }
 
     fn info() -> OpenApiInfo {
@@ -996,6 +1273,100 @@ mod tests {
         let op = &doc["paths"]["/v1/things"]["post"];
         assert_eq!(op["operationId"], "CreateThing");
         assert!(op.get("parameters").is_none(), "no path/query params");
+    }
+
+    #[test]
+    fn root_paths_keep_their_leading_slash_with_and_without_a_verb() {
+        let doc = doc(r#"
+            syntax = "proto3";
+            package test;
+            import "google/api/annotations.proto";
+            message R {}
+            service S {
+                rpc Root(R) returns (R) { option (google.api.http) = { get: "/" }; }
+                rpc Ping(R) returns (R) { option (google.api.http) = { post: "/:ping" }; }
+                rpc Other(R) returns (R) { option (google.api.http) = { get: "/other" }; }
+            }
+        "#);
+        let paths = doc["paths"].as_object().unwrap();
+        assert_eq!(paths.len(), 3);
+        assert_eq!(paths["/"]["get"]["operationId"], "Root");
+        assert_eq!(paths["/:ping"]["post"]["operationId"], "Ping");
+        assert_eq!(paths["/other"]["get"]["operationId"], "Other");
+    }
+
+    #[test]
+    fn additional_bindings_keep_declaration_order_even_when_sorted_before_the_primary() {
+        let doc = doc(r#"
+            syntax = "proto3";
+            package test;
+            import "google/api/annotations.proto";
+            message R {}
+            service S {
+                rpc Lookup(R) returns (R) { option (google.api.http) = {
+                    get: "/z"
+                    additional_bindings { post: "/b" body: "*" }
+                    additional_bindings { get: "/a" }
+                }; }
+            }
+        "#);
+        assert_eq!(doc["paths"]["/z"]["get"]["operationId"], "Lookup");
+        assert_eq!(doc["paths"]["/b"]["post"]["operationId"], "Lookup.2");
+        assert_eq!(doc["paths"]["/a"]["get"]["operationId"], "Lookup.3");
+    }
+
+    #[test]
+    fn supported_custom_methods_are_operations_and_omissions_preserve_method_case() {
+        let doc = doc(r#"
+            syntax = "proto3";
+            package test;
+            import "google/api/annotations.proto";
+            message R {}
+            service S {
+                rpc Probe(R) returns (R) { option (google.api.http) = { custom {kind: "HEAD" path: "/items"} }; }
+                rpc Search(R) returns (R) { option (google.api.http) = {
+                    custom {kind: "M-SEARCH" path: "/items"}
+                    additional_bindings { custom {kind: "m-search" path: "/items"} }
+                }; }
+            }
+        "#);
+        let item = doc["paths"]["/items"].as_object().unwrap();
+        assert_eq!(item.len(), 1);
+        assert_eq!(item["head"]["operationId"], "Probe");
+        let omissions = doc["x-rest-over-grpc-omitted-operations"].as_array().unwrap();
+        assert_eq!(omissions.len(), 2);
+        assert_eq!(omissions[0]["operationId"], "Search");
+        assert_eq!(omissions[1]["operationId"], "Search.2");
+        assert_eq!(omissions[0]["method"], "M-SEARCH");
+        assert_eq!(omissions[1]["method"], "m-search");
+        assert_eq!(omissions[0]["path"], "/items");
+        assert!(omissions[0]["reason"].as_str().unwrap().contains("HTTP method"));
+    }
+
+    #[test]
+    fn equivalent_paths_share_parameter_names_without_changing_query_names_or_schemas() {
+        let doc = doc(r#"
+            syntax = "proto3";
+            package test;
+            import "google/api/annotations.proto";
+            message ById { string id = 1; }
+            message ByName { int32 name = 1; string filter = 2; }
+            service S {
+                rpc Get(ById) returns (ById) { option (google.api.http) = { get: "/pets/{id}" }; }
+                rpc Delete(ByName) returns (ById) { option (google.api.http) = { delete: "/pets/{name}" }; }
+                rpc Watch(ByName) returns (ById) { option (google.api.http) = { get: "/pets/{name}:watch" }; }
+                rpc Special(ByName) returns (ById) { option (google.api.http) = { get: "/pets/special" }; }
+            }
+        "#);
+        let paths = doc["paths"].as_object().unwrap();
+        assert_eq!(paths.len(), 3);
+        assert_eq!(paths["/pets/{id}"]["get"]["parameters"][0]["name"], "id");
+        let parameters = &paths["/pets/{id}"]["delete"]["parameters"];
+        assert_eq!(parameters[0]["name"], "id");
+        assert_eq!(parameters[0]["schema"]["type"], "integer");
+        assert_eq!(parameters[1]["name"], "filter");
+        assert_eq!(paths["/pets/{name}:watch"]["get"]["parameters"][0]["name"], "name");
+        assert_eq!(paths["/pets/special"]["get"]["operationId"], "Special");
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation is unsupported under Miri.
@@ -1249,7 +1620,112 @@ mod tests {
         let whole = &doc["paths"]["/v1/whole"]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
         assert_eq!(whole["$ref"], "#/components/schemas/test.Res");
         let sub = &doc["paths"]["/v1/sub"]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
-        assert_eq!(sub["$ref"], "#/components/schemas/test.Thing");
+        assert_eq!(
+            sub,
+            &serde_json::json!({"anyOf": [{"$ref": "#/components/schemas/test.Thing"}, {"type": "null"}]})
+        );
+        assert_eq!(doc["components"]["schemas"]["test.Thing"]["type"], "object");
+        assert_eq!(
+            doc["components"]["schemas"]["test.Res"]["properties"]["thing"]["$ref"],
+            "#/components/schemas/test.Thing"
+        );
+    }
+
+    #[test]
+    fn projected_responses_allow_null_only_for_fields_with_presence() {
+        let doc = doc(r#"
+            syntax = "proto3";
+            package test;
+            import "google/api/annotations.proto";
+            message R {}
+            message Reply {
+                R item = 1; optional int32 count = 2; int32 total = 3;
+                optional string display_name = 4 [json_name = "title"];
+                int32 title = 5 [json_name = "heading"];
+            }
+            service S {
+                rpc Read(R) returns (Reply) { option (google.api.http) = {
+                    get: "/item" response_body: "item"
+                    additional_bindings { get: "/count" response_body: "count" }
+                    additional_bindings { get: "/total" response_body: "total" }
+                    additional_bindings { get: "/title" response_body: "display_name" }
+                }; }
+                rpc Watch(R) returns (stream Reply) { option (google.api.http) = {
+                    get: "/item:watch" response_body: "item"
+                    additional_bindings { get: "/count:watch" response_body: "count" }
+                    additional_bindings { get: "/total:watch" response_body: "total" }
+                    additional_bindings { get: "/title:watch" response_body: "display_name" }
+                }; }
+            }
+        "#);
+        let integer = serde_json::json!({"type":"integer","format":"int32"});
+        for (path, schema) in [
+            (
+                "/item",
+                serde_json::json!({"anyOf":[{"$ref":"#/components/schemas/test.R"},{"type":"null"}]}),
+            ),
+            ("/count", serde_json::json!({"anyOf":[integer,{"type":"null"}]})),
+            ("/total", integer),
+            ("/title", serde_json::json!({"anyOf":[{"type":"string"},{"type":"null"}]})),
+        ] {
+            let unary = &doc["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
+            let stream = &doc["paths"][format!("{path}:watch")]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
+            assert_eq!(unary, &schema, "{path}");
+            assert_eq!(stream, &serde_json::json!({"type":"array", "items":schema}), "{path}");
+        }
+    }
+
+    #[test]
+    fn whole_float_wrappers_allow_numbers_and_only_the_three_protojson_special_strings() {
+        let doc = doc(r#"
+            syntax = "proto3";
+            import "google/api/annotations.proto";
+            import "google/protobuf/wrappers.proto";
+            message Request {}
+            service S {
+                rpc Single(Request) returns (google.protobuf.FloatValue) { option (google.api.http) = { get: "/single" }; }
+                rpc Double(Request) returns (google.protobuf.DoubleValue) { option (google.api.http) = { get: "/double" }; }
+            }
+        "#);
+        for (path, format) in [("/single", "float"), ("/double", "double")] {
+            assert_eq!(
+                doc["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"],
+                serde_json::json!({"anyOf":[{"type":"number","format":format},{"type":"string","enum":["NaN","Infinity","-Infinity"]}]})
+            );
+        }
+    }
+
+    #[test]
+    fn whole_well_known_messages_use_the_same_json_shape_as_fields() {
+        let doc = doc(r#"
+            syntax = "proto3";
+            package test;
+            import "google/api/annotations.proto";
+            import "google/protobuf/timestamp.proto";
+            message Envelope { google.protobuf.Timestamp at = 1; }
+            service S {
+                rpc Echo(google.protobuf.Timestamp) returns (google.protobuf.Timestamp) {
+                    option (google.api.http) = { post: "/echo" body: "*" };
+                }
+                rpc Watch(Envelope) returns (stream google.protobuf.Timestamp) {
+                    option (google.api.http) = { post: "/watch" body: "*" };
+                }
+            }
+        "#);
+        let timestamp = &doc["components"]["schemas"]["test.Envelope"]["properties"]["at"];
+        assert_eq!(timestamp, &serde_json::json!({"type":"string","format":"date-time"}));
+        let echo = &doc["paths"]["/echo"]["post"];
+        assert_eq!(&echo["requestBody"]["content"]["application/json"]["schema"], timestamp);
+        assert_eq!(&echo["responses"]["200"]["content"]["application/json"]["schema"], timestamp);
+        let watch = &doc["paths"]["/watch"]["post"];
+        assert_eq!(
+            watch["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/test.Envelope"
+        );
+        assert_eq!(
+            &watch["responses"]["200"]["content"]["application/json"]["schema"]["items"],
+            timestamp
+        );
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
@@ -1435,8 +1911,12 @@ mod tests {
         assert_eq!(props["ts"], serde_json::json!({"type":"string","format":"date-time"}));
         assert_eq!(props["dur"], serde_json::json!({"type":"string"}));
         assert_eq!(props["mask"], serde_json::json!({"type":"string"}));
-        assert_eq!(props["dv"], serde_json::json!({"type":"number","format":"double"}));
-        assert_eq!(props["fv"], serde_json::json!({"type":"number","format":"float"}));
+        for (field, format) in [("dv", "double"), ("fv", "float")] {
+            assert_eq!(
+                props[field],
+                serde_json::json!({"anyOf":[{"type":"number","format":format},{"type":"string","enum":["NaN","Infinity","-Infinity"]}]})
+            );
+        }
         assert_eq!(props["i32v"], serde_json::json!({"type":"integer","format":"int32"}));
         assert_eq!(props["u32v"], serde_json::json!({"type":"integer","format":"uint32"}));
         assert_eq!(props["i64v"], serde_json::json!({"type":"string","format":"int64"}));

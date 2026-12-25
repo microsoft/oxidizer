@@ -76,5 +76,7 @@ pub use openapi::OpenApiInfo;
 pub use request_body::RequestBody;
 #[doc(inline)]
 pub use response_body::ResponseBody;
+#[cfg(all(test, not(miri)))]
+use rest_over_grpc_fixtures::compile_files;
 #[doc(inline)]
 pub use service_definition::ServiceDefinition;
