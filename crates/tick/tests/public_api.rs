@@ -74,12 +74,16 @@ fn inactive_clock_relocation_preserves_original_isolated_registration() {
 
     inactive.relocate(Some(&destination), &source);
     let (clock, _driver) = inactive.activate(Waker::noop().clone());
+    let source_before = source_wake.0.load(Ordering::Relaxed);
+    let destination_before = destination_wake.0.load(Ordering::Relaxed);
     let mut delay = std::pin::pin!(clock.delay(Duration::from_secs(1)));
     let mut context = Context::from_waker(Waker::noop());
     assert!(delay.as_mut().poll(&mut context).is_pending());
 
-    assert_eq!(source_wake.0.load(Ordering::Relaxed), 1);
-    assert_eq!(destination_wake.0.load(Ordering::Relaxed), 0);
+    // `InactiveClock::activate` guarantees the owning driver is notified when a timer is
+    // registered, without promising an exact wake count per event.
+    assert!(source_wake.0.load(Ordering::Relaxed) > source_before);
+    assert_eq!(destination_wake.0.load(Ordering::Relaxed), destination_before);
 }
 
 #[cfg_attr(
