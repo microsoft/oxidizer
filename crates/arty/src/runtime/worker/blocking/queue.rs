@@ -20,6 +20,8 @@ pub(super) struct QueuedJob {
     pub(super) shutdown: Option<crate::runtime::shutdown::Shutdown>,
     /// The application pool that forwarded the task. Its monitoring applies while the task runs.
     pub(super) forwarded: Option<Arc<PoolContext>>,
+    /// Whether `body` releases the pool's in-flight slot before completing its `JoinHandle`.
+    pub(super) releases_in_flight: bool,
 }
 
 #[derive(Default)]
@@ -173,6 +175,7 @@ mod tests {
             body: Box::new(move || drop(capture)),
             shutdown: None,
             forwarded: None,
+            releases_in_flight: false,
         }));
 
         assert!(lifetime.upgrade().is_none());

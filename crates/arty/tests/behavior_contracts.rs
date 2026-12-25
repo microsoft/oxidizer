@@ -159,6 +159,273 @@ fn blocking_pool_growth_respects_its_configured_limit() {
     assert_blocking_pool_limit(1);
 }
 
+#[cfg(feature = "test-util")]
+fn flush_worker_cycle(scheduler: &arty::task::RuntimeScheduler) {
+    // Two yields on a single-worker runtime guarantee at least one complete worker
+    // cycle after every previously sent system command or woken timer has been polled.
+    scheduler
+        .block_on(async |_| {
+            for _ in 0..2 {
+                let mut yielded = false;
+                std::future::poll_fn(|cx| {
+                    if yielded {
+                        Poll::Ready(())
+                    } else {
+                        yielded = true;
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    }
+                })
+                .await;
+            }
+        })
+        .unwrap();
+}
+
+#[cfg(feature = "test-util")]
+#[test]
+fn single_queued_blocking_task_does_not_starve_behind_occupied_worker() {
+    use arty::time::ClockControl;
+
+    let control = ClockControl::new().auto_advance_timers(true);
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(2))
+        .clock(control)
+        .build()
+        .unwrap();
+    let gate = Arc::new(BlockingGate {
+        released: Mutex::new(false),
+        changed: Condvar::new(),
+    });
+    let _release_gate = ReleaseBlockingGate(Arc::clone(&gate));
+    let scheduler = runtime.scheduler();
+
+    let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
+    let blocker = scheduler.spawn_blocking({
+        let gate = Arc::clone(&gate);
+        move || {
+            let worker = thread::current().id();
+            blocker_started_tx.send(worker).unwrap();
+            gate.wait();
+            worker
+        }
+    });
+    let blocker_worker = blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+
+    // A single queued task must trigger pool growth instead of starving behind the occupied worker.
+    let (second_done_tx, second_done_rx) = mpsc::channel();
+    let second = scheduler.spawn_blocking(move || {
+        let worker = thread::current().id();
+        second_done_tx.send(worker).unwrap();
+        worker
+    });
+    let second_worker = second_done_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    assert_ne!(second_worker, blocker_worker);
+    assert_eq!(second.join().unwrap(), second_worker);
+
+    // With both threads occupied, a third task must wait rather than exceeding max_blocking_threads(2).
+    let (second_blocker_started_tx, second_blocker_started_rx) = mpsc::channel();
+    let second_blocker = scheduler.spawn_blocking({
+        let gate = Arc::clone(&gate);
+        move || {
+            let worker = thread::current().id();
+            second_blocker_started_tx.send(worker).unwrap();
+            gate.wait();
+            worker
+        }
+    });
+    let second_blocker_worker = second_blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    assert_eq!(second_blocker_worker, second_worker);
+
+    let third = scheduler.spawn_blocking(|| thread::current().id());
+
+    gate.release();
+    let mut worker_ids = HashSet::new();
+    worker_ids.insert(blocker.join().unwrap());
+    worker_ids.insert(second_blocker.join().unwrap());
+    worker_ids.insert(third.join().unwrap());
+    runtime.stop().unwrap();
+
+    assert_eq!(worker_ids.len(), 2);
+}
+
+#[cfg(feature = "test-util")]
+#[test]
+fn blocking_pool_waits_for_grace_period_before_growing() {
+    use std::time::Duration;
+
+    use arty::time::ClockControl;
+
+    let control = ClockControl::new();
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(2))
+        .clock(control.clone())
+        .build()
+        .unwrap();
+    let scheduler = runtime.scheduler();
+
+    // Short burst: release the occupied worker before the 5ms grace period elapses.
+    // The queued task must run on the existing thread without growing the pool.
+    let burst_gate = Arc::new(BlockingGate {
+        released: Mutex::new(false),
+        changed: Condvar::new(),
+    });
+    let _release_burst = ReleaseBlockingGate(Arc::clone(&burst_gate));
+    let (first_started_tx, first_started_rx) = mpsc::channel();
+    let first = scheduler.spawn_blocking({
+        let gate = Arc::clone(&burst_gate);
+        move || {
+            let worker = thread::current().id();
+            first_started_tx.send(worker).unwrap();
+            gate.wait();
+            worker
+        }
+    });
+    let initial_worker = first_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+
+    let queued = scheduler.spawn_blocking(|| thread::current().id());
+    flush_worker_cycle(scheduler);
+
+    // Advance just before the 5ms grace period; the pool must not have grown.
+    control.advance(Duration::from_millis(4));
+    flush_worker_cycle(scheduler);
+
+    burst_gate.release();
+    assert_eq!(first.join().unwrap(), initial_worker);
+    assert_eq!(queued.join().unwrap(), initial_worker);
+
+    // Advance to the 5ms deadline now that the pool is idle; the timer retires without growing.
+    control.advance(Duration::from_millis(1));
+    flush_worker_cycle(scheduler);
+
+    // Sustained contention: keep the worker blocked past the grace period and verify growth.
+    let stall_gate = Arc::new(BlockingGate {
+        released: Mutex::new(false),
+        changed: Condvar::new(),
+    });
+    let _release_stall = ReleaseBlockingGate(Arc::clone(&stall_gate));
+    let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
+    let blocker = scheduler.spawn_blocking({
+        let gate = Arc::clone(&stall_gate);
+        move || {
+            let worker = thread::current().id();
+            blocker_started_tx.send(worker).unwrap();
+            gate.wait();
+            worker
+        }
+    });
+    let blocker_worker = blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    assert_eq!(blocker_worker, initial_worker);
+
+    let (second_done_tx, second_done_rx) = mpsc::channel();
+    let second = scheduler.spawn_blocking(move || {
+        let worker = thread::current().id();
+        second_done_tx.send(worker).unwrap();
+        worker
+    });
+    flush_worker_cycle(scheduler);
+
+    // Right before the 5ms deadline, no second blocking worker has been spawned.
+    control.advance(Duration::from_millis(4));
+    flush_worker_cycle(scheduler);
+    assert_eq!(second_done_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+    // Crossing the 5ms deadline triggers growth and runs the queued task on the new worker.
+    control.advance(Duration::from_millis(1));
+    let growth_worker = second_done_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    assert_ne!(growth_worker, initial_worker);
+    assert_eq!(second.join().unwrap(), growth_worker);
+
+    stall_gate.release();
+    assert_eq!(blocker.join().unwrap(), initial_worker);
+    runtime.stop().unwrap();
+}
+
+#[cfg(feature = "test-util")]
+#[test]
+fn blocking_pool_grows_immediately_with_zero_async_workers() {
+    use arty::time::ClockControl;
+
+    // A frozen clock is never advanced; with zero async workers the pool must fall back
+    // to immediate growth instead of waiting for a timer.
+    let control = ClockControl::new();
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(0).max_blocking_threads(2))
+        .clock(control)
+        .build()
+        .unwrap();
+    let gate = Arc::new(BlockingGate {
+        released: Mutex::new(false),
+        changed: Condvar::new(),
+    });
+    let _release_gate = ReleaseBlockingGate(Arc::clone(&gate));
+    let scheduler = runtime.scheduler();
+
+    let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
+    let blocker = scheduler.spawn_blocking({
+        let gate = Arc::clone(&gate);
+        move || {
+            let worker = thread::current().id();
+            blocker_started_tx.send(worker).unwrap();
+            gate.wait();
+            worker
+        }
+    });
+    let blocker_worker = blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+
+    let (second_done_tx, second_done_rx) = mpsc::channel();
+    let second = scheduler.spawn_blocking(move || {
+        let worker = thread::current().id();
+        second_done_tx.send(worker).unwrap();
+        worker
+    });
+    let second_worker = second_done_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    assert_ne!(second_worker, blocker_worker);
+    assert_eq!(second.join().unwrap(), second_worker);
+
+    gate.release();
+    assert_eq!(blocker.join().unwrap(), blocker_worker);
+    runtime.stop().unwrap();
+}
+
+#[cfg(feature = "test-util")]
+#[test]
+fn shutdown_cancels_pending_blocking_pool_growth_timer() {
+    use arty::time::ClockControl;
+
+    let control = ClockControl::new();
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(2))
+        .clock(control)
+        .build()
+        .unwrap();
+    let gate = Arc::new(BlockingGate {
+        released: Mutex::new(false),
+        changed: Condvar::new(),
+    });
+    let _release_gate = ReleaseBlockingGate(Arc::clone(&gate));
+    let scheduler = runtime.scheduler();
+
+    let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
+    let blocker = scheduler.spawn_blocking({
+        let gate = Arc::clone(&gate);
+        move || {
+            blocker_started_tx.send(()).unwrap();
+            gate.wait();
+        }
+    });
+    blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+
+    let queued = scheduler.spawn_blocking(|| ());
+    flush_worker_cycle(scheduler);
+
+    runtime.control().shutdown();
+    gate.release();
+    blocker.join().unwrap();
+    assert!(queued.join().unwrap_err().is_shutdown());
+    runtime.stop().unwrap();
+}
+
 #[test]
 fn the_last_thread_pool_replaces_previous_ones() {
     for previous in [
