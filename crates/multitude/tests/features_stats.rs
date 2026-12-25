@@ -1745,11 +1745,11 @@ mod allocation_accounting {
 
 mod reset_stats_supplemental {
     use multitude::Arena;
-    use multitude_testing as common;
+    use multitude_testing::PanicOnceDeallocator;
 
     #[test]
     fn reset_deallocation_panic_preserves_shared_reference_accounting() {
-        let allocator = common::PanicOnceDeallocator::new();
+        let allocator = PanicOnceDeallocator::new();
         let mut arena = Arena::builder_in(allocator.clone()).build();
 
         {

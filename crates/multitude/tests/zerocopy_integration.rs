@@ -199,7 +199,6 @@ mod allocation_failures {
     #![allow(clippy::assertions_on_result_states, reason = "tests assert error returns directly")]
     #![allow(clippy::empty_line_after_doc_comments, reason = "test documentation is adjacent to declarations")]
     use multitude::Arena;
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
     use multitude_testing::{FailingAllocator, SendFailingAllocator};
 
     #[test]

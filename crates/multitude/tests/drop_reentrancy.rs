@@ -1,16 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(
-    dead_code,
-    unused_imports,
-    clippy::unnecessary_safety_comment,
-    reason = "shared test helpers cover feature-gated paths"
-)]
-
 //! Drop and teardown reentrancy tests.
-
-use multitude_testing as common;
 
 mod arena_drop_reentrancy {
     #![allow(clippy::std_instead_of_core, reason = "tests use std")]
@@ -26,8 +17,6 @@ mod arena_drop_reentrancy {
 
     use multitude::{Arc, Arena};
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
     #[test]
     fn drop_runs_destructors_that_drop_other_smart_pointers() {
         static OUTER: AtomicUsize = AtomicUsize::new(0);
@@ -122,32 +111,6 @@ mod arena_drop_reentrancy {
             let _ = arena.alloc(Outer { inner: Some(inner) });
         }
         assert_eq!(COUNT.load(Ordering::SeqCst), 50);
-    }
-
-    static REENTERED: AtomicUsize = AtomicUsize::new(0);
-    static MARKER_DROPPED: AtomicUsize = AtomicUsize::new(0);
-
-    struct Marker;
-    impl Drop for Marker {
-        fn drop(&mut self) {
-            MARKER_DROPPED.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    struct EvictThenPanic {
-        arena: *const Arena,
-    }
-
-    impl Drop for EvictThenPanic {
-        fn drop(&mut self) {
-            if REENTERED.fetch_add(1, Ordering::SeqCst) == 0 {
-                let a = unsafe { &*self.arena };
-                let r1 = a.alloc_arc::<[u8; 4000]>([0xAA; 4000]);
-                drop(r1);
-                let r2 = a.alloc_arc::<[u8; 4000]>([0xBB; 4000]);
-                drop(r2);
-            }
-        }
     }
 
     #[test]
@@ -269,28 +232,4 @@ mod arena_drop_reentrancy {
         drop(outer);
         drop(arena);
     }
-}
-
-mod alloc_reentrancy {
-    #![allow(clippy::std_instead_of_core, reason = "tests use std")]
-    #![allow(clippy::unwrap_used, reason = "test code")]
-    use core::cell::Cell;
-
-    use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-}
-
-mod drop_behavior {
-    #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
-    #![allow(clippy::std_instead_of_core, reason = "tests use std")]
-    #![allow(clippy::unwrap_used, reason = "test code")]
-    #![allow(clippy::items_after_statements, reason = "test-local types are clearer near use sites")]
-    use core::sync::atomic::{AtomicUsize, Ordering};
-
-    use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 }

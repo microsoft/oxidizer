@@ -1,18 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(
-    dead_code,
-    unused_imports,
-    clippy::unnecessary_safety_comment,
-    reason = "shared test helpers cover feature-gated paths"
-)]
-
 //! Consolidated UTF-16 tests for builders, formatting, serde, and sharing.
 
 #![cfg(feature = "utf16")]
-
-use multitude_testing as common;
 
 fn panic_message(f: impl FnOnce()) -> std::string::String {
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("operation must panic");
@@ -28,9 +19,6 @@ mod utf16_smoke {
 
     use multitude::Arena;
     use widestring::utf16str;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn alloc_utf16_str_box() {
@@ -77,9 +65,6 @@ mod utf16_string_builder {
 
     use multitude::{Arena, FromIn as _};
     use widestring::utf16str;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn push_and_pop() {
@@ -457,9 +442,6 @@ mod utf16_format {
     use multitude::strings::format_utf16;
     use widestring::utf16str;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[test]
     fn format_utf16_basic() {
         let arena = Arena::new();
@@ -520,9 +502,6 @@ mod utf16_serde {
     use multitude::Arena;
     use widestring::utf16str;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[test]
     fn arc_serializes_as_utf8_string() {
         let arena = Arena::new();
@@ -556,9 +535,6 @@ mod utf16_cross_thread {
 
     use multitude::Arena;
     use widestring::utf16str;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn arc_send_across_threads() {
@@ -602,13 +578,10 @@ mod utf16_coverage {
     use std::hash::{Hash, Hasher};
     use std::panic::AssertUnwindSafe;
 
-    use multitude::strings::{String, Utf16String};
-    use multitude::{Arc, Arena, Box, FromIn as _};
+    use multitude::strings::Utf16String;
+    use multitude::{Arena, FromIn as _};
+    use multitude_testing::{FailingAllocator, SendFailingAllocator};
     use widestring::{Utf16Str, utf16str};
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-    use crate::common::{FailingAllocator, SendFailingAllocator};
 
     fn expect_panic<F: FnOnce()>(f: F) {
         let r = std::panic::catch_unwind(AssertUnwindSafe(f));
@@ -1299,9 +1272,6 @@ mod string_storage {
     use multitude::strings::Utf16String;
     use widestring::utf16str;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[test]
     fn truncate_to_zero_clears_string() {
         let arena = Arena::new();
@@ -1562,32 +1532,15 @@ mod collection_contracts {
     #![allow(clippy::undocumented_unsafe_blocks, reason = "test code")]
     #![allow(unused_results, reason = "test code")]
     #![allow(clippy::needless_pass_by_value, reason = "test code")]
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
     use std::panic::catch_unwind;
     use std::sync::Arc as StdArc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use multitude::strings::{String as ArenaString, Utf16String};
     use multitude::vec::Vec as ArenaVec;
-    use multitude::{Arena, ArenaBuilder, Box, FromIn as _};
+    use multitude::{Arena, Box, FromIn as _};
+    use multitude_testing::{DropCounter, FailingAllocator, TrackingAllocator, hash_of};
     use widestring::{Utf16Str, utf16str};
-
-    use crate::common;
-
-    fn hash_value<T: Hash + ?Sized>(value: &T) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        value.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    struct DropCounter(StdArc<AtomicUsize>);
-
-    impl Drop for DropCounter {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
 
     #[test]
     fn test_string_is_empty_false_when_nonempty() {
@@ -1614,8 +1567,8 @@ mod collection_contracts {
         let a = ArenaString::from_in("alpha", &arena);
         let b = ArenaString::from_in("alpha", &arena);
 
-        assert_eq!(hash_value(&a), hash_value(&b));
-        assert_eq!(hash_value(&a), hash_value(a.as_str()));
+        assert_eq!(hash_of(&a), hash_of(&b));
+        assert_eq!(hash_of(&a), hash_of(a.as_str()));
     }
 
     #[test]
@@ -1729,8 +1682,8 @@ mod collection_contracts {
         let a = Utf16String::from_utf16_str_in(utf16str!("alpha"), &arena);
         let b = Utf16String::from_utf16_str_in(utf16str!("alpha"), &arena);
 
-        assert_eq!(hash_value(&a), hash_value(&b));
-        assert_eq!(hash_value(&a), hash_value(a.as_utf16_str()));
+        assert_eq!(hash_of(&a), hash_of(&b));
+        assert_eq!(hash_of(&a), hash_of(a.as_utf16_str()));
     }
 
     #[test]
@@ -1829,7 +1782,7 @@ mod collection_contracts {
 
     #[test]
     fn test_box_utf16_str_drop_releases_chunk_after_arena_drop() {
-        let alloc = common::TrackingAllocator::new();
+        let alloc = TrackingAllocator::new();
         let boxed: multitude::Box<multitude::strings::Utf16Str, _> = {
             let arena = Arena::builder().allocator_in(alloc.clone()).build();
             arena.alloc_utf16_str_box(utf16str!("hello"))
@@ -1852,7 +1805,7 @@ mod collection_contracts {
 
     #[test]
     fn test_vec_from_iter_in_uses_nonzero_size_hint() {
-        let arena = Arena::new_in(common::FailingAllocator::new(1));
+        let arena = Arena::new_in(FailingAllocator::new(1));
         let v = ArenaVec::from_iter_in([1_u32, 2, 3], &arena);
 
         assert_eq!(v.as_slice(), &[1, 2, 3]);
@@ -1931,8 +1884,8 @@ mod collection_contracts {
         let mut b = arena.alloc_vec();
         b.extend([1_u32, 2, 3]);
 
-        assert_eq!(hash_value(&a), hash_value(&b));
-        assert_eq!(hash_value(&a), hash_value(a.as_slice()));
+        assert_eq!(hash_of(&a), hash_of(&b));
+        assert_eq!(hash_of(&a), hash_of(a.as_slice()));
     }
 
     #[test]
@@ -2015,7 +1968,7 @@ mod collection_contracts {
 
     #[test]
     fn test_arena_drop_clears_current_chunk_slots() {
-        let alloc = common::TrackingAllocator::new();
+        let alloc = TrackingAllocator::new();
         {
             let arena = Arena::builder().allocator_in(alloc.clone()).build();
             let value = arena.alloc(123_u64);
@@ -2992,11 +2945,9 @@ mod allocation_and_conversion {
     #![allow(clippy::empty_line_after_doc_comments, reason = "test documentation is adjacent to declarations")]
     use multitude::strings::Utf16String;
     use multitude::vec::FromIteratorIn;
-    use multitude::{Arena, ArenaBuilder, FromIn as _};
+    use multitude::{Arena, FromIn as _};
+    use multitude_testing::FailingAllocator;
     use widestring::utf16str;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common::{self, FailingAllocator};
 
     #[test]
     #[should_panic(expected = "the backing allocator failed to provide memory")]
@@ -3134,9 +3085,6 @@ mod allocation_and_editing {
     #![allow(clippy::empty_line_after_doc_comments, reason = "test documentation is adjacent to declarations")]
     extern crate alloc;
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common::{self, FailingAllocator, SendFailingAllocator};
 
     #[test]
     fn vec_shrink_reclaims_spare_capacity_and_handles_exact_fit() {
@@ -3353,18 +3301,10 @@ mod utf16_zero_copy_freeze {
 }
 
 mod utf16_smart_ptr_traits {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
     use multitude::strings::Utf16String;
     use multitude::{Arc, Arena, Box, FromIn as _};
+    use multitude_testing::hash_of;
     use widestring::{Utf16Str, utf16str};
-
-    fn hash_of<T: Hash + ?Sized>(v: &T) -> u64 {
-        let mut h = DefaultHasher::new();
-        v.hash(&mut h);
-        h.finish()
-    }
 
     #[test]
     fn arc_utf16_str_is_empty_distinguishes() {

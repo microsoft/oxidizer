@@ -23,14 +23,7 @@ use std::thread;
 
 use allocator_api2::alloc::{Allocator, Global};
 use multitude::{Arc, Arena};
-
-struct DropCounter(StdArc<AtomicUsize>);
-
-impl Drop for DropCounter {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, Ordering::Relaxed);
-    }
-}
+use multitude_testing::DropCounter;
 
 #[derive(Clone)]
 struct LargeAllocator {

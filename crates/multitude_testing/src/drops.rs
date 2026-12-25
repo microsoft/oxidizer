@@ -4,12 +4,15 @@
 //! Payload fixtures that expose destructor behavior to integration tests.
 
 use core::cell::Cell;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
-/// Drop-tracking payload. Pushes its label onto a thread-local
-/// vector when dropped. Tests use `Droppy::take_log()` to inspect
-/// the order in which payloads were destroyed.
+/// Records a label in the current thread's drop log when dropped.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Droppy(pub &'static str);
+pub struct Droppy(
+    /// The label to record when this value is dropped.
+    pub &'static str,
+);
 
 std::thread_local! {
     static DROPPY_LOG: Cell<Option<Vec<&'static str>>> = const { Cell::new(None) };
@@ -17,38 +20,51 @@ std::thread_local! {
 
 impl Drop for Droppy {
     fn drop(&mut self) {
-        DROPPY_LOG.with(|c| {
-            let mut v = c.take().unwrap_or_default();
-            v.push(self.0);
-            c.set(Some(v));
+        DROPPY_LOG.with(|cell| {
+            let mut log = cell.take().unwrap_or_default();
+            log.push(self.0);
+            cell.set(Some(log));
         });
     }
 }
 
 impl Droppy {
-    /// Drain the thread-local drop log and return the captured labels.
+    /// Removes and returns labels dropped on the current thread.
+    #[must_use]
     pub fn take_log() -> Vec<&'static str> {
-        DROPPY_LOG.with(|c| c.take().unwrap_or_default())
+        DROPPY_LOG.with(|cell| cell.take().unwrap_or_default())
     }
 }
 
-/// Reference-counted drop counter. Increments its `AtomicUsize` once
-/// when dropped. Clones share the same counter via the inner `Arc`.
+/// Counts each drop of this value and its clones.
 #[derive(Clone, Debug, Default)]
-pub struct DropCounter(pub std::sync::Arc<core::sync::atomic::AtomicUsize>);
+pub struct DropCounter(
+    /// The counter shared by all clones.
+    pub Arc<AtomicUsize>,
+);
 
 impl DropCounter {
+    /// Creates a drop counter whose initial count is zero.
+    #[must_use]
+    #[inline]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Returns the number of values dropped so far.
+    #[must_use]
+    #[inline]
     pub fn count(&self) -> usize {
-        self.0.load(core::sync::atomic::Ordering::Relaxed)
+        // Relaxed ordering is sufficient because this counter is observational
+        // test state and is not used to synchronize access to other data.
+        self.0.load(Ordering::Relaxed)
     }
 }
 
 impl Drop for DropCounter {
     fn drop(&mut self) {
-        self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        // Relaxed ordering is sufficient because each drop only updates an
+        // independent observational count.
+        self.0.fetch_add(1, Ordering::Relaxed);
     }
 }

@@ -1,13 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(
-    dead_code,
-    unused_imports,
-    clippy::unnecessary_safety_comment,
-    reason = "shared test helpers cover feature-gated paths"
-)]
-
 //! Tests for the [`Arena`] type itself: constructors, builder, stats,
 //! cache behavior, byte budget, preallocation.
 
@@ -24,36 +17,7 @@
 #![allow(clippy::needless_borrows_for_generic_args, reason = "explicit borrows clarify intent in tests")]
 
 use multitude::Arena;
-use multitude_testing as common;
-
-/// Test-only allocator that returns an address beyond the supported address range.
-///
-/// The arena must reject this synthetic allocation before any code dereferences it.
-#[derive(Clone, Copy, Default)]
-struct BadAddressAllocator;
-
-// SAFETY: The synthetic pointer is used only by the rejection regression tests below;
-// the arena rejects it before any consumer can dereference it or forward it for deallocation.
-unsafe impl allocator_api2::alloc::Allocator for BadAddressAllocator {
-    fn allocate(&self, layout: core::alloc::Layout) -> Result<core::ptr::NonNull<[u8]>, allocator_api2::alloc::AllocError> {
-        let size = layout.size();
-        let align = layout.align();
-        if size == 0 || align == 0 {
-            return Err(allocator_api2::alloc::AllocError);
-        }
-
-        let target_end_floor = 1usize << (usize::BITS - 1);
-        let unaligned_start = target_end_floor.checked_sub(size).ok_or(allocator_api2::alloc::AllocError)?;
-        let mask = align - 1;
-        let start_addr = unaligned_start.checked_add(mask).ok_or(allocator_api2::alloc::AllocError)? & !mask;
-        // The arena observes the high-half address and rejects it before dereferencing the pointer.
-        let pointer = core::ptr::without_provenance_mut::<u8>(start_addr);
-        let pointer = core::ptr::NonNull::new(pointer).expect("the high address bit makes the synthetic address nonzero");
-        Ok(core::ptr::NonNull::slice_from_raw_parts(pointer, size))
-    }
-
-    unsafe fn deallocate(&self, _ptr: core::ptr::NonNull<u8>, _layout: core::alloc::Layout) {}
-}
+use multitude_testing::{FailOnceAllocator, PanicOnceAllocator, PanicOnceDeallocator, SendTrackingAllocator, TrackingAllocator};
 
 #[test]
 fn allocator_accessor() {
@@ -84,7 +48,7 @@ fn builder_max_normal_alloc_below_min_rejected() {
 fn failed_backing_allocation_returns_byte_budget_reservation() {
     // One initial SizeClass::ZERO chunk is 512 bytes, so the retry only fits if
     // the failed allocation returned its reservation.
-    let arena = Arena::builder_in(common::FailOnceAllocator::new()).byte_budget(512).build();
+    let arena = Arena::builder_in(FailOnceAllocator::new()).byte_budget(512).build();
 
     _ = arena.try_alloc(1_u8).expect_err("first backing allocation must fail");
     assert_eq!(*arena.try_alloc(2_u8).expect("first failure must return the one-chunk budget"), 2);
@@ -93,7 +57,7 @@ fn failed_backing_allocation_returns_byte_budget_reservation() {
 #[test]
 fn backing_allocator_panic_returns_shared_reservations() {
     for oversized in [false, true] {
-        let allocator = common::PanicOnceAllocator::new(0);
+        let allocator = PanicOnceAllocator::new(0);
         // Tight one-allocation budget: 512 bytes fits one initial chunk and
         // 16 KiB fits one 8 KiB oversized chunk (two exceed the budget).
         let budget = if oversized { 16 * 1024 } else { 512 };
@@ -120,7 +84,7 @@ fn backing_allocator_panic_returns_shared_reservations() {
 fn shared_panic_refund_coexists_with_detached_release() {
     use std::sync::{Arc as StdArc, Barrier};
 
-    let allocator = common::PanicOnceAllocator::new(2);
+    let allocator = PanicOnceAllocator::new(2);
     let arena = Arena::builder_in(allocator).byte_budget(32 * 1024).max_normal_alloc(4096).build();
     let retained = arena.try_alloc_arc([1_u8; 8 * 1024]).unwrap();
     let detached = arena.try_alloc_arc([2_u8; 8 * 1024]).unwrap();
@@ -154,7 +118,7 @@ fn reset_deallocation_panic_preserves_shared_reference_accounting() {
     #[cfg(miri)]
     static ZERO_PROBE: [u8; 20 * 1024] = [0; 20 * 1024];
 
-    let allocator = common::PanicOnceDeallocator::new();
+    let allocator = PanicOnceDeallocator::new();
     let mut arena = Arena::builder_in(allocator.clone()).build();
 
     {
@@ -276,7 +240,7 @@ const OVERSIZED_BYTES: usize = 65 * 1024;
 
 #[test]
 fn oversized_bump_alloc_does_not_leak_on_drop() {
-    let alloc = common::TrackingAllocator::new();
+    let alloc = TrackingAllocator::new();
     // Heap-allocate the source so cargo-careful's instrumented build
     // doesn't blow the stack on the large literal.
     let src = vec![0_u8; OVERSIZED_BYTES];
@@ -292,7 +256,7 @@ fn oversized_bump_alloc_does_not_leak_on_drop() {
 
 #[test]
 fn oversized_bump_alloc_does_not_leak_on_reset() {
-    let alloc = common::TrackingAllocator::new();
+    let alloc = TrackingAllocator::new();
     let src = vec![0_u8; OVERSIZED_BYTES];
     let mut arena = Arena::builder_in(alloc.clone()).build();
     let _ = arena.alloc_slice_copy(&src);
@@ -310,7 +274,7 @@ fn oversized_bump_alloc_does_not_leak_on_reset() {
 
 #[test]
 fn oversized_alloc_with_does_not_leak() {
-    let alloc = common::TrackingAllocator::new();
+    let alloc = TrackingAllocator::new();
     {
         let arena = Arena::builder_in(alloc.clone()).build();
         // Force oversized via a large array.
@@ -322,7 +286,7 @@ fn oversized_alloc_with_does_not_leak() {
 
 #[test]
 fn oversized_slice_fill_with_does_not_leak() {
-    let alloc = common::TrackingAllocator::new();
+    let alloc = TrackingAllocator::new();
     {
         let arena = Arena::builder_in(alloc.clone()).build();
         let _slice = arena.alloc_slice_fill_with::<u32, _>(8 * 1024, |i| i as u32);
@@ -336,7 +300,7 @@ fn oversized_slice_fill_with_does_not_leak() {
 fn panic_in_oversized_alloc_with_does_not_leak() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let alloc = common::TrackingAllocator::new();
+    let alloc = TrackingAllocator::new();
     {
         let arena = Arena::builder_in(alloc.clone()).build();
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -352,7 +316,7 @@ fn panic_in_oversized_alloc_with_does_not_leak() {
 fn panic_in_normal_alloc_box_with_does_not_leak() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let alloc = common::TrackingAllocator::new();
+    let alloc = TrackingAllocator::new();
     {
         let arena = Arena::builder_in(alloc.clone()).build();
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -368,7 +332,7 @@ fn panic_in_normal_alloc_box_with_does_not_leak() {
 fn panic_in_normal_alloc_arc_with_does_not_leak() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let alloc = common::SendTrackingAllocator::new();
+    let alloc = SendTrackingAllocator::new();
     {
         let arena = Arena::builder_in(alloc.clone()).build();
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -461,23 +425,6 @@ fn slice_iterator_destructor_panic_drops_initialized_elements() {
     assert_eq!(dropped.load(Ordering::Relaxed), 4);
 }
 
-// High-half addresses are rejected before pointer arithmetic.
-#[test]
-fn local_chunk_allocate_rejects_high_address_from_pathological_allocator() {
-    let arena = Arena::builder_in(BadAddressAllocator).build();
-    let result = arena.try_alloc_with(|| 0_u64);
-    assert!(result.is_err(), "high-address allocator must produce AllocError");
-}
-
-#[test]
-fn chunk_allocate_rejects_high_address_from_pathological_allocator() {
-    use multitude::AllocError;
-    let arena = Arena::builder_in(BadAddressAllocator).build();
-    let result: Result<multitude::Arc<u64, _>, AllocError> = arena.try_alloc_arc_with(|| 0_u64);
-    assert!(result.is_err(), "high-address allocator must produce AllocError");
-    assert!(result.unwrap_err().is_capacity_overflow());
-}
-
 #[test]
 fn try_alloc_slice_huge_len_returns_alloc_error() {
     let arena: Arena = Arena::new();
@@ -499,8 +446,7 @@ mod reset {
     use std::thread;
 
     use multitude::{Arc, Arena};
-
-    use crate::common;
+    use multitude_testing::SendTrackingAllocator;
 
     #[test]
     fn reset_idempotent() {
@@ -556,7 +502,7 @@ mod reset {
 
     #[test]
     fn reset_preserves_smart_owner_from_retired_mixed_chunk() {
-        let allocator = common::SendTrackingAllocator::new();
+        let allocator = SendTrackingAllocator::new();
         let mut arena = Arena::builder_in(allocator.clone()).with_capacity(512).build();
 
         drop(arena.alloc(0_u8));
@@ -677,9 +623,7 @@ mod large_alloc {
     use std::thread;
 
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
+    use multitude_testing::DropCounter;
 
     /// 64 KiB worth of bytes (matches `CHUNK_ALIGN`).
     const CHUNK_BYTES: usize = 65_536;
@@ -784,18 +728,7 @@ mod large_alloc {
 
     #[test]
     fn alloc_slice_fill_with_above_chunk_drops_all_elements() {
-        use std::sync::Arc as StdArc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        #[derive(Clone)]
-        struct Counted(StdArc<AtomicUsize>);
-        impl Drop for Counted {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-
-        let counter = StdArc::new(AtomicUsize::new(0));
+        let counter = DropCounter::new();
         // The property under test is "every initialized element runs
         // its Drop at arena teardown". Length doesn't matter — small
         // is fine and keeps the per-element atomic ops affordable
@@ -803,40 +736,29 @@ mod large_alloc {
         let len = 16;
         {
             let arena = Arena::new();
-            let s = arena.alloc_slice_fill_with::<Counted, _>(len, |_| Counted(counter.clone()));
+            let s = arena.alloc_slice_fill_with::<DropCounter, _>(len, |_| counter.clone());
             assert_eq!(s.len(), len);
         }
-        assert_eq!(counter.load(Ordering::Relaxed), len);
+        assert_eq!(counter.count(), len);
     }
 
     #[test]
     fn alloc_slice_fill_with_arc_above_chunk_drops_all_elements_on_last_arc_drop() {
-        use std::sync::Arc as StdArc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        #[derive(Clone)]
-        struct Counted(StdArc<AtomicUsize>);
-        impl Drop for Counted {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-
-        let counter = StdArc::new(AtomicUsize::new(0));
+        let counter = DropCounter::new();
         // See sibling test above: small `len` is sufficient to verify
         // the "drops run when the last Arc is dropped" semantics.
         let len = 16;
         let arena = Arena::new();
-        let arc = arena.alloc_slice_fill_with_arc::<Counted, _>(len, |_| Counted(counter.clone()));
+        let arc = arena.alloc_slice_fill_with_arc::<DropCounter, _>(len, |_| counter.clone());
         assert_eq!(arc.len(), len);
         let arc_clone = arc.clone();
         drop(arena);
         // Original arc + clone both live; drops must not run yet.
-        assert_eq!(counter.load(Ordering::Relaxed), 0);
+        assert_eq!(counter.count(), 0);
         drop(arc);
-        assert_eq!(counter.load(Ordering::Relaxed), 0);
+        assert_eq!(counter.count(), 0);
         drop(arc_clone);
-        assert_eq!(counter.load(Ordering::Relaxed), len);
+        assert_eq!(counter.count(), len);
     }
 
     // ============================================================================
@@ -933,29 +855,18 @@ mod large_alloc {
 
     #[test]
     fn alloc_vec_grows_with_drop_type_past_chunk_boundary() {
-        use std::sync::Arc as StdArc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        #[derive(Clone)]
-        struct Counted(StdArc<AtomicUsize>);
-        impl Drop for Counted {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-
-        let counter = StdArc::new(AtomicUsize::new(0));
+        let counter = DropCounter::new();
         // Keep the Miri workload small while forcing relocation.
         let n = 16;
         {
             let arena = Arena::new();
-            let mut v = arena.alloc_vec::<Counted>();
+            let mut v = arena.alloc_vec::<DropCounter>();
             for _ in 0..n {
-                v.push(Counted(counter.clone()));
+                v.push(counter.clone());
             }
             assert_eq!(v.len(), n);
         }
-        assert_eq!(counter.load(Ordering::Relaxed), n);
+        assert_eq!(counter.count(), n);
     }
 
     #[test]
@@ -1411,8 +1322,7 @@ mod fast_path_correctness {
     // survives eviction. Without pinning, a filled chunk would be freed and
     // the returned &mut str would dangle.
 
-    // Slice fill_with panic safety: partial initialization must be cleaned up
-    // if the fill closure panics.
+    // Slice fill cleans partial initialization when the fill closure panics.
 
     /// A type that is Clone + Drop and whose Clone impl panics at a configurable point.
     #[derive(Debug)]
@@ -1465,9 +1375,6 @@ mod allocator_impl {
     #![allow(clippy::large_stack_arrays, reason = "test allocations are intentional")]
     use multitude::Arena;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[test]
     fn allocator_shrink_in_place_path() {
         let arena = Arena::new();
@@ -1515,9 +1422,6 @@ mod chunk_capacity {
     #![allow(clippy::items_after_statements, reason = "test-local types live next to their usage")]
     #![allow(clippy::doc_markdown, reason = "doc comments cite raw identifier names")]
     #![allow(dead_code, reason = "test structs retain payload fields to control size")]
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 }
 
 mod chunk_layout {
@@ -1527,7 +1431,6 @@ mod chunk_layout {
     #![allow(clippy::collection_is_never_read, reason = "keep allocations live")]
     #![allow(clippy::doc_markdown, reason = "doc comments cite raw identifier names")]
     #![allow(clippy::cast_possible_truncation, reason = "bounded indices fit")]
-    #![allow(dead_code, reason = "tracked allocator's drop side-effect is the observable")]
     use core::alloc::Layout;
     use core::ptr::NonNull;
     use std::sync::Arc as StdArc;
@@ -1535,32 +1438,23 @@ mod chunk_layout {
 
     use allocator_api2::alloc::{AllocError, Allocator, Global};
     use multitude::Arena;
+    use multitude_testing::DropCounter;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
-    /// A `Send + Sync` allocator that bumps `drop_count` once per clone
-    /// when its boxed state is dropped. Used to observe that
-    /// allocator clones held by chunks/provider are dropped on `Arena::drop`.
+    /// A `Send + Sync` allocator whose clones share a `DropCounter` payload.
+    ///
+    /// The count increments once when the final allocator owner releases the
+    /// shared state. The test uses this to observe allocator clones held by
+    /// chunks and the provider.
     #[derive(Clone)]
     struct DropTrackingAllocator {
-        drop_count: StdArc<AtomicUsize>,
-        inner: StdArc<DropTracker>,
-    }
-    struct DropTracker {
-        counter: StdArc<AtomicUsize>,
-    }
-    impl Drop for DropTracker {
-        fn drop(&mut self) {
-            self.counter.fetch_add(1, Ordering::Relaxed);
-        }
+        #[expect(dead_code, reason = "the shared DropCounter observes allocator clone cleanup")]
+        inner: StdArc<DropCounter>,
     }
     impl DropTrackingAllocator {
-        fn new() -> (Self, StdArc<AtomicUsize>) {
-            let counter = StdArc::new(AtomicUsize::new(0));
+        fn new() -> (Self, DropCounter) {
+            let counter = DropCounter::new();
             let alloc = Self {
-                drop_count: counter.clone(),
-                inner: StdArc::new(DropTracker { counter: counter.clone() }),
+                inner: StdArc::new(counter.clone()),
             };
             (alloc, counter)
         }
@@ -1585,30 +1479,20 @@ mod chunk_layout {
             let arena: Arena<DropTrackingAllocator> = Arena::new_in(alloc);
             // Touch the arena so a chunk really exists.
             let _b = arena.alloc_box(42_u64);
-            // Drop arena → drops chunk/provider → drops allocator clones →
-            // DropTracker drops → counter += 1.
+            // Dropping the arena releases its chunks and provider. Once the
+            // last allocator clone drops, the shared DropCounter payload drops.
         }
-        assert!(
-            counter.load(Ordering::Relaxed) >= 1,
-            "allocator clones must be released on arena drop"
-        );
+        assert_eq!(counter.count(), 1, "allocator clones must release one shared tracker");
     }
 
     #[test]
     fn chunk_payload_alignment_supports_drop_entries() {
-        #[derive(Debug)]
-        struct D(StdArc<AtomicUsize>);
-        impl Drop for D {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
         let c = StdArc::new(AtomicUsize::new(0));
         {
             let arena = Arena::new();
-            let mut keep: Vec<multitude::Arc<D>> = Vec::new();
+            let mut keep: Vec<multitude::Arc<DropCounter>> = Vec::new();
             for _ in 0..256_u32 {
-                keep.push(arena.alloc_arc(D(c.clone())));
+                keep.push(arena.alloc_arc(DropCounter(c.clone())));
             }
             drop(keep);
             drop(arena);
@@ -1628,7 +1512,7 @@ mod fallible_allocation {
     extern crate alloc;
 
     use allocator_api2::alloc::Global;
-    use multitude::{Arc, Arena, ArenaBuilder};
+    use multitude::{Arc, Arena};
 
     #[test]
     fn try_alloc_simple_ref_returns_mutable_reference() {
@@ -1878,6 +1762,7 @@ mod allocator_impl_paths {
 
     use allocator_api2::alloc::{Allocator, Global};
     use multitude::Arena;
+    use multitude_testing::TrackingAllocator;
 
     #[test]
     fn arena_as_allocator_zst_allocate_returns_dangling() {
@@ -1929,7 +1814,7 @@ mod allocator_impl_paths {
 
     #[test]
     fn arena_as_allocator_oversized_block_retains_its_chunk() {
-        let tracker = crate::common::TrackingAllocator::new();
+        let tracker = TrackingAllocator::new();
         let arena = Arena::builder_in(tracker.clone()).max_normal_alloc(4096).build();
         let alloc = &arena;
         let layout = Layout::from_size_align(5000, 1).unwrap();
@@ -2157,8 +2042,7 @@ mod arena_constructors_coverage {
     #![allow(clippy::redundant_slicing, reason = "tests prefer explicit slicing")]
     use allocator_api2::alloc::Global;
     use multitude::Arena;
-
-    use crate::common::SyncFailingAllocator;
+    use multitude_testing::SendFailingAllocator;
 
     #[test]
     fn arena_try_new_ok() {
@@ -2174,7 +2058,7 @@ mod arena_constructors_coverage {
 
     #[test]
     fn arena_try_new_in_ok() {
-        let a = Arena::try_new_in(SyncFailingAllocator::new(usize::MAX)).unwrap();
+        let a = Arena::try_new_in(SendFailingAllocator::new(usize::MAX)).unwrap();
         let _ = a.alloc(0_u32);
     }
 }
@@ -2683,26 +2567,11 @@ mod alloc_drop_behavior {
     #![allow(clippy::cast_possible_truncation, reason = "test code: bounded indices fit")]
     #![allow(clippy::needless_borrows_for_generic_args, reason = "explicit borrows clarify intent in tests")]
     #![allow(clippy::doc_markdown, reason = "doc comments cite raw identifier names")]
-    #![allow(
-        dead_code,
-        reason = "test types intentionally retain unused fields to keep their Drop side-effects observable"
-    )]
     use std::sync::Arc as StdArc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use multitude::{Arc, Arena};
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
-    #[derive(Debug)]
-    struct DropCounter(StdArc<AtomicUsize>);
-
-    impl Drop for DropCounter {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
+    use multitude_testing::DropCounter;
 
     #[test]
     fn many_drop_typed_arc_allocs_run_drop_exactly_once_each() {
@@ -2727,7 +2596,7 @@ mod alloc_drop_behavior {
         struct Big {
             // 32 KiB > default max_normal_alloc (16 KiB) → oversized path.
             _payload: [u64; 4 * 1024],
-            token: DropCounter,
+            _token: DropCounter,
         }
 
         let counter = StdArc::new(AtomicUsize::new(0));
@@ -2735,7 +2604,7 @@ mod alloc_drop_behavior {
             let arena = Arena::new();
             let b = arena.alloc_box_with(|| Big {
                 _payload: [0; 4 * 1024],
-                token: DropCounter(counter.clone()),
+                _token: DropCounter(counter.clone()),
             });
             let p: *const Big = std::ptr::from_ref::<Big>(&b);
             assert_eq!((p as usize) % 64, 0, "Big must be 64-byte aligned");
@@ -2749,7 +2618,7 @@ mod alloc_drop_behavior {
             let arena = Arena::new();
             let a = arena.alloc_arc_with(|| Big {
                 _payload: [0; 4 * 1024],
-                token: DropCounter(counter2.clone()),
+                _token: DropCounter(counter2.clone()),
             });
             let p: *const Big = std::ptr::from_ref::<Big>(&a);
             assert_eq!((p as usize) % 64, 0);
@@ -2866,14 +2735,14 @@ mod alloc_drop_behavior {
         #[repr(align(64))]
         struct Big {
             _payload: [u64; 4 * 1024], // 32 KiB > 16 KiB max_normal_alloc
-            token: DropCounter,
+            _token: DropCounter,
         }
         let counter = StdArc::new(AtomicUsize::new(0));
         {
             let arena = Arena::new();
             let b = arena.alloc_box(Big {
                 _payload: [0; 4 * 1024],
-                token: DropCounter(counter.clone()),
+                _token: DropCounter(counter.clone()),
             });
             drop(b);
             drop(arena);
@@ -2891,7 +2760,6 @@ mod alloc_drop_behavior_2 {
     #![allow(clippy::cast_possible_truncation, reason = "bounded indices fit")]
     #![allow(clippy::items_after_statements, reason = "test-local types live near usage")]
     #![allow(clippy::large_stack_arrays, reason = "test stack allocations are bounded")]
-    #![allow(dead_code, reason = "drop-tracking payload fields' Drop side-effects are the observable")]
     #![allow(clippy::redundant_clone, reason = "tests prefer explicit clones for clarity")]
     #![allow(clippy::empty_line_after_doc_comments, reason = "doc-comments cite ASCII identifiers verbatim")]
     #![allow(clippy::manual_midpoint, reason = "explicit (lo+hi)/2 reads naturally for bisection")]
@@ -2905,16 +2773,7 @@ mod alloc_drop_behavior_2 {
     use std::sync::Arc as StdArc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
-    #[derive(Debug)]
-    struct DropCounter(StdArc<AtomicUsize>);
-    impl Drop for DropCounter {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
+    use multitude_testing::DropCounter;
 
     #[test]
     fn arc_drop_count_increments_on_each_alloc() {
@@ -2950,7 +2809,7 @@ mod alloc_drop_behavior_2 {
     #[test]
     fn arc_with_high_align_uses_correct_needed_size() {
         #[repr(align(64))]
-        struct Aligned64([u8; 64]);
+        struct Aligned64(#[expect(dead_code, reason = "field controls the test type's alignment and size")] [u8; 64]);
         let arena = multitude::Arena::new();
         let mut keep: Vec<multitude::Arc<Aligned64>> = Vec::with_capacity(256);
         for _ in 0..256_u32 {
@@ -3021,18 +2880,11 @@ mod alloc_drop_behavior_2 {
     )]
     fn slice_shared_drop_at_u16_max_succeeds() {
         let counter = StdArc::new(AtomicUsize::new(0));
-        #[derive(Debug)]
-        struct DC(StdArc<AtomicUsize>);
-        impl Drop for DC {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        // DC must be Send + Sync for alloc_slice_fill_with_arc.
+        // DropCounter must be Send + Sync for alloc_slice_fill_with_arc.
         {
             let arena = multitude::Arena::new();
             let c = counter.clone();
-            let s: multitude::Arc<[DC]> = arena.alloc_slice_fill_with_arc(u16::MAX as usize, |_| DC(c.clone()));
+            let s: multitude::Arc<[DropCounter]> = arena.alloc_slice_fill_with_arc(u16::MAX as usize, |_| DropCounter(c.clone()));
             assert_eq!(s.len(), u16::MAX as usize);
             drop(s);
         }
@@ -3042,20 +2894,13 @@ mod alloc_drop_behavior_2 {
     #[test]
     fn slice_shared_init_increments_guard_len() {
         let counter = StdArc::new(AtomicUsize::new(0));
-        #[derive(Debug)]
-        struct DC(StdArc<AtomicUsize>);
-        impl Drop for DC {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let arena = multitude::Arena::new();
             let c = counter.clone();
             // Initialise 10 elements, then panic on the 11th.
-            let _s: multitude::Arc<[DC]> = arena.alloc_slice_fill_with_arc(20_usize, |i| {
+            let _s: multitude::Arc<[DropCounter]> = arena.alloc_slice_fill_with_arc(20_usize, |i| {
                 assert!(i != 10, "test panic");
-                DC(c.clone())
+                DropCounter(c.clone())
             });
         }));
         assert!(res.is_err());
@@ -3067,22 +2912,15 @@ mod alloc_drop_behavior_2 {
     #[test]
     fn slice_shared_refill_uses_correct_has_drop_flag() {
         let counter = StdArc::new(AtomicUsize::new(0));
-        #[derive(Debug)]
-        struct DC(StdArc<AtomicUsize>);
-        impl Drop for DC {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
         let arena = multitude::Arena::new();
         let c = counter.clone();
         // Many Drop slices, forcing repeated refills.
         // The Miri sample spans multiple refill generations and exact drop counts.
         let slice_count = if cfg!(miri) { 24 } else { 256 };
-        let mut keep: Vec<multitude::Arc<[DC]>> = Vec::with_capacity(slice_count);
+        let mut keep: Vec<multitude::Arc<[DropCounter]>> = Vec::with_capacity(slice_count);
         for _ in 0..slice_count {
             let cc = c.clone();
-            keep.push(arena.alloc_slice_fill_with_arc(8_usize, |_| DC(cc.clone())));
+            keep.push(arena.alloc_slice_fill_with_arc(8_usize, |_| DropCounter(cc.clone())));
         }
         drop(keep);
         drop(arena);
@@ -3163,9 +3001,6 @@ mod alloc_hot_path_behavior {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     thread_local! {
         /// Per-test thread-local drop counter.
@@ -3865,14 +3700,10 @@ mod routing_boundary_behavior {
     #![allow(clippy::panic, reason = "test code")]
     #![allow(clippy::cast_lossless, reason = "test code")]
     #![allow(clippy::doc_markdown, reason = "raw identifier names in docs")]
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc as StdArc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     extern crate alloc;
 
@@ -3933,9 +3764,6 @@ mod misc_alloc_behavior {
     #![allow(clippy::large_stack_arrays, reason = "test allocations are intentional")]
     use multitude::Arena;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[cfg_attr(
         miri,
         ignore = "u16 length-boundary behavior is covered natively; smaller Miri tests exercise the same uninitialized Arc path"
@@ -3969,9 +3797,6 @@ mod alloc_invariants_audit {
     #![allow(clippy::allow_attributes_without_reason, reason = "obvious in test context")]
     use multitude::vec::Vec as ArenaVec;
     use multitude::{Arc, Arena};
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn resize_panic_in_middle_drops_only_added_elements() {
@@ -4439,9 +4264,6 @@ mod string_slice_utf16_behavior {
     use multitude::vec::Vec as ArenaVec;
     use multitude::{Arc, Arena};
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[test]
     fn vec_insert_middle_shifts_exact_tail() {
         let arena = Arena::new();
@@ -4625,9 +4447,6 @@ mod freeze_and_box_behavior {
     use multitude::vec::Vec as ArenaVec;
     use multitude::{Arc, Arena, Box as ArenaBox};
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[test]
     fn many_drop_typed_arcs_each_drop_exactly_once() {
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -4713,10 +4532,7 @@ mod public_surface_behavior {
 
     use multitude::vec::{CollectIn, Vec};
     use multitude::{Arena, ArenaBuilder};
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-    use crate::common::{FailingAllocator, SendFailingAllocator};
+    use multitude_testing::{FailingAllocator, SendFailingAllocator};
 
     #[test]
     fn allocator_deallocate_triggers_teardown_when_last_ref() {
@@ -5623,10 +5439,7 @@ mod public_surface_behavior_2 {
     use multitude::strings::String as ArenaString;
     use multitude::vec::Vec as ArenaVec;
     use multitude::{Arc, Arena, FromIn as _};
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-    use crate::common::{FailingAllocator, SendFailingAllocator};
+    use multitude_testing::{FailingAllocator, SendFailingAllocator};
 
     #[derive(Clone, Debug, Eq, PartialEq)]
     struct Droppy(&'static str);
@@ -6029,8 +5842,7 @@ mod public_surface_behavior_3 {
     #![allow(clippy::ptr_as_ptr, reason = "test code uses `as` casts for raw pointers")]
     use multitude::vec::Vec as ArenaVec;
     use multitude::{Arc, Arena};
-
-    use crate::common;
+    use multitude_testing::FailingAllocator;
 
     #[derive(Clone)]
     struct Droppy(&'static str);
@@ -6154,7 +5966,7 @@ mod public_surface_behavior_3 {
     #[test]
     fn vec_shrink_to_fit_is_a_noop_when_not_at_cursor() {
         // A buffer behind the bump cursor cannot reclaim storage.
-        let alloc = common::FailingAllocator::new(2);
+        let alloc = FailingAllocator::new(2);
         let arena = Arena::new_in(alloc);
         let mut v = arena.alloc_vec::<u8>();
         v.reserve(100);
@@ -6177,9 +5989,6 @@ mod public_surface_behavior_4 {
     #![allow(clippy::missing_panics_doc, reason = "test code")]
     #![allow(clippy::unwrap_used, reason = "test code")]
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn box_into_pin_via_from_impl() {

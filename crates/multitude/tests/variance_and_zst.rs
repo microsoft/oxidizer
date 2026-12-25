@@ -9,8 +9,6 @@
     single_use_lifetimes,
     reason = "variance assertions require two lifetimes even though 'b appears only once"
 )]
-#![allow(dead_code, reason = "variance assertion functions are never called at runtime")]
-
 use std::thread;
 
 use multitude::{Arc, Arena, Box, Rc};
