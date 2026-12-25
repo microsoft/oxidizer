@@ -21,6 +21,7 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_g
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
     "bytes::bytes::Bytes",
+    "http::extensions::Extensions",
     "http::method::Method",
     "http::header::map::HeaderMap",
     "http::header::name::HeaderName",
@@ -125,6 +126,7 @@ quote = { workspace = true }
 routerama_build = { path = "../routerama_build", features = ["codegen"] }
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std", "raw_value"] }
+static_assertions = { workspace = true }
 syn = { workspace = true, features = ["full", "parsing"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
 tower-service = { workspace = true }

@@ -747,7 +747,7 @@ mod tests {
         }
         let definitions = ServiceDefinition::from_fds(&descriptor_set, &opts()).unwrap();
         assert_eq!(definitions.len(), 1);
-        let output = crate::build::service_definition::generate_transcoder(&definitions);
+        let output = crate::build::service_definition::generate_transcoder(&definitions, false);
         let compact: String = output.to_string().split_whitespace().collect();
         assert!(compact.contains("TranscodeResponse::Unary(matchresult"), "{compact}");
         assert_eq!(compact.matches("TranscodeResponse::Streaming(").count(), 1, "{compact}");

@@ -295,9 +295,13 @@ fn transcode_response_into_http(response: TranscodeResponse) -> Response<RestBod
 /// Serves any generated [`Transcode`] directly: it
 /// does the [`Uri`]→`target` / [`Method`]→`&str` / `body`→`&[u8]` conversion for
 /// you, so a raw handler (a `hyper` `service_fn`, one arm of an ad-hoc router)
-/// need not write the wiring closure by hand. Its closure-taking sibling is
-/// [`serve_http_fn`]. A body that fails to read yields `400 Bad Request`. This
-/// helper enforces [`DEFAULT_MAX_BODY_BYTES`] incrementally; use
+/// need not write the wiring closure by hand. Incoming request extensions are
+/// forwarded to [`Transcode::transcode_with_extensions`] (whose default
+/// implementation discards them and delegates to [`Transcode::transcode`]). Its
+/// closure-taking sibling [`serve_http_fn`] passes only the method, target,
+/// headers, and body to its callback and does not expose request extensions. A
+/// body that fails to read yields `400 Bad Request`. This helper enforces
+/// [`DEFAULT_MAX_BODY_BYTES`] incrementally; use
 /// [`serve_http_with_max_body_bytes`] for an explicit override.
 ///
 /// The response body is a [`RestBody`] (an [`http_body::Body`]), so the result
@@ -364,7 +368,7 @@ where
     };
     let target = target_of(&parts.uri);
     let response = transcoder
-        .transcode(parts.method.as_str(), target, parts.headers, bytes.as_ref())
+        .transcode_with_extensions(parts.method.as_str(), target, parts.headers, parts.extensions, bytes.as_ref())
         .await;
     transcode_response_into_http(response)
 }
@@ -373,13 +377,15 @@ where
 /// [`Transcode`] implementation over a web stack.
 ///
 /// Wrap a generated `Transcoder` (or any [`Transcode`])
-/// with [`RestService::new`] and mount it: the service reads each request's body
-/// and headers, does the [`Uri`]→`target` / [`Method`]→`&str` / `body`→`&[u8]`
-/// conversion, calls [`transcode`](crate::transcoding::Transcode::transcode), and
-/// returns an [`http::Response`] with a [`RestBody`]. It handles both unary and
-/// server-streaming RPCs — a unary reply is buffered, a server-streaming reply is
-/// forwarded frame by frame. It implements both [`tower_service::Service`]
-/// (feature `tower`) and [`layered::Service`] (feature `layered`).
+/// with [`RestService::new`] and mount it: the service reads each request's body,
+/// headers, and extensions, does the [`Uri`]→`target` / [`Method`]→`&str` /
+/// `body`→`&[u8]` conversion, calls
+/// [`transcode_with_extensions`](crate::transcoding::Transcode::transcode_with_extensions)
+/// to forward request extensions, and returns an [`http::Response`] with a
+/// [`RestBody`]. It handles both unary and server-streaming RPCs — a unary reply
+/// is buffered, a server-streaming reply is forwarded frame by frame. It
+/// implements both [`tower_service::Service`] (feature `tower`) and
+/// [`layered::Service`] (feature `layered`).
 ///
 /// A shared transcoder works too: [`Arc<T>`](std::sync::Arc) implements
 /// [`Transcode`], so `RestService::new(Arc::new(transcoder))`

@@ -112,6 +112,14 @@ impl Generator {
     /// Renders all collected services, returning the top-level `Transcoder`
     /// code and one [`GeneratedOutput`] per service.
     ///
+    /// When tonic bridge generation is enabled via
+    /// [`GeneratorBuilder::emit_tonic_bridge`] and at least one service is
+    /// present, the top-level stream includes `Transcoder::from_tonic` and its
+    /// builder. Callers assembling the returned streams manually must include
+    /// each [`GeneratedOutput::tonic_bridge`] alongside its service trait, or
+    /// disable tonic output with `emit_tonic_bridge(false)` for REST-only
+    /// builds.
+    ///
     /// # Errors
     ///
     /// Returns an error if two REST operations in a service conflict in the
@@ -138,7 +146,7 @@ impl Generator {
                 Ok(output)
             })
             .collect::<std::io::Result<Vec<_>>>()?;
-        let transcoder = generate_transcoder(&self.services);
+        let transcoder = generate_transcoder(&self.services, options.emit_tonic);
         Ok((transcoder, outputs))
     }
 

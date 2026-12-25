@@ -238,7 +238,7 @@ impl ServiceDefinition {
         } else {
             quote! {}
         };
-        let transcoder = generate_transcoder(std::slice::from_ref(self));
+        let transcoder = generate_transcoder(std::slice::from_ref(self), options.emit_tonic);
         quote! {
             #trait_code
             #bridge
@@ -289,6 +289,7 @@ impl ServiceDefinition {
                         let mut __request = ::tonic::Request::new(request);
                         *__request.metadata_mut() =
                             ::tonic::metadata::MetadataMap::from_headers(cx.take_request_headers());
+                        *__request.extensions_mut() = cx.take_request_extensions();
                         (self.guard)(__request.metadata()).map_err(|status| {
                             cx.merge_response_headers(status.metadata().clone().into_headers());
                             Self::#convert_status(status)
@@ -320,6 +321,7 @@ impl ServiceDefinition {
                     let mut __request = ::tonic::Request::new(request);
                     *__request.metadata_mut() =
                         ::tonic::metadata::MetadataMap::from_headers(cx.take_request_headers());
+                    *__request.extensions_mut() = cx.take_request_extensions();
                     (self.guard)(__request.metadata()).map_err(|status| {
                         cx.merge_response_headers(status.metadata().clone().into_headers());
                         Self::#convert_status(status)
@@ -339,8 +341,9 @@ impl ServiceDefinition {
             }
         });
 
-        let bridge = ident(&format!("{}RestBridge", self.trait_name));
-        let bridge_module = ident(&format!("__rest_over_grpc_bridge_{}", self.trait_name));
+        let (bridge_module_name, bridge_struct_name) = bridge_names(&self.trait_name);
+        let bridge = ident(&bridge_struct_name);
+        let bridge_module = ident(&bridge_module_name);
         let doc = format!(
             " Adapts `tonic`'s `{0}` server trait to REST. Tonic transport interceptors\n are not invoked: construct with `with_guard` or deliberately acknowledge external\n authorization with `externally_authenticated`. Route matching and bounded request\n decoding happen before the guard, so malformed requests can return `400` without\n invoking it.",
             self.trait_name
@@ -536,7 +539,7 @@ impl ServiceDefinition {
 }
 
 /// Renders the top-level `Transcoder` across all services.
-pub(crate) fn generate_transcoder(services: &[ServiceDefinition]) -> TokenStream {
+pub(crate) fn generate_transcoder(services: &[ServiceDefinition], emit_tonic: bool) -> TokenStream {
     let send_bound = ServiceDefinition::send_bound();
 
     let generics: Vec<Ident> = (0..services.len()).map(|i| ident(&format!("T{i}"))).collect();
@@ -583,6 +586,11 @@ pub(crate) fn generate_transcoder(services: &[ServiceDefinition]) -> TokenStream
         quote! { where #(#bounds,)* }
     };
     let transcode_impl = transcoder_transcode_impl(&try_transcode_method, &generic_params, &where_clause);
+    let tonic_builder = if emit_tonic {
+        transcoder_tonic_builder(services)
+    } else {
+        quote! {}
+    };
 
     quote! {
         #resolve
@@ -621,12 +629,246 @@ pub(crate) fn generate_transcoder(services: &[ServiceDefinition]) -> TokenStream
         }
 
         #transcode_impl
+        #tonic_builder
     }
 }
 
+/// Emits `Transcoder::from_tonic(...)`, the unarmed `TonicTranscoderBuilder`
+/// struct, and its [`TranscodeBuilder`] impl when `tonic` bridge emission is
+/// enabled.
+///
+/// For a single service, `from_tonic` accepts `H0` directly; for multiple
+/// services, it accepts the tuple `(H0, H1, ...)`. `TonicTranscoderBuilder`
+/// intentionally does not implement [`Transcode`], forcing callers to choose
+/// either `.with_guard(...)` or `.externally_authenticated()`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "emits the cohesive unarmed builder struct, from_tonic entry point, inherent methods, and TranscodeBuilder impl"
+)]
+fn transcoder_tonic_builder(services: &[ServiceDefinition]) -> TokenStream {
+    if services.is_empty() {
+        return quote! {};
+    }
+
+    let handler_generics: Vec<Ident> = (0..services.len()).map(|i| ident(&format!("H{i}"))).collect();
+    let handler_fields: Vec<Ident> = (0..services.len()).map(|i| ident(&format!("h{i}"))).collect();
+
+    let mut ext_auth_bridge_types = Vec::with_capacity(services.len());
+    let mut guarded_bridge_types = Vec::with_capacity(services.len());
+    let mut bounds = Vec::with_capacity(services.len());
+    let mut ext_auth_ctor_args = Vec::with_capacity(services.len());
+    let mut guarded_ctor_args = Vec::with_capacity(services.len());
+
+    let last = services.len() - 1;
+    for (i, svc) in services.iter().enumerate() {
+        let h_ty = &handler_generics[i];
+        let h_field = &handler_fields[i];
+        let (bridge_module_name, bridge_struct_name) = bridge_names(&svc.trait_name);
+        let bridge_path = qualified_type_path(&format!("{bridge_module_name}::{bridge_struct_name}"), &svc.module);
+        let tonic_trait_name = prost_type_identifier(&svc.trait_name);
+        let tonic_module = tonic_snake_case(&tonic_trait_name);
+        let tonic_trait = qualified_type_path(&format!("{tonic_module}_server::{tonic_trait_name}"), &svc.module);
+
+        ext_auth_bridge_types.push(quote! {
+            #bridge_path<
+                #h_ty,
+                fn(&::tonic::metadata::MetadataMap) -> ::core::result::Result<(), ::tonic::Status>,
+            >
+        });
+        guarded_bridge_types.push(quote! { #bridge_path<#h_ty, G> });
+        bounds.push(quote! { #h_ty: #tonic_trait });
+        ext_auth_ctor_args.push(quote! { #bridge_path::externally_authenticated(self.#h_field) });
+        let guard_expr = if i < last {
+            quote! { ::core::clone::Clone::clone(&guard) }
+        } else {
+            quote! { guard }
+        };
+        guarded_ctor_args.push(quote! { #bridge_path::with_guard(self.#h_field, #guard_expr) });
+    }
+
+    let (handlers_ty, handlers_pat) = if services.len() == 1 {
+        let h_ty = &handler_generics[0];
+        let h_field = &handler_fields[0];
+        (quote! { #h_ty }, quote! { #h_field })
+    } else {
+        (quote! { (#(#handler_generics,)*) }, quote! { (#(#handler_fields,)*) })
+    };
+
+    let guard_clone_bound = if services.len() > 1 {
+        quote! { + ::core::clone::Clone }
+    } else {
+        quote! {}
+    };
+
+    let from_tonic_doc_lines: Vec<String> = if services.len() == 1 {
+        vec![
+            format!(
+                " Starts building a [`Transcoder`] around a `tonic` `{}` service implementation.",
+                services[0].trait_name
+            ),
+            String::new(),
+            format!(" Pass the handler for `{}` directly.", services[0].trait_name),
+            String::new(),
+            " Call [`TonicTranscoderBuilder::with_guard`] or".to_owned(),
+            " [`TonicTranscoderBuilder::externally_authenticated`] (or pass".to_owned(),
+            " the returned builder to a [`TranscodeBuilder`](::rest_over_grpc::transcoding::TranscodeBuilder)".to_owned(),
+            " consumer) to arm the transcoder.".to_owned(),
+        ]
+    } else {
+        let mut lines = vec![
+            " Starts building a [`Transcoder`] around `tonic` service implementations.".to_owned(),
+            String::new(),
+            " Pass a tuple of handlers in the same service order as [`Transcoder::new`]:".to_owned(),
+            String::new(),
+        ];
+        for (i, svc) in services.iter().enumerate() {
+            lines.push(format!(" - `{i}`: `{}`", svc.trait_name));
+        }
+        lines.extend([
+            String::new(),
+            " Call [`TonicTranscoderBuilder::with_guard`] or".to_owned(),
+            " [`TonicTranscoderBuilder::externally_authenticated`] (or pass".to_owned(),
+            " the returned builder to a [`TranscodeBuilder`](::rest_over_grpc::transcoding::TranscodeBuilder)".to_owned(),
+            " consumer) to arm the transcoder.".to_owned(),
+        ]);
+        lines
+    };
+
+    let with_guard_ownership_doc_lines: Vec<&str> = if services.len() == 1 {
+        vec![" Moves `guard` directly into the generated service bridge."]
+    } else {
+        vec![
+            " Each generated service bridge owns a guard: `guard` is cloned for",
+            " all but the last bridge and moved into the last, so `G` must",
+            " implement [`Clone`](::core::clone::Clone). Whether bridges share",
+            " underlying state depends on `G`'s `Clone` implementation.",
+        ]
+    };
+
+    quote! {
+        /// Unarmed builder returned by [`Transcoder::from_tonic`].
+        ///
+        /// Does not implement [`Transcode`](::rest_over_grpc::transcoding::Transcode)
+        /// until armed with [`with_guard`](Self::with_guard) or
+        /// [`externally_authenticated`](Self::externally_authenticated) (or via
+        /// [`TranscodeBuilder`](::rest_over_grpc::transcoding::TranscodeBuilder)).
+        #[derive(Clone)]
+        #[allow(
+            clippy::all,
+            clippy::pedantic,
+            clippy::nursery,
+            clippy::restriction,
+            dead_code,
+            unused,
+            missing_debug_implementations,
+            reason = "code generated by rest_over_grpc::build"
+        )]
+        pub struct TonicTranscoderBuilder<#(#handler_generics),*> {
+            #(#handler_fields: #handler_generics,)*
+        }
+
+        #[allow(
+            clippy::all,
+            clippy::pedantic,
+            clippy::nursery,
+            clippy::restriction,
+            dead_code,
+            unused,
+            reason = "code generated by rest_over_grpc::build"
+        )]
+        impl<#(#handler_generics),*> Transcoder<#(#ext_auth_bridge_types),*>
+        where
+            #(#bounds,)*
+        {
+            #(#[doc = #from_tonic_doc_lines])*
+            #[must_use]
+            pub fn from_tonic(#handlers_pat: #handlers_ty) -> TonicTranscoderBuilder<#(#handler_generics),*> {
+                TonicTranscoderBuilder { #(#handler_fields),* }
+            }
+        }
+
+        #[allow(
+            clippy::all,
+            clippy::pedantic,
+            clippy::nursery,
+            clippy::restriction,
+            dead_code,
+            unused,
+            reason = "code generated by rest_over_grpc::build"
+        )]
+        impl<#(#handler_generics),*> TonicTranscoderBuilder<#(#handler_generics),*>
+        where
+            #(#bounds,)*
+        {
+            /// Arms this builder with an explicit REST authorization guard that
+            /// checks request metadata before invoking any `tonic` handler.
+            ///
+            #(#[doc = #with_guard_ownership_doc_lines])*
+            #[must_use]
+            pub fn with_guard<G>(self, guard: G) -> Transcoder<#(#guarded_bridge_types),*>
+            where
+                G: ::core::ops::Fn(&::tonic::metadata::MetadataMap) -> ::core::result::Result<(), ::tonic::Status>
+                    #guard_clone_bound
+                    + ::core::marker::Send
+                    + ::core::marker::Sync,
+            {
+                Transcoder::new(#(#guarded_ctor_args),*)
+            }
+
+            /// Arms this builder by acknowledging that authorization is
+            /// enforced externally before requests reach the transcoder.
+            ///
+            /// Tonic transport interceptors do not run on REST calls. Only call
+            /// this when an upstream REST layer enforces equivalent
+            /// authentication and authorization before requests reach the
+            /// transcoder. See
+            /// [`TranscodeBuilder::externally_authenticated`](::rest_over_grpc::transcoding::TranscodeBuilder::externally_authenticated).
+            #[must_use]
+            pub fn externally_authenticated(self) -> Transcoder<#(#ext_auth_bridge_types),*> {
+                Transcoder::new(#(#ext_auth_ctor_args),*)
+            }
+        }
+
+        #[allow(
+            clippy::all,
+            clippy::pedantic,
+            clippy::nursery,
+            clippy::restriction,
+            dead_code,
+            unused,
+            reason = "code generated by rest_over_grpc::build"
+        )]
+        impl<#(#handler_generics),*> ::rest_over_grpc::transcoding::TranscodeBuilder
+            for TonicTranscoderBuilder<#(#handler_generics),*>
+        where
+            #(#bounds,)*
+        {
+            type Output = Transcoder<#(#ext_auth_bridge_types),*>;
+
+            fn externally_authenticated(self) -> Self::Output {
+                Self::externally_authenticated(self)
+            }
+        }
+    }
+}
+
+/// Returns the generated `(module_name, struct_name)` pair for a service's
+/// tonic REST bridge so the declaration and `from_tonic` builder share one
+/// naming rule.
+fn bridge_names(trait_name: &str) -> (String, String) {
+    (format!("__rest_over_grpc_bridge_{trait_name}"), format!("{trait_name}RestBridge"))
+}
+
 /// The generated `Transcoder`'s
-/// [`Transcode`](::rest_over_grpc::transcoding::Transcode) impl (`try_transcode`,
-/// with `transcode` defaulted).
+/// [`Transcode`](::rest_over_grpc::transcoding::Transcode) impl
+/// (`try_transcode`, `try_transcode_with_extensions`, and
+/// `transcode_with_extensions`, with legacy `transcode` defaulted).
+///
+/// `transcode_with_extensions` is overridden explicitly because the trait's
+/// default implementation discards extensions and delegates to `transcode` to
+/// preserve custom legacy overrides, whereas the HTTP adapter calls
+/// `transcode_with_extensions` and needs generated transcoders to forward the
+/// extension map to `try_transcode_with_extensions`.
 fn transcoder_transcode_impl(try_transcode_method: &TokenStream, generic_params: &TokenStream, where_clause: &TokenStream) -> TokenStream {
     quote! {
         #[allow(
@@ -644,13 +886,15 @@ fn transcoder_transcode_impl(try_transcode_method: &TokenStream, generic_params:
     }
 }
 
-/// The `try_transcode` method body for the generated `Transcoder`'s
+/// The `try_transcode`, `try_transcode_with_extensions`, and
+/// `transcode_with_extensions` method bodies for the generated `Transcoder`'s
 /// [`Transcode`](::rest_over_grpc::transcoding::Transcode) impl. It calls the
 /// module-level `resolve` router emitted alongside it and yields a
 /// [`TranscodeResponse`](::rest_over_grpc::transcoding::TranscodeResponse) so a
 /// single transcode call serves both unary and server-streaming RPCs.
 /// `transcode` is a default trait method.
 fn transcoder_try_transcode_method(arms: &[TokenStream], send_bound: &TokenStream) -> TokenStream {
+    let transcode_with_extensions_method = transcoder_transcode_with_extensions_method(send_bound);
     quote! {
         /// Transcodes an HTTP request to the matching service, returning
         /// [`None`](::core::option::Option::None) if no route matches the method
@@ -676,6 +920,32 @@ fn transcoder_try_transcode_method(arms: &[TokenStream], send_bound: &TokenStrea
             headers: ::rest_over_grpc::codegen_helpers::HeaderMap,
             body: &[u8],
         ) -> impl ::core::future::Future<Output = ::core::option::Option<::rest_over_grpc::transcoding::TranscodeResponse>> #send_bound {
+            self.try_transcode_with_extensions(
+                method,
+                target,
+                headers,
+                ::rest_over_grpc::codegen_helpers::Extensions::new(),
+                body,
+            )
+        }
+
+        #[allow(
+            clippy::all,
+            clippy::pedantic,
+            clippy::nursery,
+            clippy::restriction,
+            dead_code,
+            unused,
+            reason = "code generated by rest_over_grpc::build"
+        )]
+        fn try_transcode_with_extensions(
+            &self,
+            method: &str,
+            target: &str,
+            headers: ::rest_over_grpc::codegen_helpers::HeaderMap,
+            extensions: ::rest_over_grpc::codegen_helpers::Extensions,
+            body: &[u8],
+        ) -> impl ::core::future::Future<Output = ::core::option::Option<::rest_over_grpc::transcoding::TranscodeResponse>> #send_bound {
             async move {
                 let (path, query) = ::rest_over_grpc::codegen_helpers::split_query(target);
 
@@ -698,7 +968,7 @@ fn transcoder_try_transcode_method(arms: &[TokenStream], send_bound: &TokenStrea
                     }
                 };
 
-                let mut cx = ::rest_over_grpc::handling::Context::new(headers);
+                let mut cx = ::rest_over_grpc::handling::Context::new(headers).with_request_extensions(extensions);
 
                 let mut response: ::rest_over_grpc::transcoding::TranscodeResponse = match matched {
                     #(#arms)*
@@ -716,6 +986,42 @@ fn transcoder_try_transcode_method(arms: &[TokenStream], send_bound: &TokenStrea
                     }
                 }
                 ::core::option::Option::Some(response)
+            }
+        }
+
+        #transcode_with_extensions_method
+    }
+}
+
+/// The `transcode_with_extensions` method body for the generated `Transcoder`'s
+/// [`Transcode`](::rest_over_grpc::transcoding::Transcode) impl.
+fn transcoder_transcode_with_extensions_method(send_bound: &TokenStream) -> TokenStream {
+    quote! {
+        #[allow(
+            clippy::all,
+            clippy::pedantic,
+            clippy::nursery,
+            clippy::restriction,
+            dead_code,
+            unused,
+            reason = "code generated by rest_over_grpc::build"
+        )]
+        fn transcode_with_extensions(
+            &self,
+            method: &str,
+            target: &str,
+            headers: ::rest_over_grpc::codegen_helpers::HeaderMap,
+            extensions: ::rest_over_grpc::codegen_helpers::Extensions,
+            body: &[u8],
+        ) -> impl ::core::future::Future<Output = ::rest_over_grpc::transcoding::TranscodeResponse> #send_bound {
+            async move {
+                self.try_transcode_with_extensions(method, target, headers, extensions, body)
+                    .await
+                    .unwrap_or_else(|| {
+                        ::rest_over_grpc::transcoding::TranscodeResponse::Unary(
+                            ::rest_over_grpc::transcoding::HttpResponse::not_found(),
+                        )
+                    })
             }
         }
     }
@@ -1267,7 +1573,7 @@ mod tests {
             response_body_default: None,
         };
         assert_eq!(variant_pattern(&variant).to_string(), "Route :: Fetch");
-        let output = generate_transcoder(&[]);
+        let output = generate_transcoder(&[], true);
         let file = syn::parse2::<syn::File>(output).unwrap();
         let mut implementations = 0;
         for item in file.items {
@@ -1369,7 +1675,7 @@ mod tests {
 
     #[test]
     fn a_service_less_transcoder_omits_generics_and_where_clause() {
-        let tokens = generate_transcoder(&[]);
+        let tokens = generate_transcoder(&[], true);
         let file: syn::File = syn::parse2(tokens).expect("service-less transcoder is valid Rust");
         let pretty = prettyplease::unparse(&file);
         assert!(pretty.contains("struct Transcoder"), "{pretty}");
@@ -1736,6 +2042,500 @@ mod tests {
         assert!(pretty.contains("merge_response_headers"));
         assert!(pretty.contains("rest_over_grpc::handling::Status::new"));
         assert!(pretty.contains("Code::from_i32"));
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "asserts exact pretty-printed generated code for unary and streaming tonic bridge handlers"
+    )]
+    fn tonic_bridge_forwards_request_extensions_in_unary_and_streaming_handlers() {
+        let mut library = ServiceDefinition::new("Library", None);
+        library.add_method(
+            rule("GetShelf", HttpMethod::GET, "/v1/shelves/{shelf}"),
+            "crate::pb::GetShelfRequest",
+            "crate::pb::Shelf",
+            None,
+        );
+        library.add_server_streaming_method(
+            rule("StreamShelves", HttpMethod::GET, "/v1/shelves:stream"),
+            "crate::pb::ListShelvesRequest",
+            "crate::pb::Shelf",
+            None,
+        );
+
+        let file: syn::File = syn::parse2(library.tonic_bridge()).unwrap();
+        let bridge_mod = file
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Mod(m) if m.ident == "__rest_over_grpc_bridge_Library" => Some(m),
+                _ => None,
+            })
+            .unwrap();
+        let trait_impl = bridge_mod
+            .content
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Impl(imp) if imp.trait_.as_ref().is_some_and(|(path, _)| path.is_ident("Library")) => Some(imp.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let impl_file: syn::File = syn::parse2(quote! { #trait_impl }).unwrap();
+        let actual = prettyplease::unparse(&impl_file);
+        let expected = r#"#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::restriction,
+    dead_code,
+    unused,
+    reason = "code generated by rest_over_grpc::build"
+)]
+impl<T, G> Library for LibraryRestBridge<T, G>
+where
+    T: super::library_server::Library,
+    G: ::core::ops::Fn(
+            &::tonic::metadata::MetadataMap,
+        ) -> ::core::result::Result<(), ::tonic::Status> + ::core::marker::Send
+        + ::core::marker::Sync,
+{
+    async fn get_shelf(
+        &self,
+        request: crate::pb::GetShelfRequest,
+        cx: &mut ::rest_over_grpc::handling::Context,
+    ) -> ::core::result::Result<crate::pb::Shelf, ::rest_over_grpc::handling::Status> {
+        let mut __request = ::tonic::Request::new(request);
+        *__request.metadata_mut() = ::tonic::metadata::MetadataMap::from_headers(
+            cx.take_request_headers(),
+        );
+        *__request.extensions_mut() = cx.take_request_extensions();
+        (self.guard)(__request.metadata())
+            .map_err(|status| {
+                cx.merge_response_headers(status.metadata().clone().into_headers());
+                Self::__rest_over_grpc_library_convert_status(status)
+            })?;
+        match <T as super::library_server::Library>::get_shelf(&self.service, __request)
+            .await
+        {
+            ::core::result::Result::Ok(response) => {
+                let (__metadata, __message, _) = response.into_parts();
+                cx.merge_response_headers(__metadata.into_headers());
+                ::core::result::Result::Ok(__message)
+            }
+            ::core::result::Result::Err(status) => {
+                cx.merge_response_headers(status.metadata().clone().into_headers());
+                ::core::result::Result::Err(
+                    Self::__rest_over_grpc_library_convert_status(status),
+                )
+            }
+        }
+    }
+    async fn stream_shelves(
+        &self,
+        request: crate::pb::ListShelvesRequest,
+        cx: &mut ::rest_over_grpc::handling::Context,
+    ) -> ::core::result::Result<
+        ::rest_over_grpc::handling::ResponseStream<crate::pb::Shelf>,
+        ::rest_over_grpc::handling::Status,
+    > {
+        let mut __request = ::tonic::Request::new(request);
+        *__request.metadata_mut() = ::tonic::metadata::MetadataMap::from_headers(
+            cx.take_request_headers(),
+        );
+        *__request.extensions_mut() = cx.take_request_extensions();
+        (self.guard)(__request.metadata())
+            .map_err(|status| {
+                cx.merge_response_headers(status.metadata().clone().into_headers());
+                Self::__rest_over_grpc_library_convert_status(status)
+            })?;
+        let (__metadata, __stream, _) = <T as super::library_server::Library>::stream_shelves(
+                &self.service,
+                __request,
+            )
+            .await
+            .map_err(|status| {
+                cx.merge_response_headers(status.metadata().clone().into_headers());
+                Self::__rest_over_grpc_library_convert_status(status)
+            })?
+            .into_parts();
+        cx.merge_response_headers(__metadata.into_headers());
+        ::core::result::Result::Ok(
+            ::std::boxed::Box::pin(
+                ::rest_over_grpc::codegen_helpers::map_stream_status(
+                    __stream,
+                    Self::__rest_over_grpc_library_convert_stream_status
+                        as fn(::tonic::Status) -> ::rest_over_grpc::handling::Status,
+                ),
+            ),
+        )
+    }
+}
+"#;
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "asserts exact pretty-printed generated code for single- and multi-service builders"
+    )]
+    fn transcoder_tonic_builder_emits_exact_single_and_multi_service_builders() {
+        let mut library = ServiceDefinition::new("Library", None);
+        library.add_method(
+            rule("GetShelf", HttpMethod::GET, "/v1/shelves/{shelf}"),
+            "crate::pb::GetShelfRequest",
+            "crate::pb::Shelf",
+            None,
+        );
+        let mut books = ServiceDefinition::new("Books", None);
+        books.add_method(
+            rule("GetBook", HttpMethod::GET, "/v1/books/{book}"),
+            "crate::pb::GetBookRequest",
+            "crate::pb::Book",
+            None,
+        );
+
+        assert!(transcoder_tonic_builder(&[]).is_empty());
+
+        let single_tokens = transcoder_tonic_builder(std::slice::from_ref(&library));
+        let single_pretty = prettyplease::unparse(&syn::parse2(single_tokens).unwrap());
+        let expected_single = r#"/// Unarmed builder returned by [`Transcoder::from_tonic`].
+///
+/// Does not implement [`Transcode`](::rest_over_grpc::transcoding::Transcode)
+/// until armed with [`with_guard`](Self::with_guard) or
+/// [`externally_authenticated`](Self::externally_authenticated) (or via
+/// [`TranscodeBuilder`](::rest_over_grpc::transcoding::TranscodeBuilder)).
+#[derive(Clone)]
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::restriction,
+    dead_code,
+    unused,
+    missing_debug_implementations,
+    reason = "code generated by rest_over_grpc::build"
+)]
+pub struct TonicTranscoderBuilder<H0> {
+    h0: H0,
+}
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::restriction,
+    dead_code,
+    unused,
+    reason = "code generated by rest_over_grpc::build"
+)]
+impl<
+    H0,
+> Transcoder<
+    library::__rest_over_grpc_bridge_Library::LibraryRestBridge<
+        H0,
+        fn(
+            &::tonic::metadata::MetadataMap,
+        ) -> ::core::result::Result<(), ::tonic::Status>,
+    >,
+>
+where
+    H0: library::library_server::Library,
+{
+    /// Starts building a [`Transcoder`] around a `tonic` `Library` service implementation.
+    ///
+    /// Pass the handler for `Library` directly.
+    ///
+    /// Call [`TonicTranscoderBuilder::with_guard`] or
+    /// [`TonicTranscoderBuilder::externally_authenticated`] (or pass
+    /// the returned builder to a [`TranscodeBuilder`](::rest_over_grpc::transcoding::TranscodeBuilder)
+    /// consumer) to arm the transcoder.
+    #[must_use]
+    pub fn from_tonic(h0: H0) -> TonicTranscoderBuilder<H0> {
+        TonicTranscoderBuilder { h0 }
+    }
+}
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::restriction,
+    dead_code,
+    unused,
+    reason = "code generated by rest_over_grpc::build"
+)]
+impl<H0> TonicTranscoderBuilder<H0>
+where
+    H0: library::library_server::Library,
+{
+    /// Arms this builder with an explicit REST authorization guard that
+    /// checks request metadata before invoking any `tonic` handler.
+    ///
+    /// Moves `guard` directly into the generated service bridge.
+    #[must_use]
+    pub fn with_guard<G>(
+        self,
+        guard: G,
+    ) -> Transcoder<library::__rest_over_grpc_bridge_Library::LibraryRestBridge<H0, G>>
+    where
+        G: ::core::ops::Fn(
+                &::tonic::metadata::MetadataMap,
+            ) -> ::core::result::Result<(), ::tonic::Status> + ::core::marker::Send
+            + ::core::marker::Sync,
+    {
+        Transcoder::new(
+            library::__rest_over_grpc_bridge_Library::LibraryRestBridge::with_guard(
+                self.h0,
+                guard,
+            ),
+        )
+    }
+    /// Arms this builder by acknowledging that authorization is
+    /// enforced externally before requests reach the transcoder.
+    ///
+    /// Tonic transport interceptors do not run on REST calls. Only call
+    /// this when an upstream REST layer enforces equivalent
+    /// authentication and authorization before requests reach the
+    /// transcoder. See
+    /// [`TranscodeBuilder::externally_authenticated`](::rest_over_grpc::transcoding::TranscodeBuilder::externally_authenticated).
+    #[must_use]
+    pub fn externally_authenticated(
+        self,
+    ) -> Transcoder<
+        library::__rest_over_grpc_bridge_Library::LibraryRestBridge<
+            H0,
+            fn(
+                &::tonic::metadata::MetadataMap,
+            ) -> ::core::result::Result<(), ::tonic::Status>,
+        >,
+    > {
+        Transcoder::new(
+            library::__rest_over_grpc_bridge_Library::LibraryRestBridge::externally_authenticated(
+                self.h0,
+            ),
+        )
+    }
+}
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::restriction,
+    dead_code,
+    unused,
+    reason = "code generated by rest_over_grpc::build"
+)]
+impl<H0> ::rest_over_grpc::transcoding::TranscodeBuilder for TonicTranscoderBuilder<H0>
+where
+    H0: library::library_server::Library,
+{
+    type Output = Transcoder<
+        library::__rest_over_grpc_bridge_Library::LibraryRestBridge<
+            H0,
+            fn(
+                &::tonic::metadata::MetadataMap,
+            ) -> ::core::result::Result<(), ::tonic::Status>,
+        >,
+    >;
+    fn externally_authenticated(self) -> Self::Output {
+        Self::externally_authenticated(self)
+    }
+}
+"#;
+        assert_eq!(single_pretty, expected_single);
+
+        let multi_tokens = transcoder_tonic_builder(&[library.clone(), books]);
+        let multi_pretty = prettyplease::unparse(&syn::parse2(multi_tokens).unwrap());
+        let expected_multi = r#"/// Unarmed builder returned by [`Transcoder::from_tonic`].
+///
+/// Does not implement [`Transcode`](::rest_over_grpc::transcoding::Transcode)
+/// until armed with [`with_guard`](Self::with_guard) or
+/// [`externally_authenticated`](Self::externally_authenticated) (or via
+/// [`TranscodeBuilder`](::rest_over_grpc::transcoding::TranscodeBuilder)).
+#[derive(Clone)]
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::restriction,
+    dead_code,
+    unused,
+    missing_debug_implementations,
+    reason = "code generated by rest_over_grpc::build"
+)]
+pub struct TonicTranscoderBuilder<H0, H1> {
+    h0: H0,
+    h1: H1,
+}
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::restriction,
+    dead_code,
+    unused,
+    reason = "code generated by rest_over_grpc::build"
+)]
+impl<
+    H0,
+    H1,
+> Transcoder<
+    library::__rest_over_grpc_bridge_Library::LibraryRestBridge<
+        H0,
+        fn(
+            &::tonic::metadata::MetadataMap,
+        ) -> ::core::result::Result<(), ::tonic::Status>,
+    >,
+    books::__rest_over_grpc_bridge_Books::BooksRestBridge<
+        H1,
+        fn(
+            &::tonic::metadata::MetadataMap,
+        ) -> ::core::result::Result<(), ::tonic::Status>,
+    >,
+>
+where
+    H0: library::library_server::Library,
+    H1: books::books_server::Books,
+{
+    /// Starts building a [`Transcoder`] around `tonic` service implementations.
+    ///
+    /// Pass a tuple of handlers in the same service order as [`Transcoder::new`]:
+    ///
+    /// - `0`: `Library`
+    /// - `1`: `Books`
+    ///
+    /// Call [`TonicTranscoderBuilder::with_guard`] or
+    /// [`TonicTranscoderBuilder::externally_authenticated`] (or pass
+    /// the returned builder to a [`TranscodeBuilder`](::rest_over_grpc::transcoding::TranscodeBuilder)
+    /// consumer) to arm the transcoder.
+    #[must_use]
+    pub fn from_tonic((h0, h1): (H0, H1)) -> TonicTranscoderBuilder<H0, H1> {
+        TonicTranscoderBuilder { h0, h1 }
+    }
+}
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::restriction,
+    dead_code,
+    unused,
+    reason = "code generated by rest_over_grpc::build"
+)]
+impl<H0, H1> TonicTranscoderBuilder<H0, H1>
+where
+    H0: library::library_server::Library,
+    H1: books::books_server::Books,
+{
+    /// Arms this builder with an explicit REST authorization guard that
+    /// checks request metadata before invoking any `tonic` handler.
+    ///
+    /// Each generated service bridge owns a guard: `guard` is cloned for
+    /// all but the last bridge and moved into the last, so `G` must
+    /// implement [`Clone`](::core::clone::Clone). Whether bridges share
+    /// underlying state depends on `G`'s `Clone` implementation.
+    #[must_use]
+    pub fn with_guard<G>(
+        self,
+        guard: G,
+    ) -> Transcoder<
+        library::__rest_over_grpc_bridge_Library::LibraryRestBridge<H0, G>,
+        books::__rest_over_grpc_bridge_Books::BooksRestBridge<H1, G>,
+    >
+    where
+        G: ::core::ops::Fn(
+                &::tonic::metadata::MetadataMap,
+            ) -> ::core::result::Result<(), ::tonic::Status> + ::core::clone::Clone
+            + ::core::marker::Send + ::core::marker::Sync,
+    {
+        Transcoder::new(
+            library::__rest_over_grpc_bridge_Library::LibraryRestBridge::with_guard(
+                self.h0,
+                ::core::clone::Clone::clone(&guard),
+            ),
+            books::__rest_over_grpc_bridge_Books::BooksRestBridge::with_guard(
+                self.h1,
+                guard,
+            ),
+        )
+    }
+    /// Arms this builder by acknowledging that authorization is
+    /// enforced externally before requests reach the transcoder.
+    ///
+    /// Tonic transport interceptors do not run on REST calls. Only call
+    /// this when an upstream REST layer enforces equivalent
+    /// authentication and authorization before requests reach the
+    /// transcoder. See
+    /// [`TranscodeBuilder::externally_authenticated`](::rest_over_grpc::transcoding::TranscodeBuilder::externally_authenticated).
+    #[must_use]
+    pub fn externally_authenticated(
+        self,
+    ) -> Transcoder<
+        library::__rest_over_grpc_bridge_Library::LibraryRestBridge<
+            H0,
+            fn(
+                &::tonic::metadata::MetadataMap,
+            ) -> ::core::result::Result<(), ::tonic::Status>,
+        >,
+        books::__rest_over_grpc_bridge_Books::BooksRestBridge<
+            H1,
+            fn(
+                &::tonic::metadata::MetadataMap,
+            ) -> ::core::result::Result<(), ::tonic::Status>,
+        >,
+    > {
+        Transcoder::new(
+            library::__rest_over_grpc_bridge_Library::LibraryRestBridge::externally_authenticated(
+                self.h0,
+            ),
+            books::__rest_over_grpc_bridge_Books::BooksRestBridge::externally_authenticated(
+                self.h1,
+            ),
+        )
+    }
+}
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::restriction,
+    dead_code,
+    unused,
+    reason = "code generated by rest_over_grpc::build"
+)]
+impl<H0, H1> ::rest_over_grpc::transcoding::TranscodeBuilder
+for TonicTranscoderBuilder<H0, H1>
+where
+    H0: library::library_server::Library,
+    H1: books::books_server::Books,
+{
+    type Output = Transcoder<
+        library::__rest_over_grpc_bridge_Library::LibraryRestBridge<
+            H0,
+            fn(
+                &::tonic::metadata::MetadataMap,
+            ) -> ::core::result::Result<(), ::tonic::Status>,
+        >,
+        books::__rest_over_grpc_bridge_Books::BooksRestBridge<
+            H1,
+            fn(
+                &::tonic::metadata::MetadataMap,
+            ) -> ::core::result::Result<(), ::tonic::Status>,
+        >,
+    >;
+    fn externally_authenticated(self) -> Self::Output {
+        Self::externally_authenticated(self)
+    }
+}
+"#;
+        assert_eq!(multi_pretty, expected_multi);
+
+        let with_bridge = prettyplease::unparse(&syn::parse2(generate_transcoder(std::slice::from_ref(&library), true)).unwrap());
+        let without_bridge = prettyplease::unparse(&syn::parse2(generate_transcoder(std::slice::from_ref(&library), false)).unwrap());
+        assert_eq!(with_bridge, format!("{without_bridge}{single_pretty}"));
     }
 
     #[test]
