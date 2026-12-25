@@ -4,11 +4,10 @@
 //! End-to-end tests of the `http`/`tower` adapter driving the generated
 //! transcoder, as a real server would.
 
-#![cfg(not(miri))] // the tokio runtime is unsupported under Miri.
-
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures::executor::block_on;
 use http::{Method, Request};
 use http_body_util::{BodyExt as _, Full};
 use rest_over_grpc::serving::{RestBody, RestService, serve_http};
@@ -23,53 +22,59 @@ async fn body_json(response: http::Response<RestBody>) -> Value {
     serde_json::from_slice(&bytes).expect("json")
 }
 
-#[tokio::test]
-async fn serve_http_end_to_end() {
-    let request = Request::builder()
-        .method(Method::GET)
-        .uri("/v1/shelves/history")
-        .body(Full::new(Bytes::new()))
-        .expect("valid request");
+#[test]
+fn serve_http_end_to_end() {
+    block_on(async {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri("/v1/shelves/history")
+            .body(Full::new(Bytes::new()))
+            .expect("valid request");
 
-    let response = serve_http(request, &Transcoder::new(InMemoryLibrary)).await;
-    assert_eq!(response.status().as_u16(), 200);
-    let json = body_json(response).await;
-    assert_eq!(json["name"], "shelves/history");
+        let response = serve_http(request, &Transcoder::new(InMemoryLibrary)).await;
+        assert_eq!(response.status().as_u16(), 200);
+        let json = body_json(response).await;
+        assert_eq!(json["name"], "shelves/history");
+    });
 }
 
-#[tokio::test]
-async fn tower_service_with_query_and_body() {
-    let mut service = RestService::new(Arc::new(Transcoder::new(InMemoryLibrary)));
+#[test]
+fn tower_service_with_query_and_body() {
+    block_on(async {
+        let mut service = RestService::new(Arc::new(Transcoder::new(InMemoryLibrary)));
 
-    let list = Request::builder()
-        .method(Method::GET)
-        .uri("/v1/shelves?filter=science")
-        .body(Full::new(Bytes::new()))
-        .expect("valid request");
-    let response = service.call(list).await.expect("infallible");
-    assert_eq!(response.status().as_u16(), 200);
-    let json = body_json(response).await;
-    assert_eq!(json["shelves"].as_array().expect("array").len(), 1);
+        let list = Request::builder()
+            .method(Method::GET)
+            .uri("/v1/shelves?filter=science")
+            .body(Full::new(Bytes::new()))
+            .expect("valid request");
+        let response = service.call(list).await.expect("infallible");
+        assert_eq!(response.status().as_u16(), 200);
+        let json = body_json(response).await;
+        assert_eq!(json["shelves"].as_array().expect("array").len(), 1);
 
-    let create = Request::builder()
-        .method(Method::POST)
-        .uri("/v1/shelves")
-        .body(Full::new(Bytes::from_static(br#"{"theme":"poetry"}"#)))
-        .expect("valid request");
-    let response = service.call(create).await.expect("infallible");
-    assert_eq!(response.status().as_u16(), 200);
-    let json = body_json(response).await;
-    assert_eq!(json["theme"], "poetry");
+        let create = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/shelves")
+            .body(Full::new(Bytes::from_static(br#"{"theme":"poetry"}"#)))
+            .expect("valid request");
+        let response = service.call(create).await.expect("infallible");
+        assert_eq!(response.status().as_u16(), 200);
+        let json = body_json(response).await;
+        assert_eq!(json["theme"], "poetry");
+    });
 }
 
-#[tokio::test]
-async fn adapter_reports_not_found() {
-    let mut service = RestService::new(Arc::new(Transcoder::new(InMemoryLibrary)));
-    let request = Request::builder()
-        .method(Method::GET)
-        .uri("/v1/widgets/1")
-        .body(Full::new(Bytes::new()))
-        .expect("valid request");
-    let response = service.call(request).await.expect("infallible");
-    assert_eq!(response.status().as_u16(), 404);
+#[test]
+fn adapter_reports_not_found() {
+    block_on(async {
+        let mut service = RestService::new(Arc::new(Transcoder::new(InMemoryLibrary)));
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri("/v1/widgets/1")
+            .body(Full::new(Bytes::new()))
+            .expect("valid request");
+        let response = service.call(request).await.expect("infallible");
+        assert_eq!(response.status().as_u16(), 404);
+    });
 }

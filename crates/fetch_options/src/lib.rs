@@ -66,7 +66,6 @@ const DEFAULT_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
 mod tests {
     use super::*;
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn constants_have_expected_values() {
         assert_eq!(DEFAULT_CONNECT_TIMEOUT, Duration::from_secs(30));

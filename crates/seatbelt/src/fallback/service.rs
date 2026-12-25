@@ -9,6 +9,8 @@ use std::sync::Arc;
 #[cfg(any(feature = "tower-service", test))]
 use std::task::{Context, Poll};
 
+#[cfg(test)]
+use futures::executor::block_on;
 use layered::Service;
 use observed::emit;
 
@@ -191,7 +193,6 @@ impl<In, Out: Send + 'static> FallbackShared<In, Out> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
-#[cfg(not(miri))] // tokio runtime does not support Miri.
 #[cfg(test)]
 mod tests {
     use std::future::poll_fn;
@@ -203,32 +204,34 @@ mod tests {
     use super::*;
     use crate::testing::{FailReadyService, expected_event};
 
-    #[tokio::test]
-    async fn fallback_emits_event() {
-        let (sink, processor) = test_emitter(TEST_ID);
-        let context = ResilienceContext::new(tick::Clock::new_frozen()).sink(sink).name("test_pipeline");
+    #[test]
+    fn fallback_emits_event() {
+        block_on(async {
+            let (sink, processor) = test_emitter(TEST_ID);
+            let context = ResilienceContext::new(tick::Clock::new_frozen()).sink(sink).name("test_pipeline");
 
-        let stack = (
-            Fallback::layer("test_fallback", &context)
-                .should_fallback(|output: &String| output == "bad")
-                .fallback(|_output: String, _args| "replaced".to_string()),
-            Execute::new(|_input: String| async { "bad".to_string() }),
-        );
+            let stack = (
+                Fallback::layer("test_fallback", &context)
+                    .should_fallback(|output: &String| output == "bad")
+                    .fallback(|_output: String, _args| "replaced".to_string()),
+                Execute::new(|_input: String| async { "bad".to_string() }),
+            );
 
-        let service = stack.into_service();
-        let _ = service.execute("test".to_string()).await;
+            let service = stack.into_service();
+            let _ = service.execute("test".to_string()).await;
 
-        assert_eq!(
-            processor.events(),
-            [expected_event(
-                "seatbelt.fallback",
-                Severity::Warn,
-                "invalid output, using fallback",
-                "test_pipeline",
-                "test_fallback",
-                "fallback"
-            )]
-        );
+            assert_eq!(
+                processor.events(),
+                [expected_event(
+                    "seatbelt.fallback",
+                    Severity::Warn,
+                    "invalid output, using fallback",
+                    "test_pipeline",
+                    "test_fallback",
+                    "fallback"
+                )]
+            );
+        });
     }
 
     #[test]
@@ -241,17 +244,19 @@ mod tests {
         assert!(debug_output.contains("FallbackFuture"));
     }
 
-    #[tokio::test]
-    async fn poll_ready_propagates_inner_error() {
-        let context = crate::ResilienceContext::<String, Result<String, String>>::new(tick::Clock::new_frozen()).name("test");
-        let layer = Fallback::layer("test_fallback", &context)
-            .should_fallback(|output: &Result<String, String>| output.is_err())
-            .fallback(|_output, _args| Ok("fallback".to_string()));
+    #[test]
+    fn poll_ready_propagates_inner_error() {
+        block_on(async {
+            let context = crate::ResilienceContext::<String, Result<String, String>>::new(tick::Clock::new_frozen()).name("test");
+            let layer = Fallback::layer("test_fallback", &context)
+                .should_fallback(|output: &Result<String, String>| output.is_err())
+                .fallback(|_output, _args| Ok("fallback".to_string()));
 
-        let mut service = layer.layer(FailReadyService);
+            let mut service = layer.layer(FailReadyService);
 
-        poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
-            .await
-            .unwrap_err();
+            poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
+                .await
+                .unwrap_err();
+        });
     }
 }

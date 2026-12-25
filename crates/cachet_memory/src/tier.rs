@@ -265,7 +265,6 @@ impl<K, V> Expiry<K, CacheEntry<V>> for EntryExpiry {
 mod tests {
     use super::*;
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn builder_max_capacity_sets_limit() {
         let expected_max_capacity = 100;
@@ -273,7 +272,6 @@ mod tests {
         assert_eq!(builder.max_capacity, Some(expected_max_capacity));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn builder_initial_capacity_sets_initial_capacity() {
         let expected_initial_capacity = 50;
@@ -281,7 +279,6 @@ mod tests {
         assert_eq!(builder.initial_capacity, Some(50));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn builder_time_to_live_sets_ttl() {
         let expected_ttl = Duration::from_mins(5);
@@ -289,7 +286,6 @@ mod tests {
         assert_eq!(builder.time_to_live, Some(expected_ttl));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn builder_time_to_idle_sets_tti() {
         let expected_tti = Duration::from_mins(1);
@@ -297,7 +293,6 @@ mod tests {
         assert_eq!(builder.time_to_idle, Some(expected_tti));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn builder_name_sets_cache_name() {
         let builder = InMemoryCacheBuilder::<String, i32>::new().name("test-cache");
@@ -340,219 +335,257 @@ mod tests {
         assert_eq!(registrations, 3);
     }
 
-    #[test]
     #[cfg_attr(
         miri,
-        ignore = "native tests cover backing cache construction; crossbeam-epoch violates Stacked Borrows"
+        ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
     )]
+    #[test]
     fn builder_name_reaches_the_backing_cache() {
         let cache = super::InMemoryCache::<u32, u32>::builder().name("named cache").build_unchecked();
         assert_eq!(cache.inner.name(), Some("named cache"));
     }
 
-    #[tokio::test]
-    #[cfg_attr(miri, ignore = "native tests cover cache removal; crossbeam-epoch violates Stacked Borrows")]
-    async fn observer_without_value_listener_receives_explicit_removal() {
-        use std::sync::{Arc, Mutex};
+    #[cfg_attr(
+        miri,
+        ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    )]
+    #[test]
+    fn observer_without_value_listener_receives_explicit_removal() {
+        futures::executor::block_on(async {
+            use std::sync::{Arc, Mutex};
 
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let captured = Arc::clone(&observed);
-        let cache = super::InMemoryCache::<u32, u32>::builder()
-            .with_removal_observer(move |cause| captured.lock().unwrap().push(cause))
-            .build_unchecked();
-        cache.insert(1, cachet_tier::CacheEntry::new(53)).await.unwrap();
-        cache.invalidate(&1).await.unwrap();
-        cache.inner.run_pending_tasks().await;
-        assert_eq!(*observed.lock().unwrap(), [crate::RemovalCause::Explicit]);
+            let observed = Arc::new(Mutex::new(Vec::new()));
+            let captured = Arc::clone(&observed);
+            let cache = super::InMemoryCache::<u32, u32>::builder()
+                .with_removal_observer(move |cause| captured.lock().unwrap().push(cause))
+                .build_unchecked();
+            cache.insert(1, cachet_tier::CacheEntry::new(53)).await.unwrap();
+            cache.invalidate(&1).await.unwrap();
+            cache.inner.run_pending_tasks().await;
+            assert_eq!(*observed.lock().unwrap(), [crate::RemovalCause::Explicit]);
+        });
     }
 
-    #[cfg_attr(miri, ignore)] // crossbeam-epoch triggers Stacked Borrows violations under Miri
+    #[cfg_attr(
+        miri,
+        ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    )]
     #[test]
     fn with_max_capacity_sets_max_capacity() {
         let cache = InMemoryCache::<String, i32>::with_max_capacity(100);
         assert_eq!(cache.inner.policy().max_capacity(), Some(100));
     }
 
-    #[cfg_attr(miri, ignore)] // crossbeam-epoch triggers Stacked Borrows violations under Miri
-    #[tokio::test]
-    async fn len_returns_nonzero_after_insert() {
-        let cache = InMemoryCache::<String, i32>::new();
-        cache.inner.insert("key".to_string(), CacheEntry::new(42)).await;
-        cache.inner.run_pending_tasks().await;
-        assert!(cache.len().await.expect("len should return Ok") > 0);
+    #[cfg_attr(
+        miri,
+        ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    )]
+    #[test]
+    fn len_returns_nonzero_after_insert() {
+        futures::executor::block_on(async {
+            let cache = InMemoryCache::<String, i32>::new();
+            cache.inner.insert("key".to_string(), CacheEntry::new(42)).await;
+            cache.inner.run_pending_tasks().await;
+            assert!(cache.len().await.expect("len should return Ok") > 0);
+        });
     }
 
-    #[cfg_attr(miri, ignore)] // crossbeam-epoch triggers Stacked Borrows violations under Miri
-    #[tokio::test]
-    async fn custom_hasher_get_insert_invalidate() {
-        use std::collections::hash_map::RandomState;
+    #[cfg_attr(
+        miri,
+        ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    )]
+    #[test]
+    fn custom_hasher_get_insert_invalidate() {
+        futures::executor::block_on(async {
+            use std::collections::hash_map::RandomState;
 
-        let cache = InMemoryCache::<String, i32>::builder()
-            .with_hasher(RandomState::new())
-            .max_capacity(100)
-            .build()
-            .expect("Failed to build cache");
+            let cache = InMemoryCache::<String, i32>::builder()
+                .with_hasher(RandomState::new())
+                .max_capacity(100)
+                .build()
+                .expect("Failed to build cache");
 
-        cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
-        cache.inner.run_pending_tasks().await;
+            cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+            cache.inner.run_pending_tasks().await;
 
-        let value = cache.get(&"key".to_string()).await.unwrap();
-        assert_eq!(*value.unwrap().value(), 42);
+            let value = cache.get(&"key".to_string()).await.unwrap();
+            assert_eq!(*value.unwrap().value(), 42);
 
-        assert_eq!(cache.len().await.expect("len should return Ok"), 1);
+            assert_eq!(cache.len().await.expect("len should return Ok"), 1);
 
-        cache.invalidate(&"key".to_string()).await.unwrap();
-        cache.inner.run_pending_tasks().await;
+            cache.invalidate(&"key".to_string()).await.unwrap();
+            cache.inner.run_pending_tasks().await;
 
-        let value = cache.get(&"key".to_string()).await.unwrap();
-        assert!(value.is_none());
+            let value = cache.get(&"key".to_string()).await.unwrap();
+            assert!(value.is_none());
+        });
     }
 
-    #[cfg_attr(miri, ignore)] // crossbeam-epoch triggers Stacked Borrows violations under Miri
-    #[tokio::test]
-    async fn len_returns_correct_count() {
-        let cache = InMemoryCache::<String, i32>::new();
-        assert_eq!(cache.len().await.expect("len should return Ok"), 0);
+    #[cfg_attr(
+        miri,
+        ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    )]
+    #[test]
+    fn len_returns_correct_count() {
+        futures::executor::block_on(async {
+            let cache = InMemoryCache::<String, i32>::new();
+            assert_eq!(cache.len().await.expect("len should return Ok"), 0);
 
-        cache
-            .insert("key1".to_string(), CacheEntry::new(42))
-            .await
-            .expect("Insert should succeed");
-        cache
-            .insert("key2".to_string(), CacheEntry::new(43))
-            .await
-            .expect("Insert should succeed");
-        cache.inner.run_pending_tasks().await;
-
-        assert_eq!(cache.len().await.expect("len should return Ok"), 2);
-
-        cache.invalidate(&"key1".to_string()).await.expect("Invalidate should succeed");
-        cache.inner.run_pending_tasks().await;
-
-        assert_eq!(cache.len().await.expect("len should return Ok"), 1);
-
-        cache.clear().await.expect("Clear should succeed");
-        cache.inner.run_pending_tasks().await;
-
-        assert_eq!(cache.len().await.expect("len should return Ok"), 0);
-    }
-
-    #[cfg_attr(miri, ignore)] // crossbeam-epoch triggers Stacked Borrows violations under Miri
-    #[tokio::test]
-    async fn max_capacity_evicts_at_capacity() {
-        let capacity = 5;
-        let cache = InMemoryCache::<String, u64>::builder()
-            .max_capacity(capacity)
-            .build()
-            .expect("Cache should build successfully");
-        for i in 0..capacity {
             cache
-                .insert(format!("key{i}"), CacheEntry::new(i))
+                .insert("key1".to_string(), CacheEntry::new(42))
                 .await
                 .expect("Insert should succeed");
-        }
-        cache.inner.run_pending_tasks().await;
-
-        // Insert one more entry to trigger eviction
-        cache
-            .insert(format!("key{capacity}"), CacheEntry::new(capacity))
-            .await
-            .expect("Insert should succeed");
-        cache.inner.run_pending_tasks().await;
-
-        // The cache should only have max_capacity entries
-        assert_eq!(cache.len().await.expect("len should return Ok"), capacity);
-    }
-
-    #[cfg_attr(miri, ignore)] // crossbeam-epoch triggers Stacked Borrows violations under Miri
-    #[tokio::test]
-    async fn on_eviction_receives_key_and_value() {
-        use std::sync::{Arc as StdArc, Mutex};
-
-        let evicted: StdArc<Mutex<Vec<(String, u64, crate::RemovalCause)>>> = StdArc::new(Mutex::new(Vec::new()));
-        let recorder = StdArc::clone(&evicted);
-
-        let capacity = 2;
-        let cache = InMemoryCache::<String, u64>::builder()
-            .max_capacity(capacity)
-            .on_eviction(move |key: StdArc<String>, value, cause| {
-                recorder.lock().unwrap().push(((*key).clone(), value, cause));
-            })
-            .build()
-            .expect("Cache should build successfully");
-
-        // Insert enough entries to force at least one size-based eviction.
-        for i in 0..(capacity + 3) {
             cache
-                .insert(format!("key{i}"), CacheEntry::new(i))
+                .insert("key2".to_string(), CacheEntry::new(43))
                 .await
                 .expect("Insert should succeed");
             cache.inner.run_pending_tasks().await;
-        }
 
-        let evictions = evicted.lock().unwrap();
-        assert!(!evictions.is_empty(), "at least one size eviction should have fired");
-        // Every reported eviction must carry the original key/value pair we inserted.
-        for (key, value, cause) in evictions.iter() {
-            assert_eq!(*cause, crate::RemovalCause::Size, "capacity churn should evict by size");
-            let index: u64 = key
-                .strip_prefix("key")
-                .expect("key uses the 'keyN' format")
-                .parse()
-                .expect("N is numeric");
-            assert_eq!(*value, index, "value must match the key it was inserted with");
-        }
+            assert_eq!(cache.len().await.expect("len should return Ok"), 2);
+
+            cache.invalidate(&"key1".to_string()).await.expect("Invalidate should succeed");
+            cache.inner.run_pending_tasks().await;
+
+            assert_eq!(cache.len().await.expect("len should return Ok"), 1);
+
+            cache.clear().await.expect("Clear should succeed");
+            cache.inner.run_pending_tasks().await;
+
+            assert_eq!(cache.len().await.expect("len should return Ok"), 0);
+        });
     }
 
-    #[cfg_attr(miri, ignore)] // crossbeam-epoch triggers Stacked Borrows violations under Miri
-    #[tokio::test]
-    async fn eviction_notifies_both_value_listener_and_removal_observer() {
-        use std::sync::{Arc as StdArc, Mutex};
+    #[cfg_attr(
+        miri,
+        ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    )]
+    #[test]
+    fn max_capacity_evicts_at_capacity() {
+        futures::executor::block_on(async {
+            let capacity = 5;
+            let cache = InMemoryCache::<String, u64>::builder()
+                .max_capacity(capacity)
+                .build()
+                .expect("Cache should build successfully");
+            for i in 0..capacity {
+                cache
+                    .insert(format!("key{i}"), CacheEntry::new(i))
+                    .await
+                    .expect("Insert should succeed");
+            }
+            cache.inner.run_pending_tasks().await;
 
-        // The value listener (on_eviction) and cause-only removal observers use
-        // independent channels, so a single eviction must reach both without the
-        // value being cloned onto a shared channel.
-        let seen: StdArc<Mutex<Vec<(String, u64)>>> = StdArc::new(Mutex::new(Vec::new()));
-        let causes: StdArc<Mutex<Vec<crate::RemovalCause>>> = StdArc::new(Mutex::new(Vec::new()));
-        let seen_rec = StdArc::clone(&seen);
-        let causes_rec = StdArc::clone(&causes);
-
-        let capacity = 2;
-        let cache = InMemoryCache::<String, u64>::builder()
-            .max_capacity(capacity)
-            .with_removal_observer(move |cause| causes_rec.lock().unwrap().push(cause))
-            .on_eviction(move |key: StdArc<String>, value, _cause| {
-                seen_rec.lock().unwrap().push(((*key).clone(), value));
-            })
-            .build()
-            .expect("Cache should build successfully");
-
-        // Insert enough entries to force at least one size-based eviction.
-        for i in 0..(capacity + 3) {
+            // Insert one more entry to trigger eviction
             cache
-                .insert(format!("key{i}"), CacheEntry::new(i))
+                .insert(format!("key{capacity}"), CacheEntry::new(capacity))
                 .await
                 .expect("Insert should succeed");
             cache.inner.run_pending_tasks().await;
-        }
 
-        let value_events = seen.lock().unwrap();
-        let cause_events = causes.lock().unwrap();
-        assert!(!value_events.is_empty(), "value listener should have observed an eviction");
-        assert!(!cause_events.is_empty(), "removal observer should have observed an eviction");
-        // Both channels observe the same evictions.
-        assert_eq!(value_events.len(), cause_events.len(), "both channels must fire once per eviction");
-        assert!(
-            cause_events.iter().all(|c| *c == crate::RemovalCause::Size),
-            "capacity churn should evict by size"
-        );
-        for (key, value) in value_events.iter() {
-            let index: u64 = key
-                .strip_prefix("key")
-                .expect("key uses the 'keyN' format")
-                .parse()
-                .expect("N is numeric");
-            assert_eq!(*value, index, "value must match the key it was inserted with");
-        }
+            // The cache should only have max_capacity entries
+            assert_eq!(cache.len().await.expect("len should return Ok"), capacity);
+        });
+    }
+
+    #[cfg_attr(
+        miri,
+        ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    )]
+    #[test]
+    fn on_eviction_receives_key_and_value() {
+        futures::executor::block_on(async {
+            use std::sync::{Arc as StdArc, Mutex};
+
+            let evicted: StdArc<Mutex<Vec<(String, u64, crate::RemovalCause)>>> = StdArc::new(Mutex::new(Vec::new()));
+            let recorder = StdArc::clone(&evicted);
+
+            let capacity = 2;
+            let cache = InMemoryCache::<String, u64>::builder()
+                .max_capacity(capacity)
+                .on_eviction(move |key: StdArc<String>, value, cause| {
+                    recorder.lock().unwrap().push(((*key).clone(), value, cause));
+                })
+                .build()
+                .expect("Cache should build successfully");
+
+            // Insert enough entries to force at least one size-based eviction.
+            for i in 0..(capacity + 3) {
+                cache
+                    .insert(format!("key{i}"), CacheEntry::new(i))
+                    .await
+                    .expect("Insert should succeed");
+                cache.inner.run_pending_tasks().await;
+            }
+
+            let evictions = evicted.lock().unwrap();
+            assert!(!evictions.is_empty(), "at least one size eviction should have fired");
+            // Every reported eviction must carry the original key/value pair we inserted.
+            for (key, value, cause) in evictions.iter() {
+                assert_eq!(*cause, crate::RemovalCause::Size, "capacity churn should evict by size");
+                let index: u64 = key
+                    .strip_prefix("key")
+                    .expect("key uses the 'keyN' format")
+                    .parse()
+                    .expect("N is numeric");
+                assert_eq!(*value, index, "value must match the key it was inserted with");
+            }
+        });
+    }
+
+    #[cfg_attr(
+        miri,
+        ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    )]
+    #[test]
+    fn eviction_notifies_both_value_listener_and_removal_observer() {
+        futures::executor::block_on(async {
+            use std::sync::{Arc as StdArc, Mutex};
+
+            // The value listener (on_eviction) and cause-only removal observers use
+            // independent channels, so a single eviction must reach both without the
+            // value being cloned onto a shared channel.
+            let seen: StdArc<Mutex<Vec<(String, u64)>>> = StdArc::new(Mutex::new(Vec::new()));
+            let causes: StdArc<Mutex<Vec<crate::RemovalCause>>> = StdArc::new(Mutex::new(Vec::new()));
+            let seen_rec = StdArc::clone(&seen);
+            let causes_rec = StdArc::clone(&causes);
+
+            let capacity = 2;
+            let cache = InMemoryCache::<String, u64>::builder()
+                .max_capacity(capacity)
+                .with_removal_observer(move |cause| causes_rec.lock().unwrap().push(cause))
+                .on_eviction(move |key: StdArc<String>, value, _cause| {
+                    seen_rec.lock().unwrap().push(((*key).clone(), value));
+                })
+                .build()
+                .expect("Cache should build successfully");
+
+            // Insert enough entries to force at least one size-based eviction.
+            for i in 0..(capacity + 3) {
+                cache
+                    .insert(format!("key{i}"), CacheEntry::new(i))
+                    .await
+                    .expect("Insert should succeed");
+                cache.inner.run_pending_tasks().await;
+            }
+
+            let value_events = seen.lock().unwrap();
+            let cause_events = causes.lock().unwrap();
+            assert!(!value_events.is_empty(), "value listener should have observed an eviction");
+            assert!(!cause_events.is_empty(), "removal observer should have observed an eviction");
+            // Both channels observe the same evictions.
+            assert_eq!(value_events.len(), cause_events.len(), "both channels must fire once per eviction");
+            assert!(
+                cause_events.iter().all(|c| *c == crate::RemovalCause::Size),
+                "capacity churn should evict by size"
+            );
+            for (key, value) in value_events.iter() {
+                let index: u64 = key
+                    .strip_prefix("key")
+                    .expect("key uses the 'keyN' format")
+                    .parse()
+                    .expect("N is numeric");
+                assert_eq!(*value, index, "value must match the key it was inserted with");
+            }
+        });
     }
 }

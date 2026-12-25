@@ -539,18 +539,19 @@ mod tests {
         ));
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn tls_options_are_stored_without_breaking_the_pipeline() {
-        use crate::tls::TlsOptions;
+    #[test]
+    fn tls_options_are_stored_without_breaking_the_pipeline() {
+        futures::executor::block_on(async {
+            use crate::tls::TlsOptions;
 
-        // The fake transport ignores TLS. Storing custom options must not affect requests.
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
-            .tls_options(TlsOptions::default())
-            .build();
+            // The fake transport ignores TLS. Storing custom options must not affect requests.
+            let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
+                .tls_options(TlsOptions::default())
+                .build();
 
-        let response = client.get("https://example.com").fetch().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+            let response = client.get("https://example.com").fetch().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        });
     }
 
     #[test]

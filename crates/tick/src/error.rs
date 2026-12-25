@@ -133,7 +133,10 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg_attr(miri, ignore = "native tests cover standard-library backtrace capture and writer errors")]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri does not provide native standard-library backtraces; native and cargo careful cover writer-error formatting"
+    )]
     fn backtrace_formatting_preserves_a_writer_error() {
         use std::fmt::Write as _;
 
@@ -157,7 +160,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native coverage exercises standard-library backtrace formatting")]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri does not provide native standard-library backtraces; native and cargo careful cover captured backtrace access"
+    )]
     fn captured_backtrace_is_available_from_the_error() {
         let backtrace = Backtrace::force_capture();
         assert_eq!(backtrace.status(), BacktraceStatus::Captured);

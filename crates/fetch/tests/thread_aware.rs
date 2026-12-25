@@ -10,6 +10,7 @@ use std::sync::{Arc, Barrier, LazyLock};
 use bytes::Bytes;
 use bytesbuf::mem::GlobalPool;
 use fetch::HttpClient;
+use fetch::fake::FakeDeps;
 use fetch::tokio::TokioDeps;
 use futures::future::join_all;
 use observed::Sink;
@@ -19,18 +20,24 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn not_isolated_on_tokio() {
+#[test]
+fn client_relocation_does_not_reconfigure_pipeline() {
     let counts = Arc::new(AtomicUsize::new(0));
     let clone = Arc::clone(&counts);
 
-    let client = HttpClient::builder_tokio(TokioDeps::new(&tick::Clock::new_tokio(), MEMORY.clone(), Sink::noop()))
-        .custom_pipeline(move |dispatch, _| {
-            clone.fetch_add(1, Ordering::Relaxed);
-            dispatch
-        })
-        .build();
+    let client = HttpClient::builder_fake(
+        http::StatusCode::OK,
+        FakeDeps::new(
+            &tick::ClockControl::new().to_clock(),
+            http_extensions::HttpBodyBuilder::new_fake(),
+            Sink::noop(),
+        ),
+    )
+    .custom_pipeline(move |dispatch, _| {
+        clone.fetch_add(1, Ordering::Relaxed);
+        dispatch
+    })
+    .build();
     assert_eq!(counts.load(Ordering::Relaxed), 1);
 
     let builder = ThreadBuilder::default();
@@ -42,8 +49,7 @@ async fn not_isolated_on_tokio() {
             let builder = builder.clone().with_numa_node(numa_node);
             std::thread::spawn(move || {
                 let thread = builder.build(std::thread::current().id());
-                // Every owning thread reaches this point before relocation. Its live ID stays
-                // distinct while relocation runs on that thread.
+                // Align all worker starts so their relocation operations overlap.
                 barrier.wait();
                 client.relocate(None, &thread);
             })
@@ -54,10 +60,14 @@ async fn not_isolated_on_tokio() {
     for handle in handles {
         handle.join().unwrap();
     }
+    // Joining every worker orders its pipeline-factory work before this relaxed read.
     assert_eq!(counts.load(Ordering::Relaxed), 1);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native multithreaded tests cover relocation"
+)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tokio_client_relocated_ensure_works() {
     let server = serve(Bytes::from("Hello World!")).await;

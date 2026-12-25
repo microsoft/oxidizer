@@ -7,8 +7,6 @@
 //! severity, event name, body, dimensions → attributes, renamed fields,
 //! and enrichments → attributes.
 
-#![cfg(not(miri))] // OTel SDK internally calls SystemTime::now(), unsupported under Miri isolation
-
 use std::sync::Arc;
 
 use data_privacy::DataClass;
@@ -183,6 +181,10 @@ fn find_attr<'a>(attrs: &'a [(opentelemetry::Key, AnyValue)], name: &str) -> Opt
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn maps_severity_name_and_dimensions() {
     let (sink, provider, exporter) = otel_emitter();
 
@@ -215,6 +217,10 @@ fn maps_severity_name_and_dimensions() {
 /// processor that called `SystemTime::now()` itself would drift away from it and
 /// this assertion would catch that.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn maps_the_sink_captured_timestamp() {
     let clock = tick::SimpleClock::new_frozen();
     let frozen = clock.system_time();
@@ -235,6 +241,10 @@ fn maps_the_sink_captured_timestamp() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn maps_body() {
     let (sink, provider, exporter) = otel_emitter();
 
@@ -265,6 +275,10 @@ fn metric_only_event_exports_no_log_record() {
 /// The exported record name comes from the log signal rather than the event
 /// name, and source attributes omit deprecated crate namespace metadata.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn maps_log_name_without_deprecated_source_crate_attribute() {
     let (sink, provider, exporter) = otel_emitter();
 
@@ -281,6 +295,10 @@ fn maps_log_name_without_deprecated_source_crate_attribute() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn maps_renamed_field() {
     let (sink, provider, exporter) = otel_emitter();
 
@@ -296,6 +314,10 @@ fn maps_renamed_field() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn maps_enrichments_to_attributes() {
     let (sink, provider, exporter) = otel_emitter();
 
@@ -318,6 +340,10 @@ fn maps_enrichments_to_attributes() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn enrichment_option_none_is_filled_by_default() {
     let (sink, provider, exporter) = otel_emitter();
 
@@ -347,6 +373,10 @@ fn enrichment_option_none_is_filled_by_default() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn enrichment_option_none_is_dropped_with_drop_behavior() {
     let (sink, provider, exporter) = otel_emitter();
 
@@ -370,6 +400,10 @@ fn enrichment_option_none_is_dropped_with_drop_behavior() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn option_none_is_omitted_some_is_present() {
     let (sink, provider, exporter) = otel_emitter();
 
@@ -397,6 +431,10 @@ fn option_none_is_omitted_some_is_present() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn option_none_is_filled_by_default() {
     let (sink, provider, exporter) = otel_emitter();
 
@@ -429,6 +467,10 @@ fn option_none_is_filled_by_default() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn option_none_is_dropped_with_drop_behavior() {
     let (sink, provider, exporter) = otel_emitter();
 
@@ -455,6 +497,10 @@ fn option_none_is_dropped_with_drop_behavior() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn isolated_sink_excludes_globals_keeps_targeted() {
     static LIB: SinkId = SinkId::new("lib");
 
@@ -488,6 +534,10 @@ fn isolated_sink_excludes_globals_keeps_targeted() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel SDK emission reads SystemTime::now under Miri isolation; native and cargo careful verify exported log records"
+)]
 fn enrich_for_targets_only_matching_child_at_dispatch() {
     static A: SinkId = SinkId::new("child_a");
     static B: SinkId = SinkId::new("child_b");

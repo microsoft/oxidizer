@@ -38,6 +38,7 @@ parking_lot = { workspace = true, optional = true }
 recoverable = { workspace = true }
 
 [dev-dependencies]
+futures = { workspace = true, features = ["async-await", "executor"] }
 parking_lot = { workspace = true }
 tick = { path = "../tick", features = ["test-util"] }
 tokio = { workspace = true, features = [

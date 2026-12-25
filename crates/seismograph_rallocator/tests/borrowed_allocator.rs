@@ -5,7 +5,6 @@
 
 // Allocation counting runs natively and under cargo careful; native.rs retains
 // borrowed codec and error-path coverage under Miri without replacing its allocator.
-#![cfg(not(miri))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -20,6 +19,8 @@ thread_local! {
 struct TrackingSystem;
 
 #[global_allocator]
+#[cfg(not(miri))]
+// Miri exposes a Windows `std::alloc::System` allocation-header teardown issue through allocator wrappers.
 static ALLOCATOR: TrackingSystem = TrackingSystem;
 
 fn observe() {
@@ -53,6 +54,10 @@ unsafe impl GlobalAlloc for TrackingSystem {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the allocation-counting global allocator is not installed under Miri, so allocation assertions cannot observe calls; native and cargo careful retain the measurement"
+)]
 fn borrowed_length_encoding_and_error_paths_never_use_global_allocator() {
     let metadata = Snapshot {
         owner_count: 1025,
@@ -87,6 +92,10 @@ fn borrowed_length_encoding_and_error_paths_never_use_global_allocator() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the allocation-counting global allocator is not installed under Miri, so allocation assertions cannot observe calls; native and cargo careful retain the measurement"
+)]
 fn truncated_inventory_is_rejected_before_allocating_for_valid_prefix_rows() {
     let metadata = Snapshot {
         owner_count: 2,
@@ -104,6 +113,10 @@ fn truncated_inventory_is_rejected_before_allocating_for_valid_prefix_rows() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the allocation-counting global allocator is not installed under Miri, so allocation assertions cannot observe calls; native and cargo careful retain the measurement"
+)]
 fn forged_maximum_inventory_with_invalid_first_owner_does_not_allocate() {
     let metadata = Snapshot::default();
     let header_length = encoded_len(&metadata).unwrap();
@@ -120,6 +133,10 @@ fn forged_maximum_inventory_with_invalid_first_owner_does_not_allocate() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the allocation-counting global allocator is not installed under Miri, so allocation assertions cannot observe calls; native and cargo careful retain the measurement"
+)]
 fn backend_aware_borrowed_encoders_and_duplicate_validation_do_not_allocate() {
     use seismograph_rallocator::{mimalloc, snapshot};
     let header = snapshot::Header {

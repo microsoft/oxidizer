@@ -3,7 +3,6 @@
 
 //! Native monitor discovery, startup, and transfer without test-only features.
 
-#![cfg(not(miri))]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
 
@@ -38,6 +37,10 @@ impl Drop for PublishedDescriptor<'_> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "invokes std::env::current_exe() (readlink / GetModuleFileNameW), which Miri isolation does not support"
+)]
 fn native_io_constructs_without_test_utilities() {
     let io = MonitorIo::new_native();
     assert_eq!(io.process_id(), std::process::id());
@@ -46,6 +49,10 @@ fn native_io_constructs_without_test_utilities() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "native Unix socket transport, filesystem permissions, and a subprocess are required; native and cargo careful retain isolated transport coverage"
+)]
 fn native_transport_works_without_test_utilities() {
     let temporary = {
         use std::os::unix::fs::PermissionsExt as _;
@@ -137,6 +144,10 @@ fn isolated_native_transport_child() {
 
 #[test]
 #[cfg(unix)]
+#[cfg_attr(
+    miri,
+    ignore = "registry removal and descriptor enumeration use the native filesystem; native and cargo careful retain the integration error path"
+)]
 fn native_enumeration_reports_a_directory_removed_after_open() {
     use std::fs;
     use std::io::ErrorKind;

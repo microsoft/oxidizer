@@ -246,12 +246,12 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn new_needs_rate_and_output() {
         let context = create_test_context();
         let layer: InjectionLayer<_, _, NotSet, NotSet> = InjectionLayer::new("test_injection".into(), &context);
 
-        insta::assert_debug_snapshot!(layer);
+        assert!(layer.rate.is_none());
+        assert!(layer.injection_output.is_none());
     }
 
     #[test]
@@ -312,7 +312,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn config_applies_all_settings() {
         let context = create_test_context();
         let config = InjectionConfig {
@@ -321,7 +320,8 @@ mod tests {
         };
         let layer: InjectionLayer<_, _, Set, NotSet> = InjectionLayer::new("test".into(), &context).config(&config);
 
-        insta::assert_debug_snapshot!(layer);
+        assert!(!layer.enable_if.call(&"input".to_owned()));
+        assert_eq!(layer.rate.unwrap().call(&"input".to_owned(), InjectionRateArgs {}), 0.75);
     }
 
     #[test]

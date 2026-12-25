@@ -527,7 +527,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn private_system_constructor_debug_output_reports_an_inactive_driver() {
         // No supported public API creates a system clock without activating its driver.
         let clock = Clock::new_system_frozen();

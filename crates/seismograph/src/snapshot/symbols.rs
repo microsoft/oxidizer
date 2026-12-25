@@ -101,7 +101,7 @@ pub(super) struct ResolvedSymbol<'a> {
     pub(super) column: Option<u32>,
 }
 
-#[cfg(not(miri))]
+#[cfg(any(not(miri), test))]
 pub(super) fn resolve_native(lookup: &mut Symbol) {
     // Defaulting a unit result after the call preserves all of its effects.
     // #[gamma::skip(call_result.default)]
@@ -204,7 +204,11 @@ mod tests {
         assert_eq!((calls, lookup), (vec![expected], unresolved(17)));
     }
 
-    #[cfg(all(any(target_os = "linux", target_os = "macos", target_os = "windows"), not(miri)))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg_attr(
+        miri,
+        ignore = "requires native backtrace symbol lookup for the current executable, which Miri does not support; native and cargo careful retain symbol lookup coverage"
+    )]
     #[test]
     #[expect(clippy::allow_attributes, reason = "the cast lint does not fire on every supported toolchain")]
     #[allow(

@@ -47,17 +47,18 @@ mod dynamic {
         }
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn clone_shares_state() {
-        let cache = Storage::default();
-        let dynamic = DynamicCache::new(cache);
-        let clone = dynamic.clone();
+    #[test]
+    fn clone_shares_state() {
+        futures::executor::block_on(async {
+            let cache = Storage::default();
+            let dynamic = DynamicCache::new(cache);
+            let clone = dynamic.clone();
 
-        let outcome = dynamic.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
-        assert_eq!(outcome, InsertOutcome::Accepted);
+            let outcome = dynamic.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+            assert_eq!(outcome, InsertOutcome::Accepted);
 
-        let entry = clone.get(&"key".to_string()).await.unwrap().unwrap();
-        assert_eq!(*entry.value(), 42);
+            let entry = clone.get(&"key".to_string()).await.unwrap().unwrap();
+            assert_eq!(*entry.value(), 42);
+        });
     }
 }

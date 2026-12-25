@@ -7,7 +7,10 @@ use fundle_macros_impl_testing::expand_fundle_deps;
 use syn::{ItemStruct, ItemUnion, parse_quote};
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn empty() {
     let item: ItemStruct = parse_quote! {
         #[deps]
@@ -18,7 +21,10 @@ fn empty() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn tuple() {
     let item: ItemStruct = parse_quote! {
         #[deps]
@@ -29,7 +35,10 @@ fn tuple() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn unit() {
     let item: ItemStruct = parse_quote! {
         #[deps]
@@ -40,7 +49,10 @@ fn unit() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn union() {
     let item: ItemUnion = parse_quote! {
         #[deps]

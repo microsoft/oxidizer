@@ -230,7 +230,7 @@ impl ServiceDefinition {
     }
 
     /// Renders the combined trait, bridge, and transcoder for tests.
-    #[cfg(all(test, not(miri)))]
+    #[cfg(test)]
     pub(crate) fn generate(&self, options: super::generator::CodegenOptions) -> TokenStream {
         let trait_code = self.trait_code();
         let bridge = if options.emit_tonic {
@@ -1221,7 +1221,7 @@ fn tonic_snake_case(name: &str) -> String {
     snake
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[expect(
     clippy::literal_string_with_formatting_args,
@@ -1255,6 +1255,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn captureless_variants_and_serviceless_transcoders_remain_unit_shaped() {
         let variant = RouteVariant {
@@ -1311,6 +1315,10 @@ mod tests {
         assert_eq!(bridge_type_path("crate::pb::Request").to_string(), "crate :: pb :: Request");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn identifier_sanitization_matches_prost() {
         for (source, expected) in [
@@ -1367,6 +1375,10 @@ mod tests {
         assert_eq!(route_name(3, "ListBooks"), "ListBooks_3");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn a_service_less_transcoder_omits_generics_and_where_clause() {
         let tokens = generate_transcoder(&[]);
@@ -1389,6 +1401,10 @@ mod tests {
         assert_eq!(transcoder_field_name(&colliding, 1), "library_1");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn additional_bindings_with_different_captures_split_into_separate_arms() {
         let mut generator = ServiceDefinition::new("Library", None);
@@ -1408,6 +1424,10 @@ mod tests {
         assert!(flat.contains("Route::GetShelf_0_b1{shelf:__cap0,book:__cap1}=>"), "{flat}");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn nested_path_variable_pokes_through_get_or_insert() {
         let mut generator = ServiceDefinition::new("Library", None);
@@ -1428,6 +1448,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn keyword_named_service_produces_valid_sanitized_rust() {
         for name in ["Self", "Loop", "Match", "Type", "Async", "Gen", "Extern", "Move"] {
@@ -1462,6 +1486,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn keyword_named_rpc_emits_a_raw_identifier_method() {
         let mut generator = ServiceDefinition::new("Library", None);
@@ -1479,6 +1507,10 @@ mod tests {
         assert!(!pretty.contains("fn match("), "keyword must be raw-escaped: {pretty}");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn enum_path_variable_pokes_via_parse_path_enum_value() {
         let mut generator = ServiceDefinition::new("Library", None);
@@ -1513,6 +1545,10 @@ mod tests {
         assert!(flat.contains(".into();"), "{pretty}");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn path_variable_named_like_a_transcoder_local_does_not_collide() {
         let mut generator = ServiceDefinition::new("Library", None);
@@ -1532,6 +1568,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn keyword_path_segment_pokes_through_a_raw_identifier() {
         let mut generator = ServiceDefinition::new("Library", None);
@@ -1550,6 +1590,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn affix_path_segment_is_captured_and_poked() {
         let template =
@@ -1570,6 +1614,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn generates_valid_service_code() {
         let mut generator = ServiceDefinition::new("Library", None);
@@ -1595,6 +1643,10 @@ mod tests {
         assert!(pretty.contains("GetShelfRequest"));
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn service_doc_documents_the_trait() {
         let documented = ServiceDefinition::new("Library", Some(" A library service.\n Second line.".to_owned()))
@@ -1608,6 +1660,10 @@ mod tests {
         assert!(!undocumented.contains("doc ="), "{undocumented}");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn generates_streaming_transcode_for_server_streaming_methods() {
         let mut generator = ServiceDefinition::new("Library", None);
@@ -1634,6 +1690,10 @@ mod tests {
         assert!(pretty.replace(' ', "").contains("StreamingResponse::encode_response"));
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn additional_bindings_keep_their_own_body_mappings() {
         let primary = HttpRule::new("Update", HttpMethod::PATCH, template("/v1/items/{id}"))
@@ -1663,6 +1723,10 @@ mod tests {
         assert!(additional_arm.contains("ResponseBodyKind::Whole"), "{additional_arm}");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn multi_segment_captures_use_reserved_expansion_decoding() {
         let mut generator = ServiceDefinition::new("Library", None);
@@ -1686,6 +1750,10 @@ mod tests {
         assert_eq!(capture_signature(&rest_only).1, [true]);
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn tonic_bridge_streams_server_streaming_methods() {
         let mut generator = ServiceDefinition::new("Library", None);
@@ -1711,6 +1779,10 @@ mod tests {
         assert!(flat.contains("::tonic::metadata::MetadataMap::from_headers(cx.take_request_headers())"));
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn tonic_bridge_forwards_to_server_trait() {
         let mut generator = ServiceDefinition::new("Library", None);
@@ -1738,6 +1810,10 @@ mod tests {
         assert!(pretty.contains("Code::from_i32"));
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn generate_gates_the_tonic_bridge_on_the_flag() {
         let mut definition = ServiceDefinition::new("Library", None);
@@ -1765,6 +1841,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn generate_always_emits_send_bounds() {
         let mut definition = ServiceDefinition::new("Library", None);
@@ -1780,6 +1860,10 @@ mod tests {
         assert!(code.matches("marker :: Send").count() >= 2);
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn invalid_type_path_yields_compile_error() {
         let mut generator = ServiceDefinition::new("S", None);
@@ -1789,6 +1873,10 @@ mod tests {
         assert!(pretty.contains("compile_error!"));
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn response_body_and_body_field_kinds_are_generated() {
         let create = HttpRule::new("CreateBook", HttpMethod::POST, template("/v1/books"))
@@ -1810,6 +1898,10 @@ mod tests {
         assert!(flat.contains("ResponseBodyKind::Field{name:\"book\",default:\"null\"}"));
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn invalid_response_type_path_yields_compile_error() {
         let mut generator = ServiceDefinition::new("S", None);
@@ -1819,6 +1911,10 @@ mod tests {
         assert!(pretty.contains("invalid type path generated for a service method"));
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn default_bodies_use_default_transcoding_kinds() {
         let mut generator = ServiceDefinition::new("S", None);

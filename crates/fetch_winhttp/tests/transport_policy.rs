@@ -21,7 +21,10 @@ use http_body::Frame;
 use http_body_util::StreamBody;
 use tick::Clock;
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP request and loopback server calls are unavailable in Miri; native Windows transport tests cover policy enforcement"
+)]
 #[test]
 fn small_and_large_get_and_post_round_trips() {
     let large = "large response ".repeat(32 * 1024);
@@ -64,7 +67,10 @@ fn small_and_large_get_and_post_round_trips() {
     assert!(snapshot.requests.iter().all(|request| request.version == Version::HTTP_11));
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP request and loopback server calls are unavailable in Miri; native Windows transport tests cover policy enforcement"
+)]
 #[test]
 fn a_bracketed_ipv6_authority_reaches_the_server() {
     let server = TestServer::http_ipv6([ResponsePlan::ok("ipv6")]);
@@ -76,7 +82,10 @@ fn a_bracketed_ipv6_authority_reaches_the_server() {
     assert_eq!(server.finish().requests.len(), 1);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP request and loopback server calls are unavailable in Miri; native Windows transport tests cover policy enforcement"
+)]
 #[test]
 fn a_caller_supplied_content_length_reaches_the_wire_exactly_once() {
     // Eleven bytes fit below the `DWORD` limit, so the transport uses
@@ -126,7 +135,10 @@ fn a_caller_supplied_content_length_reaches_the_wire_exactly_once() {
     assert!(!request.headers.contains_key(TRANSFER_ENCODING));
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP request and loopback server calls are unavailable in Miri; native Windows transport tests cover policy enforcement"
+)]
 #[test]
 fn an_empty_request_body_is_framed_as_a_zero_length() {
     // A zero-length body and `WINHTTP_IGNORE_REQUEST_TOTAL_LENGTH` both use
@@ -156,7 +168,10 @@ fn an_empty_request_body_is_framed_as_a_zero_length() {
     }
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP request and loopback server calls are unavailable in Miri; native Windows transport tests cover policy enforcement"
+)]
 #[test]
 fn a_disagreeing_caller_supplied_content_length_never_reaches_the_wire() {
     // Use a value shorter than the body. A longer value can leave the server
@@ -187,7 +202,10 @@ fn a_disagreeing_caller_supplied_content_length_never_reaches_the_wire() {
     assert!(server.finish().requests.is_empty());
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP request and loopback server calls are unavailable in Miri; native Windows transport tests cover policy enforcement"
+)]
 #[test]
 fn request_trailers_fail_explicitly() {
     let request_server = TestServer::http([]);
@@ -216,7 +234,10 @@ fn request_trailers_fail_explicitly() {
     assert!(request_server.finish().requests.is_empty());
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP request and loopback server calls are unavailable in Miri; native Windows transport tests cover policy enforcement"
+)]
 #[test]
 fn compression_redirects_and_cookies_follow_transport_policy() {
     const GZIP_HELLO: &[u8] = &[
@@ -272,7 +293,10 @@ fn compression_redirects_and_cookies_follow_transport_policy() {
     assert!(destination.finish().requests.is_empty());
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP request and loopback server calls are unavailable in Miri; native Windows transport tests cover policy enforcement"
+)]
 #[test]
 fn authentication_challenges_are_surfaced_without_automatic_retry() {
     let server = TestServer::http([

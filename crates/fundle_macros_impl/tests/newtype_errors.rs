@@ -7,7 +7,10 @@ use fundle_macros_impl_testing::expand_fundle_newtype;
 use syn::{ItemStruct, ItemUnion, parse_quote};
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn empty_structs() {
     let item: ItemStruct = parse_quote! {
         #[newtype]
@@ -18,7 +21,10 @@ fn empty_structs() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn multi_field() {
     let item: ItemStruct = parse_quote! {
         #[newtype]
@@ -29,7 +35,10 @@ fn multi_field() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn multi_field_named() {
     let item: ItemStruct = parse_quote! {
         #[newtype]
@@ -43,7 +52,10 @@ fn multi_field_named() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn union() {
     let item: ItemUnion = parse_quote! {
         #[newtype]

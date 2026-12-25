@@ -306,7 +306,6 @@ fn spawn_anywhere_results_joined_outside_arty_are_not_relocated() {
     runtime.stop().unwrap();
 }
 
-#[cfg(not(miri))]
 #[test]
 fn a_foreign_owner_cannot_rebind_a_registered_thread_id() {
     struct RelocationSource(Option<arty::core::Thread>);
@@ -374,18 +373,11 @@ fn relocate_and_observe(target: RelocationTarget) -> RelocationObservation {
     runtime
         .scheduler()
         .block_on(async move |cx: Context| {
-            let scheduler = cx.scheduler();
             let origin = thread::current().id();
             let here = cx.thread().clone();
-
-            // Find another worker by relocating a `Context` clone to each worker.
-            let threads =
-                join_all((0..2).map(|_| scheduler.spawn_anywhere(cx.clone(), |worker: Context| async move { worker.thread().clone() })))
-                    .await;
-
-            let there = threads
-                .into_iter()
-                .map(Result::unwrap)
+            let there = cx
+                .control()
+                .workers()
                 .find(|thread| thread != &here)
                 .expect("a two-processor runtime must expose a second worker");
 
@@ -554,7 +546,7 @@ fn foreign_owner_relocation_preserves_runtime_binding() {
 #[test]
 fn repeated_spawn_after_relocation_uses_destination() {
     // Exercise the cached route repeatedly without turning this regression test into a load test.
-    const SPAWN_COUNT: usize = if cfg!(miri) { 8 } else { 100 };
+    const SPAWN_COUNT: usize = 100;
 
     let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
     let workers: Vec<_> = (0..2)

@@ -360,7 +360,7 @@ mod tests {
 
     use super::*;
     use crate::HyperTransportBuilder;
-    use crate::testing::{FakeConnector, FakeStream, TestError};
+    use crate::testing::{FakeConnector, FakeStream, TestError, run_async};
     use crate::tls::connector::TlsConnector;
 
     struct ErrorIo(bool);
@@ -641,7 +641,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain backend selection"
+    )]
     fn new_creates_native_variant() {
         let connector: TlsConnector<FakeConnector, FakeStream> =
             TlsConnector::new(native_tls_backend(), fake_connector(), RequestFilter::Https, &[Version::HTTP_11]);
@@ -649,7 +652,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain server-name override coverage"
+    )]
     fn server_name_uses_override_without_changing_destination() {
         let destination = Uri::from_static("https://example.com:8443/");
         let server_name = server_name(&native_tls_backend_config_with_override(), &destination);
@@ -659,7 +665,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain destination fallback coverage"
+    )]
     fn server_name_falls_back_to_destination_host() {
         let destination = Uri::from_static("https://other.example.com:8443/");
         let server_name = server_name(&native_tls_backend_config_with_override(), &destination);
@@ -674,7 +683,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain cloning coverage"
+    )]
     fn clone_preserves_native_variant_with_override() {
         let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
             native_tls_backend_with_override(),
@@ -687,73 +699,96 @@ mod tests {
         assert!(matches!(clone, TlsConnector::NativeTls(_)));
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn plain_http_returns_stream_when_allowed() {
-        let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
-            native_tls_backend(),
-            fake_connector(),
-            RequestFilter::HttpAndHttps,
-            &[Version::HTTP_11],
-        );
-
-        connector
-            .execute(templated_uri::BaseUri::from_static("http://example.com"))
-            .await
-            .unwrap();
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn unsupported_scheme_is_rejected() {
-        let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
-            native_tls_backend(),
-            fake_connector(),
-            RequestFilter::HttpAndHttps,
-            &[Version::HTTP_11],
-        );
-
-        let Err(error) = connector.execute(templated_uri::BaseUri::from_static("ftp://example.com")).await else {
-            panic!("unsupported scheme should be rejected");
-        };
-
-        let cause = error
-            .source()
-            .and_then(|source| source.downcast_ref::<UnsupportedScheme>())
-            .expect("unsupported scheme cause should be preserved");
-        assert_eq!(cause.0, "ftp");
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn http_is_rejected_when_https_is_required() {
-        let mut connector = NativeTlsConnector::new(native_tls_backend_config_with_override(), fake_connector(), &RequestFilter::Https);
-
-        let Err(error) = connector.call(Uri::from_static("http://example.com")).await else {
-            panic!("plain HTTP should be rejected");
-        };
-
-        assert!(error.downcast_ref::<HttpsRequired>().is_some(), "got: {error}");
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn missing_scheme_is_rejected() {
-        let mut connector = NativeTlsConnector::new(
-            native_tls_backend_config_with_override(),
-            fake_connector(),
-            &RequestFilter::HttpAndHttps,
-        );
-
-        let Err(error) = connector.call(Uri::from_static("/relative")).await else {
-            panic!("missing scheme should be rejected");
-        };
-
-        assert!(error.downcast_ref::<MissingScheme>().is_some(), "got: {error}");
-    }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain plaintext passthrough coverage"
+    )]
+    fn plain_http_returns_stream_when_allowed() {
+        run_async(async {
+            let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
+                native_tls_backend(),
+                fake_connector(),
+                RequestFilter::HttpAndHttps,
+                &[Version::HTTP_11],
+            );
+
+            connector
+                .execute(templated_uri::BaseUri::from_static("http://example.com"))
+                .await
+                .unwrap();
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain scheme rejection coverage"
+    )]
+    fn unsupported_scheme_is_rejected() {
+        run_async(async {
+            let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
+                native_tls_backend(),
+                fake_connector(),
+                RequestFilter::HttpAndHttps,
+                &[Version::HTTP_11],
+            );
+
+            let Err(error) = connector.execute(templated_uri::BaseUri::from_static("ftp://example.com")).await else {
+                panic!("unsupported scheme should be rejected");
+            };
+
+            let cause = error
+                .source()
+                .and_then(|source| source.downcast_ref::<UnsupportedScheme>())
+                .expect("unsupported scheme cause should be preserved");
+            assert_eq!(cause.0, "ftp");
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain HTTPS filtering coverage"
+    )]
+    fn http_is_rejected_when_https_is_required() {
+        run_async(async {
+            let mut connector = NativeTlsConnector::new(native_tls_backend_config_with_override(), fake_connector(), &RequestFilter::Https);
+
+            let Err(error) = connector.call(Uri::from_static("http://example.com")).await else {
+                panic!("plain HTTP should be rejected");
+            };
+
+            assert!(error.downcast_ref::<HttpsRequired>().is_some(), "got: {error}");
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain missing-scheme rejection coverage"
+    )]
+    fn missing_scheme_is_rejected() {
+        run_async(async {
+            let mut connector = NativeTlsConnector::new(
+                native_tls_backend_config_with_override(),
+                fake_connector(),
+                &RequestFilter::HttpAndHttps,
+            );
+
+            let Err(error) = connector.call(Uri::from_static("/relative")).await else {
+                panic!("missing scheme should be rejected");
+            };
+
+            assert!(error.downcast_ref::<MissingScheme>().is_some(), "got: {error}");
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows platform cryptography and certificate FFI; native TLS tests cover ClientHello overrides"
+    )]
     fn override_reaches_client_hello_without_changing_destination() {
         run_tls_test(async {
             let endpoint = "localhost:8443";
@@ -803,26 +838,34 @@ mod tests {
         });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn handshake_connection_reset_is_retryable() {
-        let fetch_tls::TlsBackend::NativeTls(backend) = native_tls_backend() else {
-            panic!("expected native TLS backend");
-        };
-        let mut connector = NativeTlsConnector::new(backend, ResetConnector, &RequestFilter::Https);
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows platform cryptography FFI; native TLS tests cover connection-reset recovery"
+    )]
+    fn handshake_connection_reset_is_retryable() {
+        run_async(async {
+            let fetch_tls::TlsBackend::NativeTls(backend) = native_tls_backend() else {
+                panic!("expected native TLS backend");
+            };
+            let mut connector = NativeTlsConnector::new(backend, ResetConnector, &RequestFilter::Https);
 
-        let Err(error) = connector.call(Uri::from_static("https://example.com/")).await else {
-            panic!("connection reset should fail the handshake");
-        };
+            let Err(error) = connector.call(Uri::from_static("https://example.com/")).await else {
+                panic!("connection reset should fail the handshake");
+            };
 
-        assert_eq!(
-            error.downcast_ref::<http_extensions::HttpError>().unwrap().recovery().kind(),
-            RecoveryKind::Retry
-        );
+            assert_eq!(
+                error.downcast_ref::<http_extensions::HttpError>().unwrap().recovery().kind(),
+                RecoveryKind::Retry
+            );
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows platform cryptography FFI; native TLS tests cover write-reset recovery"
+    )]
     fn handshake_write_reset_is_retryable_without_stalling() {
         run_tls_test(async {
             let fetch_tls::TlsBackend::NativeTls(backend) = native_tls_backend() else {
@@ -842,8 +885,11 @@ mod tests {
         });
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows certificate and cryptography FFI; native TLS tests cover successful negotiation"
+    )]
     fn matching_override_succeeds_and_preserves_http_authority() {
         run_tls_test(async {
             let expected_server_name = "expected.example.test";
@@ -904,8 +950,11 @@ mod tests {
         });
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows certificate-validation FFI; native TLS tests cover mismatched overrides"
+    )]
     fn mismatched_override_fails_certificate_validation() {
         run_tls_test(async {
             let server = DuplexTls::new("expected.example.test");
@@ -936,8 +985,11 @@ mod tests {
         });
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows certificate and cryptography FFI; native TLS tests cover HTTP/2 negotiation"
+    )]
     fn successful_h2_negotiation_sets_connection_metadata() {
         run_tls_test(async {
             let expected_server_name = "expected.example.test";
@@ -962,18 +1014,23 @@ mod tests {
         });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_error_propagates() {
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let connector = FakeConnector::new_connect_failure(TestError::new("fail"), clock);
-        let connector: TlsConnector<FakeConnector, FakeStream> =
-            TlsConnector::new(native_tls_backend(), connector, RequestFilter::HttpAndHttps, &[Version::HTTP_11]);
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain connector error coverage"
+    )]
+    fn connector_error_propagates() {
+        run_async(async {
+            let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
+            let connector = FakeConnector::new_connect_failure(TestError::new("fail"), clock);
+            let connector: TlsConnector<FakeConnector, FakeStream> =
+                TlsConnector::new(native_tls_backend(), connector, RequestFilter::HttpAndHttps, &[Version::HTTP_11]);
 
-        let Err(error) = connector.execute(templated_uri::BaseUri::from_static("http://example.com")).await else {
-            panic!("connector error should propagate");
-        };
+            let Err(error) = connector.execute(templated_uri::BaseUri::from_static("http://example.com")).await else {
+                panic!("connector error should propagate");
+            };
 
-        assert!(error.to_string().contains("fail"), "got: {error}");
+            assert!(error.to_string().contains("fail"), "got: {error}");
+        });
     }
 }

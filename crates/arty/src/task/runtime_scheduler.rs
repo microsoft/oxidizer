@@ -368,7 +368,6 @@ mod tests {
 
     // Error::into_source is private. Public block_on errors cannot return ownership
     // of the panic payload for the pointer-identity assertion.
-    #[cfg(not(miri))]
     #[test]
     fn scoped_poll_panic_is_joined_after_borrowed_future_destruction() {
         let runtime = Runtime::builder()

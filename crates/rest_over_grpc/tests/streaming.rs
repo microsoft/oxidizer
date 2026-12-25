@@ -3,8 +3,7 @@
 
 //! Integration tests for the server-streaming response encoders.
 
-#![cfg(not(miri))] // the tokio runtime is unsupported under Miri.
-
+use futures::executor::block_on;
 use futures_util::{Stream, StreamExt as _, stream};
 use rest_over_grpc::codegen_helpers::{StreamEncoding, encode_frames, map_stream_status};
 use rest_over_grpc::handling::{Code, ResponseStream, Status};
@@ -36,47 +35,61 @@ async fn collect(ns: &[u32], encoding: StreamEncoding) -> String {
     String::from_utf8(frames.concat()).expect("utf8")
 }
 
-#[tokio::test]
-async fn json_array_encodes_all_messages() {
-    assert_eq!(collect(&[1, 2, 3], StreamEncoding::JsonArray).await, r#"[{"n":1},{"n":2},{"n":3}]"#);
+#[test]
+fn json_array_encodes_all_messages() {
+    block_on(async {
+        assert_eq!(collect(&[1, 2, 3], StreamEncoding::JsonArray).await, r#"[{"n":1},{"n":2},{"n":3}]"#);
+    });
 }
 
-#[tokio::test]
-async fn json_array_empty_stream_is_empty_array() {
-    assert_eq!(collect(&[], StreamEncoding::JsonArray).await, "[]");
+#[test]
+fn json_array_empty_stream_is_empty_array() {
+    block_on(async {
+        assert_eq!(collect(&[], StreamEncoding::JsonArray).await, "[]");
+    });
 }
 
-#[tokio::test]
-async fn ndjson_encodes_one_object_per_line() {
-    assert_eq!(collect(&[1, 2], StreamEncoding::NdJson).await, "{\"n\":1}\n{\"n\":2}\n");
+#[test]
+fn ndjson_encodes_one_object_per_line() {
+    block_on(async {
+        assert_eq!(collect(&[1, 2], StreamEncoding::NdJson).await, "{\"n\":1}\n{\"n\":2}\n");
+    });
 }
 
-#[tokio::test]
-async fn ndjson_empty_stream_is_empty() {
-    assert_eq!(collect(&[], StreamEncoding::NdJson).await, "");
+#[test]
+fn ndjson_empty_stream_is_empty() {
+    block_on(async {
+        assert_eq!(collect(&[], StreamEncoding::NdJson).await, "");
+    });
 }
 
-#[tokio::test]
-async fn sse_wraps_each_message_in_a_data_frame() {
-    assert_eq!(collect(&[7], StreamEncoding::Sse).await, "data: {\"n\":7}\n\n");
+#[test]
+fn sse_wraps_each_message_in_a_data_frame() {
+    block_on(async {
+        assert_eq!(collect(&[7], StreamEncoding::Sse).await, "data: {\"n\":7}\n\n");
+    });
 }
 
-#[tokio::test]
-async fn frames_concatenate_to_the_collected_body() {
-    let frames: Vec<Vec<u8>> = encode_frames(ok_stream(&[1, 2]), StreamEncoding::JsonArray)
-        .map(|f| f.expect("frame"))
-        .collect()
-        .await;
-    let joined: Vec<u8> = frames.concat();
-    assert_eq!(String::from_utf8(joined).expect("utf8"), r#"[{"n":1},{"n":2}]"#);
+#[test]
+fn frames_concatenate_to_the_collected_body() {
+    block_on(async {
+        let frames: Vec<Vec<u8>> = encode_frames(ok_stream(&[1, 2]), StreamEncoding::JsonArray)
+            .map(|f| f.expect("frame"))
+            .collect()
+            .await;
+        let joined: Vec<u8> = frames.concat();
+        assert_eq!(String::from_utf8(joined).expect("utf8"), r#"[{"n":1},{"n":2}]"#);
+    });
 }
 
-#[tokio::test]
-async fn error_in_stream_is_propagated() {
-    let items = stream::iter(vec![Ok(Msg { n: 1 }), Err(Status::internal("boom"))]);
-    let results: Vec<Result<Vec<u8>, Status>> = encode_frames(items, StreamEncoding::JsonArray).collect().await;
-    let err = results.into_iter().find_map(Result::err).expect("propagates");
-    assert_eq!(err.message(), "boom");
+#[test]
+fn error_in_stream_is_propagated() {
+    block_on(async {
+        let items = stream::iter(vec![Ok(Msg { n: 1 }), Err(Status::internal("boom"))]);
+        let results: Vec<Result<Vec<u8>, Status>> = encode_frames(items, StreamEncoding::JsonArray).collect().await;
+        let err = results.into_iter().find_map(Result::err).expect("propagates");
+        assert_eq!(err.message(), "boom");
+    });
 }
 
 #[test]
@@ -114,37 +127,48 @@ fn from_accept_values_considers_all_header_lines() {
     assert_eq!(encoding, StreamEncoding::Sse);
 }
 
-#[tokio::test]
-async fn frame_reservation_adapts_to_steady_and_spiky_messages() {
-    let payloads = [
-        "a".repeat(8192),
-        "b".repeat(8192),
-        "c".repeat(256 * 1024),
-        "d".repeat(8192),
-        "e".repeat(8192),
-    ];
-    let frames: Vec<Vec<u8>> = encode_frames(stream::iter(payloads.iter().map(Ok::<_, Status>)), StreamEncoding::NdJson)
-        .map(|frame| frame.unwrap())
-        .collect()
-        .await;
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the production-sized spike exceeds Miri's per-test duration budget; native and cargo careful cover reservation retention above the 64-KiB cap"
+)]
+fn frame_reservation_adapts_to_steady_and_spiky_messages() {
+    block_on(async {
+        let steady_len = 8192;
+        let spike_len = 256 * 1024;
+        let retention_limit = 128 * 1024;
+        let payloads = [
+            "a".repeat(steady_len),
+            "b".repeat(steady_len),
+            "c".repeat(spike_len),
+            "d".repeat(steady_len),
+            "e".repeat(steady_len),
+        ];
+        let frames: Vec<Vec<u8>> = encode_frames(stream::iter(payloads.iter().map(Ok::<_, Status>)), StreamEncoding::NdJson)
+            .map(|frame| frame.unwrap())
+            .collect()
+            .await;
 
-    assert!(
-        frames[1].capacity() >= frames[0].len(),
-        "second steady frame reuses the measured size"
-    );
-    assert!(frames[3].capacity() < 128 * 1024, "spike does not retain its full reservation");
-    assert!(frames[4].capacity() >= frames[3].len(), "steady size is recovered after a spike");
-    for (frame, payload) in frames.iter().zip(&payloads) {
-        assert_eq!(serde_json::from_slice::<String>(frame.trim_ascii_end()).unwrap(), *payload);
-    }
+        assert!(
+            frames[1].capacity() >= frames[0].len(),
+            "second steady frame reuses the measured size"
+        );
+        assert!(frames[3].capacity() < retention_limit, "spike does not retain its full reservation");
+        assert!(frames[4].capacity() >= frames[3].len(), "steady size is recovered after a spike");
+        for (frame, payload) in frames.iter().zip(&payloads) {
+            assert_eq!(serde_json::from_slice::<String>(frame.trim_ascii_end()).unwrap(), *payload);
+        }
+    });
 }
 
-#[tokio::test]
-async fn serialization_failure_is_reported_as_internal() {
-    let items = stream::iter(vec![Ok(BadMsg)]);
-    let results: Vec<Result<Vec<u8>, Status>> = encode_frames(items, StreamEncoding::JsonArray).collect().await;
-    let err = results.into_iter().find_map(Result::err).expect("serialize fails");
-    assert_eq!(err.code(), Code::Internal);
+#[test]
+fn serialization_failure_is_reported_as_internal() {
+    block_on(async {
+        let items = stream::iter(vec![Ok(BadMsg)]);
+        let results: Vec<Result<Vec<u8>, Status>> = encode_frames(items, StreamEncoding::JsonArray).collect().await;
+        let err = results.into_iter().find_map(Result::err).expect("serialize fails");
+        assert_eq!(err.code(), Code::Internal);
+    });
 }
 
 struct FakeStatus(String);
@@ -188,25 +212,29 @@ async fn bridge_call(service: &FakeService, start: u32) -> Result<ResponseStream
     Ok(Box::pin(map_stream_status(stream, convert_fake)))
 }
 
-#[tokio::test]
-async fn bridge_streams_success_and_converts_item_errors() {
-    let service = FakeService { ok: true };
-    let stream = bridge_call(&service, 5).await.expect("initiation succeeds");
-    let out: Vec<Result<u32, Status>> = stream.collect().await;
-    assert_eq!(out.len(), 2);
-    assert_eq!(*out[0].as_ref().expect("first item"), 5);
-    let err = out[1].as_ref().expect_err("second item is an error");
-    assert_eq!(err.code(), Code::Internal);
-    assert_eq!(err.message(), "mid");
+#[test]
+fn bridge_streams_success_and_converts_item_errors() {
+    block_on(async {
+        let service = FakeService { ok: true };
+        let stream = bridge_call(&service, 5).await.expect("initiation succeeds");
+        let out: Vec<Result<u32, Status>> = stream.collect().await;
+        assert_eq!(out.len(), 2);
+        assert_eq!(*out[0].as_ref().expect("first item"), 5);
+        let err = out[1].as_ref().expect_err("second item is an error");
+        assert_eq!(err.code(), Code::Internal);
+        assert_eq!(err.message(), "mid");
+    });
 }
 
-#[tokio::test]
-async fn bridge_surfaces_initiation_error_as_status() {
-    let service = FakeService { ok: false };
-    let Err(err) = bridge_call(&service, 0).await else {
-        panic!("initiation should fail");
-    };
-    assert_eq!(err.message(), "init");
+#[test]
+fn bridge_surfaces_initiation_error_as_status() {
+    block_on(async {
+        let service = FakeService { ok: false };
+        let Err(err) = bridge_call(&service, 0).await else {
+            panic!("initiation should fail");
+        };
+        assert_eq!(err.message(), "init");
+    });
 }
 
 #[test]
@@ -216,25 +244,29 @@ fn bridge_future_is_send() {
     assert_send(&bridge_call(&service, 1));
 }
 
-#[tokio::test]
-async fn streaming_response_encodes_ndjson_frames_lazily() {
-    let items = stream::iter(vec![Ok::<_, Status>(Msg { n: 1 }), Ok(Msg { n: 2 })]);
-    let response = StreamingResponse::encode(items, StreamEncoding::NdJson);
-    assert_eq!(response.content_type(), "application/x-ndjson");
-    let frames: Vec<Vec<u8>> = response.into_frames().map(|frame| frame.expect("frame")).collect().await;
-    assert_eq!(String::from_utf8(frames.concat()).expect("utf8"), "{\"n\":1}\n{\"n\":2}\n");
+#[test]
+fn streaming_response_encodes_ndjson_frames_lazily() {
+    block_on(async {
+        let items = stream::iter(vec![Ok::<_, Status>(Msg { n: 1 }), Ok(Msg { n: 2 })]);
+        let response = StreamingResponse::encode(items, StreamEncoding::NdJson);
+        assert_eq!(response.content_type(), "application/x-ndjson");
+        let frames: Vec<Vec<u8>> = response.into_frames().map(|frame| frame.expect("frame")).collect().await;
+        assert_eq!(String::from_utf8(frames.concat()).expect("utf8"), "{\"n\":1}\n{\"n\":2}\n");
+    });
 }
 
-#[tokio::test]
-async fn streaming_response_applies_response_body_mapping() {
-    let items = stream::iter(vec![Ok::<_, Status>(Msg { n: 7 })]);
-    let response = StreamingResponse::encode_response(
-        items,
-        StreamEncoding::JsonArray,
-        rest_over_grpc::codegen_helpers::ResponseBodyKind::Field { name: "n", default: "0" },
-    );
-    let frames: Vec<Vec<u8>> = response.into_frames().map(|frame| frame.expect("frame")).collect().await;
-    assert_eq!(frames.concat(), b"[7]");
+#[test]
+fn streaming_response_applies_response_body_mapping() {
+    block_on(async {
+        let items = stream::iter(vec![Ok::<_, Status>(Msg { n: 7 })]);
+        let response = StreamingResponse::encode_response(
+            items,
+            StreamEncoding::JsonArray,
+            rest_over_grpc::codegen_helpers::ResponseBodyKind::Field { name: "n", default: "0" },
+        );
+        let frames: Vec<Vec<u8>> = response.into_frames().map(|frame| frame.expect("frame")).collect().await;
+        assert_eq!(frames.concat(), b"[7]");
+    });
 }
 
 #[test]

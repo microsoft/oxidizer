@@ -44,9 +44,9 @@ use thread::{ThreadId, ThreadLog};
 
 #[cfg(not(miri))]
 const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = 65_536;
-#[cfg(miri)]
-const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = 128;
 const MIN_EVENT_CAPACITY_PER_THREAD: usize = 64;
+#[cfg(miri)]
+const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = MIN_EVENT_CAPACITY_PER_THREAD;
 const MAX_EVENT_CAPACITY_PER_THREAD: usize = 1_048_576;
 const INVALID_EVENT_BUFFER_CAPACITY: &str = "event buffer capacity must be a power of two between 64 and 1048576";
 pub(crate) const MAX_EVENT_SAMPLING_ONE_IN: usize = 1_048_576;
@@ -63,8 +63,11 @@ const RETIRED_RING_BUDGET_BYTES: usize = 268_435_456;
 pub struct EventBufferCapacity(usize);
 
 impl EventBufferCapacity {
-    /// Default capacity of 65,536 events per participating thread.
-    pub const DEFAULT: Self = Self(DEFAULT_EVENT_CAPACITY_PER_THREAD);
+    /// Default capacity for each participating thread.
+    ///
+    /// Native runs retain 65,536 events. Miri uses a smaller default to keep
+    /// interpreted test workloads practical.
+    pub const DEFAULT: Self = Self::new(DEFAULT_EVENT_CAPACITY_PER_THREAD);
 
     /// Creates a per-thread event buffer capacity.
     ///
@@ -373,6 +376,8 @@ impl Configuration {
     }
 
     /// Sets the event capacity for each participating thread.
+    ///
+    /// The default is [`EventBufferCapacity::DEFAULT`].
     #[must_use]
     pub const fn event_capacity_per_thread(mut self, capacity: EventBufferCapacity) -> Self {
         self.event_capacity_per_thread = capacity;
@@ -1134,6 +1139,7 @@ impl ThreadRecorder {
             .unwrap_or_else(|| panic!("event recorder snapshot did not complete within {RECORDER_WAIT_TIMEOUT:?}"))
     }
 
+    /// Captures the recorder and releases a retired ring after reading it.
     fn snapshot_until(&self, deadline: Instant) -> Option<ThreadSnapshot> {
         let _ring = self.ring_lock_until(deadline)?;
         let total_events = self.write_index.load(Ordering::Acquire);
@@ -2002,7 +2008,7 @@ fn capture_platform_stack(frames: &mut [u64]) -> usize {
     })
 }
 
-#[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), any(not(miri), test)))]
 const UNIX_STACK_SKIP: usize = 4;
 
 #[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
@@ -2015,7 +2021,7 @@ fn capture_platform_stack(frames: &mut [u64]) -> usize {
     copy_unix_stack_frames(frames, &addresses, count)
 }
 
-#[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), any(not(miri), test)))]
 fn copy_unix_stack_frames(frames: &mut [u64], addresses: &[usize; MAX_STACK_FRAMES + UNIX_STACK_SKIP], count: libc::c_int) -> usize {
     let count = usize::try_from(count).unwrap_or_default();
     let retained = count.saturating_sub(UNIX_STACK_SKIP).min(frames.len());
@@ -2028,7 +2034,7 @@ fn copy_unix_stack_frames(frames: &mut [u64], addresses: &[usize; MAX_STACK_FRAM
 #[cfg(any(miri, not(any(target_os = "windows", target_os = "linux", target_os = "macos"))))]
 use self::capture_unsupported_stack as capture_platform_stack;
 
-#[cfg(all(target_os = "windows", not(miri)))]
+#[cfg(all(target_os = "windows", any(not(miri), test)))]
 fn capture_windows_stack_with(frames: &mut [u64], capture: impl FnOnce(u32, u32, &mut [usize; MAX_STACK_FRAMES]) -> usize) -> usize {
     // #[gamma::skip(literal.int_increment, reason = "RtlCaptureStackBackTrace overwrites every address in its returned count and copy_captured_addresses never reads the unreported suffix")]
     let mut addresses = [0usize; MAX_STACK_FRAMES];
@@ -2048,12 +2054,12 @@ fn capture_unsupported_stack(frames: &mut [u64]) -> usize {
     0
 }
 
-#[cfg(all(target_os = "windows", not(miri)))]
+#[cfg(all(target_os = "windows", any(not(miri), test)))]
 fn windows_stack_capture_parameters(capacity: usize) -> (u32, u32) {
     (4, u32::try_from(capacity).expect("the fixed frame buffer fits in u32"))
 }
 
-#[cfg(all(target_os = "windows", not(miri)))]
+#[cfg(all(target_os = "windows", any(not(miri), test)))]
 fn copy_captured_addresses(frames: &mut [u64], addresses: [usize; MAX_STACK_FRAMES], count: usize) -> usize {
     for (destination, address) in frames.iter_mut().zip(addresses).take(count) {
         *destination = address as u64;
@@ -2064,6 +2070,7 @@ fn copy_captured_addresses(frames: &mut [u64], addresses: [usize; MAX_STACK_FRAM
 #[cfg(test)]
 mod tests {
     use std::ptr::NonNull;
+    use std::sync::{Arc, Barrier};
 
     use super::{Policies as RecordingPolicies, Policy as RecordingPolicy, *};
     use crate::record;
@@ -2298,7 +2305,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(target_os = "windows", not(miri)))]
+    #[cfg(target_os = "windows")]
     fn windows_stack_capture_forwards_exact_skip_capacity_and_reported_count_without_native_capture() {
         for count in [0, 1, MAX_STACK_FRAMES] {
             let mut frames = [u64::MAX; MAX_STACK_FRAMES];
@@ -2318,7 +2325,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn unix_stack_capture_discards_internal_frames_and_respects_the_destination() {
         let addresses = std::array::from_fn(|index| 20 + index);
         for (count, expected_count, expected) in [(-1, 0, [0, 0]), (3, 0, [0, 0]), (5, 1, [24, 0]), (7, 2, [24, 25])] {
@@ -2439,7 +2446,7 @@ mod tests {
         assert_eq!(captured_addresses(frames, 2), [Address::new(17), Address::new(23)]);
     }
 
-    #[cfg(all(target_os = "windows", not(miri)))]
+    #[cfg(target_os = "windows")]
     #[test]
     fn windows_stack_arguments_and_copy_count_are_exact_without_unwinding() {
         let mut addresses = [99; MAX_STACK_FRAMES];
@@ -3472,6 +3479,8 @@ mod tests {
 
     #[test]
     fn activity_read_cannot_cross_a_clear_session_boundary() {
+        static RESET_ATTEMPTED: AtomicBool = AtomicBool::new(false);
+
         let _test = TEST_LOCK.lock().unwrap();
         configure(timeout_configuration());
         clear_buffers().unwrap();
@@ -3479,11 +3488,54 @@ mod tests {
             Some(Record::object(EventKind::MutexAccess, ObjectId::new(1)))
         });
         let before = try_activity().unwrap();
+        let reader_ready = Arc::new(Barrier::new(2));
+        let reader_start = Arc::new(Barrier::new(2));
+        let reset_ready = Arc::new(Barrier::new(2));
+        let reset_start = Arc::new(Barrier::new(2));
+        let reader = std::thread::spawn({
+            let reader_ready = Arc::clone(&reader_ready);
+            let reader_start = Arc::clone(&reader_start);
+            move || {
+                reader_ready.wait();
+                reader_start.wait();
+                // A generous deadline makes this lock-ordering test independent of thread scheduling speed.
+                let _suppression = SuppressionGuard::enter();
+                let deadline = Instant::now().checked_add(Duration::from_hours(1)).unwrap();
+                read_activity_until(true, deadline).unwrap()
+            }
+        });
+        RESET_ATTEMPTED.store(false, Ordering::Release);
+        let reset = std::thread::spawn({
+            let reset_ready = Arc::clone(&reset_ready);
+            let reset_start = Arc::clone(&reset_start);
+            move || {
+                reset_ready.wait();
+                reset_start.wait();
+                TEST_RECORDER_PAUSE.set(Some(TestRecorderPause {
+                    spin: || {
+                        RESET_ATTEMPTED.store(true, Ordering::Release);
+                        std::hint::spin_loop();
+                    },
+                    yield_now: || {
+                        RESET_ATTEMPTED.store(true, Ordering::Release);
+                        std::thread::yield_now();
+                    },
+                }));
+                // A generous deadline makes this lock-ordering test independent of thread scheduling speed.
+                let deadline = Instant::now().checked_add(Duration::from_hours(1)).unwrap();
+                let _suppression = SuppressionGuard::enter();
+                reset_event_buffers_until(crate::snapshot::EventBufferDisposition::Clear, false, wait_expired, deadline).map(|_| ())
+            }
+        });
+        // Both workers reach their start gates before either recorder deadline
+        // begins, so virtual time cannot expire a reader during thread creation.
+        reader_ready.wait();
+        reset_ready.wait();
         // SAFETY: this thread owns the process-lifetime recorder.
         let recorder = unsafe { &*local_recorder() };
         let ring = recorder.ring_lock();
-        let reader = std::thread::spawn(|| try_activity().unwrap());
         let mut reader_exited = false;
+        reader_start.wait();
         testing::execute_or_terminate_process(|| {
             loop {
                 if CONFIGURATION_LOCKED.load(Ordering::Acquire) {
@@ -3504,13 +3556,28 @@ mod tests {
         });
         if reader_exited {
             drop(ring);
+            reset_start.wait();
+            let _ = reset.join();
             reader.join().unwrap();
             panic!("activity reader returned without locking the recorder configuration");
         }
-        let reset = std::thread::spawn(clear_buffers);
+        reset_start.wait();
+        testing::execute_or_terminate_process(|| {
+            while !RESET_ATTEMPTED.load(Ordering::Acquire) && !reset.is_finished() {
+                std::thread::yield_now();
+            }
+        });
+        // Releasing the ring lets the reader finish reading activity statistics
+        // for the old session. The reset remains blocked on the configuration
+        // lock until the reader releases it.
+        let reset_attempted = RESET_ATTEMPTED.load(Ordering::Acquire);
+        let reset_finished_early = reset.is_finished();
+        let generation_before_release = ACTIVITY_GENERATION.load(Ordering::Acquire);
         drop(ring);
-        let observed = reader.join().unwrap();
-        reset.join().unwrap().unwrap();
+        let (observed, ()) = testing::execute_or_terminate_process(|| (reader.join().unwrap(), reset.join().unwrap().unwrap()));
+        assert!(reset_attempted);
+        assert!(!reset_finished_early);
+        assert_eq!(generation_before_release, before.session_id);
         let cleared = try_activity().unwrap();
         assert_eq!(
             (observed.session_id, observed.class_events),
@@ -3828,7 +3895,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "monitor"))]
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn monitor_reports_busy_statistics_and_recovers_on_the_same_connection() {
         use seismograph_protocol::message::{Request, Response};
@@ -3856,7 +3922,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "monitor"))]
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn monitor_rejects_configuration_changes_while_locked_without_changing_policies() {
         use seismograph_protocol::message::{RecordingConfiguration, Request, Response};
@@ -4178,7 +4243,10 @@ mod tests {
         configure(Configuration::default());
     }
 
-    #[cfg(not(miri))]
+    #[cfg_attr(
+        miri,
+        ignore = "native platform stack capture supplies the real frames; native and cargo careful retain this backtrace override check"
+    )]
     #[test]
     fn runtime_events_can_override_global_backtrace_capture() {
         let _test = TEST_LOCK.lock().unwrap();
@@ -4246,7 +4314,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "statistical sampling stress test requires native execution")]
     fn object_sampling_selects_approximately_one_in_x_objects() {
         let sampling = EventSampling::one_in(100).unwrap();
         let population = if cfg!(miri) { 4_096 } else { 65_536 };
@@ -4886,7 +4953,11 @@ mod tests {
         configure(Configuration::default());
     }
 
-    #[cfg(all(any(target_os = "windows", target_os = "linux", target_os = "macos"), not(miri)))]
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    #[cfg_attr(
+        miri,
+        ignore = "native platform stack-capture APIs supply real frames; native and cargo careful retain the integration check"
+    )]
     #[test]
     fn stack_capture_returns_real_frames_within_the_fixed_capacity() {
         let (frames, count) = capture_stack();

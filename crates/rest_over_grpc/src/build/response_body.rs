@@ -37,7 +37,7 @@ impl fmt::Display for ResponseBody {
     }
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

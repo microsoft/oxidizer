@@ -39,7 +39,10 @@ fn diagnostic(input: &str) -> Diagnostic {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn forward_empty() {
     let item: ItemStruct = parse_quote! {
         #[bundle]
@@ -53,7 +56,10 @@ fn forward_empty() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn forward_invalid_syntax() {
     let item: ItemStruct = parse_quote! {
         #[bundle]

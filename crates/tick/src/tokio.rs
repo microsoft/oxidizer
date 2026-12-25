@@ -329,7 +329,10 @@ mod tests {
         drop(clock);
     }
 
-    #[cfg_attr(miri, ignore)] // The logic we call talks to the real OS, which Miri cannot do.
+    #[cfg_attr(
+        miri,
+        ignore = "requires Tokio's live runtime and real-time timer setup, which Miri does not support; native and cargo careful retain driver completion coverage"
+    )]
     #[test]
     fn hidden_driver_task_finishes_when_clock_is_dropped() {
         run_runtime_test(async {

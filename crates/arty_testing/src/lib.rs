@@ -92,12 +92,9 @@ macro_rules! define_support {
             const _: fn() -> (Runtime, Registry) = attachable_runtime;
             const _: fn(&Registry) -> (Context, ::std::thread::JoinHandle<()>) = spawn_worker;
 
-            /// Gets the runtime control through the scheduler while the runtime is active.
+            /// Gets the runtime control directly from the runtime.
             pub(crate) fn runtime_control(runtime: &Runtime) -> RuntimeControl {
-                runtime
-                    .scheduler()
-                    .block_on(async |cx| cx.control().clone())
-                    .expect("runtime remains active while acquiring test control")
+                runtime.control().clone()
             }
 
             const _: fn(&Runtime) -> RuntimeControl = runtime_control;

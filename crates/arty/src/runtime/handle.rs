@@ -80,7 +80,7 @@ impl Runtime {
     /// Returns `None` when monitoring is disabled. Capture from a separate
     /// thread, not from an Arty worker that must answer the collection request.
     /// This does not change the process-wide recorder.
-    #[cfg(all(test, not(miri)))]
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn monitoring(&self) -> seismograph_runtime::Runtime {
         self.scheduler.dispatcher.monitoring().clone()

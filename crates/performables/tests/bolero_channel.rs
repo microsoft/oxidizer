@@ -4,11 +4,6 @@
 //! Runs Bolero scripts of sends, receives, closes, and endpoint clones and
 //! drops on bounded channels, and checks each step against a model of the
 //! queue.
-//!
-//! Miri skips this binary, because Bolero's generator does not build under
-//! Miri. The fixed tests in `channel.rs` run the same receive paths under Miri.
-#![cfg(not(miri))]
-
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -331,7 +326,25 @@ fn run(script: &Script) {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "Bolero reads its corpus from files, which Miri isolation blocks")]
+fn fixed_send_receive_close_script_runs_under_miri() {
+    run(&Script {
+        capacity: 2,
+        steps: vec![
+            Step::PollRecv { receiver: 0 },
+            Step::Send { sender: 0 },
+            Step::TryRecv { receiver: 1 },
+            Step::PollRecv { receiver: 0 },
+            Step::Close { from_sender: true },
+            Step::TryRecv { receiver: 0 },
+        ],
+    });
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns and the fixed script cover this target"
+)]
 fn generated_scripts_match_the_channel_model() {
     // `cargo test` runs a bounded number of random scripts. A fuzzer that
     // `cargo bolero test` starts ignores both limits.

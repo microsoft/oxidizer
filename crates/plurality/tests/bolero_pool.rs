@@ -20,9 +20,6 @@
 //! Property tests for mixed allocation, clone, and drop sequences. Every value
 //! must be dropped once, and releasing all handles must empty the pool.
 
-// Bolero needs filesystem isolation unavailable under Miri.
-#![cfg(not(miri))]
-
 use std::collections::HashMap;
 use std::ptr::from_ref;
 use std::sync::Arc as StdArc;
@@ -419,6 +416,17 @@ fn single_slot_local_exhaustion_and_reuse() {
 }
 
 #[test]
+fn fixed_pool_script_runs_under_miri() {
+    // Fill capacity, attempt to clone a boxed handle, clone a shared handle,
+    // and attempt one allocation while the pool remains at capacity.
+    run(&[0, 1, 2, 1, 3, 4, 3, 2, 7]);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns and the fixed pool script cover this target"
+)]
 fn pool_invariants() {
     bolero::check!().for_each(|input: &[u8]| {
         run(input);

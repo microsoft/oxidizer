@@ -12,7 +12,10 @@ use fetch_winhttp_impl::testing::{ResponsePlan, TestServer, client};
 use http::Version;
 use tick::Clock;
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP platform TLS calls are unavailable in Miri; native Windows TLS tests cover certificate and handshake policy"
+)]
 #[test]
 fn tls_validation_relaxations_are_independent() {
     let valid_name = TestServer::https([ResponsePlan::ok("valid name accepted")], &["localhost"]);

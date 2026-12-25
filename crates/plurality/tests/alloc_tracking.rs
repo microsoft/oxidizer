@@ -4,9 +4,6 @@
 //! Verifies with `alloc_tracker` that a warmed pool reuses slots without system
 //! allocations. Holding vectors are reserved outside measured spans.
 
-// Excluded under Miri: these measure real system-allocator traffic, which Miri
-// (with its own allocator model) does not represent.
-#![cfg(not(miri))]
 #![allow(clippy::std_instead_of_core, reason = "test code uses std")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![allow(clippy::collection_is_never_read, reason = "tests retain handles only to keep slots occupied")]
@@ -120,6 +117,7 @@ mod dyn_box_ops {
 }
 
 #[global_allocator]
+#[cfg(not(miri))]
 static ALLOCATOR: Allocator<System> = Allocator::system();
 
 /// Number of live values per fill — large enough to span several chunks at the
@@ -157,6 +155,10 @@ fn assert_no_system_allocations(session: &Session, name: &str, mut f: impl FnMut
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable reuse script runs under Miri"
+)]
 fn dyn_box_benchmark_allocation_behavior_matches_design() {
     let plurality = dyn_box_ops::setup_plurality(dyn_box_ops::CAP);
     let plurality_multi = dyn_box_ops::setup_plurality_multi(dyn_box_ops::CAP);
@@ -185,6 +187,10 @@ fn dyn_box_benchmark_allocation_behavior_matches_design() {
 /// identical fill after dropping every handle reuses those chunks and touches
 /// the system allocator zero times.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable reuse script runs under Miri"
+)]
 fn first_fill_allocates_then_steady_state_is_zero() {
     // `Pool::new` allocates its inner state from the system; do it outside any
     // measured span.
@@ -227,6 +233,10 @@ fn first_fill_allocates_then_steady_state_is_zero() {
 /// Steady-state `alloc_box`/free cycles must reuse slots: after warm-up, many
 /// fill/drop cycles allocate nothing from the system.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable reuse script runs under Miri"
+)]
 fn steady_state_box_fill_and_drop_does_not_allocate() {
     let pool = Pool::<u64>::new();
     let session = quiet_session();
@@ -259,6 +269,10 @@ fn steady_state_box_fill_and_drop_does_not_allocate() {
 /// Steady-state `alloc_arc`/free cycles must reuse slots (the atomic-refcount
 /// shared handle path).
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable reuse script runs under Miri"
+)]
 fn steady_state_arc_fill_and_drop_does_not_allocate() {
     let pool = Pool::<u64>::new();
     let session = quiet_session();
@@ -291,6 +305,10 @@ fn steady_state_arc_fill_and_drop_does_not_allocate() {
 /// Steady-state `alloc_rc`/free cycles must reuse slots (the non-atomic
 /// single-threaded shared handle path).
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable reuse script runs under Miri"
+)]
 fn steady_state_rc_fill_and_drop_does_not_allocate() {
     let pool = Pool::<u64>::new();
     let session = quiet_session();
@@ -324,6 +342,10 @@ fn steady_state_rc_fill_and_drop_does_not_allocate() {
 /// real churn. After warm-up the freed slot is reused for the replacement, so
 /// the system allocator is never touched.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable reuse script runs under Miri"
+)]
 fn steady_state_rolling_churn_does_not_allocate() {
     let pool = Pool::<u64>::new();
     let session = quiet_session();
@@ -380,6 +402,10 @@ fn fill_mixed(pool: &MultiPool, hold: &mut Vec<MixedRow>) {
 /// A warmed multi pool must reuse slots exactly as a typed pool does, including
 /// when the workload spans several layouts.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover allocation counts, while the portable reuse script runs under Miri"
+)]
 fn steady_state_multi_mix_does_not_allocate() {
     let pool = MultiPool::new();
     let session = quiet_session();
@@ -403,4 +429,39 @@ fn steady_state_multi_mix_does_not_allocate() {
         0,
         "steady-state multi-pool fill/drop cycles must reuse slots across every layout, not allocate from the system"
     );
+}
+
+#[test]
+fn portable_pool_release_and_reuse_script_runs_under_miri() {
+    let pool = Pool::<u64>::builder().chunk_size(2).build();
+    let first = pool.alloc_box(3);
+    let shared = pool.alloc_arc(5);
+    let cloned = shared.clone();
+    assert_eq!((*first, *shared, *cloned), (3, 5, 5));
+    drop((first, shared, cloned));
+    assert!(pool.is_empty());
+
+    let first = pool.alloc_box(7);
+    let second = pool.alloc_box(11);
+    assert_eq!((*first, *second), (7, 11));
+    assert_eq!(pool.chunks_allocated(), 1);
+    drop((first, second));
+
+    let multi = MultiPool::builder().chunk_size(2).build();
+    let narrow_1 = multi.alloc_box(7_u8);
+    let narrow_2 = multi.alloc_box(8_u8);
+    let wide_1 = multi.alloc_box(11_u64);
+    let wide_2 = multi.alloc_box(12_u64);
+    assert_eq!((*narrow_1, *narrow_2, *wide_1, *wide_2), (7, 8, 11, 12));
+    drop((narrow_1, narrow_2, wide_1, wide_2));
+    assert!(multi.is_empty());
+
+    let narrow_1 = multi.alloc_box(13_u8);
+    let narrow_2 = multi.alloc_box(17_u8);
+    let wide_1 = multi.alloc_box(19_u64);
+    let wide_2 = multi.alloc_box(23_u64);
+    assert_eq!((*narrow_1, *narrow_2, *wide_1, *wide_2), (13, 17, 19, 23));
+    assert_eq!(multi.chunks_allocated_of::<u8>(), 1);
+    assert_eq!(multi.chunks_allocated_of::<u64>(), 1);
+    drop((narrow_1, narrow_2, wide_1, wide_2));
 }

@@ -440,7 +440,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn config_applies_all_settings() {
         let config = HedgingConfig {
             enabled: false,
@@ -451,7 +450,9 @@ mod tests {
 
         let layer = create_ready_layer().config(&config);
 
-        insta::assert_debug_snapshot!(layer);
+        assert!(!layer.enable_if.call(&"input".to_owned()));
+        assert_eq!(layer.max_hedged_attempts, config.max_hedged_attempts);
+        assert!(layer.handle_unavailable);
 
         let delay = layer.delay_fn.call(
             &String::default(),

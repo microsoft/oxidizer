@@ -52,38 +52,42 @@ mod tests {
     use tick::ClockControl;
 
     use super::*;
+    use crate::testing::run_async;
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn sleep_advances_by_duration() {
-        let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-        let timer = ClockTimer::new(clock.clone());
+    #[test]
+    fn sleep_advances_by_duration() {
+        run_async(async {
+            let clock = ClockControl::new().auto_advance_timers(true).to_clock();
+            let timer = ClockTimer::new(clock.clone());
 
-        let watch = clock.stopwatch();
-        timer.sleep(Duration::from_secs(1)).await;
-        assert_eq!(watch.elapsed(), Duration::from_secs(1));
+            let watch = clock.stopwatch();
+            timer.sleep(Duration::from_secs(1)).await;
+            assert_eq!(watch.elapsed(), Duration::from_secs(1));
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn sleep_until_advances_to_deadline() {
-        let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-        let timer = ClockTimer::new(clock.clone());
-        let now = clock.instant();
+    #[test]
+    fn sleep_until_advances_to_deadline() {
+        run_async(async {
+            let clock = ClockControl::new().auto_advance_timers(true).to_clock();
+            let timer = ClockTimer::new(clock.clone());
+            let now = clock.instant();
 
-        let watch = clock.stopwatch();
-        timer.sleep_until(now.checked_add(Duration::from_secs(2)).unwrap()).await;
-        assert_eq!(watch.elapsed(), Duration::from_secs(2));
+            let watch = clock.stopwatch();
+            timer.sleep_until(now.checked_add(Duration::from_secs(2)).unwrap()).await;
+            assert_eq!(watch.elapsed(), Duration::from_secs(2));
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn sleep_until_past_deadline_returns_immediately() {
-        let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-        let timer = ClockTimer::new(clock.clone());
+    #[test]
+    fn sleep_until_past_deadline_returns_immediately() {
+        run_async(async {
+            let clock = ClockControl::new().auto_advance_timers(true).to_clock();
+            let timer = ClockTimer::new(clock.clone());
 
-        let watch = clock.stopwatch();
-        timer.sleep_until(clock.instant()).await;
-        assert_eq!(watch.elapsed(), Duration::ZERO);
+            let watch = clock.stopwatch();
+            timer.sleep_until(clock.instant()).await;
+            assert_eq!(watch.elapsed(), Duration::ZERO);
+        });
     }
 }

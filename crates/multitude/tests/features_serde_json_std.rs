@@ -64,7 +64,10 @@ mod multitude_serialization {
     use serde::de::value::*;
     use serde::de::{DeserializeSeed as _, Deserializer, EnumAccess, IntoDeserializer, VariantAccess, Visitor};
     #[test]
-    #[cfg_attr(miri, ignore)] // std backtrace capture calls readlink, unsupported under Miri isolation
+    #[cfg_attr(
+        miri,
+        ignore = "spawns the native test executable and captures a std backtrace that calls readlink, unsupported by Miri isolation; native and cargo careful runs cover this subprocess path"
+    )]
     fn limited_json_error_captures_an_enabled_backtrace() {
         const CHILD: &str = "MULTITUDE_BACKTRACE_TEST_CHILD";
 
@@ -77,13 +80,14 @@ mod multitude_serialization {
             return;
         }
 
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact")
-            .arg("limited_json_error_captures_an_enabled_backtrace")
+            .arg("multitude_serialization::limited_json_error_captures_an_enabled_backtrace")
             .env(CHILD, "1")
             .env("RUST_BACKTRACE", "1")
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
     }
 }

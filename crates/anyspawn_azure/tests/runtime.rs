@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 #![allow(missing_docs, reason = "test module")]
-#![cfg(not(miri))] // Miri cannot run tokio's runtime or spawn OS processes.
 
 //! Integration tests for [`anyspawn_azure::Runtime`].
 //!
@@ -27,32 +26,41 @@ impl Drop for AbortDrop {
     }
 }
 
-#[tokio::test]
-async fn runtime_spawn_runs_task_to_completion() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
-    let ran = Arc::new(AtomicBool::new(false));
-    let ran_in_task = Arc::clone(&ran);
+#[test]
+fn runtime_spawn_runs_task_to_completion() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_in_task = Arc::clone(&ran);
 
-    let task = runtime.spawn(Box::pin(async move {
-        ran_in_task.store(true, Ordering::SeqCst);
-    }));
-    task.await.unwrap();
+        let task = runtime.spawn(Box::pin(async move {
+            ran_in_task.store(true, Ordering::SeqCst);
+        }));
+        task.await.unwrap();
 
-    assert!(ran.load(Ordering::SeqCst));
+        assert!(ran.load(Ordering::SeqCst));
+    });
 }
 
-#[tokio::test]
-async fn runtime_spawn_preserves_task_panics_as_join_errors() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
-    let error = runtime.spawn(Box::pin(async { panic!("task failed") })).await.unwrap_err();
+#[test]
+fn runtime_spawn_preserves_task_panics_as_join_errors() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+        let error = runtime.spawn(Box::pin(async { panic!("task failed") })).await.unwrap_err();
 
-    let error = error.downcast_ref::<anyspawn::JoinError>().unwrap();
-    assert!(error.is_panic());
-    assert!(!error.is_cancelled());
+        let error = error.downcast_ref::<anyspawn::JoinError>().unwrap();
+        assert!(error.is_panic());
+        assert!(!error.is_cancelled());
+    });
 }
 
 #[test]
 fn runtime_shutdown_preserves_the_join_error() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let runtime = {
         let _entered = native.enter();
@@ -74,6 +82,7 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
 
     use azure_identity::Executor;
 
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let runtime = {
         let _entered = native.enter();
@@ -96,6 +105,7 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
 #[test]
 fn runtime_abort_resolves_without_waiting() {
     testing::execute_or_terminate_process(|| {
+        // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
@@ -128,8 +138,8 @@ fn runtime_abort_resolves_without_waiting() {
     });
 }
 
-#[tokio::test]
-async fn runtime_sleep_completes_when_the_clock_advances() {
+#[test]
+fn runtime_sleep_completes_when_the_clock_advances() {
     /// Records whether polling registered a wake through the controlled clock.
     struct WakeFlag(AtomicBool);
 
@@ -154,13 +164,13 @@ async fn runtime_sleep_completes_when_the_clock_advances() {
     assert!(matches!(sleep.as_mut().poll(&mut context), Poll::Ready(())));
 }
 
-#[tokio::test]
-async fn runtime_yield_now_yields_once_then_completes() {
+#[test]
+fn runtime_yield_now_yields_once_then_completes() {
     use std::task::{Context, Poll};
 
     use futures::task::noop_waker;
 
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+    let runtime = Runtime::new(Spawner::new_tokio(None), ClockControl::new().to_clock());
     let mut future = runtime.yield_now();
 
     let waker = noop_waker();
@@ -171,19 +181,27 @@ async fn runtime_yield_now_yields_once_then_completes() {
     assert_eq!(future.as_mut().poll(&mut cx), Poll::Ready(()));
 }
 
-#[tokio::test]
-async fn runtime_converts_into_dyn_runtime() {
-    let runtime: Arc<dyn AsyncRuntime> = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio()).into();
+#[test]
+fn runtime_converts_into_dyn_runtime() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime: Arc<dyn AsyncRuntime> = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio()).into();
 
-    runtime.spawn(Box::pin(async {})).await.unwrap();
+        runtime.spawn(Box::pin(async {})).await.unwrap();
+    });
 }
 
-#[tokio::test]
-async fn runtime_accessors_round_trip() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+#[test]
+fn runtime_accessors_round_trip() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
 
-    // `spawner` and `clock` expose the wrapped components; rebuild from them.
-    let runtime = Runtime::new(runtime.spawner().clone(), runtime.clock().clone());
+        // `spawner` and `clock` expose the wrapped components; rebuild from them.
+        let runtime = Runtime::new(runtime.spawner().clone(), runtime.clock().clone());
 
-    runtime.yield_now().await;
+        runtime.yield_now().await;
+    });
 }

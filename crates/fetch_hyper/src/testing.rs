@@ -22,6 +22,11 @@ use tick::Clock;
 use crate::error_labels::LABEL_CONNECT;
 use crate::telemetry::ClientAttributes;
 
+/// Runs an asynchronous crate test on a Tokio scheduler without enabling native I/O drivers.
+pub(crate) fn run_async(future: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(future);
+}
+
 /// A stream that panics on every operation.
 ///
 /// Useful for verifying that wrappers (e.g. `Pin<Box<dyn HyperIo>>`,
@@ -372,6 +377,7 @@ impl Write for FailingStream {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
     use anyspawn::Spawner;
@@ -380,99 +386,122 @@ mod tests {
     use fetch_tls::TlsBackend;
     use http_body_util::BodyExt;
     use layered::Service as _;
-    use native_tls::TlsConnector;
     use observed::Sink;
+    use rustls::{ClientConfig, RootCertStore};
     use seatbelt::RecoveryInfo;
 
     use crate::HyperTransportBuilder;
-    use crate::testing::{FakeConnector, TestError, create_test_request, fake_body_builder};
+    use crate::testing::{FakeConnector, TestError, create_test_request, fake_body_builder, run_async};
 
+    // HyperTransportBuilder requires a TLS backend even though these tests use
+    // plaintext HTTP, so an empty trust store and no client identity are intentional.
     fn build_tls() -> TlsBackend {
-        TlsConnector::new().unwrap().into()
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(RootCertStore::empty())
+            .with_no_client_auth()
+            .into()
     }
 
     fn http_1_response() -> Bytes {
         Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\nHello, World!")
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fake_connector_serves_canned_response() {
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let mut options = fetch_options::TransportOptions::default();
-        options.request_filter = RequestFilter::HttpAndHttps;
-        let handler = HyperTransportBuilder::new(
-            FakeConnector::new_success(http_1_response(), clock.clone()),
-            Spawner::new_tokio(None),
-            clock,
-            fake_body_builder(),
-            options,
-            Sink::noop(),
-        )
-        .build(build_tls());
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native fake-connector tests retain response coverage"
+    )]
+    fn fake_connector_serves_canned_response() {
+        run_async(async {
+            let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
+            let mut options = fetch_options::TransportOptions::default();
+            options.request_filter = RequestFilter::HttpAndHttps;
+            let handler = HyperTransportBuilder::new(
+                FakeConnector::new_success(http_1_response(), clock.clone()),
+                Spawner::new_tokio(None),
+                clock,
+                fake_body_builder(),
+                options,
+                Sink::noop(),
+            )
+            .build(build_tls());
 
-        let response = handler.execute(create_test_request()).await.unwrap();
+            let response = handler.execute(create_test_request()).await.unwrap();
 
-        assert_eq!(response.status(), 200);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(&*body, b"Hello, World!");
+            assert_eq!(response.status(), 200);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(&*body, b"Hello, World!");
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fake_connector_propagates_connect_failure() {
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let mut options = fetch_options::TransportOptions::default();
-        options.request_filter = RequestFilter::HttpAndHttps;
-        options.connect_timeout = Duration::from_secs(5);
-        let handler = HyperTransportBuilder::new(
-            FakeConnector::new_connect_failure(
-                TestError::new("forced connect error").with_inner_recoverability(RecoveryInfo::retry()),
-                clock.clone(),
-            ),
-            Spawner::new_tokio(None),
-            clock,
-            fake_body_builder(),
-            options,
-            Sink::noop(),
-        )
-        .build(build_tls());
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native fake-connector tests retain error coverage"
+    )]
+    fn fake_connector_propagates_connect_failure() {
+        run_async(async {
+            let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
+            let mut options = fetch_options::TransportOptions::default();
+            options.request_filter = RequestFilter::HttpAndHttps;
+            options.connect_timeout = Duration::from_secs(5);
+            let handler = HyperTransportBuilder::new(
+                FakeConnector::new_connect_failure(
+                    TestError::new("forced connect error").with_inner_recoverability(RecoveryInfo::retry()),
+                    clock.clone(),
+                ),
+                Spawner::new_tokio(None),
+                clock,
+                fake_body_builder(),
+                options,
+                Sink::noop(),
+            )
+            .build(build_tls());
 
-        let error = handler
-            .execute(create_test_request())
-            .await
-            .expect_err("connect failure should propagate");
+            let error = handler
+                .execute(create_test_request())
+                .await
+                .expect_err("connect failure should propagate");
 
-        let rendered = error.to_string();
-        assert!(
-            rendered.contains("forced connect error"),
-            "expected error to mention forced connect error, got: {rendered}"
-        );
+            let rendered = error.to_string();
+            assert!(
+                rendered.contains("forced connect error"),
+                "expected error to mention forced connect error, got: {rendered}"
+            );
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn https_only_filter_rejects_http_request() {
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let handler = HyperTransportBuilder::new(
-            FakeConnector::new_success(http_1_response(), clock.clone()),
-            Spawner::new_tokio(None),
-            clock,
-            fake_body_builder(),
-            // default RequestFilter is Https only
-            fetch_options::TransportOptions::default(),
-            Sink::noop(),
-        )
-        .build(build_tls());
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native fake-connector tests retain request-filter coverage"
+    )]
+    fn https_only_filter_rejects_http_request() {
+        run_async(async {
+            let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
+            let handler = HyperTransportBuilder::new(
+                FakeConnector::new_success(http_1_response(), clock.clone()),
+                Spawner::new_tokio(None),
+                clock,
+                fake_body_builder(),
+                // default RequestFilter is Https only
+                fetch_options::TransportOptions::default(),
+                Sink::noop(),
+            )
+            .build(build_tls());
 
-        let error = handler
-            .execute(create_test_request())
-            .await
-            .expect_err("http request should be rejected when only https is allowed");
+            let error = handler
+                .execute(create_test_request())
+                .await
+                .expect_err("http request should be rejected when only https is allowed");
 
-        assert!(
-            error.to_string().to_lowercase().contains("scheme") || error.to_string().to_lowercase().contains("http"),
-            "expected scheme/http error, got: {error}"
-        );
+            assert!(
+                error.to_string().to_lowercase().contains("scheme") || error.to_string().to_lowercase().contains("http"),
+                "expected scheme/http error, got: {error}"
+            );
+        });
     }
 }

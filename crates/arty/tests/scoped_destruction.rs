@@ -3,7 +3,7 @@
 
 //! Scoped completion waits for the borrowed future to be destroyed.
 
-#![cfg(all(feature = "rt", not(miri)))]
+#![cfg(feature = "rt")]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;

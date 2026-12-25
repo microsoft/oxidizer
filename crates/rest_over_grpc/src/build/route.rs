@@ -67,7 +67,7 @@ impl Route {
     }
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::build::HttpRule;

@@ -13,18 +13,22 @@ use anyspawn::{JoinHandle, Spawner};
 static_assertions::assert_impl_all!(anyspawn::JoinHandle<()>: Send, Unpin);
 static_assertions::assert_not_impl_any!(anyspawn::JoinHandle<()>: Sync);
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn join_handle_debug() {
-    let spawner = Spawner::new_tokio(None);
-    let handle = spawner.spawn(async { 42 });
-    let debug_str = format!("{handle:?}");
-    assert!(debug_str.contains("JoinHandle"));
-    assert_eq!(handle.await.unwrap(), 42);
+#[test]
+fn join_handle_debug() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    runtime.block_on(async {
+        let spawner = Spawner::new_tokio(None);
+        let handle = spawner.spawn(async { 42 });
+        let debug_str = format!("{handle:?}");
+        assert!(debug_str.contains("JoinHandle"));
+        assert_eq!(handle.await.unwrap(), 42);
+    });
 }
 
 #[test]
 fn tokio_runtime_shutdown_reports_the_join_error() -> std::io::Result<()> {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     let spawner = Spawner::new_tokio(runtime.handle().clone());
     let handle = spawner.spawn(future::pending::<()>());
@@ -48,6 +52,7 @@ fn tokio_runtime_shutdown_reports_the_join_error() -> std::io::Result<()> {
 
 #[test]
 fn tokio_task_panics_return_join_errors() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     runtime.block_on(async {
         let spawner = Spawner::new_tokio(None);
@@ -69,6 +74,7 @@ fn tokio_task_panics_return_join_errors() {
 
 #[test]
 fn task_error_is_separate_from_join_error() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     runtime.block_on(async {
         let spawner = Spawner::new_tokio(None);

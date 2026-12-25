@@ -9,6 +9,8 @@ use std::sync::Arc;
 #[cfg(any(feature = "tower-service", test))]
 use std::task::{Context, Poll};
 
+#[cfg(test)]
+use futures::executor::block_on;
 use layered::Service;
 use observed::emit;
 
@@ -196,7 +198,6 @@ impl<In: Send + 'static, Out: Send + 'static> InjectionShared<In, Out> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
-#[cfg(not(miri))] // tokio runtime does not support Miri.
 #[cfg(test)]
 mod tests {
     use std::future::poll_fn;
@@ -208,74 +209,79 @@ mod tests {
     use super::*;
     use crate::testing::{FailReadyService, expected_event};
 
-    #[tokio::test]
-    async fn injection_emits_event() {
-        let (sink, processor) = test_emitter(TEST_ID);
-        let context = ResilienceContext::new(tick::Clock::new_frozen()).sink(sink).name("test_pipeline");
+    #[test]
+    fn injection_emits_event() {
+        block_on(async {
+            let (sink, processor) = test_emitter(TEST_ID);
+            let context = ResilienceContext::new(tick::Clock::new_frozen()).sink(sink).name("test_pipeline");
 
-        let stack = (
-            Injection::layer("test_injection", &context)
-                .rate(1.0)
-                .output_with(|_input, _args| "injected".to_string()),
-            Execute::new(|_input: String| async { "normal".to_string() }),
-        );
+            let stack = (
+                Injection::layer("test_injection", &context)
+                    .rate(1.0)
+                    .output_with(|_input, _args| "injected".to_string()),
+                Execute::new(|_input: String| async { "normal".to_string() }),
+            );
 
-        let service = stack.into_service();
-        let _ = service.execute("test".to_string()).await;
+            let service = stack.into_service();
+            let _ = service.execute("test".to_string()).await;
 
-        assert_eq!(
-            processor.events(),
-            [expected_event(
-                "seatbelt.chaos.injection",
-                Severity::Warn,
-                "chaos injection returned an output without calling the service",
-                "test_pipeline",
-                "test_injection",
-                "chaos_injection"
-            )]
-        );
+            assert_eq!(
+                processor.events(),
+                [expected_event(
+                    "seatbelt.chaos.injection",
+                    Severity::Warn,
+                    "chaos injection returned an output without calling the service",
+                    "test_pipeline",
+                    "test_injection",
+                    "chaos_injection"
+                )]
+            );
+        });
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
-    fn injection_future_debug_snapshot() {
+    fn injection_future_returns_inner_output() {
         let future = InjectionFuture::<String> {
             inner: Box::pin(async { "test".to_string() }),
         };
 
-        insta::assert_debug_snapshot!(future);
+        assert_eq!(block_on(future), "test");
     }
 
-    #[tokio::test]
-    async fn no_injection_when_rnd_equals_rate() {
-        let clock = tick::Clock::new_frozen();
-        let context = ResilienceContext::new(clock).name("boundary_test");
+    #[test]
+    fn no_injection_when_rnd_equals_rate() {
+        block_on(async {
+            let clock = tick::Clock::new_frozen();
+            let context = ResilienceContext::new(clock).name("boundary_test");
 
-        let mut layer = Injection::layer("boundary_injection", &context)
-            .rate(0.5)
-            .output_with(|_input, _args| "injected".to_string());
+            let mut layer = Injection::layer("boundary_injection", &context)
+                .rate(0.5)
+                .output_with(|_input, _args| "injected".to_string());
 
-        // rnd returns exactly the rate value: 0.5 < 0.5 is false, so no injection.
-        layer.rnd = crate::rnd::Rnd::new_fixed(0.5);
+            // rnd returns exactly the rate value: 0.5 < 0.5 is false, so no injection.
+            layer.rnd = crate::rnd::Rnd::new_fixed(0.5);
 
-        let stack = (layer, Execute::new(|input: String| async move { input }));
+            let stack = (layer, Execute::new(|input: String| async move { input }));
 
-        let service = stack.into_service();
-        let output = service.execute("original".to_string()).await;
-        assert_eq!(output, "original");
+            let service = stack.into_service();
+            let output = service.execute("original".to_string()).await;
+            assert_eq!(output, "original");
+        });
     }
 
-    #[tokio::test]
-    async fn poll_ready_propagates_inner_error() {
-        let context = crate::ResilienceContext::<String, Result<String, String>>::new(tick::Clock::new_frozen()).name("test");
-        let layer = Injection::layer("test_injection", &context)
-            .rate(0.5)
-            .output_with(|_input, _args| Err("injected".to_string()));
+    #[test]
+    fn poll_ready_propagates_inner_error() {
+        block_on(async {
+            let context = crate::ResilienceContext::<String, Result<String, String>>::new(tick::Clock::new_frozen()).name("test");
+            let layer = Injection::layer("test_injection", &context)
+                .rate(0.5)
+                .output_with(|_input, _args| Err("injected".to_string()));
 
-        let mut service = layer.layer(FailReadyService);
+            let mut service = layer.layer(FailReadyService);
 
-        poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
-            .await
-            .unwrap_err();
+            poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
+                .await
+                .unwrap_err();
+        });
     }
 }

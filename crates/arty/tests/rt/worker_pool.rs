@@ -722,7 +722,8 @@ fn block_on_is_rejected_inside_a_job_of_a_third_party_pool() {
         Runtime::builder()
             .monitor(MonitorPolicy::disabled())
             .thread_pool(WithBlocking {
-                workers: ThreadPool::new(),
+                // At least one async worker keeps this rejection distinct from an empty-pool drop.
+                workers: ThreadPool::new().async_workers(1),
                 execute: BlockingTask::run,
             })
             .build()
@@ -1084,7 +1085,7 @@ impl Drop for ForwardWhenDropped {
 fn a_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
     let runtime = Runtime::builder()
         .thread_pool(ForwardWhenDropped {
-            blocking: ThreadPool::new(),
+            blocking: ThreadPool::new().async_workers(0),
             jobs: Mutex::new(Vec::new()),
         })
         .build()
@@ -1098,16 +1099,12 @@ fn a_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "the unmonitored variant covers this cancellation under Miri; the native and cargo careful suites run this test"
-)]
 fn a_monitored_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
     // With monitoring, the job carries the context of the forwarding pool to the `ThreadPool`.
     let runtime = Runtime::builder()
         .monitor(MonitorPolicy::enabled())
         .thread_pool(ForwardWhenDropped {
-            blocking: ThreadPool::new(),
+            blocking: ThreadPool::new().async_workers(0),
             jobs: Mutex::new(Vec::new()),
         })
         .build()
@@ -1207,10 +1204,6 @@ fn a_thread_pool_gives_its_tasks_only_to_the_workers_that_it_started() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "Miri cannot query processor affinity; the native and cargo careful suites run this test"
-)]
 fn a_thread_pool_pins_each_async_worker_and_the_worker_records_its_memory_region() {
     use many_cpus::SystemHardware;
 
@@ -1245,7 +1238,7 @@ fn a_thread_pool_pins_each_async_worker_and_the_worker_records_its_memory_region
     assert_eq!(attached_node, numa_node(0));
 }
 
-#[cfg(all(target_os = "linux", not(miri)))]
+#[cfg(target_os = "linux")]
 #[test]
 fn blocking_threads_do_not_inherit_the_affinity_of_a_pinned_worker() {
     use many_cpus::SystemHardware;

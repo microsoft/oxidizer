@@ -26,6 +26,10 @@ use super::super::test_ui::buffer_text;
 use super::*;
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn capture_popup_spinner_uses_supplied_duration_and_clears_background() {
     for (millis, marker) in [(149, "|"), (150, "/"), (300, "-"), (450, "\\")] {
         let mut terminal = Terminal::new(TestBackend::new(80, 15)).unwrap();
@@ -67,6 +71,10 @@ fn capture_popup_spinner_uses_supplied_duration_and_clears_background() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn info_unknown_configuration_keeps_identity_but_not_stale_statistics() {
     let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
     let mut app = App::with_io(io);
@@ -449,6 +457,10 @@ fn primitive_navigation_app() -> App {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn primitive_navigation_drills_through_operations_and_hotspots() {
     use crossterm::event::KeyCode;
 
@@ -470,6 +482,10 @@ fn primitive_navigation_drills_through_operations_and_hotspots() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn empty_worker_category_does_not_show_the_previous_worker_activity() {
     use crossterm::event::KeyCode;
 
@@ -529,6 +545,10 @@ fn task_operations_app(acquisition_stack: &[u64]) -> App {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn task_event_stack_scrolls_to_deep_frames_without_moving_the_operation() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -550,6 +570,10 @@ fn task_event_stack_scrolls_to_deep_frames_without_moving_the_operation() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn task_operations_follow_the_selected_poll_and_measure_gaps_across_operation_kinds() {
     use crossterm::event::KeyCode;
 
@@ -570,6 +594,10 @@ fn task_operations_follow_the_selected_poll_and_measure_gaps_across_operation_ki
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn versions_identify_monitor_and_server_before_capture_and_after_reconnect() {
     use crossterm::event::KeyCode;
 
@@ -592,6 +620,10 @@ fn versions_identify_monitor_and_server_before_capture_and_after_reconnect() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "full-screen offline version rendering exceeds the 10-second Miri test budget; native and cargo careful retain loaded and unloaded output coverage"
+)]
 fn offline_version_is_local_and_does_not_claim_to_identify_the_snapshot_producer() {
     let mut app = App::offline("capture.seismograph".into());
     for loaded in [false, true] {
@@ -614,6 +646,10 @@ fn mouse_event(kind: crossterm::event::MouseEventKind, column: u16, row: u16) ->
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "full-buffer Ratatui rendering exceeds the 10-second Miri test budget; native and cargo careful retain visible-row mouse coverage"
+)]
 fn mouse_heap_table_tracks_actual_visible_rows() {
     let mut native = crate::native_view::fixture::snapshot();
     native.owners = (1..81)
@@ -665,6 +701,10 @@ fn rendered_target(app: &App, target: ListTarget) -> (u16, u16, usize) {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "repeated panel rendering and mouse-target reconstruction exceed the 10-second Miri test budget; native and cargo careful retain the full selection matrix"
+)]
 fn mouse_lists_activate_with_the_same_selection_and_enter_semantics() {
     use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
 
@@ -744,6 +784,10 @@ fn mouse_lists_activate_with_the_same_selection_and_enter_semantics() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn mouse_browser_uses_the_rendered_scroll_offset_and_connects_once() {
     use crossterm::event::{MouseButton, MouseEventKind};
     let mut app = App::new();
@@ -772,6 +816,10 @@ fn mouse_browser_uses_the_rendered_scroll_offset_and_connects_once() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn native_keyboard_drilldown_and_scrolling_follow_wrapped_bounds() {
     use crossterm::event::KeyCode;
 
@@ -831,6 +879,10 @@ fn native_keyboard_drilldown_and_scrolling_follow_wrapped_bounds() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn wrapped_operation_details_clamp_after_wrapping_without_hiding_the_last_frame() {
     let text = render_frame_sized(40, 8, |frame| {
         let area = frame.area();
@@ -848,6 +900,10 @@ fn wrapped_operation_details_clamp_after_wrapping_without_hiding_the_last_frame(
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn native_inventory_end_navigation_keeps_global_mouse_indices() {
     use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
     let mut native = crate::native_view::fixture::snapshot();
@@ -883,6 +939,10 @@ fn native_inventory_end_navigation_keeps_global_mouse_indices() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn native_end_then_page_up_and_resized_up_use_actual_wrapped_bounds() {
     use crossterm::event::KeyCode;
 
@@ -927,6 +987,10 @@ fn native_end_then_page_up_and_resized_up_use_actual_wrapped_bounds() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn native_missing_decode_and_capture_errors_remain_visible() {
     let mut app = App::offline("native-error.seismograph".into());
     app.screen = Screen::Offline {
@@ -947,6 +1011,10 @@ fn native_missing_decode_and_capture_errors_remain_visible() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn native_slot_failure_is_explicit_in_owner_selection() {
     use crossterm::event::KeyCode;
     let mut native = crate::native_view::fixture::snapshot();
@@ -966,6 +1034,10 @@ fn native_slot_failure_is_explicit_in_owner_selection() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn native_mouse_drilldowns_and_wheel_focus_the_actual_lists() {
     use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
 
@@ -1020,6 +1092,10 @@ fn native_mouse_drilldowns_and_wheel_focus_the_actual_lists() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn allocation_event_mode_renders_records_and_missing_stacks() {
     use crossterm::event::KeyCode;
     let mut app = App::offline("allocation-events.seismograph".into());
@@ -1047,6 +1123,10 @@ fn allocation_event_mode_renders_records_and_missing_stacks() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "full-screen mouse-target rendering exceeds the 10-second Miri test budget; native and cargo careful retain modal and non-press interaction coverage"
+)]
 fn mouse_modal_and_non_press_events_do_not_activate_background_rows() {
     use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
     let mut app = App::offline("click-test.seismograph".into());
@@ -1090,6 +1170,10 @@ fn mouse_modal_and_non_press_events_do_not_activate_background_rows() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "rendering every live and offline tab exceeds the 10-second Miri test budget; native and cargo careful retain the full renderer-equivalence matrix"
+)]
 #[cfg_attr(coverage_nightly, coverage(off))] // The fixture's impossible screen mismatch is not product behavior.
 fn offline_tabs_reuse_the_live_snapshot_renderers() {
     for tab in [
@@ -1134,6 +1218,10 @@ fn offline_tabs_reuse_the_live_snapshot_renderers() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn offline_loading_errors_and_info_are_not_live_process_data() {
     let mut app = App::offline("blob capture.seismograph".into());
     insta::assert_snapshot!("ui_offline_info_loading", render(&app));
@@ -1162,13 +1250,16 @@ fn snapshot_time_does_not_invent_missing_capture_metadata() {
     let now = capture.captured_instant.unwrap();
     capture.captured_at = None;
     capture.captured_instant = None;
-    assert_eq!(
-        snapshot_time_at(&capture, now, TimeZone::get("invalid-zone")),
-        "capture time not recorded"
-    );
+    let timezone_error =
+        Err(Timestamp::try_from(std::time::SystemTime::try_from(Timestamp::MAX).unwrap() + Duration::from_secs(1)).unwrap_err());
+    assert_eq!(snapshot_time_at(&capture, now, timezone_error), "capture time not recorded");
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn live_info_shows_class_rates_and_graphical_threads_without_capturing_events() {
     use crossterm::event::{MouseButton, MouseEventKind};
     use seismograph_protocol::message::{EventClassCounts, RecorderActivity, ThreadRecorderStatistics};
@@ -1237,6 +1328,10 @@ fn line_text(line: &Line<'_>) -> String {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the terminal-size and tab matrix performs repeated full-buffer rendering beyond the 10-second Miri budget; native and cargo careful retain every layout boundary"
+)]
 fn resized_panels_render_on_small_terminals() {
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
@@ -1288,6 +1383,10 @@ fn resized_panels_render_on_small_terminals() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn medium_width_io_and_cache_keep_their_diagnostic_columns() {
     let mut app = App::offline("capture.seismograph".into());
     app.finish_offline_load(representative_capture());
@@ -1327,6 +1426,10 @@ fn snapshot_age_uses_compact_units() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "jiff invalid-timezone database lookup exceeds the 10-second Miri test budget; native and cargo careful retain that error path while smaller synthetic timezone-error tests remain eligible under direct Miri runs"
+)]
 fn snapshot_time_reports_timezone_errors() {
     let snapshot = representative_capture();
     let rendered = snapshot_time_at(&snapshot, snapshot.captured_instant.unwrap(), TimeZone::get("invalid-zone"));
@@ -1404,6 +1507,10 @@ fn info_values_keep_the_identifying_tail_within_the_available_width() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn runtime_task_search_popup_shows_input_and_errors() {
     let mut app = App::new();
     app.screen = Screen::Connected {
@@ -1491,6 +1598,10 @@ fn labels_and_visual_helpers_cover_empty_and_active_states() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn browser_capture_and_configuration_popups_render() {
     let (io, control) = seismograph_protocol::io::MonitorIo::new_mocked();
     let mut app = App::with_io(io.clone());
@@ -1509,6 +1620,10 @@ fn browser_capture_and_configuration_popups_render() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "snapshot rendering consults the native system timezone through jiff; native and cargo careful retain the selected-clock rendering invariant"
+)]
 fn capture_progress_and_snapshot_age_use_the_selected_clock() {
     let (io, control) = seismograph_protocol::io::MonitorIo::new_mocked();
     let mut capture = representative_capture();
@@ -1532,6 +1647,10 @@ fn capture_progress_and_snapshot_age_use_the_selected_clock() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn recording_popup_hides_custom_settings_and_restores_them_when_reselected() {
     use crossterm::event::KeyCode;
 
@@ -1567,7 +1686,10 @@ fn recording_popup_hides_custom_settings_and_restores_them_when_reselected() {
     insta::assert_snapshot!("ui_recording_popup_custom", render_popup(&app));
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -1812,7 +1934,10 @@ fn panel_edge_states_render_without_panics() {
     insta::assert_snapshot!("ui_thread_participants_self", buffer_text(&terminal));
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the connected-panel snapshots"
+)]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -1970,7 +2095,10 @@ fn every_connected_panel_renders_empty_and_representative_data() {
     }
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain every connected-tab snapshot"
+)]
 #[test]
 fn connected_tabs_render_representative_snapshots() {
     let mut app = App::new();
@@ -2014,6 +2142,10 @@ fn connected_tabs_render_representative_snapshots() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta snapshots read stored files from disk, which Miri isolation does not provide; native and cargo careful retain the full UI snapshots"
+)]
 fn clicking_async_worker_opens_busy_periods_and_reveals_executor_cycles() {
     use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
     use seismograph::recorder::event::{EventClock, EventKind, EventPayload, EventTimestamp, Events};
@@ -2184,6 +2316,10 @@ fn keyboard_opens_async_worker_detail_and_navigates_busy_periods_and_cycles() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "combined popup buffer rendering exceeds the 10-second Miri test budget; native and cargo careful retain background and layout-bound coverage"
+)]
 fn popups_clear_background_and_respect_layout_bounds() {
     let red_bg = Style::default().bg(Color::Red);
 
@@ -2290,6 +2426,10 @@ fn popups_clear_background_and_respect_layout_bounds() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the combined multi-panel rendering breadth exceeds the 10-second Miri test budget; native and cargo careful retain the full render matrix while smaller formatter tests remain eligible under direct Miri runs"
+)]
 fn info_wrapping_footer_and_activity_chart_cover_edge_values() {
     // 1. Info views preserve leading spaces on wrapped continuation lines (`Wrap { trim: false }`).
     let mut offline = App::offline("capture.seismograph".into());
@@ -2390,6 +2530,10 @@ fn info_wrapping_footer_and_activity_chart_cover_edge_values() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "repeated runtime panel rendering exceeds the 10-second Miri test budget; native and cargo careful retain the keyboard sort matrix"
+)]
 fn runtime_keyboard_sort_cycles_visible_columns_and_clears_click_trackers() {
     use crossterm::event::KeyCode;
 

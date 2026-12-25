@@ -1035,6 +1035,7 @@ dependencies = [
  "cachet_tier",
  "criterion",
  "foldhash 0.2.0",
+ "futures",
  "moka",
  "ohno 0.5.4",
  "performables",
@@ -1047,8 +1048,8 @@ name = "cachet_service"
 version = "0.6.4"
 dependencies = [
  "cachet_tier",
+ "futures",
  "layered",
- "tokio",
 ]
 
 [[package]]
@@ -1056,6 +1057,7 @@ name = "cachet_tier"
 version = "0.6.4"
 dependencies = [
  "dynosaur",
+ "futures",
  "ohno 0.5.4",
  "parking_lot 0.13.0",
  "recoverable",
@@ -1936,7 +1938,6 @@ dependencies = [
  "http_extensions",
  "http_telemetry",
  "hyper-util",
- "insta",
  "layered",
  "native-tls",
  "observed",
@@ -2000,7 +2001,6 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
- "insta",
  "layered",
  "native-tls",
  "observed",
@@ -2063,7 +2063,6 @@ name = "fetch_options"
 version = "0.2.8"
 dependencies = [
  "http",
- "insta",
  "static_assertions",
 ]
 
@@ -2073,7 +2072,6 @@ version = "0.5.4"
 dependencies = [
  "base64 0.23.1",
  "http",
- "insta",
  "native-tls",
  "ohno 0.5.4",
  "rstest",
@@ -2727,7 +2725,6 @@ dependencies = [
  "ohno 0.5.4",
  "seatbelt",
  "smallvec",
- "tokio",
 ]
 
 [[package]]
@@ -5579,6 +5576,7 @@ name = "seatbelt"
 version = "0.14.2"
 dependencies = [
  "alloc_tracker",
+ "arty",
  "benchmarking",
  "criterion",
  "data_privacy",
@@ -5587,7 +5585,6 @@ dependencies = [
  "futures-util",
  "gungraun",
  "http",
- "insta",
  "jiff",
  "layered",
  "observed",

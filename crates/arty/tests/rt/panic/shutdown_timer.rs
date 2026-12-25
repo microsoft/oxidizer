@@ -3,8 +3,6 @@
 
 //! A timer installed during cancellation runs only after task retirement.
 
-#![cfg(not(miri))] // This contract exercises the native timer driver and process boundary.
-
 use std::error::Error as _;
 use std::future::pending;
 use std::pin::Pin;
@@ -16,7 +14,7 @@ use arty::runtime::hook::TaskPanic;
 use arty::runtime::{Runtime, ThreadPool};
 use arty::time::Clock;
 use thread_aware::Unaware;
-use tick::ClockControl;
+use tick::{ClockControl, Delay};
 
 use crate::support::JoinHandleExt as _;
 
@@ -41,6 +39,7 @@ struct CancellationTimer {
     clock: Clock,
     control: ClockControl,
     started: Option<mpsc::Sender<Waker>>,
+    retained_timer: mpsc::Sender<Delay>,
     dropped: mpsc::Sender<()>,
 }
 
@@ -64,8 +63,9 @@ impl Drop for CancellationTimer {
         let waker = Waker::from(Arc::new(PanicWake));
         assert!(Pin::new(&mut timer).poll(&mut Context::from_waker(&waker)).is_pending());
         _ = self.control.clone().auto_advance(duration);
-        // Keep the registration alive. `Delay::drop` cannot use a poisoned timer lock.
-        std::mem::forget(timer);
+        // Transfer the delay to the test thread so its drop does not unregister
+        // the timer before worker shutdown wakes it; the test drops it after shutdown.
+        self.retained_timer.send(timer).unwrap();
         self.dropped.send(()).unwrap();
     }
 }
@@ -93,19 +93,22 @@ fn worker_panic_cause_reaches_other_task() {
             });
         testing::recv_with_watchdog(&ready).unwrap();
         let (panicked, panic_observed) = mpsc::channel();
-        let timer = runtime
-            .scheduler()
-            .spawn_anywhere(Unaware((panicked, control)), |cx, Unaware((panicked, control))| async move {
+        let (retained_timer, retained_timer_observer) = mpsc::channel();
+        let timer = runtime.scheduler().spawn_anywhere(
+            Unaware((panicked, retained_timer, control)),
+            |cx, Unaware((panicked, retained_timer, control))| async move {
                 // ZERO completes without registering, so use a positive delay
                 // backed by the deterministic advancing clock.
                 let duration = Duration::from_nanos(1);
                 let mut timer = cx.clock().delay(duration);
                 let waker = Waker::from(Arc::new(WorkerPanicWake(panicked)));
                 assert!(Pin::new(&mut timer).poll(&mut Context::from_waker(&waker)).is_pending());
+                retained_timer.send(timer).unwrap();
                 _ = control.auto_advance(duration);
-                std::mem::forget(timer);
-            });
+            },
+        );
         timer.join().unwrap();
+        let retained_timer = testing::recv_with_watchdog(&retained_timer_observer).unwrap();
         testing::recv_with_watchdog(&panic_observed).unwrap();
 
         let error = task.join().unwrap_err();
@@ -113,6 +116,7 @@ fn worker_panic_cause_reaches_other_task() {
         assert!(error.is_shutdown());
         assert_eq!(error.source().unwrap().to_string(), "a runtime worker panicked");
         assert_eq!(runtime.stop().unwrap_err().to_string(), "a runtime worker panicked");
+        drop(retained_timer);
     })
     .unwrap();
 }
@@ -121,16 +125,17 @@ fn timer_case(retain_waker: bool) {
     let (runtime, control) = timer_runtime();
     let (started, ready) = mpsc::channel();
     let (dropped, retired) = mpsc::channel();
-    let task = runtime
-        .scheduler()
-        .spawn_anywhere(Unaware((started, dropped, control)), |cx, Unaware((started, dropped, control))| {
-            CancellationTimer {
-                clock: cx.clock().clone(),
-                control,
-                started: Some(started),
-                dropped,
-            }
-        });
+    let (retained_timer, retained_timer_observer) = mpsc::channel();
+    let task = runtime.scheduler().spawn_anywhere(
+        Unaware((started, retained_timer, dropped, control)),
+        |cx, Unaware((started, retained_timer, dropped, control))| CancellationTimer {
+            clock: cx.clock().clone(),
+            control,
+            started: Some(started),
+            retained_timer,
+            dropped,
+        },
+    );
     let retained = testing::recv_with_watchdog(&ready).unwrap();
     let retained = if retain_waker {
         Some(retained)
@@ -150,6 +155,7 @@ fn timer_case(retain_waker: bool) {
     testing::recv_with_watchdog(&blocking_ready).unwrap();
     let stopper = std::thread::spawn(move || runtime.stop());
     testing::recv_with_watchdog(&retired).unwrap();
+    let retained_timer = testing::recv_with_watchdog(&retained_timer_observer).unwrap();
     release.send(()).unwrap();
     assert!(stopper.join().unwrap().is_err());
     testing::recv_with_watchdog(&completed).unwrap();
@@ -161,6 +167,7 @@ fn timer_case(retain_waker: bool) {
         consuming.wake();
         drop(retained);
     }
+    drop(retained_timer);
 }
 
 fn timer_runtime() -> (Runtime, ClockControl) {

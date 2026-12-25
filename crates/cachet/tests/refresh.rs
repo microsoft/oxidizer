@@ -101,6 +101,7 @@ mod refresh_paths {
     use std::sync::Mutex;
     use std::time::Duration;
 
+    use anyspawn::Spawner;
     use cachet::{
         Cache, CacheEntry, CacheEventHandler, CacheOperationEvent, CacheTier, CacheTierEvent, Error, InsertOutcome, InsertPolicy,
         SizeError, TimeToRefresh,
@@ -223,11 +224,25 @@ mod refresh_paths {
         run_refresh(primary, fallback, InsertPolicy::always(), 1);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn do_refresh_already_in_flight_returns_early() {
-        let fallback = MockCache::new();
-        run_refresh(MockCache::new(), fallback.clone(), InsertPolicy::always(), 2);
-        assert_eq!(fallback.operations().len(), 1);
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _runtime_guard = runtime.enter();
+        let clock = Clock::new_frozen();
+        let cache = Cache::builder(clock.clone())
+            .storage(StalePrimary {
+                storage: MockCache::new(),
+                clock: clock.clone(),
+            })
+            .fallback(Cache::builder(clock).storage(MockCache::<String, i32>::new()))
+            .time_to_refresh(TimeToRefresh::new(Duration::ZERO, Spawner::new_tokio(None)))
+            .build();
+
+        block_on(async {
+            assert!(cache.get("key").await.unwrap().is_some());
+            assert_eq!(runtime.metrics().num_alive_tasks(), 1);
+            assert!(cache.get("key").await.unwrap().is_some());
+            assert_eq!(runtime.metrics().num_alive_tasks(), 1);
+        });
     }
 }

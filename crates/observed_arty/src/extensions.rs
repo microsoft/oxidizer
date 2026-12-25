@@ -138,7 +138,7 @@ mod private {
     impl Sealed for &RuntimeControl {}
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 mod tests {
     use std::alloc::System;
     use std::hint::black_box;
@@ -148,12 +148,17 @@ mod tests {
     use super::*;
 
     #[global_allocator]
+    #[cfg(not(miri))]
     static ALLOCATOR: Allocator<System> = Allocator::system();
 
-    // An arbitrary inexpensive workload that exercises repeated polls.
+    // Native coverage retains enough repetitions to detect poll-context drift.
     const MEASURED_POLLS: usize = 1_000;
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "allocation tracking replaces the global allocator, which Miri cannot interpose; native and cargo careful cover the measurement"
+    )]
     fn repeated_single_sink_poll_scopes_do_not_allocate() {
         let sink = Sink::builder("allocation_test").build();
         let mut observer = ObservedTask::new(sink.transfer_context());

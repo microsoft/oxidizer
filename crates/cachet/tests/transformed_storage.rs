@@ -50,60 +50,63 @@ mod transform_tier {
         assert_eq!(encoder.encode(&42).unwrap(), "42");
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn insert_delegates_to_inner() {
-        let inner = MockCache::<i32, i32>::new();
-        let inner_check = inner.clone();
-        let adapter = transform_cache(
-            inner,
-            TransformEncoder::new(|k: &String| k.parse::<i32>()),
-            TransformCodec::new(|v: &String| v.parse::<i32>(), infallible_owned(|v: i32| v.to_string())),
-        );
+    #[test]
+    fn insert_delegates_to_inner() {
+        futures::executor::block_on(async {
+            let inner = MockCache::<i32, i32>::new();
+            let inner_check = inner.clone();
+            let adapter = transform_cache(
+                inner,
+                TransformEncoder::new(|k: &String| k.parse::<i32>()),
+                TransformCodec::new(|v: &String| v.parse::<i32>(), infallible_owned(|v: i32| v.to_string())),
+            );
 
-        adapter.insert("42".to_string(), CacheEntry::new("100".to_string())).await.unwrap();
+            adapter.insert("42".to_string(), CacheEntry::new("100".to_string())).await.unwrap();
 
-        let stored = inner_check.get(&42).await.unwrap().unwrap();
-        assert_eq!(*stored.value(), 100);
+            let stored = inner_check.get(&42).await.unwrap().unwrap();
+            assert_eq!(*stored.value(), 100);
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn get_preserves_ttl_and_cached_at() {
-        use std::time::Duration;
+    #[test]
+    fn get_preserves_ttl_and_cached_at() {
+        futures::executor::block_on(async {
+            use std::time::Duration;
 
-        use cachet::infallible;
+            use cachet::infallible;
 
-        let ttl = Duration::from_mins(5);
-        let cached_at = Clock::new_frozen().system_time();
-        let mut entry = CacheEntry::new(42);
-        entry.set_ttl(ttl);
-        entry.ensure_cached_at(cached_at);
+            let ttl = Duration::from_mins(5);
+            let cached_at = Clock::new_frozen().system_time();
+            let mut entry = CacheEntry::new(42);
+            entry.set_ttl(ttl);
+            entry.ensure_cached_at(cached_at);
 
-        let inner = MockCache::with_data(std::iter::once((1, entry)).collect());
-        let adapter = transform_cache(
-            inner,
-            TransformEncoder::new(|k: &i32| Ok::<_, std::convert::Infallible>(*k)),
-            TransformCodec::new(infallible(|v: &i32| *v), infallible_owned(|v: i32| v)),
-        );
+            let inner = MockCache::with_data(std::iter::once((1, entry)).collect());
+            let adapter = transform_cache(
+                inner,
+                TransformEncoder::new(|k: &i32| Ok::<_, std::convert::Infallible>(*k)),
+                TransformCodec::new(infallible(|v: &i32| *v), infallible_owned(|v: i32| v)),
+            );
 
-        let result = adapter.get(&1).await.unwrap().unwrap();
-        assert_eq!(*result.value(), 42);
-        assert_eq!(result.ttl(), Some(ttl));
-        assert_eq!(result.cached_at(), Some(cached_at));
+            let result = adapter.get(&1).await.unwrap().unwrap();
+            assert_eq!(*result.value(), 42);
+            assert_eq!(result.ttl(), Some(ttl));
+            assert_eq!(result.cached_at(), Some(cached_at));
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn get_returns_none_on_soft_failure() {
-        let inner = MockCache::with_data(std::iter::once((1, CacheEntry::new(42))).collect());
-        let adapter = transform_cache(
-            inner,
-            TransformEncoder::new(|k: &i32| Ok::<_, std::convert::Infallible>(*k)),
-            SoftFailureCodec,
-        );
+    #[test]
+    fn get_returns_none_on_soft_failure() {
+        futures::executor::block_on(async {
+            let inner = MockCache::with_data(std::iter::once((1, CacheEntry::new(42))).collect());
+            let adapter = transform_cache(
+                inner,
+                TransformEncoder::new(|k: &i32| Ok::<_, std::convert::Infallible>(*k)),
+                SoftFailureCodec,
+            );
 
-        let result = adapter.get(&1).await.unwrap();
-        assert!(result.is_none(), "soft failure should return None");
+            let result = adapter.get(&1).await.unwrap();
+            assert!(result.is_none(), "soft failure should return None");
+        });
     }
 }

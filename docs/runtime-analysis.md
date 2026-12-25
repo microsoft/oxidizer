@@ -79,8 +79,11 @@ quantum and basic-auth oracle sweeps (`basic_last_quantum_matches_independent_ba
 Its exhaustive quality and basic-auth matrices run natively and under `cargo careful`.
 Native tests and `cargo careful` retain every original input.
 
-The `rest_over_grpc` descriptor-building integration tests check safe build-time
-code generation. They run natively and under `cargo careful`, not Miri.
+The `rest_over_grpc` runtime transcoding tests and fast pure build-time unit
+tests run under Miri, including path, decode-error, accessor, binding, and token
+checks. Slow in-memory `protox::Compiler`, OpenAPI schema generation,
+descriptor-building code generation, and `resolver_rejects_unknown_imports` are
+ignored per test. Those tests run natively and under `cargo careful`.
 
 A crate does not become dispensable merely because its own source forbids
 `unsafe`. Consumer tests remain under Miri when they provide a distinct route
@@ -119,15 +122,14 @@ The following package-level exclusions are intentional:
 
 - Code-generation and benchmark orchestration packages are covered through
   generated code in consuming crates or by native process-level tests.
+  `metabench_macros` is excluded because its consumer fixtures install benchmark
+  global allocators whose Windows teardown does not have a Miri-safe path.
 - `cachet` and `ohno` contain no runtime `unsafe` code. Their behavioral suites
   run natively and under `cargo careful`; their dependencies retain their own
   Miri coverage.
 - `seismograph_cli` and `seismograph_runtime` are safe integration layers over
   `seismograph`. The unsafe recorder and snapshot implementations remain in the
   Miri-selected `seismograph` package.
-- `rest_over_grpc` keeps its runtime transcoding tests under Miri, but omits
-  build-time descriptor and code-generation unit tests. The build half is safe
-  Rust and remains covered by native tests and `cargo careful`.
 - `rallocator` provides Rust snmalloc and mimalloc backends for Windows x64/ARM64 MSVC, Linux
   x64/AArch64 with 4-KiB kernel pages, and macOS 14.4+ on x64/native ARM64
   with 4/16-KiB pages respectively. Darwin reclamation is lazy.
@@ -148,15 +150,22 @@ The following package-level exclusions are intentional:
   allocation-event projection. Neither requires the native allocator backend
   to run under Miri.
   Its custom-global-allocator allocation-count fixture (`borrowed_allocator`)
-  and pure-safe native codec bounds and provenance integration suite (`native`)
-  run natively and under `cargo careful`, not Miri. `seismograph_rallocator`
-  retains borrowed encoding, snapshot, event, publication-control, and
-  error-path coverage under Miri in its unit tests and remaining integration
-  suites. This avoids exercising Windows `System` allocation-header bookkeeping
-  through the counting wrapper during interpreter test-harness teardown and
-  avoids duplicating pure-safe codec bounds sweeps under Miri.
-  The schema truncation regression lives in `tests/native.rs` and runs
-  natively and under `cargo careful`.
+  runs natively and under `cargo careful`, not Miri, because its counting
+  wrapper is not installed during interpreter runs. The `tests/native.rs`
+  suite runs `compact_inventory_round_trips`,
+  `duplicate_validation_crosses_stack_chunk_boundary`, and the remaining
+  codec validation tests under Miri. `inventory_validation_rejects_oversized_rows`,
+  `maximum_valid_inventory_round_trips`,
+  `borrowed_duplicate_detection_covers_chunk_boundaries`, the exhaustive
+  truncation sweeps in `every_truncation_is_rejected` and
+  `codec_overwrites_poison_and_preserves_borrowed_fields`, and
+  `tests/borrowed_allocator.rs` remain native and `cargo careful`-only.
+  `seismograph_rallocator` retains borrowed encoding, snapshot, event,
+  publication-control, and error-path coverage under Miri in its unit
+  tests and remaining integration suites. This avoids exercising Windows
+  `std::alloc::System` allocation-header bookkeeping through the counting
+  wrapper during interpreter test-harness teardown and limits pure-safe
+  production-sized codec sweeps under Miri.
 - `templated_uri` remains selected because it is a consumer-facing integration
   surface; its exhaustive ASCII/Unicode and pseudo-random differential fuzz
   sweeps are ignored under Miri while the remaining `EscapedString` and

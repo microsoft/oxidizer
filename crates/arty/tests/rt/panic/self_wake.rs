@@ -25,7 +25,9 @@ impl Future for SelfWakePanic {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         self.polls.fetch_add(1, Ordering::SeqCst);
-        for _ in 0..8 {
+        // Repeating shared and consuming wakes exercises queued self-wakes
+        // before panic without adding distinct states under Miri.
+        for _ in 0..if cfg!(miri) { 2 } else { 8 } {
             cx.waker().wake_by_ref();
             let consuming = cx.waker().clone();
             consuming.wake();

@@ -229,6 +229,10 @@ impl Actor for PrintContext {
 }
 
 #[arty::test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri repeats synchronous handle formatting while native and cargo careful retain formatting coverage"
+)]
 async fn handles_print_without_debug_on_the_message(cx: arty::task::Context) {
     let (printed_tx, printed) = channel::oneshot();
     let spawned = ActorSystem::new(&cx).builder().spawn(PrintContext { printed: Some(printed_tx) });
@@ -276,6 +280,10 @@ impl Actor for IdActor {
 }
 
 #[arty::test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri repeats synchronous handle identity checks; native and cargo careful retain clone equality coverage"
+)]
 async fn clones_of_a_handle_are_equal(cx: arty::task::Context) {
     let actor: ActorRef<Identify> = ActorSystem::new(&cx).spawn(IdActor);
 
@@ -285,6 +293,10 @@ async fn clones_of_a_handle_are_equal(cx: arty::task::Context) {
 }
 
 #[arty::test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri repeats synchronous handle identity and hashing checks; native and cargo careful retain the full coverage"
+)]
 async fn handles_of_different_actors_are_not_equal_and_clones_hash_alike(cx: arty::task::Context) {
     let system = ActorSystem::new(&cx);
     let first: ActorRef<Identify> = system.spawn(IdActor);
@@ -296,6 +308,10 @@ async fn handles_of_different_actors_are_not_equal_and_clones_hash_alike(cx: art
 }
 
 #[arty::test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri repeats synchronous actor identity checks; native and cargo careful retain cross-system ID coverage"
+)]
 async fn spawns_from_different_systems_get_different_ids(cx: arty::task::Context) {
     let first: ActorRef<Identify> = ActorSystem::new(&cx).spawn(IdActor);
     let second: ActorRef<Identify> = ActorSystem::new(&cx).spawn(IdActor);
@@ -304,6 +320,10 @@ async fn spawns_from_different_systems_get_different_ids(cx: arty::task::Context
 }
 
 #[arty::test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri repeats synchronous set semantics checks; native and cargo careful retain handle hashing coverage"
+)]
 async fn hash_set_keeps_one_handle_per_actor(cx: arty::task::Context) {
     let system = ActorSystem::new(&cx);
     let first: ActorRef<Identify> = system.spawn(IdActor);

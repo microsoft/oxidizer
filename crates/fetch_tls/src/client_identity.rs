@@ -257,8 +257,10 @@ mod tests {
     }
 
     #[test]
-    // Miri cannot run the platform TLS FFI that validates these inputs.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS identity validation calls Windows CertOpenStore; native TLS tests cover invalid certificates"
+    )]
     fn build_native_identity_fails_for_invalid_certificate() {
         let identity = ClientIdentity::from_der(vec![vec![0xffu8, 0xff]], vec![0x30u8, 0x00]);
 

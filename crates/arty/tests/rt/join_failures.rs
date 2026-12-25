@@ -374,7 +374,10 @@ fn shutdown_cancels_pending_async_work_and_destroys_its_future() {
 
 #[test]
 fn queued_blocking_work_is_cancelled_but_running_work_finishes() {
-    let runtime = runtime();
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(0).max_blocking_threads(1))
+        .build()
+        .unwrap();
     let control = crate::support::runtime_control(&runtime);
     let scheduler = runtime.scheduler();
     let (started, receive_start) = mpsc::channel();

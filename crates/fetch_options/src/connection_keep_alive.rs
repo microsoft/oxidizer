@@ -84,11 +84,8 @@ impl ConnectionKeepAlive {
 mod tests {
     use std::fmt::Debug;
 
-    use insta::assert_debug_snapshot;
-
     use super::*;
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn assert_connection_keep_alive_type() {
         static_assertions::assert_impl_all!(
@@ -100,10 +97,9 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn connection_keep_alive_default() {
-        assert_debug_snapshot!(ConnectionKeepAlive::default());
+        assert!(matches!(ConnectionKeepAlive::default(), ConnectionKeepAlive::Disabled));
     }
 
     #[test]
@@ -111,31 +107,41 @@ mod tests {
         assert!(matches!(ConnectionKeepAlive::disabled(), ConnectionKeepAlive::Disabled));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn connection_keep_alive_active_connections() {
-        assert_debug_snapshot!(ConnectionKeepAlive::active_connections(
-            Duration::from_secs(10),
-            Duration::from_secs(15)
+        assert!(matches!(
+            ConnectionKeepAlive::active_connections(Duration::from_secs(10), Duration::from_secs(15)),
+            ConnectionKeepAlive::ActiveConnections { interval, timeout }
+                if interval == Duration::from_secs(10) && timeout == Duration::from_secs(15)
         ));
-        assert_debug_snapshot!(ConnectionKeepAlive::active_connections(None, None));
-        assert_debug_snapshot!(ConnectionKeepAlive::active_connections(
-            Some(Duration::from_secs(5)),
-            Some(Duration::from_secs(5))
+        assert!(matches!(
+            ConnectionKeepAlive::active_connections(None, None),
+            ConnectionKeepAlive::ActiveConnections { interval, timeout }
+                if interval == DEFAULT_KEEP_ALIVE_INTERVAL && timeout == DEFAULT_KEEP_ALIVE_TIMEOUT
+        ));
+        assert!(matches!(
+            ConnectionKeepAlive::active_connections(Some(Duration::from_secs(5)), Some(Duration::from_secs(5))),
+            ConnectionKeepAlive::ActiveConnections { interval, timeout }
+                if interval == Duration::from_secs(5) && timeout == Duration::from_secs(5)
         ));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn connection_keep_alive_active_and_idle_connections() {
-        assert_debug_snapshot!(ConnectionKeepAlive::active_and_idle_connections(
-            Duration::from_secs(10),
-            Duration::from_secs(15)
+        assert!(matches!(
+            ConnectionKeepAlive::active_and_idle_connections(Duration::from_secs(10), Duration::from_secs(15)),
+            ConnectionKeepAlive::ActiveAndIdleConnections { interval, timeout }
+                if interval == Duration::from_secs(10) && timeout == Duration::from_secs(15)
         ));
-        assert_debug_snapshot!(ConnectionKeepAlive::active_and_idle_connections(None, None));
-        assert_debug_snapshot!(ConnectionKeepAlive::active_and_idle_connections(
-            Some(Duration::from_secs(5)),
-            Some(Duration::from_secs(5))
+        assert!(matches!(
+            ConnectionKeepAlive::active_and_idle_connections(None, None),
+            ConnectionKeepAlive::ActiveAndIdleConnections { interval, timeout }
+                if interval == DEFAULT_KEEP_ALIVE_INTERVAL && timeout == DEFAULT_KEEP_ALIVE_TIMEOUT
+        ));
+        assert!(matches!(
+            ConnectionKeepAlive::active_and_idle_connections(Some(Duration::from_secs(5)), Some(Duration::from_secs(5))),
+            ConnectionKeepAlive::ActiveAndIdleConnections { interval, timeout }
+                if interval == Duration::from_secs(5) && timeout == Duration::from_secs(5)
         ));
     }
 }

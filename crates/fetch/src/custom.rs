@@ -352,65 +352,67 @@ mod tests {
         FakeHandler::from_fn(|_req| HttpResponseBuilder::new_fake().status(StatusCode::OK).build())
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn create_builder_serves_requests_through_custom_pipeline() {
-        // Select the minimal pipeline through the builder before sending a request.
-        let client = create_builder(test_labels(), ok_factory, Isolation::Shared, custom_deps())
+    #[test]
+    fn create_builder_serves_requests_through_custom_pipeline() {
+        futures::executor::block_on(async {
+            // Select the minimal pipeline through the builder before sending a request.
+            let client = create_builder(test_labels(), ok_factory, Isolation::Shared, custom_deps())
+                .insecure_allow_http()
+                .minimal_pipeline()
+                .build();
+
+            assert!(matches!(client.pipeline(), Pipeline::Minimal(_)));
+
+            let response = client.get("http://example.com").fetch().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        });
+    }
+
+    #[test]
+    fn isolated_runtime_uses_per_thread_handler() {
+        futures::executor::block_on(async {
+            // An isolated transport also serves requests in a single-thread runtime.
+            let client = create_builder(test_labels(), ok_factory, Isolation::Isolated, custom_deps())
+                .insecure_allow_http()
+                .build();
+
+            let response = client.get("http://example.com").fetch().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        });
+    }
+
+    #[test]
+    fn extras_are_forwarded_to_factory() {
+        futures::executor::block_on(async {
+            // Wrap Arc<AtomicUsize> in unaware because derive cannot implement ThreadAware for it.
+            let counter = Arc::new(AtomicUsize::new(0));
+            let deps = CustomDeps {
+                clock: ClockControl::new().to_clock(),
+                memory: crate::testing::MEMORY.clone().into(),
+                sink: Sink::noop(),
+                extras: unaware(Arc::clone(&counter)),
+            };
+
+            let client = create_builder(
+                test_labels(),
+                |ctx: CustomContext<thread_aware::Unaware<Arc<AtomicUsize>>>| {
+                    // Reading extras proves that the factory received the value.
+                    ctx.extras.fetch_add(1, Ordering::Relaxed);
+                    FakeHandler::from_fn(|_req| HttpResponseBuilder::new_fake().status(StatusCode::OK).build())
+                },
+                Isolation::Shared,
+                deps,
+            )
             .insecure_allow_http()
-            .minimal_pipeline()
             .build();
 
-        assert!(matches!(client.pipeline(), Pipeline::Minimal(_)));
-
-        let response = client.get("http://example.com").fetch().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+            let response = client.get("http://example.com").fetch().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            // Building a handler calls the factory at least once.
+            assert!(counter.load(Ordering::Relaxed) >= 1);
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn isolated_runtime_uses_per_thread_handler() {
-        // An isolated transport also serves requests in a single-thread runtime.
-        let client = create_builder(test_labels(), ok_factory, Isolation::Isolated, custom_deps())
-            .insecure_allow_http()
-            .build();
-
-        let response = client.get("http://example.com").fetch().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn extras_are_forwarded_to_factory() {
-        // Wrap Arc<AtomicUsize> in unaware because derive cannot implement ThreadAware for it.
-        let counter = Arc::new(AtomicUsize::new(0));
-        let deps = CustomDeps {
-            clock: ClockControl::new().to_clock(),
-            memory: crate::testing::MEMORY.clone().into(),
-            sink: Sink::noop(),
-            extras: unaware(Arc::clone(&counter)),
-        };
-
-        let client = create_builder(
-            test_labels(),
-            |ctx: CustomContext<thread_aware::Unaware<Arc<AtomicUsize>>>| {
-                // Reading extras proves that the factory received the value.
-                ctx.extras.fetch_add(1, Ordering::Relaxed);
-                FakeHandler::from_fn(|_req| HttpResponseBuilder::new_fake().status(StatusCode::OK).build())
-            },
-            Isolation::Shared,
-            deps,
-        )
-        .insecure_allow_http()
-        .build();
-
-        let response = client.get("http://example.com").fetch().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        // Building a handler calls the factory at least once.
-        assert!(counter.load(Ordering::Relaxed) >= 1);
-    }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn transport_has_type_name_debug_representation() {
         // Transport contains closures without Debug, so its Debug output uses the type name.

@@ -3,7 +3,6 @@
 
 //! Both synchronization backends use their public object's address as identity.
 
-#![cfg(not(miri))]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
@@ -34,7 +33,7 @@ impl RecordingGuard {
         seismograph::recorder(
             Configuration::default()
                 .general_events(Policy::enabled())
-                .event_capacity_per_thread(EventBufferCapacity::new(4_096)),
+                .event_capacity_per_thread(EventBufferCapacity::new(if cfg!(miri) { 64 } else { 4_096 })),
         );
         guard
     }

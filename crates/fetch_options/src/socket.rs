@@ -104,11 +104,8 @@ impl SocketOptions {
 mod tests {
     use std::fmt::Debug;
 
-    use insta::assert_debug_snapshot;
-
     use super::*;
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn assert_socket_options_type() {
         static_assertions::assert_impl_all!(
@@ -128,13 +125,18 @@ mod tests {
         assert_eq!(options.send_buffer_size, Some(u32::MAX));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn socket_options_default() {
-        assert_debug_snapshot!(SocketOptions::default());
+        assert_eq!(
+            SocketOptions::default(),
+            SocketOptions {
+                no_delay: None,
+                receive_buffer_size: None,
+                send_buffer_size: None
+            }
+        );
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn configure_socket_options() {
         let options = SocketOptions::default()
@@ -142,10 +144,11 @@ mod tests {
             .receive_buffer_size(64 * 1024)
             .send_buffer_size(32 * 1024);
 
-        assert_debug_snapshot!(options);
+        assert_eq!(options.no_delay, Some(true));
+        assert_eq!(options.receive_buffer_size, Some(64 * 1024));
+        assert_eq!(options.send_buffer_size, Some(32 * 1024));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn options_can_be_cleared() {
         let options = SocketOptions::default().no_delay(true).no_delay(None).send_buffer_size(None);

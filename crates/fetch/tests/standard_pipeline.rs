@@ -124,159 +124,167 @@ fn create_uniform_client(status: StatusCode, calls: Calls) -> HttpClient {
 
 // Breaker opens after server errors.
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn breaker_trips_after_repeated_server_errors() {
-    let calls = Calls::new();
-    let client = create_uniform_client(StatusCode::INTERNAL_SERVER_ERROR, calls.clone());
+#[test]
+fn breaker_trips_after_repeated_server_errors() {
+    futures::executor::block_on(async {
+        let calls = Calls::new();
+        let client = create_uniform_client(StatusCode::INTERNAL_SERVER_ERROR, calls.clone());
 
-    // Each logical request makes one initial attempt and three retries. The configured throughput
-    // and failure threshold open the breaker after enough failures.
-    send_requests(&client, "https://example.com", 10).await;
+        // Each logical request makes one initial attempt and three retries. The configured throughput
+        // and failure threshold open the breaker after enough failures.
+        send_requests(&client, "https://example.com", 10).await;
 
-    let calls_before = calls.get();
+        let calls_before = calls.get();
 
-    // The open breaker rejects the request before the handler.
-    let error = client.get("https://example.com").fetch().await.unwrap_err();
+        // The open breaker rejects the request before the handler.
+        let error = client.get("https://example.com").fetch().await.unwrap_err();
 
-    assert!(
-        error.message().contains("circuit breaker"),
-        "expected 'circuit breaker' in message, got: {}",
-        error.message()
-    );
-    assert_eq!(error.recovery().kind(), RecoveryKind::Unavailable);
+        assert!(
+            error.message().contains("circuit breaker"),
+            "expected 'circuit breaker' in message, got: {}",
+            error.message()
+        );
+        assert_eq!(error.recovery().kind(), RecoveryKind::Unavailable);
 
-    // The rejection does not call the handler.
-    assert_eq!(calls.get(), calls_before);
+        // The rejection does not call the handler.
+        assert_eq!(calls.get(), calls_before);
+    });
 }
 
 // Retries run before the breaker opens.
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn retries_happen_before_breaker_trips() {
-    let calls = Calls::new();
-    let client = create_uniform_client(StatusCode::INTERNAL_SERVER_ERROR, calls.clone());
+#[test]
+fn retries_happen_before_breaker_trips() {
+    futures::executor::block_on(async {
+        let calls = Calls::new();
+        let client = create_uniform_client(StatusCode::INTERNAL_SERVER_ERROR, calls.clone());
 
-    // One logical request makes one initial attempt and three retries.
-    let response = client.get("https://example.com").fetch().await.unwrap();
+        // One logical request makes one initial attempt and three retries.
+        let response = client.get("https://example.com").fetch().await.unwrap();
 
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let attempt = response.extensions().get::<Attempt>().copied().unwrap();
-    assert_eq!(attempt, Attempt::new(3, true));
-    assert_eq!(calls.get(), 4);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let attempt = response.extensions().get::<Attempt>().copied().unwrap();
+        assert_eq!(attempt, Attempt::new(3, true));
+        assert_eq!(calls.get(), 4);
+    });
 }
 
 // Success does not open the breaker.
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn success_does_not_trip_breaker() {
-    let calls = Calls::new();
-    let client = create_uniform_client(StatusCode::OK, calls.clone());
+#[test]
+fn success_does_not_trip_breaker() {
+    futures::executor::block_on(async {
+        let calls = Calls::new();
+        let client = create_uniform_client(StatusCode::OK, calls.clone());
 
-    send_requests(&client, "https://example.com", 20).await;
+        send_requests(&client, "https://example.com", 20).await;
 
-    // Each request calls the handler once without retries or rejections.
-    assert_eq!(calls.get(), 20);
+        // Each request calls the handler once without retries or rejections.
+        assert_eq!(calls.get(), 20);
+    });
 }
 
 // Client errors do not open the breaker.
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn client_errors_do_not_trip_breaker() {
-    let calls = Calls::new();
-    let client = create_uniform_client(StatusCode::BAD_REQUEST, calls.clone());
+#[test]
+fn client_errors_do_not_trip_breaker() {
+    futures::executor::block_on(async {
+        let calls = Calls::new();
+        let client = create_uniform_client(StatusCode::BAD_REQUEST, calls.clone());
 
-    send_requests(&client, "https://example.com", 20).await;
+        send_requests(&client, "https://example.com", 20).await;
 
-    // Client errors are not retried and do not trip the breaker.
-    assert_eq!(calls.get(), 20);
+        // Client errors are not retried and do not trip the breaker.
+        assert_eq!(calls.get(), 20);
+    });
 }
 
 // Breaker state is isolated by origin.
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn breaker_is_isolated_per_origin() {
-    let calls = Calls::new();
-    let client = create_per_host_client(calls.clone());
+#[test]
+fn breaker_is_isolated_per_origin() {
+    futures::executor::block_on(async {
+        let calls = Calls::new();
+        let client = create_per_host_client(calls.clone());
 
-    // Open the breaker for the failing host.
-    send_requests(&client, FAILING_HOST, 20).await;
+        // Open the breaker for the failing host.
+        send_requests(&client, FAILING_HOST, 20).await;
 
-    // The failing host now rejects requests.
-    let error = client.get(FAILING_HOST).fetch().await.unwrap_err();
-    assert!(
-        error.message().contains("circuit breaker"),
-        "expected breaker open for failing host, got: {}",
-        error.message()
-    );
+        // The failing host now rejects requests.
+        let error = client.get(FAILING_HOST).fetch().await.unwrap_err();
+        assert!(
+            error.message().contains("circuit breaker"),
+            "expected breaker open for failing host, got: {}",
+            error.message()
+        );
 
-    // The healthy host still succeeds.
-    let response = client.get(HEALTHY_HOST).fetch().await.unwrap();
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "healthy host must not be affected by the failing host's breaker"
-    );
+        // The healthy host still succeeds.
+        let response = client.get(HEALTHY_HOST).fetch().await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "healthy host must not be affected by the failing host's breaker"
+        );
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn healthy_host_stays_healthy_while_failing_host_is_broken() {
-    let calls = Calls::new();
-    let client = create_per_host_client(calls.clone());
+#[test]
+fn healthy_host_stays_healthy_while_failing_host_is_broken() {
+    futures::executor::block_on(async {
+        let calls = Calls::new();
+        let client = create_per_host_client(calls.clone());
 
-    // Send requests to both hosts. Breaker state is per origin.
-    send_requests(&client, HEALTHY_HOST, 20).await;
-    send_requests(&client, FAILING_HOST, 20).await;
+        // Send requests to both hosts. Breaker state is per origin.
+        send_requests(&client, HEALTHY_HOST, 20).await;
+        send_requests(&client, FAILING_HOST, 20).await;
 
-    // The failing host rejects the request.
-    let error = client.get(FAILING_HOST).fetch().await.unwrap_err();
-    assert!(error.message().contains("circuit breaker"));
+        // The failing host rejects the request.
+        let error = client.get(FAILING_HOST).fetch().await.unwrap_err();
+        assert!(error.message().contains("circuit breaker"));
 
-    // The healthy host accepts the request.
-    let response = client.get(HEALTHY_HOST).fetch().await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+        // The healthy host accepts the request.
+        let response = client.get(HEALTHY_HOST).fetch().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    });
 }
 
 // A rejected error contains the original request.
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn breaker_rejection_attaches_request() {
-    let calls = Calls::new();
-    let client = create_uniform_client(StatusCode::INTERNAL_SERVER_ERROR, calls.clone());
+#[test]
+fn breaker_rejection_attaches_request() {
+    futures::executor::block_on(async {
+        let calls = Calls::new();
+        let client = create_uniform_client(StatusCode::INTERNAL_SERVER_ERROR, calls.clone());
 
-    send_requests(&client, "https://example.com", 20).await;
+        send_requests(&client, "https://example.com", 20).await;
 
-    let mut error = client.get("https://example.com").fetch().await.unwrap_err();
+        let mut error = client.get("https://example.com").fetch().await.unwrap_err();
 
-    assert!(error.message().contains("circuit breaker"));
-    assert!(error.take_request().is_some(), "rejected error must contain the request");
+        assert!(error.message().contains("circuit breaker"));
+        assert!(error.take_request().is_some(), "rejected error must contain the request");
+    });
 }
 
 // Retry observes a breaker that opens between request sequences.
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn retry_receives_breaker_rejection() {
-    // Open the breaker with an earlier batch before the next request arrives.
-    let calls = Calls::new();
-    let client = create_uniform_client(StatusCode::INTERNAL_SERVER_ERROR, calls.clone());
+#[test]
+fn retry_receives_breaker_rejection() {
+    futures::executor::block_on(async {
+        // Open the breaker with an earlier batch before the next request arrives.
+        let calls = Calls::new();
+        let client = create_uniform_client(StatusCode::INTERNAL_SERVER_ERROR, calls.clone());
 
-    // Open the breaker.
-    send_requests(&client, "https://example.com", 20).await;
+        // Open the breaker.
+        send_requests(&client, "https://example.com", 20).await;
 
-    let calls_before = calls.get();
+        let calls_before = calls.get();
 
-    // The retry layer receives the rejection before the handler.
-    let error = client.get("https://example.com").fetch().await.unwrap_err();
+        // The retry layer receives the rejection before the handler.
+        let error = client.get("https://example.com").fetch().await.unwrap_err();
 
-    assert!(error.message().contains("circuit breaker"));
-    assert_eq!(calls.get(), calls_before, "an open breaker must not call the handler");
+        assert!(error.message().contains("circuit breaker"));
+        assert_eq!(calls.get(), calls_before, "an open breaker must not call the handler");
+    });
 }
 
 // Hedging returns a later successful attempt.
@@ -309,34 +317,36 @@ fn create_hedging_client(calls: Calls, responses: Vec<StatusCode>) -> HttpClient
     .build()
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn hedging_returns_success_response() {
-    let calls = Calls::new();
-    // The first attempt returns 500. The hedge returns 200 OK.
-    let client = create_hedging_client(calls.clone(), vec![StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK]);
+#[test]
+fn hedging_returns_success_response() {
+    futures::executor::block_on(async {
+        let calls = Calls::new();
+        // The first attempt returns 500. The hedge returns 200 OK.
+        let client = create_hedging_client(calls.clone(), vec![StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK]);
 
-    let response = client.get("https://example.com").fetch().await.unwrap();
+        let response = client.get("https://example.com").fetch().await.unwrap();
 
-    // The result comes from the successful hedge.
-    assert_eq!(response.status(), StatusCode::OK);
+        // The result comes from the successful hedge.
+        assert_eq!(response.status(), StatusCode::OK);
 
-    // Dispatch the original request and one hedge.
-    assert_eq!(calls.get(), 2);
+        // Dispatch the original request and one hedge.
+        assert_eq!(calls.get(), 2);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn hedging_returns_first_success_immediately() {
-    let calls = Calls::new();
-    // The first attempt succeeds, so no hedge starts.
-    let client = create_hedging_client(calls.clone(), vec![StatusCode::OK, StatusCode::OK]);
+#[test]
+fn hedging_returns_first_success_immediately() {
+    futures::executor::block_on(async {
+        let calls = Calls::new();
+        // The first attempt succeeds, so no hedge starts.
+        let client = create_hedging_client(calls.clone(), vec![StatusCode::OK, StatusCode::OK]);
 
-    let response = client.get("https://example.com").fetch().await.unwrap();
+        let response = client.get("https://example.com").fetch().await.unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
-    // Dispatch only the initial attempt.
-    assert_eq!(calls.get(), 1, "a successful first attempt must not start a hedge");
+        assert_eq!(response.status(), StatusCode::OK);
+        // Dispatch only the initial attempt.
+        assert_eq!(calls.get(), 1, "a successful first attempt must not start a hedge");
+    });
 }
 
 // Fallback routing.
@@ -351,72 +361,74 @@ struct HostCalls {
     secondary: Arc<AtomicUsize>,
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_router_recovers_when_primary_is_unavailable() {
-    let calls = HostCalls::default();
-    let handler_calls = calls.clone();
+#[test]
+fn fallback_router_recovers_when_primary_is_unavailable() {
+    futures::executor::block_on(async {
+        let calls = HostCalls::default();
+        let handler_calls = calls.clone();
 
-    // The primary returns unavailable. Because the router has an alternative, the retry layer
-    // routes the next attempt to the fallback.
-    let handler = FakeHandler::from_fn(move |req| match req.uri().host() {
-        Some(PRIMARY_HOST) => {
-            handler_calls.primary.fetch_add(1, Ordering::Relaxed);
-            Err(HttpError::unavailable("primary is down").with_request(req))
-        }
-        Some(SECONDARY_HOST) => {
-            handler_calls.secondary.fetch_add(1, Ordering::Relaxed);
-            HttpResponseBuilder::new_fake().status(StatusCode::OK).build()
-        }
-        other => panic!("unexpected host: {other:?}"),
+        // The primary returns unavailable. Because the router has an alternative, the retry layer
+        // routes the next attempt to the fallback.
+        let handler = FakeHandler::from_fn(move |req| match req.uri().host() {
+            Some(PRIMARY_HOST) => {
+                handler_calls.primary.fetch_add(1, Ordering::Relaxed);
+                Err(HttpError::unavailable("primary is down").with_request(req))
+            }
+            Some(SECONDARY_HOST) => {
+                handler_calls.secondary.fetch_add(1, Ordering::Relaxed);
+                HttpResponseBuilder::new_fake().status(StatusCode::OK).build()
+            }
+            other => panic!("unexpected host: {other:?}"),
+        });
+
+        let clock = ClockControl::default().auto_advance_timers(true).to_clock();
+        let client = HttpClient::builder_fake(
+            handler,
+            FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
+        )
+        .router(Router::fallback(
+            BaseUri::from_static("https://primary.example.com/"),
+            BaseUri::from_static("https://secondary.example.com/"),
+        ))
+        .standard_pipeline(|pipeline, _| {
+            pipeline
+                .total_timeout(|t| t.timeout(Duration::MAX))
+                .attempt_timeout(|t| t.timeout(Duration::MAX))
+                .retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::from_millis(1)))
+        })
+        .build();
+
+        let response = client.get("/foo").fetch().await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        // The initial attempt uses the primary. One retry uses the fallback and succeeds.
+        let attempt = response.extensions().get::<Attempt>().copied().unwrap();
+        assert_eq!(attempt, Attempt::new(1, false));
+        assert_eq!(
+            calls.primary.load(Ordering::Relaxed),
+            1,
+            "the primary endpoint must receive exactly one attempt"
+        );
+        assert_eq!(
+            calls.secondary.load(Ordering::Relaxed),
+            1,
+            "the fallback endpoint must serve the request exactly once"
+        );
     });
-
-    let clock = ClockControl::default().auto_advance_timers(true).to_clock();
-    let client = HttpClient::builder_fake(
-        handler,
-        FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
-    )
-    .router(Router::fallback(
-        BaseUri::from_static("https://primary.example.com/"),
-        BaseUri::from_static("https://secondary.example.com/"),
-    ))
-    .standard_pipeline(|pipeline, _| {
-        pipeline
-            .total_timeout(|t| t.timeout(Duration::MAX))
-            .attempt_timeout(|t| t.timeout(Duration::MAX))
-            .retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::from_millis(1)))
-    })
-    .build();
-
-    let response = client.get("/foo").fetch().await.unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    // The initial attempt uses the primary. One retry uses the fallback and succeeds.
-    let attempt = response.extensions().get::<Attempt>().copied().unwrap();
-    assert_eq!(attempt, Attempt::new(1, false));
-    assert_eq!(
-        calls.primary.load(Ordering::Relaxed),
-        1,
-        "the primary endpoint must receive exactly one attempt"
-    );
-    assert_eq!(
-        calls.secondary.load(Ordering::Relaxed),
-        1,
-        "the fallback endpoint must serve the request exactly once"
-    );
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn hedging_does_not_clone_unsafe_methods() {
-    let calls = Calls::new();
-    let client = create_hedging_client(calls.clone(), vec![StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK]);
+#[test]
+fn hedging_does_not_clone_unsafe_methods() {
+    futures::executor::block_on(async {
+        let calls = Calls::new();
+        let client = create_hedging_client(calls.clone(), vec![StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK]);
 
-    // The default clone strategy does not clone POST, so no hedge starts.
-    let response = client.post("https://example.com").fetch().await.unwrap();
+        // The default clone strategy does not clone POST, so no hedge starts.
+        let response = client.post("https://example.com").fetch().await.unwrap();
 
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(calls.get(), 1, "an unsafe method must not start a hedge");
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(calls.get(), 1, "an unsafe method must not start a hedge");
+    });
 }
 
 testing::init_tracing!();

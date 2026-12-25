@@ -3,14 +3,12 @@
 
 //! Integration tests for the public `LocalLexicon` API.
 
-#[cfg(not(all(miri, windows)))]
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
-#[cfg(not(all(miri, windows)))]
 use std::thread;
 
 use internity::{Lexicon, LocalLexicon, Reader, Sym, SymBuildHasher, SymMap, SymSet, ThreadedLexicon};
@@ -344,6 +342,10 @@ impl Hasher for ReentrantHasher {
 }
 
 #[test]
+#[cfg_attr(
+    all(miri, windows),
+    ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs when this reentry test parks a worker; native Windows tests and Linux Miri retain the multithreaded schedule"
+)]
 fn threaded_hasher_can_reenter_during_growth() {
     testing::execute_or_terminate_process(|| {
         let growth_attempts = if cfg!(miri) { 4 } else { 64 };
@@ -393,9 +395,12 @@ fn threaded_hasher_can_reenter_during_growth() {
 }
 
 #[test]
-#[cfg(not(all(miri, windows)))]
 #[cfg_attr(
-    miri_strict_provenance,
+    all(miri, windows),
+    ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
+)]
+#[cfg_attr(
+    all(miri_strict_provenance, unix),
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
 fn freeze_races_writer_and_stays_prefix_consistent_with_watchdog() {
@@ -484,9 +489,12 @@ fn freeze_while_shared_copies_and_preserves_handles() {
 }
 
 #[test]
-#[cfg(not(all(miri, windows)))]
 #[cfg_attr(
-    miri_strict_provenance,
+    all(miri, windows),
+    ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
+)]
+#[cfg_attr(
+    all(miri_strict_provenance, unix),
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
 fn concurrent_intern_is_consistent() {
@@ -532,9 +540,12 @@ fn concurrent_intern_is_consistent() {
 }
 
 #[test]
-#[cfg(not(all(miri, windows)))]
 #[cfg_attr(
-    miri_strict_provenance,
+    all(miri, windows),
+    ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
+)]
+#[cfg_attr(
+    all(miri_strict_provenance, unix),
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
 fn concurrent_intern_then_concurrent_resolve() {
@@ -748,11 +759,6 @@ fn foreign_sym_resolves_to_none_without_panicking() {
 /// after) could surface a *non-prefix* set — e.g. `s9` present while `s3` is
 /// missing — so asserting the prefix property on every mid-flight snapshot
 /// guards the cross-shard consistency of `build_reader`.
-#[cfg(not(all(miri, windows)))]
-#[cfg_attr(
-    miri_strict_provenance,
-    ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
-)]
 fn freeze_races_writer_and_stays_prefix_consistent_impl() {
     use std::collections::BTreeSet;
 
@@ -939,9 +945,12 @@ fn threaded_intern_bytes_through_lexicon_trait() {
     assert_eq!(lexicon.freeze().resolve(a), "shared");
 }
 
-#[cfg(not(all(miri, windows)))]
 #[cfg_attr(
-    miri_strict_provenance,
+    all(miri, windows),
+    ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
+)]
+#[cfg_attr(
+    all(miri_strict_provenance, unix),
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
 #[test]

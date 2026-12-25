@@ -104,7 +104,7 @@ impl Generator {
     }
 
     /// The configured OpenAPI document metadata, if any.
-    #[cfg(all(test, not(miri), any(test, feature = "build-openapi")))]
+    #[cfg(test)]
     pub(crate) fn openapi_info(&self) -> Option<&OpenApiInfo> {
         self.openapi.as_ref()
     }
@@ -222,6 +222,10 @@ fn render_files(transcoder: &TokenStream, outputs: Vec<GeneratedOutput>) -> std:
     Ok(rendered)
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+)]
 #[test]
 fn rendered_module_keeps_each_bridge_and_service_separator() {
     let first = quote::quote!(
@@ -381,12 +385,16 @@ pub fn compile_fds(descriptor_set: impl AsRef<[u8]>, out_dir: impl AsRef<Path>) 
     Ok(())
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
     #[cfg(any(test, feature = "build-openapi"))]
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn render_failure_returns_before_invoking_any_output_writer() {
         use prost_types::{DescriptorProto, FileDescriptorProto, FileDescriptorSet};
@@ -435,7 +443,6 @@ mod tests {
         assert_eq!(writes, 0);
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn new_and_default_builder_share_the_defaults() {
         for generator in [Generator::new(), Generator::builder().build()] {
@@ -446,7 +453,6 @@ mod tests {
         }
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn emit_tonic_bridge_toggles_the_tonic_option() {
         assert!(Generator::builder().emit_tonic_bridge(true).build().codegen_options().emit_tonic);
@@ -454,7 +460,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "build-openapi"))]
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn emit_openapi_spec_stores_the_optional_info() {
         let none = Generator::builder().emit_openapi_spec(None).build();
@@ -469,7 +474,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "build-openapi"))]
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn merge_openapi_docs_unions_sections_and_tolerates_missing_ones() {
         let a = r#"{"openapi":"3.1.0","paths":{"/a":{}},"components":{"schemas":{"A":{}}}}"#.to_owned();
@@ -482,6 +486,10 @@ mod tests {
         assert!(merged.contains("\"A\"") && merged.contains("\"B\""), "{merged}");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn write_propagates_failure_from_each_output() {
         let mut service = ServiceDefinition::new("Library", None);
@@ -547,6 +555,10 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "build-openapi"))]
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn conflicting_openapi_documents_are_rejected_before_any_write() {
         let spec = r#"{"paths":{"/x":{"get":{"operationId":"A"}}}}"#.to_owned();
@@ -568,6 +580,10 @@ mod tests {
         assert_eq!(writes, 0);
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
+    )]
     #[test]
     fn bridges_with_matching_snake_case_names_scope_their_converters() {
         let mut first = ServiceDefinition::new("FooBar", None);

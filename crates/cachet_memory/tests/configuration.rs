@@ -65,7 +65,10 @@ mod builder {
         );
     }
 
-    #[cfg_attr(miri, ignore)] // crossbeam-epoch triggers Stacked Borrows violations under Miri
+    #[cfg_attr(
+        miri,
+        ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    )]
     #[test]
     fn build_max_capacity_eq_initial_capacity_succeeds() {
         let result = InMemoryCacheBuilder::<String, i32>::new()
@@ -87,7 +90,10 @@ mod builder {
         );
     }
 
-    #[cfg_attr(miri, ignore)] // crossbeam-epoch triggers Stacked Borrows violations under Miri
+    #[cfg_attr(
+        miri,
+        ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+    )]
     #[test]
     fn build_ttl_eq_tti_succeeds() {
         let result = InMemoryCacheBuilder::<String, i32>::new()

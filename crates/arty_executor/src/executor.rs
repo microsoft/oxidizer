@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::task;
@@ -211,25 +212,25 @@ impl Executor {
 
     fn start_cycle(&mut self) {
         if self.stopwatch.is_running() {
-            CYCLE_GAP_MILLIS.with(|event| {
-                event.observe_millis(self.stopwatch.elapsed());
+            EXECUTOR_METRICS.with(|metrics| {
+                metrics.event(&CYCLE_GAP_MILLIS).observe_millis(self.stopwatch.elapsed());
             });
         }
         self.stopwatch.restart();
     }
 
     fn finish_cycle(&mut self) {
-        CYCLE_DURATION_MILLIS.with(|event| {
-            event.observe_millis(self.stopwatch.elapsed());
+        EXECUTOR_METRICS.with(|metrics| {
+            metrics.event(&CYCLE_DURATION_MILLIS).observe_millis(self.stopwatch.elapsed());
         });
         self.stopwatch.restart();
-        EXECUTOR_PUSHER.with(MetricsPusher::push);
+        EXECUTOR_METRICS.with(ExecutorMetrics::push);
     }
 
     fn accept_new_tasks(&mut self) -> usize {
         let accepted = self.shared.accept_new_tasks(&mut self.active);
         if let Some(accepted) = NonZeroUsize::new(accepted) {
-            TASKS_ACCEPTED.with(|event| event.observe(accepted.get()));
+            EXECUTOR_METRICS.with(|metrics| metrics.event(&TASKS_ACCEPTED).observe(accepted.get()));
         }
         accepted
     }
@@ -246,10 +247,10 @@ impl Executor {
         if self.evaluate_shutdown_completion() {
             CycleOutcome::Shutdown(self.shared.shutdown().cause())
         } else if self.has_work_to_do() {
-            CYCLE_OUTCOME_CONTINUE.with(Event::observe_once);
+            EXECUTOR_METRICS.with(|metrics| metrics.event(&CYCLE_OUTCOME_CONTINUE).observe_once());
             CycleOutcome::Continue
         } else {
-            CYCLE_OUTCOME_SUSPEND.with(Event::observe_once);
+            EXECUTOR_METRICS.with(|metrics| metrics.event(&CYCLE_OUTCOME_SUSPEND).observe_once());
             CycleOutcome::Suspend
         }
     }
@@ -262,7 +263,7 @@ impl Executor {
         for task_handle in self.active.range(first_awakened..) {
             // SAFETY: Retirement removes queued notifications before releasing their live tasks.
             unsafe { task_handle.as_task() }.clear_queued_notification();
-            TASKS_ACTIVATED_VIA_AWAKENED_SET.with(Event::observe_once);
+            EXECUTOR_METRICS.with(|metrics| metrics.event(&TASKS_ACTIVATED_VIA_AWAKENED_SET).observe_once());
         }
         self.active.len().saturating_sub(first_awakened)
     }
@@ -340,9 +341,11 @@ impl Executor {
         }
         let aborted_count = self.active.len();
         self.shared.decrement_task_count(aborted_count);
-        match EXECUTOR_PUSHER.try_with(|_pusher| TASKS_ABORTED_ON_SHUTDOWN.try_with(|event| event.batch(aborted_count).observe_once())) {
-            Ok(Ok(())) => {}
-            Ok(Err(_access_error)) | Err(_access_error) => {
+        match EXECUTOR_METRICS.try_with(|metrics| {
+            metrics.event(&TASKS_ABORTED_ON_SHUTDOWN).batch(aborted_count).observe_once();
+        }) {
+            Ok(()) => {}
+            Err(_access_error) => {
                 // Metrics TLS can already be destroyed when an executor itself lives in TLS.
             }
         }
@@ -356,7 +359,7 @@ impl Executor {
             unsafe { task_handle.as_task() }.abort(cause.clone(), &self.shared);
         }
         if record_drop_metric && let Some(aborted_count) = NonZeroUsize::new(aborted_count) {
-            TASKS_DROPPED.with(|event| event.observe(aborted_count.get()));
+            EXECUTOR_METRICS.with(|metrics| metrics.event(&TASKS_DROPPED).observe(aborted_count.get()));
         }
     }
 
@@ -394,7 +397,7 @@ impl Drop for Executor {
         let aborted_count = guard.0.prepare_task_abort();
         guard.0.abort_prepared_tasks(aborted_count, false, &cause);
         // #[gamma::skip(cond.negate, result.is_err_to_is_ok, reason = "The branch body is empty; either predicate still executes the same try_with call.")]
-        if EXECUTOR_PUSHER.try_with(MetricsPusher::push).is_err() {
+        if EXECUTOR_METRICS.try_with(ExecutorMetrics::push).is_err() {
             // Executor cleanup must remain safe after destruction of metrics TLS.
         }
         debug_assert!(guard.0.shared.shutdown_complete());
@@ -403,11 +406,13 @@ impl Drop for Executor {
 
 fn record_poll_metrics(pending_count: usize, completed_count: usize) {
     if pending_count != 0 {
-        TASKS_INACTIVATED.with(|event| event.observe(pending_count));
+        EXECUTOR_METRICS.with(|metrics| metrics.event(&TASKS_INACTIVATED).observe(pending_count));
     }
     if completed_count != 0 {
-        TASKS_COMPLETED.with(|event| event.observe(completed_count));
-        TASKS_DROPPED.with(|event| event.observe(completed_count));
+        EXECUTOR_METRICS.with(|metrics| {
+            metrics.event(&TASKS_COMPLETED).observe(completed_count);
+            metrics.event(&TASKS_DROPPED).observe(completed_count);
+        });
     }
 }
 
@@ -497,8 +502,9 @@ mod shutdown_tests {
     }
 
     // Inspect owner-thread observations, not process-wide reports that parallel tests also update.
-    fn metric(event: &'static std::thread::LocalKey<Event<Push>>) -> (u64, i64) {
-        event.with(|event| {
+    fn metric(metric: &ExecutorMetric) -> (u64, i64) {
+        EXECUTOR_METRICS.with(|metrics| {
+            let event = metrics.event(metric);
             let debug = format!("{event:?}");
             let count = debug
                 .split_once("count: Cell { value: ")
@@ -524,13 +530,13 @@ mod shutdown_tests {
         })
     }
 
-    fn assert_delta(event: &'static std::thread::LocalKey<Event<Push>>, before: (u64, i64), count: u64, sum: i64) {
+    fn assert_delta(event: &ExecutorMetric, before: (u64, i64), count: u64, sum: i64) {
         assert_eq!(metric(event), (before.0 + count, before.1 + sum));
     }
 
     fn assert_all_observations_pushed() {
-        EXECUTOR_PUSHER.with(|pusher| {
-            let debug = format!("{pusher:?}");
+        EXECUTOR_METRICS.with(|metrics| {
+            let debug = format!("{:?}", metrics.pusher);
             let mut pairs = 0;
             for pair in debug.split("LocalGlobalPair {").skip(1) {
                 let count = pair
@@ -822,62 +828,186 @@ mod shutdown_tests {
     }
 }
 
+/// The immutable metric identity and histogram configuration of one executor metric.
+#[derive(Clone, Copy)]
+struct ExecutorMetricDescription {
+    /// Stable report name used by every executor on every owner thread.
+    name: &'static str,
+    /// Inclusive histogram boundaries, or no boundaries for a scalar metric.
+    buckets: &'static [Magnitude],
+}
+
+/// Identifies one metric in the owner thread's executor metric set.
+enum ExecutorMetric {
+    TasksAbortedOnShutdown,
+    TasksAccepted,
+    TasksCompleted,
+    TasksInactivated,
+    TasksDropped,
+    TasksActivatedViaAwakenedSet,
+    CycleDurationMillis,
+    CycleGapMillis,
+    CycleOutcomeContinue,
+    CycleOutcomeSuspend,
+}
+
+const TASKS_ABORTED_ON_SHUTDOWN: ExecutorMetric = ExecutorMetric::TasksAbortedOnShutdown;
+const TASKS_ACCEPTED: ExecutorMetric = ExecutorMetric::TasksAccepted;
+const TASKS_COMPLETED: ExecutorMetric = ExecutorMetric::TasksCompleted;
+const TASKS_INACTIVATED: ExecutorMetric = ExecutorMetric::TasksInactivated;
+const TASKS_DROPPED: ExecutorMetric = ExecutorMetric::TasksDropped;
+const TASKS_ACTIVATED_VIA_AWAKENED_SET: ExecutorMetric = ExecutorMetric::TasksActivatedViaAwakenedSet;
+const CYCLE_DURATION_MILLIS: ExecutorMetric = ExecutorMetric::CycleDurationMillis;
+const CYCLE_GAP_MILLIS: ExecutorMetric = ExecutorMetric::CycleGapMillis;
+const CYCLE_OUTCOME_CONTINUE: ExecutorMetric = ExecutorMetric::CycleOutcomeContinue;
+const CYCLE_OUTCOME_SUSPEND: ExecutorMetric = ExecutorMetric::CycleOutcomeSuspend;
+
+/// Keeps executor observations and their shared pusher in one thread-local owner.
+///
+/// One thread-local owner holds the shared [`MetricsPusher`] and lazily initialized
+/// [`Event`] slots so callers reach both through one thread-local lookup. [`Drop`]
+/// uses `try_with` to skip reporting if thread-local storage has already been
+/// destroyed.
+struct ExecutorMetrics {
+    /// Publishes observations after each complete executor cycle.
+    pusher: MetricsPusher,
+    /// Lazily initialized shutdown-abort observations.
+    tasks_aborted_on_shutdown: OnceCell<Event<Push>>,
+    /// Lazily initialized task-acceptance observations.
+    tasks_accepted: OnceCell<Event<Push>>,
+    /// Lazily initialized task-completion observations.
+    tasks_completed: OnceCell<Event<Push>>,
+    /// Lazily initialized task-inactivation observations.
+    tasks_inactivated: OnceCell<Event<Push>>,
+    /// Lazily initialized task-drop observations.
+    tasks_dropped: OnceCell<Event<Push>>,
+    /// Lazily initialized awakened-set activation observations.
+    tasks_activated_via_awakened_set: OnceCell<Event<Push>>,
+    /// Lazily initialized cycle-duration observations.
+    cycle_duration_millis: OnceCell<Event<Push>>,
+    /// Lazily initialized cycle-gap observations.
+    cycle_gap_millis: OnceCell<Event<Push>>,
+    /// Lazily initialized continue-outcome observations.
+    cycle_outcome_continue: OnceCell<Event<Push>>,
+    /// Lazily initialized suspend-outcome observations.
+    cycle_outcome_suspend: OnceCell<Event<Push>>,
+}
+
+impl ExecutorMetrics {
+    fn new() -> Self {
+        Self {
+            pusher: MetricsPusher::new(),
+            tasks_aborted_on_shutdown: OnceCell::new(),
+            tasks_accepted: OnceCell::new(),
+            tasks_completed: OnceCell::new(),
+            tasks_inactivated: OnceCell::new(),
+            tasks_dropped: OnceCell::new(),
+            tasks_activated_via_awakened_set: OnceCell::new(),
+            cycle_duration_millis: OnceCell::new(),
+            cycle_gap_millis: OnceCell::new(),
+            cycle_outcome_continue: OnceCell::new(),
+            cycle_outcome_suspend: OnceCell::new(),
+        }
+    }
+
+    fn event(&self, metric: &ExecutorMetric) -> &Event<Push> {
+        let (event, description) = match metric {
+            ExecutorMetric::TasksAbortedOnShutdown => (
+                &self.tasks_aborted_on_shutdown,
+                ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
+                    name: "ae_tasks_aborted_on_shutdown",
+                    buckets: &[],
+                },
+            ),
+            ExecutorMetric::TasksAccepted => (
+                &self.tasks_accepted,
+                ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
+                    name: "ae_tasks_accepted_per_cycle",
+                    buckets: TASKS_MANAGED_PER_CYCLE_BUCKETS,
+                },
+            ),
+            ExecutorMetric::TasksCompleted => (
+                &self.tasks_completed,
+                ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
+                    name: "ae_tasks_completed_per_cycle",
+                    buckets: TASKS_TOUCHED_PER_CYCLE_BUCKETS,
+                },
+            ),
+            ExecutorMetric::TasksInactivated => (
+                &self.tasks_inactivated,
+                ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
+                    name: "ae_tasks_inactivated_per_cycle",
+                    buckets: TASKS_TOUCHED_PER_CYCLE_BUCKETS,
+                },
+            ),
+            ExecutorMetric::TasksDropped => (
+                &self.tasks_dropped,
+                ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
+                    name: "ae_tasks_dropped_per_cycle",
+                    buckets: TASKS_MANAGED_PER_CYCLE_BUCKETS,
+                },
+            ),
+            ExecutorMetric::TasksActivatedViaAwakenedSet => (
+                &self.tasks_activated_via_awakened_set,
+                ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
+                    name: "ae_tasks_activated_via_awakened_set",
+                    buckets: &[],
+                },
+            ),
+            ExecutorMetric::CycleDurationMillis => (
+                &self.cycle_duration_millis,
+                ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
+                    name: "ae_cycle_duration_millis",
+                    buckets: MILLIS_BUCKETS,
+                },
+            ),
+            ExecutorMetric::CycleGapMillis => (
+                &self.cycle_gap_millis,
+                ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
+                    name: "ae_cycle_gap_millis",
+                    buckets: MILLIS_BUCKETS,
+                },
+            ),
+            ExecutorMetric::CycleOutcomeContinue => (
+                &self.cycle_outcome_continue,
+                ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
+                    name: "ae_cycle_outcome_continue",
+                    buckets: &[],
+                },
+            ),
+            ExecutorMetric::CycleOutcomeSuspend => (
+                &self.cycle_outcome_suspend,
+                ExecutorMetricDescription {
+                    // #[gamma::skip(literal.str_to_xyzzy, tag = "non-contractual", reason = "Internal nm diagnostic metric names are not part of the public API contract.")]
+                    name: "ae_cycle_outcome_suspend",
+                    buckets: &[],
+                },
+            ),
+        };
+
+        event.get_or_init(|| {
+            Event::builder()
+                .name(description.name)
+                .histogram(description.buckets)
+                .pusher(&self.pusher)
+                .build()
+        })
+    }
+
+    fn push(&self) {
+        self.pusher.push();
+    }
+}
+
 thread_local! {
-    static EXECUTOR_PUSHER: MetricsPusher = MetricsPusher::new();
-
-    static TASKS_ABORTED_ON_SHUTDOWN: Event<Push> = Event::builder()
-        .name("ae_tasks_aborted_on_shutdown")
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static TASKS_ACCEPTED: Event<Push> = Event::builder()
-        .name("ae_tasks_accepted_per_cycle")
-        .histogram(TASKS_MANAGED_PER_CYCLE_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static TASKS_COMPLETED: Event<Push> = Event::builder()
-        .name("ae_tasks_completed_per_cycle")
-        .histogram(TASKS_TOUCHED_PER_CYCLE_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static TASKS_INACTIVATED: Event<Push> = Event::builder()
-        .name("ae_tasks_inactivated_per_cycle")
-        .histogram(TASKS_TOUCHED_PER_CYCLE_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static TASKS_DROPPED: Event<Push> = Event::builder()
-        .name("ae_tasks_dropped_per_cycle")
-        .histogram(TASKS_MANAGED_PER_CYCLE_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static TASKS_ACTIVATED_VIA_AWAKENED_SET: Event<Push> = Event::builder()
-        .name("ae_tasks_activated_via_awakened_set")
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static CYCLE_DURATION_MILLIS: Event<Push> = Event::builder()
-        .name("ae_cycle_duration_millis")
-        .histogram(MILLIS_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static CYCLE_GAP_MILLIS: Event<Push> = Event::builder()
-        .name("ae_cycle_gap_millis")
-        .histogram(MILLIS_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static CYCLE_OUTCOME_CONTINUE: Event<Push> = Event::builder()
-        .name("ae_cycle_outcome_continue")
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static CYCLE_OUTCOME_SUSPEND: Event<Push> = Event::builder()
-        .name("ae_cycle_outcome_suspend")
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
+    static EXECUTOR_METRICS: ExecutorMetrics = ExecutorMetrics::new();
 }

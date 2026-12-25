@@ -4,7 +4,6 @@
 //! Native local transport, deadlines, cancellation, and descriptor identity.
 
 #![cfg(feature = "test-util")]
-#![cfg(not(miri))] // Native and careful suites exercise real kernel handles.
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
 
@@ -18,6 +17,10 @@ use seismograph_protocol::transport::{Connection, Listener};
 use seismograph_protocol::{read_request, read_response, write_request, write_response};
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "native listener and connection operations require kernel pipes or sockets; native and cargo careful retain independent-handshake coverage"
+)]
 fn local_handshake_is_secret_free_and_connections_are_independent() {
     let listener = seismograph_protocol::testing::listener();
     let descriptor = listener.descriptor().clone();
@@ -63,6 +66,10 @@ fn local_handshake_is_secret_free_and_connections_are_independent() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "blocked native reads and close cancellation require kernel pipes or sockets; native and cargo careful retain cancellation coverage"
+)]
 fn cloned_connection_can_cancel_a_blocked_read() {
     let (_peer, mut server) = seismograph_protocol::testing::connected_pair();
     let cancellation = server.try_clone().unwrap();
@@ -96,6 +103,10 @@ fn cloned_connection_can_cancel_a_blocked_read() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "peer-close notification requires native kernel pipe or socket semantics; native and cargo careful retain clone-close coverage"
+)]
 fn client_close_notifies_the_peer_while_client_clones_are_alive() {
     let (client, mut server) = seismograph_protocol::testing::connected_pair();
     let mut clone = client.try_clone().unwrap();
@@ -109,6 +120,10 @@ fn client_close_notifies_the_peer_while_client_clones_are_alive() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "idempotent close exercises native kernel connection handles; native and cargo careful retain this coverage"
+)]
 fn closing_a_connection_repeatedly_is_idempotent() {
     let (client, _server) = seismograph_protocol::testing::connected_pair();
     client.close().unwrap();
@@ -116,6 +131,10 @@ fn closing_a_connection_repeatedly_is_idempotent() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "peer disconnect and read deadlines require native kernel connection handles; native and cargo careful retain this coverage"
+)]
 fn peer_disconnect_does_not_prevent_configuring_read_deadlines() {
     let (client, mut server) = seismograph_protocol::testing::connected_pair();
     drop(client);
@@ -125,6 +144,10 @@ fn peer_disconnect_does_not_prevent_configuring_read_deadlines() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "deadline and backpressure behavior depends on native kernel pipes or sockets; native and cargo careful retain bounded deadline coverage"
+)]
 fn read_and_write_deadlines_remain_bounded() {
     let (_peer, mut server) = seismograph_protocol::testing::connected_pair();
     let cancellation = server.try_clone().unwrap();
@@ -156,6 +179,10 @@ fn read_and_write_deadlines_remain_bounded() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "descriptor claim setup uses a native temporary registry, descriptor file, and ownership lookup; native and cargo careful retain endpoint and owner validation"
+)]
 fn descriptor_claims_cannot_change_the_endpoint_or_owner() {
     let directory = seismograph_protocol::testing::Directory::new();
     let descriptor = directory.descriptor();
@@ -188,6 +215,10 @@ fn descriptor_claims_cannot_change_the_endpoint_or_owner() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "abandoned-client accept behavior depends on native kernel pipes or sockets; native and cargo careful retain listener recovery coverage"
+)]
 fn a_client_that_closes_immediately_does_not_kill_the_listener() {
     let listener = seismograph_protocol::testing::listener();
     let descriptor = listener.descriptor().clone();

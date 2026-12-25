@@ -778,7 +778,6 @@ mod tests {
         assert!(!is_overloaded(&pool));
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn runtime_releases_pool_even_when_a_scheduler_is_retained() {
         execute_or_abandon(|| {
@@ -911,11 +910,11 @@ mod tests {
         std::collections::BTreeSet<seismograph::recorder::thread::ThreadId>,
         std::collections::BTreeSet<seismograph::recorder::thread::ThreadId>,
     ) {
-        let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
-        let decoded = seismograph::snapshot::decode(bytes.as_bytes()).unwrap();
         let mut started = std::collections::BTreeSet::new();
         let mut stopped = std::collections::BTreeSet::new();
-        for event in decoded.events.events {
+        let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
+        let events = seismograph::snapshot::decode(bytes.as_bytes()).unwrap().events.events;
+        for event in events {
             if event.runtime().is_none_or(|payload| payload.runtime_id != runtime_id) {
                 continue;
             }

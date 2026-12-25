@@ -42,7 +42,7 @@ impl fmt::Display for RequestBody {
     }
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

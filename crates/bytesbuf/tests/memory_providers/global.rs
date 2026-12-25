@@ -7,6 +7,9 @@ use bytesbuf::mem::{BlockSize, GlobalPool, MemoryShared};
 use static_assertions::assert_impl_all;
 use thread_aware::{Relocator, ThreadAware};
 
+/// Largest block supplied by the global memory provider.
+const MAX_BLOCK_SIZE: usize = 65_536;
+
 assert_impl_all!(GlobalPool: MemoryShared, ThreadAware);
 
 #[test]
@@ -74,50 +77,82 @@ fn piece_by_piece() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)] // Miri runtime scales with memory access size, so this takes forever.
 fn large_content_survives_trip() {
-    const SIZE_10MB: usize = 10 * 1024 * 1024;
+    // The Miri payload enters a second block without filling it; the tail length is arbitrary.
+    const PAYLOAD_LEN: usize = if cfg!(miri) { MAX_BLOCK_SIZE + 257 } else { 10 * 1024 * 1024 };
 
-    let pattern = testing::repeating_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
+    #[cfg(miri)]
+    let pattern = {
+        // Bulk initialization keeps the interpreted setup bounded. Sentinels
+        // check the bytes on both sides of the physical block boundary and tail.
+        let mut pattern = vec![0x5a_u8; PAYLOAD_LEN];
+        pattern[0] = 0x11;
+        pattern[MAX_BLOCK_SIZE - 1] = 0x22;
+        pattern[MAX_BLOCK_SIZE] = 0x33;
+        pattern[PAYLOAD_LEN - 1] = 0x44;
+        pattern
+    };
+    #[cfg(not(miri))]
+    let pattern = testing::repeating_incrementing_bytes().take(PAYLOAD_LEN).collect::<Vec<_>>();
 
     let memory = GlobalPool::new();
 
-    let mut buf = memory.reserve(SIZE_10MB);
+    let mut buf = memory.reserve(PAYLOAD_LEN);
 
     buf.put_slice(pattern.as_slice());
 
     let message = buf.consume_all();
 
     // Verify the sequence contains the expected pattern
-    assert_eq!(message.len(), SIZE_10MB);
+    assert_eq!(message.len(), PAYLOAD_LEN);
     assert_eq!(message, pattern.as_slice());
 }
 
 #[test]
-#[cfg_attr(miri, ignore)] // Miri runtime scales with memory access size, so this takes forever.
 fn two_large_views_different_patterns() {
-    const SIZE_10MB: usize = 10 * 1024 * 1024;
+    // Each Miri payload enters a second block without filling it; the tail length is arbitrary.
+    const PAYLOAD_LEN: usize = if cfg!(miri) { MAX_BLOCK_SIZE + 257 } else { 10 * 1024 * 1024 };
 
-    let pattern1 = testing::repeating_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
+    #[cfg(miri)]
+    let (pattern1, pattern2) = {
+        // Distinct bulk patterns and sentinels prove that simultaneous views
+        // remain independent across the physical block boundary.
+        let mut first = vec![0x3c_u8; PAYLOAD_LEN];
+        let mut second = vec![0xc3_u8; PAYLOAD_LEN];
+        first[0] = 0x01;
+        first[MAX_BLOCK_SIZE - 1] = 0x02;
+        first[MAX_BLOCK_SIZE] = 0x03;
+        first[PAYLOAD_LEN - 1] = 0x04;
+        second[0] = 0xf1;
+        second[MAX_BLOCK_SIZE - 1] = 0xf2;
+        second[MAX_BLOCK_SIZE] = 0xf3;
+        second[PAYLOAD_LEN - 1] = 0xf4;
+        (first, second)
+    };
+    #[cfg(not(miri))]
+    let pattern1 = testing::repeating_incrementing_bytes().take(PAYLOAD_LEN).collect::<Vec<_>>();
 
-    let pattern2 = testing::repeating_reverse_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
+    #[cfg(not(miri))]
+    let pattern2 = testing::repeating_reverse_incrementing_bytes()
+        .take(PAYLOAD_LEN)
+        .collect::<Vec<_>>();
 
     let memory = GlobalPool::new();
 
-    // Create first sequence with ascending pattern
-    let mut sb1 = memory.reserve(SIZE_10MB);
+    // Create the first sequence with its distinct pattern.
+    let mut sb1 = memory.reserve(PAYLOAD_LEN);
     sb1.put_slice(pattern1.as_slice());
 
-    // Create second sequence with descending pattern
-    let mut sb2 = memory.reserve(SIZE_10MB);
+    // Create the second sequence with another distinct pattern.
+    let mut sb2 = memory.reserve(PAYLOAD_LEN);
     sb2.put_slice(pattern2.as_slice());
 
     let view1 = sb1.consume_all();
     let view2 = sb2.consume_all();
 
     // Verify both views have correct size
-    assert_eq!(view1.len(), SIZE_10MB);
-    assert_eq!(view2.len(), SIZE_10MB);
+    assert_eq!(view1.len(), PAYLOAD_LEN);
+    assert_eq!(view2.len(), PAYLOAD_LEN);
 
     assert_eq!(view1, pattern1.as_slice());
     assert_eq!(view2, pattern2.as_slice());

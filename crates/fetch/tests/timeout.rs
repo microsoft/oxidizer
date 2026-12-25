@@ -25,27 +25,28 @@ fn borrowed_fake_clock_tracks_manual_advances() {
     assert_eq!(deps.clock.instant().duration_since(start), advance);
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn response_timeout() {
-    let handler = FakeHandler::never_completes();
-    let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-    let client = HttpClient::builder_fake(
-        handler,
-        FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
-    )
-    .minimal_pipeline()
-    .build();
+#[test]
+fn response_timeout() {
+    futures::executor::block_on(async {
+        let handler = FakeHandler::never_completes();
+        let clock = ClockControl::new().auto_advance_timers(true).to_clock();
+        let client = HttpClient::builder_fake(
+            handler,
+            FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
+        )
+        .minimal_pipeline()
+        .build();
 
-    let err = client
-        .get("https://example.com")
-        .response_timeout(Duration::from_secs(10))
-        .fetch()
-        .await
-        .unwrap_err();
+        let err = client
+            .get("https://example.com")
+            .response_timeout(Duration::from_secs(10))
+            .fetch()
+            .await
+            .unwrap_err();
 
-    assert_eq!(err.recovery(), RecoveryInfo::retry());
-    assert_eq!(err.label(), "response_timeout");
+        assert_eq!(err.recovery(), RecoveryInfo::retry());
+        assert_eq!(err.label(), "response_timeout");
+    });
 }
 
 testing::init_tracing!();

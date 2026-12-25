@@ -22,103 +22,129 @@ use cachet_tier::MockCache;
 use tick::Clock;
 use tokio::sync::oneshot;
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_cache_miss_in_both() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_cache_miss_in_both() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
 
-    let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
+        let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
 
-    let result = cache.get(&"nonexistent".to_string()).await.unwrap();
-    assert!(result.is_none());
+        let result = cache.get(&"nonexistent".to_string()).await.unwrap();
+        assert!(result.is_none());
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_cache_hit_in_primary() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_cache_hit_in_primary() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
 
-    let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
+        let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
 
-    let key = "key".to_string();
-    cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
+        let key = "key".to_string();
+        cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
 
-    let result = cache.get(&key).await.unwrap();
-    assert!(result.is_some());
-    assert_eq!(*result.unwrap().value(), 42);
+        let result = cache.get(&key).await.unwrap();
+        assert!(result.is_some());
+        assert_eq!(*result.unwrap().value(), 42);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_cache_insert_goes_to_both() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_cache_insert_goes_to_both() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
 
-    let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
+        let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
 
-    let key = "key".to_string();
-    cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
+        let key = "key".to_string();
+        cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
 
-    assert!(cache.get(&key).await.unwrap().is_some());
+        assert!(cache.get(&key).await.unwrap().is_some());
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_cache_invalidate_clears_both() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_cache_invalidate_clears_both() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
 
-    let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
+        let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
 
-    let key = "key".to_string();
-    cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
-    cache.invalidate(&key).await.unwrap();
+        let key = "key".to_string();
+        cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
+        cache.invalidate(&key).await.unwrap();
 
-    assert!(cache.get(&key).await.unwrap().is_none());
+        assert!(cache.get(&key).await.unwrap().is_none());
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_cache_clear() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_cache_clear() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
 
-    let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
+        let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
 
-    cache.insert("k1".to_string(), CacheEntry::new(1)).await.unwrap();
-    cache.insert("k2".to_string(), CacheEntry::new(2)).await.unwrap();
+        cache.insert("k1".to_string(), CacheEntry::new(1)).await.unwrap();
+        cache.insert("k2".to_string(), CacheEntry::new(2)).await.unwrap();
 
-    cache.clear().await.unwrap();
+        cache.clear().await.unwrap();
 
-    assert!(cache.get(&"k1".to_string()).await.unwrap().is_none());
-    assert!(cache.get(&"k2".to_string()).await.unwrap().is_none());
+        assert!(cache.get(&"k1".to_string()).await.unwrap().is_none());
+        assert!(cache.get(&"k2".to_string()).await.unwrap().is_none());
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_cache_len_returns_correct_count() {
-    // Use MockCache for immediate consistency of len()
-    let clock = Clock::new_frozen();
+#[test]
+fn fallback_cache_len_returns_correct_count() {
+    futures::executor::block_on(async {
+        // Use MockCache for immediate consistency of len()
+        let clock = Clock::new_frozen();
 
-    let fallback = Cache::builder(clock.clone()).storage(MockCache::<String, i32>::new());
+        let fallback = Cache::builder(clock.clone()).storage(MockCache::<String, i32>::new());
 
-    let cache = Cache::builder(clock)
-        .storage(MockCache::<String, i32>::new())
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder(clock)
+            .storage(MockCache::<String, i32>::new())
+            .fallback(fallback)
+            .build();
 
-    assert_eq!(cache.len().await.unwrap(), 0);
+        assert_eq!(cache.len().await.unwrap(), 0);
 
-    cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+        cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
 
-    assert_eq!(cache.len().await.unwrap(), 1);
+        assert_eq!(cache.len().await.unwrap(), 1);
+    });
 }
 
 fn failing_cache() -> MockCache<String, i32> {
@@ -183,343 +209,419 @@ impl CacheTier<String, i32> for ObservedPrimary {
     }
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_cache_insert_error_propagation() {
-    let clock = Clock::new_frozen();
+#[test]
+fn fallback_cache_insert_error_propagation() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let primary_storage = MockCache::<String, i32>::new();
-    let primary_check = primary_storage.clone();
-    let fallback_storage = failing_cache();
+        let primary_storage = MockCache::<String, i32>::new();
+        let primary_check = primary_storage.clone();
+        let fallback_storage = failing_cache();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(primary_storage)
+            .fallback(fallback)
+            .build();
 
-    let result = cache.insert("key".to_string(), CacheEntry::new(42)).await;
-    result.unwrap_err();
-    assert!(primary_check.contains_key(&"key".to_string()));
+        let result = cache.insert("key".to_string(), CacheEntry::new(42)).await;
+        result.unwrap_err();
+        assert!(primary_check.contains_key(&"key".to_string()));
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_insert_rejection_and_error_returns_error() {
-    let clock = Clock::new_frozen();
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(failing_cache());
-    let cache = Cache::builder::<String, i32>(clock)
-        .memory()
-        .insert_policy(InsertPolicy::never())
-        .fallback(fallback)
-        .build();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_insert_rejection_and_error_returns_error() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(failing_cache());
+        let cache = Cache::builder::<String, i32>(clock)
+            .memory()
+            .insert_policy(InsertPolicy::never())
+            .fallback(fallback)
+            .build();
 
-    let result = cache.insert("key".to_string(), CacheEntry::new(42)).await;
+        let result = cache.insert("key".to_string(), CacheEntry::new(42)).await;
 
-    result.unwrap_err();
+        result.unwrap_err();
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_insert_both_errors_returns_error() {
-    let clock = Clock::new_frozen();
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(failing_cache());
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(failing_cache())
-        .fallback(fallback)
-        .build();
+#[test]
+fn fallback_insert_both_errors_returns_error() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(failing_cache());
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(failing_cache())
+            .fallback(fallback)
+            .build();
 
-    let result = cache.insert("key".to_string(), CacheEntry::new(42)).await;
+        let result = cache.insert("key".to_string(), CacheEntry::new(42)).await;
 
-    result.unwrap_err();
+        result.unwrap_err();
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_cache_invalidate_error_propagation() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_cache_invalidate_error_propagation() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let primary_storage = cachet_memory::InMemoryCache::<String, i32>::new();
-    let fallback_storage = failing_cache();
+        let primary_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+        let fallback_storage = failing_cache();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(primary_storage)
+            .fallback(fallback)
+            .build();
 
-    let result = cache.invalidate(&"key".to_string()).await;
-    result.unwrap_err();
+        let result = cache.invalidate(&"key".to_string()).await;
+        result.unwrap_err();
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_cache_clear_error_propagation() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_cache_clear_error_propagation() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let primary_storage = cachet_memory::InMemoryCache::<String, i32>::new();
-    let fallback_storage = failing_cache();
+        let primary_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+        let fallback_storage = failing_cache();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(primary_storage)
+            .fallback(fallback)
+            .build();
 
-    let result = cache.clear().await;
-    result.unwrap_err();
+        let result = cache.clear().await;
+        result.unwrap_err();
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_cache_get_falls_back_on_primary_error() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_cache_get_falls_back_on_primary_error() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let primary_storage = failing_cache();
-    let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+        let primary_storage = failing_cache();
+        let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(primary_storage)
+            .fallback(fallback)
+            .build();
 
-    // When primary fails, fallback is checked (returns None since key doesn't exist there)
-    let result = cache.get(&"key".to_string()).await.unwrap();
-    assert!(result.is_none());
+        // When primary fails, fallback is checked (returns None since key doesn't exist there)
+        let result = cache.get(&"key".to_string()).await.unwrap();
+        assert!(result.is_none());
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_builder_with_insert_policy_always() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_builder_with_insert_policy_always() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
 
-    let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
+        let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
 
-    let key = "key".to_string();
-    let outcome = cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
-    assert_eq!(outcome, InsertOutcome::Accepted);
-    let entry = cache.get(&key).await.unwrap();
-    assert_eq!(*entry.unwrap().value(), 42);
+        let key = "key".to_string();
+        let outcome = cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
+        assert_eq!(outcome, InsertOutcome::Accepted);
+        let entry = cache.get(&key).await.unwrap();
+        assert_eq!(*entry.unwrap().value(), 42);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_builder_with_insert_policy_never() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_builder_with_insert_policy_never() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .memory()
-        .insert_policy(InsertPolicy::never())
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .memory()
+            .insert_policy(InsertPolicy::never())
+            .fallback(fallback)
+            .build();
 
-    let key = "key".to_string();
-    let outcome = cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
-    assert_eq!(outcome, InsertOutcome::Accepted);
-    let entry = cache.get(&key).await.unwrap();
-    assert_eq!(*entry.unwrap().value(), 42);
+        let key = "key".to_string();
+        let outcome = cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
+        assert_eq!(outcome, InsertOutcome::Accepted);
+        let entry = cache.get(&key).await.unwrap();
+        assert_eq!(*entry.unwrap().value(), 42);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_insert_rejected_when_both_tiers_reject() {
-    let clock = Clock::new_frozen();
-    let fallback = Cache::builder::<String, i32>(clock.clone())
-        .memory()
-        .insert_policy(InsertPolicy::never());
-    let cache = Cache::builder::<String, i32>(clock)
-        .memory()
-        .insert_policy(InsertPolicy::never())
-        .fallback(fallback)
-        .build();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_insert_rejected_when_both_tiers_reject() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
+        let fallback = Cache::builder::<String, i32>(clock.clone())
+            .memory()
+            .insert_policy(InsertPolicy::never());
+        let cache = Cache::builder::<String, i32>(clock)
+            .memory()
+            .insert_policy(InsertPolicy::never())
+            .fallback(fallback)
+            .build();
 
-    let outcome = cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+        let outcome = cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
 
-    assert_eq!(outcome, InsertOutcome::Rejected);
-    assert!(cache.get("key").await.unwrap().is_none());
+        assert_eq!(outcome, InsertOutcome::Rejected);
+        assert!(cache.get("key").await.unwrap().is_none());
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_insert_accepted_when_primary_accepts_and_fallback_rejects() {
-    let clock = Clock::new_frozen();
-    let fallback = Cache::builder::<String, i32>(clock.clone())
-        .memory()
-        .insert_policy(InsertPolicy::never());
-    let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_insert_accepted_when_primary_accepts_and_fallback_rejects() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
+        let fallback = Cache::builder::<String, i32>(clock.clone())
+            .memory()
+            .insert_policy(InsertPolicy::never());
+        let cache = Cache::builder::<String, i32>(clock).memory().fallback(fallback).build();
 
-    let outcome = cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+        let outcome = cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
 
-    assert_eq!(outcome, InsertOutcome::Accepted);
-    assert_eq!(*cache.get("key").await.unwrap().unwrap().value(), 42);
+        assert_eq!(outcome, InsertOutcome::Accepted);
+        assert_eq!(*cache.get("key").await.unwrap().unwrap().value(), 42);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_acceptance_does_not_imply_immediate_read_visibility() {
-    let clock = Clock::new_frozen();
-    let key = "key".to_string();
-    let primary_storage = MockCache::<String, i32>::new();
-    primary_storage.insert(key.clone(), CacheEntry::new(1)).await.unwrap();
-    let fallback_storage = MockCache::<String, i32>::new();
-    let fallback_check = fallback_storage.clone();
+#[test]
+fn fallback_acceptance_does_not_imply_immediate_read_visibility() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
+        let key = "key".to_string();
+        let primary_storage = MockCache::<String, i32>::new();
+        primary_storage.insert(key.clone(), CacheEntry::new(1)).await.unwrap();
+        let fallback_storage = MockCache::<String, i32>::new();
+        let fallback_check = fallback_storage.clone();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .insert_policy(InsertPolicy::never())
-        .fallback(fallback)
-        .build();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(primary_storage)
+            .insert_policy(InsertPolicy::never())
+            .fallback(fallback)
+            .build();
 
-    let outcome = cache.insert(key.clone(), CacheEntry::new(2)).await.unwrap();
+        let outcome = cache.insert(key.clone(), CacheEntry::new(2)).await.unwrap();
 
-    assert_eq!(outcome, InsertOutcome::Accepted);
-    assert_eq!(*fallback_check.get(&key).await.unwrap().unwrap().value(), 2);
-    assert_eq!(*cache.get(&key).await.unwrap().unwrap().value(), 1);
+        assert_eq!(outcome, InsertOutcome::Accepted);
+        assert_eq!(*fallback_check.get(&key).await.unwrap().unwrap().value(), 2);
+        assert_eq!(*cache.get(&key).await.unwrap().unwrap().value(), 1);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_builder_with_insert_policy_when() {
-    let threshold = 10;
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_builder_with_insert_policy_when() {
+    futures::executor::block_on(async {
+        let threshold = 10;
 
-    let clock = Clock::new_frozen();
+        let clock = Clock::new_frozen();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .memory()
-        .insert_policy(InsertPolicy::when(move |entry: &CacheEntry<i32>| *entry.value() >= threshold))
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .memory()
+            .insert_policy(InsertPolicy::when(move |entry: &CacheEntry<i32>| *entry.value() >= threshold))
+            .fallback(fallback)
+            .build();
 
-    let key = "key".to_string();
-    cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
-    let entry = cache.get(&key).await.unwrap();
-    assert_eq!(*entry.unwrap().value(), 42);
+        let key = "key".to_string();
+        cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
+        let entry = cache.get(&key).await.unwrap();
+        assert_eq!(*entry.unwrap().value(), 42);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn nested_fallback_builder() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn nested_fallback_builder() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    // L3 (deepest)
-    let l3 = Cache::builder::<String, i32>(clock.clone()).memory();
+        // L3 (deepest)
+        let l3 = Cache::builder::<String, i32>(clock.clone()).memory();
 
-    // L2 with its own fallback
-    let l2 = Cache::builder::<String, i32>(clock.clone())
-        .memory()
-        .insert_policy(InsertPolicy::always())
-        .fallback(l3);
+        // L2 with its own fallback
+        let l2 = Cache::builder::<String, i32>(clock.clone())
+            .memory()
+            .insert_policy(InsertPolicy::always())
+            .fallback(l3);
 
-    // L1 with nested fallback
-    let cache = Cache::builder::<String, i32>(clock)
-        .memory()
-        .insert_policy(InsertPolicy::never())
-        .fallback(l2)
-        .build();
+        // L1 with nested fallback
+        let cache = Cache::builder::<String, i32>(clock)
+            .memory()
+            .insert_policy(InsertPolicy::never())
+            .fallback(l2)
+            .build();
 
-    let key = "key".to_string();
-    cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
-    let entry = cache.get(&key).await.unwrap();
-    assert_eq!(*entry.unwrap().value(), 42);
+        let key = "key".to_string();
+        cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
+        let entry = cache.get(&key).await.unwrap();
+        assert_eq!(*entry.unwrap().value(), 42);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_get_triggers_promotion() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_get_triggers_promotion() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let primary_storage = cachet_memory::InMemoryCache::<String, i32>::new();
-    let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+        let primary_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+        let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
 
-    fallback_storage.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+        fallback_storage.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(primary_storage)
+            .fallback(fallback)
+            .build();
 
-    // get should trigger promotion from fallback
-    let result = cache.get(&"key".to_string()).await.unwrap();
-    assert!(result.is_some());
-    assert_eq!(*result.unwrap().value(), 42);
+        // get should trigger promotion from fallback
+        let result = cache.get(&"key".to_string()).await.unwrap();
+        assert!(result.is_some());
+        assert_eq!(*result.unwrap().value(), 42);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_builder_stampede_protection() {
-    let clock = Clock::new_frozen();
-    let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_builder_stampede_protection() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .memory()
-        .fallback(fallback)
-        .stampede_protection()
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .memory()
+            .fallback(fallback)
+            .stampede_protection()
+            .build();
 
-    let key = "key".to_string();
-    cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
-    let entry = cache.get(&key).await.unwrap().expect("entry should exist");
-    assert_eq!(*entry.value(), 42);
+        let key = "key".to_string();
+        cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
+        let entry = cache.get(&key).await.unwrap().expect("entry should exist");
+        assert_eq!(*entry.value(), 42);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
 #[cfg(feature = "logs")]
-#[tokio::test]
-async fn fallback_builder_enable_logs_emits_logs() {
-    let capture = testing::tracing_logs::Capture::new();
-    let _guard = tracing::subscriber::set_default(capture.subscriber());
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_builder_enable_logs_emits_logs() {
+    futures::executor::block_on(async {
+        let capture = testing::tracing_logs::Capture::new();
+        let _guard = tracing::subscriber::set_default(capture.subscriber());
 
-    let clock = Clock::new_frozen();
-    let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
+        let clock = Clock::new_frozen();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .memory()
-        .enable_logs()
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .memory()
+            .enable_logs()
+            .fallback(fallback)
+            .build();
 
-    let key = "key".to_string();
-    cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
-    cache.get(&key).await.unwrap().expect("entry should exist");
+        let key = "key".to_string();
+        cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
+        cache.get(&key).await.unwrap().expect("entry should exist");
 
-    // Verify logs were actually emitted
-    capture.assert_contains("cache.inserted");
+        // Verify logs were actually emitted
+        capture.assert_contains("cache.inserted");
+    });
 }
 
-#[cfg_attr(miri, ignore)]
 #[cfg(feature = "logs")]
-#[tokio::test]
-async fn cache_builder_enable_logs_emits_logs() {
-    let capture = testing::tracing_logs::Capture::new();
-    let _guard = tracing::subscriber::set_default(capture.subscriber());
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn cache_builder_enable_logs_emits_logs() {
+    futures::executor::block_on(async {
+        let capture = testing::tracing_logs::Capture::new();
+        let _guard = tracing::subscriber::set_default(capture.subscriber());
 
-    let clock = Clock::new_frozen();
-    let cache = Cache::builder::<String, i32>(clock).memory().enable_logs().build();
+        let clock = Clock::new_frozen();
+        let cache = Cache::builder::<String, i32>(clock).memory().enable_logs().build();
 
-    let key = "key".to_string();
-    cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
-    cache.get(&key).await.unwrap().expect("entry should exist");
+        let key = "key".to_string();
+        cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
+        cache.get(&key).await.unwrap().expect("entry should exist");
 
-    // Verify logs were actually emitted (catches with_logs mutation to false)
-    capture.assert_contains("cache.inserted");
-    capture.assert_contains("cache.hit");
+        // Verify logs were actually emitted (catches with_logs mutation to false)
+        capture.assert_contains("cache.inserted");
+        capture.assert_contains("cache.hit");
+    });
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
 #[test]
 fn cache_builder_clock_returns_clock() {
     let clock = Clock::new_frozen();
@@ -528,28 +630,36 @@ fn cache_builder_clock_returns_clock() {
     let _ = builder.clock();
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_builder_time_to_refresh_does_not_panic() {
-    // Exercises time_to_refresh on FallbackBuilder. The background refresh
-    // task is fire-and-forget, we just verify the cache is usable.
-    let clock = Clock::new_frozen();
-    let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
-    let ttr = TimeToRefresh::new(Duration::from_nanos(1), Spawner::new_tokio(None));
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_builder_time_to_refresh_does_not_panic() {
+    futures::executor::block_on(async {
+        // The frozen clock leaves the inserted entry fresh, so this checks refresh
+        // configuration and cache usability without invoking the Tokio spawner.
+        let clock = Clock::new_frozen();
+        let fallback = Cache::builder::<String, i32>(clock.clone()).memory();
+        let ttr = TimeToRefresh::new(Duration::from_nanos(1), Spawner::new_tokio(None));
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .memory()
-        .fallback(fallback)
-        .time_to_refresh(ttr)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .memory()
+            .fallback(fallback)
+            .time_to_refresh(ttr)
+            .build();
 
-    let key = "key".to_string();
-    cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
-    let entry = cache.get(&key).await.unwrap().expect("entry should exist");
-    assert_eq!(*entry.value(), 42);
+        let key = "key".to_string();
+        cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
+        let entry = cache.get(&key).await.unwrap().expect("entry should exist");
+        assert_eq!(*entry.value(), 42);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
 #[test]
 fn do_refresh_updates_primary_from_fallback() {
     testing::execute_or_terminate_process(|| {
@@ -607,7 +717,10 @@ fn do_refresh_updates_primary_from_fallback() {
     });
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
 #[tokio::test]
 async fn do_refresh_deduplicates_in_flight() {
     // Exercises do_refresh deduplication: second call with same key is a no-op
@@ -641,129 +754,159 @@ async fn do_refresh_deduplicates_in_flight() {
     assert!(result2.is_some());
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_get_error_from_fallback_tier() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_get_error_from_fallback_tier() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    // Primary miss + fallback error → error propagates
-    let primary_storage = cachet_memory::InMemoryCache::<String, i32>::new();
-    let fallback_storage = failing_cache();
+        // Primary miss + fallback error → error propagates
+        let primary_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+        let fallback_storage = failing_cache();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(primary_storage)
+            .fallback(fallback)
+            .build();
 
-    let result = cache.get(&"key".to_string()).await;
-    assert!(result.is_err(), "fallback error should propagate on primary miss");
+        let result = cache.get(&"key".to_string()).await;
+        assert!(result.is_err(), "fallback error should propagate on primary miss");
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_get_promotion_failure_still_returns_value() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_get_promotion_failure_still_returns_value() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    // Primary fails on insert (promotion), fallback has the value
-    let primary_storage = MockCache::<String, i32>::new();
-    primary_storage.fail_when(|op| matches!(op, cachet_tier::CacheOp::Insert { .. }));
+        // Primary fails on insert (promotion), fallback has the value
+        let primary_storage = MockCache::<String, i32>::new();
+        primary_storage.fail_when(|op| matches!(op, cachet_tier::CacheOp::Insert { .. }));
 
-    let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
-    fallback_storage.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+        let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+        fallback_storage.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(primary_storage)
+            .fallback(fallback)
+            .build();
 
-    // get should return the value despite promotion failure
-    let result = cache.get(&"key".to_string()).await.unwrap();
-    assert!(result.is_some());
-    assert_eq!(*result.unwrap().value(), 42);
+        // get should return the value despite promotion failure
+        let result = cache.get(&"key".to_string()).await.unwrap();
+        assert!(result.is_some());
+        assert_eq!(*result.unwrap().value(), 42);
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_insert_primary_error_propagation() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_insert_primary_error_propagation() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let primary_storage = failing_cache();
-    let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+        let primary_storage = failing_cache();
+        let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(primary_storage)
+            .fallback(fallback)
+            .build();
 
-    let result = cache.insert("key".to_string(), CacheEntry::new(42)).await;
-    assert!(result.is_err(), "primary insert error should propagate");
+        let result = cache.insert("key".to_string(), CacheEntry::new(42)).await;
+        assert!(result.is_err(), "primary insert error should propagate");
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_invalidate_primary_error_propagation() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_invalidate_primary_error_propagation() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let primary_storage = failing_cache();
-    let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+        let primary_storage = failing_cache();
+        let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(primary_storage)
+            .fallback(fallback)
+            .build();
 
-    let result = cache.invalidate(&"key".to_string()).await;
-    assert!(result.is_err(), "primary invalidate error should propagate");
+        let result = cache.invalidate(&"key".to_string()).await;
+        assert!(result.is_err(), "primary invalidate error should propagate");
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn fallback_clear_primary_error_propagation() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn fallback_clear_primary_error_propagation() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    let primary_storage = failing_cache();
-    let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
+        let primary_storage = failing_cache();
+        let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
 
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-    let cache = Cache::builder::<String, i32>(clock)
-        .storage(primary_storage)
-        .fallback(fallback)
-        .build();
+        let cache = Cache::builder::<String, i32>(clock)
+            .storage(primary_storage)
+            .fallback(fallback)
+            .build();
 
-    let result = cache.clear().await;
-    assert!(result.is_err(), "primary clear error should propagate");
+        let result = cache.clear().await;
+        assert!(result.is_err(), "primary clear error should propagate");
+    });
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn nested_fallback_three_tier_chain() {
-    let clock = Clock::new_frozen();
+#[cfg_attr(
+    miri,
+    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
+)]
+#[test]
+fn nested_fallback_three_tier_chain() {
+    futures::executor::block_on(async {
+        let clock = Clock::new_frozen();
 
-    // Build a 3-tier cache: L1 (primary) -> L2 (fallback) -> L3 (fallback-of-fallback)
-    // This exercises FallbackBuilder::fallback() (line 425) by calling .fallback()
-    // on the FallbackBuilder returned by the first .fallback() call.
-    let l3 = Cache::builder::<String, i32>(clock.clone()).memory();
-    let l1_with_l2 = Cache::builder::<String, i32>(clock.clone())
-        .memory()
-        .fallback(Cache::builder::<String, i32>(clock).memory());
-    // This calls FallbackBuilder.fallback() - NOT CacheBuilder.fallback()
-    let cache = l1_with_l2.fallback(l3).build();
+        // Build a 3-tier cache: L1 (primary) -> L2 (fallback) -> L3 (fallback-of-fallback)
+        // This exercises FallbackBuilder::fallback() (line 425) by calling .fallback()
+        // on the FallbackBuilder returned by the first .fallback() call.
+        let l3 = Cache::builder::<String, i32>(clock.clone()).memory();
+        let l1_with_l2 = Cache::builder::<String, i32>(clock.clone())
+            .memory()
+            .fallback(Cache::builder::<String, i32>(clock).memory());
+        // This calls FallbackBuilder.fallback() - NOT CacheBuilder.fallback()
+        let cache = l1_with_l2.fallback(l3).build();
 
-    // Insert and retrieve through the 3-tier hierarchy
-    cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
-    let entry = cache.get(&"key".to_string()).await.unwrap().expect("entry should exist");
-    assert_eq!(*entry.value(), 42);
+        // Insert and retrieve through the 3-tier hierarchy
+        cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+        let entry = cache.get(&"key".to_string()).await.unwrap().expect("entry should exist");
+        assert_eq!(*entry.value(), 42);
 
-    // Clear and verify
-    cache.clear().await.unwrap();
-    assert!(cache.get(&"key".to_string()).await.unwrap().is_none());
+        // Clear and verify
+        cache.clear().await.unwrap();
+        assert!(cache.get(&"key".to_string()).await.unwrap().is_none());
+    });
 }
