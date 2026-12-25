@@ -3,8 +3,6 @@
 
 //! RFC 6797 section 6.1 permits empty directives between semicolons.
 
-#![cfg(feature = "headers-security")]
-
 use std::time::Duration;
 
 use http_headers::headers::{StrictTransportSecurity, StrictTransportSecurityOwned};

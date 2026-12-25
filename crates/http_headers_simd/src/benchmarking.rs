@@ -9,7 +9,7 @@
 //! # Examples
 //!
 //! ```
-//! # #[cfg(feature = "benchmarking")]
+//! # #[cfg(feature = "private-test-util")]
 //! # {
 //! use http_headers_simd::benchmarking;
 //!
@@ -30,7 +30,7 @@ use crate::{EmptyMembers, TokenListScan, base64, list, range, scalar, uri};
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::is_token_scalar(
 ///     b"content-type"
 /// ));
@@ -45,7 +45,7 @@ pub fn is_token_scalar(bytes: &[u8]) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::is_token68_scalar(
 ///     b"YWJjZA=="
 /// ));
@@ -60,7 +60,7 @@ pub fn is_token68_scalar(bytes: &[u8]) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::is_field_value_scalar(
 ///     b"text/plain"
 /// ));
@@ -75,7 +75,7 @@ pub fn is_field_value_scalar(bytes: &[u8]) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert_eq!(
 ///     http_headers_simd::benchmarking::find_interesting_scalar(b"gzip, br"),
 ///     Some(4),
@@ -91,7 +91,7 @@ pub fn find_interesting_scalar(bytes: &[u8]) -> Option<usize> {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::all_base64_alphabet_scalar(
 ///     b"AZaz09+/"
 /// ));
@@ -106,7 +106,7 @@ pub fn all_base64_alphabet_scalar(bytes: &[u8]) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::is_simple_uri_path_scalar(
 ///     b"/docs?page=2",
 /// ));
@@ -121,7 +121,7 @@ pub fn is_simple_uri_path_scalar(bytes: &[u8]) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::scan_byte_range_set_scalar(
 ///     b"bytes=0-499",
 ///     6,
@@ -137,7 +137,7 @@ pub fn scan_byte_range_set_scalar(bytes: &[u8], start: usize) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// # {
 /// use http_headers_simd::{EmptyMembers, TokenListScan, benchmarking};
 ///
@@ -157,7 +157,7 @@ pub fn scan_token_list_scalar(bytes: &[u8], empty: EmptyMembers) -> TokenListSca
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// # {
 /// let result = http_headers_simd::benchmarking::is_simple_uri_path_sse2(b"/long/simple/path");
 /// assert!(result.is_none() || result == Some(true));
@@ -180,7 +180,7 @@ pub fn is_simple_uri_path_sse2(bytes: &[u8]) -> Option<bool> {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// # {
 /// let result = http_headers_simd::benchmarking::is_simple_uri_path_ssse3(b"/long/simple/path");
 /// assert!(result.is_none() || result == Some(true));
@@ -203,7 +203,7 @@ pub fn is_simple_uri_path_ssse3(bytes: &[u8]) -> Option<bool> {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// # {
 /// let result = http_headers_simd::benchmarking::is_simple_uri_path_sse42(b"/long/simple/path");
 /// assert!(result.is_none() || result == Some(true));
@@ -226,7 +226,7 @@ pub fn is_simple_uri_path_sse42(bytes: &[u8]) -> Option<bool> {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// # {
 /// let result = http_headers_simd::benchmarking::is_simple_uri_path_neon(b"/long/simple/path");
 /// assert!(result.is_none() || result == Some(true));
@@ -234,22 +234,24 @@ pub fn is_simple_uri_path_sse42(bytes: &[u8]) -> Option<bool> {
 /// ```
 #[must_use]
 pub fn is_simple_uri_path_neon(bytes: &[u8]) -> Option<bool> {
-    if bytes.len() < 16 || !uri::has_origin_relative_prefix(bytes) {
-        return None;
-    }
-    let scan = neon_uri_scanner()?;
-    // SAFETY: the provider establishes CPU support and the checks above provide a whole path vector.
-    Some(unsafe { scan(bytes) })
+    scan_uri_with_neon(bytes, neon_uri_scanner)
 }
 
 type UriScanner = unsafe fn(&[u8]) -> bool;
 
+/// Runs an available NEON scanner after applying the wrapper's input preconditions.
+#[inline]
+fn scan_uri_with_neon(bytes: &[u8], scanner: impl FnOnce() -> Option<UriScanner>) -> Option<bool> {
+    if bytes.len() < 16 || !uri::has_origin_relative_prefix(bytes) {
+        return None;
+    }
+    let scan = scanner()?;
+    // SAFETY: the provider establishes CPU support and the checks above provide a whole path vector.
+    Some(unsafe { scan(bytes) })
+}
+
 #[inline]
 fn neon_uri_scanner() -> Option<UriScanner> {
-    #[cfg(all(test, feature = "std"))]
-    if let Some((available, scan)) = tests::NEON_URI_OVERRIDE.get() {
-        return available.then_some(scan as UriScanner);
-    }
     #[cfg(all(feature = "std", target_arch = "aarch64"))]
     {
         arch::is_aarch64_feature_detected!("neon").then_some(crate::arm::is_simple_uri_tail as UriScanner)
@@ -261,7 +263,7 @@ fn neon_uri_scanner() -> Option<UriScanner> {
 }
 
 #[cfg(all(
-    feature = "std",
+    any(test, feature = "std"),
     any(target_arch = "x86", target_arch = "x86_64", all(test, target_arch = "aarch64"))
 ))]
 #[inline]
@@ -272,25 +274,8 @@ fn uri_backend_eligible(bytes: &[u8], available: impl FnOnce() -> bool) -> bool 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    #[cfg(feature = "std")]
-    type NeonUriHook = (bool, fn(&[u8]) -> bool);
-
-    #[cfg(feature = "std")]
-    std::thread_local! {
-        pub(super) static NEON_URI_OVERRIDE: core::cell::Cell<Option<NeonUriHook>> = const { core::cell::Cell::new(None) };
-    }
-
-    #[cfg(feature = "std")]
     #[test]
     fn neon_wrapper_forwards_the_exact_eligible_scanner_answer() {
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                NEON_URI_OVERRIDE.set(None);
-            }
-        }
-        assert!(NEON_URI_OVERRIDE.get().is_none());
-        let _reset = Reset;
         for answer in [false, true] {
             let scan: fn(&[u8]) -> bool = if answer {
                 |bytes| {
@@ -303,22 +288,25 @@ mod tests {
                     false
                 }
             };
-            NEON_URI_OVERRIDE.set(Some((true, scan)));
-            assert_eq!(super::is_simple_uri_path_neon(b"/0123456789abcdef"), Some(answer));
+            assert_eq!(
+                super::scan_uri_with_neon(b"/0123456789abcdef", || Some(scan as super::UriScanner)),
+                Some(answer)
+            );
         }
-        NEON_URI_OVERRIDE.set(Some((false, |_| panic!("unavailable backend must not run"))));
-        assert_eq!(super::is_simple_uri_path_neon(b"/0123456789abcdef"), None);
-        NEON_URI_OVERRIDE.set(Some((true, |_| true)));
-        assert_eq!(super::is_simple_uri_path_neon(b"/0123456789abcd"), None);
-        assert_eq!(super::is_simple_uri_path_neon(b"/0123456789abcde"), Some(true));
-        assert_eq!(super::is_simple_uri_path_neon(b"/0123456789abcdef"), Some(true));
-        NEON_URI_OVERRIDE.set(Some((true, |_| panic!("ineligible input must not reach the scanner"))));
+        assert_eq!(super::scan_uri_with_neon(b"/0123456789abcdef", || None), None);
+        assert_eq!(super::scan_uri_with_neon(b"/0123456789abcd", || Some(|_| true)), None);
+        assert_eq!(super::scan_uri_with_neon(b"/0123456789abcde", || Some(|_| true)), Some(true));
+        assert_eq!(super::scan_uri_with_neon(b"/0123456789abcdef", || Some(|_| true)), Some(true));
         for bytes in [b"/short".as_slice(), b"relative/long/path", b"//long/authority"] {
-            assert_eq!(super::is_simple_uri_path_neon(bytes), None, "{bytes:?}");
+            assert_eq!(
+                super::scan_uri_with_neon(bytes, || panic!("ineligible input must not query a scanner")),
+                None,
+                "{bytes:?}"
+            );
         }
     }
 
-    #[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn uri_backend_policy_requires_an_available_isa_and_preserves_lazy_detection() {
         for bytes in [

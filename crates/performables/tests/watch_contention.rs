@@ -12,7 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use performables::sync::channel::{WatchReceiver, WatchRef, WatchSender, watch};
-use testing_aids::is_mutation_testing;
+use performables_testing::waker::clone_hook_waker;
+use testing::is_mutation_testing;
 
 const DEADLINE: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 10 });
 
@@ -297,7 +298,7 @@ fn a_repolled_wait_uses_its_latest_waker() {
 #[test]
 fn publication_from_a_waker_clone_cannot_be_lost_or_deadlock_registration() {
     let (sender, receiver) = watch(0);
-    let waker = waker_support::clone_hook_waker(move || sender.send(7).unwrap());
+    let waker = clone_hook_waker(move || sender.send(7).unwrap());
     let mut wait = pin!(receiver.changed_async());
     assert_eq!(wait.as_mut().poll(&mut Context::from_waker(&waker)), Poll::Ready(Ok(())));
     assert_eq!(*receiver.borrow(), 7);
@@ -379,5 +380,3 @@ fn unwinding_a_value_modification_releases_the_internal_hal_lock() {
     assert_eq!(receiver.has_changed(), Ok(true));
     assert_eq!(*receiver.borrow(), 13);
 }
-#[path = "support/waker.rs"]
-mod waker_support;

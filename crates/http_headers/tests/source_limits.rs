@@ -3,26 +3,15 @@
 
 //! Regression coverage for custom-source decode budgets.
 
-#![cfg(feature = "headers-all")]
-
 use std::iter;
 
-#[cfg(feature = "http")]
-use http_headers::headers::UserAgent;
 use http_headers::headers::{
     Accept, AcceptRanges, AccessControlAllowCredentials, AccessControlAllowOrigin, AccessControlMaxAge, AccessControlRequestMethod,
     ContentSecurityPolicy, IfMatch, Location, Range, ReferrerPolicy, SetCookie, StrictTransportSecurity,
 };
 use http_headers::sink::{EncodedValues, FieldSink, InsertError, InsertErrorKind};
-use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_FIELD_BYTES, MAX_CUSTOM_FIELD_LINES, MAX_CUSTOM_LIST_ITEMS};
+use http_headers::source::{FieldLines, FieldSource};
 use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef};
-
-#[test]
-fn published_source_limits_have_stable_values() {
-    assert_eq!(MAX_CUSTOM_FIELD_BYTES, 65_536);
-    assert_eq!(MAX_CUSTOM_FIELD_LINES, 128);
-    assert_eq!(MAX_CUSTOM_LIST_ITEMS, 1_024);
-}
 
 fn assert_source_limit<F: Field>(source: &impl FieldSource) {
     assert_decode_error::<F>(source, DecodeErrorKind::SourceLimitExceeded);
@@ -517,33 +506,4 @@ fn appending_to_an_over_limit_custom_sink_returns_insert_error() {
         Err(InsertError::new(InsertErrorKind::CapacityExceeded))
     );
     assert_eq!(sink.values.len(), original_len);
-}
-
-#[cfg(feature = "http")]
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "validated HTTP maps intentionally exceed custom-source limits; native and cargo-careful runs retain the real-limit contract"
-)]
-fn validated_http_map_values_are_not_subject_to_custom_source_limits() {
-    let mut map = http::HeaderMap::new();
-    map.insert(
-        http::header::USER_AGENT,
-        http::HeaderValue::from_bytes(&vec![b'a'; 65_537]).expect("valid long field value"),
-    );
-    for _ in 0..129 {
-        map.append(http::header::SET_COOKIE, http::HeaderValue::from_static("a=1"));
-    }
-    map.insert(
-        http::header::REFERRER_POLICY,
-        http::HeaderValue::from_bytes(&comma_list("origin", 1_025)).expect("valid long list"),
-    );
-    for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
-        assert_eq!(UserAgent::view_with(&map, mode).unwrap().unwrap().as_bytes().len(), 65_537);
-        assert_eq!(UserAgent::owned_with(&map, mode).unwrap().unwrap().as_bytes().len(), 65_537);
-        assert_eq!(SetCookie::view_with(&map, mode).unwrap().unwrap().len(), 129);
-        assert_eq!(SetCookie::owned_with(&map, mode).unwrap().unwrap().len(), 129);
-        assert_eq!(ReferrerPolicy::view_with(&map, mode).unwrap().unwrap().tokens().count(), 1_025);
-        assert_eq!(ReferrerPolicy::owned_with(&map, mode).unwrap().unwrap().tokens().count(), 1_025);
-    }
 }

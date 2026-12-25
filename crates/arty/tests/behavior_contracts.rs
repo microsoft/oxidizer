@@ -3,11 +3,8 @@
 
 //! Public construction, context, ownership, service, and join contracts.
 
-#![cfg(feature = "rt")]
 #![cfg(not(miri))] // high-level builder/pool contract tests are pure safe code covered natively and under cargo careful; other arty tests cover Miri.
 #![cfg(test)]
-
-mod support;
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -21,11 +18,12 @@ use arty::runtime::hook::TaskPanic;
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::{Context, Scheduler};
 use arty::time::Clock;
-#[cfg(feature = "macros")]
-use futures::future::join_all;
+use arty_testing::define_support;
 use support::JoinHandleExt as _;
-use testing_aids::TEST_TIMEOUT;
+use testing::TEST_TIMEOUT;
 use thread_aware::Unaware;
+
+define_support!();
 
 fn runtime(workers: usize) -> Runtime {
     Runtime::builder()
@@ -340,43 +338,6 @@ fn context_publishes_scheduler_and_clock_on_every_worker() {
     runtime.stop().unwrap();
 }
 
-#[cfg(all(feature = "macros", not(miri)))]
-#[arty::test(workers = 2)]
-async fn worker_services_are_ready_before_spawning(cx: Context) {
-    let scheduler = cx.scheduler();
-    let tasks: Vec<_> = (0..2)
-        .map(|_| {
-            scheduler.spawn_anywhere(cx.clone(), |worker: Context| async move {
-                worker.thread().id() == thread::current().id()
-            })
-        })
-        .collect();
-    let expected = vec![true; tasks.len()];
-    let actual = join_all(tasks).await.into_iter().map(Result::unwrap).collect::<Vec<_>>();
-
-    assert_eq!(actual, expected);
-}
-
-#[cfg(feature = "test-util")]
-#[test]
-fn configured_clock_control_remains_the_worker_time_source() {
-    use std::time::Duration;
-
-    use arty::time::ClockControl;
-
-    let control = ClockControl::new();
-    let runtime = Runtime::builder()
-        .thread_pool(ThreadPool::new().async_workers(1))
-        .clock(control.clone())
-        .build()
-        .unwrap();
-    let before = runtime.scheduler().block_on(async |cx| cx.clock().system_time()).unwrap();
-    control.advance(Duration::from_secs(1));
-    let after = runtime.scheduler().block_on(async |cx| cx.clock().system_time()).unwrap();
-    assert_eq!(after.duration_since(before).unwrap(), Duration::from_secs(1));
-    runtime.stop().unwrap();
-}
-
 #[test]
 fn default_blocking_pools_are_shared_between_workers() {
     let runtime = runtime(2);
@@ -439,20 +400,6 @@ fn dropping_another_runtime_from_a_worker_panics() {
     assert_eq!(callback.join().unwrap(), 42);
     caller.stop().unwrap();
 }
-
-#[cfg(feature = "macros")]
-#[arty::test]
-async fn application_errors_remain_results_for_async_and_blocking_tasks(cx: Context) {
-    assert_eq!(
-        cx.scheduler().spawn(async |_| Err::<(), _>("application")).await.unwrap(),
-        Err("application")
-    );
-    assert_eq!(
-        cx.scheduler().spawn_blocking(|| Err::<(), _>("application")).await.unwrap(),
-        Err("application")
-    );
-}
-
 #[test]
 fn remote_join_accepts_a_send_only_result_and_rejects_repolling() {
     static_assertions::assert_impl_all!(arty::task::JoinHandle<Cell<u32>>: Send);
@@ -490,17 +437,4 @@ fn rejected_remote_joins_report_shutdown_then_reject_repolling() {
     assert!(!error.is_panic());
     catch_unwind(AssertUnwindSafe(|| task.as_mut().poll(&mut PollContext::from_waker(Waker::noop())))).unwrap_err();
     runtime.stop().unwrap();
-}
-
-#[cfg(feature = "macros")]
-mod entry_points {
-    #[arty::main(workers = 1)]
-    async fn application_error() -> Result<(), &'static str> {
-        Err("application")
-    }
-
-    #[test]
-    fn main_preserves_application_errors_as_return_values() {
-        assert_eq!(application_error(), Err("application"));
-    }
 }

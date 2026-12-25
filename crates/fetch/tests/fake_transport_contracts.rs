@@ -16,7 +16,7 @@ use layered::{Layer as _, Service as _};
 use observed::Sink;
 use tick::Clock;
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 

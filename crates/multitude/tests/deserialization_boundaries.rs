@@ -9,11 +9,10 @@ use core::marker::PhantomData;
 
 use multitude::de::{DeserializationLimits, DeserializationResource, DeserializeIn, Entry, EnumValue, LocalDeserializeIn, Number, Value};
 use multitude::{Arena, Box, LocalArena, LocalBox};
+use multitude_testing as common;
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
 use serde::de::value::Error as ReplayError;
-
-mod common;
 
 #[test]
 fn local_deserialize_in_accepts_non_send_allocator() {

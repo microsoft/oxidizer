@@ -3,7 +3,6 @@
 
 //! Semantic negotiation coverage independent of Content-Type and HTTP adapters.
 
-#![cfg(feature = "headers-negotiation")]
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 #![expect(clippy::assertions_on_result_states, reason = "invalid-input tables assert rejection")]
 
@@ -660,45 +659,4 @@ fn raw_owned_slice_forwarding_retains_sensitivity_and_spelling() {
     assert_eq!(sink.0, source.0);
     assert!(sink.0[0].is_sensitive());
     assert!(!sink.0[1].is_sensitive());
-}
-
-#[cfg(feature = "http")]
-#[test]
-fn http_sources_have_the_same_semantics_and_preserve_wire_forwarding() {
-    use http::{HeaderMap, HeaderValue, header};
-
-    let mut map = HeaderMap::new();
-    let mut first = HeaderValue::from_static("GZIP;q=0.500, *;q=0");
-    first.set_sensitive(true);
-    map.append(header::ACCEPT_ENCODING, first);
-    map.append(header::ACCEPT_ENCODING, HeaderValue::from_static("identity;q=1"));
-    let view = AcceptEncoding::view(&map).unwrap().unwrap();
-    let owned = AcceptEncoding::owned(&map).unwrap().unwrap();
-    assert_eq!(view.entries().collect::<Vec<_>>(), owned.entries().collect::<Vec<_>>());
-    assert_eq!(view.entries().next().unwrap().quality(), quality(b".5"));
-    let mut forwarded = HeaderMap::new();
-    AcceptEncoding::insert(&mut forwarded, owned).unwrap();
-    assert_eq!(map, forwarded);
-    assert!(forwarded[header::ACCEPT_ENCODING].is_sensitive());
-    map.insert(header::ACCEPT, HeaderValue::from_static("text/plain;p=\"a,b\";q=0.125;flag"));
-    let accept = Accept::view(&map).unwrap().unwrap();
-    let entry = accept.entries().next().unwrap();
-    assert_eq!(entry.parameters().next().unwrap().value().unwrap().to_decoded_bytes(), b"a,b");
-    assert_eq!(entry.extensions().next().unwrap().value(), None);
-    map.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("fr-CH;q=0.75, *;q=0"));
-    let language = AcceptLanguage::view(&map).unwrap().unwrap();
-    assert_eq!(language.entries().next().unwrap().range().primary().unwrap().as_str(), "fr");
-    assert_eq!(
-        language.entries().next().unwrap().quality().to_quality().unwrap().thousandths(),
-        750
-    );
-    let mut invalid = HeaderMap::new();
-    invalid.append(header::ACCEPT, HeaderValue::from_static("text/plain"));
-    invalid.append(header::ACCEPT, HeaderValue::from_static("text/html;p=\"unterminated"));
-    let view_error = Accept::view(&invalid).unwrap_err();
-    let owned_error = Accept::owned(&invalid).unwrap_err();
-    assert_eq!(view_error.kind(), DecodeErrorKind::UnterminatedQuote);
-    assert_eq!(owned_error.kind(), DecodeErrorKind::UnterminatedQuote);
-    assert_eq!(view_error.value_index(), None);
-    assert_eq!(owned_error.value_index(), Some(1));
 }

@@ -3,8 +3,6 @@
 
 //! Native condition registration is ordered before releasing its owned mutex.
 
-#![cfg(feature = "seismograph")]
-
 use std::sync::{Arc, Once};
 
 use performables::sync::Sync;

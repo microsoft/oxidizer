@@ -55,6 +55,10 @@ insta.workspace = true
 rallocator = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 
+[[test]]
+name = "seismograph_model_integration"
+path = "tests/integration/main.rs"
+
 [[bench]]
 name = "seismograph_model_build"
 harness = false

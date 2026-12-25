@@ -3,8 +3,6 @@
 
 //! Bounded Bolero properties for header parsing and encoding.
 
-#![cfg(feature = "headers-all")]
-
 use std::any::type_name;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -23,10 +21,6 @@ use http_headers::sink::{EncodedValues, FieldSink, InsertError};
 use http_headers::source::{FieldSource, MAX_CUSTOM_LIST_ITEMS};
 use http_headers::{DecodeError, DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef};
 
-use self::common::TestMap;
-
-mod common;
-
 const BOUNDED_ITERATIONS: usize = 2_048;
 const BOUNDED_TEST_TIME: Duration = Duration::from_millis(400);
 const MAX_VALUE_LENGTH: usize = 512;
@@ -34,6 +28,8 @@ const MAX_FIELD_LINES_U8: u8 = 3;
 
 static COMMA_LIST: LazyLock<FieldName> = LazyLock::new(|| FieldName::from_static("x-comma-list"));
 static SEMICOLON_LIST: LazyLock<FieldName> = LazyLock::new(|| FieldName::from_static("x-semicolon-list"));
+
+http_headers_simd_testing::define_test_map!();
 
 impl TestMap {
     fn new() -> Self {

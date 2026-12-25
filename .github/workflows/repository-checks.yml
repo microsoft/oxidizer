@@ -190,7 +190,7 @@ jobs:
         with:
           group: build
       - name: Test no_std with serde
-        run: cargo +1.95 test --package internity --no-default-features --features serde --test no_std_api --locked
+        run: cargo +1.95 test --package internity --no-default-features --features serde --test no_std_api --test no_std_serde_api --locked
 
   feature-regressions:
     name: "Isolated feature regressions (${{ matrix.package }})"

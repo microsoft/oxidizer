@@ -3,7 +3,6 @@
 
 //! Field-byte validation and constructor/parser identity for range headers.
 
-#![cfg(feature = "headers-range")]
 #![expect(clippy::unwrap_used, reason = "test fixture and round-trip failures provide sufficient context")]
 
 use std::str;
@@ -204,14 +203,6 @@ fn assert_range_round_trip(value: &RangeOwned) {
     assert_eq!(&reparsed, value);
     assert_eq!(reparsed.is_bytes(), value.is_bytes());
     assert_eq!(reparsed.extension_range_set(), value.extension_range_set());
-    #[cfg(feature = "serde")]
-    {
-        let json = serde_json::to_string(value).unwrap();
-        let decoded: RangeOwned = serde_json::from_str(&json).unwrap();
-        assert_eq!(&decoded, value);
-        assert_eq!(decoded.is_bytes(), value.is_bytes());
-        assert_eq!(decoded.as_field_value().as_bytes(), value.as_field_value().as_bytes());
-    }
 }
 
 fn assert_content_range_round_trip(value: &ContentRangeOwned) {
@@ -219,14 +210,6 @@ fn assert_content_range_round_trip(value: &ContentRangeOwned) {
     assert_eq!(&reparsed, value);
     assert_eq!(reparsed.byte_range(), value.byte_range());
     assert_eq!(reparsed.extension_payload(), value.extension_payload());
-    #[cfg(feature = "serde")]
-    {
-        let json = serde_json::to_string(value).unwrap();
-        let decoded: ContentRangeOwned = serde_json::from_str(&json).unwrap();
-        assert_eq!(&decoded, value);
-        assert_eq!(decoded.byte_range(), value.byte_range());
-        assert_eq!(decoded.as_field_value().as_bytes(), value.as_field_value().as_bytes());
-    }
 }
 
 #[test]

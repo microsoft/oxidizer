@@ -22,11 +22,14 @@
 //! compile-time support on x86. `AArch64` NEON availability follows compile-time
 //! target features. Unavailable accelerated paths fall back to scalar code.
 //!
-//! The `benchmarking` and `test-util` features expose unstable repository
-//! instrumentation only.
+//! The `private-test-util` feature exposes unstable repository benchmark
+//! helpers and backend reporting. Allocation tracking additionally requires
+//! `std` outside this crate's own unit tests.
 
 #[cfg(test)]
 extern crate std;
+#[cfg(test)]
+use http_headers_simd_testing as test_support;
 
 mod api;
 mod base64;
@@ -34,12 +37,6 @@ mod dispatch;
 mod list;
 mod range;
 mod scalar;
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
-mod test_support;
-// Keep policy tests library-only: integration targets include test_support.rs directly.
-#[cfg(test)]
-mod test_support_tests;
 mod uri;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -48,14 +45,14 @@ mod x86;
 #[cfg(target_arch = "aarch64")]
 mod arm;
 
-#[cfg(any(test, all(feature = "benchmarking", feature = "std")))]
+#[cfg(any(test, all(feature = "private-test-util", feature = "std")))]
 pub mod tracking;
 
 /// Direct reference-backend access for differential benchmarks.
-#[cfg(any(test, feature = "benchmarking"))]
+#[cfg(any(test, feature = "private-test-util"))]
 pub mod benchmarking;
 
-#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "private-test-util"))]
 #[doc(inline)]
 pub use api::{Backend, backend, backend_for, simd_threshold};
 #[doc(inline)]

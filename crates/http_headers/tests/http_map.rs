@@ -3,9 +3,6 @@
 
 //! `http::HeaderMap` integration tests.
 
-#![cfg(feature = "headers-all")]
-#![cfg(feature = "http")]
-
 use std::sync::LazyLock;
 
 use http::{HeaderMap, HeaderValue};

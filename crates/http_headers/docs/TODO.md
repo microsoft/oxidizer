@@ -222,6 +222,7 @@ unsoundness finding or as missing Miri tooling.
 
 **Done when:** current-commit artifacts from
 `just anvil-miri --package http_headers_simd` and
+`just anvil-miri --package http_headers_simd_testing` and
 `just anvil-miri --package http_headers` establish the applicable checks'
 outcomes, with exact toolchain, target, feature selection and test selection.
 Account explicitly for any unsupported intrinsic, target, ignored test or

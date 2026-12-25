@@ -17,9 +17,11 @@ Hyper-based HTTP transport.
 
 ## Internal implementation detail
 
-This crate is an internal implementation detail of the `SDK`. It is not part
-of the public API surface, must not be re-exported, and offers no stability
-guarantees: anything may change in any release, including patch releases.
+This crate is an internal implementation detail of the `fetch` crate.
+**Do not depend on this crate directly.** Use `fetch` instead. It is not
+part of the public API surface, must not be re-exported, and offers no
+stability guarantees: anything may change in any release, including patch
+releases.
 
 Scope is narrow: just the transport that issues HTTP/1.1 or HTTP/2 requests
 over `TLS` (or plain-text). No higher-level pipeline, retry, or caching.
@@ -39,7 +41,7 @@ The runtime is supplied by the caller via an [`anyspawn::Spawner`][__link6].
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_hyper">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb1PafKPRqQnMbycEo89Tdc1Ibs7VR1QL49eUbNVExL_GkLMNhZISCaGFueXNwYXduZjAuMTQuMYJrZmV0Y2hfaHlwZXJmMC4xNS4xgm1mZXRjaF9vcHRpb25zZTAuMi44gm9odHRwX2V4dGVuc2lvbnNmMC4xNy4y
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbJFaox535TjMbSwi3dqT6OAcbEwpXUExH_uQbf0lKBHkpAm9hZISCaGFueXNwYXduZjAuMTQuMYJrZmV0Y2hfaHlwZXJmMC4xNS4xgm1mZXRjaF9vcHRpb25zZTAuMi44gm9odHRwX2V4dGVuc2lvbnNmMC4xNy4y
  [__link0]: https://docs.rs/fetch_hyper/0.15.1/fetch_hyper/?search=HyperTransportBuilder
  [__link1]: https://docs.rs/fetch_hyper/0.15.1/fetch_hyper/?search=Connect
  [__link2]: https://docs.rs/fetch_options/0.2.8/fetch_options/?search=TransportOptions

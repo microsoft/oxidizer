@@ -66,6 +66,10 @@ seismograph_protocol = { path = "../seismograph_protocol", features = ["test-uti
 seismograph_rallocator = { path = "../seismograph_rallocator" }
 seismograph_runtime = { path = "../seismograph_runtime" }
 
+[[test]]
+name = "cli_monitor"
+required-features = ["monitor"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

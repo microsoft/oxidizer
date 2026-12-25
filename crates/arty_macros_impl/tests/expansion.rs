@@ -7,7 +7,7 @@ use arty_macros_impl::{main, test};
 use insta::assert_snapshot;
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 use quote::quote;
-use testing_aids::render_expansion;
+use testing::render_expansion;
 
 #[test]
 fn argumentless_entrypoints_preserve_async_body_and_return_type() {

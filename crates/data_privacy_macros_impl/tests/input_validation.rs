@@ -8,7 +8,7 @@ use data_privacy_macros_impl::derive::{redacted_debug, redacted_display};
 use data_privacy_macros_impl::taxonomy::taxonomy;
 use insta::{assert_snapshot, assert_yaml_snapshot};
 use quote::quote;
-use testing_aids::render_expansion;
+use testing::render_expansion;
 
 #[test]
 fn taxonomy_snake_case_has_no_leading_underscore() {

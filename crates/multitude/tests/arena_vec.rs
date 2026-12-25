@@ -11,12 +11,11 @@
 #![allow(dead_code, reason = "test-local structs with unused fields")]
 #![allow(clippy::panic_in_result_fn, reason = "tests deliberately trigger panics")]
 
-mod common;
-
 use core::cmp::Ordering;
 
 use multitude::Arena;
 use multitude::vec::{CollectIn, Vec};
+use multitude_testing::{FailingAllocator, hash_of};
 
 #[test]
 fn pop_and_clear() {
@@ -106,7 +105,7 @@ fn traits_compile() {
     assert_ne!(a, c);
     assert_eq!(a.cmp(&c), Ordering::Less);
     assert_eq!(a.partial_cmp(&c), Some(Ordering::Less));
-    assert_eq!(common::hash_of(&a), common::hash_of(&b));
+    assert_eq!(hash_of(&a), hash_of(&b));
 }
 
 #[test]
@@ -145,7 +144,7 @@ fn try_with_capacity_in_zero_does_not_allocate() {
 
 #[test]
 fn try_push_returns_err_on_alloc_failure() {
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let mut v: Vec<u32, _> = arena.alloc_vec();
     let _ = v.try_push(1).unwrap_err();
@@ -153,7 +152,7 @@ fn try_push_returns_err_on_alloc_failure() {
 
 #[test]
 fn try_reserve_returns_err_on_alloc_failure() {
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let mut v: Vec<u32, _> = arena.alloc_vec();
     let _ = v.try_reserve(16).unwrap_err();
@@ -161,7 +160,7 @@ fn try_reserve_returns_err_on_alloc_failure() {
 
 #[test]
 fn try_with_capacity_in_returns_err_on_alloc_failure() {
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let result: Result<Vec<u32, _>, _> = arena.try_alloc_vec_with_capacity(16);
     let _ = result.unwrap_err();
@@ -389,7 +388,7 @@ fn try_reserve_exact_succeeds() {
 
 #[test]
 fn try_reserve_exact_returns_err_on_alloc_failure() {
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let mut v: Vec<u32, _> = arena.alloc_vec();
     let _ = v.try_reserve_exact(16).unwrap_err();
@@ -976,7 +975,7 @@ fn vec_macro_repeat_reserves_before_evaluating_value() {
     use core::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let arena = Arena::new_in(common::FailingAllocator::new(0));
+    let arena = Arena::new_in(FailingAllocator::new(0));
     let evaluated = Cell::new(false);
     let result = catch_unwind(AssertUnwindSafe(|| {
         let _ = multitude::vec::vec![in &arena; {
@@ -1500,112 +1499,6 @@ fn split_off_at_zero_returns_full_tail_and_empties_head() {
     assert!(v.is_empty());
 }
 
-#[cfg(feature = "std")]
-mod io_write {
-    use std::io::Write as _;
-
-    use multitude::Arena;
-
-    #[test]
-    fn write_returns_buf_len() {
-        let arena = Arena::new();
-        let mut v = arena.alloc_vec::<u8>();
-        let n = v.write(b"hello").unwrap();
-        assert_eq!(n, 5);
-        assert_eq!(v.as_slice(), b"hello");
-    }
-
-    #[test]
-    fn write_all_appends_full_buffer() {
-        let arena = Arena::new();
-        let mut v = arena.alloc_vec::<u8>();
-        v.write_all(b"hello, ").unwrap();
-        v.write_all(b"world").unwrap();
-        assert_eq!(v.as_slice(), b"hello, world");
-    }
-
-    #[test]
-    fn flush_is_a_noop() {
-        let arena = Arena::new();
-        let mut v = arena.alloc_vec::<u8>();
-        v.write_all(b"x").unwrap();
-        v.flush().unwrap();
-        assert_eq!(v.as_slice(), b"x");
-    }
-
-    #[test]
-    fn write_zero_length_buffer() {
-        let arena = Arena::new();
-        let mut v = arena.alloc_vec::<u8>();
-        let n = v.write(&[]).unwrap();
-        assert_eq!(n, 0);
-        assert!(v.is_empty());
-        v.write_all(&[]).unwrap();
-        assert!(v.is_empty());
-    }
-
-    #[test]
-    fn write_macro_formats_into_vec() {
-        let arena = Arena::new();
-        let mut v = arena.alloc_vec::<u8>();
-        let s = String::from("hi");
-        write!(&mut v, "x={} y={}", 7, s).unwrap();
-        assert_eq!(v.as_slice(), b"x=7 y=hi");
-    }
-
-    #[test]
-    fn write_macro_with_only_args() {
-        let arena = Arena::new();
-        let mut v = arena.alloc_vec::<u8>();
-        let n: u32 = 100;
-        write!(&mut v, "n={n}").unwrap();
-        assert_eq!(v.as_slice(), b"n=100");
-    }
-
-    #[test]
-    fn writeln_macro_appends_newline() {
-        let arena = Arena::new();
-        let mut v = arena.alloc_vec::<u8>();
-        writeln!(&mut v, "line").unwrap();
-        assert_eq!(v.as_slice(), b"line\n");
-    }
-
-    #[test]
-    fn std_io_copy_into_arena_vec() {
-        let arena = Arena::new();
-        let mut v = arena.alloc_vec::<u8>();
-        let src = b"copy me through std::io::copy";
-        let mut reader: &[u8] = src;
-        let n = std::io::copy(&mut reader, &mut v).unwrap();
-        assert_eq!(usize::try_from(n).unwrap(), src.len());
-        assert_eq!(v.as_slice(), src);
-    }
-
-    #[test]
-    fn many_small_writes_grow_the_buffer() {
-        let arena = Arena::new();
-        let mut v = arena.alloc_vec::<u8>();
-        let n = 32;
-        for _ in 0..n {
-            v.write_all(b"abcdefgh").unwrap();
-        }
-        assert_eq!(v.len(), 8 * n);
-        assert_eq!(&v.as_slice()[..8], b"abcdefgh");
-        assert_eq!(&v.as_slice()[(8 * n - 8)..], b"abcdefgh");
-    }
-
-    #[test]
-    fn serde_json_writes_into_arena_vec() {
-        let arena = Arena::new();
-        let mut v = arena.alloc_vec::<u8>();
-        let value = serde_json::json!({ "a": 1, "b": [true, false] });
-        serde_json::to_writer(&mut v, &value).unwrap();
-        let s = std::str::from_utf8(v.as_slice()).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(s).unwrap();
-        assert_eq!(parsed, value);
-    }
-}
-
 mod growth_and_ownership {
     #![allow(clippy::std_instead_of_core, reason = "test code")]
     #![allow(clippy::unwrap_used, reason = "test code")]
@@ -1616,9 +1509,6 @@ mod growth_and_ownership {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[derive(Clone, Debug)]
     struct Tracked {
@@ -1710,28 +1600,6 @@ mod growth_and_ownership {
         // resize takes the truncate path (new_len <= self.len ⇒ truncate;
         // template is dropped on function return).
         assert_eq!(counter.load(Ordering::Relaxed), 6);
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn realloc_growth_and_relocation_counter() {
-        let arena = Arena::new();
-        let mut v: multitude::vec::Vec<'_, u32> = arena.alloc_vec_with_capacity(4);
-        // Forcing many doublings → many relocations (some may stay
-        // in-place because the buffer is at the chunk cursor, but
-        // eventually at least one cross-chunk relocation happens for
-        // large enough growths in a busy arena).
-        for i in 0..4096_u32 {
-            v.push(i);
-        }
-        let s = arena.stats();
-        // Verify content is correct (a wrong copy path would corrupt).
-        for (i, x) in v.iter().enumerate() {
-            assert_eq!(*x as usize, i);
-        }
-        // Some growth happened — capacity is now > 4.
-        assert!(v.capacity() >= 4096);
-        let _ = s.relocations;
     }
 
     #[test]
@@ -2046,8 +1914,7 @@ mod vec_freeze_try_into_arc_slice {
     #![allow(clippy::needless_borrows_for_generic_args, reason = "tests prefer explicit borrows")]
     #![allow(clippy::redundant_slicing, reason = "tests prefer explicit slicing")]
     use multitude::Arena;
-
-    use crate::common::SyncFailingAllocator;
+    use multitude_testing::SyncFailingAllocator;
 
     #[test]
     fn try_into_arc_ok() {
@@ -2186,8 +2053,7 @@ mod vec_mutate_extras {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use multitude::Arena;
-
-    use crate::common::FailingAllocator;
+    use multitude_testing::FailingAllocator;
 
     #[test]
     fn insert_panics_on_failing_allocator() {

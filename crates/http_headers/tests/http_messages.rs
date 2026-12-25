@@ -3,8 +3,6 @@
 
 //! Direct `http::Request` and `http::Response` field-adapter contracts.
 
-#![cfg(feature = "headers-all")]
-#![cfg(feature = "http")]
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 
 use http_headers::headers::{UserAgent, UserAgentOwned};

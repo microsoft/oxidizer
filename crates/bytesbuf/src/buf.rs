@@ -1672,7 +1672,7 @@ mod tests {
     use std::pin::pin;
 
     use new_zealand::nz;
-    use testing_aids::assert_panic;
+    use testing::assert_panic;
 
     use super::*;
     use crate::mem::testing::{FixedBlockMemory, TestMemoryBlock};

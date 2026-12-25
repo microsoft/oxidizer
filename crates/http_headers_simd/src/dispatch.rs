@@ -823,16 +823,18 @@ fn ssse3_available() -> bool {
     }
 }
 
-/// Caches SSSE3 detection where `std` feature detection is unavailable.
+/// Caches raw SSSE3 detection for `no_std` dispatch and direct unit-test coverage.
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
-    not(feature = "std"),
+    any(test, not(feature = "std")),
     not(target_feature = "ssse3")
 ))]
 fn cached_ssse3_available() -> bool {
     use core::sync::atomic::{AtomicU8, Ordering};
 
+    const SSSE3_BIT: u32 = 1 << 9;
     static AVAILABLE: AtomicU8 = AtomicU8::new(0);
+
     let cached = AVAILABLE.load(Ordering::Relaxed);
     if cached != 0 {
         return cached == 2;
@@ -841,7 +843,6 @@ fn cached_ssse3_available() -> bool {
     let features = core::arch::x86::__cpuid(1);
     #[cfg(target_arch = "x86_64")]
     let features = core::arch::x86_64::__cpuid(1);
-    const SSSE3_BIT: u32 = 1 << 9;
     let available = features.ecx & SSSE3_BIT != 0;
     AVAILABLE.store(if available { 2 } else { 1 }, Ordering::Relaxed);
     available
@@ -869,15 +870,18 @@ pub(super) fn sse42_available() -> bool {
     }
 }
 
+/// Caches raw SSE4.2 detection for `no_std` dispatch and direct unit-test coverage.
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
-    not(feature = "std"),
+    any(test, not(feature = "std")),
     not(target_feature = "sse4.2")
 ))]
 fn cached_sse42_available() -> bool {
     use core::sync::atomic::{AtomicU8, Ordering};
 
+    const SSE42_BIT: u32 = 1 << 20;
     static AVAILABLE: AtomicU8 = AtomicU8::new(0);
+
     let cached = AVAILABLE.load(Ordering::Relaxed);
     if cached != 0 {
         return cached == 2;
@@ -886,7 +890,6 @@ fn cached_sse42_available() -> bool {
     let features = core::arch::x86::__cpuid(1);
     #[cfg(target_arch = "x86_64")]
     let features = core::arch::x86_64::__cpuid(1);
-    const SSE42_BIT: u32 = 1 << 20;
     let available = features.ecx & SSE42_BIT != 0;
     AVAILABLE.store(if available { 2 } else { 1 }, Ordering::Relaxed);
     available
@@ -906,12 +909,12 @@ fn neon_available() -> bool {
     }
 }
 
-#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "private-test-util"))]
 pub(super) fn backend() -> crate::Backend {
     backend_for(SIMD_THRESHOLD)
 }
 
-#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "private-test-util"))]
 pub(super) fn backend_for(len: usize) -> crate::Backend {
     if len < SIMD_THRESHOLD {
         return crate::Backend::Scalar;
@@ -930,15 +933,12 @@ pub(super) fn backend_for(len: usize) -> crate::Backend {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", any(test, feature = "benchmarking", feature = "test-util")))]
+#[cfg(all(target_arch = "aarch64", any(test, feature = "private-test-util")))]
 const fn backend_for_arm(neon: bool) -> crate::Backend {
     if neon { crate::Backend::Neon } else { crate::Backend::Scalar }
 }
 
-#[cfg(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
-    any(test, feature = "benchmarking", feature = "test-util")
-))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), any(test, feature = "private-test-util")))]
 fn backend_for_x86(packed_ranges: bool, baseline: bool) -> crate::Backend {
     #[cfg(test)]
     tests::record_features(packed_ranges, false, baseline);
@@ -1143,7 +1143,7 @@ mod tests {
         let packed = if sse42 { Some("sse42") } else { baseline };
         assert_eq!(selected(baseline, || super::find_either(bytes, b'A', b'z')), Some(25));
         assert_eq!(FEATURES.get(), (false, false, sse2));
-        #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
+        #[cfg(any(test, feature = "private-test-util"))]
         {
             let expected = if sse42 {
                 crate::Backend::Sse42
@@ -1407,7 +1407,7 @@ mod tests {
         assert!(!super::is_simple_uri_path(&path));
     }
 
-    #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
+    #[cfg(any(test, feature = "private-test-util"))]
     #[test]
     fn backend_selection_respects_the_scalar_threshold() {
         assert_eq!(super::backend_for(super::SIMD_THRESHOLD - 1), crate::Backend::Scalar);
@@ -1551,47 +1551,43 @@ mod tests {
             None
         );
 
-        #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
+        #[cfg(any(test, feature = "private-test-util"))]
         {
             assert_eq!(super::backend_for_x86(false, true), crate::Backend::Sse2);
             assert_eq!(super::backend_for_x86(false, false), crate::Backend::Scalar);
         }
     }
 
-    #[cfg(all(
-        not(feature = "std"),
-        any(target_arch = "x86", target_arch = "x86_64"),
-        not(target_feature = "ssse3")
-    ))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(target_feature = "ssse3")))]
+    #[cfg_attr(miri, ignore = "calls x86 cpuid inline assembly, unsupported under Miri")]
     #[test]
     fn no_std_ssse3_detection_is_stable_after_caching() {
         let expected = arch::is_x86_feature_detected!("ssse3");
-        assert_eq!(super::ssse3_available(), expected);
+        assert_eq!(super::cached_ssse3_available(), expected);
         for _ in 0..8 {
-            assert_eq!(super::ssse3_available(), expected);
+            assert_eq!(super::cached_ssse3_available(), expected);
         }
     }
 
-    #[cfg(all(
-        not(feature = "std"),
-        any(target_arch = "x86", target_arch = "x86_64"),
-        not(target_feature = "sse4.2")
-    ))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(target_feature = "sse4.2")))]
+    #[cfg_attr(miri, ignore = "calls x86 cpuid inline assembly, unsupported under Miri")]
     #[test]
     fn no_std_sse42_detection_is_stable_after_caching() {
         let expected = arch::is_x86_feature_detected!("sse4.2");
-        assert_eq!(super::sse42_available(), expected);
+        assert_eq!(super::cached_sse42_available(), expected);
         for _ in 0..8 {
-            assert_eq!(super::sse42_available(), expected);
+            assert_eq!(super::cached_sse42_available(), expected);
         }
     }
 
+    // The `std` arm uses runtime detection, so this test must exercise the no_std target-feature arm.
     #[cfg(all(not(feature = "std"), target_arch = "x86"))]
     #[test]
     fn no_std_sse2_detection_matches_target_features() {
         assert_eq!(super::sse2_available(), cfg!(target_feature = "sse2"));
     }
 
+    // The `std` arm uses runtime detection, so this test must exercise the no_std target-feature arm.
     #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
     #[test]
     fn no_std_neon_detection_matches_target_features() {
@@ -1635,7 +1631,7 @@ mod tests {
         // the slices have equal lengths.
         assert_eq!(unsafe { super::optimized_eq_ignore_ascii_case_arm(&long, &long, false) }, None);
 
-        #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
+        #[cfg(any(test, feature = "private-test-util"))]
         assert_eq!(super::backend_for_arm(false), crate::Backend::Scalar);
     }
 }

@@ -3,8 +3,6 @@
 
 //! Borrowed iteration over owned CORS collections preserves their token lists.
 
-#![cfg(feature = "headers-cors")]
-
 use std::fmt::{self, Write as _};
 
 use http_headers::FieldValue;

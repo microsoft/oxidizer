@@ -60,42 +60,32 @@ fn owned_and_borrowed_storage_keep_line_boundaries_sensitivity_and_lifetimes() {
     );
 }
 
-#[cfg(feature = "http")]
 #[test]
-fn http_line_iteration_preserves_repetition_and_sensitivity() {
-    let mut map = http::HeaderMap::new();
-    let mut first = http::HeaderValue::from_static("a=1, b=2");
-    first.set_sensitive(true);
-    map.append(http::header::SET_COOKIE, first);
-    map.append(http::header::SET_COOKIE, http::HeaderValue::from_static(""));
-    let lines = FieldLines::from_http(&FieldName::SetCookie, map.get_all(http::header::SET_COOKIE)).unwrap();
-    let values: Vec<_> = (&lines).into_iter().collect();
+fn delimiters_only_treat_backslash_as_an_escape_inside_quotes() {
+    let values = [
+        FieldValue::from_static("first\\,second,\"third\\\",fourth\",last"),
+        FieldValue::from_static("next"),
+    ];
+    let lines = FieldLines::from_slice(&FieldName::Vary, &values).unwrap();
     assert_eq!(
-        values.iter().map(|value| value.as_bytes()).collect::<Vec<_>>(),
-        [b"a=1, b=2".as_slice(), b""]
+        lines.comma_items().collect::<Result<Vec<_>, _>>().unwrap(),
+        [b"first\\".as_slice(), b"second", b"\"third\\\",fourth\"", b"last", b"next"]
     );
-    assert_eq!(values.iter().map(|value| value.is_sensitive()).collect::<Vec<_>>(), [true, false]);
-    assert_eq!(values, lines.repeated().collect::<Vec<_>>());
-    assert_eq!(values, lines.iter().collect::<Vec<_>>());
-    assert_eq!(lines.iter().map(FieldValueRef::is_sensitive).collect::<Vec<_>>(), [true, false]);
+    let values = [FieldValue::from_static("first\\;second;\"third\\\";fourth\";last")];
+    let lines = FieldLines::from_slice(&FieldName::CacheControl, &values).unwrap();
+    assert_eq!(
+        lines.semicolon_items().collect::<Result<Vec<_>, _>>().unwrap(),
+        [b"first\\".as_slice(), b"second", b"\"third\\\";fourth\"", b"last"]
+    );
 }
 
 #[test]
 fn exactly_one_rejects_multiple_field_lines_across_sources() {
     let values = [FieldValue::from_static("a=1"), FieldValue::from_static("b=2")];
     let borrowed = values.each_ref().map(FieldValue::as_field_value_ref);
-    #[cfg(feature = "http")]
-    let map = {
-        let mut map = http::HeaderMap::new();
-        map.append(http::header::SET_COOKIE, http::HeaderValue::from_static("a=1"));
-        map.append(http::header::SET_COOKIE, http::HeaderValue::from_static("b=2"));
-        map
-    };
     let sources = [
         FieldLines::from_slice(&FieldName::SetCookie, &values).unwrap(),
         FieldLines::from_borrowed(&FieldName::SetCookie, &borrowed).unwrap(),
-        #[cfg(feature = "http")]
-        FieldLines::from_http(&FieldName::SetCookie, map.get_all(http::header::SET_COOKIE)).unwrap(),
     ];
 
     for lines in sources {
