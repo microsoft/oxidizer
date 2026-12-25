@@ -74,16 +74,20 @@ impl Actor for Parent {
     }
 }
 
-/// Passes each [`ThreadOf`] on to the actor that it got in its data.
+/// Asks the forwarder to pass on a request and report its own thread.
+struct Forward(ThreadOf, Reply<ThreadId>);
+
+/// Forwards requests through the handle passed to `spawn_with`.
 struct Forwarder {
     target: ActorRef<ThreadOf>,
 }
 
 impl Actor for Forwarder {
-    type Message = ThreadOf;
+    type Message = Forward;
 
-    async fn handle(&mut self, message: ThreadOf, _ctx: &mut Context<ThreadOf>) {
-        // If the send fails, the reply drops and the ask of the test fails.
+    async fn handle(&mut self, Forward(message, reply): Forward, _ctx: &mut Context<Forward>) {
+        let _ = reply.send(thread::current().id());
+        // If the send fails, the target's reply drops and the test fails.
         let _ = self.target.tell(message).await;
     }
 }
@@ -190,9 +194,19 @@ async fn actor_ref_in_the_data_still_sends_to_its_actor_from_another_worker(cx: 
     let system = ActorSystem::new(&cx);
     let target = system.spawn(Where);
 
-    let forwarder = system.builder().thread(other).spawn_with(target, |target| Forwarder { target });
+    let forwarder = system
+        .builder()
+        .thread(other.clone())
+        .spawn_with((target, other.id()), |(target, expected)| {
+            assert_eq!(thread::current().id(), expected);
+            Forwarder { target }
+        });
 
-    assert_eq!(forwarder.ask(ThreadOf).await.unwrap(), cx.thread().id());
+    let (reply, target_thread) = Reply::channel();
+    let forwarding_thread = forwarder.ask_with(ThreadOf(reply), Forward).await.unwrap();
+
+    assert_eq!(forwarding_thread, other.id());
+    assert_eq!(target_thread.await.unwrap(), cx.thread().id());
 }
 
 #[arty::test(workers = 2)]

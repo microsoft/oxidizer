@@ -140,8 +140,9 @@ These choices carry no public guarantee:
 - `Context` creates the timer queues only when the actor starts its first
   timer. After the handler or `on_start` returns, `Context::apply` gives
   both receivers to the inbox. The inbox uses one timestamp for all timers
-  that start or restart in the same receive. It keeps the timers in deadline
-  order and waits on one delay for the earliest deadline ([timer.rs](../src/timer.rs)).
+  that start or restart in the same receive. One map orders timers by
+  deadline. A second map looks up the deadline by timer ID for cancellation.
+  The inbox waits on one `Delay` for the earliest deadline ([timer.rs](../src/timer.rs)).
 - `Inbox::recv` yields to the other tasks on the worker once every 64 calls
   (`MESSAGES_PER_YIELD`). The crate docs promise the yield, but not the
   number.

@@ -90,8 +90,8 @@
 //! ## Errors
 //!
 //! - [`TellError`]: the mailbox is closed, so the actor did not get the message.
-//! - [`TryTellError`]: a send that does not wait found the mailbox full or
-//!   closed. It gives the message back.
+//! - [`TryTellError`]: `try_tell` found the mailbox full or closed. The
+//!   error gives the message back.
 //! - [`AskError`]: an ask failed. Its methods tell you why.
 //! - [`CompletionTimeoutError`]: the actor did not end before a deadline.
 //!
@@ -190,7 +190,7 @@
 //!
 //! If you choose a different worker, Enactor uses
 //! [`Scheduler::spawn_at`](arty::task::Scheduler::spawn_at). On the new worker,
-//! Arty calls [`ThreadAware::relocate`](thread_aware::ThreadAware::relocate)
+//! Arty calls [`ThreadAware::relocate`](https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html#tymethod.relocate)
 //! on `data` before `make` runs. Each type decides what to change. On the
 //! worker that the system is bound to, Arty skips relocation.
 //!
@@ -312,18 +312,19 @@
 //! - The queue starts without a buffer. It allocates space as messages arrive
 //!   and keeps that space when it empties. The capacity limits the number of
 //!   queued messages. Each sender waiting for space still holds its message.
-//! - The inbox tracks timers by deadline and uses one delay for the earliest
-//!   deadline. Timers share the actor task.
+//! - Timers run in the actor task. Timer messages use no mailbox space.
 //! - [`ActorSystem::monitor`] starts one task for each call, and
 //!   [`ActorBuilder::supervisor`] starts one task for each supervised actor.
 //!   Each of these tasks waits for the actor to end, then sends one message.
-//! - [`ActorRef::try_tell`] never waits. [`ActorRef::tell`] waits while the
-//!   mailbox is full, so a fast sender slows to the pace of the actor.
+//! - [`ActorRef::try_tell`] does not wait for mailbox space. If the mailbox
+//!   is full, [`ActorRef::tell`] waits for space.
 //!
-//! The `enactor_overhead` benchmark measures an ask round trip through an
-//! actor. It compares the result with the same round trip through a plain Arty
-//! task that uses the same channels. The difference is the cost of the actor
-//! layer. Run it with `cargo bench -p enactor --bench enactor_overhead`.
+//! The `enactor_overhead` benchmark compares `actor` with `plain_task`, an
+//! Arty task that uses the same channels. Both cases send one request before
+//! timing starts and wait for each reply before sending the next request.
+//! The difference estimates the cost that Enactor adds to one round trip.
+//! A separate case, `bounded_ask_timeout`, adds a deadline to each request.
+//! Run all three with `cargo bench -p enactor --bench enactor_overhead`.
 //!
 //! # Testing
 //!

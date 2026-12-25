@@ -49,10 +49,11 @@ pub struct TimerHandle {
 impl TimerHandle {
     /// Cancels the timer.
     ///
-    /// If a handler of the actor cancels the timer, the actor gets no more
-    /// messages from it. If another task cancels the timer, the actor can still
-    /// get one message that it took before the cancel. A second call does
-    /// nothing.
+    /// If the actor's own handler cancels the timer, the actor gets no more
+    /// messages from it. A call from another task queues a cancellation
+    /// request. If the inbox already checked for cancellations, it can still
+    /// select one more message from that timer after `cancel` returns.
+    /// A second call has no effect.
     ///
     /// # Examples
     ///

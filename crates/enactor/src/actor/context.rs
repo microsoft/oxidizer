@@ -89,8 +89,8 @@ impl<M: Message> Context<M> {
     /// handler then waits for an answer that only it can give, and never ends.
     /// If the mailbox is full, an awaited tell to this actor also never ends,
     /// because the actor frees mailbox space only after this handler returns.
-    /// To send to this actor without a wait, use [`ActorRef::try_tell`]. The
-    /// [crate docs](crate#waits-that-never-end) explain why.
+    /// To send without waiting for mailbox space, use [`ActorRef::try_tell`].
+    /// See [Avoid deadlocks](crate#avoid-deadlocks).
     ///
     /// # Examples
     ///
@@ -112,7 +112,7 @@ impl<M: Message> Context<M> {
     ///         match message {
     ///             // Send a handle to this actor back to the new peer. Two peers
     ///             // that join each other at once can both have full mailboxes,
-    ///             // so a waiting `tell` could wait forever. `try_tell` does not wait.
+    ///             // so use `try_tell` to avoid waiting for mailbox space.
     ///             Message::Join(peer) => {
     ///                 let _ = peer.try_tell(Message::Welcome(ctx.actor_ref().clone()));
     ///                 self.peers.push(peer);

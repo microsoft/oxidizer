@@ -98,8 +98,8 @@ a channel do not give you:
 ### Errors
 
 * [`TellError`][__link13]: the mailbox is closed, so the actor did not get the message.
-* [`TryTellError`][__link14]: a send that does not wait found the mailbox full or
-  closed. It gives the message back.
+* [`TryTellError`][__link14]: `try_tell` found the mailbox full or closed. The
+  error gives the message back.
 * [`AskError`][__link15]: an ask failed. Its methods tell you why.
 * [`CompletionTimeoutError`][__link16]: the actor did not end before a deadline.
 
@@ -320,18 +320,19 @@ keep the location of their caller.
 * The queue starts without a buffer. It allocates space as messages arrive
   and keeps that space when it empties. The capacity limits the number of
   queued messages. Each sender waiting for space still holds its message.
-* The inbox tracks timers by deadline and uses one delay for the earliest
-  deadline. Timers share the actor task.
+* Timers run in the actor task. Timer messages use no mailbox space.
 * [`ActorSystem::monitor`][__link68] starts one task for each call, and
   [`ActorBuilder::supervisor`][__link69] starts one task for each supervised actor.
   Each of these tasks waits for the actor to end, then sends one message.
-* [`ActorRef::try_tell`][__link70] never waits. [`ActorRef::tell`][__link71] waits while the
-  mailbox is full, so a fast sender slows to the pace of the actor.
+* [`ActorRef::try_tell`][__link70] does not wait for mailbox space. If the mailbox
+  is full, [`ActorRef::tell`][__link71] waits for space.
 
-The `enactor_overhead` benchmark measures an ask round trip through an
-actor. It compares the result with the same round trip through a plain Arty
-task that uses the same channels. The difference is the cost of the actor
-layer. Run it with `cargo bench -p enactor --bench enactor_overhead`.
+The `enactor_overhead` benchmark compares `actor` with `plain_task`, an
+Arty task that uses the same channels. Both cases send one request before
+timing starts and wait for each reply before sending the next request.
+The difference estimates the cost that Enactor adds to one round trip.
+A separate case, `bounded_ask_timeout`, adds a deadline to each request.
+Run all three with `cargo bench -p enactor --bench enactor_overhead`.
 
 ## Testing
 
@@ -374,7 +375,7 @@ uses that clock, and the test moves timers forward with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb84iScp4eQlgbtEDSVBZL370brdwj6_zO32obnrEXc3qOKDthZISCZGFydHllMC45LjGCZ2VuYWN0b3JlMC40LjGCbHRocmVhZF9hd2FyZWYwLjEyLjWCZHRpY2tmMC4xMS4y
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbDlxhcvUQ0yAbzG7T3HmcytIb2gj96hCT-kMbj_KvMknyJD5hZIOCZGFydHllMC45LjGCZ2VuYWN0b3JlMC40LjGCZHRpY2tmMC4xMS4y
  [__link0]: https://crates.io/crates/arty/0.9.1
  [__link1]: https://docs.rs/enactor/0.4.1/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.4.1/enactor/?search=Reply
@@ -416,7 +417,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link43]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem::spawn_with
  [__link44]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorBuilder::spawn_with
  [__link45]: https://docs.rs/arty/0.9.1/arty/?search=task::Scheduler::spawn_at
- [__link46]: https://docs.rs/thread_aware/0.12.5/thread_aware/?search=ThreadAware::relocate
+ [__link46]: https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html#tymethod.relocate
  [__link47]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorSystem
  [__link48]: https://docs.rs/enactor/0.4.1/enactor/?search=ActorRef
  [__link49]: https://docs.rs/enactor/0.4.1/enactor/?search=Actor::on_start

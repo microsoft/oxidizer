@@ -65,35 +65,35 @@ running handler. Once the inbox applies either request, it stops delivering
 timer and stream messages. A stop discards queued messages. A drain lets
 the actor finish them unless a stop cuts the drain short.
 
-The inbox checks the control queue first. It reads up to 64 requests per
-receive so that a flood of requests cannot keep the worker busy forever.
-For example, if 64 drains precede a stop, the actor can handle one queued
-message before it sees the stop. ractor and compio-actor also use a separate
-channel for stop requests.
+The inbox checks the control queue first. It limits how many requests it
+reads at a time so that other tasks on the worker can run. If enough drain
+requests precede a stop, the actor can handle a queued message before it
+sees the stop. See [`ActorRef::stop`](https://docs.rs/enactor/latest/enactor/struct.ActorRef.html#method.stop)
+for the limit and an example.
+
+ractor and compio-actor also use a separate channel for stop requests.
 
 ## Why do timers live inside the actor?
 
 One way to implement a timer is to start a task that sleeps and then sends
 the actor a message. [ractor](https://docs.rs/ractor/0.16.6/src/ractor/time.rs.html)
 does this with an unbounded queue. With a bounded queue, a timer task that
-uses `tell` must wait for space when the queue fills. Cancelling the task
+uses `tell` must wait for space when the queue fills. Canceling the task
 cannot recall a message already in the queue.
 
-Enactor handles all timers inside the actor task instead. The inbox keeps
-running timers in a map ordered by deadline. One `Delay` wakes the actor
-at the earliest deadline. A second map lets the inbox find a timer by its
-id when a handler cancels it.
-
-Timer messages use no space in the message queue. The inbox normally checks
-due timers before the queue. After a timer message, it checks the queue
-first so that a series of due timers cannot starve queued messages.
+Enactor runs timers inside the actor task, so timer messages need no space
+in the message queue. The inbox normally checks due timers before the
+queue. After a timer message, it checks the queue first so that queued
+messages do not have to wait for every timer that is due.
 
 If a handler cancels a timer, the actor gets no more messages from it.
 Akka's
 [`TimerScheduler`](https://doc.akka.io/api/akka-core/current/akka/actor/typed/scaladsl/TimerScheduler.html)
-gives the same guarantee inside the actor. Enactor also lets another task
-cancel a timer. In that case, the actor can still handle one timer message
-that it took before the cancellation.
+gives the same guarantee inside the actor.
+
+When another task calls `TimerHandle::cancel`, it queues a request. If the
+inbox already checked for cancellations, it can still pick one more message
+from that timer after `cancel` returns.
 
 ## Why is `make` a function and not a closure?
 
@@ -123,19 +123,23 @@ If you set `ActorBuilder::supervisor`, the actor sends `Started` after
 A separate task sends `Ended` when the actor ends. `ActorSystem::monitor`
 reports only the end, once per call.
 
-Each notice waits for space in the supervisor's message queue. A new actor
-waits for the `Started` send to finish before it handles its first message.
-If the queue closes, Enactor drops the notice. Giving each group of actors
-its own supervisor keeps failures in one group from filling another group's
-queue.
+Each notice waits for space in the supervisor's message queue. If the queue
+is full, the new actor waits to send `Started` before it reads its inbox.
+You can still queue a stop or drain request. The actor reads the request
+only after `Started` enters the supervisor's queue or the queue closes.
+If the queue closes, Enactor drops the notice.
+
+Giving each group of actors its own supervisor keeps failures in one group
+from filling another group's queue.
 
 By default, `#[arty::main]` shuts down the runtime when Arty catches a task
 panic. The
 [`enactor_supervisor`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs)
 example uses `#[arty::main(panic = ignore)]` to keep the runtime running.
-The supervisor can then receive `ActorExit::Panicked` and start a new worker.
+The supervisor can then receive `ActorExit::Panicked` and spawn a
+replacement actor.
 
-## Why limit the message queue to 64 by default?
+## Why limit the message queue by default?
 
 A queue of 64 lets senders get ahead of a busy actor during a short burst.
 A larger queue lets more work pile up before senders have to wait.

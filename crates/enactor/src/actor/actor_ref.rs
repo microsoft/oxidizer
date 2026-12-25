@@ -102,11 +102,12 @@ impl<M: Message> PartialEq for ActorRef<M> {
 
 impl<M: Message> Eq for ActorRef<M> {}
 
-/// A handle keeps nothing that belongs to one worker. Its actor id and its
-/// channels work from any thread, so relocation leaves it unchanged. With this
-/// impl, a handle can go in the data of
-/// [`ActorSystem::spawn_with`](crate::ActorSystem::spawn_with), or in a type
-/// that derives `ThreadAware`, without `unaware`.
+/// The actor ID and both channels work from any thread, so relocation leaves
+/// the handle unchanged. You can pass the handle directly to
+/// [`ActorSystem::spawn_with`](crate::ActorSystem::spawn_with) or include it
+/// in a type that derives `ThreadAware`. You do not need
+/// [`thread_aware::unaware`](https://docs.rs/thread_aware/latest/thread_aware/fn.unaware.html),
+/// which wraps a value to skip relocation.
 impl<M: Message> ThreadAware for ActorRef<M> {
     fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
 }
@@ -236,8 +237,8 @@ where
 
     /// Sends a message only if the mailbox has space now.
     ///
-    /// This method does not wait. Use it where a wait can block the caller,
-    /// for example inside a handler that sends to an actor that also sends back.
+    /// This method does not wait for mailbox space. Use it when two actors
+    /// send messages to each other and both mailboxes can fill up.
     ///
     /// # Errors
     ///

@@ -2,15 +2,14 @@
 
 For the reasons behind Enactor's design, see the [design notes](design.md).
 
-The table describes these versions, which were the latest on crates.io in
-December 2026:
+The December 2026 comparison covers these versions:
 
 - Enactor 0.4.0
 - [actix](https://docs.rs/actix/0.13.6/actix/) 0.13.6
 - [kameo](https://docs.rs/kameo/0.22.2/kameo/) 0.22.2
 - [ractor](https://docs.rs/ractor/0.16.6/ractor/) 0.16.6
 - [compio-actor](https://docs.rs/compio-actor/0.2.0-beta.1/compio_actor/)
-  0.2.0-beta.1, a prerelease. Its latest stable version is 0.1.0.
+  0.2.0-beta.1, a prerelease
 
 "Not documented" means that the API docs of that version do not describe the
 feature. The crate can still offer it in another way.
@@ -35,7 +34,7 @@ feature. The crate can still offer it in another way.
 | Learn when another actor ends | `ActorSystem::monitor`, `ActorBuilder::supervisor` | Not documented | `link` with `on_link_died` | `spawn_linked` with `handle_supervisor_evt` | `with_supervisor` |
 | Built-in restarts | No | `Supervisor` | `supervise` with restart policies | `Factory` replaces failed workers | Not documented |
 | Remote actors | No | No | Yes, with the `remote` feature | Yes, with the `ractor_cluster` crate | Not documented |
-| A handler panics | The actor ends with `ActorExit::Panicked` | Not documented | The actor stops, unless `on_panic` says to continue | The actor ends, and its supervisor is told | Not documented |
+| A handler panics | The actor ends with `ActorExit::Panicked`. By default, [`#[arty::main]`](https://docs.rs/arty/latest/arty/attr.main.html) also shuts down the runtime. | Not documented | The actor stops, unless `on_panic` says to continue | The actor ends, and its supervisor is told | Not documented |
 | Lifecycle hooks | `on_start`, `on_shutdown` | `started`, `stopping`, `stopped` | `on_start`, `on_stop` | `pre_start`, `post_start`, `post_stop` | `pre_start`, `post_start`, `pre_stop`, `post_stop` |
 
 ## Sources

@@ -42,8 +42,8 @@ pub(crate) type Dispatched<M> = (ActorRef<M>, Thread, JoinHandle<Unaware<LoopExi
 
 /// Default capacity of an actor mailbox.
 ///
-/// A sender can queue up to 64 messages while the actor is busy. The mailbox
-/// grows on demand instead of reserving space for all 64 messages at spawn.
+/// Senders can queue a short burst of messages before they must wait for
+/// space. See [Why limit the message queue by default?](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/design.md#why-limit-the-message-queue-by-default).
 const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).expect("literal is non-zero");
 
 /// Spawns actors onto the workers of an Arty runtime.

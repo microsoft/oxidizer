@@ -140,7 +140,7 @@ pub(crate) struct AskTimeoutError {
 ///             if error.is_timeout() {
 ///                 "the quote service is busy"
 ///             } else if error.is_closed() {
-///                 "the quote service stopped"
+///                 "the quote service is not accepting requests"
 ///             } else {
 ///                 "the quote service dropped the request"
 ///             }
@@ -180,7 +180,7 @@ impl AskError {
     /// async fn status(actor: &ActorRef<Message>) -> &'static str {
     ///     match actor.ask(Message::Ping).await {
     ///         Ok(()) => "running",
-    ///         Err(error) if error.is_closed() => "stopped",
+    ///         Err(error) if error.is_closed() => "not accepting requests",
     ///         Err(_) => "dropped the ping",
     ///     }
     /// }
