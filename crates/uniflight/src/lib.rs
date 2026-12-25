@@ -600,7 +600,7 @@ mod tests {
     }
 
     #[cfg_attr(miri, ignore)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cleanup_after_completion() {
         let group: Merger<String, String> = Merger::new();
         assert!(group.is_empty());

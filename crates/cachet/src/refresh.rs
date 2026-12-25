@@ -397,22 +397,18 @@ mod fetch_and_promote_tests {
         // Trigger background refresh - spawns a task that will panic
         fc.do_refresh(&key);
 
-        // Give the spawned task time to run and panic
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        // The key should NOT be stuck in in_flight.
-        // try_start_refresh returns true if the key is NOT in the set.
-        let can_refresh_again = fc
-            .inner
-            .refresh
-            .as_ref()
-            .expect("refresh should be configured")
-            .try_start_refresh(&key);
-
-        assert!(
-            can_refresh_again,
-            "key should not be stuck in in_flight after a panic in fetch_and_promote"
-        );
+        // The key should NOT be stuck in in_flight. try_start_refresh returns
+        // true once the key is no longer in the set, so yield to the spawned
+        // task until it panics and releases the key; the timeout only bounds a
+        // failing run.
+        let refresh = fc.inner.refresh.as_ref().expect("refresh should be configured");
+        tokio::time::timeout(testing_aids::TEST_TIMEOUT, async {
+            while !refresh.try_start_refresh(&key) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("key should not be stuck in in_flight after a panic in fetch_and_promote");
     }
 
     type MockWrapper = CacheWrapper<String, i32, MockCache<String, i32>>;
