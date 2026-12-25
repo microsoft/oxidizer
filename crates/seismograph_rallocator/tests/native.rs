@@ -295,7 +295,7 @@ fn codec_overwrites_poison_and_preserves_borrowed_fields() {
     });
     if !cfg!(miri) {
         // Exhaustive byte-by-byte truncation runs natively and under cargo careful;
-        // `every_truncation_is_rejected` retains boundary coverage under Miri.
+        // `codec_errors_have_exact_context` retains truncation coverage under Miri.
         for end in 0..single.len() {
             assert_eq!(decode(&single[..end]).unwrap_err().kind(), ErrorKind::Truncated, "prefix {end}");
         }
@@ -494,6 +494,10 @@ fn borrowed_rows_validate_inventory_counts_and_exact_output_lengths() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "encoding and decoding 1,025 owners exceeds the 10-second Miri per-test budget; duplicate_validation_crosses_stack_chunk_boundary retains chunk-boundary coverage under Miri while native and cargo careful retain full borrowed round-trip coverage"
+)]
 fn borrowed_duplicate_detection_covers_chunk_boundaries() {
     let metadata = Snapshot {
         owner_count: 1025,
@@ -518,6 +522,10 @@ fn zero_source_round_trips_without_inventing_coverage() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "decoding every byte prefix of the 12,122-byte fixture takes over an hour under Miri; codec_errors_have_exact_context retains truncation coverage under Miri while native and cargo careful retain the exhaustive prefix sweep"
+)]
 fn every_truncation_is_rejected() {
     let snapshot = fixture();
     let bytes = bytes(&snapshot);
