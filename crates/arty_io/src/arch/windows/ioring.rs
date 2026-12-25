@@ -46,6 +46,11 @@ const IORING_REF_RAW: u32 = 0;
 const IORING_REF_REGISTERED: u32 = 1;
 const S_OK: HResult = 0;
 const HRESULT_ERROR_HANDLE_EOF: u32 = 0x8007_0026;
+// `HRESULT_FROM_WIN32` encodes severity=1, `FACILITY_WIN32` (7) in the high 16 bits and the Win32
+// error code in the low 16 bits.
+const HRESULT_WIN32_PREFIX_MASK: u32 = 0xffff_0000;
+const HRESULT_WIN32_PREFIX: u32 = 0x8007_0000;
+const HRESULT_CODE_MASK: u32 = 0x0000_ffff;
 
 const IORING_EMPTY: u8 = 0;
 const IORING_REGISTERING: u8 = 1;
@@ -174,8 +179,27 @@ fn load_ioring_fns() -> io::Result<IoRingFns> {
     })
 }
 
+const fn raw_win32_from_hresult(hr: HResult) -> Option<i32> {
+    let bits = hr.cast_unsigned();
+    if bits & HRESULT_WIN32_PREFIX_MASK == HRESULT_WIN32_PREFIX {
+        let code = bits & HRESULT_CODE_MASK;
+        if code != 0 {
+            return Some(code.cast_signed());
+        }
+    }
+    None
+}
+
+fn hresult_to_io_error(hr: HResult) -> io::Error {
+    if let Some(win32) = raw_win32_from_hresult(hr) {
+        io::Error::from_raw_os_error(win32)
+    } else {
+        io::Error::other(format!("IoRing failed with HRESULT 0x{:08x}", hr.cast_unsigned()))
+    }
+}
+
 fn hr_to_io(hr: HResult) -> io::Result<()> {
-    if hr >= 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(hr)) }
+    if hr >= 0 { Ok(()) } else { Err(hresult_to_io_error(hr)) }
 }
 
 struct RingGuard {
@@ -736,7 +760,7 @@ impl IoRingEngine {
             } else if cqe.result_code >= 0 {
                 Ok(cqe.information)
             } else {
-                Err(io::Error::from_raw_os_error(cqe.result_code))
+                Err(hresult_to_io_error(cqe.result_code))
             };
             // SAFETY: Kernel ref removed from `in_flight` keeps `op` valid through `complete`.
             let op_ref = unsafe { &*op.as_ptr() };
@@ -825,7 +849,7 @@ impl IoRingEngine {
             } else {
                 let build_hr = build_sqe(&ring_guard, handle_ref, user_data);
                 if build_hr < 0 {
-                    Err(SubmitError::NotQueued(io::Error::from_raw_os_error(build_hr)))
+                    Err(SubmitError::NotQueued(hresult_to_io_error(build_hr)))
                 } else {
                     // Once `build_sqe` succeeds, the ring's submission queue references `op`,
                     // its `MemoryGuard`, and its `OwnedFileHandle`, so record `(user_data, op)` in
@@ -835,7 +859,7 @@ impl IoRingEngine {
                     // SAFETY: Non-blocking `SubmitIoRing(0, 0)` submits SQE without blocking the worker thread.
                     let sub_hr = unsafe { (ring_guard.fns.submit_io_ring)(ring_guard.ring, 0, 0, &raw mut submitted) };
                     if sub_hr < 0 && submitted == 0 {
-                        Err(SubmitError::Queued(io::Error::from_raw_os_error(sub_hr)))
+                        Err(SubmitError::Queued(hresult_to_io_error(sub_hr)))
                     } else {
                         Ok(())
                     }
@@ -925,6 +949,9 @@ fn pop_one_cqe(guard: &RingGuard) -> io::Result<IoRingCqe> {
     };
     // SAFETY: Live `HioRing`; must check `hr == S_OK` (0) because empty returns positive `S_FALSE` (1).
     let hr = unsafe { (guard.fns.pop_completion)(guard.ring, &raw mut cqe) };
+    if hr < 0 {
+        return Err(hresult_to_io_error(hr));
+    }
     if hr != S_OK {
         return Err(io::Error::other(format!(
             "PopIoRingCompletion returned non-S_OK HRESULT 0x{:08x}",
@@ -1098,7 +1125,10 @@ mod tests {
 
     use super::*;
 
-    const E_FAIL: HResult = -2_147_467_259; // 0x8000_4005
+    const E_FAIL: HResult = 0x8000_4005_u32.cast_signed();
+    const E_ACCESSDENIED: HResult = 0x8007_0005_u32.cast_signed();
+    const HRESULT_FILE_NOT_FOUND: HResult = 0x8007_0002_u32.cast_signed();
+    const IORING_E_SUBMISSION_QUEUE_FULL: HResult = 0x8046_0003_u32.cast_signed();
     const S_FALSE: HResult = 1;
 
     static LAST_QUEUED_USER_DATA: AtomicUsize = AtomicUsize::new(0);
@@ -1246,7 +1276,9 @@ mod tests {
                 S_OK
             })
             .unwrap_err();
-        assert_eq!(err.raw_os_error(), Some(E_FAIL));
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert_eq!(err.raw_os_error(), None);
+        assert!(err.to_string().contains("0x80004005"));
         assert!(engine.has_in_flight());
 
         // Caller drops its `File`/`OwnedFileHandle`, but the queued SQE still pins it.
@@ -1272,7 +1304,9 @@ mod tests {
                 S_OK
             })
             .unwrap_err();
-        assert_eq!(err.raw_os_error(), Some(E_FAIL));
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert_eq!(err.raw_os_error(), None);
+        assert!(err.to_string().contains("0x80004005"));
         drop(handle);
         assert_eq!(weak.strong_count(), 1);
 
@@ -1282,14 +1316,83 @@ mod tests {
         assert_eq!(weak.strong_count(), 0);
         drop(engine);
 
-        // Case 3: `SubmitError::NotQueued` drops `OwnedFileHandle` immediately.
+        // Case 3: `SubmitError::NotQueued` drops `OwnedFileHandle` immediately and converts
+        // Win32-facility HRESULTs into their raw Win32 OS error codes.
         let handle = Arc::new(OwnedFileHandle(ptr::null_mut()));
         let weak = Arc::downgrade(&handle);
         let engine = make_stub_engine(ptr::null_mut());
-        let err = engine.submit_op(&handle, MemoryGuard::default(), |_, _, _| E_FAIL).unwrap_err();
-        assert_eq!(err.raw_os_error(), Some(E_FAIL));
+        let err = engine
+            .submit_op(&handle, MemoryGuard::default(), |_, _, _| E_ACCESSDENIED)
+            .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(5));
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert!(!engine.has_in_flight());
         drop(handle);
         assert_eq!(weak.strong_count(), 0);
+    }
+
+    #[test]
+    fn hresult_conversion_extracts_win32_codes_and_preserves_other_hresults() {
+        hr_to_io(S_OK).unwrap();
+        hr_to_io(S_FALSE).unwrap();
+
+        // Win32-facility HRESULTs map to their Win32 OS error code and `ErrorKind`.
+        let access_denied = hr_to_io(E_ACCESSDENIED).unwrap_err();
+        assert_eq!(access_denied.raw_os_error(), Some(5));
+        assert_eq!(access_denied.kind(), io::ErrorKind::PermissionDenied);
+
+        let not_found = hresult_to_io_error(HRESULT_FILE_NOT_FOUND);
+        assert_eq!(not_found.raw_os_error(), Some(2));
+        assert_eq!(not_found.kind(), io::ErrorKind::NotFound);
+
+        // Non-Win32 HRESULTs (and zero-code Win32 prefix) preserve the hex HRESULT message.
+        let sq_full = hresult_to_io_error(IORING_E_SUBMISSION_QUEUE_FULL);
+        assert_eq!(sq_full.raw_os_error(), None);
+        assert_eq!(sq_full.kind(), io::ErrorKind::Other);
+        assert!(sq_full.to_string().contains("0x80460003"));
+
+        let zero_win32 = hresult_to_io_error(0x8007_0000_u32.cast_signed());
+        assert_eq!(zero_win32.raw_os_error(), None);
+        assert_eq!(zero_win32.kind(), io::ErrorKind::Other);
+        assert!(zero_win32.to_string().contains("0x80070000"));
+
+        // `dispatch_cqes` uses the same conversion for failed CQEs and maps HANDLE_EOF to Ok(0).
+        let handle = Arc::new(OwnedFileHandle(ptr::null_mut()));
+        let op_err = IoRingOpState::acquire(MemoryGuard::default(), Arc::clone(&handle));
+        let cqe_err = IoRingCqe {
+            user_data: op_err.as_ptr().addr(),
+            result_code: E_ACCESSDENIED,
+            information: 0,
+        };
+        assert!(IoRingEngine::dispatch_cqes(&[(cqe_err, Some(op_err))]));
+        // SAFETY: Caller ref keeps `op_err` alive.
+        let op_err_ref = unsafe { &*op_err.as_ptr() };
+        assert_eq!(op_err_ref.state.load(Ordering::Acquire), IORING_COMPLETED);
+        // SAFETY: Synchronized via `Acquire` above; caller owns the result slot.
+        let err_res = unsafe { (*op_err_ref.result.get()).take() }.unwrap().unwrap_err();
+        assert_eq!(err_res.raw_os_error(), Some(5));
+        assert_eq!(err_res.kind(), io::ErrorKind::PermissionDenied);
+        // SAFETY: Releasing caller ref on `op_err`.
+        unsafe {
+            IoRingOpState::release(op_err);
+        }
+
+        let op_eof = IoRingOpState::acquire(MemoryGuard::default(), handle);
+        let cqe_eof = IoRingCqe {
+            user_data: op_eof.as_ptr().addr(),
+            result_code: HRESULT_ERROR_HANDLE_EOF.cast_signed(),
+            information: 0,
+        };
+        assert!(IoRingEngine::dispatch_cqes(&[(cqe_eof, Some(op_eof))]));
+        // SAFETY: Caller ref keeps `op_eof` alive.
+        let op_eof_ref = unsafe { &*op_eof.as_ptr() };
+        assert_eq!(op_eof_ref.state.load(Ordering::Acquire), IORING_COMPLETED);
+        // SAFETY: Synchronized via `Acquire` above; caller owns the result slot.
+        let eof_res = unsafe { (*op_eof_ref.result.get()).take() }.unwrap().unwrap();
+        assert_eq!(eof_res, 0);
+        // SAFETY: Releasing caller ref on `op_eof`.
+        unsafe {
+            IoRingOpState::release(op_eof);
+        }
     }
 }
