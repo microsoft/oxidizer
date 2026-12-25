@@ -217,6 +217,19 @@ mod tests {
     }
 
     #[test]
+    fn completing_an_already_due_tick_unregisters_its_timer_before_driver_dispatch() {
+        let clock = Clock::new_system_frozen();
+        let mut timer = Timer::new(&clock, Duration::from_millis(1));
+        timer.current = Some(clock.register_timer(clock.timer_instant(), Waker::noop().clone()));
+        assert_eq!(clock.clock_state().timers_len(), 1);
+
+        assert!(timer.poll_next_tick(&Context::from_waker(Waker::noop())).is_ready());
+
+        assert!(timer.current.is_none());
+        assert_eq!(clock.clock_state().timers_len(), 0);
+    }
+
+    #[test]
     fn missing_timer_is_treated_as_fired_when_the_task_changes() {
         #[derive(Debug)]
         struct CountingWake(std::sync::atomic::AtomicUsize);

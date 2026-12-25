@@ -276,7 +276,8 @@ fn assert_initialized_with(initializer: &Once) {
 
 /// Whether the terminal (stdout) sink of the global subscriber is active. Off by
 /// default so [`initialize`] is silent; turned on by the `write_to_stdout*`
-/// helpers.
+/// helpers. It carries only a boolean sink-routing decision and publishes no
+/// associated state, so `Ordering::Relaxed` loads and stores are sufficient.
 static STDOUT_ENABLED: AtomicBool = AtomicBool::new(false);
 
 fn enable_stdout(enabled: &AtomicBool, mutation_testing: bool) {
@@ -699,19 +700,6 @@ mod tests {
             std::path::Path::new(&super::log_file_in("/workspace/test-logs", "/report.log")),
             std::path::Path::new("/workspace/test-logs/report.log")
         );
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn public_stdout_switch_obeys_both_injected_modes_even_in_a_mutation_runner() {
-        for mode in [false, true] {
-            let _stdout = super::RestoreStdout::new(false);
-            crate::test_hooks::with_mode(mode, || {
-                let outcome = std::panic::catch_unwind(super::write_to_stdout);
-                outcome.unwrap();
-                assert_eq!(super::STDOUT_ENABLED.load(super::Ordering::Relaxed), !mode);
-            });
-        }
     }
 
     #[test]

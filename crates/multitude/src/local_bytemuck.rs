@@ -79,6 +79,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of
     /// 32 KiB or greater.
+    #[must_use]
     pub fn alloc<T: Zeroable>(&self) -> Alloc<'a, T> {
         self.arena
             .try_alloc_with::<T, _>(T::zeroed)
@@ -168,6 +169,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater (smart-pointer paths cap alignment at half the chunk alignment).
+    #[must_use]
     pub fn alloc_box<T: Zeroable>(&self) -> LocalBox<T, A> {
         self.arena
             .try_alloc_box_with::<T, _>(T::zeroed)
@@ -212,6 +214,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater.
+    #[must_use]
     pub fn alloc_rc<T: Zeroable>(&self) -> LocalRc<T, A> {
         self.arena
             .try_alloc_rc_with::<T, _>(T::zeroed)
@@ -329,5 +332,29 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// ```
     pub fn try_alloc_slice_box<T: Zeroable>(&self, len: usize) -> Result<LocalBox<[T], A>, AllocError> {
         self.arena.try_alloc_slice_fill_with_box::<T, _>(len, |_| T::zeroed())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::LocalArena;
+    use crate::tests_support::{ChunkOverAligned, SmartPtrOverAligned};
+
+    #[test]
+    fn allocation_entry_points_accept_alignments_below_production_caps() {
+        let arena = LocalArena::new();
+        assert_eq!(arena.bytemuck().try_alloc_box::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(arena.bytemuck().try_alloc_rc::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(arena.bytemuck().try_alloc_slice_box::<SmartPtrOverAligned>(4).unwrap().len(), 4);
+        assert_eq!(arena.bytemuck().try_alloc_slice_rc::<SmartPtrOverAligned>(4).unwrap().len(), 4);
+        assert_eq!(arena.bytemuck().try_alloc::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(arena.bytemuck().try_alloc_slice::<ChunkOverAligned>(4).unwrap().len(), 4);
+
+        let _ = arena.bytemuck().alloc_box::<SmartPtrOverAligned>();
+        let _ = arena.bytemuck().alloc_rc::<SmartPtrOverAligned>();
+        let _ = arena.bytemuck().alloc_slice_box::<SmartPtrOverAligned>(4);
+        let _ = arena.bytemuck().alloc_slice_rc::<SmartPtrOverAligned>(4);
+        let _ = arena.bytemuck().alloc::<SmartPtrOverAligned>();
+        let _ = arena.bytemuck().alloc_slice::<ChunkOverAligned>(4);
     }
 }

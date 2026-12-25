@@ -4,12 +4,13 @@
 //! Public arena allocation and collection contracts.
 
 use core::alloc::Layout;
+use core::cell::Cell;
 use core::cmp::Ordering;
 use std::sync::Arc as Shared;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use allocator_api2::alloc::Allocator;
-use multitude::{Arena, Cow};
+use multitude::{Arena, Cow, LocalArena};
 use multitude_testing as common;
 
 #[derive(Clone)]
@@ -21,6 +22,67 @@ struct BorrowedDropCounter<'a>(&'a AtomicUsize);
 #[repr(align(65536))]
 struct ChunkAlignedNonzero {
     _storage: [u8; 65536],
+}
+
+// The alignment is CHUNK_ALIGN / 2, the smart-pointer alignment cap.
+// A ZST avoids materializing an over-aligned stack value on Windows.
+#[derive(Clone, Copy)]
+#[repr(align(32768))]
+struct SmartPtrOverAlignedZst;
+
+#[test]
+fn fallible_allocations_reject_smart_ptr_overaligned_zst() {
+    let arena = Arena::new();
+    let err = arena.try_alloc_with(|| SmartPtrOverAlignedZst).err().unwrap();
+    assert!(err.is_alignment_too_large());
+    let err = arena.try_alloc_arc_with(|| SmartPtrOverAlignedZst).err().unwrap();
+    assert!(err.is_alignment_too_large());
+    let err = arena.try_alloc_rc_with(|| SmartPtrOverAlignedZst).err().unwrap();
+    assert!(err.is_alignment_too_large());
+    let err = arena.try_alloc_box_with(|| SmartPtrOverAlignedZst).err().unwrap();
+    assert!(err.is_alignment_too_large());
+
+    let empty: &[SmartPtrOverAlignedZst] = &[];
+    let err = arena.try_alloc_slice_copy_arc(empty).err().unwrap();
+    assert!(err.is_alignment_too_large());
+    let err = arena.try_alloc_slice_copy_rc(empty).err().unwrap();
+    assert!(err.is_alignment_too_large());
+}
+
+#[test]
+fn local_fallible_allocations_reject_smart_ptr_overaligned_zst_before_initializing() {
+    let arena = LocalArena::new();
+    let initialized = Cell::new(false);
+
+    let err = arena
+        .try_alloc_with(|| {
+            initialized.set(true);
+            SmartPtrOverAlignedZst
+        })
+        .err()
+        .unwrap();
+    assert!(err.is_alignment_too_large());
+    assert!(!initialized.replace(false));
+
+    let err = arena
+        .try_alloc_rc_with(|| {
+            initialized.set(true);
+            SmartPtrOverAlignedZst
+        })
+        .err()
+        .unwrap();
+    assert!(err.is_alignment_too_large());
+    assert!(!initialized.replace(false));
+
+    let err = arena
+        .try_alloc_box_with(|| {
+            initialized.set(true);
+            SmartPtrOverAlignedZst
+        })
+        .err()
+        .unwrap();
+    assert!(err.is_alignment_too_large());
+    assert!(!initialized.replace(false));
 }
 
 #[test]

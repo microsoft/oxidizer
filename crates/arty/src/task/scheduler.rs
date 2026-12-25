@@ -300,7 +300,6 @@ struct ResultsMustBeThreadAware;
 // Public APIs cannot inspect scheduler-registration TLS before and after teardown.
 mod tests {
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use super::*;
 
@@ -356,8 +355,8 @@ mod tests {
             })
             .unwrap();
 
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        testing::recv_with_watchdog(&started_rx).unwrap();
         runtime.stop().unwrap();
-        assert_eq!(cleared_rx.recv_timeout(Duration::from_secs(5)).unwrap(), (true, true));
+        assert_eq!(testing::recv_with_watchdog(&cleared_rx).unwrap(), (true, true));
     }
 }

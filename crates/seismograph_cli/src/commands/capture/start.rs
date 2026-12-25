@@ -23,7 +23,6 @@ pub(super) fn run(args: &StartArgs, client: &MonitorIo) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
 
     use seismograph_protocol::message::{RecordingConfiguration, Response};
 
@@ -64,7 +63,7 @@ mod tests {
     fn starts_recording_and_leaves_it_active() {
         let (client, descriptor, listener) = fixture();
         let disabled = hello(&descriptor, RecordingConfiguration::default());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, disabled.clone())],
@@ -83,16 +82,15 @@ mod tests {
             &client,
         )
         .unwrap();
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = server.finish();
         insta::assert_debug_snapshot!("capture_start_requests", observed);
-        worker.join().unwrap();
     }
 
     #[test]
     fn rejected_start_preserves_the_remote_error() {
         let (client, descriptor, listener) = fixture();
         let disabled = hello(&descriptor, RecordingConfiguration::default());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, disabled.clone())],
@@ -111,15 +109,14 @@ mod tests {
             error.to_string(),
             "failed to start recording: monitor rejected the request: start denied"
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
     fn unconfirmed_start_reports_unknown_state_without_stopping_recording() {
         let (client, descriptor, listener) = fixture();
         let active = hello(&descriptor, full_configuration());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![vec![(1, active.clone())], vec![(1, active), (3, Response::Acknowledged)]],
         );
@@ -132,7 +129,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("recording state could not be confirmed"));
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = server.finish();
         assert_eq!(
             observed
                 .into_iter()
@@ -140,6 +137,5 @@ mod tests {
                 .count(),
             1
         );
-        worker.join().unwrap();
     }
 }

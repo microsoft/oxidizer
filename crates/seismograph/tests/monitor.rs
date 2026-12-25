@@ -142,7 +142,7 @@ fn dropping_a_monitor_cancels_a_client_stalled_mid_handshake() {
     )
     .unwrap();
     connection.write_all(b"SGMP").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = (!testing::watchdogs_disabled()).then(|| Instant::now() + testing::TEST_TIMEOUT);
     let server = loop {
         if let Some(server) = monitor.client_connections().unwrap().pop()
             && seismograph_protocol::testing::bytes_read(&server) == 4
@@ -150,7 +150,12 @@ fn dropping_a_monitor_cancels_a_client_stalled_mid_handshake() {
         {
             break server;
         }
-        assert!(Instant::now() < deadline, "server did not block after reading the partial header");
+        if let Some(deadline) = deadline {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the pending native read after 4 bytes"
+            );
+        }
         std::thread::yield_now();
     };
     assert_eq!(seismograph_protocol::testing::close_calls(&server), 0);
@@ -159,7 +164,7 @@ fn dropping_a_monitor_cancels_a_client_stalled_mid_handshake() {
         drop(monitor);
         completed.send(()).unwrap();
     });
-    completion.recv_timeout(Duration::from_secs(30)).unwrap();
+    testing::recv_with_watchdog(&completion).unwrap();
     worker.join().unwrap();
     assert_eq!(seismograph_protocol::testing::close_calls(&server), 1);
     connection.set_read_timeout(Some(Duration::from_secs(30))).unwrap();

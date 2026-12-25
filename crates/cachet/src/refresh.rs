@@ -111,34 +111,34 @@ where
     /// an async task to fetch the value from the fallback tier and promote
     /// it to the primary tier.
     pub(crate) fn do_refresh(&self, key: &K) {
-        if let Some(refresh) = &self.inner.refresh {
-            // Check if already in-flight on this thread
-            if !refresh.try_start_refresh(key) {
-                self.inner.telemetry.record_refresh_suppressed(self.inner.name);
-                return;
-            }
+        drop(self.spawn_refresh(key));
+    }
 
-            let inner = Arc::clone(&self.inner);
-            let key = key.clone();
-
-            // Fire-and-forget: spawn the refresh task in the background, drop the JoinHandle.
-            // The guard ensures finish_refresh runs even if fetch_and_promote panics.
-            drop(refresh.spawner.spawn(async move {
-                let _guard = DropGuard({
-                    let inner = Arc::clone(&inner);
-                    let key = key.clone();
-                    move || {
-                        inner
-                            .refresh
-                            .as_ref()
-                            .expect("refresh tasks are spawned only when this shared configuration enables refresh")
-                            .finish_refresh(&key);
-                    }
-                });
-                let request_id = next_request_id();
-                inner.fetch_and_promote(key).with_request_id(request_id).await;
-            }));
+    fn spawn_refresh(&self, key: &K) -> Option<anyspawn::JoinHandle<()>> {
+        let refresh = self.inner.refresh.as_ref()?;
+        if !refresh.try_start_refresh(key) {
+            self.inner.telemetry.record_refresh_suppressed(self.inner.name);
+            return None;
         }
+
+        let inner = Arc::clone(&self.inner);
+        let key = key.clone();
+
+        Some(refresh.spawner.spawn(async move {
+            let _guard = DropGuard({
+                let inner = Arc::clone(&inner);
+                let key = key.clone();
+                move || {
+                    inner
+                        .refresh
+                        .as_ref()
+                        .expect("refresh tasks are spawned only when this shared configuration enables refresh")
+                        .finish_refresh(&key);
+                }
+            });
+            let request_id = next_request_id();
+            inner.fetch_and_promote(key).with_request_id(request_id).await;
+        }))
     }
 }
 
@@ -394,11 +394,8 @@ mod fetch_and_promote_tests {
 
         let key = "panic_key".to_string();
 
-        // Trigger background refresh - spawns a task that will panic
-        fc.do_refresh(&key);
-
-        // Give the spawned task time to run and panic
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let task = fc.spawn_refresh(&key).expect("the first refresh must start");
+        assert!(task.await.unwrap_err().is_panic());
 
         // The key should NOT be stuck in in_flight.
         // try_start_refresh returns true if the key is NOT in the set.

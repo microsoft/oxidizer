@@ -18,7 +18,8 @@ fn coarse_stopwatch_tracks_running_state() {
     *started_at = Some(crate::coarse_time::Timestamp::for_test(Duration::from_nanos(5)));
 
     stopwatch.restart();
-    assert_eq!(stopwatch.elapsed(), Duration::ZERO);
+    assert!(stopwatch.is_running());
+    assert_eq!(stopwatch.elapsed, Duration::ZERO);
 
     stopwatch.reset();
     assert!(!stopwatch.is_running());
@@ -35,7 +36,8 @@ fn coarse_stopwatch_tracks_running_state() {
 
 #[test]
 fn coarse_start_and_restart_preserve_lifecycle_invariants() {
-    let existing = crate::coarse_time::Timestamp::for_test(Duration::from_nanos(5));
+    // `Duration::MAX` is an unambiguous sentinel that a real monotonic clock cannot reach.
+    let existing = crate::coarse_time::Timestamp::for_test(Duration::MAX);
     let mut stopwatch = Stopwatch {
         source: StopwatchSource::Coarse {
             started_at: Some(existing),
@@ -54,5 +56,5 @@ fn coarse_start_and_restart_preserve_lifecycle_invariants() {
     let StopwatchSource::Coarse { started_at } = stopwatch.source else {
         panic!("the test constructs a coarse stopwatch");
     };
-    assert_eq!(started_at, Some(crate::coarse_time::Timestamp::for_test(Duration::ZERO)));
+    assert_ne!(started_at.unwrap(), existing);
 }

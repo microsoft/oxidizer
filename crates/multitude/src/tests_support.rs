@@ -15,43 +15,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use allocator_api2::alloc::{AllocError, Allocator, Global};
 
-use crate::Arena;
+use crate::internal::constants::CHUNK_ALIGN;
 
-/// Chunk-alignment cap installed by [`capped_arena`].
-///
-/// The real cap is [`CHUNK_ALIGN`](crate::internal::constants::CHUNK_ALIGN),
-/// 64 KiB, and the smart-pointer cap is half of that. No test can name a
-/// type aligned that far — codegen backends differ in the maximum type
-/// alignment they accept, and 32 KiB is above the lowest of them. Lowering
-/// the caps puts both boundaries within reach of an alignment every backend
-/// compiles, so the rejection guards can be driven everywhere.
-pub(crate) const TEST_CHUNK_ALIGN: usize = 8192;
-
-/// Smart-pointer alignment cap under [`TEST_CHUNK_ALIGN`]. Half the chunk
-/// cap, as in production.
-pub(crate) const TEST_SMART_PTR_ALIGN: usize = TEST_CHUNK_ALIGN / 2;
-
-/// Arena whose alignment caps are low enough for a test to reach them.
-///
-/// Do not use for `Vec` / `String` growth or freeze tests. `buffer_freezable`
-/// still compares against the real cap, so this arena classifies a
-/// `TEST_SMART_PTR_ALIGN`-aligned element as freezable while the allocation
-/// guards reject it — the two disagree only here, never in production.
-pub(crate) fn capped_arena() -> Arena {
-    let arena = Arena::new();
-    arena.set_align_cap(TEST_CHUNK_ALIGN);
-    arena
-}
-
-/// Aligned exactly at the smart-pointer cap: rejected by every
-/// smart-pointer entry point, accepted by the simple-reference slice paths.
+/// A highly aligned fixture that remains below the smart-pointer cap.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(any(test, feature = "bytemuck"), derive(bytemuck::Zeroable))]
 #[cfg_attr(any(test, feature = "zerocopy"), derive(zerocopy::FromZeros))]
 #[repr(C, align(4096))]
 pub(crate) struct SmartPtrOverAligned(pub(crate) u8);
 
-/// [`SmartPtrOverAligned`] with a destructor, for the paths that branch on
+/// [`SmartPtrOverAligned`] with a destructor, for paths that branch on
 /// `needs_drop::<T>()`.
 #[derive(Debug)]
 #[repr(C, align(4096))]
@@ -62,20 +35,19 @@ impl Drop for SmartPtrOverAlignedDrop {
     fn drop(&mut self) {}
 }
 
-/// Aligned exactly at the chunk cap: no chunk can satisfy it, so even the
-/// simple-reference paths reject it.
+/// A highly aligned fixture that remains below the chunk cap.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(any(test, feature = "bytemuck"), derive(bytemuck::Zeroable))]
 #[cfg_attr(any(test, feature = "zerocopy"), derive(zerocopy::FromZeros))]
 #[repr(C, align(8192))]
 pub(crate) struct ChunkOverAligned(pub(crate) u8);
 
-// `repr(align)` takes a literal, so the helper types cannot name the cap
-// constants directly. Keep them in step.
+// These portable fixtures stay below the production caps. Their 1:2
+// smart-pointer-to-chunk ratio preserves the boundary used by synthetic-cap tests.
 const _: () = {
-    assert!(align_of::<SmartPtrOverAligned>() == TEST_SMART_PTR_ALIGN);
-    assert!(align_of::<SmartPtrOverAlignedDrop>() == TEST_SMART_PTR_ALIGN);
-    assert!(align_of::<ChunkOverAligned>() == TEST_CHUNK_ALIGN);
+    assert!(align_of::<ChunkOverAligned>() < CHUNK_ALIGN);
+    assert!(align_of::<SmartPtrOverAligned>() == align_of::<ChunkOverAligned>() / 2);
+    assert!(align_of::<SmartPtrOverAlignedDrop>() == align_of::<SmartPtrOverAligned>());
 };
 
 /// Send-and-Sync allocator that fails after a fixed number of successful

@@ -133,7 +133,10 @@ impl EventTimestamp {
     #[must_use]
     #[inline]
     pub fn now() -> Self {
-        let elapsed = event_elapsed();
+        Self::from_elapsed(event_elapsed())
+    }
+
+    fn from_elapsed(elapsed: Duration) -> Self {
         Self(Self::saturated_timestamp_ticks(elapsed.as_nanos()))
     }
 
@@ -1276,6 +1279,8 @@ impl Record {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recorder::alloc::{EventThreadId, HeapId, HeapKind};
+    use crate::recorder::runtime::RuntimeId;
 
     #[test]
     fn timestamp_saturation_preserves_the_full_u64_boundary() {
@@ -1283,9 +1288,13 @@ mod tests {
         assert_eq!(EventTimestamp::saturated_timestamp_ticks(u128::from(u64::MAX)), u64::MAX);
         assert_eq!(EventTimestamp::saturated_timestamp_ticks(u128::from(u64::MAX) + 1), u64::MAX);
     }
-    use crate::recorder::alloc::{EventThreadId, HeapId, HeapKind};
-    use crate::recorder::runtime::RuntimeId;
 
+    #[test]
+    fn event_timestamps_preserve_strict_elapsed_ordering() {
+        // Distinct synthetic durations avoid the ties that consecutive native
+        // clock reads may produce.
+        assert!(EventTimestamp::from_elapsed(Duration::from_nanos(38)) > EventTimestamp::from_elapsed(Duration::from_nanos(37)));
+    }
     fn allocation() -> Allocation {
         Allocation {
             allocation_id: AllocationId::new(11),
@@ -1309,9 +1318,6 @@ mod tests {
 
     #[test]
     fn clocks_report_metadata_and_reject_unknown_values() {
-        let before = EventTimestamp::now();
-        std::thread::sleep(Duration::from_millis(1));
-        let after = EventTimestamp::now();
         assert_eq!(
             (
                 EventClock::Unspecified.ticks_per_second(),
@@ -1321,7 +1327,6 @@ mod tests {
                 EventClock::from_wire_value(0),
                 EventClock::from_wire_value(2),
                 EventTimestamp::from_ticks(9).duration_since(EventTimestamp::from_ticks(4)),
-                after > before,
             ),
             (
                 None,
@@ -1331,7 +1336,6 @@ mod tests {
                 Some(EventClock::Unspecified),
                 None,
                 Duration::from_nanos(5),
-                true,
             )
         );
     }

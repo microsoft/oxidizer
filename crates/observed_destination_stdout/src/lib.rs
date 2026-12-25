@@ -549,40 +549,60 @@ mod tests {
 
     #[test]
     fn started_emits_finish_after_shutdown() {
-        let (emitter_started_tx, emitter_started_rx) = mpsc::channel::<()>();
+        /// Reports where the scoped emitter reaches while shutdown waits.
+        #[derive(Debug, PartialEq)]
+        enum EmitterStatus {
+            WriterEntered,
+            Finished,
+        }
+
+        /// Sends the terminal status even when the scoped emitter unwinds.
+        struct EmitterFinishedGuard(mpsc::Sender<EmitterStatus>);
+
+        impl Drop for EmitterFinishedGuard {
+            fn drop(&mut self) {
+                let _ = self.0.send(EmitterStatus::Finished);
+            }
+        }
+
+        let (status_tx, status_rx) = mpsc::channel();
         let (emitter_continue_tx, emitter_continue_rx) = mpsc::channel::<()>();
         let emitter_continue_rx = std::sync::Mutex::new(emitter_continue_rx);
+        let emitter_status_tx = status_tx.clone();
 
         let output = RecordingWriter::default();
         let mut processor = StdoutLogProcessor::new(LogFormatConfig::default(), {
             let output = output.clone();
             move || {
-                emitter_started_tx.send(()).unwrap();
+                status_tx.send(EmitterStatus::WriterEntered).unwrap();
                 emitter_continue_rx.lock().unwrap().recv().unwrap();
                 output.clone()
             }
         });
         processor.set_resource(&Resource::builder_empty().build());
 
-        thread::scope(|s| {
-            let emitter_continue_tx = emitter_continue_tx;
-            let t = s.spawn(|| {
-                let scope = InstrumentationScope::builder("stdout").build();
+        testing::execute_or_terminate_process(|| {
+            thread::scope(|s| {
+                let emitter_continue_tx = emitter_continue_tx;
+                let t = s.spawn(|| {
+                    let _finished = EmitterFinishedGuard(emitter_status_tx);
+                    let scope = InstrumentationScope::builder("stdout").build();
 
-                let mut record = SdkLoggerProvider::builder().build().logger("stdout").create_log_record();
-                record.set_body("before-shutdown".into());
-                record.set_timestamp(SystemTime::UNIX_EPOCH + TEST_TIMESTAMP_OFFSET);
+                    let mut record = SdkLoggerProvider::builder().build().logger("stdout").create_log_record();
+                    record.set_body("before-shutdown".into());
+                    record.set_timestamp(SystemTime::UNIX_EPOCH + TEST_TIMESTAMP_OFFSET);
 
-                processor.emit(&mut record, &scope);
+                    processor.emit(&mut record, &scope);
+                });
+
+                assert_eq!(status_rx.recv().unwrap(), EmitterStatus::WriterEntered);
+
+                processor.shutdown_with_timeout(Duration::from_secs(1)).unwrap();
+
+                emitter_continue_tx.send(()).unwrap();
+
+                t.join().unwrap();
             });
-
-            emitter_started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-
-            processor.shutdown_with_timeout(Duration::from_secs(1)).unwrap();
-
-            emitter_continue_tx.send(()).unwrap();
-
-            t.join().unwrap();
         });
 
         assert_eq!(
@@ -658,12 +678,12 @@ mod tests {
     }
 
     #[test]
-    // Flushing must export pending measurements.
+    // Shutting down the meter provider must export pending measurements.
     #[cfg_attr(
         miri,
         ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
     )]
-    fn metric_destination_eventually_exports_recorded_metrics() {
+    fn metric_destination_exports_recorded_metrics_on_shutdown() {
         const SERVICE_NAME: &str = "test service name";
         const SCOPE_NAME: &str = "stdout";
         const METRIC_NAME: &str = "stdout_contract_requests";

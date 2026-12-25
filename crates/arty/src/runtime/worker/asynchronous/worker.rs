@@ -99,7 +99,7 @@ pub(crate) struct Worker {
     // This drives moves the timers registered with the clock forward.
     clock_driver: ClockDriver,
 
-    // Cycle-local timestamps and wait budgets use precise system time.
+    // Cycle-local timestamps use the activated clock's precise time domain.
     cycle_clock: SimpleClock,
     signal: Arc<Signal>,
     // Wakes this worker. The thread pool receives it with each request for work.
@@ -148,7 +148,7 @@ impl Worker {
         let pool = std::sync::Arc::clone(dispatcher.core().pool());
         let shutdown = dispatcher.shutdown().clone();
         let (clock, clock_driver) = clock.activate(worker_waker.clone());
-        let cycle_clock = SimpleClock::new_system();
+        let cycle_clock = SimpleClock::from(&clock);
 
         let executor = Executor::builder()
             .owner_waker(worker_waker)
@@ -856,21 +856,26 @@ mod tests {
         }
 
         let (commands, receiver) = command_channel();
-        let control = ClockControl::new().auto_advance_timers(false);
         let mut worker = test_worker(
             (commands, receiver),
             test_blocking_worker(),
-            control.clone().into(),
+            InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
-        worker.cycle_clock = control.to_simple_clock();
         let clock = worker_context(&worker).clock().clone();
         let waker = Waker::from(Shared::new(TriggerShutdown(worker.shutdown.clone())));
-        let mut timer = std::pin::pin!(clock.delay(Duration::from_millis(1)));
+        let duration = Duration::from_millis(1);
+        let mut timer = std::pin::pin!(clock.delay(duration));
         assert!(timer.as_mut().poll(&mut std::task::Context::from_waker(&waker)).is_pending());
-        control.advance(Duration::from_millis(1));
+        let control = ClockControl::new().auto_advance_timers(false);
+        // The timer remains on the system driver; this clock supplies only the controlled cycle sample.
+        worker.cycle_clock = control.to_simple_clock();
+        control.advance(duration + Duration::from_secs(1));
+
+        assert!(matches!(worker.shutdown.state(), ShutdownState::Running));
         let action = worker.prepare_cycle();
         assert!(matches!(action, CycleAction::Shutdown));
+        assert!(matches!(worker.shutdown.state(), ShutdownState::Started));
     }
 
     #[test]
@@ -1006,7 +1011,7 @@ mod tests {
     use std::task::Wake;
     use std::thread;
 
-    use ::testing::{TEST_TIMEOUT, async_test};
+    use ::testing::async_test;
     use arty_executor::{ShutdownCause, TaskCompletion, TaskPanicPayload, discard_task_panic_payload};
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
     #[cfg(not(miri))]
@@ -1807,37 +1812,43 @@ mod tests {
     fn worker_without_primary_waits_for_timer_or_notification() {
         let (worker_ready, worker_setup) = mpsc::channel();
         let (step_done, step_completion) = mpsc::channel();
+        let (timed_wait_tx, timed_wait_rx) = mpsc::channel();
+        let (release_shutdown, shutdown_released) = mpsc::channel();
+        let signal = Arc::new(Signal::with_timed_wait_observer(timed_wait_tx));
+        let worker_signal = Arc::clone(&signal);
         let worker_thread = thread::spawn(move || {
             let (commands, command_rx) = command_channel();
-            let signal = Arc::new(Signal::default());
             let mut worker = test_worker(
                 (commands.clone(), command_rx),
                 test_blocking_worker(),
                 InactiveClock::new_isolated(),
-                Arc::clone(&signal),
+                Arc::clone(&worker_signal),
             );
             let clock = worker_context(&worker).clock().clone();
             let mut delay = Box::pin(clock.delay(Duration::from_mins(1)));
             assert!(delay.as_mut().poll(&mut std::task::Context::from_waker(Waker::noop())).is_pending());
-            signal.wait(Duration::ZERO);
-            worker_ready.send(Signal::waker(&signal)).unwrap();
+            while worker_signal.take_notification() {}
+            worker_ready.send(Signal::waker(&worker_signal)).unwrap();
 
             assert!(worker.execute_step().is_continue());
             step_done.send(()).unwrap();
 
             drop(delay);
             drop(clock);
+            testing::recv_with_watchdog(&shutdown_released).unwrap();
             commands.system_sender().send(SystemCommand::Shutdown).unwrap();
             worker.run();
         });
-        let worker_waker = worker_setup.recv_timeout(TEST_TIMEOUT).unwrap();
+        let worker_waker = testing::recv_with_watchdog(&worker_setup).unwrap();
 
-        assert_eq!(
-            step_completion.recv_timeout(Duration::from_millis(50)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        );
+        let wait = testing::recv_with_watchdog(&timed_wait_rx).unwrap();
+        assert!(!wait.is_zero());
+        assert!(wait <= Duration::from_mins(1));
+        assert!(matches!(step_completion.try_recv(), Err(mpsc::TryRecvError::Empty)));
         worker_waker.wake_by_ref();
-        step_completion.recv_timeout(TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&step_completion).unwrap();
+        assert!(!signal.is_notified());
+        release_shutdown.send(()).unwrap();
         worker_thread.join().unwrap();
     }
 
@@ -1868,14 +1879,14 @@ mod tests {
             worker_ready.send((commands, worker_waker, clock)).unwrap();
             worker.run();
         });
-        let (commands, worker_waker, clock) = worker_setup.recv_timeout(TEST_TIMEOUT).unwrap();
-        wait_entry.recv_timeout(TEST_TIMEOUT).unwrap();
+        let (commands, worker_waker, clock) = testing::recv_with_watchdog(&worker_setup).unwrap();
+        testing::recv_with_watchdog(&wait_entry).unwrap();
         let (timer_fired, timer_completion) = mpsc::channel();
         let timer_waker = Waker::from(std::sync::Arc::new(TimerWake(timer_fired)));
         let mut delay = Box::pin(clock.delay(Duration::from_millis(1)));
 
         assert!(delay.as_mut().poll(&mut std::task::Context::from_waker(&timer_waker)).is_pending());
-        timer_completion.recv_timeout(TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&timer_completion).unwrap();
 
         drop(delay);
         drop(clock);
@@ -2089,10 +2100,19 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn final_timer_panic_occurs_after_executor_drop() {
-        struct PanicWake;
+        struct TaskDrop(Arc<AtomicBool>);
+
+        impl Drop for TaskDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        struct PanicWake(Arc<AtomicBool>);
 
         impl Wake for PanicWake {
             fn wake(self: std::sync::Arc<Self>) {
+                assert!(self.0.load(Ordering::Relaxed));
                 panic!("final timer callback");
             }
         }
@@ -2105,16 +2125,36 @@ mod tests {
             Arc::new(Signal::default()),
         );
         let clock = worker_context(&worker).clock().clone();
-        let mut timer = clock.delay(Duration::from_millis(1));
-        let waker = Waker::from(Arc::into_std_arc(Arc::new(PanicWake)));
+        let duration = Duration::from_secs(1);
+        let control = ClockControl::new().auto_advance_timers(false);
+        // Only the system driver dispatches timers; the separate cycle clock supplies the sampled time.
+        worker.cycle_clock = control.to_simple_clock();
+        let mut timer = clock.delay(duration);
+        let task_dropped = Arc::new(AtomicBool::new(false));
+        let waker = Waker::from(Arc::into_std_arc(Arc::new(PanicWake(Arc::clone(&task_dropped)))));
         assert!(Pin::new(&mut timer).poll(&mut std::task::Context::from_waker(&waker)).is_pending());
+        let registered_at = Instant::now();
+        // Sampling after registration captures the elapsed time across any OS scheduling pause since
+        // the clock was frozen, so the test can advance the frozen clock to the timer's deadline.
         // Forgetting a timer is legal and avoids a second panic from the poisoned timer lock.
         std::mem::forget(timer);
-        thread::sleep(Duration::from_millis(2));
+        worker.tasks.add_test({
+            let task_dropped = Arc::clone(&task_dropped);
+            async move {
+                let _drop = TaskDrop(task_dropped);
+                std::future::pending::<()>().await;
+            }
+        });
+        _ = worker.prepare_cycle();
+
+        // Account for elapsed wall-clock time so OS scheduling pauses cannot leave the frozen
+        // clock short of the registered timer's deadline.
+        control.advance(registered_at.saturating_duration_since(worker.cycle_clock.instant()) + duration);
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run()));
         assert_eq!(*outcome.unwrap_err().downcast::<&str>().unwrap(), "final timer callback");
+        drop(commands);
     }
 
     #[test]
@@ -2391,7 +2431,7 @@ mod tests {
 
         worker.run();
 
-        dropped_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&dropped_rx).unwrap();
         assert!(!invoked.load(Ordering::Acquire));
     }
 
@@ -2563,15 +2603,12 @@ mod tests {
 
         let wake = Signal::waker(&signal);
         let notifier = thread::spawn(move || {
-            if ::testing::is_mutation_testing() {
-                wait_entered.recv().unwrap();
-            } else {
-                wait_entered.recv_timeout(TEST_TIMEOUT).unwrap();
-            }
+            let observed = testing::recv_with_watchdog(&wait_entered);
             wake.wake();
+            observed
         });
         worker.wait_for_signal(None);
-        notifier.join().unwrap();
+        notifier.join().unwrap().unwrap();
         let events = park_observations(runtime.id());
         drop(worker);
         seismograph::recorder(Configuration::default());

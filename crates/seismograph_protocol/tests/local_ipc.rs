@@ -10,7 +10,7 @@
 
 use std::io::{self, Read as _, Write as _};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use seismograph_protocol::message::{RecordingConfiguration, Request, Response};
 use seismograph_protocol::monitor::MonitorDescriptor;
@@ -67,18 +67,31 @@ fn cloned_connection_can_cancel_a_blocked_read() {
     let (_peer, mut server) = seismograph_protocol::testing::connected_pair();
     let cancellation = server.try_clone().unwrap();
     assert!(!seismograph_protocol::testing::read_is_pending(&cancellation).unwrap());
-    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let (completed, completion) = std::sync::mpsc::channel();
     let worker = thread::spawn(move || {
         completed.send(server.read(&mut [0])).unwrap();
     });
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !seismograph_protocol::testing::read_is_pending(&cancellation).unwrap() {
-        assert!(Instant::now() < deadline, "native read did not become pending");
-        thread::yield_now();
+    testing::execute_or_terminate_process(|| {
+        while !seismograph_protocol::testing::read_is_pending(&cancellation).unwrap() {
+            if worker.is_finished() {
+                return;
+            }
+            thread::yield_now();
+        }
+    });
+    if worker.is_finished() {
+        worker.join().unwrap();
+        panic!("read worker exited before blocking on I/O");
     }
     cancellation.close().unwrap();
-    assert!(matches!(completion.recv_timeout(Duration::from_secs(1)).unwrap(), Ok(0) | Err(_)));
+    match testing::recv_with_watchdog(&completion).unwrap() {
+        Ok(0) => {}
+        // Windows reports CancelIoEx cancellation as ERROR_OPERATION_ABORTED (995).
+        #[cfg(windows)]
+        Err(error) if error.raw_os_error() == Some(995) => {}
+        Err(error) if !matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {}
+        result => panic!("close did not cancel the blocked read: {result:?}"),
+    }
     worker.join().unwrap();
 }
 
@@ -131,7 +144,7 @@ fn read_and_write_deadlines_remain_bounded() {
         };
         completed.send((read_error, written, write_error)).unwrap();
     });
-    let result = completion.recv_timeout(Duration::from_secs(30));
+    let result = testing::recv_with_watchdog(&completion);
     if result.is_err() {
         cancellation.close().unwrap();
     }
@@ -187,7 +200,6 @@ fn a_client_that_closes_immediately_does_not_kill_the_listener() {
         .unwrap(),
     );
     listener.set_nonblocking(true).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
     match listener.accept() {
         Ok(connection) => drop(connection),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -201,17 +213,12 @@ fn a_client_that_closes_immediately_does_not_kill_the_listener() {
         Duration::from_secs(1),
     )
     .unwrap();
-    loop {
-        match listener.accept() {
-            Ok(mut server) => {
-                client.write_all(&[42]).unwrap();
-                let mut byte = [0];
-                server.read_exact(&mut byte).unwrap();
-                assert_eq!(byte, [42]);
-                break;
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => thread::yield_now(),
-            Err(error) => panic!("listener did not recover: {error}"),
-        }
-    }
+    listener.set_nonblocking(false).unwrap();
+    let mut server = testing::execute_or_terminate_process(|| listener.accept().unwrap());
+    testing::execute_or_terminate_process(|| {
+        client.write_all(&[42]).unwrap();
+        let mut byte = [0];
+        server.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [42]);
+    });
 }

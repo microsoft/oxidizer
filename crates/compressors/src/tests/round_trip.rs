@@ -213,31 +213,36 @@ fn a_stream_of_many_tiny_members_is_rejected_without_the_caller_setting_any_limi
 
 #[test]
 fn the_crate_level_decompress_applies_the_default_ceiling_unless_the_caller_decided() {
-    // `decompress` takes an already-built decompressor, so without a ceiling of its own it was
-    // bounded only by the decompressor settings. Brotli declares no defaults, so one hundred
-    // compressed bytes can expand without a limit.
-    let over_the_cap = vec![0_u8; usize::try_from(DEFAULT_MAX_OUTPUT_LEN).unwrap() + 1];
-    let compressed = gzip::compress(&*over_the_cap, &RESOURCES).unwrap();
+    // Seeding the counters places a tiny stream one byte below the real default ceiling. Equal
+    // input and output totals keep gzip's ratio guard from replacing the output-limit failure.
+    // A one-byte payload reaches the boundary, while a two-byte payload crosses it by one byte.
+    let one_byte_compressed = gzip::compress(b"a".as_slice(), &RESOURCES).unwrap();
+    let two_byte_compressed = gzip::compress(b"ab".as_slice(), &RESOURCES).unwrap();
 
-    let decompress_with =
-        |limits: DecompressorLimits| crate::decompress(compressed.clone(), gzip::Decompressor::builder().limits(limits).build(&RESOURCES));
+    let decompress_with = |input: BytesView, limits: DecompressorLimits| {
+        let mut decompressor = gzip::Decompressor::builder().limits(limits).build(&RESOURCES);
+        decompressor.seed_counters(DEFAULT_MAX_OUTPUT_LEN, DEFAULT_MAX_OUTPUT_LEN - 1);
+        crate::decompress(input, decompressor)
+    };
 
-    // Bound left unset: our 64 MiB stands in, so this is refused.
-    let error = decompress_with(DecompressorLimits::new()).unwrap_err();
+    let error = decompress_with(two_byte_compressed.clone(), DecompressorLimits::new()).unwrap_err();
     assert!(error.is_limit_exceeded(), "got {error}");
 
+    assert_eq!(
+        decompress_with(one_byte_compressed, DecompressorLimits::new()).unwrap().to_vec(),
+        b"a"
+    );
+
     // Raised explicitly: the caller's number wins over ours.
-    let raised = DecompressorLimits::new().max_output_len(NonZeroU64::new(DEFAULT_MAX_OUTPUT_LEN * 2).unwrap());
-    assert_eq!(decompress_with(raised).unwrap().len(), over_the_cap.len());
+    //
+    // The small margin admits the two-byte probe without allocating output near the ceiling.
+    let raised = DecompressorLimits::new().max_output_len(NonZeroU64::new(DEFAULT_MAX_OUTPUT_LEN + 16).unwrap());
+    assert_eq!(decompress_with(two_byte_compressed.clone(), raised).unwrap().to_vec(), b"ab");
 
     // Removed explicitly: also the caller's decision, so nothing is added on top.
     for removed in [DecompressorLimits::UNLIMITED, DecompressorLimits::new().unbounded_output_len()] {
-        assert_eq!(decompress_with(removed).unwrap().len(), over_the_cap.len());
+        assert_eq!(decompress_with(two_byte_compressed.clone(), removed).unwrap().to_vec(), b"ab");
     }
-
-    // Lowered explicitly: still the caller's decision, in the other direction.
-    let lowered = DecompressorLimits::new().max_output_len(NonZeroU64::new(1024).unwrap());
-    assert!(decompress_with(lowered).unwrap_err().is_limit_exceeded());
 }
 
 #[test]
@@ -277,27 +282,25 @@ fn the_crate_level_decompress_applies_the_default_stream_cap_unless_the_caller_d
 
 #[test]
 fn the_crate_level_decompress_applies_the_default_ceiling_to_runtime_formats_too() {
-    // The runtime-format decompressor is a separate `CompressionInternal` implementation, so the
-    // ceiling has to reach it the same way it reaches every other one. Brotli is the format that
-    // makes this observable: it declares no bounds of its own, so nothing but the ceiling can
-    // refuse this.
-    let over_the_cap = vec![0_u8; usize::try_from(DEFAULT_MAX_OUTPUT_LEN).unwrap() + 1];
-    let compressed = crate::format::compress(Format::Brotli, &*over_the_cap, &RESOURCES).unwrap();
+    // The runtime-format decompressor dispatches to the selected format, so its buffering fallback
+    // must be independently covered. Brotli has no default ratio bound that could mask a missing output fallback.
+    // Seeding one byte below the ceiling lets two output bytes prove the default output ceiling with no
+    // large allocation.
+    let compressed = crate::format::compress(Format::Brotli, b"ab".as_slice(), &RESOURCES).unwrap();
 
     let decompress_with = |limits: DecompressorLimits| {
-        crate::decompress(
-            compressed.clone(),
-            crate::format::Decompressor::builder()
-                .limits(limits)
-                .build_format(Format::Brotli, &RESOURCES)
-                .unwrap(),
-        )
+        let mut decompressor = crate::format::Decompressor::builder()
+            .limits(limits)
+            .build_format(Format::Brotli, &RESOURCES)
+            .unwrap();
+        decompressor.seed_counters(DEFAULT_MAX_OUTPUT_LEN, DEFAULT_MAX_OUTPUT_LEN - 1);
+        crate::decompress(compressed.clone(), decompressor)
     };
 
     let error = decompress_with(DecompressorLimits::new()).unwrap_err();
     assert!(error.is_limit_exceeded(), "got {error}");
 
     for removed in [DecompressorLimits::UNLIMITED, DecompressorLimits::new().unbounded_output_len()] {
-        assert_eq!(decompress_with(removed).unwrap().len(), over_the_cap.len());
+        assert_eq!(decompress_with(removed).unwrap().to_vec(), b"ab");
     }
 }

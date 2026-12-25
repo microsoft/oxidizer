@@ -453,7 +453,7 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::thread;
 
-    use ::testing::{TEST_TIMEOUT, execute_or_abandon};
+    use ::testing::{execute_or_abandon, recv_with_watchdog};
     use arty_executor::ShutdownCause;
     use events_once::Event;
     use performables::arc::Arc;
@@ -856,7 +856,7 @@ mod tests {
                 .unwrap();
         }));
 
-        assert_eq!(received.recv_timeout(TEST_TIMEOUT).unwrap(), (true, false));
+        assert_eq!(recv_with_watchdog(&received).unwrap(), (true, false));
         drop(pool);
     }
 
@@ -869,7 +869,7 @@ mod tests {
             started.send(()).unwrap();
             released.recv().unwrap();
         }));
-        ready.recv_timeout(TEST_TIMEOUT).unwrap();
+        recv_with_watchdog(&ready).unwrap();
 
         assert_eq!(pool.active_count(), 1);
         release.send(()).unwrap();
@@ -998,7 +998,7 @@ mod tests {
             let id = LocalWorker::with_monitoring(|rt| rt.map(seismograph_runtime::Runtime::id));
             installed_tx.send(id).unwrap();
         }));
-        assert_eq!(installed_rx.recv_timeout(TEST_TIMEOUT).unwrap(), Some(runtime.id()));
+        assert_eq!(recv_with_watchdog(&installed_rx).unwrap(), Some(runtime.id()));
         pool.join();
 
         let (started, stopped) = worker_lifecycle_threads(runtime.id());
@@ -1009,12 +1009,13 @@ mod tests {
 
     #[test]
     fn joinable_pool_contains_job_panics() {
-        let pool = joinable_pool(1);
+        let mut pool = joinable_pool(1);
         assert!(pool.execute(|| panic!("direct pool job panic")));
         let (completed, received) = channel();
         assert!(pool.execute(move || completed.send(()).unwrap()));
 
-        received.recv_timeout(TEST_TIMEOUT).unwrap();
+        recv_with_watchdog(&received).unwrap();
+        pool.shutdown_and_join();
         drop(pool);
     }
 

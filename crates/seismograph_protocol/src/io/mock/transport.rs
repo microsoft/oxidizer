@@ -19,6 +19,10 @@ pub(super) struct PendingListener {
 pub(crate) struct Listener {
     runtime: Runtime,
     path: PathBuf,
+    #[cfg(test)]
+    wait_observer: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    #[cfg(test)]
+    teardown_observer: Option<std::sync::mpsc::Sender<()>>,
 }
 
 impl Listener {
@@ -47,6 +51,10 @@ impl Listener {
         Ok(Self {
             runtime: runtime.clone(),
             path: path.to_owned(),
+            #[cfg(test)]
+            wait_observer: Mutex::new(None),
+            #[cfg(test)]
+            teardown_observer: None,
         })
     }
 
@@ -84,6 +92,16 @@ impl Listener {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             state.operations.push(IoOperation::Wait);
+            #[cfg(test)]
+            {
+                let observer = self.wait_observer.lock().unwrap().take();
+                if let Some(observer) = observer {
+                    // The registry mutex stays held until Condvar::wait atomically
+                    // releases it, so a later connector cannot enqueue and
+                    // notify in the interval between this signal and the wait.
+                    let _waiter_connected = observer.send(());
+                }
+            }
             // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
             state = self
                 .runtime
@@ -100,6 +118,13 @@ impl Drop for Listener {
         // Readers hold the channel lock while consulting the registry clock.
         // Release the registry lock before queued clients acquire channel locks.
         let pending = self.runtime.state().listeners.remove(&self.path);
+        #[cfg(test)]
+        {
+            let observer = self.teardown_observer.take();
+            if let Some(observer) = observer {
+                let _observer_connected = observer.send(());
+            }
+        }
         drop(pending);
         self.runtime.shared.changed.notify_all();
     }
@@ -352,6 +377,10 @@ impl Write for Connection {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::sync::mpsc::channel;
+
+    use testing::recv_with_watchdog;
+
     use super::*;
 
     #[test]
@@ -541,22 +570,25 @@ mod tests {
         assert!(runtime.state().listeners.get(&listener.path).unwrap().nonblocking);
         listener.set_nonblocking(false).unwrap();
         assert!(!runtime.state().listeners.get(&listener.path).unwrap().nonblocking);
-        let (send, receive) = std::sync::mpsc::channel();
+        let (waited, wait) = channel();
+        *listener.wait_observer.lock().unwrap() = Some(waited);
+        let (send, receive) = channel();
         let worker = std::thread::spawn(move || send.send(listener.accept()).unwrap());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !runtime.state().operations.contains(&IoOperation::Wait) {
-            assert!(Instant::now() < deadline, "mock accept did not wait");
-            std::thread::yield_now();
-        }
-        let mut client = Connection::connect(&runtime, &descriptor).unwrap();
-        let mut server = receive.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-        let (completed, written) = std::sync::mpsc::channel();
-        let writer = std::thread::spawn(move || completed.send(client.write(b"ready")).unwrap());
-        assert_eq!(written.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), 5);
+        recv_with_watchdog(&wait).unwrap();
+        let (completed, written) = channel();
+        let writer_runtime = runtime.clone();
+        let writer = std::thread::spawn(move || {
+            let mut client = Connection::connect(&writer_runtime, &descriptor).unwrap();
+            completed.send(client.write(b"ready")).unwrap();
+        });
+        let mut server = recv_with_watchdog(&receive).unwrap().unwrap();
+        assert_eq!(recv_with_watchdog(&written).unwrap().unwrap(), 5);
         writer.join().unwrap();
         let mut bytes = [0; 5];
         assert_eq!(server.read(&mut bytes).unwrap(), 5);
         assert_eq!(&bytes, b"ready");
+        // The accepted connection retains only a weak runtime handle, so keep this handle through the read.
+        drop(runtime);
         worker.join().unwrap();
     }
 
@@ -574,9 +606,9 @@ mod tests {
         assert_eq!(client.write(&[0]).unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
         assert_eq!(client.flush().unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
         assert_eq!(server.write(&[0]).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
-        let (send, receive) = std::sync::mpsc::channel();
+        let (send, receive) = channel();
         let reader = std::thread::spawn(move || send.send(server.read(&mut [0])).unwrap());
-        assert_eq!(receive.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), 0);
+        assert_eq!(recv_with_watchdog(&receive).unwrap().unwrap(), 0);
         reader.join().unwrap();
     }
 
@@ -638,20 +670,21 @@ mod tests {
             process_id,
             instance_id,
         };
-        let listener = Listener::bind(&runtime, &descriptor).unwrap();
+        let mut listener = Listener::bind(&runtime, &descriptor).unwrap();
         let client = Connection::connect(&runtime, &descriptor).unwrap();
         let guard = client.channel.state.lock().unwrap();
+        let (teardown_started, teardown) = channel();
+        listener.teardown_observer = Some(teardown_started);
         let worker = std::thread::spawn(move || drop(listener));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(state) = runtime.shared.state.try_lock()
-                && !state.listeners.contains_key(descriptor.endpoint.path())
-            {
-                break;
-            }
-            assert!(Instant::now() < deadline, "pending client teardown retained the registry lock");
-            std::thread::yield_now();
-        }
+        // Teardown observes after registry removal and unlock, while the held
+        // channel-state guard prevents queued connection cleanup from completing.
+        recv_with_watchdog(&teardown).unwrap();
+        // try_lock must acquire immediately. If teardown retained the registry
+        // mutex after signaling, it returns WouldBlock instead of waiting and
+        // the unwrap fails this test.
+        let state = runtime.shared.state.try_lock().unwrap();
+        assert!(!state.listeners.contains_key(descriptor.endpoint.path()));
+        drop(state);
         drop(guard);
         worker.join().unwrap();
     }

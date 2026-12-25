@@ -408,18 +408,19 @@ mod tests {
         let io = context.io().clone();
         let (completed, observed) = mpsc::channel();
 
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             IO_ON_DROP.with(|owner| {
                 assert!(owner.replace(Some(IoOnDrop { io, completed })).is_none());
             });
             WorkerMarker::attach();
             scheduler.spawn(async |_| {}).join().unwrap();
-        })
-        .join()
-        .unwrap();
+        });
 
-        observed.recv_timeout(testing::TEST_TIMEOUT).unwrap();
-        runtime.stop().unwrap();
+        testing::execute_or_terminate_process(move || {
+            worker.join().unwrap();
+            testing::recv_with_watchdog(&observed).unwrap();
+            runtime.stop().unwrap();
+        });
     }
 
     #[test]

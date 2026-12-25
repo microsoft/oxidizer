@@ -103,16 +103,22 @@ impl Drop for TokioSupport {
         let Some(owned_runtime) = self.owned_runtime.take() else {
             return;
         };
-        let runtime = {
-            let mut state = owned_runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match std::mem::replace(&mut *state, RuntimeState::ShutDown) {
-                RuntimeState::Running(runtime) => Some(runtime),
-                RuntimeState::Uninitialized | RuntimeState::ShutDown => None,
-            }
-        };
-        if let Some(runtime) = runtime {
-            runtime.shutdown_background();
+        shutdown_owned_runtime_with(&owned_runtime, Runtime::shutdown_background);
+    }
+}
+
+fn shutdown_owned_runtime_with(state: &StdMutex<RuntimeState>, shutdown: impl FnOnce(Runtime)) {
+    let runtime = {
+        let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Publishing shutdown and taking the runtime under this mutex prevents late handles from creating a runtime.
+        match std::mem::replace(&mut *state, RuntimeState::ShutDown) {
+            RuntimeState::Running(runtime) => Some(runtime),
+            RuntimeState::Uninitialized | RuntimeState::ShutDown => None,
         }
+    };
+    // Teardown callbacks may inspect state, so release the mutex before invoking them.
+    if let Some(runtime) = runtime {
+        shutdown(runtime);
     }
 }
 
@@ -367,13 +373,12 @@ mod private {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, mpsc};
+    use std::sync::{Arc, Mutex as StdMutex};
     use std::task::{Wake, Waker};
 
-    use testing::TEST_TIMEOUT;
+    use tokio::runtime::Runtime;
 
-    use super::{InstallationBarrier, RuntimeCreationError, RuntimeState, TokioSupport};
-    use crate::TokioHandle;
+    use super::{InstallationBarrier, RuntimeCreationError, RuntimeState, TokioSupport, shutdown_owned_runtime_with};
 
     struct WakeCount(AtomicUsize);
 
@@ -460,26 +465,55 @@ mod tests {
     }
 
     #[test]
-    fn owned_runtime_drop_does_not_wait_for_blocking_tasks() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (started, task_started) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        runtime.spawn_blocking(move || {
-            started.send(()).unwrap();
-            released.recv().unwrap();
+    fn owned_runtime_shutdown_transitions_before_dispatching_nonblocking_shutdown() {
+        let runtime = Runtime::new().unwrap();
+        let state = StdMutex::new(RuntimeState::Running(runtime));
+        let dispatched = std::cell::Cell::new(false);
+
+        shutdown_owned_runtime_with(&state, |runtime| {
+            assert!(matches!(*state.lock().unwrap(), RuntimeState::ShutDown));
+            dispatched.set(true);
+            runtime.shutdown_background();
         });
-        task_started.recv_timeout(TEST_TIMEOUT).unwrap();
-        let support = TokioSupport::from_handle(TokioHandle::from(runtime));
-        let (completed, completion) = mpsc::sync_channel(1);
-        let drop_thread = std::thread::spawn(move || {
+
+        assert!(dispatched.get());
+    }
+
+    #[test]
+    fn dropping_support_does_not_wait_for_live_blocking_task() {
+        // Under mutation testing, watchdogs are disabled and mutants that bypass
+        // `shutdown_background` deadlock in `Runtime::drop` on the gated blocking task.
+        // The deterministic unit tests above kill those mutants without hanging.
+        if testing::watchdogs_disabled() {
+            return;
+        }
+        testing::execute_or_terminate_process(|| {
+            /// Releases a blocking task during normal cleanup and assertion unwinding.
+            struct ReleaseOnDrop(Option<std::sync::mpsc::Sender<()>>);
+
+            impl Drop for ReleaseOnDrop {
+                fn drop(&mut self) {
+                    if let Some(release) = self.0.take() {
+                        _ = release.send(());
+                    }
+                }
+            }
+
+            let support = TokioSupport::new();
+            let handle = support.handle().unwrap().unwrap();
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let release = ReleaseOnDrop(Some(release_tx));
+            let blocking = handle.spawn_blocking(move || {
+                started_tx.send(()).unwrap();
+                _ = release_rx.recv();
+            });
+
+            testing::recv_with_watchdog(&started_rx).unwrap();
             drop(support);
-            completed.send(()).unwrap();
+
+            assert!(!blocking.is_finished());
+            drop(release);
         });
-
-        let result = completion.recv_timeout(TEST_TIMEOUT);
-        release.send(()).unwrap();
-        drop_thread.join().unwrap();
-
-        result.unwrap();
     }
 }

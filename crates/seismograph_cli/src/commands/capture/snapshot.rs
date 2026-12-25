@@ -211,7 +211,7 @@ mod tests {
         let (client, files) = MonitorIo::new_mocked();
         let (descriptor, listener) = publish_monitor(&client);
         let active = hello(&descriptor, full_configuration());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![vec![(1, active.clone())], vec![(1, active), (2, Response::Snapshot(vec![1, 2, 3]))]],
         );
@@ -225,16 +225,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(files.file_bytes(path).as_deref(), Some([1, 2, 3].as_slice()));
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = server.finish();
         insta::assert_debug_snapshot!("capture_snapshot_requests", observed);
-        worker.join().unwrap();
     }
 
     #[test]
     fn stops_after_capture_when_requested() {
         let (client, descriptor, listener) = fixture();
         let active = hello(&descriptor, full_configuration());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, active.clone())],
@@ -252,9 +251,8 @@ mod tests {
             &client,
         )
         .unwrap();
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = server.finish();
         insta::assert_debug_snapshot!("capture_snapshot_stop_requests", observed);
-        worker.join().unwrap();
     }
 
     #[test]
@@ -276,7 +274,7 @@ mod tests {
     fn reports_remote_capture_failure() {
         let (client, descriptor, listener) = fixture();
         let active = hello(&descriptor, full_configuration());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, active.clone())],
@@ -297,8 +295,7 @@ mod tests {
                 .to_string()
                 .contains("failed to capture snapshot: monitor rejected the request: capture denied")
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
@@ -310,7 +307,7 @@ mod tests {
             std::io::Error::new(std::io::ErrorKind::PermissionDenied, "write denied"),
         );
         let active = hello(&descriptor, full_configuration());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![vec![(1, active.clone())], vec![(1, active), (2, Response::Snapshot(vec![1]))]],
         );
@@ -324,15 +321,14 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "failed to write snapshot: write denied");
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
     fn reports_both_capture_and_requested_stop_failures() {
         let (client, descriptor, listener) = fixture();
         let active = hello(&descriptor, full_configuration());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, active.clone())],
@@ -352,8 +348,7 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("failed to capture snapshot"));
         assert!(message.contains("failed to stop recording"));
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
@@ -400,7 +395,7 @@ mod tests {
     fn stops_recording_when_directory_preparation_fails_with_stop_flag() {
         let (client, descriptor, listener) = fixture();
         let active = hello(&descriptor, full_configuration());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, active.clone())],
@@ -419,10 +414,9 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "failed to prepare output directory: mkdir denied");
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = server.finish();
         assert!(observed.iter().any(|(_, request)| {
             matches!(request, seismograph_protocol::message::Request::SetRecording(config) if *config == RecordingConfiguration::default())
         }));
-        worker.join().unwrap();
     }
 }

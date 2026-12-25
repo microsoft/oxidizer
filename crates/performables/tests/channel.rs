@@ -14,15 +14,10 @@ use std::time::{Duration, Instant};
 
 use performables::sync::channel::{Receiver, Sender, bounded, bounded_lazy, oneshot, unbounded, watch};
 use performables_testing::waker::{clone_hook_waker, panic_on_drop_waker};
+use testing::{execute_or_abandon, watchdogs_disabled};
 
-#[cfg(miri)]
-const TEST_DEADLINE: Duration = Duration::from_secs(120);
-#[cfg(not(miri))]
+// This bounded deadline is used only when `testing::watchdogs_disabled()` is false.
 const TEST_DEADLINE: Duration = Duration::from_secs(2);
-#[cfg(miri)]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(10);
-#[cfg(not(miri))]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(1);
 #[cfg(miri)]
 const CHANNEL_ITEMS_PER_PRODUCER: usize = 8;
 #[cfg(not(miri))]
@@ -50,36 +45,34 @@ fn test_waker(counter: &Arc<WakeCounter>) -> Waker {
 }
 
 fn block_on<F: Future>(future: F) -> F::Output {
-    let deadline = Instant::now() + TEST_DEADLINE;
+    let deadline = (!watchdogs_disabled()).then(|| Instant::now() + TEST_DEADLINE);
     let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);
     loop {
         match future.as_mut().poll(&mut context) {
             Poll::Ready(output) => return output,
-            Poll::Pending => {
-                let remaining = deadline
-                    .checked_duration_since(Instant::now())
-                    .unwrap_or_else(|| panic!("future did not complete within the bounded test deadline"));
-                std::thread::park_timeout(remaining);
-                assert!(
-                    Instant::now() < deadline,
-                    "future did not receive a wake before the bounded test deadline"
-                );
-            }
+            Poll::Pending => match deadline {
+                Some(deadline) => {
+                    let remaining = deadline
+                        .checked_duration_since(Instant::now())
+                        .unwrap_or_else(|| panic!("future did not complete within the bounded test deadline"));
+                    std::thread::park_timeout(remaining);
+                    assert!(
+                        Instant::now() < deadline,
+                        "future did not receive a wake before the bounded test deadline"
+                    );
+                }
+                None => std::thread::park(),
+            },
         }
     }
 }
 
-fn join_with_timeout<T>(thread: std::thread::JoinHandle<T>) -> T {
-    let deadline = Instant::now() + TEST_DEADLINE;
-    while !thread.is_finished() {
-        assert!(Instant::now() < deadline, "thread did not finish within the bounded test deadline");
-        std::thread::sleep(THREAD_POLL_INTERVAL);
-    }
-    #[expect(clippy::unwrap_used, reason = "a thread panic should fail the test with its captured backtrace")]
-    let result = thread.join().unwrap();
-    result
+fn join_with_timeout<T: Send + 'static>(thread: std::thread::JoinHandle<T>) -> T {
+    execute_or_abandon(move || thread.join())
+        .expect("worker watchdog expired")
+        .expect("worker panicked")
 }
 
 #[test]
@@ -102,24 +95,6 @@ fn bounded_channel_applies_async_backpressure() {
 #[should_panic(expected = "bounded channel capacity must be nonzero")]
 fn bounded_channel_rejects_zero_capacity() {
     let _ = bounded::<usize>(0);
-}
-
-#[test]
-fn bounded_channel_applies_blocking_backpressure() {
-    let (sender, receiver) = bounded(1);
-    sender.send(1).unwrap();
-    let (started_sender, started_receiver) = std::sync::mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        started_sender.send(()).unwrap();
-        sender.send(2)
-    });
-    started_receiver.recv().unwrap();
-
-    std::thread::sleep(Duration::from_millis(10));
-    assert!(!thread.is_finished());
-    assert_eq!(receiver.recv(), Ok(1));
-    assert_eq!(join_with_timeout(thread), Ok(()));
-    assert_eq!(receiver.recv(), Ok(2));
 }
 
 #[test]

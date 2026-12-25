@@ -27,6 +27,71 @@ use multitude_testing as common;
 fn assert_unwind_safe<T: core::panic::UnwindSafe>() {}
 fn assert_ref_unwind_safe<T: core::panic::RefUnwindSafe>() {}
 
+mod zerocopy_alignment_views {
+    use multitude::{Arena, LocalArena};
+    use zerocopy::FromZeros;
+
+    /// A zeroed type that reaches the regular allocation alignment cap.
+    #[derive(Debug, FromZeros)]
+    #[repr(C, align(65536))]
+    struct OverAligned([u8; 0]);
+
+    /// A zeroed type that reaches the smart-pointer alignment cap.
+    #[derive(Debug, FromZeros)]
+    #[repr(C, align(32768))]
+    struct SmartOverAligned([u8; 0]);
+
+    #[test]
+    fn shared_view_applies_plain_and_detached_slice_alignment_caps() {
+        let arena = Arena::new();
+        let view = arena.zerocopy();
+
+        // A zero length still checks the alignment cap without materializing an over-aligned stack value on Windows.
+        assert!(view.try_alloc_slice::<SmartOverAligned>(0).unwrap().is_empty());
+        assert!(view.alloc_slice::<SmartOverAligned>(0).is_empty());
+        assert!(
+            view.try_alloc_slice_box::<SmartOverAligned>(1)
+                .unwrap_err()
+                .is_alignment_too_large()
+        );
+        assert!(
+            view.try_alloc_slice_arc::<SmartOverAligned>(1)
+                .unwrap_err()
+                .is_alignment_too_large()
+        );
+        assert!(view.try_alloc_arc::<SmartOverAligned>().unwrap_err().is_alignment_too_large());
+        assert!(view.try_alloc_slice::<OverAligned>(1).unwrap_err().is_alignment_too_large());
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _ = view.alloc_arc::<SmartOverAligned>();
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn local_view_applies_plain_and_detached_slice_alignment_caps() {
+        let arena = LocalArena::new();
+        let view = arena.zerocopy();
+
+        // A zero length still checks the alignment cap without materializing an over-aligned stack value on Windows.
+        assert!(view.try_alloc_slice::<SmartOverAligned>(0).unwrap().is_empty());
+        assert!(view.alloc_slice::<SmartOverAligned>(0).is_empty());
+        assert!(
+            view.try_alloc_slice_box::<SmartOverAligned>(1)
+                .unwrap_err()
+                .is_alignment_too_large()
+        );
+        assert!(view.try_alloc_slice_rc::<SmartOverAligned>(1).unwrap_err().is_alignment_too_large());
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _ = view.alloc_rc::<SmartOverAligned>();
+            })
+            .is_err()
+        );
+    }
+}
+
 mod local_handles_views_coverage {
     use std::borrow::{Borrow, BorrowMut};
     use std::cmp::Ordering;

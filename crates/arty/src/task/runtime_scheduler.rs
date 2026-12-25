@@ -194,11 +194,11 @@ mod tests {
     use std::future::ready;
     use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::task::Waker;
     use std::thread::{self, ThreadId};
 
-    use testing::TEST_TIMEOUT;
+    use testing::recv_with_watchdog;
 
     use super::*;
     use crate::runtime::Runtime;
@@ -344,24 +344,25 @@ mod tests {
         let payload = Arc::new(());
         let expected = Arc::clone(&payload);
         thread::scope(|scope| {
-            let (unwinding, unwind_started) = channel::unbounded();
+            let (unwinding, unwind_started) = mpsc::channel();
             let storage = ScopedStorage {
                 inner: DropAction(|| *record.lock().unwrap() = Some(thread::current().id())),
                 completion,
             };
             let worker = scope.spawn(move || {
-                unwind_started.recv_timeout(TEST_TIMEOUT).unwrap();
+                recv_with_watchdog(&unwind_started).unwrap();
                 drop(storage);
             });
             let worker_id = worker.thread().id();
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 let _join = ScopedJoin(destroyed);
-                let _unwind = DropAction(|| unwinding.send(()).unwrap());
+                let _unwind = DropAction(move || _ = unwinding.send(()));
                 panic_any(payload);
             }));
-            let actual = outcome.unwrap_err().downcast::<Arc<()>>().unwrap();
-            assert_eq!((Arc::ptr_eq(&actual, &expected), *record.lock().unwrap()), (true, Some(worker_id)));
+            let dropped_on = *record.lock().unwrap();
             worker.join().unwrap();
+            let actual = outcome.unwrap_err().downcast::<Arc<()>>().unwrap();
+            assert_eq!((Arc::ptr_eq(&actual, &expected), dropped_on), (true, Some(worker_id)));
         });
     }
 

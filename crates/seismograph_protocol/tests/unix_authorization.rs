@@ -16,8 +16,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::process::CommandExt as _;
     use std::path::PathBuf;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::time::Duration;
 
     use seismograph_protocol::message::{Request, Response};
     use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor, MonitorEndpoint, MonitorOwner};
@@ -26,6 +26,40 @@ mod tests {
 
     const OWNER: u32 = 60_001;
     const OTHER: u32 = 60_002;
+
+    /// Owns the authorization fixture process until its explicit completion.
+    struct ServerGuard {
+        child: Option<Child>,
+    }
+
+    impl ServerGuard {
+        fn new(child: Child) -> Self {
+            Self { child: Some(child) }
+        }
+
+        fn child_mut(&mut self) -> &mut Child {
+            self.child.as_mut().unwrap()
+        }
+
+        fn complete(mut self) -> std::io::Result<ExitStatus> {
+            let status = self.child_mut().wait()?;
+            self.child = None;
+            Ok(status)
+        }
+
+        fn kill_and_reap(child: &mut Child) {
+            _ = child.kill();
+            _ = child.wait();
+        }
+    }
+
+    impl Drop for ServerGuard {
+        fn drop(&mut self) {
+            if let Some(child) = &mut self.child {
+                Self::kill_and_reap(child);
+            }
+        }
+    }
 
     fn worker(mode: &str, directory: &std::path::Path, uid: u32) -> Command {
         let mut command =
@@ -67,8 +101,8 @@ mod tests {
         if !with_runtime {
             command.env_remove("XDG_RUNTIME_DIR");
         }
-        let mut server = command.stdout(Stdio::piped()).spawn().unwrap();
-        let mut output = BufReader::new(server.stdout.take().unwrap());
+        let mut server = ServerGuard::new(command.stdout(Stdio::piped()).spawn().unwrap());
+        let mut output = BufReader::new(server.child_mut().stdout.take().unwrap());
         let mut line = String::new();
         let path = loop {
             line.clear();
@@ -113,7 +147,7 @@ mod tests {
         .unwrap();
         write_request(&mut finish, 1, &Request::Hello).unwrap();
         assert_eq!(read_response(&mut finish).unwrap(), (1, Response::Acknowledged));
-        assert!(server.wait().unwrap().success());
+        assert!(server.complete().unwrap().success());
     }
 
     fn readiness_path(line: &str) -> Option<PathBuf> {
@@ -153,31 +187,25 @@ mod tests {
                     owner,
                 };
                 let listener = Listener::bind(&seismograph_protocol::io::MonitorIo::new_native(), &descriptor).unwrap();
-                listener.set_nonblocking(true).unwrap();
                 let path = directory.join(descriptor.file_name());
                 descriptor
                     .write_file(&seismograph_protocol::io::MonitorIo::new_native(), &path)
                     .unwrap();
                 println!("READY {}", path.display());
                 std::io::stdout().flush().unwrap();
-                let deadline = Instant::now() + Duration::from_secs(10);
-                let mut accepted = 0;
-                // Keep the registry alive until the unauthorized peer has tried,
-                // then accept root's final acknowledgement before shutting down.
-                while accepted != 3 {
-                    match listener.accept() {
-                        Ok(mut connection) => {
-                            connection.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-                            assert_eq!(read_request(&mut connection).unwrap(), (1, Request::Hello));
-                            write_response(&mut connection, 1, &Response::Acknowledged).unwrap();
-                            accepted += 1;
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
-                            std::thread::sleep(Duration::from_millis(2));
-                        }
-                        Err(error) => panic!("server did not receive authorized clients: {error}"),
+                testing::execute_or_terminate_process(|| {
+                    let mut accepted = 0;
+                    // Keep the registry alive until the unauthorized peer has tried,
+                    // then answer root's final Hello with an acknowledgement before
+                    // shutting down.
+                    while accepted != 3 {
+                        let mut connection = listener.accept().unwrap();
+                        connection.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                        assert_eq!(read_request(&mut connection).unwrap(), (1, Request::Hello));
+                        write_response(&mut connection, 1, &Response::Acknowledged).unwrap();
+                        accepted += 1;
                     }
-                }
+                });
                 drop(listener);
                 io.remove_descriptor(&path).unwrap();
             }

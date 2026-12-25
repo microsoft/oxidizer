@@ -145,7 +145,10 @@ struct Scenario {
     owner_wakers: Mutex<Vec<Waker>>,
     cycle_log: Arc<Mutex<Vec<&'static str>>>,
     driver_wakes: AtomicUsize,
-    driver_interrupts: Mutex<Vec<Waker>>,
+    driver_interrupts: Mutex<Vec<Arc<DriverWake>>>,
+    primary_wait_events: Mutex<Option<mpsc::Sender<()>>>,
+    driver_interrupt_events: Mutex<Option<mpsc::Sender<()>>>,
+    forbidden_wait_events: Mutex<Option<mpsc::Sender<()>>>,
     block_driver_at: AtomicUsize,
     block_waker_at: AtomicUsize,
     driver_gate: Mutex<DriverGate>,
@@ -187,6 +190,9 @@ impl Scenario {
             cycle_log,
             driver_wakes: AtomicUsize::new(0),
             driver_interrupts: Mutex::new(Vec::new()),
+            primary_wait_events: Mutex::new(None),
+            driver_interrupt_events: Mutex::new(None),
+            forbidden_wait_events: Mutex::new(None),
             block_driver_at: AtomicUsize::new(0),
             block_waker_at: AtomicUsize::new(0),
             driver_gate: Mutex::new(DriverGate::default()),
@@ -209,10 +215,32 @@ impl Scenario {
         }
     }
 
-    fn wake_driver_interrupts(&self) {
-        for waker in self.driver_interrupts.lock().unwrap().iter() {
-            waker.wake_by_ref();
+    fn release_driver_interrupts(&self) {
+        for wake in self.driver_interrupts.lock().unwrap().iter() {
+            wake.release();
         }
+    }
+
+    fn primary_wait_events(&self) -> mpsc::Receiver<()> {
+        let (sender, receiver) = mpsc::channel();
+        *self.primary_wait_events.lock().unwrap() = Some(sender);
+        receiver
+    }
+
+    fn driver_interrupt_events(&self) -> mpsc::Receiver<()> {
+        let (sender, receiver) = mpsc::channel();
+        *self.driver_interrupt_events.lock().unwrap() = Some(sender);
+        receiver
+    }
+
+    fn forbid_primary_wait(&self) -> mpsc::Receiver<()> {
+        let (sender, receiver) = mpsc::channel();
+        *self.forbidden_wait_events.lock().unwrap() = Some(sender);
+        receiver
+    }
+
+    fn allow_primary_wait(&self) {
+        *self.forbidden_wait_events.lock().unwrap() = None;
     }
 
     fn roles(&self) -> Vec<DriverRole> {
@@ -499,6 +527,11 @@ impl DriverWake {
         }
         *notified = false;
     }
+
+    fn release(&self) {
+        *self.notified.lock().unwrap() = true;
+        self.notification.notify_one();
+    }
 }
 
 impl Wake for DriverWake {
@@ -508,8 +541,10 @@ impl Wake for DriverWake {
 
     fn wake_by_ref(self: &Arc<Self>) {
         self.scenario.driver_wakes.fetch_add(1, Ordering::SeqCst);
-        *self.notified.lock().unwrap() = true;
-        self.notification.notify_one();
+        if let Some(sender) = self.scenario.driver_interrupt_events.lock().unwrap().as_ref() {
+            _ = sender.send(());
+        }
+        self.release();
     }
 }
 
@@ -525,9 +560,8 @@ struct TestDriver<M: Marker> {
 impl<M: Marker> Driver for TestDriver<M> {
     fn waker(&self) -> Waker {
         self.scenario.block_waker_if_configured(self.attempt);
-        let waker = Waker::from(Arc::clone(&self.wake));
-        self.scenario.driver_interrupts.lock().unwrap().push(waker.clone());
-        waker
+        self.scenario.driver_interrupts.lock().unwrap().push(Arc::clone(&self.wake));
+        Waker::from(Arc::clone(&self.wake))
     }
 
     fn execute_cycle(&mut self, cycle: &mut Cycle) -> Result<(), DriverError> {
@@ -543,6 +577,15 @@ impl<M: Marker> Driver for TestDriver<M> {
         }
         if self.role == DriverRole::Primary && self.scenario.block_primary.load(Ordering::SeqCst) && !cycle.max_wait().is_zero() {
             self.scenario.primary_wait_entries.fetch_add(1, Ordering::SeqCst);
+            if let Some(sender) = self.scenario.primary_wait_events.lock().unwrap().as_ref() {
+                _ = sender.send(());
+            }
+            if let Some(sender) = self.scenario.forbidden_wait_events.lock().unwrap().as_ref() {
+                _ = sender.send(());
+                // Record the forbidden wait without blocking so queued work can disarm the probe
+                // and let the test thread observe the channel.
+                return Ok(());
+            }
             let block_until_woken = self.scenario.block_primary_until_woken.load(Ordering::SeqCst);
             let was_notified = if block_until_woken && is_mutation_testing() {
                 self.wake.wait_for_notification();
