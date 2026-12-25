@@ -1,0 +1,96 @@
+---
+source: crates/coseva_macros_impl/src/tests.rs
+expression: decode(&input)
+---
+#[automatically_derived]
+impl<'__row> ::coseva::encoding::CsvDecode<'__row> for Row {
+    fn csv_decode<__R>(__record: &__R) -> ::core::result::Result<Self, ::coseva::Error>
+    where
+        __R: ::coseva::encoding::DecodeRecord<'__row> + ?Sized,
+    {
+        ::core::result::Result::Ok(Self {
+            value: {
+                let __raw: &[::core::primitive::u8] = match ::coseva::encoding::DecodeRecord::get_field(
+                    __record,
+                    0usize,
+                ) {
+                    ::core::option::Option::Some(__b) => __b,
+                    ::core::option::Option::None => {
+                        return ::core::result::Result::Err(
+                            ::coseva::Error::from_field_conversion(
+                                ::coseva::ErrorKind::EmptyField,
+                                0usize,
+                                "value",
+                            ),
+                        );
+                    }
+                };
+                my::parser(__raw)
+                    .map_err(|__e| ::coseva::Error::from_field_conversion(
+                        __e,
+                        0usize,
+                        "value",
+                    ))?
+            },
+        })
+    }
+    fn csv_decode_into<__R>(
+        &mut self,
+        __record: &__R,
+    ) -> ::core::result::Result<(), ::coseva::Error>
+    where
+        __R: ::coseva::encoding::DecodeRecord<'__row> + ?Sized,
+    {
+        self.value = {
+            let __raw: &[::core::primitive::u8] = match ::coseva::encoding::DecodeRecord::get_field(
+                __record,
+                0usize,
+            ) {
+                ::core::option::Option::Some(__b) => __b,
+                ::core::option::Option::None => {
+                    return ::core::result::Result::Err(
+                        ::coseva::Error::from_field_conversion(
+                            ::coseva::ErrorKind::EmptyField,
+                            0usize,
+                            "value",
+                        ),
+                    );
+                }
+            };
+            my::parser(__raw)
+                .map_err(|__e| ::coseva::Error::from_field_conversion(
+                    __e,
+                    0usize,
+                    "value",
+                ))?
+        };
+        ::core::result::Result::Ok(())
+    }
+    fn field_names() -> &'static [&'static ::core::primitive::str] {
+        &["value"]
+    }
+    const FUSED_ARITY: ::core::option::Option<::core::primitive::usize> = ::core::option::Option::Some(
+        1usize,
+    );
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: left to its own judgement LLVM keeps this out of line and the caller pays a call per record, which costs more than the mapping indirection it replaces"
+    )]
+    #[inline(always)]
+    fn fused_decode(
+        __record: &::coseva::encoding::FusedFields<'__row>,
+    ) -> ::core::result::Result<Self, ::coseva::Error> {
+        <Self as ::coseva::encoding::CsvDecode<'__row>>::csv_decode(__record)
+    }
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: left to its own judgement LLVM keeps this out of line and the caller pays a call per record, which costs more than the mapping indirection it replaces"
+    )]
+    #[inline(always)]
+    fn fused_decode_into(
+        &mut self,
+        __record: &::coseva::encoding::FusedFields<'__row>,
+    ) -> ::core::result::Result<(), ::coseva::Error> {
+        <Self as ::coseva::encoding::CsvDecode<'__row>>::csv_decode_into(self, __record)
+    }
+}

@@ -1,0 +1,31 @@
+---
+source: crates/coseva_macros_impl/src/tests.rs
+expression: encode(&input)
+---
+#[automatically_derived]
+impl<'a, T, const N: usize> ::coseva::encoding::CsvEncode for Row<'a, T, N>
+where
+    T: Clone,
+{
+    fn csv_encode<__V: ::coseva::encoding::EncodeVisitor + ?Sized>(
+        &self,
+        __visitor: &mut __V,
+    ) -> ::core::result::Result<(), ::coseva::Error> {
+        <&'a str as ::coseva::encoding::EncodeField>::encode_to(
+            &self.name,
+            0usize,
+            "name",
+            __visitor,
+        )?;
+        <T as ::coseva::encoding::EncodeField>::encode_to(
+            &self.value,
+            1usize,
+            "value",
+            __visitor,
+        )?;
+        ::core::result::Result::Ok(())
+    }
+    fn field_names() -> &'static [&'static ::core::primitive::str] {
+        &["name", "value"]
+    }
+}

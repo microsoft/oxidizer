@@ -1,0 +1,10 @@
+---
+source: crates/coseva_macros_impl/tests/entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! The container `rename_all` may appear only once; a second occurrence is\n//! rejected rather than silently overriding the first.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\n#[csv(rename_all = \"snake_case\", rename_all = \"kebab-case\")]\nstruct Row {\n    first_name: String,\n}\n"
+---
+::core::compile_error! {
+    "duplicate `rename_all` csv attribute; it may appear at most once"
+}
+
+duplicate `rename_all` csv attribute; it may appear at most once
+source 297..307: "rename_all"

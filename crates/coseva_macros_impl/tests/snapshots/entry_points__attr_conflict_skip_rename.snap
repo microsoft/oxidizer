@@ -1,0 +1,10 @@
+---
+source: crates/coseva_macros_impl/tests/entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! A field marked `skip` carries no CSV column, so pairing it with a\n//! column-shaping attribute is a conflict rather than a silent no-op.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Row {\n    #[csv(skip, rename = \"kept\")]\n    hidden: u32,\n    shown: u32,\n}\n"
+---
+::core::compile_error! {
+    "`rename` conflicts with `skip`; a skipped field has no CSV column"
+}
+
+`rename` conflicts with `skip`; a skipped field has no CSV column
+source 302..308: "rename"
