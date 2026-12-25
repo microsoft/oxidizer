@@ -818,7 +818,10 @@ mod tests {
 
     #[test]
     fn context_debug_names_and_armed_state() {
-        let (mut guard, context, contexts, session, closes) = installed();
+        let mut fixture = installed();
+        let guard = &mut fixture.guard;
+        let context = fixture.context;
+        let registry = &fixture.registry;
         let future = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(()));
         // SAFETY: installed retains this context until finish; no mutable reference or callback overlaps this shared read.
         let context_ref = unsafe { &*context };
@@ -834,12 +837,18 @@ mod tests {
         }
         // SAFETY: the installed context is live; the send status has no payload and callbacks run sequentially.
         unsafe {
-            complete(context, OperationKind::SendRequest.callback_status(), std::ptr::null_mut(), 0);
+            complete(
+                registry,
+                context,
+                OperationKind::SendRequest.callback_status(),
+                std::ptr::null_mut(),
+                0,
+            );
         }
         assert!(matches!(drive(future).unwrap(), CompletionResult::SendRequestComplete));
         // SAFETY: the future has completed and finish owns the sole terminal notification.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(fixture);
         }
     }
 
@@ -859,7 +868,10 @@ mod tests {
     #[test]
     fn request_error_classification_uses_error_code_in_both_secure_status_orders() {
         for secure_first in [true, false] {
-            let (mut guard, context, contexts, session, closes) = installed();
+            let mut fixture = installed();
+            let guard = &mut fixture.guard;
+            let context = fixture.context;
+            let registry = &fixture.registry;
             let future = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(()));
             let mut secure_flags = 0x20_u32;
             let mut async_result = WINHTTP_ASYNC_RESULT {
@@ -879,6 +891,7 @@ mod tests {
                 // its own thread; and it borrows the context only sharedly.
                 unsafe {
                     complete(
+                        registry,
                         context,
                         WINHTTP_CALLBACK_STATUS_SECURE_FAILURE,
                         (&raw mut secure_flags).cast(),
@@ -897,6 +910,7 @@ mod tests {
             // the context only sharedly.
             unsafe {
                 complete(
+                    registry,
                     context,
                     WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
                     (&raw mut async_result).cast(),
@@ -923,6 +937,7 @@ mod tests {
                 // its own thread; and it borrows the context only sharedly.
                 unsafe {
                     complete(
+                        registry,
                         context,
                         WINHTTP_CALLBACK_STATUS_SECURE_FAILURE,
                         (&raw mut secure_flags).cast(),
@@ -944,7 +959,7 @@ mod tests {
             // reclaimed it, this test delivers every notification from its own
             // thread, and it borrows the context only sharedly.
             unsafe {
-                finish(guard, context, &contexts, session, &closes);
+                finish(fixture);
             }
         }
     }
@@ -1010,7 +1025,9 @@ mod tests {
 
     #[test]
     fn connect_attribution_is_bounded_and_handle_created_is_inert() {
-        let (guard, context, contexts, session, closes) = installed();
+        let fixture = installed();
+        let context = fixture.context;
+        let registry = &fixture.registry;
 
         // SAFETY: complete requires an installed, not-yet-reclaimed context, a
         // payload matching the notification, no overlapping notification, no
@@ -1021,7 +1038,7 @@ mod tests {
         // states; this test delivers every notification from its own thread;
         // and it borrows the context only sharedly.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_HANDLE_CREATED, std::ptr::null_mut(), 0);
+            complete(registry, context, WINHTTP_CALLBACK_STATUS_HANDLE_CREATED, std::ptr::null_mut(), 0);
         }
         // SAFETY: dereferencing the pointer requires an aligned, initialized
         // context that stays live and free of exclusive borrows for the read.
@@ -1033,7 +1050,13 @@ mod tests {
         // SAFETY: as for the preceding payload-free notification, which this
         // test delivers to the same recorded context from the same thread.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER, std::ptr::null_mut(), 0);
+            complete(
+                registry,
+                context,
+                WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER,
+                std::ptr::null_mut(),
+                0,
+            );
         }
         // SAFETY: as for the preceding shared borrow: the guard below still
         // keeps the recorded context from being reclaimed.
@@ -1042,7 +1065,13 @@ mod tests {
         // SAFETY: as for the preceding payload-free notification, which this
         // test delivers to the same recorded context from the same thread.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER, std::ptr::null_mut(), 0);
+            complete(
+                registry,
+                context,
+                WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER,
+                std::ptr::null_mut(),
+                0,
+            );
         }
         // SAFETY: as for the preceding shared borrow: the guard below still
         // keeps the recorded context from being reclaimed.
@@ -1054,7 +1083,7 @@ mod tests {
         // reclaimed it, this test delivers every notification from its own
         // thread, and it borrows the context only sharedly.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(fixture);
         }
     }
 }

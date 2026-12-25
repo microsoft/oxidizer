@@ -242,10 +242,7 @@ static ARC_DEREFERENCE_POLICY: AtomicU64 = AtomicU64::new(0);
 static RUNTIME_TASK_POLICY: AtomicU64 = AtomicU64::new(0);
 static IO_POLICY: AtomicU64 = AtomicU64::new(0);
 static CACHE_POLICY: AtomicU64 = AtomicU64::new(0);
-static RETIRED_RINGS: Mutex<RetiredRings> = Mutex::new(RetiredRings {
-    rings: VecDeque::new(),
-    allocated_bytes: 0,
-});
+static RETIRED_RINGS: Mutex<RetiredRings> = Mutex::new(RetiredRings::empty());
 static CONFIGURATION_LOCKED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_SESSION: AtomicU64 = AtomicU64::new(0);
 static LAST_SESSION: AtomicU64 = AtomicU64::new(0);
@@ -1165,15 +1162,15 @@ impl ThreadRecorder {
             },
             events,
         };
-        self.schedule_retired_snapshot_release();
+        self.schedule_retired_snapshot_release(&RETIRED_RINGS);
         Some(snapshot)
     }
 
-    fn schedule_retired_snapshot_release(&self) {
+    fn schedule_retired_snapshot_release(&self, storage: &Mutex<RetiredRings>) {
         if self.retired.load(Ordering::Acquire) {
             self.release_on_unlock.store(true, Ordering::Release);
             // #[gamma::skip(call_result.default, reason = "forget_retired_ring returns unit and default_after preserves its ring accounting update")]
-            forget_retired_ring(self);
+            forget_retired_ring(storage, self);
         }
     }
 
@@ -1240,12 +1237,12 @@ impl ThreadRecorder {
         self.reset_counts();
         self.session.store(0, Ordering::Release);
         if release {
-            self.release_ring_locked();
+            self.release_ring_locked(&RETIRED_RINGS);
         }
         true
     }
 
-    fn retire(&'static self) {
+    fn retire(&'static self, storage: &Mutex<RetiredRings>) {
         self.retired.store(true, Ordering::Release);
         let ring_bytes = self
             .ring_capacity
@@ -1253,7 +1250,7 @@ impl ThreadRecorder {
             .saturating_mul(std::mem::size_of::<Slot>());
         if ring_bytes != 0 {
             // #[gamma::skip(call_result.default, reason = "register_retired_ring returns unit and default_after preserves its registration and budget enforcement")]
-            register_retired_ring(self, ring_bytes);
+            register_retired_ring(storage, self, ring_bytes);
         }
     }
 
@@ -1290,9 +1287,9 @@ impl ThreadRecorder {
         unsafe { (&*self.ring.get()).as_ref() }
     }
 
-    fn release_ring_locked(&self) {
+    fn release_ring_locked(&self, storage: &Mutex<RetiredRings>) {
         // #[gamma::skip(call_result.default, reason = "forget_retired_ring returns unit and default_after preserves its ring accounting update")]
-        forget_retired_ring(self);
+        forget_retired_ring(storage, self);
         // Natural retirement releases only the ring. Activity counts and their
         // session identity remain in process-lifetime metadata for stable rates.
         self.write_index.store(0, Ordering::Relaxed);
@@ -1313,14 +1310,14 @@ impl ThreadRecorder {
         }
     }
 
-    fn release_retired_ring(&self) {
-        self.release_retired_ring_with(|recorder| recorder.ring_lock_until(wait_deadline()));
+    fn release_retired_ring(&self, storage: &Mutex<RetiredRings>) {
+        self.release_retired_ring_with(storage, |recorder| recorder.ring_lock_until(wait_deadline()));
     }
 
-    fn release_retired_ring_with(&self, acquire: impl FnOnce(&Self) -> Option<RingLock<'_>>) {
+    fn release_retired_ring_with(&self, storage: &Mutex<RetiredRings>, acquire: impl FnOnce(&Self) -> Option<RingLock<'_>>) {
         self.release_on_unlock.store(true, Ordering::Release);
         // #[gamma::skip(call_result.default, reason = "forget_retired_ring returns unit and default_after preserves its ring accounting update")]
-        forget_retired_ring(self);
+        forget_retired_ring(storage, self);
         let _ring = acquire(self);
     }
 }
@@ -1341,22 +1338,36 @@ struct RetiredRings {
     allocated_bytes: usize,
 }
 
-fn retired_rings() -> std::sync::MutexGuard<'static, RetiredRings> {
-    RETIRED_RINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+impl RetiredRings {
+    const fn empty() -> Self {
+        Self {
+            rings: VecDeque::new(),
+            allocated_bytes: 0,
+        }
+    }
 }
 
-fn register_retired_ring(recorder: &'static ThreadRecorder, ring_bytes: usize) {
+fn lock_retired_rings(storage: &Mutex<RetiredRings>) -> std::sync::MutexGuard<'_, RetiredRings> {
+    storage.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+fn retired_rings() -> std::sync::MutexGuard<'static, RetiredRings> {
+    lock_retired_rings(&RETIRED_RINGS)
+}
+
+fn register_retired_ring(storage: &Mutex<RetiredRings>, recorder: &'static ThreadRecorder, ring_bytes: usize) {
     // #[gamma::skip(expr.increment, reason = "when ring_bytes exceeds the budget, both ring_bytes and every allocated total are multiples of size_of::<Slot> times the minimum capacity 64; adding one to the limit cannot admit another ring or overflow for a valid capacity")]
     let limit = RETIRED_RING_BUDGET_BYTES.max(ring_bytes);
     {
-        let mut retired = retired_rings();
+        let mut retired = lock_retired_rings(storage);
         retired.rings.push_back((recorder, ring_bytes));
         retired.allocated_bytes = retired.allocated_bytes.saturating_add(ring_bytes);
     }
 
     loop {
         let evicted = {
-            let mut retired = retired_rings();
+            let mut retired = lock_retired_rings(storage);
             if retired.allocated_bytes <= limit {
                 None
             } else {
@@ -1370,12 +1381,12 @@ fn register_retired_ring(recorder: &'static ThreadRecorder, ring_bytes: usize) {
             // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
             break;
         };
-        evicted.release_retired_ring();
+        evicted.release_retired_ring(storage);
     }
 }
 
-fn forget_retired_ring(recorder: &ThreadRecorder) {
-    let mut retired = retired_rings();
+fn forget_retired_ring(storage: &Mutex<RetiredRings>, recorder: &ThreadRecorder) {
+    let mut retired = lock_retired_rings(storage);
     if let Some(index) = retired
         .rings
         .iter()
@@ -1415,7 +1426,7 @@ struct RingLock<'a> {
 impl Drop for RingLock<'_> {
     fn drop(&mut self) {
         if self.recorder.release_on_unlock.load(Ordering::Acquire) {
-            self.recorder.release_ring_locked();
+            self.recorder.release_ring_locked(&RETIRED_RINGS);
         }
         self.recorder.ring_locked.store(false, Ordering::Release);
     }
@@ -1530,7 +1541,7 @@ impl Drop for LocalRecorder {
         // SAFETY: published recorders remain allocated for process lifetime,
         // and this TLS owner is the recorder's only writer. TLS destruction
         // begins only after that thread has stopped recording.
-        unsafe { &*recorder }.retire();
+        unsafe { &*recorder }.retire(&RETIRED_RINGS);
     }
 }
 
@@ -2438,7 +2449,7 @@ mod tests {
     impl Drop for OwnedRecorder {
         fn drop(&mut self) {
             let ring = self.recorder.ring_lock_until(wait_deadline()).unwrap();
-            self.recorder.release_ring_locked();
+            self.recorder.release_ring_locked(&RETIRED_RINGS);
             drop(ring);
             // SAFETY: head guards have restored the global list, retired-ring
             // references were removed above, and this fixture owns the allocation.
@@ -2811,7 +2822,7 @@ mod tests {
         recorder.class_events[3].store(3, Ordering::Relaxed);
         {
             let _guard = recorder.ring_lock_until(deadline).unwrap();
-            recorder.release_ring_locked();
+            recorder.release_ring_locked(&RETIRED_RINGS);
         }
         assert!(recorder.ring().is_none());
         assert_eq!(recorder.write_index.load(Ordering::Relaxed), 0);
@@ -2859,81 +2870,59 @@ mod tests {
 
     #[test]
     fn retired_budget_retains_exact_boundary_and_forgets_on_release() {
-        let _test = TEST_LOCK.lock().unwrap();
+        let retired = Mutex::new(RetiredRings::empty());
         let owner = OwnedRecorder::new();
         let recorder = owner.recorder;
-        let saved = {
-            let mut retired = retired_rings();
-            std::mem::replace(
-                &mut *retired,
-                RetiredRings {
-                    rings: VecDeque::new(),
-                    allocated_bytes: 0,
-                },
-            )
-        };
         let bytes = RETIRED_RING_BUDGET_BYTES + std::mem::size_of::<Slot>();
-        register_retired_ring(recorder, bytes);
-        assert_eq!(retired_rings().allocated_bytes, bytes);
-        assert_eq!(retired_rings().rings.len(), 1);
+        register_retired_ring(&retired, recorder, bytes);
+        assert_eq!(lock_retired_rings(&retired).allocated_bytes, bytes);
+        assert_eq!(lock_retired_rings(&retired).rings.len(), 1);
         assert!(!recorder.release_on_unlock.load(Ordering::Relaxed));
-        recorder.release_ring_locked();
-        assert_eq!(retired_rings().allocated_bytes, 0);
-        assert!(retired_rings().rings.is_empty());
-        *retired_rings() = saved;
+        recorder.release_ring_locked(&retired);
+        assert_eq!(lock_retired_rings(&retired).allocated_bytes, 0);
+        assert!(lock_retired_rings(&retired).rings.is_empty());
     }
 
     #[test]
     fn retirement_registers_only_live_ring_bytes() {
-        let _test = TEST_LOCK.lock().unwrap();
-        let saved = {
-            let mut retired = retired_rings();
-            std::mem::replace(
-                &mut *retired,
-                RetiredRings {
-                    rings: VecDeque::new(),
-                    allocated_bytes: 0,
-                },
-            )
-        };
+        let retired = Mutex::new(RetiredRings::empty());
         let empty_owner = OwnedRecorder::new();
         let empty = empty_owner.recorder;
-        empty.retire();
+        empty.retire(&retired);
         assert!(empty.retired.load(Ordering::Acquire));
-        assert!(retired_rings().rings.is_empty());
-        assert_eq!(retired_rings().allocated_bytes, 0);
+        assert!(lock_retired_rings(&retired).rings.is_empty());
+        assert_eq!(lock_retired_rings(&retired).allocated_bytes, 0);
         let owner = OwnedRecorder::new();
         let recorder = owner.recorder;
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         assert!(recorder.begin_session_until(13, EventBufferCapacity::new(64), io.instant()));
-        recorder.retire();
+        recorder.retire(&retired);
         assert!(recorder.retired.load(Ordering::Acquire));
-        assert_eq!(retired_rings().allocated_bytes, 64 * std::mem::size_of::<Slot>());
-        assert_eq!(retired_rings().rings.len(), 1);
-        recorder.schedule_retired_snapshot_release();
+        assert_eq!(lock_retired_rings(&retired).allocated_bytes, 64 * std::mem::size_of::<Slot>());
+        assert_eq!(lock_retired_rings(&retired).rings.len(), 1);
+        recorder.schedule_retired_snapshot_release(&retired);
         assert!(recorder.release_on_unlock.load(Ordering::Acquire));
-        assert_eq!(retired_rings().allocated_bytes, 0);
-        assert!(retired_rings().rings.is_empty());
+        assert_eq!(lock_retired_rings(&retired).allocated_bytes, 0);
+        assert!(lock_retired_rings(&retired).rings.is_empty());
         assert!(
             recorder.ring().is_some(),
             "accounting must be removed before the held snapshot reader releases storage"
         );
         recorder.release_on_unlock.store(false, Ordering::Release);
-        register_retired_ring(recorder, 64 * std::mem::size_of::<Slot>());
-        recorder.release_retired_ring_with(|current| {
+        register_retired_ring(&retired, recorder, 64 * std::mem::size_of::<Slot>());
+        recorder.release_retired_ring_with(&retired, |current| {
             assert!(ptr::eq(current, recorder));
             assert!(current.release_on_unlock.load(Ordering::Acquire));
-            assert_eq!(retired_rings().allocated_bytes, 0);
+            assert_eq!(lock_retired_rings(&retired).allocated_bytes, 0);
             assert!(
-                retired_rings().rings.is_empty(),
+                lock_retired_rings(&retired).rings.is_empty(),
                 "eviction must remove accounting before attempting a possibly contended ring lock"
             );
             None
         });
         assert!(recorder.ring().is_some());
-        recorder.release_ring_locked();
-        assert!(retired_rings().rings.is_empty());
-        *retired_rings() = saved;
+        recorder.release_ring_locked(&retired);
+        assert!(lock_retired_rings(&retired).rings.is_empty());
     }
 
     #[test]
@@ -5051,8 +5040,8 @@ mod tests {
 
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                recorder.retire();
-                recorder.release_retired_ring();
+                recorder.retire(&RETIRED_RINGS);
+                recorder.release_retired_ring(&RETIRED_RINGS);
             });
             while !recorder.release_on_unlock.load(Ordering::Acquire) {
                 std::hint::spin_loop();

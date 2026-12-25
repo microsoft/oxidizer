@@ -1146,6 +1146,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn small_range_keeps_span_storage_inline() {
+        // Verify the inline small-span optimization documented in `crates/bytesbuf/AGENTS.md`
+        // without a process-global allocator. The source lengths straddle the inline limit.
+        for (length, source_spills) in [(MAX_INLINE_SPANS, false), (MAX_INLINE_SPANS + 2, true)] {
+            let data = vec![37; length];
+            let view = BytesView::from_views(data.chunks(1).map(|chunk| BytesView::from(chunk.to_vec())));
+            assert_eq!(view.spans_reversed.spilled(), source_spills);
+
+            let range = view.range(..MAX_INLINE_SPANS);
+            assert_eq!(range.len(), MAX_INLINE_SPANS);
+            assert_eq!(range, [37; MAX_INLINE_SPANS].as_slice());
+            assert_eq!(range.slices().count(), MAX_INLINE_SPANS);
+            assert!(!range.spans_reversed.spilled());
+
+            if source_spills {
+                let range = view.range(..=MAX_INLINE_SPANS);
+                assert_eq!(range.len(), MAX_INLINE_SPANS + 1);
+                assert_eq!(range, [37; MAX_INLINE_SPANS + 1].as_slice());
+                assert_eq!(range.slices().count(), MAX_INLINE_SPANS + 1);
+                assert!(range.spans_reversed.spilled());
+            }
+        }
+    }
+
+    #[test]
     fn hash_write_sequence_uses_private_block_size() {
         #[derive(Default)]
         struct RecordingHasher {

@@ -251,6 +251,7 @@ impl Runtime {
             encode_usize(properties.woken_tasks),
             BacktraceCapture::Never,
             Some(std::panic::Location::caller()),
+            GlobalEventSink,
         );
     }
 
@@ -299,6 +300,7 @@ impl RuntimeHandle {
             0,
             BacktraceCapture::Never,
             Some(std::panic::Location::caller()),
+            GlobalEventSink,
         );
     }
 
@@ -315,6 +317,7 @@ impl RuntimeHandle {
                 0,
                 BacktraceCapture::Configured,
                 Some(std::panic::Location::caller()),
+                GlobalEventSink,
             );
         }
     }
@@ -334,6 +337,7 @@ impl RuntimeHandle {
             0,
             BacktraceCapture::Configured,
             location,
+            GlobalEventSink,
         );
         lock(&REGISTRY).retain(|runtime| !Arc::ptr_eq(runtime, &self.control));
     }
@@ -387,6 +391,7 @@ fn build_runtime(metadata: RuntimeBuilder) -> RuntimeHandle {
             0,
             BacktraceCapture::Configured,
             Some(std::panic::Location::caller()),
+            GlobalEventSink,
         );
     }
     RuntimeHandle { control }
@@ -439,10 +444,28 @@ fn encode_source_with(
     Ok(data)
 }
 
+/// Receives a lazy builder after the runtime registration check succeeds.
+///
+/// `GlobalEventSink` forwards the builder to `seismograph::record`, which invokes it only
+/// when recorder policy accepts the event. Test sinks such as `CapturingSink` invoke the
+/// builder locally to inspect events without configuring process-wide recording.
+trait EventSink {
+    fn record(self, class: EventClass, build: impl FnOnce() -> Option<Record>);
+}
+
+/// Forwards accepted runtime events to the process recorder.
+struct GlobalEventSink;
+
+impl EventSink for GlobalEventSink {
+    fn record(self, class: EventClass, build: impl FnOnce() -> Option<Record>) {
+        seismograph::record(class, build);
+    }
+}
+
 #[inline]
 #[expect(
     clippy::too_many_arguments,
-    reason = "runtime events have a fixed identity, timestamp, location, and numeric payload"
+    reason = "runtime events have a fixed identity, timestamp, location, numeric payload, and sink"
 )]
 fn record_with(
     control: &RuntimeControl,
@@ -454,11 +477,12 @@ fn record_with(
     value_1: u64,
     backtrace: BacktraceCapture,
     location: Option<&'static std::panic::Location<'static>>,
+    sink: impl EventSink,
 ) {
     if !control.registered {
         return;
     }
-    seismograph::record(EventClass::RuntimeTask, || {
+    sink.record(EventClass::RuntimeTask, || {
         let mut record = Record::runtime(
             timestamp(),
             kind,
@@ -509,7 +533,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
     use std::panic::Location;
+    use std::sync::PoisonError;
 
     use super::*;
 
@@ -548,11 +574,16 @@ mod tests {
 
     #[test]
     fn record_with_preserves_all_supplied_fields() {
-        let _test = TEST_LOCK.lock().unwrap();
-        seismograph::recorder(
-            seismograph::recorder::Configuration::new()
-                .policies(seismograph::recorder::Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled())),
-        );
+        struct CapturingSink<'a> {
+            captured: &'a RefCell<Option<(EventClass, Option<Record>)>>,
+        }
+
+        impl EventSink for CapturingSink<'_> {
+            fn record(self, class: EventClass, build: impl FnOnce() -> Option<Record>) {
+                *self.captured.borrow_mut() = Some((class, build()));
+            }
+        }
+
         let runtime_id = RuntimeId::from_raw(11).unwrap();
         let control = RuntimeControl {
             id: runtime_id,
@@ -562,6 +593,7 @@ mod tests {
             state: AtomicU8::new(RuntimeState::Running.wire_value()),
             registered: true,
         };
+        let captured = RefCell::new(None);
 
         record_with(
             &control,
@@ -573,25 +605,48 @@ mod tests {
             29,
             BacktraceCapture::Never,
             None,
+            CapturingSink { captured: &captured },
         );
-        let event = seismograph::recorder::current_thread_events()
-            .unwrap()
-            .into_iter()
-            .find(|event| event.kind == EventKind::TaskReady)
-            .unwrap();
-        let payload = event.runtime().unwrap();
-        seismograph::recorder(seismograph::recorder::Configuration::default());
-
         assert_eq!(
-            (
-                event.timestamp,
-                payload.runtime_id,
-                payload.subject_id,
-                payload.related_id,
-                payload.value_0,
-                payload.value_1,
-            ),
-            (EventTimestamp::from_ticks(31), runtime_id, 17, 19, 23, 29)
+            captured.borrow_mut().take(),
+            Some((
+                EventClass::RuntimeTask,
+                Some(Record::runtime(
+                    EventTimestamp::from_ticks(31),
+                    EventKind::TaskReady,
+                    RuntimeEvent::new(runtime_id).subject_id(17).related_id(19).value_0(23).value_1(29),
+                    BacktraceCapture::Never,
+                ))
+            ))
+        );
+
+        let location = Location::caller();
+        record_with(
+            &control,
+            || EventTimestamp::from_ticks(31),
+            EventKind::TaskReady,
+            17,
+            19,
+            23,
+            29,
+            BacktraceCapture::Never,
+            Some(location),
+            CapturingSink { captured: &captured },
+        );
+        assert_eq!(
+            captured.borrow_mut().take(),
+            Some((
+                EventClass::RuntimeTask,
+                Some(
+                    Record::runtime(
+                        EventTimestamp::from_ticks(31),
+                        EventKind::TaskReady,
+                        RuntimeEvent::new(runtime_id).subject_id(17).related_id(19).value_0(23).value_1(29),
+                        BacktraceCapture::Never,
+                    )
+                    .location(location)
+                )
+            ))
         );
     }
 
@@ -653,7 +708,7 @@ mod tests {
         std::panic::catch_unwind(|| next_id(&boundary)).unwrap_err();
         assert_eq!(boundary.load(Ordering::Relaxed), u64::MAX);
 
-        let _test = TEST_LOCK.lock().unwrap();
+        let _test = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         for (at, expected) in [(0, 1), (1, 1), (37, 37)] {
             let runtime = Runtime::builder("retirement-boundaries").build();
             assert!(runtime.owner.handle.retire_at(EventTimestamp::from_ticks(at)));
@@ -668,7 +723,7 @@ mod tests {
 
     #[test]
     fn stopped_runtime_leaves_the_registry() {
-        let _test = TEST_LOCK.lock().unwrap();
+        let _test = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let runtime = Runtime::builder("retired-source").build();
         let control = Arc::clone(&runtime.owner.handle.control);
 
@@ -679,7 +734,7 @@ mod tests {
 
     #[test]
     fn registered_and_disabled_runtimes_have_exact_registry_membership() {
-        let _test = TEST_LOCK.lock().unwrap();
+        let _test = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let registered = Runtime::builder("registered-runtime").build();
         let registered_control = Arc::clone(&registered.owner.handle.control);
         assert!(lock(&REGISTRY).iter().any(|runtime| Arc::ptr_eq(runtime, &registered_control)));
@@ -691,11 +746,16 @@ mod tests {
 
     #[test]
     fn record_with_skips_unregistered_controls_without_reading_the_clock() {
-        let _test = TEST_LOCK.lock().unwrap();
-        seismograph::recorder(
-            seismograph::recorder::Configuration::new()
-                .policies(seismograph::recorder::Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled())),
-        );
+        struct TrackingSink<'a> {
+            invoked: &'a Cell<bool>,
+        }
+
+        impl EventSink for TrackingSink<'_> {
+            fn record(self, _class: EventClass, _build: impl FnOnce() -> Option<Record>) {
+                self.invoked.set(true);
+            }
+        }
+
         let control = RuntimeControl {
             id: RuntimeId::from_raw(41).unwrap(),
             name: "disabled".into(),
@@ -704,7 +764,8 @@ mod tests {
             state: AtomicU8::new(RuntimeState::Running.wire_value()),
             registered: false,
         };
-        let timestamp_calls = std::cell::Cell::new(0);
+        let timestamp_calls = Cell::new(0);
+        let sink_invoked = Cell::new(false);
 
         record_with(
             &control,
@@ -719,10 +780,10 @@ mod tests {
             11,
             BacktraceCapture::Never,
             None,
+            TrackingSink { invoked: &sink_invoked },
         );
 
         assert_eq!(timestamp_calls.get(), 0);
-        assert!(seismograph::recorder::current_thread_events().unwrap().is_empty());
-        seismograph::recorder(seismograph::recorder::Configuration::default());
+        assert!(!sink_invoked.get());
     }
 }
