@@ -47,7 +47,7 @@ fn append_nonempty_view_preserves_prefix_and_span_order() {
     assert_eq!(left.len(), 11);
     assert_eq!(left.to_vec(), b"abcdeFGHIJK");
     assert_eq!(
-        left.slices().map(|(slice, _)| slice.to_vec()).collect::<Vec<_>>(),
+        left.slices().map(<[u8]>::to_vec).collect::<Vec<_>>(),
         [b"ab".to_vec(), b"cd".to_vec(), b"e".to_vec(), b"FGH".to_vec(), b"IJK".to_vec()]
     );
 }
@@ -85,6 +85,30 @@ fn append_reidentifies_combined_data_but_transfers_into_empty_buffers() {
     assert_eq!(tail.to_vec(), b"defg");
     assert_eq!(tail.recording_state().id(), tail_id);
     assert_eq!(tail.recording_state().span_count(), 1);
+
+    // Active unfrozen builder reports span_count 0 when empty and 1 once written.
+    let mut writable = BytesBuf::with_capacity(64);
+    assert_eq!(writable.recording_state().span_count(), 0);
+    writable.put_slice(b"active");
+    assert_eq!(writable.recording_state().span_count(), 1);
+    let writable_id = writable.recording_state().id();
+    // Single-builder `into_view()` preserves identity.
+    let single_view = writable.into_view();
+    assert_eq!(single_view.recording_state().id(), writable_id);
+
+    // Multi-span `into_view()` preserves identity as well.
+    let mut multi = BytesBuf::new();
+    multi.put_bytes(BytesView::from(b"aa".to_vec()));
+    multi.put_bytes(BytesView::from(b"bb".to_vec()));
+    let multi_id = multi.recording_state().id();
+    let multi_view = multi.into_view();
+    assert_eq!(multi_view.recording_state().id(), multi_id);
+
+    // Appending a view onto a non-empty buffer clears the previous identity.
+    let mut non_empty = BytesBuf::from_slice(b"first");
+    let first_id = non_empty.recording_state().id();
+    non_empty.put_bytes(BytesView::from(b"second".to_vec()));
+    assert_ne!(non_empty.recording_state().id(), first_id);
 }
 
 #[cfg(feature = "seismograph")]
@@ -166,49 +190,24 @@ fn every_range_matches_contiguous_bytes_across_unequal_spans() {
     }
 }
 
-#[cfg(feature = "test-util")]
 #[test]
 fn spare_split_writes_disjoint_tail_bytes() {
-    use std::num::NonZero;
-
-    use bytesbuf::mem::testing::FixedBlockMemory;
-
-    let memory = FixedBlockMemory::new(NonZero::new(11).unwrap());
-    let mut buffer = memory.reserve(33);
-    buffer.put_slice(*b"ABC");
+    let mut buffer = bytesbuf::BytesBuf::with_capacity(64);
+    buffer.put_slice(b"ABC");
+    let total_spare = buffer.remaining_capacity();
     let spare_start = buffer.first_unfilled_slice().as_ptr().addr();
-    let mut tail = buffer.split_off_remaining(25);
+    let split_len = total_spare - 5;
+    let mut tail = buffer.split_off_remaining(split_len);
     assert_eq!((buffer.len(), buffer.remaining_capacity()), (3, 5));
-    assert_eq!((tail.len(), tail.remaining_capacity()), (0, 25));
+    assert_eq!((tail.len(), tail.remaining_capacity()), (0, split_len));
     assert_eq!(tail.first_unfilled_slice().as_ptr().addr(), spare_start + 5);
-    tail.put_byte_repeated(0x71, 25);
-    buffer.put_slice(*b"defgh");
+    tail.put_byte_repeated(0x71, split_len);
+    buffer.put_slice(b"defgh");
     assert_eq!(buffer.peek().to_vec(), b"ABCdefgh");
-    assert_eq!(tail.peek().to_vec(), vec![0x71; 25]);
+    assert_eq!(tail.peek().to_vec(), vec![0x71; split_len]);
 }
 
-#[cfg(feature = "test-util")]
-#[test]
-fn spare_split_stops_at_a_large_tail_before_a_smaller_builder() {
-    use std::num::NonZero;
-
-    use bytesbuf::mem::testing::FixedBlockMemory;
-
-    let small = FixedBlockMemory::new(NonZero::new(5).unwrap());
-    let large = FixedBlockMemory::new(NonZero::new(11).unwrap());
-    let mut buffer = small.reserve(5);
-    buffer.reserve(16, &large);
-    assert_eq!(buffer.remaining_capacity(), 16);
-    let mut tail = buffer.split_off_remaining(6);
-    assert_eq!((buffer.remaining_capacity(), tail.remaining_capacity()), (10, 6));
-    buffer.put_slice(*b"abcdefghij");
-    tail.put_slice(*b"UVWXYZ");
-    assert_eq!(buffer.peek().to_vec(), b"abcdefghij");
-    assert_eq!(tail.peek().to_vec(), b"UVWXYZ");
-    assert_eq!((buffer.remaining_capacity(), tail.remaining_capacity()), (0, 0));
-}
-
-#[cfg(feature = "bytes-compat")]
+#[cfg(feature = "bytes")]
 #[test]
 fn bytes_buf_copy_preserves_tail_and_empty_destination() {
     for width in [1, 3, 8] {
@@ -222,7 +221,7 @@ fn bytes_buf_copy_preserves_tail_and_empty_destination() {
     }
 }
 
-#[cfg(feature = "bytes-compat")]
+#[cfg(feature = "bytes")]
 #[test]
 fn vectored_chunks_fill_exactly_the_available_output_slots() {
     for width in [1, 2, 5] {

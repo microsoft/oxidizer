@@ -838,7 +838,7 @@ fn resolve_actor_name(
 }
 
 fn size_bucket(size: u64) -> usize {
-    (u64::BITS - size.leading_zeros()) as usize
+    size.bit_width() as usize
 }
 
 impl Model {
@@ -961,7 +961,6 @@ impl Model {
     }
 
     /// Iterates records in original source order.
-    #[must_use]
     pub fn records(&self) -> impl ExactSizeIterator<Item = &Record> {
         self.records.iter()
     }
@@ -1156,7 +1155,6 @@ impl Lifetime {
     }
 
     /// Iterates records in original source order without identity lookups.
-    #[must_use]
     pub fn records(&self) -> impl ExactSizeIterator<Item = &Record> {
         self.records.as_slice().iter().map(|&index| self.record_at(index))
     }

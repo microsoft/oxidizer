@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#[cfg(test)]
+use bytesbuf::BytesBuf;
 use bytesbuf::BytesView;
 
 /// What a single engine step produced.
@@ -17,10 +19,6 @@ use bytesbuf::BytesView;
 /// and a caller that fails to handle one has a bug. A wildcard arm can convert that bug
 /// from a compile error into silent misbehavior, which is the opposite of what a wildcard is for.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a BytesView is ~272 bytes because it stores its first spans inline. Boxing adds one allocation per chunk on the hot path"
-)]
 pub enum Output {
     /// Bytes are available now.
     ///
@@ -88,12 +86,10 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::MEMORY;
 
     #[test]
     fn into_data_returns_bytes_only_for_data() {
-        let memory = MEMORY.clone();
-        let view = BytesView::copied_from_slice(b"hello", &memory);
+        let view = BytesBuf::from_slice(b"hello").into_view();
 
         assert_eq!(Output::Data(view).into_data().map(|d| d.to_vec()), Some(b"hello".to_vec()));
         assert!(Output::Progress.into_data().is_none());
@@ -103,8 +99,7 @@ mod tests {
 
     #[test]
     fn predicates_identify_exactly_one_variant() {
-        let memory = MEMORY.clone();
-        let data = Output::Data(BytesView::copied_from_slice(b"x", &memory));
+        let data = Output::Data(BytesBuf::from_slice(b"x").into_view());
 
         assert!(data.is_data() && !data.is_progress() && !data.is_need_input() && !data.is_done());
         assert!(
@@ -124,8 +119,7 @@ mod tests {
 
     #[test]
     fn data_can_be_inspected_without_being_consumed() {
-        let memory = MEMORY.clone();
-        let output = Output::Data(BytesView::copied_from_slice(b"peek", &memory));
+        let output = Output::Data(BytesBuf::from_slice(b"peek").into_view());
 
         assert_eq!(output.as_data().map(BytesView::len), Some(4));
         assert_eq!(output.into_data().unwrap().to_vec(), b"peek".to_vec());

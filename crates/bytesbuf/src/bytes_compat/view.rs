@@ -13,6 +13,7 @@ impl Buf for BytesView {
         self.len()
     }
 
+    // #[gamma::skip(fn_value.empty_collection, tag = "timeout", reason = "Returning an empty chunk stalls Buf::copy_to_slice loops indefinitely.")]
     fn chunk(&self) -> &[u8] {
         self.first_slice()
     }

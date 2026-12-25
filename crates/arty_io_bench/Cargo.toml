@@ -1,0 +1,45 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "arty_io_bench"
+description = "Head-to-head release benchmark runner for Rust 1.100 Option B bytesbuf, dyn Read+Write, unified arty_io, and Tokio/std baselines."
+version = "0.1.0"
+publish = false
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+# Benchmark runner invoking live OS sockets/IOCP/RIO/IoRing/io_uring; no Miri-interpretable tests.
+[package.metadata.anvil.miri]
+exclude = true
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = ["*"]
+
+# Benchmark-only binary exercised outside the unit/integration test suite.
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
+[features]
+default = ["alloc-snmalloc"]
+alloc-snmalloc = []
+alloc-mimalloc = []
+alloc-system = []
+
+[dependencies]
+arty = { workspace = true, features = ["rt"] }
+arty_io = { path = "../arty_io", default-features = false }
+bytes = { workspace = true }
+bytesbuf = { workspace = true, features = ["std"] }
+bytesbuf_io = { workspace = true, features = ["test-util"] }
+futures = { workspace = true, features = ["executor", "std"] }
+rallocator = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+
+[lints]
+workspace = true

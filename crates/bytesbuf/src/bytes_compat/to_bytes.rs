@@ -13,13 +13,10 @@ impl BytesView {
     /// # Example
     ///
     /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
     /// use bytes::Buf;
-    /// use bytesbuf::BytesView;
+    /// use bytesbuf::{BytesBuf, BytesView};
     ///
-    /// let view = BytesView::copied_from_slice(b"\x12\x34\x56\x78", &memory);
+    /// let view = BytesBuf::from_slice(b"\x12\x34\x56\x78").into_view();
     ///
     /// let mut bytes = view.to_bytes();
     ///
@@ -27,8 +24,6 @@ impl BytesView {
     /// assert_eq!(bytes.get_u16(), 0x1234);
     /// assert_eq!(bytes.get_u16(), 0x5678);
     /// assert!(!bytes.has_remaining());
-    /// # }
-    /// # }
     /// ```
     ///
     /// # Performance

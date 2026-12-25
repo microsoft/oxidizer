@@ -8,8 +8,7 @@
 use std::num::NonZeroU64;
 use std::sync::LazyLock;
 
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::format::Format;
 use compressors::{DecompressorLimits, Resources};
 use futures::executor::block_on;
@@ -20,9 +19,7 @@ use http_extensions::{FakeHandler, HttpBodyBuilder, HttpRequest, HttpResponseBui
 use layered::{Layer as _, Service as _};
 use ohno::Labeled as _;
 
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
-
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(MEMORY.clone()));
+static RESOURCES: LazyLock<Resources> = LazyLock::new(Resources::new);
 
 fn request(method: Method, accept: Option<&str>) -> HttpRequest {
     let mut request = http::Request::builder()
@@ -324,7 +321,7 @@ fn corrupt_and_over_limit_body_labels() {
             let wire = if limited {
                 compressors::format::compress(Format::Gzip, b"payload", &RESOURCES).unwrap()
             } else {
-                BytesView::copied_from_slice(b"invalid gzip", RESOURCES.memory())
+                BytesBuf::from_slice(b"invalid gzip").into_view()
             };
             let handler = Compression::client(RESOURCES.clone())
                 .decompress_responses(&[Format::Gzip])
@@ -368,28 +365,38 @@ fn corrupt_and_over_limit_body_labels() {
 
 #[test]
 #[cfg_attr(miri, ignore = "native tests cover gzip round trips; zlib-rs teardown violates Stacked Borrows")]
-fn layer_uses_injected_resource_memory() {
+fn layer_uses_injected_resource_allocator() {
+    use std::alloc::{AllocError, Allocator, Global, Layout};
+    use std::ptr::NonNull;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use bytesbuf::mem::{CallbackMemory, GlobalPool};
-    static RESERVATIONS: AtomicUsize = AtomicUsize::new(0);
-    fn reserve(memory: &GlobalPool, size: usize) -> bytesbuf::BytesBuf {
-        RESERVATIONS.fetch_add(1, Ordering::Relaxed);
-        memory.reserve(size)
+    static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Clone, Debug)]
+    struct StaticCounting;
+    // SAFETY: Delegates directly to `Global`.
+    unsafe impl Allocator for StaticCounting {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
+            Global.allocate(layout)
+        }
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            // SAFETY: Forwarding to `Global`.
+            unsafe { Global.deallocate(ptr, layout) };
+        }
     }
     block_on(async {
-        let resources = || Resources::new(bytesbuf::mem::OpaqueMemory::new(CallbackMemory::new(MEMORY.clone(), reserve)));
+        let resources = || Resources::new_in(StaticCounting);
         for (path, layer) in [
             ("constructor", Compression::server(resources())),
             ("setter", Compression::server(RESOURCES.clone()).resources(resources())),
         ] {
-            let before = RESERVATIONS.load(Ordering::Relaxed);
+            let before = ALLOCS.load(Ordering::Relaxed);
             let handler = layer.compress_responses(&[Format::Gzip]).layer(FakeHandler::from_fn(|_| {
                 HttpResponseBuilder::new_fake().status(StatusCode::OK).text("payload").build()
             }));
             let response = handler.execute(request(Method::GET, Some("gzip"))).await.unwrap();
             let compressed = response.into_body().into_bytes().await.unwrap();
-            assert!(RESERVATIONS.load(Ordering::Relaxed) > before, "{path} ignored injected memory");
+            assert!(ALLOCS.load(Ordering::Relaxed) > before, "{path} ignored injected allocator");
             assert_eq!(
                 compressors::format::decompress(Format::Gzip, compressed, &RESOURCES)
                     .unwrap()
@@ -495,7 +502,7 @@ fn buffered_compression_sets_content_length_through_the_direct_limit() {
             assert_eq!(content_length, buffered.then(|| HeaderValue::from(compressed.len())));
             let plain = compressors::format::decompress(Format::Gzip, compressed, &RESOURCES).unwrap();
             assert_eq!(plain.len(), size);
-            assert!(plain.slices().all(|(slice, _)| slice.iter().all(|&byte| byte == b'x')));
+            assert!(plain.slices().all(|slice| slice.iter().all(|&byte| byte == b'x')));
         }
     });
 }

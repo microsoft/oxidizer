@@ -599,17 +599,14 @@ impl<'a> Finalizer<'a> {
         }
         let mut workers = Vec::with_capacity(worker_builders.len());
         for (worker_thread, worker_builder) in worker_builders {
-            let groups = grouped
-                .remove(&worker_thread)
-                .map(|worker_groups| {
-                    worker_groups
-                        .into_iter()
-                        .map(|((kind, location), group_tasks)| {
-                            build_task_group(kind.task_kind(), location, group_tasks.into_boxed_slice(), worker_thread)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let groups = grouped.remove(&worker_thread).map_or_else(Vec::new, |worker_groups| {
+                worker_groups
+                    .into_iter()
+                    .map(|((kind, location), group_tasks)| {
+                        build_task_group(kind.task_kind(), location, group_tasks.into_boxed_slice(), worker_thread)
+                    })
+                    .collect()
+            });
             workers.push(build_worker(runtime_id, worker_thread, worker_builder, groups));
         }
         let summary = RuntimeSummary {

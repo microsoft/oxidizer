@@ -311,7 +311,6 @@ pub(super) fn fail_runtime(dispatcher: &DispatcherClient, error: DriverError) ->
 // This teardown check installs a private worker marker on a thread that is not otherwise an Arty worker.
 mod tests {
     use std::cell::RefCell;
-    use std::error::Error as _;
     use std::sync::mpsc;
     use std::task::Waker;
 

@@ -321,7 +321,7 @@ impl Drop for PublishOnDrop {
 fn replacing_or_cancelling_a_waker_can_reenter_publication() {
     for cancel in [false, true] {
         let (sender, receiver) = watch(0);
-        let waker = Waker::from(Arc::new(PublishOnDrop(sender.clone())));
+        let waker = Waker::from(Arc::new(PublishOnDrop(sender)));
         let mut wait = Box::pin(receiver.changed_async());
         assert!(wait.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
         drop(waker);

@@ -8,13 +8,11 @@
 
 #![cfg(windows)]
 use std::future::Future as _;
-use std::sync::LazyLock;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::BytesBuf;
 use fetch::HttpClient;
 use fetch::options::{ConnectionPoolOptions, PoolSelection};
 use fetch_winhttp::{HttpClientWinHttpExt as _, WinHttpDeps, WinHttpTlsConfig};
@@ -23,8 +21,6 @@ use futures::TryStreamExt as _;
 use http::Version;
 use observed::Sink;
 use tick::Clock;
-
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 #[cfg_attr(miri, ignore)]
 #[test]
@@ -95,7 +91,7 @@ fn dropping_a_pending_download_cancels_it_without_blocking_later_requests() {
     let response = futures::executor::block_on(test_client.client.get(server.url("/stall")).fetch()).unwrap();
     let mut stream = response.into_body().into_stream();
     let first = futures::executor::block_on(stream.try_next()).unwrap().unwrap();
-    assert_eq!(first, BytesView::copied_from_slice(b"first", &test_client.body_builder));
+    assert_eq!(first, BytesBuf::from_slice(b"first").into_view());
 
     let mut pending = Box::pin(stream.try_next());
     let waker = futures::task::noop_waker();
@@ -134,7 +130,7 @@ fn mixed_completion_cancellation_and_body_drops_remain_usable() {
             1 => {
                 let mut stream = response.into_body().into_stream();
                 let first = futures::executor::block_on(stream.try_next()).unwrap().unwrap();
-                assert_eq!(first, BytesView::copied_from_slice(b"partial", &test_client.body_builder));
+                assert_eq!(first, BytesBuf::from_slice(b"partial").into_view());
                 let mut pending = Box::pin(stream.try_next());
                 let waker = futures::task::noop_waker();
                 let mut context = Context::from_waker(&waker);
@@ -156,8 +152,7 @@ fn mixed_completion_cancellation_and_body_drops_remain_usable() {
 fn full_fetch_pipeline_uses_the_winhttp_transport() {
     let server = TestServer::http([ResponsePlan::ok("full pipeline")]);
     let clock = Clock::new_frozen();
-    let memory = MEMORY.clone();
-    let deps = WinHttpDeps::builder(clock, memory, Sink::noop()).build();
+    let deps = WinHttpDeps::builder(clock, Sink::noop()).build();
     let client = HttpClient::builder_winhttp(deps)
         .insecure_allow_http()
         .supported_http_versions(&[Version::HTTP_11])

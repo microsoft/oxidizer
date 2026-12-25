@@ -10,7 +10,6 @@ mod common;
 
 use std::thread;
 
-use bytesbuf::mem::Memory;
 use multitude::Arena;
 
 #[test]
@@ -43,10 +42,20 @@ fn reserve_drop_releases_arena_chunk_hold() {
 #[test]
 fn reserve_exact_size() {
     let arena = Arena::new();
-    let mut buf = arena.reserve(5);
-    buf.put_slice(*b"exact");
-    let view = buf.consume_all();
-    assert_eq!(view, b"exact");
+    let mut buf1 = arena.reserve(5);
+    assert_eq!(buf1.remaining_capacity(), 5);
+    let mut buf2 = arena.reserve(5);
+    assert_eq!(buf2.remaining_capacity(), 5);
+
+    buf1.put_slice(*b"exact");
+    assert_eq!(buf1.remaining_capacity(), 0);
+    buf2.put_slice(*b"other");
+    assert_eq!(buf2.remaining_capacity(), 0);
+
+    let view1 = buf1.consume_all();
+    let view2 = buf2.consume_all();
+    assert_eq!(view1, b"exact");
+    assert_eq!(view2, b"other");
 }
 
 #[test]
@@ -210,7 +219,6 @@ mod buffer_lifetimes_and_failures {
         use std::sync::Arc as StdArc;
 
         use allocator_api2::alloc::{AllocError, Allocator, Global, Layout};
-        use bytesbuf::mem::Memory;
 
         #[derive(Clone)]
         struct CountingAllocator {
@@ -250,7 +258,6 @@ mod buffer_lifetimes_and_failures {
 
     #[test]
     fn bytesbuf_reserve_refill_failure_through_allocate_shared_layout() {
-        use bytesbuf::mem::Memory;
         let alloc = common::SendFailingAllocator::new(1);
         let arena = Arena::builder_in(alloc).max_normal_alloc(4096).try_build().unwrap();
         // Reserve until a fresh chunk is required and allocator failure panics.

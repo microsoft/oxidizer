@@ -25,11 +25,8 @@ ignored = ["uuid"]
 allowed_external_types = [
     "futures_core::stream::Stream",
     "bytes::bytes::Bytes",
-    "bytesbuf::mem::opaque_memory::OpaqueMemory",
-    "bytesbuf::mem::has_memory::HasMemory",
-    "bytesbuf::mem::memory::Memory",
-    "bytesbuf::mem::memory_shared::MemoryShared",
-    "bytesbuf::view::BytesView",
+    "bytesbuf::buffer_allocator::BufferAllocator",
+    "bytesbuf::bytes_view::BytesView",
     "http::*",
     "http_body::Body",
     "layered::layer::stack::Stack",
@@ -63,7 +60,7 @@ test-util = ["tick/test-util"]
 
 [dependencies]
 bytes = { workspace = true, features = ["std"] }
-bytesbuf = { workspace = true, features = ["bytes-compat", "std"] }
+bytesbuf = { workspace = true, features = ["bytes", "std"] }
 derive_more = { workspace = true, features = ["debug"] }
 futures = { workspace = true, features = ["std"] }
 http = { workspace = true }
@@ -84,7 +81,7 @@ tick = { workspace = true }
 alloc_tracker = { workspace = true }
 argh = { workspace = true }
 benchmarking = { path = "../benchmarking" }
-bytesbuf = { path = "../bytesbuf", features = ["bytes-compat", "test-util"] }
+bytesbuf = { path = "../bytesbuf", features = ["bytes", "test-util"] }
 criterion = { workspace = true }
 futures = { workspace = true, features = ["std", "executor"] }
 hyper = { workspace = true, features = ["client", "http1"] }

@@ -115,7 +115,6 @@ impl HealthProbeOptions {
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
-#[expect(clippy::float_cmp, reason = "simpler tests")]
 mod tests {
     use static_assertions::assert_impl_all;
 

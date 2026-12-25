@@ -3,8 +3,7 @@
 
 //! Enables automatic response decompression with a fake transport.
 
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::BytesBuf;
 use compressors::Resources;
 use compressors::format::Format;
 use fetch::fake::{FakeDeps, FakeHandler};
@@ -16,10 +15,8 @@ use http::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
 fn main() -> Result<(), ohno::AppError> {
     futures::executor::block_on(async {
         let expected = "a mocked gzip response";
-        let memory = GlobalPool::new();
-        let resources = Resources::new(memory.clone());
-        let compressed =
-            compressors::format::compress(Format::Gzip, BytesView::copied_from_slice(expected.as_bytes(), &memory), &resources)?;
+        let resources = Resources::new();
+        let compressed = compressors::format::compress(Format::Gzip, BytesBuf::from_slice(expected.as_bytes()).into_view(), &resources)?;
 
         let handler = FakeHandler::from_fn(move |request| {
             assert_eq!(request.headers().get(ACCEPT_ENCODING), Some(&HeaderValue::from_static("gzip")));

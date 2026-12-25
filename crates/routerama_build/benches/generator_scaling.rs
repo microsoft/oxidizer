@@ -20,7 +20,6 @@
     reason = "gungraun benchmark inputs are passed and returned by value by the framework"
 )]
 #![expect(
-    clippy::exit,
     clippy::missing_docs_in_private_items,
     unused_qualifications,
     reason = "Triggered by Gungraun macro expansion (emitted for every platform; Gungraun itself only runs on Linux). Upstream tracking issues are pending."

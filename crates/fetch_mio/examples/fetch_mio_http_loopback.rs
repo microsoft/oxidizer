@@ -8,7 +8,6 @@ use std::time::Duration;
 use anyspawn::Spawner;
 use arty::task::Context;
 use arty_mio::{MioContext, MioOptions};
-use bytesbuf::mem::GlobalPool;
 use fetch_hyper::HyperTransportBuilder;
 use fetch_mio::{MioConnector, MioConnectorOptions};
 use fetch_options::{RequestFilter, TransportOptions};
@@ -63,7 +62,7 @@ async fn request(cx: &Context, uri: String, tls: TlsBackend) -> Result<(StatusCo
         cx.clock().clone(),
         MioConnectorOptions::default(),
     );
-    let body_builder = HttpBodyBuilder::new(GlobalPool::new(), cx.clock());
+    let body_builder = HttpBodyBuilder::new(cx.clock());
     let mut options = TransportOptions::default();
     options.request_filter = RequestFilter::HttpAndHttps;
     // This outer timeout budgets the whole local request. The transport keeps

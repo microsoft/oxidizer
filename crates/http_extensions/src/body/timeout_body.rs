@@ -80,7 +80,7 @@ mod tests {
     use std::task::{Context, Poll};
     use std::time::Duration;
 
-    use bytesbuf::BytesView;
+    use bytesbuf::{BytesBuf, BytesView};
     use futures::executor::block_on;
     use http_body::{Body, Frame};
     use tick::ClockControl;
@@ -106,10 +106,10 @@ mod tests {
     #[test]
     fn stream_body_returns_data_before_timeout() {
         let clock = ClockControl::new().to_clock();
-        let builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock);
+        let builder = HttpBodyBuilder::new(&clock);
         // The stream yields data before the long timeout.
         // exercising the TimeoutBody happy path via stream with timeout options.
-        let chunks: Vec<Result<BytesView>> = vec![Ok(BytesView::copied_from_slice(b"streamed data", &builder))];
+        let chunks: Vec<Result<BytesView>> = vec![Ok(BytesBuf::from_slice(b"streamed data").into_view())];
         let options = HttpBodyOptions::default().timeout(Duration::from_secs(30));
         let body = builder.with_options(options).stream(futures::stream::iter(chunks));
         let bytes = block_on(body.into_bytes()).unwrap();
@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn stream_body_times_out_when_pending() {
         let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-        let builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock);
+        let builder = HttpBodyBuilder::new(&clock);
         // A body that never yields data.
         let options = HttpBodyOptions::default().timeout(Duration::from_millis(100));
         let body = builder.with_options(options).body(PendingBody);
@@ -133,8 +133,7 @@ mod tests {
     #[test]
     fn body_timeout_chains_with_buffer_limit() {
         let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-        let builder =
-            HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock).with_options(HttpBodyOptions::default().buffer_limit(1024));
+        let builder = HttpBodyBuilder::new(&clock).with_options(HttpBodyOptions::default().buffer_limit(1024));
         assert_eq!(builder.options, HttpBodyOptions::default().buffer_limit(1024));
 
         let options = HttpBodyOptions::default().timeout(Duration::from_secs(30));
@@ -156,11 +155,11 @@ mod tests {
     #[test]
     fn size_hint_delegates_through_timeout_body() {
         let clock = ClockControl::new().to_clock();
-        let builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock);
+        let builder = HttpBodyBuilder::new(&clock);
         // A full body has an exact size hint. TimeoutBody keeps this hint.
         let options = HttpBodyOptions::default().timeout(Duration::from_secs(30));
         let builder = builder.with_options(options);
-        let body = builder.body(http_body_util::Full::new(BytesView::copied_from_slice(b"hello", &builder)));
+        let body = builder.body(http_body_util::Full::new(BytesBuf::from_slice(b"hello").into_view()));
         let hint = body.size_hint();
         assert_eq!(hint.lower(), 5);
         assert_eq!(hint.upper(), Some(5));
@@ -169,7 +168,7 @@ mod tests {
     #[test]
     fn is_end_stream_true_when_inner_is_empty() {
         let clock = ClockControl::new().to_clock();
-        let builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock);
+        let builder = HttpBodyBuilder::new(&clock);
         let options = HttpBodyOptions::default().timeout(Duration::from_secs(1));
         let body = builder.with_options(options).body(http_body_util::Empty::new());
         assert!(body.is_end_stream());
@@ -178,20 +177,20 @@ mod tests {
     #[test]
     fn is_end_stream_false_when_inner_has_data() {
         let clock = ClockControl::new().to_clock();
-        let builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock);
+        let builder = HttpBodyBuilder::new(&clock);
         let options = HttpBodyOptions::default().timeout(Duration::from_secs(1));
         let builder = builder.with_options(options);
-        let body = builder.body(http_body_util::Full::new(BytesView::copied_from_slice(b"data", &builder)));
+        let body = builder.body(http_body_util::Full::new(BytesBuf::from_slice(b"data").into_view()));
         assert!(!body.is_end_stream());
     }
 
     #[test]
     fn poll_frame_returns_data_through_timeout_body() {
         let clock = ClockControl::new().to_clock();
-        let builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock);
+        let builder = HttpBodyBuilder::new(&clock);
         let options = HttpBodyOptions::default().timeout(Duration::from_secs(30));
         let builder = builder.with_options(options);
-        let body = builder.body(http_body_util::Full::new(BytesView::copied_from_slice(b"payload", &builder)));
+        let body = builder.body(http_body_util::Full::new(BytesBuf::from_slice(b"payload").into_view()));
         let bytes = block_on(body.into_bytes()).unwrap();
         assert_eq!(bytes, b"payload");
     }
@@ -199,7 +198,7 @@ mod tests {
     #[test]
     fn poll_frame_times_out_when_pending_with_short_timeout() {
         let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-        let builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock);
+        let builder = HttpBodyBuilder::new(&clock);
         // A body that never yields data with a very short timeout.
         let options = HttpBodyOptions::default().timeout(Duration::from_millis(1));
         let body = builder.with_options(options).body(PendingBody);
@@ -215,11 +214,11 @@ mod tests {
     fn poll_frame_returns_data_even_when_clock_advanced_past_timeout() {
         let control = ClockControl::new();
         let clock = control.to_clock();
-        let builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock);
+        let builder = HttpBodyBuilder::new(&clock);
         // Use a body that has data immediately available (Full is always ready).
         let options = HttpBodyOptions::default().timeout(Duration::from_millis(1));
         let builder = builder.with_options(options);
-        let body = builder.body(http_body_util::Full::new(BytesView::copied_from_slice(b"ready data", &builder)));
+        let body = builder.body(http_body_util::Full::new(BytesBuf::from_slice(b"ready data").into_view()));
 
         // Advance the clock past the timeout before polling.
         control.advance(Duration::from_mins(1));

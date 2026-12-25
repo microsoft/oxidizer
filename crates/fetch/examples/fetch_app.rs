@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+use bytesbuf::alloc::BufferAllocator;
 use fetch::HttpClient;
 use fetch::tls::TlsOptions;
 use observed::Sink;
@@ -21,7 +21,7 @@ mod utils;
 #[fundle::bundle]
 struct App {
     clock: Clock,
-    memory: OpaqueMemory,
+    allocator: BufferAllocator,
     sink: Sink,
     client: HttpClient,
 }
@@ -42,7 +42,7 @@ async fn main() -> Result<(), ohno::AppError> {
     // Use fundle to construct App.
     let app = App::builder()
         .clock(|_| Clock::new_tokio())
-        .memory(|_| OpaqueMemory::new(GlobalPool::new()))
+        .allocator(|_| BufferAllocator::global())
         // The sink prints the request events and the connection events.
         .sink(|_| utils::print_sink())
         .client(|x| {

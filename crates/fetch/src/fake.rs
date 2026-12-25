@@ -8,10 +8,9 @@
 //!
 //! This module re-exports [`FakeHandler`] for canned responses.
 
-use bytesbuf::mem::{MemoryShared, OpaqueMemory};
+use bytesbuf::alloc::BufferAllocator;
 #[doc(no_inline)]
 pub use http_extensions::FakeHandler;
-use http_extensions::HttpBodyBuilder;
 use observed::Sink;
 use thread_aware::ThreadAware;
 use tick::{Clock, ClockControl};
@@ -28,8 +27,9 @@ use crate::{HttpClient, HttpClientBuilder};
 pub struct FakeDeps {
     /// Clock for testing time-based operations.
     pub clock: Clock,
-    /// Memory provider for fake HTTP body allocations.
-    pub memory: OpaqueMemory,
+    /// Allocator for fake HTTP body allocations.
+    #[thread_aware(skip)]
+    pub allocator: BufferAllocator,
     /// Sink for `observed` telemetry.
     pub sink: Sink,
 }
@@ -49,18 +49,18 @@ impl From<&Clock> for FakeDeps {
 impl FakeDeps {
     /// Creates fake-client dependencies with application-owned test resources.
     #[must_use]
-    pub fn new(clock: &Clock, memory: impl MemoryShared, sink: Sink) -> Self {
+    pub fn new(clock: &Clock, allocator: impl Into<BufferAllocator>, sink: Sink) -> Self {
         Self {
             clock: clock.clone(),
-            memory: OpaqueMemory::new(memory),
+            allocator: allocator.into(),
             sink,
         }
     }
 
-    /// Creates demo fake-client dependencies with the shared test memory provider.
+    /// Creates demo fake-client dependencies with the default global allocator.
     #[must_use]
     pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
-        Self::new(clock, HttpBodyBuilder::new_fake(), sink)
+        Self::new(clock, BufferAllocator::global(), sink)
     }
 }
 
@@ -104,7 +104,7 @@ impl HttpClient {
             Isolation::Shared,
             CustomDeps {
                 clock: deps.clock,
-                memory: deps.memory,
+                allocator: deps.allocator,
                 sink: deps.sink,
                 extras: handler,
             },

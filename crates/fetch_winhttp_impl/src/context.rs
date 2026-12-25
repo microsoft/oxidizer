@@ -127,10 +127,6 @@ const _: () = {
 };
 
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "boxing is unacceptable on hot paths, so buffers require inline storage"
-)]
 /// Keeps asynchronous I/O storage alive until WinHTTP releases it.
 ///
 /// Read and write calls lend raw pointers into these buffers to WinHTTP. Moving
@@ -171,10 +167,6 @@ impl OperationBuffer {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "boxing is unacceptable on hot paths, so buffers require inline storage"
-)]
 /// Retains an I/O buffer when a completion cannot return it directly.
 ///
 /// Successful reads and writes return their buffer in the corresponding result
@@ -733,7 +725,7 @@ unsafe impl Sync for RequestContext {}
 mod tests {
     use std::panic::{RefUnwindSafe, UnwindSafe};
 
-    use bytesbuf::{BytesBuf, BytesView};
+    use bytesbuf::BytesBuf;
     use static_assertions::{assert_impl_all, assert_not_impl_any};
     use windows::Win32::Networking::WinHttp::{
         WINHTTP_ASYNC_RESULT, WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER,
@@ -973,9 +965,8 @@ mod tests {
         // slot torn down while still armed owns the only completion sender and
         // the only reference to the buffer lent to WinHTTP, and must release
         // both exactly once, which Miri verifies.
-        let pool = crate::testing::MEMORY.clone();
         let slot = Box::pin(CallbackOperationSlot::new());
-        let buffer = OperationBuffer::write(BytesView::copied_from_slice(b"lent", &pool), 4);
+        let buffer = OperationBuffer::write(BytesBuf::from_slice(b"lent").into_view(), 4);
 
         // SAFETY: arm requires an idle slot whose previous event, if any,
         // reached its terminal state, the exclusive borrow that keeps a second
@@ -997,11 +988,9 @@ mod tests {
         // was lent, so the error completion has to keep that buffer alive until
         // the caller drops the result. Only the operation that lent nothing may
         // carry nothing.
-        let pool = crate::testing::MEMORY.clone();
-
         assert!(OperationBuffer::none().into_completion().is_none());
 
-        let write = OperationBuffer::write(BytesView::copied_from_slice(b"lent", &pool), 4);
+        let write = OperationBuffer::write(BytesBuf::from_slice(b"lent").into_view(), 4);
         assert!(matches!(write.into_completion(), Some(CompletionBuffer::Write { .. })));
 
         let read = OperationBuffer::read(BytesBuf::new(), 0x1000, 64);

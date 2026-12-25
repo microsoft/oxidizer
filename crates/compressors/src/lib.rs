@@ -36,10 +36,9 @@
 //! ```
 //! # #[cfg(feature = "gzip")]
 //! # {
-//! use bytesbuf::mem::GlobalPool;
 //! use compressors::{Resources, gzip};
 //!
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::new();
 //! let compressed = gzip::compress(b"hello", &resources)?;
 //!
 //! assert_eq!(
@@ -62,19 +61,15 @@
 //! # {
 //! use std::io::Error as IoError;
 //!
-//! use bytesbuf::BytesView;
-//! use bytesbuf::mem::GlobalPool;
+//! use bytesbuf::{BytesBuf, BytesView};
 //! use compressors::{CompressionStream, Resources, gzip};
 //! use futures::{TryStreamExt, stream};
 //!
 //! # futures::executor::block_on(async {
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::new();
 //! let body = stream::iter(vec![
-//!     Ok::<_, IoError>(BytesView::copied_from_slice(b"a body ", resources.memory())),
-//!     Ok(BytesView::copied_from_slice(
-//!         b"in pieces",
-//!         resources.memory(),
-//!     )),
+//!     Ok::<_, IoError>(BytesBuf::from_slice(b"a body ").into_view()),
+//!     Ok(BytesBuf::from_slice(b"in pieces").into_view()),
 //! ]);
 //!
 //! let mut compressed = CompressionStream::compress(body, gzip::Compressor::new(&resources));
@@ -109,13 +104,12 @@
 //! ```
 //! # #[cfg(feature = "gzip")]
 //! # {
-//! use bytesbuf::mem::GlobalPool;
 //! use compressors::Resources;
 //! use compressors::format::{self, Format};
 //!
 //! let format = Format::from_content_encoding("gzip").expect("this build supports gzip");
 //!
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::new();
 //! let compressed = format::compress(format, b"runtime selected", &resources)?;
 //!
 //! assert_eq!(
@@ -139,11 +133,10 @@
 //! ```
 //! # #[cfg(feature = "gzip")]
 //! # {
-//! use bytesbuf::mem::GlobalPool;
 //! use compressors::{Level, Resources, gzip};
 //!
 //! // Keep one value for the application.
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::new();
 //!
 //! // Build one compressor for each request. Dropping it recycles its engine.
 //! let compressor = gzip::Compressor::builder()
@@ -276,13 +269,12 @@ use crate::core::{Compress, Compression, Decompress, process};
 /// ```
 /// # #[cfg(feature = "gzip")]
 /// # {
-/// use bytesbuf::BytesView;
-/// use bytesbuf::mem::GlobalPool;
+/// use bytesbuf::{BytesBuf, BytesView};
 /// use compressors::format::Format;
 /// use compressors::{CompressorBuilder, Resources, gzip};
 ///
-/// let resources = Resources::new(GlobalPool::new());
-/// let input = BytesView::copied_from_slice(b"either way", resources.memory());
+/// let resources = Resources::new();
+/// let input = BytesBuf::from_slice(b"either way").into_view();
 ///
 /// // A compressor built by hand, or one for a format chosen at runtime.
 /// let by_hand = compressors::compress(input.clone(), gzip::Compressor::new(&resources))?;

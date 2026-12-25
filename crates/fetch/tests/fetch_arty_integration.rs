@@ -16,35 +16,38 @@ testing_aids::init_tracing!();
 
 mod arty_loopback;
 
+use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::fmt::Debug;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::panic::{RefUnwindSafe, UnwindSafe};
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use arty::task::Context;
 use arty_loopback::{LoopbackWorker, MAX_REQUEST_HEADER_BYTES};
-use bytesbuf::mem::{CallbackMemory, GlobalPool, Memory as _, OpaqueMemory};
+use bytesbuf::BytesBuf;
+use bytesbuf::alloc::BufferAllocator;
 use fetch::arty::ArtyDeps;
 use fetch::tls::TlsOptions;
-use fetch::{HttpClient, StatusCode, Version};
+use fetch::{HttpBodyBuilder, HttpClient, StatusCode, Version};
 use observed::Sink;
 use observed_testing::{CapturedEvent, TEST_ID, test_emitter};
 use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
-use thread_aware::{ThreadAware, unaware};
+use thread_aware::ThreadAware;
 
 assert_impl_all!(ArtyDeps: Clone, Debug, ThreadAware, Send, Sync, Unpin);
-// The caller-supplied memory provider and Arty runtime context determine unwind safety.
+// The caller-supplied allocator and Arty runtime context determine unwind safety.
 assert_not_impl_any!(ArtyDeps: Copy, UnwindSafe, RefUnwindSafe);
 
 #[cfg_attr(miri, ignore = "pure safe ArtyDeps Debug formatting is covered natively")]
 #[arty::test]
 async fn arty_deps_debug_formats_nonempty_output(context: Context) {
-    let deps = ArtyDeps::from_context(&context, GlobalPool::new(), Sink::noop());
+    let deps = ArtyDeps::from_context(&context, Sink::noop());
     let debug = format!("{deps:?}");
     assert!(!debug.is_empty());
 }
@@ -52,7 +55,7 @@ async fn arty_deps_debug_formats_nonempty_output(context: Context) {
 #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and Mio I/O setup")]
 #[arty::test]
 async fn public_constructors_build_clients(context: Context) {
-    let deps = ArtyDeps::from_context(&context, GlobalPool::new(), Sink::noop());
+    let deps = ArtyDeps::from_context(&context, Sink::noop());
     let _builder = HttpClient::builder_arty(deps.clone());
     let _client = HttpClient::new_arty(deps);
     let _client_from_context = HttpClient::new_arty(&context);
@@ -60,19 +63,33 @@ async fn public_constructors_build_clients(context: Context) {
 
 #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and Mio I/O setup")]
 #[arty::test]
-async fn explicit_dependencies_preserve_caller_selected_memory(context: Context) {
-    let reservations = Arc::new(Mutex::new(Vec::new()));
-    let memory = CallbackMemory::new(unaware(Arc::clone(&reservations)), |reservations, min_bytes| {
-        reservations.lock().unwrap().push(min_bytes);
-        GlobalPool::new().reserve(min_bytes)
-    });
-    let deps = ArtyDeps::from_context(&context, OpaqueMemory::new(memory), Sink::noop());
+async fn explicit_dependencies_preserve_caller_selected_allocator(context: Context) {
+    #[derive(Clone, Debug)]
+    struct CountingAlloc(Arc<Mutex<Vec<usize>>>);
+
+    // SAFETY: delegates directly to Global.
+    unsafe impl Allocator for CountingAlloc {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            self.0.lock().unwrap().push(layout.size());
+            Global.allocate(layout)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            // SAFETY: forwarded to Global with identical ptr/layout.
+            unsafe { Global.deallocate(ptr, layout) }
+        }
+    }
+
+    let allocations = Arc::new(Mutex::new(Vec::new()));
+    let alloc = BufferAllocator::new(CountingAlloc(Arc::clone(&allocations)));
+    let deps = ArtyDeps::from_context_in(&context, alloc, Sink::noop());
     _ = deps.scheduler();
     _ = deps.io();
     let client = HttpClient::new_arty(deps);
 
-    assert!(client.reserve(17).capacity() >= 17);
-    assert_eq!(*reservations.lock().unwrap(), [17]);
+    let builder: &HttpBodyBuilder = client.as_ref();
+    assert!(BytesBuf::with_capacity_in(17, builder.allocator().clone()).capacity() >= 17);
+    assert_eq!(allocations.lock().unwrap().len(), 1);
 }
 
 #[cfg_attr(miri, ignore = "native tests cover OS sockets, Mio I/O, and platform TLS initialization")]
@@ -83,7 +100,7 @@ async fn arty_transport_sends_request_and_emits_client_telemetry(context: Contex
         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
     );
     let (sink, processor) = test_emitter(TEST_ID);
-    let client = HttpClient::builder_arty(ArtyDeps::from_context(&context, GlobalPool::new(), sink))
+    let client = HttpClient::builder_arty(ArtyDeps::from_context(&context, sink))
         .name("books_client")
         .insecure_allow_http()
         // The scripted loopback peer implements HTTP/1.1 only.
@@ -154,7 +171,7 @@ async fn relocated_arty_client_initializes_destination_worker_io(context: Contex
         b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nRELOCATED",
     );
     let (sink, processor) = test_emitter(TEST_ID);
-    let client = HttpClient::builder_arty(ArtyDeps::from_context(&context, GlobalPool::new(), sink))
+    let client = HttpClient::builder_arty(ArtyDeps::from_context(&context, sink))
         .insecure_allow_http()
         .supported_http_versions(&[Version::HTTP_11])
         .build();

@@ -19,7 +19,7 @@ use anyspawn::Spawner;
 use arty::io::Io;
 use arty::task::{Context, Scheduler};
 use arty_mio::{MioContext, MioOptions};
-use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+use bytesbuf::alloc::BufferAllocator;
 use fetch_hyper::HyperTransportBuilder;
 use fetch_mio::{MioConnector, MioConnectorOptions};
 use layered::Service;
@@ -33,17 +33,17 @@ use crate::{HttpClient, HttpClientBuilder, HttpError, HttpRequest, HttpResponse,
 
 /// Supplies application resources to an Arty [`HttpClient`].
 ///
-/// Production services should create these dependencies with [`ArtyDeps::from_context`] and pass
-/// them to [`HttpClient::builder_arty`]. This keeps the memory provider and telemetry sink under
-/// application control.
+/// Production services should create these dependencies with [`ArtyDeps::from_context`] or
+/// [`ArtyDeps::from_context_in`] and pass them to [`HttpClient::builder_arty`]. This keeps the
+/// allocator and telemetry sink under application control.
 ///
-/// The clock, worker services, and memory provider follow
+/// The clock and worker services follow
 /// [`ThreadAware`](https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html)
 /// relocation. The task context keeps the scheduler and I/O handle as one worker-bound unit. An
 /// ordinary clone keeps the same Arty worker association.
 ///
-/// Converting directly from `&Context` is a convenience path for examples and demos. It creates an
-/// instance-local `GlobalPool` and uses the no-op `Sink::noop()` telemetry sink for this client's
+/// Converting directly from `&Context` is a convenience path for examples and demos. It uses
+/// [`BufferAllocator::global()`] and the no-op `Sink::noop()` telemetry sink for this client's
 /// Fetch and Hyper telemetry.
 ///
 /// If this conversion initializes Mio first, its no-op sink also becomes the Mio driver's sink for
@@ -55,7 +55,8 @@ pub struct ArtyDeps {
     /// Relocates the scheduler and I/O service together to the same runtime worker.
     context: Context,
     /// Allocates request and response bodies.
-    pub memory: OpaqueMemory,
+    #[thread_aware(skip)]
+    pub allocator: BufferAllocator,
     /// Receives this client's Fetch and Hyper telemetry.
     ///
     /// The sink is also offered to the Mio driver if this client performs its first successful
@@ -75,32 +76,52 @@ impl fmt::Debug for ArtyDeps {
 }
 
 impl ArtyDeps {
-    /// Creates Arty client dependencies with application-owned resources.
+    /// Creates Arty client dependencies with application-owned resources using the global allocator.
     ///
-    /// The method takes the runtime services from `context` and keeps the supplied `memory` and
+    /// The method takes the runtime services from `context` and keeps the supplied `sink`. Use
+    /// [`from_context_in`](Self::from_context_in) to supply a custom [`BufferAllocator`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fetch::arty::ArtyDeps;
+    /// use observed::Sink;
+    ///
+    /// fn application_deps(context: &arty::task::Context, sink: Sink) -> ArtyDeps {
+    ///     ArtyDeps::from_context(context, sink)
+    /// }
+    /// ```
+    #[must_use]
+    pub fn from_context(context: &Context, sink: Sink) -> Self {
+        Self::from_context_in(context, BufferAllocator::global(), sink)
+    }
+
+    /// Creates Arty client dependencies with an application-owned allocator and telemetry sink.
+    ///
+    /// The method takes the runtime services from `context` and keeps the supplied `allocator` and
     /// `sink`. Use these dependencies with [`HttpClient::builder_arty`].
     ///
     /// # Examples
     ///
     /// ```
-    /// use bytesbuf::mem::OpaqueMemory;
+    /// use bytesbuf::alloc::BufferAllocator;
     /// use fetch::arty::ArtyDeps;
     /// use observed::Sink;
     ///
     /// fn application_deps(
     ///     context: &arty::task::Context,
-    ///     memory: impl Into<OpaqueMemory>,
+    ///     allocator: impl Into<BufferAllocator>,
     ///     sink: Sink,
     /// ) -> ArtyDeps {
-    ///     ArtyDeps::from_context(context, memory, sink)
+    ///     ArtyDeps::from_context_in(context, allocator, sink)
     /// }
     /// ```
     #[must_use]
-    pub fn from_context(context: &Context, memory: impl Into<OpaqueMemory>, sink: Sink) -> Self {
+    pub fn from_context_in(context: &Context, allocator: impl Into<BufferAllocator>, sink: Sink) -> Self {
         Self {
             clock: context.clock().clone(),
             context: context.clone(),
-            memory: memory.into(),
+            allocator: allocator.into(),
             sink,
         }
     }
@@ -122,20 +143,20 @@ impl ArtyDeps {
 
 /// Creates example and demo dependencies from an Arty task context.
 ///
-/// This convenience conversion creates an instance-local `GlobalPool` and selects the no-op
-/// `Sink::noop()` telemetry sink. Production services should use [`ArtyDeps::from_context`] with
-/// application-owned memory and telemetry.
+/// This convenience conversion uses [`BufferAllocator::global()`] and selects the no-op
+/// `Sink::noop()` telemetry sink. Production services should use [`ArtyDeps::from_context`] or
+/// [`ArtyDeps::from_context_in`] with application-owned resources.
 impl From<&Context> for ArtyDeps {
     fn from(context: &Context) -> Self {
-        Self::from_context(context, GlobalPool::new(), Sink::noop())
+        Self::from_context(context, Sink::noop())
     }
 }
 
 impl HttpClient {
     /// Creates a client builder for the Arty runtime.
     ///
-    /// Production services should pass [`ArtyDeps::from_context`] with application-owned memory and
-    /// telemetry. Passing a task
+    /// Production services should pass [`ArtyDeps::from_context`] or [`ArtyDeps::from_context_in`]
+    /// with application-owned resources. Passing a task
     /// [`Context`](https://docs.rs/arty/latest/arty/task/struct.Context.html) directly is a convenience
     /// path for examples and demos.
     ///
@@ -170,17 +191,12 @@ impl HttpClient {
     /// # Examples
     ///
     /// ```
-    /// use bytesbuf::mem::OpaqueMemory;
     /// use fetch::HttpClient;
     /// use fetch::arty::ArtyDeps;
     /// use observed::Sink;
     ///
-    /// fn build_client(
-    ///     context: &arty::task::Context,
-    ///     memory: impl Into<OpaqueMemory>,
-    ///     sink: Sink,
-    /// ) -> HttpClient {
-    ///     let deps = ArtyDeps::from_context(context, memory, sink);
+    /// fn build_client(context: &arty::task::Context, sink: Sink) -> HttpClient {
+    ///     let deps = ArtyDeps::from_context(context, sink);
     ///     HttpClient::builder_arty(deps).build()
     /// }
     /// ```
@@ -188,7 +204,7 @@ impl HttpClient {
         let ArtyDeps {
             clock,
             context,
-            memory,
+            allocator,
             sink,
         } = deps.into();
 
@@ -205,7 +221,7 @@ impl HttpClient {
             Isolation::Isolated,
             CustomDeps {
                 clock,
-                memory,
+                allocator,
                 sink,
                 extras: ArtyExtras { context },
             },
@@ -215,13 +231,14 @@ impl HttpClient {
     /// Creates an Arty client with default transport and pipeline settings.
     ///
     /// This convenience constructor is for examples and demos. A task
-    /// [`Context`](https://docs.rs/arty/latest/arty/task/struct.Context.html) creates an
-    /// instance-local `GlobalPool` and uses the no-op `Sink::noop()` for this client's Fetch and
+    /// [`Context`](https://docs.rs/arty/latest/arty/task/struct.Context.html) uses
+    /// [`BufferAllocator::global()`] and the no-op `Sink::noop()` for this client's Fetch and
     /// Hyper telemetry. If this call initializes Mio, the no-op sink becomes the runtime-wide Mio
     /// driver sink. Existing dependencies keep their supplied resources.
     ///
     /// Production services should use [`HttpClient::builder_arty`] with
-    /// [`ArtyDeps::from_context`] and application-owned dependencies.
+    /// [`ArtyDeps::from_context`] or [`ArtyDeps::from_context_in`] and application-owned
+    /// dependencies.
     ///
     /// See [`HttpClient::builder_arty`] for the worker-ownership requirement and setup failure
     /// behavior.

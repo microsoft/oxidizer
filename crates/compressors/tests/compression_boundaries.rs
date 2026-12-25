@@ -9,20 +9,17 @@ use std::error::Error as _;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::LazyLock;
 
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::format::Format;
 use compressors::{CompressorBuilder, DecompressorBuilder, DecompressorLimits, Error, Resources, TrailingData};
 use recoverable::{Recovery as _, RecoveryInfo};
 
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
-
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(MEMORY.clone()));
+static RESOURCES: LazyLock<Resources> = LazyLock::new(Resources::new);
 
 #[cfg(feature = "deflate")]
 #[test]
 fn raw_decoder_reuse_does_not_add_a_zlib_header_requirement() {
-    let resources = Resources::new(RESOURCES.memory().clone()).with_pool_capacity(1);
+    let resources = Resources::new().with_pool_capacity(1);
     for payload in [b"first".as_slice(), b"SECOND".as_slice(), b"third".as_slice()] {
         let encoded = compressors::format::compress(Format::Deflate, payload, &resources).unwrap();
         let decoded = compressors::format::decompress(Format::Deflate, encoded, &resources).unwrap();
@@ -56,43 +53,6 @@ fn gzip_retains_long_distance_window_history() {
 }
 
 #[test]
-fn relocation_preserves_the_optional_source_coordinate() {
-    use std::sync::{Arc, Mutex};
-
-    use bytesbuf::mem::{CallbackMemory, GlobalPool};
-    use thread_aware::{Relocator, Thread, ThreadAware};
-
-    #[derive(Clone, Debug)]
-    struct RecordsSource {
-        memory: GlobalPool,
-        sources: Arc<Mutex<Vec<bool>>>,
-    }
-
-    impl ThreadAware for RecordsSource {
-        fn relocate(&mut self, source: Option<&Thread>, _destination: &Thread) {
-            self.sources.lock().unwrap().push(source.is_some());
-        }
-    }
-
-    fn reserve(data: &RecordsSource, size: usize) -> bytesbuf::BytesBuf {
-        data.memory.reserve(size)
-    }
-
-    let sources = Arc::new(Mutex::new(Vec::new()));
-    let memory = CallbackMemory::new(
-        RecordsSource {
-            memory: MEMORY.clone(),
-            sources: Arc::clone(&sources),
-        },
-        reserve,
-    );
-    let mut resources = Resources::new(bytesbuf::mem::OpaqueMemory::new(memory));
-    let _ = Relocator::between_threads().source(true).relocate(&mut resources);
-    let _ = Relocator::between_threads().source(false).relocate(&mut resources);
-    assert_eq!(*sources.lock().unwrap(), [true, false]);
-}
-
-#[test]
 fn chunked_roundtrip_truncation_and_trailing_data() {
     let resources = &RESOURCES;
     let payload: Vec<u8> = (0_u16..257).map(|i| u8::try_from(i % 251).unwrap()).collect();
@@ -103,7 +63,7 @@ fn chunked_roundtrip_truncation_and_trailing_data() {
                 .output_chunk_size(chunk)
                 .build_format(format, resources)
                 .unwrap();
-            let compressed = compressors::compress(BytesView::copied_from_slice(&payload, resources.memory()), encoder).unwrap();
+            let compressed = compressors::compress(BytesBuf::from_slice(&payload).into_view(), encoder).unwrap();
             let decoder = DecompressorBuilder::new()
                 .output_chunk_size(chunk)
                 .build_format(format, resources)
@@ -119,7 +79,7 @@ fn chunked_roundtrip_truncation_and_trailing_data() {
                 assert_eq!(error.to_string(), "compressed stream ended before the final block");
             }
 
-            let trailing = BytesView::from_views([compressed.clone(), BytesView::copied_from_slice(b"not a frame", resources.memory())]);
+            let trailing = BytesView::from_views([compressed, BytesBuf::from_slice(b"not a frame").into_view()]);
             let decoder = DecompressorBuilder::new()
                 .multi_stream(false)
                 .build_format(format, resources)
@@ -162,7 +122,7 @@ fn concatenated_members_reset_and_obey_stream_cap() {
     for &format in Format::ALL {
         let first = compressors::format::compress(format, b"first", resources).unwrap();
         let second = compressors::format::compress(format, b"SECOND", resources).unwrap();
-        let both = BytesView::from_views([first.clone(), second.clone()]);
+        let both = BytesView::from_views([first.clone(), second]);
         let decoder = DecompressorBuilder::new()
             .multi_stream(true)
             .output_chunk_size(NonZeroUsize::new(1).unwrap())
@@ -205,20 +165,31 @@ fn explicit_limits_keep_all_overrides() {
 }
 
 #[test]
-fn resources_uses_the_supplied_memory() {
+fn resources_uses_the_supplied_allocator() {
+    use std::alloc::{AllocError, Allocator, Global, Layout};
+    use std::ptr::NonNull;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use bytesbuf::mem::{CallbackMemory, GlobalPool};
-    static RESERVATIONS: AtomicUsize = AtomicUsize::new(0);
-    fn reserve(memory: &GlobalPool, size: usize) -> bytesbuf::BytesBuf {
-        RESERVATIONS.fetch_add(1, Ordering::Relaxed);
-        memory.reserve(size)
+    static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Clone, Debug)]
+    struct StaticCounting;
+    // SAFETY: Delegates directly to `Global`.
+    unsafe impl Allocator for StaticCounting {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
+            Global.allocate(layout)
+        }
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            // SAFETY: Forwarding to `Global`.
+            unsafe { Global.deallocate(ptr, layout) };
+        }
     }
-    let custom_resources = Resources::new(bytesbuf::mem::OpaqueMemory::new(CallbackMemory::new(MEMORY.clone(), reserve)));
-    let before = RESERVATIONS.load(Ordering::Relaxed);
-    let buffer = custom_resources.memory().reserve(17);
+
+    let custom_resources = Resources::new_in(StaticCounting);
+    let before = ALLOCS.load(Ordering::Relaxed);
+    let buffer = bytesbuf::BytesBuf::with_capacity_in(17, custom_resources.allocator().clone());
     assert!(buffer.remaining_capacity() >= 17);
-    assert_eq!(RESERVATIONS.load(Ordering::Relaxed), before + 1);
+    assert_eq!(ALLOCS.load(Ordering::Relaxed), before + 1);
 }
 
 #[test]
@@ -262,7 +233,7 @@ fn stream_source_failure_is_fused() {
     futures::executor::block_on(async {
         let source = stream::iter([
             Err::<BytesView, _>(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
-            Ok(BytesView::copied_from_slice(b"must not be read", RESOURCES.memory())),
+            Ok(BytesBuf::from_slice(b"must not be read").into_view()),
         ]);
         let mut stream = compressors::CompressionStream::compress(source, compressors::gzip::Compressor::new(&RESOURCES));
         let mut failure = None;

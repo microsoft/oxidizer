@@ -39,7 +39,7 @@ no-run = ["blob_list"]
 async-trait = { workspace = true }
 azure_core = { workspace = true }
 # internal
-bytesbuf = { workspace = true, features = ["bytes-compat", "std"] }
+bytesbuf = { workspace = true, features = ["bytes", "std"] }
 fetch = { workspace = true }
 futures = { workspace = true, features = ["std"] }
 http = { workspace = true }

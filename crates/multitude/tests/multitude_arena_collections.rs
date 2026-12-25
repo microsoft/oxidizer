@@ -944,8 +944,6 @@ fn dst_metadata_layouts_and_lifetimes() {
 #[cfg(feature = "bytesbuf")]
 #[test]
 fn bytesbuf_reservation_and_shared_lifetime() {
-    use bytesbuf::mem::Memory;
-
     let tracker = common::SendTrackingAllocator::new();
     let arena = Arena::new_in(tracker.clone());
     let mut empty = arena.reserve(0);

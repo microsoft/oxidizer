@@ -525,8 +525,8 @@ including a custom DST with a trait-object tail.
 |`zerocopy`|Provides [`ZerocopyView`][__link116] for safe zero-initialized allocation of types implementing [`zerocopy::FromZeros`][__link117]. Access via [`Arena::zerocopy()`][__link118].|
 |`bytemuck`|Provides [`BytemuckView`][__link119] for safe zero-initialized allocation of types implementing [`bytemuck::Zeroable`][__link120]. Access via [`Arena::bytemuck()`][__link121].|
 |`bytes`|Adds [`From`][__link122] conversions from [`Arc<[u8]>`][__link123] and [`Arc<str>`][__link124] into [`bytes::Bytes`][__link125], enabling zero-copy integration with the Tokio / Hyper async ecosystem.|
-|`bytesbuf`|Implements [`bytesbuf::mem::Memory`][__link126] directly on [`Arena`][__link127], so that [`BytesBuf`][__link128] buffers can be backed by arena chunks. Implies `std`.|
-|`hashbrown`|Lets [`Arena`][__link129] back [`hashbrown`][__link130] collections via [`Arena::alloc_hash_map`][__link131], [`Arena::alloc_hash_map_with_capacity`][__link132], [`Arena::alloc_set`][__link133], and [`Arena::alloc_set_with_capacity`][__link134].|
+|`bytesbuf`|Adds [`Arena::reserve`][__link126] so that [`BytesBuf`][__link127] buffers can be backed by arena chunks. Implies `std`.|
+|`hashbrown`|Lets [`Arena`][__link128] back [`hashbrown`][__link129] collections via [`Arena::alloc_hash_map`][__link130], [`Arena::alloc_hash_map_with_capacity`][__link131], [`Arena::alloc_set`][__link132], and [`Arena::alloc_set_with_capacity`][__link133].|
 
 
 <hr/>
@@ -534,7 +534,7 @@ including a custom DST with a trait-object tail.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/multitude">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb3f6d9_rhLP8b0RmD6DQGHGgblP9P2T68U-QbNtnZnwYWezthZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4xgmhieXRlc2J1ZmYwLjE2LjKCaW11bHRpdHVkZWYwLjE2LjKCZXNlcmRlZzEuMC4yMjiCaHplcm9jb3B5ZjAuOC42Mw
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb-WVfzAmssGQbvUL398EWogsbM7MONpqORe4bKT4kpulMvq9hZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4xgmhieXRlc2J1ZmYwLjE2LjKCaW11bHRpdHVkZWYwLjE2LjKCZXNlcmRlZzEuMC4yMjiCaHplcm9jb3B5ZjAuOC42Mw
  [__link0]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
  [__link1]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
  [__link10]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::String
@@ -566,16 +566,15 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link123]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
  [__link124]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
  [__link125]: https://docs.rs/bytes/1.12.1/bytes/?search=Bytes
- [__link126]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=mem::Memory
- [__link127]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
- [__link128]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=BytesBuf
- [__link129]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
+ [__link126]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::reserve
+ [__link127]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=BytesBuf
+ [__link128]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
+ [__link129]: https://crates.io/crates/hashbrown
  [__link13]: https://docs.rs/multitude/0.16.2/multitude/?search=vec::LocalVec
- [__link130]: https://crates.io/crates/hashbrown
- [__link131]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_hash_map
- [__link132]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_hash_map_with_capacity
- [__link133]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_set
- [__link134]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_set_with_capacity
+ [__link130]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_hash_map
+ [__link131]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_hash_map_with_capacity
+ [__link132]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_set
+ [__link133]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_set_with_capacity
  [__link14]: https://docs.rs/multitude/0.16.2/multitude/?search=Cow
  [__link15]: https://docs.rs/multitude/0.16.2/multitude/?search=LocalCow
  [__link16]: https://docs.rs/multitude/0.16.2/multitude/vec/index.html

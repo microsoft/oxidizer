@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-use bytesbuf::mem::OpaqueMemory;
+use bytesbuf::alloc::BufferAllocator;
 use fetch::options::TransportOptions;
 use fetch::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, RecoveryInfo};
 use layered::Service;
@@ -42,7 +42,7 @@ impl WinHttpTransport {
                 session: Arc::new(session),
                 body_builder: inputs.body_builder,
                 clock: inputs.clock,
-                memory: inputs.memory,
+                allocator: inputs.allocator,
                 contexts: Mutex::new(plurality::Pool::new()),
                 options: inputs.options,
                 tls: inputs.tls,
@@ -71,7 +71,7 @@ impl Service<HttpRequest> for WinHttpTransport {
                 Arc::clone(&ready.session),
                 &ready.body_builder,
                 &ready.clock,
-                ready.memory.clone(),
+                ready.allocator.clone(),
                 &ready.contexts,
                 &ready.options,
                 &ready.tls,
@@ -129,7 +129,7 @@ struct ReadyTransport {
     session: Arc<WinHttpSession>,
     body_builder: HttpBodyBuilder,
     clock: Clock,
-    memory: OpaqueMemory,
+    allocator: BufferAllocator,
     contexts: ContextPool,
     options: TransportOptions,
     tls: WinHttpTlsConfig,
@@ -154,7 +154,7 @@ struct FailedTransport {
 pub(crate) struct TransportInputs {
     pub(crate) body_builder: HttpBodyBuilder,
     pub(crate) clock: Clock,
-    pub(crate) memory: OpaqueMemory,
+    pub(crate) allocator: BufferAllocator,
     pub(crate) sink: Sink,
     pub(crate) runtime: Cow<'static, str>,
     pub(crate) transport: Cow<'static, str>,
@@ -173,8 +173,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use bytesbuf::BytesView;
-    use bytesbuf::mem::OpaqueMemory;
+    use bytesbuf::alloc::BufferAllocator;
+    use bytesbuf::{BytesBuf, BytesView};
     use fetch::options::TransportOptions;
     use fetch::{HttpBodyBuilder, HttpError, HttpRequest, HttpRequestBuilder, Recovery, RecoveryInfo};
     use layered::Service;
@@ -338,7 +338,7 @@ mod tests {
         let closes = Arc::new(AtomicUsize::new(0));
         let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Body, 0);
         let transport = WinHttpTransport::new(inputs(sink), BindingsFacade::mock(Arc::new(bindings)));
-        let body_builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock());
+        let body_builder = HttpBodyBuilder::new(&clock());
         let body_error = HttpError::unavailable("upload stream failed").with_request(request("https://unrelated.example/attached-by-body"));
         let body = body_builder.stream(futures::stream::iter([Err::<BytesView, _>(body_error)]));
         let mut input = http::Request::builder()
@@ -375,9 +375,8 @@ mod tests {
         let closes = Arc::new(AtomicUsize::new(0));
         let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Send, 0);
         let transport = WinHttpTransport::new(inputs(sink), BindingsFacade::mock(Arc::new(bindings)));
-        let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
-        let body_builder = HttpBodyBuilder::new(memory.clone(), &clock());
-        let body = body_builder.stream(futures::stream::iter([Ok(BytesView::copied_from_slice(b"streaming", &memory))]));
+        let body_builder = HttpBodyBuilder::new(&clock());
+        let body = body_builder.stream(futures::stream::iter([Ok(BytesBuf::from_slice(b"streaming").into_view())]));
         let mut input = http::Request::builder()
             .method(http::Method::POST)
             .uri("https://example.com/upload")
@@ -421,7 +420,7 @@ mod tests {
         let closes = Arc::new(AtomicUsize::new(0));
         let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Write, 10);
         let transport = WinHttpTransport::new(inputs(sink), BindingsFacade::mock(Arc::new(bindings)));
-        let body_builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock());
+        let body_builder = HttpBodyBuilder::new(&clock());
         let mut input = http::Request::builder()
             .method(http::Method::POST)
             .uri("https://example.com/upload")
@@ -580,11 +579,10 @@ mod tests {
     }
 
     fn inputs_with_clock(sink: Sink, clock: Clock) -> TransportInputs {
-        let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
         TransportInputs {
-            body_builder: HttpBodyBuilder::new(memory.clone(), &clock),
+            body_builder: HttpBodyBuilder::new(&clock),
             clock,
-            memory,
+            allocator: BufferAllocator::global(),
             sink,
             runtime: "my-runtime".into(),
             transport: "my-transport".into(),
@@ -596,7 +594,7 @@ mod tests {
     }
 
     fn request(uri: &str) -> HttpRequest {
-        let body_builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock());
+        let body_builder = HttpBodyBuilder::new(&clock());
         HttpRequestBuilder::new(&body_builder).get(uri).build().unwrap()
     }
 

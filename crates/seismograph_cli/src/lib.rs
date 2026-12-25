@@ -91,7 +91,6 @@ enum Command {
 ///
 /// The first argument names the executable. Commands use the filesystem.
 /// Interactive commands also use the host terminal.
-#[must_use]
 pub fn execute(args: Vec<OsString>) -> ExitCode {
     let program = program_name(&args).to_owned();
     let cli = match Cli::try_parse_from(args) {

@@ -9,18 +9,18 @@
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::LazyLock;
 
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::BytesBuf;
 #[cfg(any(feature = "brotli", feature = "deflate", feature = "gzip", feature = "zlib", feature = "zstd"))]
 use compressors::DecompressorLimits;
 use compressors::format::Format;
 use compressors::{Level, Resources};
 
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
+static RESOURCES: LazyLock<Resources> = LazyLock::new(Resources::new);
 
 #[cfg(all(feature = "deflate", not(feature = "zlib")))]
 #[test]
 fn raw_deflate_pool_restores_raw_headers_without_the_zlib_feature() {
-    let resources = Resources::new(RESOURCES.memory().clone()).with_pool_capacity(1);
+    let resources = Resources::new().with_pool_capacity(1);
     let plain = b"raw deflate must retain its framing when a pooled decompressor is reset";
     let compressed = compressors::format::compress(Format::Deflate, plain.as_slice(), &resources).unwrap();
     for _ in 0..3 {
@@ -96,20 +96,19 @@ fn decompressor_limit_fallbacks_fill_an_unset_output_bound() {
 }
 
 #[test]
-fn resources_expose_usable_memory() {
+fn resources_expose_usable_allocator() {
     let resources = &RESOURCES;
     assert!(
-        resources.memory().reserve(16).remaining_capacity() >= 16,
-        "the memory provider must be reachable"
+        BytesBuf::with_capacity_in(16, resources.allocator().clone()).remaining_capacity() >= 16,
+        "the allocator must be reachable"
     );
     assert!(format!("{resources:?}").contains("Resources"));
 }
 
 #[test]
-fn resources_require_an_application_provider() {
-    let memory = GlobalPool::new();
-    let resources = Resources::new(memory);
-    assert!(resources.memory().reserve(16).remaining_capacity() >= 16);
+fn resources_accept_custom_allocator() {
+    let resources = Resources::new_in(std::alloc::Global);
+    assert!(BytesBuf::with_capacity_in(16, resources.allocator().clone()).remaining_capacity() >= 16);
 }
 
 #[test]

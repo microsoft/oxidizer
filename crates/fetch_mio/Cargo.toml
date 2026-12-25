@@ -68,7 +68,6 @@ libc = { workspace = true }
 anyspawn = { path = "../anyspawn", features = ["arty"] }
 arty = { path = "../arty", features = ["macros", "rt", "test-util"] }
 arty_io_core = { path = "../arty_io_core" }
-bytesbuf = { path = "../bytesbuf", features = ["std"] }
 criterion = { workspace = true }
 fetch_hyper = { path = "../fetch_hyper", features = ["native-tls", "rustls"] }
 fetch_options = { path = "../fetch_options" }

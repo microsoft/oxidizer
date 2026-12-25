@@ -22,10 +22,8 @@
 
 use std::hint::black_box;
 use std::num::NonZeroUsize;
-use std::sync::LazyLock;
 
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::brotli::{self, WindowSize};
 use compressors::format::Format;
 use compressors::{CompressorBuilder, DecompressorBuilder, Level, Resources};
@@ -33,8 +31,6 @@ use criterion::{BenchmarkId, Criterion, Throughput};
 
 /// Sizes chosen to bracket real traffic: a small API response, a page, and a large document.
 const SIZES: [usize; 3] = [1024, 64 * 1024, 1024 * 1024];
-
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 /// Builds a payload that compresses like real data rather than like a repeated string.
 ///
@@ -103,13 +99,13 @@ fn zstd_native_level(level: Level) -> i32 {
     native
 }
 
-fn view(bytes: &[u8], memory: &GlobalPool) -> BytesView {
-    BytesView::copied_from_slice(bytes, memory)
+fn view(bytes: &[u8]) -> BytesView {
+    BytesBuf::from_slice(bytes).into_view()
 }
 
 /// Splits a payload into `segment` sized spans, the shape this crate exists to handle.
-fn fragmented(bytes: &[u8], segment: usize, memory: &GlobalPool) -> BytesView {
-    BytesView::from_views(bytes.chunks(segment).map(|chunk| BytesView::copied_from_slice(chunk, memory)))
+fn fragmented(bytes: &[u8], segment: usize) -> BytesView {
+    BytesView::from_views(bytes.chunks(segment).map(|s| BytesBuf::from_slice(s).into_view()))
 }
 
 fn chunk(size: usize) -> NonZeroUsize {
@@ -156,11 +152,10 @@ struct Input {
 
 impl Input {
     fn new(format: Format, size: usize) -> Self {
-        let memory = MEMORY.clone();
         Self {
             format,
-            bytes: view(&payload(size), &memory),
-            resources: Resources::new(memory),
+            bytes: view(&payload(size)),
+            resources: Resources::new(),
         }
     }
 
@@ -274,7 +269,7 @@ fn decompression(criterion: &mut Criterion) {
 fn pooling_input(format: Format, pooled: bool) -> Input {
     let mut input = Input::new(format, 4096);
     if !pooled {
-        input.resources = Resources::new(input.resources.memory().clone()).with_pool_capacity(0);
+        input.resources = Resources::new().with_pool_capacity(0);
     }
     input.warm_compression(None, None);
     input
@@ -351,15 +346,14 @@ fn pooling(criterion: &mut Criterion) {
 }
 
 fn segmentation_input(segment: Option<usize>) -> Input {
-    let memory = MEMORY.clone();
     let bytes = payload(64 * 1024);
     let input = Input {
         format: REPRESENTATIVE_FORMAT,
         bytes: match segment {
-            Some(segment) => fragmented(&bytes, segment, &memory),
-            None => view(&bytes, &memory),
+            Some(segment) => fragmented(&bytes, segment),
+            None => view(&bytes),
         },
-        resources: Resources::new(memory),
+        resources: Resources::new(),
     };
     input.warm_compression(None, None);
     input
@@ -574,10 +568,9 @@ fn brotli_window(criterion: &mut Criterion) {
 /// leaves the level groups undecidable on their own. Ratio is deterministic, so it is computed
 /// once rather than benchmarked.
 fn ratios() {
-    let memory = MEMORY.clone();
-    let resources = Resources::new(memory.clone());
+    let resources = Resources::new();
     let bytes = payload(64 * 1024);
-    let input = view(&bytes, &memory);
+    let input = view(&bytes);
 
     println!("\nCompression ratio (64 KiB of JSON-like input):\n");
     println!("| Format  | Level | Ratio |");

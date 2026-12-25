@@ -440,9 +440,7 @@ impl Drop for OperationFuture<'_> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::cell::UnsafeCell;
     use std::mem::MaybeUninit;
-    use std::num::NonZero;
     use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
     use std::pin::pin;
     use std::ptr::NonNull;
@@ -451,8 +449,7 @@ mod tests {
     use std::task::{Context, Poll, Wake, Waker};
     use std::thread;
 
-    use bytesbuf::mem::{Block, BlockRef, BlockRefDynamic, BlockRefVTable};
-    use bytesbuf::{BytesBuf, BytesView};
+    use bytesbuf::BytesBuf;
     use events_once::RawReceiver;
     use performables::arc::Arc as PerformableArc;
     use plurality::Pool;
@@ -548,64 +545,28 @@ mod tests {
     assert_impl_all!(OperationFuture<'static>: RefUnwindSafe);
     assert_not_impl_any!(OperationFuture<'static>: Sync);
 
-    struct TrackedBlock {
-        capacity: UnsafeCell<[MaybeUninit<u8>; 8]>,
+    struct TrackedStorage {
+        _buf: Vec<MaybeUninit<u8>>,
         releases: PerformableArc<AtomicUsize>,
     }
 
-    // SAFETY: Only the owning Block and its derived byte spans access capacity,
-    // enforcing exclusive writes and shared immutable reads. The vtable only
-    // adjusts atomic Arc counts; destruction runs after the last span is gone.
-    unsafe impl Sync for TrackedBlock {}
-
-    impl Drop for TrackedBlock {
+    impl Drop for TrackedStorage {
         fn drop(&mut self) {
             self.releases.fetch_add(1, Ordering::SeqCst);
         }
     }
 
-    // SAFETY: Each BlockRef owns one strong reference to the same process-wide
-    // Arc allocation. Clone and drop adjust its atomic count without accessing
-    // capacity, which remains live until the last BlockRef releases it.
-    unsafe impl BlockRefDynamic for TrackedBlock {
-        type State = Self;
-
-        fn clone(state_ptr: NonNull<Self>) -> NonNull<Self> {
-            // SAFETY: The vtable receives the live into_raw pointer belonging
-            // to an existing BlockRef, which keeps the strong count nonzero.
-            unsafe {
-                PerformableArc::increment_strong_count(state_ptr.as_ptr());
-            }
-            state_ptr
-        }
-
-        fn drop(state_ptr: NonNull<Self>) {
-            // SAFETY: This BlockRef owns exactly one strong reference, from
-            // into_raw or a vtable clone, and releases it exactly once.
-            unsafe {
-                PerformableArc::decrement_strong_count(state_ptr.as_ptr());
-            }
-        }
-    }
-
-    const TRACKED_BLOCK_VTABLE: BlockRefVTable<TrackedBlock> = BlockRefVTable::from_trait();
-
     fn tracked_operation_buffer(kind: OperationKind) -> (OperationBuffer, PerformableArc<AtomicUsize>, usize) {
         let releases = PerformableArc::new(AtomicUsize::new(0));
-        let allocation = PerformableArc::new(TrackedBlock {
-            capacity: UnsafeCell::new([MaybeUninit::new(0); 8]),
+        let mut buf = vec![MaybeUninit::<u8>::new(0); 8];
+        let ptr = NonNull::new(buf.as_mut_ptr().cast::<u8>()).unwrap();
+        let address = ptr.as_ptr().addr();
+        let owner = TrackedStorage {
+            _buf: buf,
             releases: PerformableArc::clone(&releases),
-        });
-        let capacity = NonNull::new(allocation.capacity.get().cast::<MaybeUninit<u8>>()).unwrap();
-        let address = capacity.as_ptr().addr();
-        let state = NonNull::new(PerformableArc::into_raw(allocation).cast_mut()).unwrap();
-        // SAFETY: into_raw transfers the sole strong reference to this
-        // BlockRef. Its vtable preserves the allocation until the final drop.
-        let reference = unsafe { BlockRef::new(state, &TRACKED_BLOCK_VTABLE) };
-        // SAFETY: The allocation is stable, contains eight writable bytes,
-        // and has no capacity owner other than this Block and its future spans.
-        let block = unsafe { Block::new(capacity, NonZero::new(8).unwrap(), reference) };
-        let mut buffer = BytesBuf::from_blocks([block]);
+        };
+        // SAFETY: `ptr` points into `Vec`'s heap allocation, which stays stable when `owner` moves.
+        let mut buffer = unsafe { BytesBuf::from_raw_owner_mut(owner, ptr, 8) };
         let buffer = match kind {
             OperationKind::Read => OperationBuffer::read(buffer, address, 8),
             OperationKind::Write => {
@@ -1024,7 +985,7 @@ mod tests {
         let read_address = read_memory.as_mut_ptr().addr();
         let read = guard.submit(
             OperationKind::Read,
-            OperationBuffer::read(crate::testing::MEMORY.clone().reserve(8), read_address, 8),
+            OperationBuffer::read(BytesBuf::with_capacity(8), read_address, 8),
             |_, _| {
                 // SAFETY: as for the send completion above, except that this
                 // notification carries a payload: the address and filled length
@@ -1042,7 +1003,7 @@ mod tests {
         let mut written = 4_u32;
         let write = guard.submit(
             OperationKind::Write,
-            OperationBuffer::write(BytesView::copied_from_slice(b"data", &crate::testing::MEMORY.clone()), 4),
+            OperationBuffer::write(BytesBuf::from_slice(b"data").into_view(), 4),
             |_, _| {
                 // SAFETY: as for the send completion above, except that this
                 // notification carries a payload: the initialized local
@@ -1140,12 +1101,8 @@ mod tests {
     #[test]
     fn cancellation_retains_read_and_write_operations_until_handle_closing() {
         for buffer in [
-            OperationBuffer::read(
-                crate::testing::MEMORY.clone().reserve(8),
-                NonNull::<u8>::dangling().as_ptr().addr(),
-                8,
-            ),
-            OperationBuffer::write(BytesView::copied_from_slice(b"outstanding", &crate::testing::MEMORY.clone()), 11),
+            OperationBuffer::read(BytesBuf::with_capacity(8), NonNull::<u8>::dangling().as_ptr().addr(), 8),
+            OperationBuffer::write(BytesBuf::from_slice(b"outstanding").into_view(), 11),
         ] {
             let (mut guard, context, contexts, session, closes) = installed();
             let kind = match buffer {

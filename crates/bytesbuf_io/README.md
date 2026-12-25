@@ -13,21 +13,18 @@
 
 </div>
 
-Asynchronous I/O abstractions expressed via [`bytesbuf`][__link0] types.
+Asynchronous I/O traits and adapters for [`bytesbuf`][__link0] byte sequences.
 
-These types model byte sources that can be read from ([`Read`][__link1] trait) and byte sinks that can be
-written to ([`Write`][__link2] trait). All operations use byte sequences represented by types from
-[`bytesbuf`][__link3] instead of raw byte slices, enabling the level of flexibility required for
-implementing and using high-performance I/O endpoints that consume or produce byte streams.
-
-All operations are asynchronous and take ownership of the data/buffers passed to them,
-enabling efficient implementation of high-performance I/O endpoints with zero-copy semantics.
-
-The `futures-stream` feature enables integration with the `futures` crate, providing
-an adapter that exposes a [`Read`][__link4] implementation as a `futures::Stream` of byte sequences.
-
-The `test-util` feature enables additional utilities for testing implementations of
-types that produce or consume streams of bytes. These are in the `testing` module.
+* [`Read`][__link1] reads byte sequences asynchronously into [`BytesBuf`][__link2].
+* [`Write`][__link3] writes immutable [`BytesView`][__link4] byte sequences asynchronously.
+* [`Error`][__link5] reports errors from extension methods and dynamic-dispatch wrappers.
+* [`ext`][__link6] provides convenience extension traits (such as [`ReadExt`][__link7]).
+* [`dynamic`][__link8] provides dyn-compatible traits ([`DynRead`][__link9],
+  [`DynWrite`][__link10], [`DynReadWrite`][__link11]) and
+  owned type-erased handles ([`DynReader`][__link12],
+  [`DynWriter`][__link13], [`DynStream`][__link14]).
+* `futures` *(feature `futures-stream`)* adapts [`Read`][__link15] into a `futures::Stream`.
+* `testing` *(feature `test-util`)* provides deterministic in-memory test fakes.
 
 
 <hr/>
@@ -35,9 +32,20 @@ types that produce or consume streams of bytes. These are in the `testing` modul
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf_io">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbznBFI8C0GD8by5hkazCnR-8b_vEBoag4nrUbmwlWuOx7ojphZIGCa2J5dGVzYnVmX2lvZjAuMTYuMg
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb0-3kLRP6bWMb0-Q1hLklpcQbbUgWhisDNU8bLXMIYp22YJ9hZIKCaGJ5dGVzYnVmZjAuMTYuMoJrYnl0ZXNidWZfaW9mMC4xNi4y
  [__link0]: https://docs.rs/bytesbuf
  [__link1]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=Read
- [__link2]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=Write
- [__link3]: https://docs.rs/bytesbuf
- [__link4]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=Read
+ [__link10]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=dynamic::DynWrite
+ [__link11]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=dynamic::DynReadWrite
+ [__link12]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=dynamic::DynReader
+ [__link13]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=dynamic::DynWriter
+ [__link14]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=dynamic::DynStream
+ [__link15]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=Read
+ [__link2]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=BytesBuf
+ [__link3]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=Write
+ [__link4]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=BytesView
+ [__link5]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=Error
+ [__link6]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/ext/index.html
+ [__link7]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=ext::ReadExt
+ [__link8]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/dynamic/index.html
+ [__link9]: https://docs.rs/bytesbuf_io/0.16.2/bytesbuf_io/?search=dynamic::DynRead

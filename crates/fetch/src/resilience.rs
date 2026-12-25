@@ -4,7 +4,7 @@
 //! Re-exports the HTTP-specific [`seatbelt_http`] extensions for [`seatbelt`].
 //!
 //! The extensions specialize generic middleware for
-//! [`HttpRequest`][http_extensions::HttpRequest] and
+//! [`HttpRequest`] and
 //! [`Result<HttpResponse>`][http_extensions::Result]. HTTP-specific builder methods start with
 //! `http_`.
 //!

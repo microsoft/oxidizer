@@ -285,12 +285,9 @@ pub(super) fn task_summary(
         },
         location: task.call_site().location().map(ToString::to_string),
         spawn_stack: if hierarchy {
-            task.call_site()
-                .stack_id()
-                .map(|stack| {
-                    super::super::data::format_captured_frames(snapshot, snapshot.model().capture().stack(&stack).unwrap_or_default())
-                })
-                .unwrap_or_default()
+            task.call_site().stack_id().map_or_default(|stack| {
+                super::super::data::format_captured_frames(snapshot, snapshot.model().capture().stack(&stack).unwrap_or_default())
+            })
         } else {
             Vec::new()
         },

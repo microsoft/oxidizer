@@ -162,6 +162,7 @@ impl AppError {
     /// Controlled by environment variables:
     /// - `RUST_BACKTRACE=1` enables basic backtrace
     /// - `RUST_BACKTRACE=full` enables full backtrace with all frames
+    #[must_use]
     pub fn backtrace(&self) -> &Backtrace {
         self.inner.backtrace()
     }

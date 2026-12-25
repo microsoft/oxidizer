@@ -8,7 +8,6 @@
 #![allow(unreachable_pub, reason = "the build-script route table is included in this benchmark")]
 #![allow(clippy::needless_pass_by_value, reason = "Gungraun owns prepared routers")]
 #![expect(
-    clippy::exit,
     clippy::missing_docs_in_private_items,
     unused_qualifications,
     reason = "metabench emits Gungraun entry points"

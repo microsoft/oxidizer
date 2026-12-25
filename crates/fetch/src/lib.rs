@@ -102,9 +102,9 @@
 //! # }
 //! ```
 //!
-//! `HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool
+//! `HttpClient::new_tokio` is for examples and demos. It uses `BufferAllocator::global()`
 //! and disables telemetry. Production services should create application-owned dependencies with
-//! `TokioDeps::new` and pass them to `HttpClient::builder_tokio`.
+//! `TokioDeps::new` or `TokioDeps::new_in` and pass them to `HttpClient::builder_tokio`.
 //!
 //! ## Arty
 //!
@@ -137,26 +137,26 @@
 //! The getting-started program uses `ohno::AppError` as its application-level error. Enable
 //! `ohno`'s `app-err` feature in the application dependency.
 //!
-//! `HttpClient::new_arty(&context)` is for examples and demos. It creates an instance-local memory
-//! pool and disables this client's Fetch and Hyper telemetry. Its sink is also offered when the
+//! `HttpClient::new_arty(&context)` is for examples and demos. It uses `BufferAllocator::global()`
+//! and disables this client's Fetch and Hyper telemetry. Its sink is also offered when the
 //! client first initializes Mio. The first successful initialization selects the Mio driver sink
 //! for the whole Arty runtime. Applications that need driver diagnostics should initialize Mio
 //! with their application sink before creating a demo client.
 //!
-//! Production services should provide application-owned memory and telemetry through
-//! `ArtyDeps::from_context`, then call `HttpClient::builder_arty`:
+//! Production services should provide application-owned telemetry (and an optional custom
+//! allocator via `ArtyDeps::from_context_in`) through `ArtyDeps::from_context`, then call
+//! `HttpClient::builder_arty`:
 //!
 //! ```rust,no_run
 //! # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
 //! # {
 //! use arty::task::Context;
-//! use bytesbuf::mem::OpaqueMemory;
 //! use fetch::HttpClient;
 //! use fetch::arty::ArtyDeps;
 //! use observed::Sink;
 //!
-//! fn build_client(context: &Context, memory: impl Into<OpaqueMemory>, sink: Sink) -> HttpClient {
-//!     let deps = ArtyDeps::from_context(context, memory, sink);
+//! fn build_client(context: &Context, sink: Sink) -> HttpClient {
+//!     let deps = ArtyDeps::from_context(context, sink);
 //!     HttpClient::builder_arty(deps).build()
 //! }
 //! # }

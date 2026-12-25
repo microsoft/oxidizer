@@ -88,7 +88,6 @@ enum Mode {
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
-#[expect(clippy::float_cmp, reason = "simpler tests")]
 mod tests {
     use super::*;
     use crate::breaker::engine::probing::ProbeOptions;

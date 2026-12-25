@@ -45,6 +45,6 @@ impl Errors {
     /// Returns an empty stream when nothing was recorded.
     #[must_use]
     pub(crate) fn into_compile_error(self) -> TokenStream {
-        self.0.map(|error| error.to_compile_error()).unwrap_or_default()
+        self.0.map_or_default(|error| error.to_compile_error())
     }
 }

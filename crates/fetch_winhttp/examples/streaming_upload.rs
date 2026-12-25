@@ -24,7 +24,7 @@ fn main() {
 
 #[cfg(windows)]
 mod example {
-    use bytesbuf::BytesView;
+    use bytesbuf::BytesBuf;
     use fetch::HttpError;
     use fetch_winhttp::WinHttpTlsConfig;
     use fetch_winhttp_impl::testing::{ResponsePlan, TestServer, client};
@@ -46,8 +46,8 @@ mod example {
 
         // A stream carries no length, so neither the caller nor `fetch` declares one.
         let body = test_client.body_builder.stream(futures::stream::iter([
-            Ok(BytesView::copied_from_slice(b"streamed ", &test_client.body_builder)),
-            Ok(BytesView::copied_from_slice(b"request", &test_client.body_builder)),
+            Ok(BytesBuf::from_slice(b"streamed ").into_view()),
+            Ok(BytesBuf::from_slice(b"request").into_view()),
         ]));
 
         let response = test_client.client.post(server.url("/upload")).body(body).fetch_text_body().await?;
@@ -64,7 +64,7 @@ mod example {
         let server = TestServer::http([]);
         let test_client = client(&[Version::HTTP_11], WinHttpTlsConfig::default(), Clock::new_tokio());
         let body = StreamBody::new(futures::stream::iter([
-            Ok::<_, HttpError>(Frame::data(BytesView::copied_from_slice(b"data", &test_client.body_builder))),
+            Ok::<_, HttpError>(Frame::data(BytesBuf::from_slice(b"data").into_view())),
             Ok(Frame::trailers(HeaderMap::from_iter([(
                 HeaderName::from_static("x-request-trailer"),
                 HeaderValue::from_static("value"),

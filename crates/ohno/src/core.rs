@@ -99,6 +99,7 @@ impl OhnoCore {
     ///
     /// This method always returns a reference to the internal backtrace,
     /// even if it wasn't captured (in which case it will be empty/disabled).
+    #[must_use]
     pub fn backtrace(&self) -> &std::backtrace::Backtrace {
         self.data.backtrace.as_backtrace()
     }

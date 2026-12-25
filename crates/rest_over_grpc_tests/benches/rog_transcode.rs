@@ -7,7 +7,6 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "invalid benchmark fixtures must fail the run")]
 #![allow(clippy::needless_pass_by_value, reason = "Gungraun owns prepared inputs")]
 #![expect(
-    clippy::exit,
     clippy::missing_docs_in_private_items,
     unused_qualifications,
     reason = "metabench emits Gungraun entry points"

@@ -9,14 +9,11 @@ use std::hint::black_box;
 
 use alloc_tracker::{Allocator, Session};
 use benchmarking::time_sample;
-use bytesbuf::BytesView;
-use bytesbuf::mem::{HasMemory, Memory};
+use bytesbuf::BytesBuf;
 use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, BenchmarkId, Criterion, criterion_group, criterion_main};
-use fetch::{HttpBodyBuilder, HttpClient};
+use fetch::HttpBodyBuilder;
 use futures::executor::block_on;
-use http::StatusCode;
-use tick::Clock;
 
 #[global_allocator]
 static ALLOCATOR: Allocator<std::alloc::System> = Allocator::system();
@@ -24,9 +21,6 @@ static ALLOCATOR: Allocator<std::alloc::System> = Allocator::system();
 /// Compares public allocation paths without client construction or network I/O.
 fn memory(c: &mut Criterion) {
     let session = Session::new();
-    let clock = Clock::new_frozen();
-    let client = HttpClient::builder_fake(StatusCode::OK, &clock).minimal_pipeline().build();
-    let retained = client.memory();
     let builder = HttpBodyBuilder::new_fake();
     let mut group = c.benchmark_group("fetch_memory/steady_state");
 
@@ -34,15 +28,9 @@ fn memory(c: &mut Criterion) {
     for size in [64, 64 * 1024] {
         let payload = "x".repeat(size);
         // Split a response into equal frames to exercise buffered streaming assembly.
-        let frame = BytesView::copied_from_slice(&payload.as_bytes()[..size / 2], &builder);
-        operation(&mut group, &session, "client_reserve", size, || {
-            black_box(&client).reserve(black_box(size))
-        });
-        operation(&mut group, &session, "retained_reserve", size, || {
-            black_box(&retained).reserve(black_box(size))
-        });
-        operation(&mut group, &session, "body_reserve", size, || {
-            black_box(&builder).reserve(black_box(size))
+        let frame = BytesBuf::from_slice(&payload.as_bytes()[..size / 2]).into_view();
+        operation(&mut group, &session, "buf_with_capacity", size, || {
+            BytesBuf::with_capacity(black_box(size))
         });
         operation(&mut group, &session, "body_slice", size, || {
             black_box(&builder).slice(black_box(payload.as_bytes()))

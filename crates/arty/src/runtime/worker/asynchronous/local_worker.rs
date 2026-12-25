@@ -290,16 +290,14 @@ impl LocalWorker {
 
     pub(crate) fn clear_scheduler() {
         let (scheduler, spawn_hooks, panic_hooks, run_hooks) = Self::with_current_mut(|current| {
-            current
-                .map(|current| {
-                    (
-                        current.scheduler.take(),
-                        current.spawn_hooks.take(),
-                        current.panic_hooks.take(),
-                        current.run_hooks.take(),
-                    )
-                })
-                .unwrap_or_default()
+            current.map_or_default(|current| {
+                (
+                    current.scheduler.take(),
+                    current.spawn_hooks.take(),
+                    current.panic_hooks.take(),
+                    current.run_hooks.take(),
+                )
+            })
         });
         drop(scheduler);
         drop(spawn_hooks);

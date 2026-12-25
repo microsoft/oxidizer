@@ -48,7 +48,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use data_privacy::{DataClass, RedactionEngine};
 use futures::channel::mpsc::{self, UnboundedSender};
 use futures::{StreamExt, stream};
@@ -201,7 +201,7 @@ async fn main() -> Result<(), MediaTypeError> {
     let routes = BookRoute::resolver();
     let bodies = body_builder.clone();
     let handler = Execute::new(move |request: HttpRequest| {
-        let chunk = |text: String| Ok::<_, HttpError>(BytesView::copied_from_slice(text.as_bytes(), &bodies));
+        let chunk = |text: String| Ok::<_, HttpError>(BytesBuf::from_slice(text.as_bytes()).into_view());
         let json = Response::builder().header(CONTENT_TYPE, "application/json");
         let response = match routes.resolve(request.method(), request.uri().path()) {
             Ok(BookRoute::GetBook { book }) => json.body(bodies.text(format!(r#"{{"book":"{book}","title":"Dune"}}"#))),

@@ -29,8 +29,7 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::LazyLock;
 
 use bolero::TypeGenerator;
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::format::Format;
 use compressors::{CompressorBuilder, DecompressorBuilder, DecompressorLimits, Level, Resources, TrailingData};
 
@@ -47,7 +46,7 @@ const MAX_COPIES: usize = 4;
 /// top of this, never instead of it.
 const HARD_OUTPUT_CEILING: u64 = 1 << 20;
 
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
+static RESOURCES: LazyLock<Resources> = LazyLock::new(Resources::new);
 
 /// What to do to a valid stream before decompressing it.
 #[derive(Debug, Clone, Copy, TypeGenerator)]
@@ -175,7 +174,7 @@ fn encode(scenario: &Scenario, format: Format, payload: &[u8], resources: &Resou
     let level = Level::new(scenario.level % (Level::MAX.get() + 1))?;
     let compressor = CompressorBuilder::new().level(level).build_format(format, resources).ok()?;
 
-    let view = BytesView::copied_from_slice(payload, resources.memory());
+    let view = BytesBuf::from_slice(payload).into_view();
 
     compressors::compress(view, compressor).ok().map(|encoded| encoded.to_vec())
 }
@@ -196,12 +195,12 @@ fn mutate(mutation: Mutation, encoded: &[u8]) -> Vec<u8> {
         // The remaining two index into the stream, so an empty one is left as it is.
         Mutation::Truncate(at) => {
             if let Some(len) = NonZeroUsize::new(bytes.len()) {
-                bytes.truncate(usize::from(at) % len.get());
+                bytes.truncate(usize::from(at) % len);
             }
         }
         Mutation::BitFlip(at) => {
             if let Some(len) = NonZeroUsize::new(bytes.len()) {
-                let index = usize::from(at) % len.get();
+                let index = usize::from(at) % len;
                 bytes[index] ^= 1 << (at % 8);
             }
         }
@@ -211,15 +210,11 @@ fn mutate(mutation: Mutation, encoded: &[u8]) -> Vec<u8> {
 }
 
 /// Splits `bytes` across spans, so span boundaries and member boundaries can coincide.
-fn fragmented(bytes: &[u8], fragments: u8, resources: &Resources) -> BytesView {
+fn fragmented(bytes: &[u8], fragments: u8, _resources: &Resources) -> BytesView {
     let segments = usize::from(fragments) % 16 + 1;
     let size = bytes.len().div_ceil(segments).max(1);
 
-    BytesView::from_views(
-        bytes
-            .chunks(size)
-            .map(|chunk| BytesView::copied_from_slice(chunk, resources.memory())),
-    )
+    BytesView::from_views(bytes.chunks(size).map(|s| BytesBuf::from_slice(s).into_view()))
 }
 
 /// Drives one decompression through the collecting convenience.

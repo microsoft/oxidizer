@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+use bytesbuf::alloc::BufferAllocator;
 use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
 use fetch::fake::{FakeDeps, FakeHandler};
 use fetch::resilience::retry::{HttpRetry, HttpRetryLayerExt};
@@ -33,7 +33,7 @@ fn configured_sink_reaches_custom_transport() {
     let (sink, processor) = test_emitter(SinkId::new("transport"));
     let deps = CustomDeps {
         clock: ClockControl::new().to_clock(),
-        memory: OpaqueMemory::new(GlobalPool::new()),
+        allocator: BufferAllocator::global(),
         sink,
         extras: (),
     };
@@ -68,7 +68,7 @@ fn isolated_pipeline_keeps_supplied_sink() {
     let (sink, processor) = test_emitter(SinkId::new("isolated"));
     let deps = CustomDeps {
         clock: ClockControl::new().to_clock(),
-        memory: OpaqueMemory::new(GlobalPool::new()),
+        allocator: BufferAllocator::global(),
         sink,
         extras: (),
     };

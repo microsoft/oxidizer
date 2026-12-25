@@ -7,12 +7,7 @@
 #![allow(missing_docs, reason = "generated Gungraun benchmark bindings")]
 #![cfg_attr(
     target_os = "linux",
-    expect(
-        clippy::exit,
-        clippy::missing_docs_in_private_items,
-        unused_qualifications,
-        reason = "Gungraun macro expansion"
-    )
+    expect(clippy::missing_docs_in_private_items, unused_qualifications, reason = "Gungraun macro expansion")
 )]
 
 #[cfg(not(target_os = "linux"))]

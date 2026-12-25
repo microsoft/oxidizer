@@ -150,7 +150,7 @@ mod tests {
 
         pub(super) fn notify_one(&self) {
             self.waiting
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |waiting| Some(waiting.saturating_sub(1)))
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |waiting| Some(waiting.saturating_sub(1)))
                 .unwrap();
             self.native.notify_one();
         }

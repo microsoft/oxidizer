@@ -6,7 +6,7 @@
 //! [`InputData`] accepts an existing [`BytesView`] or a byte slice. Whole-buffer functions use their
 //! [`Resources`] to build a view for a slice.
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 
 use crate::resources::Resources;
 
@@ -30,17 +30,13 @@ pub(crate) mod sealed {
 /// ```
 /// # #[cfg(feature = "gzip")]
 /// # {
-/// use bytesbuf::BytesView;
-/// use bytesbuf::mem::GlobalPool;
+/// use bytesbuf::BytesBuf;
 /// use compressors::{Resources, gzip};
 ///
-/// let resources = Resources::new(GlobalPool::new());
+/// let resources = Resources::new();
 ///
-/// // Copy a slice into memory from the resources.
 /// let from_slice = gzip::compress(b"hello", &resources)?;
-///
-/// // Pass an existing view without a copy.
-/// let view = BytesView::copied_from_slice(b"hello", resources.memory());
+/// let view = BytesBuf::from_slice_in(b"hello", resources.allocator().clone()).into_view();
 /// let from_view = gzip::compress(view, &resources)?;
 ///
 /// assert_eq!(from_slice.to_vec(), from_view.to_vec());
@@ -66,17 +62,15 @@ impl sealed::Sealed for &[u8] {}
 
 impl InputData for &[u8] {
     fn into_view(self, resources: &Resources) -> BytesView {
-        BytesView::copied_from_slice(self, resources.memory())
+        BytesBuf::from_slice_in(self, resources.allocator().clone()).into_view()
     }
 }
 
-// A byte-string literal is `&[u8; N]`. Generic argument matching does not coerce it to `&[u8]`.
-// The array implementation lets callers pass `b"..."` without `.as_slice()`.
 impl<const N: usize> sealed::Sealed for &[u8; N] {}
 
 impl<const N: usize> InputData for &[u8; N] {
     fn into_view(self, resources: &Resources) -> BytesView {
-        BytesView::copied_from_slice(self.as_slice(), resources.memory())
+        BytesBuf::from_slice_in(self.as_slice(), resources.allocator().clone()).into_view()
     }
 }
 
@@ -89,7 +83,7 @@ mod tests {
     #[test]
     fn a_view_is_passed_through_unchanged() {
         let resources = RESOURCES.clone();
-        let view = BytesView::copied_from_slice(b"already a view", resources.memory());
+        let view = BytesBuf::from_slice_in(b"already a view", resources.allocator().clone()).into_view();
 
         assert_eq!(view.clone().into_view(&resources).to_vec(), view.to_vec());
     }

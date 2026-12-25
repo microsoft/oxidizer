@@ -306,7 +306,6 @@ mod tests {
     use mio::event::Source;
     use mio::{Interest, Registry, Token};
     use ohno::Labeled as _;
-    use recoverable::Recovery as _;
 
     use super::*;
 
@@ -397,7 +396,7 @@ mod tests {
         let never_ipv6 = attempt_failure("[2001:db8::3]:443", AttemptPhase::Connect, RecoveryInfo::never());
 
         for lower in [unavailable_ipv6, unknown_ipv6.clone(), never_ipv6.clone()] {
-            for failures in [vec![retry_ipv4.clone(), lower.clone()], vec![lower.clone(), retry_ipv4.clone()]] {
+            for failures in [vec![retry_ipv4.clone(), lower.clone()], vec![lower, retry_ipv4.clone()]] {
                 assert_eq!(select_representative(&failures).address, retry_ipv4.address);
             }
         }

@@ -43,10 +43,9 @@ Each format module provides `compress` and `decompress`. The crate-level [`compr
 [`decompress`][__link8] functions accept any engine that implements [`Compression`][__link9].
 
 ```rust
-use bytesbuf::mem::GlobalPool;
 use compressors::{Resources, gzip};
 
-let resources = Resources::new(GlobalPool::new());
+let resources = Resources::new();
 let compressed = gzip::compress(b"hello", &resources)?;
 
 assert_eq!(
@@ -65,18 +64,14 @@ converts a stream of byte sequences:
 ```rust
 use std::io::Error as IoError;
 
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::{CompressionStream, Resources, gzip};
 use futures::{TryStreamExt, stream};
 
-let resources = Resources::new(GlobalPool::new());
+let resources = Resources::new();
 let body = stream::iter(vec![
-    Ok::<_, IoError>(BytesView::copied_from_slice(b"a body ", resources.memory())),
-    Ok(BytesView::copied_from_slice(
-        b"in pieces",
-        resources.memory(),
-    )),
+    Ok::<_, IoError>(BytesBuf::from_slice(b"a body ").into_view()),
+    Ok(BytesBuf::from_slice(b"in pieces").into_view()),
 ]);
 
 let mut compressed = CompressionStream::compress(body, gzip::Compressor::new(&resources));
@@ -105,13 +100,12 @@ zlib-wrapped stream (RFC 1950). `Format::from_content_encoding("deflate")` there
 to `Format::Zlib` and needs the `zlib` feature, not the `deflate` feature.
 
 ```rust
-use bytesbuf::mem::GlobalPool;
 use compressors::Resources;
 use compressors::format::{self, Format};
 
 let format = Format::from_content_encoding("gzip").expect("this build supports gzip");
 
-let resources = Resources::new(GlobalPool::new());
+let resources = Resources::new();
 let compressed = format::compress(format, b"runtime selected", &resources)?;
 
 assert_eq!(
@@ -131,11 +125,10 @@ Set the pool capacity to zero with [`with_pool_capacity`][__link13] to
 disable recycling.
 
 ```rust
-use bytesbuf::mem::GlobalPool;
 use compressors::{Level, Resources, gzip};
 
 // Keep one value for the application.
-let resources = Resources::new(GlobalPool::new());
+let resources = Resources::new();
 
 // Build one compressor for each request. Dropping it recycles its engine.
 let compressor = gzip::Compressor::builder()
@@ -195,7 +188,7 @@ See [`documentation`][__link19] for the longer form guides.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/compressors">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbVgAQTz8Pow4bTv1BigtOEpYbDQDBiSEoMUsb1ZiCH73NLEphZIKCaGJ5dGVzYnVmZjAuMTYuMoJrY29tcHJlc3NvcnNlMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbyLcPAmFSDcsbmOGNSLz_50Yb7PsSAJSxmXEbu0SjmXe1AGNhZIKCaGJ5dGVzYnVmZjAuMTYuMoJrY29tcHJlc3NvcnNlMC43LjI
  [__link0]: https://crates.io/crates/bytesbuf/0.16.2
  [__link1]: https://docs.rs/compressors/0.7.2/compressors/?search=Result
  [__link10]: https://docs.rs/compressors/0.7.2/compressors/?search=format

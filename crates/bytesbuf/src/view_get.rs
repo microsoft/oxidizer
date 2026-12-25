@@ -11,15 +11,15 @@ use crate::BytesView;
 #[test]
 fn contiguous_array_fast_path_and_empty_decline() {
     let mut empty = BytesView::new();
-    assert_eq!(empty.get_array_from_first_span::<0>(), None);
-    let mut view = BytesView::from(b"abcdef".to_vec());
-    assert_eq!(view.get_array_from_first_span::<2>(), Some(*b"ab"));
-    assert_eq!(view.to_vec(), b"cdef");
-    assert_eq!(view.get_array_from_first_span::<4>(), Some(*b"cdef"));
+    assert_eq!(empty.get_array_from_first_span::<4>(), None);
+    let mut view = BytesView::from(b"abcdefgh".to_vec());
+    assert_eq!(view.get_array_from_first_span::<4>(), Some(*b"abcd"));
+    assert_eq!(view.to_vec(), b"efgh");
+    assert_eq!(view.get_array_from_first_span::<4>(), Some(*b"efgh"));
     assert!(view.is_empty());
     assert!(view.spans_reversed.is_empty());
     let mut view = BytesView::from_views([BytesView::from(b"ab".to_vec()), BytesView::from(b"cde".to_vec())]);
-    assert_eq!(view.get_array_from_first_span::<3>(), None);
+    assert_eq!(view.get_array_from_first_span::<4>(), None);
     assert_eq!(view.to_vec(), b"abcde");
 }
 
@@ -81,19 +81,14 @@ impl BytesView {
     /// # Example
     ///
     /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// use bytesbuf::BytesView;
+    /// use bytesbuf::{BytesBuf, BytesView};
     ///
-    /// let mut view = BytesView::copied_from_slice(b"ABC", &memory);
+    /// let mut view = BytesBuf::from_slice(b"ABC").into_view();
     ///
     /// assert_eq!(view.get_byte(), b'A');
     /// assert_eq!(view.get_byte(), b'B');
     /// assert_eq!(view.get_byte(), b'C');
     /// assert!(view.is_empty());
-    /// # }
-    /// # }
     /// ```
     ///
     /// # Panics
@@ -134,20 +129,15 @@ impl BytesView {
     /// # Example
     ///
     /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// use bytesbuf::BytesView;
+    /// use bytesbuf::{BytesBuf, BytesView};
     ///
-    /// let mut view = BytesView::copied_from_slice(b"Hello, world!", &memory);
+    /// let mut view = BytesBuf::from_slice(b"Hello, world!").into_view();
     ///
     /// let mut buffer = [0u8; 5];
     /// view.copy_to_slice(&mut buffer);
     ///
     /// assert_eq!(&buffer, b"Hello");
     /// assert_eq!(view.len(), 8);
-    /// # }
-    /// # }
     /// ```
     ///
     /// # Panics
@@ -182,14 +172,11 @@ impl BytesView {
     /// # Example
     ///
     /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
     /// use std::mem::MaybeUninit;
     ///
-    /// use bytesbuf::BytesView;
+    /// use bytesbuf::{BytesBuf, BytesView};
     ///
-    /// let mut view = BytesView::copied_from_slice(b"Hello", &memory);
+    /// let mut view = BytesBuf::from_slice(b"Hello").into_view();
     ///
     /// let mut buffer = MaybeUninit::<[u8; 5]>::uninit();
     /// view.copy_to_uninit_slice(buffer.as_mut());
@@ -197,8 +184,6 @@ impl BytesView {
     /// // SAFETY: The buffer has been fully initialized by copy_to_uninit_slice.
     /// let buffer = unsafe { buffer.assume_init() };
     /// assert_eq!(&buffer, b"Hello");
-    /// # }
-    /// # }
     /// ```
     ///
     /// # Panics
@@ -207,6 +192,7 @@ impl BytesView {
     pub fn copy_to_uninit_slice(&mut self, mut dst: &mut [MaybeUninit<u8>]) {
         assert!(self.len() >= dst.len());
 
+        // #[gamma::skip(cond.negate, unary.remove_not, tag = "timeout", reason = "Inverting the loop condition runs infinitely when dst is empty.")]
         while !dst.is_empty() {
             let src = self.first_slice();
             let bytes_to_copy = dst.len().min(src.len());

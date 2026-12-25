@@ -719,7 +719,7 @@ fn freeze(words: &[String], shape: &str) {
             let post = measure(&format!("b3/post_insert/{shape}/{}/{writers}/{rounds}", words.len()), 1, || {
                 lex.intern("post-snapshot-control")
             });
-            let reader = lex.clone().freeze();
+            let reader = lex.freeze();
             measure(&format!("b3/post_resolve/{shape}/{}/{writers}/{rounds}", words.len()), 1, || {
                 assert_eq!(reader.resolve(post), "post-snapshot-control");
             });

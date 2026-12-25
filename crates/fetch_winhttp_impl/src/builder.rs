@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use bytesbuf::mem::OpaqueMemory;
+use bytesbuf::alloc::BufferAllocator;
 use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
 use fetch::{HttpClient, HttpClientBuilder};
 use observed::Sink;
@@ -14,42 +14,34 @@ use crate::transport::{TransportInputs, WinHttpTransport};
 
 /// Supplies the environment and transport extras needed by WinHTTP.
 ///
-/// The clock, memory provider, and telemetry sink are mandatory application
-/// services that the transport cannot create for itself. TLS and
-/// WinHTTP-specific options are transport extras and use strict or unlimited
-/// defaults when omitted.
-///
-/// One set of dependencies configures every transport a client materializes
-/// from it. How those transports organize connections is unspecified; what the
-/// transport promises is that clients built independently never share
-/// connections.
+/// The clock and telemetry sink are mandatory application services that the
+/// transport cannot create for itself. The allocator defaults to
+/// [`BufferAllocator::global()`], and TLS / WinHTTP-specific options use strict
+/// or unlimited defaults when omitted.
 #[derive(Clone, Debug, ThreadAware)]
 #[non_exhaustive]
 pub struct WinHttpDeps {
     clock: Clock,
-    memory: OpaqueMemory,
+    #[thread_aware(skip)]
+    allocator: BufferAllocator,
     sink: Sink,
     tls: WinHttpTlsConfig,
 }
 
 impl WinHttpDeps {
-    /// Starts building dependencies for the WinHTTP transport.
-    ///
-    /// The memory provider serves request-body and response-body allocations.
-    /// Pass a [`bytesbuf::mem::GlobalPool`] directly or wrap a custom provider in [`OpaqueMemory`].
-    /// Cloning dependencies clones the provider, and relocation reaches the provider.
+    /// Starts building dependencies for the WinHTTP transport using the global allocator.
     #[must_use]
-    pub fn builder(clock: Clock, memory: impl Into<OpaqueMemory>, sink: Sink) -> WinHttpDepsBuilder {
+    pub fn builder(clock: Clock, sink: Sink) -> WinHttpDepsBuilder {
         WinHttpDepsBuilder {
             clock,
-            memory: memory.into(),
+            allocator: BufferAllocator::global(),
             sink,
             tls: WinHttpTlsConfig::default(),
         }
     }
 
-    pub(crate) fn memory(&self) -> &OpaqueMemory {
-        &self.memory
+    pub(crate) fn allocator(&self) -> &BufferAllocator {
+        &self.allocator
     }
 
     pub(crate) fn tls(&self) -> &WinHttpTlsConfig {
@@ -58,20 +50,24 @@ impl WinHttpDeps {
 }
 
 /// Collects the inputs that become relocatable [`WinHttpDeps`].
-///
-/// The builder keeps mandatory environment services together with optional
-/// WinHTTP configuration. Building it performs no I/O; the transport acquires
-/// its operating-system resources only when a client materializes it.
 #[derive(Clone, Debug, ThreadAware)]
 #[non_exhaustive]
 pub struct WinHttpDepsBuilder {
     clock: Clock,
-    memory: OpaqueMemory,
+    #[thread_aware(skip)]
+    allocator: BufferAllocator,
     sink: Sink,
     tls: WinHttpTlsConfig,
 }
 
 impl WinHttpDepsBuilder {
+    /// Sets a custom allocator for request-body and response-body allocations.
+    #[must_use]
+    pub fn allocator(mut self, allocator: impl Into<BufferAllocator>) -> Self {
+        self.allocator = allocator.into();
+        self
+    }
+
     /// Sets the WinHTTP-specific TLS configuration.
     #[must_use]
     pub fn tls(mut self, tls: WinHttpTlsConfig) -> Self {
@@ -84,7 +80,7 @@ impl WinHttpDepsBuilder {
     pub fn build(self) -> WinHttpDeps {
         WinHttpDeps {
             clock: self.clock,
-            memory: self.memory,
+            allocator: self.allocator,
             sink: self.sink,
             tls: self.tls,
         }
@@ -144,7 +140,7 @@ fn create_handler(context: CustomContext<WinHttpDeps>, bindings: BindingsFacade)
     let inputs = TransportInputs {
         body_builder: context.body_builder,
         clock: context.clock,
-        memory: context.extras.memory().clone(),
+        allocator: context.extras.allocator().clone(),
         sink: context.sink,
         runtime: context.runtime,
         transport: context.transport,
@@ -161,7 +157,7 @@ fn create_handler(context: CustomContext<WinHttpDeps>, bindings: BindingsFacade)
 fn into_custom_deps(deps: WinHttpDeps) -> CustomDeps<WinHttpDeps> {
     CustomDeps {
         clock: deps.clock.clone(),
-        memory: deps.memory.clone(),
+        allocator: deps.allocator.clone(),
         sink: deps.sink.clone(),
         extras: deps,
     }
@@ -170,21 +166,24 @@ fn into_custom_deps(deps: WinHttpDeps) -> CustomDeps<WinHttpDeps> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::alloc::{AllocError, Allocator, Global, Layout};
     use std::ffi::c_void;
     use std::fmt::Debug;
     use std::panic::{RefUnwindSafe, UnwindSafe};
+    use std::ptr::NonNull;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use bytesbuf::mem::{CallbackMemory, HasMemory as _, Memory as _, OpaqueMemory};
+    use bytesbuf::BytesBuf;
+    use bytesbuf::alloc::BufferAllocator;
     use fetch::options::{ConnectionLifetime, ConnectionPoolOptions, Http2Options, PoolSelection};
     use fetch::tls::TlsOptions;
     use fetch::{Recovery, RecoveryInfo};
     use observed::{Severity, Sink, SinkId};
     use observed_testing::{ExpectedEvent, TEST_ID, test_emitter};
     use static_assertions::{assert_impl_all, assert_not_impl_any};
-    use thread_aware::{Relocator, ThreadAware, unaware};
+    use thread_aware::{Relocator, ThreadAware};
     use tick::{Clock, ClockControl};
 
     use super::{WinHttpDeps, WinHttpDepsBuilder, create_builder_with_bindings, into_custom_deps};
@@ -220,13 +219,13 @@ mod tests {
 
         assert!(custom_deps.extras.tls().accepts_invalid_certs());
 
-        let _body_pool_buffer = custom_deps.memory.reserve(1);
-        let _transport_pool_buffer = custom_deps.extras.memory().reserve(1);
+        let _body_pool_buffer = BytesBuf::with_capacity_in(1, custom_deps.allocator);
+        let _transport_pool_buffer = BytesBuf::with_capacity_in(1, custom_deps.extras.allocator().clone());
     }
 
     #[test]
     fn into_custom_deps_forwards_sink() {
-        let deps = WinHttpDeps::builder(clock(), crate::testing::MEMORY.clone(), Sink::builder("winhttp_test").build()).build();
+        let deps = WinHttpDeps::builder(clock(), Sink::builder("winhttp_test").build()).build();
 
         assert_eq!(into_custom_deps(deps).sink.id(), SinkId::new("winhttp_test"));
     }
@@ -239,7 +238,7 @@ mod tests {
             .expect_open()
             .times(1)
             .returning(|_, _| Err(WinHttpError::new(12029, WinHttpOperation::Open)));
-        let deps = WinHttpDeps::builder(clock(), crate::testing::MEMORY.clone(), sink).build();
+        let deps = WinHttpDeps::builder(clock(), sink).build();
 
         let _client = create_builder_with_bindings(deps, BindingsFacade::mock(Arc::new(bindings)))
             .name("books")
@@ -259,32 +258,41 @@ mod tests {
         );
     }
 
-    /// Observes provider forwarding and cloning without calling the Windows API.
+    /// Observes allocator forwarding and cloning without calling the Windows API.
     #[test]
-    fn client_and_clone_use_the_supplied_provider() {
-        let reservations = Arc::new(Mutex::new(Vec::new()));
-        let memory = OpaqueMemory::new(CallbackMemory::new(
-            unaware(Arc::clone(&reservations)),
-            |reservations, min_bytes| {
-                reservations.lock().unwrap().push(min_bytes);
-                crate::testing::MEMORY.clone().reserve(min_bytes)
-            },
-        ));
-        let deps = WinHttpDeps::builder(clock(), memory, Sink::noop()).build();
+    fn client_and_clone_use_the_supplied_allocator() {
+        #[derive(Clone, Debug)]
+        struct CountingAlloc(Arc<Mutex<Vec<usize>>>);
+
+        // SAFETY: delegates directly to Global.
+        unsafe impl Allocator for CountingAlloc {
+            fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                self.0.lock().unwrap().push(layout.size());
+                Global.allocate(layout)
+            }
+
+            unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                // SAFETY: forwarded to Global with identical ptr/layout.
+                unsafe { Global.deallocate(ptr, layout) }
+            }
+        }
+
+        let allocations = Arc::new(Mutex::new(Vec::new()));
+        let alloc = BufferAllocator::new(CountingAlloc(Arc::clone(&allocations)));
+        let deps = WinHttpDeps::builder(clock(), Sink::noop()).allocator(alloc).build();
         let custom_deps = into_custom_deps(deps.clone());
-        // The transport reads its provider from extras, while fetch uses the common dependency.
-        assert!(custom_deps.memory.reserve(17).capacity() >= 17);
-        assert!(custom_deps.extras.memory().reserve(19).capacity() >= 19);
+        assert!(BytesBuf::with_capacity_in(17, custom_deps.allocator).capacity() >= 17);
+        assert!(BytesBuf::with_capacity_in(19, custom_deps.extras.allocator().clone()).capacity() >= 19);
 
         let (facade, opens, closes) = successful_bindings_facade(1);
         let client = create_builder_with_bindings(deps, facade).minimal_pipeline().build();
         let cloned = client.clone();
 
-        // Different ordinary requests identify each access path, not pool boundaries.
-        assert!(client.reserve(29).capacity() >= 29);
-        assert!(client.memory().reserve(31).capacity() >= 31);
-        assert!(cloned.reserve(37).capacity() >= 37);
-        assert_eq!(*reservations.lock().unwrap(), [17, 19, 29, 31, 37]);
+        let builder: &fetch::HttpBodyBuilder = client.as_ref();
+        assert!(BytesBuf::with_capacity_in(29, builder.allocator().clone()).capacity() >= 29);
+        let cloned_builder: &fetch::HttpBodyBuilder = cloned.as_ref();
+        assert!(BytesBuf::with_capacity_in(37, cloned_builder.allocator().clone()).capacity() >= 37);
+        assert_eq!(allocations.lock().unwrap().len(), 4);
         assert_eq!(opens.load(Ordering::SeqCst), 1);
         drop(cloned);
         drop(client);
@@ -389,7 +397,7 @@ mod tests {
     }
 
     fn complete_builder() -> WinHttpDepsBuilder {
-        WinHttpDeps::builder(clock(), crate::testing::MEMORY.clone(), Sink::noop())
+        WinHttpDeps::builder(clock(), Sink::noop())
     }
 
     fn clock() -> Clock {

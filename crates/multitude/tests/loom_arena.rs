@@ -607,7 +607,6 @@ mod loom_bytesbuf {
     #![allow(clippy::std_instead_of_core, reason = "loom + std interop in tests")]
     #![allow(clippy::missing_panics_doc, reason = "test code")]
     #![allow(clippy::unwrap_used, reason = "test code")]
-    use bytesbuf::mem::Memory;
     use loom::thread;
     use multitude::Arena;
 

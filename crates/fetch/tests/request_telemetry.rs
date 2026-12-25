@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+use bytesbuf::alloc::BufferAllocator;
 use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
 use fetch::fake::{FakeDeps, FakeHandler};
 use fetch::pipeline::RecoveryMode;
@@ -207,7 +207,7 @@ fn custom_transport_names_reach_request_events() {
     let (sink, processor) = capture();
     let deps = CustomDeps {
         clock: Clock::new_frozen(),
-        memory: OpaqueMemory::new(GlobalPool::new()),
+        allocator: BufferAllocator::global(),
         sink,
         extras: (),
     };
@@ -237,7 +237,7 @@ fn custom_transport_gets_client_attributes() {
     let recorded = Arc::clone(&seen);
     let deps = CustomDeps {
         clock: Clock::new_frozen(),
-        memory: OpaqueMemory::new(GlobalPool::new()),
+        allocator: BufferAllocator::global(),
         sink: Sink::noop(),
         extras: (),
     };

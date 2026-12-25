@@ -6,8 +6,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::pin::Pin;
 use std::ptr::NonNull;
 
-use bytesbuf::mem::{HasMemory, Memory, MemoryShared, OpaqueMemory};
-use bytesbuf::{BytesBuf, BytesView};
+use bytesbuf::BytesView;
 use bytesbuf_io::Write;
 use fetch::{HttpBody, HttpError};
 use http::header::{CONTENT_LENGTH, TRANSFER_ENCODING};
@@ -287,13 +286,11 @@ struct UnsupportedTransferEncodingError;
 pub(crate) struct WinHttpBodyWriter<'guard> {
     guard: &'guard mut RequestGuard,
     bindings: BindingsFacade,
-    // The upload ends inside the request driver, which retains the provider.
-    memory: &'guard OpaqueMemory,
 }
 
 impl<'guard> WinHttpBodyWriter<'guard> {
-    pub(crate) const fn new(guard: &'guard mut RequestGuard, bindings: BindingsFacade, memory: &'guard OpaqueMemory) -> Self {
-        Self { guard, bindings, memory }
+    pub(crate) const fn new(guard: &'guard mut RequestGuard, bindings: BindingsFacade) -> Self {
+        Self { guard, bindings }
     }
 
     async fn write_view(&mut self, mut data: BytesView) -> fetch::Result<()> {
@@ -376,18 +373,6 @@ impl<'guard> WinHttpBodyWriter<'guard> {
     }
 }
 
-impl Memory for WinHttpBodyWriter<'_> {
-    fn reserve(&self, min_bytes: usize) -> BytesBuf {
-        self.memory.reserve(min_bytes)
-    }
-}
-
-impl HasMemory for WinHttpBodyWriter<'_> {
-    fn memory(&self) -> impl MemoryShared {
-        OpaqueMemory::clone(self.memory)
-    }
-}
-
 impl Write for WinHttpBodyWriter<'_> {
     type Error = HttpError;
 
@@ -457,14 +442,12 @@ struct UnsupportedBodyFrameError;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::panic::{RefUnwindSafe, UnwindSafe};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
-    use bytesbuf::BytesView;
-    use bytesbuf::mem::{CallbackMemory, HasMemory as _, Memory as _, OpaqueMemory};
+    use bytesbuf::{BytesBuf, BytesView};
     use http::HeaderValue;
     use ohno::Labeled as _;
     use static_assertions::{assert_impl_all, assert_not_impl_any};
-    use thread_aware::unaware;
 
     use super::{
         RequestBodyError, RequestBodyFraming, RequestBodyFramingError, WinHttpBodyWriter, end_chunked_completion, next_write_len,
@@ -496,8 +479,7 @@ mod tests {
             }
             Ok(())
         });
-        let memory = crate::testing::MEMORY.clone().into();
-        let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)), &memory);
+        let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)));
         let error = crate::mocks::drive(writer.end_automatic_chunking()).unwrap_err();
         assert!(error.to_string().contains("invalid status information"), "{error}");
         assert!(!error.to_string().contains("reported 1 bytes"), "{error}");
@@ -528,8 +510,7 @@ mod tests {
             }
             Ok(())
         });
-        let memory = crate::testing::MEMORY.clone().into();
-        let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)), &memory);
+        let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)));
         for _ in 0..2 {
             crate::mocks::drive(writer.end_automatic_chunking()).unwrap();
         }
@@ -559,12 +540,11 @@ mod tests {
                 drop(active);
                 Ok(())
             });
-            let memory = crate::testing::MEMORY.clone().into();
-            let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)), &memory);
+            let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)));
             let error = if final_write {
                 crate::mocks::drive(writer.end_automatic_chunking()).unwrap_err()
             } else {
-                crate::mocks::drive(writer.write_view(BytesView::copied_from_slice(b"data", &crate::testing::MEMORY.clone()))).unwrap_err()
+                crate::mocks::drive(writer.write_view(BytesBuf::from_slice(b"data").into_view())).unwrap_err()
             };
             let expected = if final_write {
                 "the final request write completion channel disconnected"
@@ -800,7 +780,7 @@ mod tests {
 
     #[test]
     fn a_successful_write_completion_advances_the_view_past_the_written_bytes() {
-        let buffer = BytesView::copied_from_slice(b"abcdef", &crate::testing::MEMORY.clone());
+        let buffer = BytesBuf::from_slice(b"abcdef").into_view();
 
         let remaining = write_completion(CompletionResult::WriteComplete {
             buffer: buffer.clone(),
@@ -812,32 +792,6 @@ mod tests {
         assert_eq!(remaining, b"cdef");
     }
 
-    /// Observes writer allocations through both public memory traits.
-    #[test]
-    fn the_writer_reserves_from_the_transport_memory_provider() {
-        // `bytesbuf_io::Write` requires both memory traits so a caller can
-        // serialize directly into transport-owned capacity, which must come
-        // from the provider the transport was configured with.
-        let (mut guard, context, contexts, session, closes) = installed();
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let memory = OpaqueMemory::new(CallbackMemory::new(unaware(Arc::clone(&requests)), |requests, min_bytes| {
-            requests.lock().unwrap().push(min_bytes);
-            crate::testing::MEMORY.clone().reserve(min_bytes)
-        }));
-        let writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(MockBindings::new())), &memory);
-
-        // Different ordinary requests distinguish the access paths, not pool boundaries.
-        assert!(writer.reserve(64).capacity() >= 64);
-        assert!(writer.memory().reserve(128).capacity() >= 128);
-        assert_eq!(*requests.lock().unwrap(), [64, 128]);
-
-        // SAFETY: finish requires an installed context whose reclaiming
-        // notification has not been delivered, no overlapping notification, and
-        // no outstanding exclusive borrow. `installed` establishes all of them
-        // and the writer above submitted no operation.
-        unsafe { finish(guard, context, &contexts, session, &closes) };
-    }
-
     #[test]
     fn unexpected_write_completions_are_rejected() {
         let error = write_completion(CompletionResult::HeadersAvailable).unwrap_err();
@@ -846,7 +800,7 @@ mod tests {
         assert!(error.to_string().contains("unexpected completion for Write"));
 
         let error = write_completion(CompletionResult::WriteComplete {
-            buffer: BytesView::copied_from_slice(b"x", &crate::testing::MEMORY.clone()),
+            buffer: BytesBuf::from_slice(b"x").into_view(),
             len: 0,
         })
         .unwrap_err();

@@ -443,7 +443,7 @@ mod tests {
         }
 
         fn assert_err_contains(self, needle: &str) {
-            let message = self.err().map(|err| err.to_string()).unwrap_or_default();
+            let message = self.err().map_or_default(|err| err.to_string());
             assert!(message.contains(needle), "error {message:?} should mention {needle:?}");
         }
     }

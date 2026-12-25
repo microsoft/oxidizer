@@ -62,7 +62,7 @@ templated_uri = { workspace = true }
 tick = { workspace = true }
 
 [dev-dependencies]
-bytesbuf = { path = "../bytesbuf", features = ["bytes-compat"] }
+bytesbuf = { path = "../bytesbuf", features = ["bytes"] }
 criterion = { workspace = true }
 future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["executor"] }

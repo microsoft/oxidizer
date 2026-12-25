@@ -41,7 +41,7 @@ fn every_common_constructor_matches_raw_parsing_reconstruction_and_hash_set_look
         let mut values = HashSet::from([constructed.clone()]);
         for candidate in [
             ContentTypeOwned::try_from(wire.as_str()).unwrap(),
-            ContentTypeOwned::try_from(wire.clone()).unwrap(),
+            ContentTypeOwned::try_from(wire).unwrap(),
             ContentTypeOwned::try_from(field.clone()).unwrap(),
             ContentTypeOwned::try_from(constructed.clone().into_field_value()).unwrap(),
             ContentType::owned(&map).unwrap().unwrap(),

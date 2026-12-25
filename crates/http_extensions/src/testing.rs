@@ -3,13 +3,11 @@
 
 #[cfg(test)]
 use std::pin::Pin;
-use std::sync::LazyLock;
 #[cfg(test)]
 use std::task::{Context, Poll};
 
 #[cfg(test)]
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::{BytesBuf, BytesView};
 #[cfg(test)]
 use futures::stream;
 #[cfg(test)]
@@ -17,9 +15,6 @@ use http_body::Frame;
 
 #[cfg(test)]
 use crate::{HttpBodyBuilder, HttpBodyOptions, HttpError, Result};
-
-/// Supplies the one general-purpose provider used by test-support code.
-pub(crate) static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 #[cfg(test)]
 pub(crate) fn create_stream_body(builder: &HttpBodyBuilder, body: impl AsRef<[u8]>, options: &HttpBodyOptions) -> crate::HttpBody {
@@ -30,7 +25,7 @@ pub(crate) fn create_stream_body(builder: &HttpBodyBuilder, body: impl AsRef<[u8
             .with_options(*options)
             .stream(stream::iter(Vec::<Result<BytesView>>::new()))
     } else {
-        let chunk = BytesView::copied_from_slice(data, builder);
+        let chunk = BytesBuf::from_slice_in(data, builder.allocator().clone()).into_view();
         builder.clone().with_options(*options).stream(stream::iter(vec![Ok(chunk)]))
     }
 }
@@ -39,7 +34,7 @@ pub(crate) fn create_stream_body(builder: &HttpBodyBuilder, body: impl AsRef<[u8
 pub(crate) fn create_stream_body_from_chunks(builder: &HttpBodyBuilder, chunks: &[&[u8]], options: &HttpBodyOptions) -> crate::HttpBody {
     let items: Vec<Result<BytesView>> = chunks
         .iter()
-        .map(|chunk| Ok(BytesView::copied_from_slice(chunk, builder)))
+        .map(|chunk| Ok(BytesBuf::from_slice_in(chunk, builder.allocator().clone()).into_view()))
         .collect();
     builder.clone().with_options(*options).stream(stream::iter(items))
 }

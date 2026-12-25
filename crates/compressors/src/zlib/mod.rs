@@ -8,10 +8,9 @@
 //! # Examples
 //!
 //! ```
-//! use bytesbuf::mem::GlobalPool;
 //! use compressors::{Resources, zlib};
 //!
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::new();
 //! let compressed = zlib::compress(b"the quick brown fox", &resources)?;
 //!
 //! assert_eq!(

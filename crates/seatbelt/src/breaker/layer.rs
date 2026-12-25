@@ -413,7 +413,6 @@ impl<In, Out, S1, S2> BreakerLayer<In, Out, S1, S2> {
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
-#[expect(clippy::float_cmp, reason = "simpler tests")]
 mod tests {
     use std::fmt::Debug;
 

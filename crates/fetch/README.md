@@ -100,9 +100,9 @@ async fn main() -> Result<(), HttpError> {
 }
 ```
 
-`HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool
+`HttpClient::new_tokio` is for examples and demos. It uses `BufferAllocator::global()`
 and disables telemetry. Production services should create application-owned dependencies with
-`TokioDeps::new` and pass them to `HttpClient::builder_tokio`.
+`TokioDeps::new` or `TokioDeps::new_in` and pass them to `HttpClient::builder_tokio`.
 
 ### Arty
 
@@ -132,24 +132,24 @@ async fn main(cx: Context) -> Result<(), AppError> {
 The getting-started program uses `ohno::AppError` as its application-level error. Enable
 `ohno`’s `app-err` feature in the application dependency.
 
-`HttpClient::new_arty(&context)` is for examples and demos. It creates an instance-local memory
-pool and disables this client’s Fetch and Hyper telemetry. Its sink is also offered when the
+`HttpClient::new_arty(&context)` is for examples and demos. It uses `BufferAllocator::global()`
+and disables this client’s Fetch and Hyper telemetry. Its sink is also offered when the
 client first initializes Mio. The first successful initialization selects the Mio driver sink
 for the whole Arty runtime. Applications that need driver diagnostics should initialize Mio
 with their application sink before creating a demo client.
 
-Production services should provide application-owned memory and telemetry through
-`ArtyDeps::from_context`, then call `HttpClient::builder_arty`:
+Production services should provide application-owned telemetry (and an optional custom
+allocator via `ArtyDeps::from_context_in`) through `ArtyDeps::from_context`, then call
+`HttpClient::builder_arty`:
 
 ```rust
 use arty::task::Context;
-use bytesbuf::mem::OpaqueMemory;
 use fetch::HttpClient;
 use fetch::arty::ArtyDeps;
 use observed::Sink;
 
-fn build_client(context: &Context, memory: impl Into<OpaqueMemory>, sink: Sink) -> HttpClient {
-    let deps = ArtyDeps::from_context(context, memory, sink);
+fn build_client(context: &Context, sink: Sink) -> HttpClient {
+    let deps = ArtyDeps::from_context(context, sink);
     HttpClient::builder_arty(deps).build()
 }
 ```
@@ -796,7 +796,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb-H1gYNLbtigbDv982dbp0GAbqPQaCJ5yXiIbey_fFy0kSLJhZIOCZWZldGNoZjAuMjMuMoJvaHR0cF9leHRlbnNpb25zZjAuMTcuMoJtdGVtcGxhdGVkX3VyaWUwLjguMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbBNGwzOvxgzUbKsKg32hHS3EbOWXEJq6eGw0bO81r-1F2cD5hZIOCZWZldGNoZjAuMjMuMoJvaHR0cF9leHRlbnNpb25zZjAuMTcuMoJtdGVtcGxhdGVkX3VyaWUwLjguMQ
  [__link0]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::put

@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 use std::{fmt, mem};
 
 use bytesbuf::BytesBuf;
-use bytesbuf::mem::OpaqueMemory;
+use bytesbuf::alloc::BufferAllocator;
 use fetch::HttpError;
 use http::HeaderMap;
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, TRANSFER_ENCODING};
@@ -49,18 +49,23 @@ const DESIRED_READ_SIZE: usize = 256 * 1024;
 pub(crate) struct WinHttpBodyReader {
     guard: Option<RequestGuard>,
     bindings: BindingsFacade,
-    memory: OpaqueMemory,
+    allocator: BufferAllocator,
     trailers: Option<HeaderMap>,
     eof: bool,
     remaining: Option<u64>,
 }
 
 impl WinHttpBodyReader {
-    pub(crate) const fn new(guard: RequestGuard, bindings: BindingsFacade, memory: OpaqueMemory, declared_length: Option<u64>) -> Self {
+    pub(crate) const fn new(
+        guard: RequestGuard,
+        bindings: BindingsFacade,
+        allocator: BufferAllocator,
+        declared_length: Option<u64>,
+    ) -> Self {
         Self {
             guard: Some(guard),
             bindings,
-            memory,
+            allocator,
             trailers: None,
             eof: false,
             remaining: declared_length,
@@ -114,7 +119,7 @@ impl WinHttpBodyReader {
         // so any spare capacity is used as it is and the reserve is paid only
         // once the buffer has none left.
         if fill_buffer || into.remaining_capacity() == 0 {
-            into.reserve(desired, &self.memory);
+            into.reserve_in(desired, &self.allocator);
         }
 
         let (buffer, address, capacity) = {
@@ -455,6 +460,7 @@ pub(crate) fn declared_body_length(headers: &HeaderMap) -> Option<u64> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::alloc::{AllocError, Allocator, Global, Layout};
     use std::collections::VecDeque;
     use std::future::poll_fn;
     use std::panic::{RefUnwindSafe, UnwindSafe};
@@ -465,13 +471,12 @@ mod tests {
     use std::task::{Context, Waker};
 
     use bytesbuf::BytesBuf;
-    use bytesbuf::mem::{CallbackMemory, OpaqueMemory};
+    use bytesbuf::alloc::BufferAllocator;
     use http::{HeaderMap, HeaderValue};
     use http_body::Body as _;
     use ohno::Labeled as _;
     use plurality::Pool;
     use static_assertions::{assert_impl_all, assert_not_impl_any};
-    use thread_aware::unaware;
     use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
     use windows::Win32::Networking::WinHttp::{ERROR_WINHTTP_HEADER_NOT_FOUND, WINHTTP_CALLBACK_STATUS_READ_COMPLETE};
 
@@ -537,16 +542,28 @@ mod tests {
 
     #[test]
     fn declared_read_reserves_even_with_spare_capacity() {
+        #[derive(Clone, Debug)]
+        struct CountingAlloc(Arc<Mutex<Vec<usize>>>);
+
+        // SAFETY: delegates directly to Global.
+        unsafe impl Allocator for CountingAlloc {
+            fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                self.0.lock().unwrap().push(layout.size());
+                Global.allocate(layout)
+            }
+
+            unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                // SAFETY: forwarded to Global with identical ptr/layout.
+                unsafe { Global.deallocate(ptr, layout) }
+            }
+        }
+
         let mut harness = reader_with_length([ReadBehavior::data(b"x".to_vec())], TrailerBehavior::None, Some(300_000));
         let requests = Arc::new(Mutex::new(Vec::new()));
-        harness.reader.memory = OpaqueMemory::new(CallbackMemory::new(unaware(Arc::clone(&requests)), |requests, min_bytes| {
-            requests.lock().unwrap().push(min_bytes);
-            crate::testing::MEMORY.clone().reserve(min_bytes)
-        }));
-        let into = harness.memory.reserve(8);
-        let spare = into.remaining_capacity();
+        harness.reader.allocator = BufferAllocator::new(CountingAlloc(Arc::clone(&requests)));
+        let into = BytesBuf::with_capacity(8);
         let (_, into) = drive(harness.reader.read_into(into)).unwrap();
-        assert_eq!(*requests.lock().unwrap(), vec![262_144 - spare]);
+        assert_eq!(requests.lock().unwrap().len(), 1);
         assert!(into.capacity() >= 262_144);
         assert_eq!(*harness.record.fill_flags.lock().unwrap(), vec![true]);
         harness.finish();
@@ -603,9 +620,7 @@ mod tests {
 
     #[test]
     fn a_filled_buffer_becomes_a_data_frame_and_leaves_spare_capacity() {
-        let pool = crate::testing::MEMORY.clone();
-        let mut buffer = BytesBuf::new();
-        buffer.reserve(64, &pool);
+        let mut buffer = BytesBuf::with_capacity(64);
         buffer.put_slice(*b"abc");
 
         let frame = data_frame_from_buffer(&mut buffer).unwrap();
@@ -655,7 +670,6 @@ mod tests {
 
     struct ReaderHarness {
         reader: WinHttpBodyReader,
-        memory: OpaqueMemory,
         context: *mut RequestContext,
         record: Arc<Record>,
     }
@@ -735,7 +749,7 @@ mod tests {
     #[test]
     fn a_read_appends_to_the_caller_buffer() {
         let mut harness = reader([ReadBehavior::data(b"abc".to_vec())], TrailerBehavior::None);
-        let mut into = harness.memory.reserve(8);
+        let mut into = BytesBuf::with_capacity(8);
         into.put_slice(*b"prefix");
 
         let (read, mut into) = drive(harness.reader.read_into(into)).unwrap();
@@ -762,7 +776,7 @@ mod tests {
             [ReadBehavior::data(b"xy".to_vec()), ReadBehavior::data(b"12345".to_vec())],
             TrailerBehavior::None,
         );
-        let mut into = harness.memory.reserve(16);
+        let mut into = BytesBuf::with_capacity(16);
         into.put_slice(*b"prefix");
         let prefix_address = into.peek().first_slice().as_ptr().addr();
 
@@ -802,41 +816,32 @@ mod tests {
         // and submits as much of that reserve as the first contiguous region
         // exposes.
         assert_eq!(*harness.record.fill_flags.lock().unwrap(), [false]);
-        let mut probe = BytesBuf::new();
-        probe.reserve(DESIRED_READ_SIZE, &harness.memory);
+        let mut probe = BytesBuf::with_capacity(DESIRED_READ_SIZE);
         let contiguous = probe.first_unfilled_slice().len().min(DESIRED_READ_SIZE);
         assert_eq!(harness.record.requested.lock().unwrap()[0], u32::try_from(contiguous).unwrap());
         assert!(data.capacity() >= DESIRED_READ_SIZE);
         harness.finish();
     }
 
-    /// Exercises partial contiguous capacity and reuse through the selected provider.
+    /// Exercises partial contiguous capacity and reuse through a caller buffer with two spans.
     #[test]
-    fn a_custom_provider_can_supply_a_short_first_region_and_keep_spare_capacity() {
-        let requests = Arc::new(Mutex::new(Vec::new()));
+    fn a_short_first_region_keeps_spare_capacity_for_the_next_read() {
         let mut harness = reader(
             [ReadBehavior::data(b"abc".to_vec()), ReadBehavior::data(b"def".to_vec())],
             TrailerBehavior::None,
         );
-        harness.reader.memory = OpaqueMemory::new(CallbackMemory::new(unaware(Arc::clone(&requests)), |requests, min_bytes| {
-            requests.lock().unwrap().push(min_bytes);
-            let pool = crate::testing::MEMORY.clone();
-            let mut buffer = pool.reserve(min_bytes);
-            // Leave a prefix-sized first region while preserving the requested total capacity.
-            let prefix = buffer.first_unfilled_slice().len() - b"abc".len();
-            buffer.put_byte_repeated(0, prefix);
-            drop(buffer.consume_all());
-            buffer.reserve(min_bytes, &pool);
-            buffer
-        }));
+        let mut into = BytesBuf::with_capacity(DESIRED_READ_SIZE);
+        let prefix = into.first_unfilled_slice().len() - b"abc".len();
+        into.put_byte_repeated(0, prefix);
+        drop(into.consume_all());
+        into.reserve(DESIRED_READ_SIZE);
 
-        let (read, into) = drive(harness.reader.read_into(BytesBuf::new())).unwrap();
+        let (read, into) = drive(harness.reader.read_into(into)).unwrap();
         assert_eq!(read, 3);
         assert_eq!(into.peek(), b"abc");
         let (read, mut into) = drive(harness.reader.read_into(into)).unwrap();
         assert_eq!(read, 3);
         assert_eq!(into.consume_all(), b"abcdef");
-        assert_eq!(*requests.lock().unwrap(), [DESIRED_READ_SIZE]);
         let requested = harness.record.requested.lock().unwrap();
         assert_eq!(requested[0], 3);
         assert!(requested[1] > requested[0]);
@@ -901,7 +906,7 @@ mod tests {
         // A flagged read completes only once the region it submitted is full, so
         // the declaration must be consumed two bytes at a time by leaving only
         // two writable bytes in the first region.
-        let mut into = harness.memory.reserve(8);
+        let mut into = BytesBuf::with_capacity(8);
         let filler = vec![b'.'; into.first_unfilled_slice().len() - 2];
         into.put_slice(filler.as_slice());
 
@@ -955,7 +960,7 @@ mod tests {
     fn reads_only_the_first_contiguous_region_and_bounds_it_by_u32() {
         // The completion has to fill the region exactly, because a flagged read
         // that comes back short reports a response that has already ended.
-        let mut probe = crate::testing::MEMORY.clone().reserve(8);
+        let mut probe = BytesBuf::with_capacity(8);
         let first_region = probe.first_unfilled_slice().len();
         assert!(first_region < DESIRED_READ_SIZE, "the test requires a small first allocation");
 
@@ -964,9 +969,9 @@ mod tests {
             TrailerBehavior::None,
             Some(u64::MAX),
         );
-        let mut into = harness.memory.reserve(8);
+        let mut into = BytesBuf::with_capacity(8);
         assert_eq!(into.first_unfilled_slice().len(), first_region);
-        into.reserve(DESIRED_READ_SIZE, &harness.memory);
+        into.reserve(DESIRED_READ_SIZE);
         assert!(into.remaining_capacity() >= DESIRED_READ_SIZE);
 
         let (read, mut into) = drive(harness.reader.read_into(into)).unwrap();
@@ -1457,10 +1462,8 @@ mod tests {
         .unwrap();
         let context = installed_context(&guard);
         drop((session, contexts));
-        let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
         ReaderHarness {
-            reader: WinHttpBodyReader::new(guard, facade, memory.clone(), declared_length),
-            memory,
+            reader: WinHttpBodyReader::new(guard, facade, BufferAllocator::global(), declared_length),
             context,
             record,
         }

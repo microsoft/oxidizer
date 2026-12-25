@@ -986,7 +986,7 @@ fn materialize_hot_path_matches_static_join() {
 
         let hot: http::Uri = Uri::default()
             .with_base(base.clone())
-            .with_path_and_query(templated.clone())
+            .with_path_and_query(templated)
             .try_into()
             .expect("hot-path materialization should succeed");
 
@@ -1007,12 +1007,12 @@ fn materialize_hot_path_matches_static_join() {
 
         let hot_ca: http::Uri = Uri::default()
             .with_base(base.clone())
-            .with_path_and_query(catch_all.clone())
+            .with_path_and_query(catch_all)
             .try_into()
             .expect("hot-path materialization should succeed");
 
         let expected_ca: http::Uri = Uri::default()
-            .with_base(base.clone())
+            .with_base(base)
             .with_path_and_query(http::uri::PathAndQuery::try_from(rendered_ca.as_str()).unwrap())
             .try_into()
             .expect("static-join materialization should succeed");

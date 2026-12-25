@@ -4,8 +4,6 @@
 use std::future::ready;
 use std::time::Duration;
 
-use bytesbuf::BytesBuf;
-use bytesbuf::mem::{HasMemory, Memory, MemoryShared};
 use futures::FutureExt;
 use futures::future::Either;
 use http::Method;
@@ -27,20 +25,20 @@ use crate::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, Result};
 /// [`custom`](crate::custom).
 #[cfg_attr(
     any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))),
-    doc = "[`HttpClient::new_tokio`](Self::new_tokio) is for examples and demos. It creates an instance-local memory pool and disables telemetry. Production services should create application-owned dependencies with [`TokioDeps::new`](crate::tokio::TokioDeps::new) and pass them to [`HttpClient::builder_tokio`](Self::builder_tokio)."
+    doc = "[`HttpClient::new_tokio`](Self::new_tokio) is for examples and demos. It uses [`BufferAllocator::global()`](bytesbuf::alloc::BufferAllocator::global) and disables telemetry. Production services should create application-owned dependencies with [`TokioDeps::new`](crate::tokio::TokioDeps::new) or [`TokioDeps::new_in`](crate::tokio::TokioDeps::new_in) and pass them to [`HttpClient::builder_tokio`](Self::builder_tokio)."
 )]
 #[cfg_attr(
     not(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))),
-    doc = "`HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool and disables telemetry. Production services should create application-owned dependencies with `TokioDeps::new` and pass them to `HttpClient::builder_tokio`. Enable `tokio` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
+    doc = "`HttpClient::new_tokio` is for examples and demos. It uses `BufferAllocator::global()` and disables telemetry. Production services should create application-owned dependencies with `TokioDeps::new` or `TokioDeps::new_in` and pass them to `HttpClient::builder_tokio`. Enable `tokio` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
 )]
 ///
 #[cfg_attr(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "[`HttpClient::new_arty`](Self::new_arty) with `&Context` is for examples and demos. It creates an instance-local memory pool and disables this client's Fetch and Hyper telemetry. If it initializes Mio first, its no-op sink also becomes the runtime-wide Mio driver sink; later clients cannot replace it. `new_arty` with existing [`ArtyDeps`](crate::arty::ArtyDeps) retains their supplied memory and telemetry. Production services should create application-owned dependencies with [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) and pass them to [`HttpClient::builder_arty`](Self::builder_arty)."
+    doc = "[`HttpClient::new_arty`](Self::new_arty) with `&Context` is for examples and demos. It uses [`BufferAllocator::global()`](bytesbuf::alloc::BufferAllocator::global) and disables this client's Fetch and Hyper telemetry. If it initializes Mio first, its no-op sink also becomes the runtime-wide Mio driver sink; later clients cannot replace it. `new_arty` with existing [`ArtyDeps`](crate::arty::ArtyDeps) retains their supplied allocator and telemetry. Production services should create application-owned dependencies with [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) or [`ArtyDeps::from_context_in`](crate::arty::ArtyDeps::from_context_in) and pass them to [`HttpClient::builder_arty`](Self::builder_arty)."
 )]
 #[cfg_attr(
     not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "`HttpClient::new_arty` with `&Context` is for examples and demos. It creates an instance-local memory pool and disables this client's Fetch and Hyper telemetry. If it initializes Mio first, its no-op sink also becomes the runtime-wide Mio driver sink; later clients cannot replace it. `new_arty` with existing `ArtyDeps` retains their supplied memory and telemetry. Production services should create application-owned dependencies with `ArtyDeps::from_context` and pass them to `HttpClient::builder_arty`. Enable `arty` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
+    doc = "`HttpClient::new_arty` with `&Context` is for examples and demos. It uses `BufferAllocator::global()` and disables this client's Fetch and Hyper telemetry. If it initializes Mio first, its no-op sink also becomes the runtime-wide Mio driver sink; later clients cannot replace it. `new_arty` with existing `ArtyDeps` retains their supplied allocator and telemetry. Production services should create application-owned dependencies with `ArtyDeps::from_context` or `ArtyDeps::from_context_in` and pass them to `HttpClient::builder_arty`. Enable `arty` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
 )]
 ///
 /// > **Note**: Clones share configuration. Connection-pool sharing depends on the transport
@@ -316,18 +314,6 @@ impl AsRef<HttpBodyBuilder> for HttpClient {
     }
 }
 
-impl Memory for HttpClient {
-    fn reserve(&self, min_bytes: usize) -> BytesBuf {
-        self.body_builder.reserve(min_bytes)
-    }
-}
-
-impl HasMemory for HttpClient {
-    fn memory(&self) -> impl MemoryShared {
-        self.body_builder.clone()
-    }
-}
-
 impl Service<HttpRequest> for HttpClient {
     type Out = Result<HttpResponse>;
 
@@ -511,29 +497,6 @@ mod tests {
         let response = client.get("https://example.com").fetch().await.unwrap();
         assert!(matches!(client.pipeline(), Pipeline::Minimal(_)));
         assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[test]
-    fn test_has_memory() {
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
-            .minimal_pipeline()
-            .build();
-
-        let memory = client.memory();
-        let sb = memory.reserve(123_456);
-        assert!(sb.capacity() >= 123_456);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[test]
-    fn test_memory() {
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
-            .minimal_pipeline()
-            .build();
-
-        let sb = client.reserve(123_456);
-        assert!(sb.capacity() >= 123_456);
     }
 
     #[cfg_attr(miri, ignore)]
