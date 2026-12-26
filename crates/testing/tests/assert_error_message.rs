@@ -6,6 +6,11 @@
 testing::init_tracing!();
 
 #[test]
+fn macro_accepts_an_exact_match() {
+    testing::assert_error_message!("expected message", "expected message");
+}
+
+#[test]
 #[should_panic]
 fn macro_rejects_a_mismatched_message() {
     testing::assert_error_message!("actual message", "expected message");
