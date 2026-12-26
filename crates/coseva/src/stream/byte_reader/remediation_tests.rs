@@ -1454,15 +1454,21 @@ fn empty_settlement_clears_real_data_checkpoints_on_every_record_surface() {
 fn completion_errors_from_caller_byte_views_are_returned_not_panicked() {
     // AsRef permits a caller's safe byte view to expand between inspections.
     struct ExpandingView<'a> {
+        initial: &'a [u8],
         expanded: &'a [u8],
         inspected: Cell<bool>,
     }
     impl AsRef<[u8]> for ExpandingView<'_> {
         fn as_ref(&self) -> &[u8] {
-            if self.inspected.replace(true) { self.expanded } else { b"" }
+            if self.inspected.replace(true) {
+                self.expanded
+            } else {
+                self.initial
+            }
         }
     }
 
+    let initial = Vec::new();
     for surface in ALL_SURFACES {
         let mut reader = ByteReader::<Dynamic>::with_options(
             FormatOptions::CSV.read_bom(ReadBom::Preserve),
@@ -1476,6 +1482,7 @@ fn completion_errors_from_caller_byte_views_are_returned_not_panicked() {
         let expanded = vec![b'x'; bound + 1];
         let mut items = reader
             .push(ExpandingView {
+                initial: &initial,
                 expanded: &expanded,
                 inspected: Cell::new(false),
             })
@@ -1861,20 +1868,24 @@ fn dropping_reader_items_does_not_call_as_ref_on_shrinking_or_panicking_buffer()
     struct HostileBuffer<'a> {
         armed: &'a Cell<bool>,
         panic_when_armed: bool,
+        payload: &'a [u8],
+        empty: &'a [u8],
     }
 
     impl AsRef<[u8]> for HostileBuffer<'_> {
         fn as_ref(&self) -> &[u8] {
             if !self.armed.get() {
-                b"row1\nrow2\n"
+                self.payload
             } else if self.panic_when_armed {
                 panic!("as_ref called during drop");
             } else {
-                b""
+                self.empty
             }
         }
     }
 
+    let payload = ["row1", "row2", ""].join("\n").into_bytes();
+    let empty = Vec::new();
     for panic_when_armed in [false, true] {
         let armed = Cell::new(false);
         let mut reader = ByteReader::<Csv>::new(ParseOptions::new().headers(Headers::None)).unwrap();
@@ -1883,6 +1894,8 @@ fn dropping_reader_items_does_not_call_as_ref_on_shrinking_or_panicking_buffer()
                 .push(HostileBuffer {
                     armed: &armed,
                     panic_when_armed,
+                    payload: &payload,
+                    empty: &empty,
                 })
                 .unwrap();
             let mut line = items.next_line().unwrap().unwrap();

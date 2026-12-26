@@ -908,6 +908,7 @@ impl SkipSpanSummary {
         }
     }
 
+    #[cfg(any(test, target_arch = "x86", target_arch = "x86_64"))]
     #[inline]
     pub(super) fn merge(self, base: usize, tail: Self) -> Self {
         match (self, tail) {
@@ -1931,6 +1932,10 @@ fn load_neon(half: &[u8; 16]) -> uint8x16_t {
 /// this function only exists when the whole build enables `neon`.
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "inlining folds the constant needle count into the NEON structural block scan"
+)]
 pub(super) fn block_mask_neon<const NEEDLES: usize>(
     input: &[u8; STRUCTURAL_BLOCK_BYTES],
     first: u8,

@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
-use crate::config::{Dialect, ParserSettings};
+use crate::config::ParserSettings;
 
 #[test]
 fn quoted_scan_reports_the_first_record_limit_byte_before_or_inside_the_content() {

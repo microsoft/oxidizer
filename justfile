@@ -16,7 +16,7 @@ import '.anvil/anvil.just'
 # Repository-specific utilities outside Cargo Anvil.
 
 # Test feature combinations excluded by all-features and no-default-features runs.
-[arg("package", long, pattern='(?:compressors|fetch|http_headers|http_headers_simd)')]
+[arg("package", long, pattern='(?:compressors|coseva|fetch|http_headers|http_headers_simd)')]
 [script("pwsh", "-NoProfile")]
 test-feature-regressions package: anvil-tool-rustc-validate-prereqs
     #Requires -Version 7.4
@@ -35,10 +35,14 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
             )
         }
         'coseva' {
-            $testArgs += @('--features', 'serde,index,derive,parallel', '--test', 'coseva_serde', '--test', 'coseva_index')
-            $requiredTests = @(
-                'deserializing_format_options_rejects_invalid_invariants: test',
-                'persisted_multibyte_separator_tails_are_rejected_without_multibyte_feature: test'
+            @(
+                @{
+                    ExtraArgs = @('--features', 'serde,index,derive,parallel', '--test', 'coseva_serde', '--test', 'coseva_index')
+                    RequiredTests = @(
+                        'deserializing_format_options_rejects_invalid_invariants: test',
+                        'persisted_multibyte_separator_tails_are_rejected_without_multibyte_feature: test'
+                    )
+                }
             )
         }
         'fetch' {

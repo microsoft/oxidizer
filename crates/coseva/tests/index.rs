@@ -3970,24 +3970,30 @@ fn create_path_and_build_path_reject_aliased_source_and_index_paths() {
     fs::write(&source, original).unwrap();
     fs::hard_link(&source, &hardlink).unwrap();
 
-    let mut pairs = vec![
-        (source.clone(), source.clone()),
-        (directory.path().join("./source.csv"), source.clone()),
-        (source.clone(), directory.path().join("./source.csv")),
-        (source.clone(), hardlink),
-    ];
+    let (pairs, expected_entries) = {
+        let mut pairs = vec![
+            (source.clone(), source.clone()),
+            (directory.path().join("./source.csv"), source.clone()),
+            (source.clone(), directory.path().join("./source.csv")),
+            (source.clone(), hardlink),
+        ];
+        #[cfg(unix)]
+        let expected_entries = {
+            use std::os::unix::fs::symlink;
 
-    let mut expected_entries = 2;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-
-        let link_to_source = directory.path().join("link.idx");
-        symlink(&source, &link_to_source).unwrap();
-        pairs.push((source.clone(), link_to_source.clone()));
-        pairs.push((link_to_source, source.clone()));
-        expected_entries += 1;
-    }
+            let link_to_source = directory.path().join("link.idx");
+            symlink(&source, &link_to_source).unwrap();
+            pairs.push((source.clone(), link_to_source.clone()));
+            pairs.push((link_to_source, source.clone()));
+            3
+        };
+        #[cfg(not(unix))]
+        let expected_entries = {
+            let _ = &mut pairs;
+            2
+        };
+        (pairs, expected_entries)
+    };
 
     for (src, idx) in &pairs {
         let build_err = CsvIndex::build_path(src, idx, IndexOptions::default()).unwrap_err();

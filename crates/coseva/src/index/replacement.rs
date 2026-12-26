@@ -209,12 +209,19 @@ impl Replacement {
         options.read(true).write(true).create_new(true);
         #[cfg(unix)]
         options.mode(0o600);
+        let separator = &std::path::MAIN_SEPARATOR_STR[usize::from(
+            directory
+                .as_os_str()
+                .as_encoded_bytes()
+                .ends_with(std::path::MAIN_SEPARATOR_STR.as_bytes()),
+        )..];
         for attempt in 0..TEMPORARY_ATTEMPTS {
             let suffix = format_suffix(&mut suffix_buf, pid, token(attempt));
-            temporary.clear();
-            temporary.push(directory);
-            temporary.push(".");
             let mut os = temporary.into_os_string();
+            os.clear();
+            os.push(directory);
+            os.push(separator);
+            os.push(".");
             os.push(temp_prefix);
             os.push(suffix);
             #[cfg(test)]

@@ -10,9 +10,7 @@
 
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
-#[cfg(feature = "index")]
-use std::io::Cursor;
-use std::io::Empty;
+use std::io::{Cursor, Empty};
 use std::num::NonZeroUsize;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::rc::Rc;

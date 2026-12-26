@@ -13,6 +13,7 @@ use core::arch::x86_64::{
 };
 #[cfg(test)]
 use core::cell::Cell;
+use core::fmt;
 use core::mem::MaybeUninit;
 use core::ops::ControlFlow;
 #[cfg(any(
@@ -21,8 +22,7 @@ use core::ops::ControlFlow;
 ))]
 use core::ops::Range;
 #[cfg(target_arch = "x86_64")]
-use core::slice;
-use core::{fmt, ptr};
+use core::{ptr, slice};
 #[cfg(test)]
 use std::panic;
 

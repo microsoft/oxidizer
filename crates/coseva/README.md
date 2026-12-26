@@ -501,6 +501,10 @@ Each declared format adds specialized code, so reserve declarations for custom f
 See the `static_formats` example and the
 [performance report][__link81].
 
+For peak release throughput, enable cross-crate inlining of internal SIMD
+and storage kernels in your application’s `Cargo.toml` release profile
+(`lto = "thin"` and `codegen-units = 1`).
+
 ### Common input policies
 
 Format and parse configuration compose instead of selecting mutually exclusive modes:
@@ -740,7 +744,7 @@ The `examples/` directory holds a runnable program per topic:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/coseva">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbbfUcmRmpiKwbFwz20xuRtUwbC7JQqPr70JoblyI9niluhBhhZIGCZmNvc2V2YWUwLjEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbHONhDYV_nSsbStZPm6KoSN8bI-2mTNlQ6g0b4HEnHeeIJ69hZIGCZmNvc2V2YWUwLjEuMA
  [__link0]: https://github.com/microsoft/oxidizer/blob/main/crates/coseva/docs/PERF.md
  [__link1]: https://docs.rs/coseva/0.1.0/coseva/stream/index.html
  [__link10]: https://docs.rs/coseva/0.1.0/coseva/?search=stream::ReaderItems

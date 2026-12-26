@@ -4,7 +4,7 @@
 use super::*;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"))]
 use crate::config::FormatTag;
-use crate::config::{Dialect, ParserSettings, Recovery, Syntax};
+use crate::config::{ParserSettings, Recovery, Syntax};
 #[cfg(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"))]
 use crate::engine::record_parser;
 

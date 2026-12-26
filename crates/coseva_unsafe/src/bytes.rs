@@ -90,9 +90,12 @@ pub(crate) unsafe fn copy_short_nonoverlapping_scalar(src: *const u8, dst: *mut 
         reason = "SSE2 unaligned loads and stores accept arbitrary byte pointers"
     )
 )]
-#[expect(
-    clippy::multiple_unsafe_ops_per_block,
-    reason = "grouped pointer and SIMD operations share a single verified safety precondition"
+#[cfg_attr(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    expect(
+        clippy::multiple_unsafe_ops_per_block,
+        reason = "grouped pointer and SIMD operations share a single verified safety precondition"
+    )
 )]
 pub(crate) unsafe fn copy_short_nonoverlapping(src: *const u8, dst: *mut u8, len: usize) {
     // SAFETY: caller guarantees valid non-overlapping `src` and `dst` of `len` bytes.

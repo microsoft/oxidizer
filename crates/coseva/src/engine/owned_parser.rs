@@ -23,10 +23,10 @@ use super::record_parser::{
 };
 use super::scanner::StructuralScanner;
 use super::{Engine, append_owned_segment, raw_field_is_null};
-#[cfg(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"))]
+#[cfg(any(test, all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")))]
 use crate::config::Dialect;
 use crate::config::{Escape, Nulls, RecordEnding};
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(test, target_arch = "x86_64"))]
 use crate::config::{FieldCount, Limits};
 use crate::error::{Error, ErrorKind};
 use crate::format::{CsvFormat, Dynamic};
@@ -36,7 +36,7 @@ use crate::format::{CsvFormat, Dynamic};
 ))]
 use crate::search::find1;
 use crate::search::{find1_near, find2_near, find3_near};
-#[cfg(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"))]
+#[cfg(any(test, all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")))]
 use crate::span::Span;
 #[cfg(test)]
 std::thread_local! {
@@ -1036,15 +1036,10 @@ mod tests {
     use super::*;
     #[cfg(target_arch = "x86_64")]
     use crate::config::{BlankRecords, Whitespace};
-    use crate::config::{Dialect, FormatTag, ParserSettings, Recovery, Syntax};
+    use crate::config::{FormatTag, ParserSettings, Recovery, Syntax};
     #[cfg(target_arch = "x86_64")]
     use crate::engine::record_parser::{default_plain_packed_available, try_parse_default_record};
     use crate::format::Csv;
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")
-    ))]
-    use crate::span::Span;
 
     #[cfg(target_arch = "x86_64")]
     #[test]
