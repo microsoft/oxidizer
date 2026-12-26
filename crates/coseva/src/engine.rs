@@ -758,13 +758,33 @@ pub(crate) struct Engine {
     )]
     borrowed_quotes: u8,
     #[cfg_attr(
-        all(not(test), not(any(target_arch = "x86", target_arch = "x86_64"))),
-        expect(dead_code, reason = "only the x86 ASCII structural kernel reads this prediction")
+        all(
+            not(test),
+            not(any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")
+            ))
+        ),
+        expect(
+            dead_code,
+            reason = "only the x86 and little-endian NEON ASCII structural kernels read this prediction"
+        )
     )]
     ascii_structural_backoff: u8,
     #[cfg_attr(
-        all(not(test), not(any(target_arch = "x86", target_arch = "x86_64"))),
-        expect(dead_code, reason = "only the x86 ASCII structural kernel reads this prediction")
+        all(
+            not(test),
+            not(any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")
+            ))
+        ),
+        expect(
+            dead_code,
+            reason = "only the x86 and little-endian NEON ASCII structural kernels read this prediction"
+        )
     )]
     ascii_structural_succeeded: bool,
     /// Records left to walk before the filter scan is probed again.
