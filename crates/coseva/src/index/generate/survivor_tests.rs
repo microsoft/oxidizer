@@ -430,6 +430,33 @@ fn validator_construction_errors_preserve_the_invalid_format_in_both_lazy_paths(
 }
 
 #[test]
+fn generate_path_rejects_directory_destinations_without_replacing_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Case 1: index_path is an existing directory; existing CSV source must stay untouched.
+    let source_path = dir.path().join("existing.csv");
+    let index_dir = dir.path().join("index_dir");
+    fs::write(&source_path, b"original,csv\n").unwrap();
+    fs::create_dir(&index_dir).unwrap();
+    let error = generate_path(&source_path, &index_dir, [Row("new")], IndexOptions::default(), EmitOptions::new())
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::IsADirectory));
+    assert_eq!(fs::read(&source_path).unwrap(), b"original,csv\n");
+
+    // Case 2: source_path is an existing directory; existing index file must stay untouched.
+    let source_dir = dir.path().join("source_dir");
+    let index_path = dir.path().join("existing.idx");
+    fs::create_dir(&source_dir).unwrap();
+    fs::write(&index_path, b"original-index").unwrap();
+    let error = generate_path(&source_dir, &index_path, [Row("new")], IndexOptions::default(), EmitOptions::new())
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::IsADirectory));
+    assert_eq!(fs::read(&index_path).unwrap(), b"original-index");
+}
+
+#[test]
 fn validators_allocate_only_when_the_selected_format_requires_a_parser() {
     for (quoting, builds) in [(Quoting::Raw, 0), (Quoting::Necessary, 1)] {
         PARSER_BUILDS.set(0);

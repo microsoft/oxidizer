@@ -428,9 +428,17 @@ fn buffer_offset(flushed: u64, start: usize) -> Result<u64, Error> {
 /// created, or the first typed encoding, field-count, or I/O error.
 ///
 /// Both `source_path` and `index_path` are staged through temporary files in
-/// their respective target directories, synced, and atomically renamed into
-/// place only after generation succeeds, so any preexisting files remain
-/// unchanged on error.
+/// their respective target directories, synced, and validated before either
+/// destination is replaced, so any configuration, encoding, generation, or
+/// pre-commit validation error (such as aliased destinations or a destination
+/// naming an existing directory) leaves preexisting files unchanged.
+///
+/// Because file systems do not provide an atomic two-file rename, `source_path`
+/// is committed first and `index_path` second. If committing `index_path`
+/// fails after `source_path` has been committed (for example due to a
+/// concurrent file system change or I/O error during the second rename),
+/// `source_path` may already contain the newly generated CSV while
+/// `index_path` remains unchanged.
 pub fn generate_path<T, I>(
     source_path: impl AsRef<Path>,
     index_path: impl AsRef<Path>,
@@ -448,15 +456,27 @@ where
     let mut source_replacement = Replacement::begin_in(&source_directory, source_name).map_err(map_source_io_error)?;
     let mut replacement = Replacement::begin_in(&bound.index_directory, &bound.index_name).map_err(map_index_io_error)?;
     let reader = generate(source_replacement.file_mut(), replacement.file_mut(), values, options, encode)?.with_reader(());
-    // Iterating values can expose aliases between the bound destinations;
-    // recheck before replacing either file, and again after committing the
-    // source so newly created case-insensitive aliases are detected before
-    // the index commit can overwrite the CSV.
+    // Iterating values can expose aliases or directory targets at the bound
+    // destinations; recheck before replacing either file, and recheck aliasing
+    // after committing the source so newly created case-insensitive aliases
+    // are detected before the index commit can overwrite the CSV.
     ensure_distinct_resolved(&bound.source, &bound.index_resolved)?;
+    ensure_not_directory(&bound.source).map_err(map_source_io_error)?;
+    ensure_not_directory(&bound.index_resolved).map_err(map_index_io_error)?;
     source_replacement.commit().map_err(map_source_io_error)?;
     ensure_distinct_resolved(&bound.source, &bound.index_resolved)?;
     let file = replacement.commit_into_file().map_err(map_index_io_error)?;
     Ok(reader.with_reader(file))
+}
+
+fn ensure_not_directory(path: &Path) -> Result<(), Error> {
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(Error::io(
+            io::Error::new(io::ErrorKind::IsADirectory, "destination path names an existing directory"),
+            Location::UNKNOWN,
+        ));
+    }
+    Ok(())
 }
 
 pub(super) struct BoundDestinations {
