@@ -11,11 +11,9 @@ use crate::Error;
 /// [`CsvEncode::csv_encode`](super::CsvEncode::csv_encode) drives the visitor
 /// once for each output field in declaration order through the matching
 /// callback: [`visit_field`](EncodeVisitor::visit_field),
-/// [`visit_null`](EncodeVisitor::visit_null), or a scalar hook such as
-/// [`visit_i64`](EncodeVisitor::visit_i64),
-/// [`visit_u64`](EncodeVisitor::visit_u64), or
-/// [`visit_f64`](EncodeVisitor::visit_f64). The default null and scalar hooks
-/// forward to [`visit_field`](EncodeVisitor::visit_field). Implementations can
+/// [`visit_null`](EncodeVisitor::visit_null), or the crate-internal scalar
+/// fast path. Default hooks forward to
+/// [`visit_field`](EncodeVisitor::visit_field). Implementations can
 /// write to a CSV destination, collect fields in memory, or inspect the encoded
 /// bytes without copying them. For a worked example, see [`CollectVisitor`].
 pub trait EncodeVisitor {
