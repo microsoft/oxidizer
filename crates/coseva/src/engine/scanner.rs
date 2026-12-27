@@ -20,6 +20,8 @@ impl<'input> StructuralScanner<'input> {
 impl<'input> Iterator for StructuralScanner<'input> {
     type Item = StructuralBlock<'input>;
 
+    /// Return the next structural block.
+    ///
     /// `#[inline]` is measured: without it the scanner isn't inlined into
     /// the record parser, costing `~10%` of parsing instructions.
     #[inline]

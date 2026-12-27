@@ -64,8 +64,10 @@ enum Absorbed {
 /// a fatal error, the reader cancels with [`ErrorKind::Cancelled`]. A
 /// recoverable [`ErrorKind::DuplicateHeader`] error from
 /// [`ReaderItems::next_matching_line`] leaves the operation active. The reader
-/// records its first fatal error. [`Self::failure`] and every later call return
-/// that error until you call [`Self::reset`] or [`Self::seek_to`].
+/// records its first fatal error. Once that error is returned, [`Self::failure`]
+/// retains the original root cause and every later call returns
+/// [`ErrorKind::ParserFailed`] until you call [`Self::reset`] or
+/// [`Self::seek_to`].
 ///
 /// `finish` takes `self` by value, so the compiler rejects pushes after
 /// [`Self::finish`]:

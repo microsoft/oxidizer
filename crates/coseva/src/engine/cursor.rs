@@ -1659,6 +1659,12 @@ impl Engine {
                 let mut after = at + 1;
                 if permits_trailing_ws {
                     while after < scan_end && matches!(input[after], b' ' | b'\t') {
+                        if input[after] == delimiter
+                            && (scan_end - (after + 1) < delimiter_tail.as_slice().len()
+                                || delimiter_tail.confirms(&input[after + 1..scan_end]))
+                        {
+                            break;
+                        }
                         // #[gamma::skip(literal.int_decrement, stmt.delete_assign, tag = "timeout", reason = "written by cargo gamma suppress 2026-12-11")]
                         after += 1;
                     }
@@ -2025,7 +2031,6 @@ impl Engine {
     /// Defers settled record errors to the view: if the window already proves
     /// the offending record whole, positions on it and lets the view report the
     /// error; otherwise requests more input.
-    #[inline]
     // #[gamma::skip(parameter.default_shadow, tag = "timeout", reason = "written by cargo gamma suppress 2026-12-11")]
     pub(crate) fn advance_window_lazily<F: CsvFormat>(&mut self, input: &[u8], at_eof: bool) -> Result<Advance, Error> {
         // #[gamma::skip(cond.always_false, tag = "timeout", reason = "written by cargo gamma suppress 2026-12-11")]
@@ -2058,7 +2063,6 @@ impl Engine {
     }
 
     /// Read the next windowed record directly into caller-owned storage.
-    #[inline]
     pub(crate) fn read_window_owned<F: CsvFormat>(
         &mut self,
         input: &[u8],
@@ -2097,7 +2101,6 @@ impl Engine {
         }
     }
 
-    #[inline]
     pub(crate) fn read_window_text<F: CsvFormat>(&mut self, input: &[u8], at_eof: bool, output: &mut TextRecord) -> Result<Advance, Error> {
         if at_eof {
             if !self.advance::<F>(input)? {

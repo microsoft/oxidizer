@@ -211,8 +211,8 @@ impl Engine {
             .permits_trailing_whitespace()
     }
 
-    /// Whether spaces immediately after a delimiter are skipped rather than
-    /// treated as part of the next field.
+    /// Returns true if the parser skips ASCII spaces immediately after a field
+    /// separator rather than treating them as part of the next field.
     ///
     /// A static format folds this to a constant, which lets the whole of
     /// `skip_delimiter_spaces` fall out of the record path for the formats

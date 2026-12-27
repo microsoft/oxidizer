@@ -273,7 +273,7 @@ impl<R: Read, F: CsvFormat> IoReader<R, F> {
         self.stream.is_done()
     }
 
-    /// Borrow the underlying input.
+    /// Return a shared borrow of the underlying input.
     #[must_use]
     #[inline]
     pub const fn get_ref(&self) -> &R {

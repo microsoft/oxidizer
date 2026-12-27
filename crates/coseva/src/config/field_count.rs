@@ -31,7 +31,13 @@ pub enum FieldCount {
     /// Permit any number of fields.
     #[default]
     Flexible,
-    /// Require every record to match the first record.
+    /// Require every record to match the initial width.
+    ///
+    /// When headers are present (`Headers::FirstRecord`, `Headers::Provided`,
+    /// or replacement headers installed via `set_headers`), the header width
+    /// establishes the expected count and the first data record is checked
+    /// against it. Under `Headers::None`, the first data record establishes
+    /// the expected count.
     MatchFirst,
     /// Require exactly this many fields.
     Exact(usize),

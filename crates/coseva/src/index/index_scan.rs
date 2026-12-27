@@ -304,8 +304,6 @@ impl<R: BufRead> IndexScan<R> {
     }
 }
 
-#[inline(always)]
-#[expect(clippy::inline_always, reason = "avoid a large fallible callback ABI for each packed block")]
 pub(super) fn check_block<'a>(
     header: BlockHeader,
     entries: &'a [u8],
@@ -419,11 +417,6 @@ fn check_multiline_pairs<const OFF: usize, const LINE: usize>(entries: &[u8]) ->
     Some((prev_off, prev_line))
 }
 
-#[inline(always)]
-#[expect(
-    clippy::inline_always,
-    reason = "keep packed delta validation and its error result inside the block check"
-)]
 fn increasing_deltas<const WIDTH: usize>(deltas: &[u8]) -> Result<u64, Error> {
     if deltas.is_empty() {
         return Ok(0);

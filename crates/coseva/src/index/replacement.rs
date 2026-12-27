@@ -120,6 +120,14 @@ fn format_suffix<'a>(buf: &'a mut [u8; 40], pid: &str, token: u64) -> &'a str {
     str::from_utf8(&buf[..len]).expect("complete UTF-8 pid followed by ASCII suffix bytes")
 }
 
+/// Allocate one process-local temporary-name token from `counter` and `seed`.
+fn next_temp_token(seed: u64, counter: &AtomicU64) -> u64 {
+    // Only uniqueness of the sequence ticket matters here; no
+    // non-atomic state is synchronized through `counter`.
+    let seq = counter.fetch_add(1, Ordering::Relaxed);
+    splitmix64(seed.wrapping_add(seq))
+}
+
 /// Return the parent directory of `path`, mapping an empty parent to `.`.
 pub(super) fn parent_directory(path: &Path) -> &Path {
     match path.parent() {
@@ -182,12 +190,7 @@ impl Replacement {
         // per-process random seed via `splitmix64` (a bijection on `u64`), so
         // concurrent threads in this process probe disjoint candidate names and
         // `create_new(true)` arbitrates collisions with external files.
-        Self::begin_with_tokens(directory, name, pid, |_| {
-            // Only uniqueness of the sequence ticket matters here; no
-            // non-atomic state is synchronized through `counter`.
-            let seq = counter.fetch_add(1, Ordering::Relaxed);
-            splitmix64(seed.wrapping_add(seq))
-        })
+        Self::begin_with_tokens(directory, name, pid, |_| next_temp_token(seed, counter))
     }
 
     fn begin_with_tokens(directory: &Path, name: &OsStr, pid: &str, mut token: impl FnMut(u32) -> u64) -> Result<Self, Error> {
@@ -312,8 +315,10 @@ impl Drop for Replacement {
 #[cfg(test)]
 mod tests {
     use core::slice;
+    use std::collections::HashSet;
     use std::io::Write;
-    use std::{error, panic};
+    use std::sync::{Arc, Barrier};
+    use std::{error, panic, thread};
 
     use super::*;
     use crate::ErrorKind;
@@ -494,5 +499,33 @@ mod tests {
         assert!(matches!(rename_err.kind(), ErrorKind::Io(_)));
         let rename_msg = std::error::Error::source(&rename_err).unwrap().to_string();
         assert!(rename_msg.contains("rename"), "{rename_msg}");
+    }
+
+    #[test]
+    fn concurrent_ticket_allocation_produces_unique_tokens() {
+        const WORKERS: usize = 4;
+        const PER_WORKER: usize = 16;
+        let counter = Arc::new(AtomicU64::new(0));
+        let start = Arc::new(Barrier::new(WORKERS));
+        let seed = 0x517c_c1b7_2722_0a95;
+
+        let mut handles = Vec::with_capacity(WORKERS);
+        for _ in 0..WORKERS {
+            let counter = Arc::clone(&counter);
+            let start = Arc::clone(&start);
+            handles.push(thread::spawn(move || {
+                start.wait();
+                (0..PER_WORKER).map(|_| next_temp_token(seed, &counter)).collect::<Vec<_>>()
+            }));
+        }
+
+        let mut tokens = HashSet::with_capacity(WORKERS * PER_WORKER);
+        for handle in handles {
+            for token in handle.join().unwrap() {
+                assert!(tokens.insert(token), "duplicate temporary-name token {token:#x}");
+            }
+        }
+        assert_eq!(tokens.len(), WORKERS * PER_WORKER);
+        assert_eq!(counter.load(Ordering::Relaxed), (WORKERS * PER_WORKER) as u64);
     }
 }

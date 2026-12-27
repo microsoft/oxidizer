@@ -840,3 +840,17 @@ fn escaped_prefixes_preserve_plain_suffixes_when_output_grows() {
         }
     }
 }
+
+#[test]
+fn plain_unquoted_escaped_fields_do_not_grow_exact_capacity_buffer() {
+    for len in [16usize, 32, 64, 96] {
+        let field = vec![b'x'; len];
+        let mut output = Vec::with_capacity(len + 8);
+        let initial_capacity = output.capacity();
+        let prefix_len = initial_capacity - len;
+        output.resize(prefix_len, b'p');
+        append_unquoted_escaped(&mut output, b',', b'"', b'\n', false, b'\\', false, &field);
+        assert_eq!(output.capacity(), initial_capacity, "len={len}");
+        assert_eq!(&output[prefix_len..], field.as_slice());
+    }
+}

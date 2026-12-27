@@ -363,9 +363,9 @@ fn buffer_offset(flushed: u64, start: usize) -> Result<u64, Error> {
 /// See [`crate::index::generate`]. This entry point produces a file larger than
 /// memory that is randomly addressable once `generate_path` returns `Ok`;
 /// callers can rely on a matching CSV and index pair only after a successful
-/// return. Generation writes the source file in place. Like [`CsvIndex::save`],
-/// it writes the index to a new file beside `index_path` and renames it only
-/// after writing finishes.
+/// return. Like [`CsvIndex::save`], it stages both the source file and the
+/// index beside their target paths and renames them into place only after
+/// writing finishes.
 ///
 /// Opening `source_path` follows symbolic links. Generation does not replace
 /// the CSV and index as a pair. Lock both paths externally to prevent

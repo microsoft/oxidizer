@@ -163,7 +163,6 @@ impl PositionsBuilder {
     }
 
     #[cfg(any(test, feature = "parallel"))]
-    #[inline]
     pub(super) fn extend_edges(&mut self, mut edges: &[(u64, u64)]) {
         // #[gamma::skip(cond.negate, unary.remove_not, tag = "timeout", reason = "written by cargo gamma suppress 2026-12-11")]
         while !edges.is_empty() {
@@ -185,7 +184,6 @@ impl PositionsBuilder {
     /// Callers must ensure the builder is block-aligned
     /// ([`Self::is_block_aligned`]), that `offsets` is strictly increasing, and
     /// that each record starts on the next physical line (`first_line + ordinal`).
-    #[inline]
     pub(super) fn push_plain_block(&mut self, offsets: &[u64; BLOCK_RECORDS], first_line: u64) {
         debug_assert_eq!(self.pending.len(), 0, "push_plain_block requires a block-aligned builder");
         debug_assert!(
@@ -219,7 +217,6 @@ impl PositionsBuilder {
     /// Callers must ensure the builder is block-aligned and that every block
     /// before the final one contains [`BLOCK_RECORDS`] records; only the final
     /// block may be partial.
-    #[inline]
     pub(super) fn append_checked(&mut self, block: CheckedBlock<'_>) {
         debug_assert_eq!(self.pending.len(), 0, "append_checked requires a block-aligned builder");
         debug_assert!(
@@ -241,7 +238,6 @@ impl PositionsBuilder {
     }
 
     #[cold]
-    #[inline(never)]
     fn append_repacked(&mut self, header: BlockHeader, entries: &[u8]) {
         for (offset, line) in header.records(entries) {
             self.push(offset, line);

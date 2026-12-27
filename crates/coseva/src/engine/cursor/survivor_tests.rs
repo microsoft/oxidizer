@@ -1339,6 +1339,19 @@ fn seeking_to_an_earlier_boundary_reanchors_a_nonzero_plain_fold() {
 }
 
 #[test]
+fn compatible_tsv_window_scan_treats_tab_after_quote_as_delimiter() {
+    let mut settings = ParserSettings::unheaded(Dialect::TSV, Limits::DEFAULT);
+    settings.syntax = Syntax::Compatible(Recovery::PERMISSIVE);
+    let mut engine = Engine::from_config_windowed(b"", settings);
+    engine.resume = ResumeState::fresh(0);
+    let input = b"\"a\" \tb";
+    assert!(engine.window_lacks_record::<Dynamic>(input));
+    assert_eq!(engine.resume.scanned_to, input.len());
+    assert_eq!(engine.resume.field_start, 5);
+    assert!(!engine.resume.in_quotes);
+}
+
+#[test]
 fn bom_detection_never_rewinds_a_reader_after_a_materialized_record() {
     let input = b"\xef\xbb\xbffirst\nnext\n";
     let mut engine = Engine::from_config(input, ParserSettings::unheaded(Dialect::CSV, Limits::DEFAULT));

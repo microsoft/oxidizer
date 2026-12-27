@@ -1703,10 +1703,11 @@ unsafe fn append_unquoted_escaped_avx2(
     let v_cr = _mm256_set1_epi8(if escape_cr { b'\r' } else { escape }.cast_signed());
     let v_ctrl_max = _mm256_set1_epi8(0x1Ai8);
 
-    if bytes.capacity() - start < flen + 64 {
-        bytes.reserve(flen + 64);
+    if bytes.capacity() - start < flen {
+        bytes.reserve(flen);
     }
-    // SAFETY: capacity >= `start + flen + 64`.
+    // SAFETY: AVX2 and BMI1 are verified by the caller; capacity >= `start + flen`
+    // and every block or tail write checks remaining capacity before storing.
     unsafe {
         let mut dst = bytes.as_mut_ptr().add(start);
         let mut cap_end = bytes.as_mut_ptr().add(bytes.capacity());
@@ -1887,10 +1888,11 @@ pub fn append_unquoted_escaped(
             }
             return;
         }
-        if bytes.capacity() - start < flen + 32 {
-            bytes.reserve(flen + 32);
+        if bytes.capacity() - start < flen {
+            bytes.reserve(flen);
         }
-        // SAFETY: SSE2 is guaranteed on x86_64; capacity checked before every write.
+        // SAFETY: SSE2 is guaranteed on x86_64; capacity >= `start + flen` and
+        // every block or tail write checks remaining capacity before storing.
         unsafe {
             let v_esc = _mm_set1_epi8(escape.cast_signed());
             let v_del = _mm_set1_epi8(delimiter.cast_signed());

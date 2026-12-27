@@ -44,7 +44,6 @@ pub(super) enum DirectoryCache {
 }
 
 impl DirectoryCache {
-    #[inline]
     const fn new() -> Self {
         Self::Inline(WriteBuf::new())
     }
@@ -107,7 +106,6 @@ pub(super) struct EntryWriter<'a, W: Write> {
 impl<W: Write> EntryWriter<'_, W> {
     /// Begin an index in an empty `index` behind a placeholder header with an
     /// in-place stack buffer.
-    #[inline]
     pub(super) fn with_stack<R>(index: W, f: impl FnOnce(EntryWriter<'_, W>) -> R) -> R {
         WriteBuf::<WRITE_BUFFER_BYTES>::with_stack(FIXED_HEADER_BYTES, |buf| {
             f(EntryWriter {

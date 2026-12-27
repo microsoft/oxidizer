@@ -464,7 +464,6 @@ impl Engine {
         self.record_index += 1;
     }
 
-    #[inline]
     fn try_scan_general_direct_quoted(
         input: &[u8],
         output: &mut RecordStorage,
@@ -625,7 +624,6 @@ impl Engine {
     /// Callers guarantee that every backslash in `input[field_start..field_end]`
     /// is followed by its escaped byte within the slice (complete escape pairs
     /// only); incomplete trailing escapes are declined before calling this.
-    #[inline]
     fn append_mysql_escaped_field(
         output: &mut RecordStorage,
         input: &[u8],

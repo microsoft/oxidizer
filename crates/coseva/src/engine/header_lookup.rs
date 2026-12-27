@@ -44,8 +44,9 @@ std::thread_local! {
     static GET_SLOT_READS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// The most slots a name may probe in the table. A header row that needs more
-/// is indexed by sorting instead.
+/// The most slots a name may probe in the table.
+///
+/// A header row that needs more is indexed by sorting instead.
 const PROBE_LIMIT: usize = 64;
 
 /// A table slot holding no name.
@@ -149,8 +150,9 @@ impl HeaderLookup {
         }
     }
 
-    /// Put `column`, named `name`, into the table, or return `false` if the
-    /// name repeats or would probe past [`PROBE_LIMIT`].
+    /// Try to put `column`, named `name`, into the bounded table.
+    ///
+    /// Returns `false` if the name repeats or would probe past [`PROBE_LIMIT`].
     #[inline]
     fn insert<'n>(&mut self, hash: u64, column: usize, name: &[u8], name_of: impl Fn(usize) -> &'n [u8], mask: usize, shift: u32) -> bool {
         let key = table_key(hash);
@@ -306,8 +308,10 @@ pub(crate) fn hash_name(name: &[u8]) -> u64 {
     mix(state, remainder ^ name.len() as u64)
 }
 
-/// Multiplier for the mix. An odd constant with a well-distributed bit pattern,
-/// which is all the mix requires of it.
+/// Multiplier for the mix.
+///
+/// An odd constant with a well-distributed bit pattern, which is all the mix
+/// requires of it.
 const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
 
 /// Fold one machine word into the hash state.

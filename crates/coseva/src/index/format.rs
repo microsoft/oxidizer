@@ -91,7 +91,6 @@ pub(super) fn record_out_of_range(record: usize) -> Error {
 ///
 /// `usize` is never wider than `u64` on any target this crate builds for, so
 /// the cast never truncates.
-#[inline]
 pub(super) const fn widen(value: usize) -> u64 {
     value as u64
 }
@@ -216,7 +215,6 @@ where
 }
 
 /// Reject stored positions that cannot describe a record of the source.
-#[inline]
 pub(super) fn check_entry(
     offset: u64,
     line: u64,
@@ -457,7 +455,6 @@ const DEFAULT_LIMITS_BYTES: [u8; 24] = {
 };
 
 /// Decode the fixed index header.
-#[inline]
 pub(super) fn decode_header(header: &[u8; FIXED_HEADER_BYTES]) -> Result<IndexHeader, Error> {
     decode_header_as::<usize>(header)
 }
@@ -530,14 +527,12 @@ where
 }
 
 #[cold]
-#[inline(never)]
 fn decode_format_slice(bytes: &[u8]) -> Result<FormatOptions, Error> {
     let mut cursor = Cursor::new(bytes);
     decode_format(&mut cursor)
 }
 
 #[cold]
-#[inline(never)]
 fn decode_limits_slice<Size: TryFrom<u64>>(bytes: &[u8]) -> Result<Limits, Error>
 where
     usize: From<Size>,
@@ -560,7 +555,6 @@ pub(super) enum Xxh3 {
 }
 
 impl Xxh3 {
-    #[inline]
     pub(super) fn new() -> Self {
         #[cfg(target_arch = "x86_64")]
         // #[gamma::skip(cond.always_false, reason = "both backends implement the same XXH3-128 digest; rejecting AVX2 changes only acceleration")]
@@ -570,7 +564,6 @@ impl Xxh3 {
         Self::Fallback(FallbackXxh3::new())
     }
 
-    #[inline]
     pub(super) fn update(&mut self, data: &[u8]) {
         match self {
             #[cfg(target_arch = "x86_64")]
@@ -579,7 +572,6 @@ impl Xxh3 {
         }
     }
 
-    #[inline]
     pub(super) fn digest128(&self) -> u128 {
         match self {
             #[cfg(target_arch = "x86_64")]
@@ -592,7 +584,6 @@ impl Xxh3 {
     }
 }
 
-#[inline]
 pub(super) fn hash_bytes(data: &[u8]) -> [u8; HASH_BYTES] {
     xxh3::try_xxh3_128_long(data).unwrap_or_else(|| xxh3_128(data)).to_le_bytes()
 }

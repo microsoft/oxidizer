@@ -35,12 +35,12 @@ impl fmt::Debug for TypedMapping {
     }
 }
 
-/// Fold a resolved source mapping into a [`TypedMapping`], collapsing the
-/// identity case so an in-order target that names every column avoids storing
-/// and applying an index mapping.
+/// Convert a resolved source mapping into a [`TypedMapping`].
 ///
-/// The resolution itself — scan or indexed — happens in the engine, which owns
-/// the reusable header lookup the indexed path needs.
+/// Collapses the identity case so an in-order target that names every column
+/// avoids storing and applying an index mapping. The resolution itself — scan
+/// or indexed — happens in the engine, which owns the reusable header lookup
+/// the indexed path needs.
 fn typed_mapping_from(source_mapping: Vec<usize>, header_len: usize) -> TypedMapping {
     if source_mapping.len() == header_len && source_mapping.iter().enumerate().all(|(target, &source)| target == source) {
         return TypedMapping::Identity;
@@ -69,7 +69,6 @@ impl Engine {
 
     #[cfg(any(test, feature = "serde"))]
     #[cold]
-    #[inline(never)]
     fn sync_headers(&mut self, input: &[u8]) -> Result<(), Error> {
         self.ensure_headers(input)?;
         self.serde_cache.sync(self.header_record.as_ref());
@@ -88,9 +87,12 @@ impl Engine {
     }
 
     #[cold]
-    #[inline(never)]
     fn initialize_headers(&mut self, input: &[u8]) -> Result<(), Error> {
         if self.consume_first_record {
+            // Heuristic preallocation: cap terminator sampling at 4 KiB so
+            // large bodies do not scale header allocation, skip scanning for
+            // short inputs (<= 128 bytes), and estimate field count at ~4 bytes
+            // per field with floors of 8 fields and 32 bytes.
             let mut header = if input.len() <= 128 {
                 ByteRecord::with_capacity((input.len() / 4).max(8), input.len().max(32))
             } else {
@@ -270,18 +272,25 @@ impl Engine {
     ///
     /// A wide type against a wide header resolves through the reusable header
     /// lookup rather than scanning every header once per name; a narrow type or
-    /// a sparse projection keeps the allocation-free scan. Both paths preserve
-    /// the same duplicate, alias, missing-column, and ambiguity semantics.
+    /// a sparse projection keeps the direct scan without building the header
+    /// lookup. Both paths preserve the same duplicate, alias, missing-column,
+    /// and ambiguity semantics.
     fn compute_typed_mapping(&mut self, names: &'static [&'static str], aliases: FieldAliases) -> Result<TypedMapping, Error> {
         let Some(header_len) = self.header_record.as_ref().map(ByteRecord::len) else {
             return Ok(TypedMapping::Identity);
         };
         let source = if wide_mapping(names.len(), header_len) {
             self.ensure_header_lookup();
-            let headers = self.header_record.as_ref().expect("header record present");
+            let headers = self
+                .header_record
+                .as_ref()
+                .expect("header_record was checked above and ensure_header_lookup leaves it in place");
             resolve_decode_mapping_indexed(headers, &self.header_lookup, names, aliases)?
         } else {
-            let headers = self.header_record.as_ref().expect("header record present");
+            let headers = self
+                .header_record
+                .as_ref()
+                .expect("header_record was checked above before entering the narrow scan");
             resolve_decode_mapping(headers, names, aliases)?
         };
         Ok(typed_mapping_from(source, header_len))

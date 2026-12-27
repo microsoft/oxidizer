@@ -62,7 +62,6 @@ impl Engine {
 
     /// Create engine state positioned directly at an indexed record boundary.
     #[cfg(any(test, feature = "index"))]
-    #[inline]
     pub(crate) fn from_config_at(input: &[u8], options: ParserSettings, location: Location) -> Self {
         let check_field_limit = input.len() > Limits::DEFAULT.max_field_bytes;
         let mut engine = Self::from_config_checking(input, options, check_field_limit);
@@ -80,7 +79,6 @@ impl Engine {
     /// Supports both LF and CRLF line endings via [`Dialect::CSV`] while
     /// skipping generic option validation and parser dispatch.
     #[cfg(any(test, feature = "index"))]
-    #[inline]
     pub(crate) fn from_default_csv_at(input: &[u8], limits: Limits, location: Location) -> Self {
         let byte = location.byte;
         let default_limits = limits == Limits::DEFAULT;
@@ -827,7 +825,11 @@ mod tests {
             let mut cached_headers = ByteRecord::new();
             cached_headers.push_field(b"cached");
             engine.serde_cache.sync(Some(&cached_headers));
-            assert!(format!("{:?}", engine.serde_cache).contains("cached"));
+            let mut row = ByteRecord::new();
+            row.push_field(b"1");
+            let decoded: alloc::collections::BTreeMap<String, String> =
+                crate::serde::deserialize_byte_record(&row, engine.serde_cache.ready()).unwrap();
+            assert_eq!(decoded.get("cached").map(String::as_str), Some("1"));
         }
 
         let mut headers = ByteRecord::new();
@@ -888,7 +890,14 @@ mod tests {
         #[cfg(any(test, feature = "serde"))]
         {
             assert!(!engine.serde_cache.is_ready());
-            assert!(!format!("{:?}", engine.serde_cache).contains("cached"));
+            assert!(matches!(engine.serde_cache, SerdeCacheState::Stale(_)));
+            if let SerdeCacheState::Stale(ref stale_cache) = engine.serde_cache {
+                let mut row = ByteRecord::new();
+                row.push_field(b"1");
+                let error = crate::serde::deserialize_byte_record::<alloc::collections::BTreeMap<String, String>>(&row, Some(stale_cache))
+                    .unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::FieldCountMismatch { expected: 0, actual: 1 });
+            }
         }
 
         let mut blank_only = ParserSettings::unheaded(Dialect::CSV, Limits::DEFAULT);

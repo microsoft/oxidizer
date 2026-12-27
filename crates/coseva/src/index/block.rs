@@ -62,7 +62,6 @@ impl Widths {
         Self(width_code(offset_span) | (line << 4))
     }
 
-    #[inline]
     pub(super) const fn decode(byte: u8) -> Result<Self, InvalidWidthsByte> {
         if byte & 0x0C != 0 || byte >> 4 > 4 {
             return Err(InvalidWidthsByte { byte });
@@ -155,7 +154,6 @@ impl BlockHeader {
         encoded
     }
 
-    #[inline]
     pub(super) fn decode(encoded: &[u8; BLOCK_HEADER_BYTES]) -> Result<Self, Error> {
         let offset = u64::from_le_bytes([
             encoded[0], encoded[1], encoded[2], encoded[3], encoded[4], encoded[5], encoded[6], encoded[7],
@@ -232,7 +230,6 @@ pub(super) fn take_pending_position_copies() -> usize {
 }
 
 impl PendingBlock {
-    #[inline]
     pub(super) const fn new() -> Self {
         Self {
             offsets: [0; BLOCK_RECORDS],
@@ -273,7 +270,6 @@ impl PendingBlock {
     }
 
     #[cfg(any(test, feature = "parallel"))]
-    #[inline]
     // #[gamma::skip(fn_value.zero, tag = "timeout", reason = "written by cargo gamma suppress 2026-12-11")]
     pub(super) fn extend_slice(&mut self, edges: &[(u64, u64)]) -> usize {
         let space = BLOCK_RECORDS - self.len;
@@ -411,7 +407,6 @@ pub(super) fn encode_plain_block_into<const N: usize>(offsets: &[u64; BLOCK_RECO
     out.write_offset() - start_len
 }
 
-#[inline]
 fn write_le_deltas<const N: usize>(out: &mut WriteBuf<N>, offsets: &[u64], base: u64, width: usize) {
     match width {
         1 => {

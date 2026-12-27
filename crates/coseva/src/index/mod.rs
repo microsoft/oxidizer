@@ -9,14 +9,16 @@
 //!
 //! An index file is trusted input. Its checksums catch accidental damage,
 //! not deliberate edits, so whoever can write an index chooses the format
-//! and positions a parser uses. Loading caps the limits an index stores at
-//! [`crate::config::Limits::DEFAULT`], and [`CsvIndex::load_with_options`] also
-//! requires a format. Path-based index writers ([`CsvIndex::save`],
-//! [`crate::index::create_path`], and [`crate::index::generate_path`]) write to
-//! a temporary file and rename it into place, so a failed write leaves the
-//! previous index file intact; stream-based writers such as
-//! [`CsvIndex::save_to`] and [`crate::index::create`] write directly to the
-//! caller's writer and cannot roll back partial output.
+//! and positions a parser uses. Default loading caps the limits an index stores
+//! at [`crate::config::Limits::DEFAULT`], while [`CsvIndex::load_with_options`]
+//! and [`CsvIndexReader::with_options`] require the expected format and cap
+//! stored limits at the caller-supplied limits. Path-based index writers
+//! ([`CsvIndex::save`], [`crate::index::create_path`], and
+//! [`crate::index::generate_path`]) write to a temporary file and rename it
+//! into place, so a failed write leaves the previous index file intact;
+//! stream-based writers such as [`CsvIndex::save_to`] and
+//! [`crate::index::create`] write directly to the caller's writer and cannot
+//! roll back partial output.
 //!
 //! Direct disk seeks with [`CsvIndexReader::parser_at_path`] or
 //! [`CsvIndexReader::parser_at_reader`] verify the source byte length against

@@ -234,7 +234,7 @@ impl<'m, W: Write, F: CsvFormat> IoWriter<'m, W, F> {
         self.writer.failure()
     }
 
-    /// Borrow the underlying destination.
+    /// Return a shared borrow of the underlying destination.
     #[must_use]
     #[inline]
     pub const fn get_ref(&self) -> &W {

@@ -264,7 +264,8 @@ pub(crate) type FieldAliases = &'static [&'static [&'static str]];
 /// A scan costs `names × headers` comparisons; an indexed resolution costs one
 /// pass to hash the headers plus one lookup per name, so it wins once a wide
 /// type names enough of a wide header. Below the threshold the scan is cheaper
-/// than building and probing a map, and it never allocates — which is why a
+/// than building and probing a map, and it avoids building the reusable header
+/// lookup (allocating only the returned mapping vector) — which is why a
 /// two-of-a-hundred projection keeps scanning. The constant is where the two
 /// costs cross in practice, not a hard rule: correctness is identical either
 /// way.
@@ -285,8 +286,9 @@ pub(crate) const fn wide_mapping(names: usize, headers: usize) -> bool {
 /// Resolve each named field to its source column by scanning the header once
 /// per name.
 ///
-/// Linear in `names × headers`, allocation-free, and the right choice for the
-/// common case of a narrow type or a sparse projection. Wide types resolve
+/// Linear in `names × headers`, avoiding the header-lookup build (allocating
+/// only the returned mapping vector), and the right choice for the common case
+/// of a narrow type or a sparse projection. Wide types resolve
 /// through [`resolve_decode_mapping_indexed`] instead, which shares this
 /// function's duplicate, alias, missing-column, and ambiguity semantics
 /// exactly.
