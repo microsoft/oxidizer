@@ -154,12 +154,7 @@ where
         for handle in handles {
             let (accumulator, failure) = join_worker(handle);
             accumulators.push(accumulator);
-            if let Some(failure) = failure {
-                let keep = failure_is_earlier(failure.0, earliest.as_ref().map(|(offset, _)| *offset));
-                if keep {
-                    earliest = Some(failure);
-                }
-            }
+            earliest = pick_earlier(earliest, failure);
         }
         join_worker(scanner);
         if let Some(error) = refused {
@@ -174,6 +169,14 @@ where
 
 fn failure_is_earlier(candidate: usize, current: Option<usize>) -> bool {
     current.is_none_or(|current| candidate < current)
+}
+
+fn pick_earlier<E>(current: Option<(usize, E)>, candidate: Option<(usize, E)>) -> Option<(usize, E)> {
+    match (current, candidate) {
+        (Some(current), Some(candidate)) if !failure_is_earlier(candidate.0, Some(current.0)) => Some(current),
+        (_, Some(candidate)) => Some(candidate),
+        (current, None) => current,
+    }
 }
 
 /// Run `consume` over every record in `splits` across at most `threads`
@@ -340,7 +343,7 @@ mod tests {
 
     use super::{
         Boundary, ChunkEnd, LAST_DRIVE_THREADS, NO_FAILURE, Splits, WorkerCount, drive, failure_barrier, failure_is_earlier, fence,
-        is_fenced, parse_chunk, worker,
+        is_fenced, parse_chunk, pick_earlier, worker,
     };
     use crate::config::{FormatOptions, Headers, ParseOptions};
     use crate::format::Csv;
@@ -642,6 +645,12 @@ mod tests {
         assert!(failure_is_earlier(4, Some(5)));
         assert!(!failure_is_earlier(4, Some(4)));
         assert!(!failure_is_earlier(5, Some(4)));
+        assert_eq!(pick_earlier::<u8>(None, None), None);
+        assert_eq!(pick_earlier(None, Some((4, 1))), Some((4, 1)));
+        assert_eq!(pick_earlier(Some((4, 1)), None), Some((4, 1)));
+        assert_eq!(pick_earlier(Some((5, 1)), Some((4, 2))), Some((4, 2)));
+        assert_eq!(pick_earlier(Some((4, 1)), Some((5, 2))), Some((4, 1)));
+        assert_eq!(pick_earlier(Some((4, 1)), Some((4, 2))), Some((4, 1)));
     }
 
     #[test]
