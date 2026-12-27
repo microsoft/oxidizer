@@ -183,9 +183,8 @@ path = "benches/decode.rs"
 harness = false
 required-features = ["std", "derive", "serde", "compact_str"]
 
-# `decode` at a width where ignored columns dominate: a hundred columns, of
-# which a target names five. This is the shape projection was supposed to serve,
-# so it is the shape that has to justify its absence.
+# Measures decoding five named columns from a 100-column row, where most
+# fields are unused.
 [[bench]]
 name = "coseva_decode_wide"
 path = "benches/decode_wide.rs"

@@ -21,11 +21,11 @@
 //! `()` and unit structs carry no fields, so they ignore the record.
 //! A field `Option<T>` is `None` when the field is absent or marked as an
 //! explicit NULL by the configured [`Nulls`](crate::config::Nulls) policy.
-//! Present non-NULL empty bytes deserialize as `Some(T)`. A whole-record
-//! `Option<T>` is `None` for a zero-field record or a single-field record
-//! whose field is marked as an explicit NULL, and `Some(T)` otherwise. Unit
-//! enum variants match field bytes. Nested maps and sequences inside one field
-//! are rejected.
+//! Present non-NULL empty bytes are passed to `T`, yielding `Some(T)` if `T`
+//! accepts them or an error otherwise. A whole-record `Option<T>` is `None`
+//! for a zero-field record or a single-field record whose field is marked as
+//! an explicit NULL, and `Some(T)` otherwise. Unit enum variants match field
+//! bytes. Nested maps and sequences inside one field are rejected.
 //!
 //! For a whole record with headers, `deserialize_any` visits a map keyed by
 //! header, so untagged and internally tagged enums match fields by name.

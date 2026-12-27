@@ -119,7 +119,7 @@ impl fmt::Debug for ErrorSource {
 ///
 /// With the `std` feature, an error also captures a call stack that `backtrace` returns.
 /// As with `std::backtrace::Backtrace::capture`, capture stays off unless `RUST_LIB_BACKTRACE` or `RUST_BACKTRACE` enables it.
-/// `Display` appends the trace only when capture ran.
+/// `Display` omits the trace; inspect it through [`Error::backtrace`].
 /// Clones created through [`Clone`] do not retain a captured backtrace and expose a disabled backtrace instead.
 ///
 /// Because an error can retain an arbitrary caller-provided cause, `Error` does not implement [`core::panic::UnwindSafe`] or [`core::panic::RefUnwindSafe`].
@@ -293,7 +293,6 @@ impl Error {
     }
 
     #[cfg(any(test, feature = "std"))]
-    #[inline]
     pub(crate) fn io_at_start(error: io::Error) -> Self {
         Self::io(error, Location::START)
     }
@@ -782,7 +781,7 @@ impl StdError for Error {
 /// Adopts an I/O error with no position in a CSV source, such as one on an index file or output sink, so `?` can propagate it.
 ///
 /// The resulting error has [`kind`](Error::kind) set to [`ErrorKind::Io`] with the same I/O kind and [`location`](Error::location) set to [`Location::UNKNOWN`].
-/// The original I/O error stays in [`source`](core::error::Error::source), and [`into_io_error`](Error::into_io_error) returns it when no other clone is alive (or reconstructs it from its kind and message otherwise).
+/// The original I/O error stays in [`source`](core::error::Error::source), [`io_error`](Error::io_error) borrows it directly, and [`into_io_error`](Error::into_io_error) returns it when no other clone is alive (or reconstructs it from its raw OS error code when present, or its kind and message otherwise).
 /// An I/O error from a parser reading its source does not use this conversion because it carries the position of the parser.
 ///
 /// ```

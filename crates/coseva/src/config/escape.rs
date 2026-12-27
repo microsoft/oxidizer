@@ -25,9 +25,11 @@ pub enum Escape {
     /// Prefix this byte before a structural byte in an unquoted field.
     ///
     /// This matches the Python `csv` module with `quoting=QUOTE_NONE` and an
-    /// `escapechar`. Unlike [`Backslash`](Self::Backslash), it applies outside
-    /// quoted fields. Unlike [`Mysql`](Self::Mysql), it takes the escaped byte
-    /// literally.
+    /// `escapechar` for properly escaped records. Unlike
+    /// [`Backslash`](Self::Backslash), it applies outside quoted fields. Unlike
+    /// [`Mysql`](Self::Mysql), it takes the escaped byte literally. A dangling
+    /// escape byte at EOF with no following byte is retained literally; this
+    /// incomplete-record behavior is Coseva-specific.
     ///
     /// ```
     /// use coseva::config::{Escape, FormatOptions, Headers, ParseOptions, Quoting};

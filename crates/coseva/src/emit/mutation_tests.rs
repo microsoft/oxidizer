@@ -218,21 +218,25 @@ fn direct_empty_and_null_fields_preserve_their_distinction_under_every_quoting_p
                             }
                         }
                         assert_eq!(visitor.finish(), count);
+                        let empty_quoted = [dialect.quote, dialect.quote];
+                        let field_bytes: &[u8] = match (explicit_null, nulls) {
+                            (true, Nulls::Mysql) => b"\\N",
+                            (true, Nulls::PostgresCsv) => b"",
+                            // PostgreSQL CSV distinguishes non-NULL empty from unquoted NULL by quoting `""`.
+                            (false, Nulls::PostgresCsv) => &empty_quoted,
+                            (true | false, Nulls::None) | (false, Nulls::Mysql) => match quoting {
+                                Quoting::Always | Quoting::NonNumeric => &empty_quoted,
+                                // A lone empty field must be quoted under `Necessary` so it is not read as a blank record.
+                                Quoting::Necessary if count == 1 => &empty_quoted,
+                                Quoting::Necessary | Quoting::Never | Quoting::Raw => b"",
+                            },
+                        };
                         let mut expected = b"previous\n".to_vec();
                         for index in 0..count {
                             if index != 0 {
                                 expected.push(dialect.delimiter);
                             }
-                            match (explicit_null, nulls) {
-                                (true, Nulls::Mysql) => expected.extend_from_slice(b"\\N"),
-                                (true, Nulls::PostgresCsv) => {}
-                                (false, Nulls::PostgresCsv) => expected.extend_from_slice(&[dialect.quote, dialect.quote]),
-                                (true | false, Nulls::None) | (false, Nulls::Mysql) => match quoting {
-                                    Quoting::Always | Quoting::NonNumeric => expected.extend_from_slice(&[dialect.quote, dialect.quote]),
-                                    Quoting::Necessary if count == 1 => expected.extend_from_slice(&[dialect.quote, dialect.quote]),
-                                    Quoting::Necessary | Quoting::Never | Quoting::Raw => {}
-                                },
-                            }
+                            expected.extend_from_slice(field_bytes);
                         }
                         expected.push(b'\n');
                         assert_eq!(

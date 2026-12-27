@@ -147,7 +147,7 @@ macro_rules! impl_encode_field_float {
 
 impl_encode_field_float!(f32, f64);
 
-// Option<T> — empty field for None
+// Option<T> — delegates None to visit_null (empty field by default)
 
 impl<T: EncodeField> EncodeField for Option<T> {
     fn encode_to<V: EncodeVisitor + ?Sized>(&self, index: usize, name: &'static str, visitor: &mut V) -> Result<(), Error> {

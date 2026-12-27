@@ -147,83 +147,67 @@ fn emit_char<S: RecordEmit>(sink: &mut S, value: char) -> Result<(), Error> {
 /// Emit the scalar, option, unit, newtype, and `collect_str` methods shared by
 /// [`RecordSerializer`] and [`FieldSerializer`].
 macro_rules! impl_scalar_serializers {
-    ($($inline:meta)?) => {
-        $(#[$inline])?
+    () => {
         fn serialize_bool(self, v: bool) -> Result<(), Error> {
             self.sink.append_scalar(RenderedScalar::boolean(v))
         }
 
-        $(#[$inline])?
         fn serialize_i8(self, v: i8) -> Result<(), Error> {
             emit_integer(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_i16(self, v: i16) -> Result<(), Error> {
             emit_integer(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_i32(self, v: i32) -> Result<(), Error> {
             emit_integer(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_i64(self, v: i64) -> Result<(), Error> {
             emit_integer(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_i128(self, v: i128) -> Result<(), Error> {
             emit_integer(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_u8(self, v: u8) -> Result<(), Error> {
             emit_integer(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_u16(self, v: u16) -> Result<(), Error> {
             emit_integer(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_u32(self, v: u32) -> Result<(), Error> {
             emit_integer(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_u64(self, v: u64) -> Result<(), Error> {
             emit_integer(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_u128(self, v: u128) -> Result<(), Error> {
             emit_integer(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_f32(self, v: f32) -> Result<(), Error> {
             emit_float(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_f64(self, v: f64) -> Result<(), Error> {
             emit_float(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_char(self, v: char) -> Result<(), Error> {
             emit_char(self.sink, v)
         }
 
-        $(#[$inline])?
         fn serialize_str(self, v: &str) -> Result<(), Error> {
             self.sink.append_field(v.as_bytes())
         }
 
-        $(#[$inline])?
         fn serialize_bytes(self, v: &[u8]) -> Result<(), Error> {
             self.sink.append_field(v)
         }
@@ -268,11 +252,17 @@ enum Nesting {
 
 /// Header accumulator used on the first record when automatic headers are enabled.
 struct HeaderState<'a> {
+    /// Collected struct field names for the header record.
     record: &'a mut ByteRecord,
+    /// Distinguishes named structs from positional values.
     named: bool,
 }
 
-/// Record-level Serde serializer. Collects fields until the record is complete.
+/// Record-level Serde serializer that emits fields through its [`RecordEmit`]
+/// sink without requiring whole-record buffering.
+///
+/// `HEADERLESS` and `headers` govern header-name collection independently of
+/// [`Nesting`].
 pub(super) struct RecordSerializer<'a, S: RecordEmit, const HEADERLESS: bool = false> {
     sink: &'a mut S,
     headers: Option<HeaderState<'a>>,
@@ -313,7 +303,6 @@ impl<'a, S: RecordEmit> RecordSerializer<'a, S, false> {
 
 impl<S: RecordEmit, const HEADERLESS: bool> RecordSerializer<'_, S, HEADERLESS> {
     /// Serialize `value` into bytes and push it as the next field.
-    #[inline]
     fn push_value<T: ser::Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
         if self.nesting == Nesting::Flatten {
             let mut nested = RecordSerializer::headerless(&mut *self.sink, true);
@@ -453,7 +442,6 @@ impl<S: RecordEmit, const HEADERLESS: bool> ser::SerializeStruct for &mut Record
     type Ok = ();
     type Error = Error;
 
-    #[inline]
     fn serialize_field<T: ser::Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Result<(), Error> {
         if !HEADERLESS && let Some(headers) = &mut self.headers {
             headers.record.append_field(key.as_bytes());
@@ -493,7 +481,7 @@ impl<S: RecordEmit> ser::Serializer for FieldSerializer<'_, S> {
     type SerializeStruct = ser::Impossible<(), Error>;
     type SerializeStructVariant = ser::Impossible<(), Error>;
 
-    impl_scalar_serializers!(inline);
+    impl_scalar_serializers!();
 
     fn serialize_newtype_variant<T: ser::Serialize + ?Sized>(
         self,

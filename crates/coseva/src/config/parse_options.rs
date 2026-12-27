@@ -79,15 +79,13 @@ pub(crate) struct ParserSettings {
 }
 
 impl ParserSettings {
-    /// Configuration that consumes the first record as headers. This matches
-    /// [`ParseOptions::new`] and [`Headers::default`].
     #[cfg(test)]
-    pub(crate) const fn headed(dialect: Dialect, limits: Limits) -> Self {
+    const fn with_headers(dialect: Dialect, limits: Limits, headers: Headers) -> Self {
         Self {
             dialect,
             limits,
             field_count: FieldCount::Flexible,
-            headers: Headers::FirstRecord,
+            headers,
             trim: Whitespace::NONE,
             blank_records: BlankRecords::Preserve,
             bom: ReadBom::Detect,
@@ -101,25 +99,17 @@ impl ParserSettings {
         }
     }
 
+    /// Configuration that consumes the first record as headers. This matches
+    /// [`ParseOptions::new`] and [`Headers::default`].
+    #[cfg(test)]
+    pub(crate) const fn headed(dialect: Dialect, limits: Limits) -> Self {
+        Self::with_headers(dialect, limits, Headers::FirstRecord)
+    }
+
     /// Headerless configuration for internal tests.
     #[cfg(test)]
     pub(crate) const fn unheaded(dialect: Dialect, limits: Limits) -> Self {
-        Self {
-            dialect,
-            limits,
-            field_count: FieldCount::Flexible,
-            headers: Headers::None,
-            trim: Whitespace::NONE,
-            blank_records: BlankRecords::Preserve,
-            bom: ReadBom::Detect,
-            syntax: Syntax::Strict,
-            nulls: Nulls::None,
-            skip_initial_space: false,
-            format_tag: FormatTag::Custom,
-            buffer_capacity: BufferCapacity::DEFAULT_READ,
-            #[cfg(test)]
-            force_general_parser: false,
-        }
+        Self::with_headers(dialect, limits, Headers::None)
     }
 }
 

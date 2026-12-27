@@ -407,7 +407,7 @@ fn trailing_fields_error(columns: usize, trailing: usize) -> Error {
 #[cold]
 #[inline(never)]
 fn invalid_header_utf8_error(column: usize, error: str::Utf8Error) -> Error {
-    Error::detailed(ErrorKind::Serde, format!("CSV header is not valid UTF-8: {error}")).with_field_index(column)
+    Error::serde_source(format!("CSV header column {column} is not valid UTF-8: {error}"), error).with_field_index(column)
 }
 
 /// Field-level Serde deserializer for a single raw byte slice.
@@ -981,7 +981,13 @@ mod tests {
         );
         let error = map.next_entry::<String, Option<String>>().unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Serde);
-        assert!(error.to_string().starts_with("CSV header is not valid UTF-8:"));
+        assert_eq!(error.location().field, 1);
+        assert!(error.to_string().starts_with("CSV header column 1 is not valid UTF-8:"));
+        assert!(
+            std::error::Error::source(&error)
+                .expect("invalid header UTF-8 preserves source")
+                .is::<str::Utf8Error>()
+        );
     }
 
     #[test]
@@ -1533,7 +1539,13 @@ mod tests {
         assert_eq!(map.next_key::<String>().expect("valid key").as_deref(), Some("valid"));
         assert_eq!(map.next_value::<String>().expect("valid value"), "first");
         let error = map.next_key::<String>().expect_err("the second header is invalid");
-        assert!(error.to_string().contains("CSV header is not valid UTF-8"));
+        assert_eq!(error.location().field, 1);
+        assert!(error.to_string().contains("CSV header column 1 is not valid UTF-8"));
+        assert!(
+            std::error::Error::source(&error)
+                .expect("invalid header UTF-8 preserves source")
+                .is::<str::Utf8Error>()
+        );
     }
 
     #[test]

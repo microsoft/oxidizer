@@ -108,9 +108,9 @@ pub fn scan_selected(input: &[u8], delimiter: u8, quote: u8, record_ending: u8) 
 
 /// Test the necessary-quoting predicate at a record ending.
 ///
-/// Dispatches by field width exactly as emission does for every dialect other
-/// than the default one, so this is the arm such an encode would take. The
-/// default format runs [`needs_csv_quotes`] instead.
+/// Exercises the general width-dispatched quoting predicate for a non-first
+/// field under `Dialect::CSV` with only `record_ending` varied. The default
+/// CSV format runs [`needs_csv_quotes`] instead.
 // LLVM loses these inline counters when it combines coverage from test binaries.
 #[cfg_attr(not(coverage_nightly), inline(always))]
 #[cfg_attr(coverage_nightly, inline(never))]

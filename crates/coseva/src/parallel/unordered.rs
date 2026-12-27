@@ -525,11 +525,12 @@ mod tests {
                     // or unwind disconnects `entered_rx` instead of blocking
                     // the test.
                     let step = |(): &mut (), _record: &Record<'_>| {
-                        callbacks.fetch_add(1, Ordering::Relaxed);
-                        let _ = entered_tx.send(());
-                        release_rx
-                            .recv_timeout(Duration::from_secs(10))
-                            .expect("the main thread releases the running callback");
+                        if callbacks.fetch_add(1, Ordering::Relaxed) == 0 {
+                            let _ = entered_tx.send(());
+                            release_rx
+                                .recv_timeout(Duration::from_secs(10))
+                                .expect("the main thread releases the running callback");
+                        }
                         Ok::<(), Error>(())
                     };
                     parse_chunk::<Csv, (), _, Error>(

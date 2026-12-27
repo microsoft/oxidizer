@@ -1225,10 +1225,12 @@ enum NumericScan {
 
 /// Classify `field` as plain decimal, non-numeric, or needing full float parsing.
 ///
-/// Scans for the `[sign] digits [. digits]` shape that covers ordinary numeric
-/// CSV fields without validating UTF-8 or invoking `f64::from_str`. Bytes that
-/// can appear in exponents or `inf`/`infinity`/`nan` (case-insensitive) return
-/// [`NumericScan::Fallback`] so the caller defers to the exact parser.
+/// Scans for an optional leading `+` or `-` followed by ASCII digits and at
+/// most one `.`, with at least one digit anywhere (including leading-dot and
+/// trailing-dot forms such as `.5` and `1.`), without validating UTF-8 or
+/// invoking `f64::from_str`. Bytes that can appear in exponents or
+/// `inf`/`infinity`/`nan` (case-insensitive) return [`NumericScan::Fallback`]
+/// so the caller defers to the exact parser.
 fn scan_numeric(field: &[u8]) -> NumericScan {
     let body = match field {
         [b'+' | b'-', rest @ ..] => rest,

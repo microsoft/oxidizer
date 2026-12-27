@@ -391,8 +391,10 @@ impl FormatOptions {
     /// Python `csv` with `quoting=QUOTE_NONE` and `escapechar='\\'`.
     ///
     /// Nothing is quoted. The writer prefixes any delimiter, record terminator,
-    /// quote, or backslash inside a field with a backslash. The parser reads it
-    /// back the same way. See [`Escape::Unquoted`].
+    /// quote, or backslash inside a field with a backslash. The parser reads
+    /// properly escaped records back the same way; a dangling escape byte at
+    /// EOF with no following byte is retained literally as Coseva-specific
+    /// behavior. See [`Escape::Unquoted`].
     ///
     /// # Performance
     ///

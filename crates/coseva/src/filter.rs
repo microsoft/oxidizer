@@ -222,7 +222,7 @@ pub struct Predicate {
     literal: Literal,
     /// Which byte values occur in `literal`, one bit each.
     ///
-    /// The reader calls [`Self::is_skippable`] once per record, and its answer
+    /// The reader calls [`Self::is_skippable_bytes`] once per record, and its answer
     /// depends only on the literal and the dialect. Precomputing the byte set
     /// here avoids rescanning the literal on every record.
     literal_bytes: ByteSet,
@@ -358,8 +358,8 @@ impl Predicate {
         match self.kind {
             MatchKind::Equals => bytes_eq(field, literal),
             // The same worst-case-linear search the raw-input pushdown in
-            // `is_skippable` relies on, so decoded and raw matching cannot
-            // disagree.
+            // `is_skippable_bytes` relies on, so decoded and raw matching
+            // cannot disagree.
             MatchKind::Contains => self.literal.find(field).is_some(),
             MatchKind::StartsWith => field.len() >= literal.len() && bytes_eq(&field[..literal.len()], literal),
             MatchKind::EndsWith => field.len() >= literal.len() && bytes_eq(&field[field.len() - literal.len()..], literal),
@@ -368,17 +368,11 @@ impl Predicate {
 
     /// Whether the reader can search for the literal directly in raw input.
     ///
-    /// Returns `false` for an empty literal, because every record admits it.
-    /// Also returns `false` when escaping can split or synthesize a literal
-    /// byte.
-    #[cfg(test)]
-    fn is_skippable(&self, structural: &[u8]) -> bool {
-        !self.literal.as_bytes().is_empty() && !structural.iter().chain(b"\r\n").any(|&byte| self.literal_bytes.contains(byte))
-    }
-
-    /// Specialization of [`Self::is_skippable`] for the three single-byte
-    /// structural markers (`delimiter`, `quote`, `terminator`) plus `\r` and
-    /// `\n`. Static formats constant-fold this into one bitmask test.
+    /// Returns `false` for an empty literal, because every record admits it,
+    /// and when the literal contains any of the three single-byte structural
+    /// markers (`delimiter`, `quote`, `terminator`) or `\r` / `\n`, where
+    /// escaping or framing can split or synthesize a literal byte. Static
+    /// formats constant-fold this into one bitmask test.
     #[inline(always)]
     #[expect(
         clippy::inline_always,
@@ -438,25 +432,24 @@ mod tests {
 
     #[test]
     fn literals_touching_structural_bytes_are_not_skippable() {
-        let structural = *b",\"";
-        assert!(Predicate::equals(0, "US").is_skippable(&structural));
+        assert!(Predicate::equals(0, "US").is_skippable_bytes(b',', b'"', b'\n'));
         // Empty literals match everything, so skipping would be pointless.
-        assert!(!Predicate::equals(0, "").is_skippable(&structural));
+        assert!(!Predicate::equals(0, "").is_skippable_bytes(b',', b'"', b'\n'));
         // A quote could be written as a doubled escape in the source.
-        assert!(!Predicate::equals(0, "a\"b").is_skippable(&structural));
+        assert!(!Predicate::equals(0, "a\"b").is_skippable_bytes(b',', b'"', b'\n'));
         // A delimiter only appears inside a quoted field.
-        assert!(!Predicate::equals(0, "a,b").is_skippable(&structural));
+        assert!(!Predicate::equals(0, "a,b").is_skippable_bytes(b',', b'"', b'\n'));
         // Record endings cannot be searched for across records.
-        assert!(!Predicate::equals(0, "a\nb").is_skippable(&structural));
+        assert!(!Predicate::equals(0, "a\nb").is_skippable_bytes(b',', b'"', b'\n'));
+        assert!(!Predicate::equals(0, "a\rb").is_skippable_bytes(b',', b'"', b'\n'));
     }
 
     #[test]
     fn high_byte_structural_literals_are_not_skippable() {
-        let structural = [b'|', 0x80, 0xFF];
-
-        assert!(!Predicate::equals(0, "a|b").is_skippable(&structural));
-        assert!(!Predicate::equals(0, b"a\x80b".to_vec()).is_skippable(&structural));
-        assert!(!Predicate::equals(0, b"a\xFFb".to_vec()).is_skippable(&structural));
+        assert!(!Predicate::equals(0, "a|b").is_skippable_bytes(b'|', 0x80, 0xFF));
+        assert!(!Predicate::equals(0, b"a\x80b".to_vec()).is_skippable_bytes(b'|', 0x80, 0xFF));
+        assert!(!Predicate::equals(0, b"a\xFFb".to_vec()).is_skippable_bytes(b'|', 0x80, 0xFF));
+        assert!(Predicate::equals(0, "plain").is_skippable_bytes(b'|', 0x80, 0xFF));
     }
 
     #[test]

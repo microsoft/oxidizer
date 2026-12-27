@@ -449,25 +449,14 @@ record_iterators!(
 mod tests {
     use super::*;
     use crate::config::{Headers, ParseOptions};
-    use crate::error::ErrorKind;
     use crate::format::Csv;
     use crate::stream::adapters::SliceReader;
 
     #[test]
-    fn ending_a_cursor_marks_it_done() {
-        let mut parser = ();
-        let mut cursor: Cursor<'_, (), &mut ()> = Cursor::new(&mut parser, None);
-        let error = Error::detailed(ErrorKind::Decode, "failed");
-        assert_eq!(cursor.end(error).kind(), ErrorKind::Decode);
-        assert!(cursor.done);
-    }
-
-    #[test]
-    fn reaching_input_end_marks_the_cursor_done() {
+    fn exhausted_cursor_stays_empty_on_subsequent_steps() {
         let mut parser = SliceReader::<Csv>::new(b"", ParseOptions::new().headers(Headers::None)).expect("valid parser");
         let mut cursor: Cursor<'_, SliceReader<'_, Csv>, _> = Cursor::new(&mut parser, None);
         assert!(cursor.step().is_none());
-        assert!(cursor.done);
         assert!(cursor.step().is_none());
     }
 

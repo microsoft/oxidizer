@@ -39,8 +39,9 @@ pub(crate) fn should_reclaim(capacity: usize, keep: usize) -> bool {
     capacity > keep.max(FLOOR).saturating_mul(EXCESS_FACTOR)
 }
 
-/// Give `buffer` back the capacity an outlier record grew, if there is enough
-/// of it to be worth a reallocation.
+/// Shrink excess unused capacity that an outlier record grew on `buffer`,
+/// retaining at least `keep`, `FLOOR`, and all live elements when there is
+/// enough excess to be worth a reallocation.
 ///
 /// The test inlines into the caller and the reallocation does not, so a hot
 /// path that calls this per chunk pays only a load and two comparisons.

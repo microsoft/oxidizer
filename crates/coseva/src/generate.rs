@@ -871,8 +871,9 @@ where
             write_segment(&mut part, closing_part, &core.buffer()[..start])?;
             flush_segment(&mut part, closing_part)?;
             drop(part);
+            let next_parts = next_segment_count(parts)?;
             part = create_segment(&mut open, parts, &preamble)?;
-            parts = next_segment_count(parts)?;
+            parts = next_parts;
             progress = SegmentProgress::from_preamble(&preamble);
             core.buffer_mut().drain(..start);
         }
@@ -1319,6 +1320,34 @@ mod tests {
             }
             assert_eq!(decoded, rows);
         });
+    }
+
+    #[test]
+    fn writer_generation_propagates_flush_errors() {
+        struct FlushFails;
+
+        impl io::Write for FlushFails {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::new(io::ErrorKind::WriteZero, "flush failed"))
+            }
+        }
+
+        let error = encode_to_writer(FlushFails, [StaticRow], FormatOptions::CSV, EmitOptions::new())
+            .expect_err("encode_to_writer must propagate flush errors");
+        assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::WriteZero));
+        assert_eq!(error.into_io_error().expect("wrapped io error").kind(), io::ErrorKind::WriteZero);
+
+        #[cfg(any(test, feature = "serde"))]
+        {
+            let error = serialize_to_writer(FlushFails, [7u32], FormatOptions::CSV, EmitOptions::new())
+                .expect_err("serialize_to_writer must propagate flush errors");
+            assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::WriteZero));
+            assert_eq!(error.into_io_error().expect("wrapped io error").kind(), io::ErrorKind::WriteZero);
+        }
     }
 
     #[cfg(any(test, feature = "serde"))]

@@ -74,7 +74,6 @@ pub(crate) fn deserialize_full_record<'de, T: Deserialize<'de>>(record: &Record<
 }
 
 /// Deserializes a lending record positionally.
-#[inline]
 pub(crate) fn deserialize_record<'de, T: Deserialize<'de>>(record: &Record<'de>) -> Result<T, Error> {
     deserialize_full_record(record, None)
 }
