@@ -260,7 +260,7 @@ impl Engine {
     ///
     /// Matching compares parsed field bytes after CSV quoting and escaping,
     /// without UTF-8 decoding. When the dialect and predicate permit it,
-    /// nonmatches may be skipped by scanning raw input for a literal; candidates
+    /// non-matches may be skipped by scanning raw input for a literal; candidates
     /// are still fully parsed before acceptance, so results match filtering
     /// [`Self::advance`]. Missing headers match no records, a header name more
     /// than one column carries is an error, and the accepted record is already
@@ -1960,7 +1960,13 @@ impl Engine {
     }
 
     pub(crate) const fn ignored_prefix(&self) -> Option<usize> {
-        if self.resume.ignored { Some(self.resume.scanned_to) } else { None }
+        if self.resume.ignored {
+            Some(self.resume.scanned_to)
+        } else if self.cursor_start == NO_OFFSET && self.resume.record_start != NO_OFFSET && self.resume.record_start > self.location {
+            Some(self.resume.record_start)
+        } else {
+            None
+        }
     }
 
     pub(crate) const fn has_data_checkpoint_at(&self, offset: usize) -> bool {

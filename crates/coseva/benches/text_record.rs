@@ -140,7 +140,7 @@ type IoState = (IoReader<Cursor<&'static [u8]>, Csv>, TextRecord, &'static [u8])
 type PushState = (ByteReader<Csv>, TextRecord, &'static [u8]);
 type CsvState = (::csv::Reader<Cursor<&'static [u8]>>, ::csv::StringRecord, &'static [u8]);
 
-/// Prefilled byte records and output storage for the lossy benchmark.
+/// Pre-filled byte records and output storage for the lossy benchmark.
 ///
 /// Holds one [`ByteRecord`] per row, already filled with [`SliceReader`]
 /// outside the measured region, so the `lossy` case measures only

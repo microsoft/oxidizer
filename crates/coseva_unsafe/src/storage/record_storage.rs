@@ -513,7 +513,7 @@ impl fmt::Debug for NullBits {
 /// - `END_NULL_AWARE_FLAG`: set when NULL-aware mode is active.
 /// - `END_NOT_ASCII_FLAG`: inverted one-way ASCII certificate; `0` means the
 ///   stored bytes are certified ASCII, while `1` means certification is absent
-///   (including empty or all-ASCII storage after uncertified mutation).
+///   (including empty or all-ASCII storage after non-certified mutation).
 ///
 /// Because `cap` carries those flags, a nonzero raw `cap` word can still have
 /// `capacity() == 0` and own no heap allocation. When `capacity() == 0`, `ptr`

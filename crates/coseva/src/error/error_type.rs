@@ -777,7 +777,7 @@ impl StdError for Error {
     }
 }
 
-/// Convert a locationless I/O error into an [`Error`].
+/// Convert a location-less I/O error into an [`Error`].
 ///
 /// Adopts an I/O error with no position in a CSV source, such as one on an index file or output sink, so `?` can propagate it.
 ///

@@ -68,7 +68,7 @@ macro_rules! modeled_atomic {
 modeled_atomic!(AtomicUsize, usize);
 modeled_atomic!(AtomicBool, bool);
 
-/// Verify the `ChunkOwners` observe-or-notify wakeup protocol under Loom.
+/// Verify the `ChunkOwners` observe-or-notify wake-up protocol under Loom.
 ///
 /// Rather than parking the waiter on a condition variable inside Loom, the
 /// waiter runs `register_waiter` (publishing `waiting_chunk` and the `SeqCst`
@@ -77,7 +77,7 @@ modeled_atomic!(AtomicBool, bool);
 /// `wait_locks` whenever it takes the `waiting` lock notification path in
 /// `ChunkOwners::wake`. If the waiter misses the publication, the publisher
 /// must have taken that notification path; otherwise a parked waiter could miss
-/// its wakeup. The native parked-waiter `Mutex`/`Condvar` loop is exercised by
+/// its wake-up. The native parked-waiter `Mutex`/`Condvar` loop is exercised by
 /// `mutation_tests::owner_assignment_and_close_wake_a_registered_waiter_without_hanging_the_test`.
 fn model_owner_wakeup(close: bool) {
     let mut model = loom::model::Builder::new();

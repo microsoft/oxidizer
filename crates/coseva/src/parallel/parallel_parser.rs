@@ -1299,7 +1299,7 @@ pub(super) const UNASSIGNED_OWNER: usize = usize::MAX;
 /// Lock-free chunk-to-worker ownership table with condvar fallback when the
 /// consumer overtakes worker assignment.
 ///
-/// Wakeup protocol (observe-or-notify):
+/// Wake-up protocol (observe-or-notify):
 /// - Publishers (`assign`, `close_all`) store `slots[chunk]` or `closed` with
 ///   `Release`, execute `fence(SeqCst)`, and then load `waiting_chunk` with
 ///   `Relaxed`. If `waiting_chunk` names the affected slot (or any slot on
@@ -1384,7 +1384,7 @@ impl ChunkOwners {
     }
 
     /// Publish `chunk` as the active waiter slot and issue the `SeqCst` fence
-    /// required by [`ChunkOwners`]'s observe-or-notify wakeup protocol.
+    /// required by [`ChunkOwners`]'s observe-or-notify wake-up protocol.
     pub(super) fn register_waiter(&self, chunk: usize) {
         self.waiting_chunk.store(chunk, Ordering::Relaxed);
         // Pair with assignment/closure fences before rechecking the owner.

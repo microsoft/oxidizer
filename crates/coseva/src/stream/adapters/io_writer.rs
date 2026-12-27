@@ -130,7 +130,7 @@ impl From<IoPushError> for Error {
 /// 1. **[`IoPushError::BeforeAccept`]**: if [`Self::pending`] is non-empty when
 ///    the push starts, `IoWriter` tries to drain those earlier bytes before
 ///    encoding the new record. A destination error here leaves the new record
-///    unencoded — call [`Self::flush`] to drain earlier bytes and then retry
+///    not encoded — call [`Self::flush`] to drain earlier bytes and then retry
 ///    the push. Permanent CSV errors also report `BeforeAccept` with
 ///    `is_io() == false`.
 /// 2. **[`IoPushError::AfterAccept`]**: once the new record is encoded and

@@ -449,9 +449,12 @@ where
     let mut replacement = Replacement::begin_in(&bound.index_directory, &bound.index_name).map_err(map_index_io_error)?;
     let reader = generate(source_replacement.file_mut(), replacement.file_mut(), values, options, encode)?.with_reader(());
     // Iterating values can expose aliases between the bound destinations;
-    // recheck before replacing either file.
+    // recheck before replacing either file, and again after committing the
+    // source so newly created case-insensitive aliases are detected before
+    // the index commit can overwrite the CSV.
     ensure_distinct_resolved(&bound.source, &bound.index_resolved)?;
     source_replacement.commit().map_err(map_source_io_error)?;
+    ensure_distinct_resolved(&bound.source, &bound.index_resolved)?;
     let file = replacement.commit_into_file().map_err(map_index_io_error)?;
     Ok(reader.with_reader(file))
 }

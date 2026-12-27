@@ -1300,6 +1300,7 @@ fn create_path_and_build_path_reject_identical_and_aliased_paths_without_modifyi
     fs::write(&source, original).unwrap();
     fs::hard_link(&source, &hardlink).unwrap();
 
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "symlink aliases are only appended on Unix"))]
     let mut pairs = vec![
         (source.clone(), source.clone()),
         (directory.path().join("./source.csv"), source.clone()),

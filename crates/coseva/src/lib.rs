@@ -615,7 +615,7 @@
 //!
 //! A [`Predicate`] runs inside the reader rather than after parsing.
 //! [`next_matching_line`](stream::adapters::SliceReader::next_matching_line) matches the logical parsed value of one column (after unescaping and configured whitespace trimming, with NULL fields never matching).
-//! A conservative raw-byte prefilter skips obvious non-matches before full field parsing, falling back to full parsing whenever quotes, escapes, or trimming could change the result so only matching rows reach your loop.
+//! A conservative raw-byte pre-filter skips obvious non-matches before full field parsing, falling back to full parsing whenever quotes, escapes, or trimming could change the result so only matching rows reach your loop.
 //!
 //! The gain scales with how many records you reject.
 //! Filtering in application code parses every record before testing it, while pushdown skips that work for rejected records.

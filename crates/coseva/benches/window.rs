@@ -111,7 +111,7 @@
 //! | 256   |   106,081 |     13,260 |  +12.0% |     145,824 |     18,228 |  +52.9% |
 //! | 32    |   170,868 |     21,359 |  +80.4% |     429,285 |     53,661 | +350.1% |
 //!
-//! The shape is linear, which is the point: checkpointing avoids repeated
+//! The shape is linear, which is the point: saving checkpoints avoids repeated
 //! full-prefix parses as chunks arrive. `io_long` at 32 bytes is 1.80× its
 //! 8 KiB cost and `push_long` is 4.50×. The clearest evidence is per byte: a
 //! 32-byte `push_long` chunk absorbs its corpus at 13.4 instructions per byte

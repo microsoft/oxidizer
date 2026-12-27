@@ -18,7 +18,7 @@ use crate::Error;
 #[cfg(test)]
 mod survivor_tests;
 
-/// Maximum destination basename bytes echoed into the temporary sibling name.
+/// Maximum destination base name bytes echoed into the temporary sibling name.
 ///
 /// Leaving room for the leading dot and up to 40 bytes of `.{pid}-{hex}.tmp`
 /// keeps every temporary filename well under the 255-byte filesystem limit.

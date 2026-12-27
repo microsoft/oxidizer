@@ -435,7 +435,7 @@ impl<R: Read + Seek, F: CsvFormat> IoReader<R, F> {
     /// this reader began reading, while `seek` positions the underlying source
     /// using [`SeekFrom::Start`]. Reuse observed locations with `seek` only
     /// when the reader started at byte 0 of the underlying seekable stream; for
-    /// prepositioned files or cursors, use [`Self::seek_raw`] with an adjusted
+    /// already-positioned files or cursors, use [`Self::seek_raw`] with an adjusted
     /// [`SeekFrom`].
     ///
     /// # Errors

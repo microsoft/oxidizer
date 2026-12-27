@@ -288,7 +288,7 @@ impl<T> SpscSender<T> {
     /// Attempts to enqueue `value` without waiting for queue space.
     ///
     /// Does not block when the ring is full, but after a successful enqueue it
-    /// may wait to acquire the internal wakeup mutex if the receiver is
+    /// may wait to acquire the internal wake-up mutex if the receiver is
     /// registered as waiting.
     #[inline]
     // #[gamma::skip(fn_value.ok, reason = "interrupted campaign: timeout or out of memory")]
@@ -404,7 +404,7 @@ impl<T> SpscReceiver<T> {
     /// Attempts to dequeue the next item without waiting for data.
     ///
     /// Does not block when the ring is empty, but after a successful dequeue it
-    /// may wait to acquire the internal wakeup mutex if the sender is
+    /// may wait to acquire the internal wake-up mutex if the sender is
     /// registered as waiting.
     #[inline]
     pub fn try_recv(&self) -> Result<T, SpscTryRecvError> {

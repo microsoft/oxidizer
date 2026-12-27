@@ -634,7 +634,7 @@ impl Engine {
     /// Decode the current record through `mapping`.
     ///
     /// Parsing and any required unescaping still materialize the full record
-    /// via `materialize_full`; `mapping` skips typed conversion for unmapped
+    /// via `materialize_full`; `mapping` skips typed conversion for un-mapped
     /// columns and remaps field access over the borrowed record without
     /// building a separate projected record.
     pub(crate) fn decode_with_mapping<'record, S, F: CsvFormat>(

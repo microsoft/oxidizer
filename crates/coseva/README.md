@@ -592,7 +592,7 @@ ways to say so up front.
 
 A [`Predicate`][__link94] runs inside the reader rather than after parsing.
 [`next_matching_line`][__link95] matches the logical parsed value of one column (after unescaping and configured whitespace trimming, with NULL fields never matching).
-A conservative raw-byte prefilter skips obvious non-matches before full field parsing, falling back to full parsing whenever quotes, escapes, or trimming could change the result so only matching rows reach your loop.
+A conservative raw-byte pre-filter skips obvious non-matches before full field parsing, falling back to full parsing whenever quotes, escapes, or trimming could change the result so only matching rows reach your loop.
 
 The gain scales with how many records you reject.
 Filtering in application code parses every record before testing it, while pushdown skips that work for rejected records.
@@ -744,7 +744,7 @@ The `examples/` directory holds a runnable program per topic:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/coseva">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbHONhDYV_nSsbStZPm6KoSN8bI-2mTNlQ6g0b4HEnHeeIJ69hZIGCZmNvc2V2YWUwLjEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbkA0d9qCrDWwbtClS2ol4qmEbf7W2r0ru3kUbojQEaUCmT2thZIGCZmNvc2V2YWUwLjEuMA
  [__link0]: https://github.com/microsoft/oxidizer/blob/main/crates/coseva/docs/PERF.md
  [__link1]: https://docs.rs/coseva/0.1.0/coseva/stream/index.html
  [__link10]: https://docs.rs/coseva/0.1.0/coseva/?search=stream::ReaderItems

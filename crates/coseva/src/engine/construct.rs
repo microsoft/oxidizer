@@ -458,7 +458,7 @@ impl Engine {
         PlainMaskCache::default()
     }
 
-    #[cfg(any(target_arch = "x86_64", test))]
+    #[cfg(target_arch = "x86_64")]
     const fn plain_mask_certification(options: &ParserSettings) -> coseva_unsafe::record::PlainMaskCertification {
         use coseva_unsafe::record::PlainMaskCertification;
         if let Some(escape) = options.dialect.escape.unquoted_byte() {

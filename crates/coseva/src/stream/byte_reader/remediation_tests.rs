@@ -954,13 +954,15 @@ fn buffered_header_absorption_propagates_exhaustion_after_a_completed_comment() 
         let mut opening = reader.push(b"#\n\"a").unwrap();
         assert!(opening.next_line().unwrap().is_none());
     }
-    let mut items = reader.push(b"bcdx").unwrap();
+    let mut items = reader.push(b"bcdxyz").unwrap();
     let mut full_window_needs_more = false;
     let error = items
         .drive_headers(|stream, window, at_eof| {
-            let result = stream.step_headers(window, at_eof);
-            full_window_needs_more |= window.len() == stream.window_bound() && matches!(result, Ok(false));
-            result
+            if window.len() == stream.window_bound() {
+                full_window_needs_more = true;
+                return Ok(false);
+            }
+            stream.step_headers(window, at_eof)
         })
         .unwrap_err();
     assert!(full_window_needs_more);
@@ -968,6 +970,26 @@ fn buffered_header_absorption_propagates_exhaustion_after_a_completed_comment() 
     assert_eq!(items.failure().unwrap().kind(), error.kind());
     assert_eq!(items.failure().unwrap().location(), error.location());
     items.finish_failed();
+}
+
+#[test]
+fn completed_comment_prefix_is_compacted_before_measuring_record_window_bound() {
+    let mut reader = ByteReader::with_options(
+        FormatOptions::CSV.comment(Some(b'#')),
+        ParseOptions::new().limits(Limits::new(5, 5, 8)),
+    )
+    .unwrap();
+    {
+        let mut opening = reader.push(b"#123\n\"a").unwrap();
+        assert!(opening.next_line().unwrap().is_none());
+    }
+    {
+        let mut rest = reader.push(b"b\"\n1\n").unwrap();
+        let mut row = rest.next_line().unwrap().unwrap();
+        assert_eq!(row.record().unwrap().get(0), Some(b"1".as_slice()));
+        assert!(rest.next_line().unwrap().is_none());
+    }
+    assert_eq!(reader.headers().unwrap().get(0), Some(b"ab".as_slice()));
 }
 
 #[test]

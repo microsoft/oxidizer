@@ -207,10 +207,10 @@ impl From<String> for Column {
 /// A predicate evaluates against the logical parsed field value (after
 /// unescaping, configured whitespace trimming, and explicit-NULL recognition)
 /// and always yields the exact matching records. Raw-input skipping is a
-/// conservative prefilter: it skips a record only when the raw bytes cannot
+/// conservative pre-filter: it skips a record only when the raw bytes cannot
 /// produce a match (for example, when the literal contains no structural
 /// bytes and does not occur anywhere in the raw record). Every candidate that
-/// survives the raw prefilter is verified against the parsed field value.
+/// survives the raw pre-filter is verified against the parsed field value.
 /// Quoting and escaping never change the result; they change only how fast
 /// the reader reaches it.
 #[derive(Clone, Eq, Hash, PartialEq)]

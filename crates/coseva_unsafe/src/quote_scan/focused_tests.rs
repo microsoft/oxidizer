@@ -30,15 +30,15 @@ fn quote_free_block_boundaries_are_unquoted_record_endings() {
 #[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
 #[test]
 fn neon_newline_masks_do_not_classify_the_same_ending_twice() {
-    let mut block = [b'a'; 64];
-    block[0] = b'\n';
-    block[17] = b'"';
-    block[63] = b';';
     // `NEON_MASK_COMPARISONS` counts 16-byte `vceqq_u8` lane comparisons
     // (4 lanes per 64-byte block per needle). A `\n` ending reuses the ending
     // mask for line feeds (2 needles = 8 comparisons); any other ending
     // classifies quote, ending, and `\n` separately (3 needles = 12).
     const LANES_PER_BLOCK: usize = 4;
+    let mut block = [b'a'; 64];
+    block[0] = b'\n';
+    block[17] = b'"';
+    block[63] = b';';
     for (ending, ending_mask, needles) in [(b'\n', 1, 2), (b';', 1_u64 << 63, 3)] {
         super::NEON_MASK_COMPARISONS.with(|count| count.set(0));
         assert_eq!(super::masks_neon(&block, b'"', ending), [1 << 17, ending_mask, 1]);

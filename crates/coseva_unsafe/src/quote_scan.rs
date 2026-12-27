@@ -442,7 +442,7 @@ unsafe fn classify_avx2(
 ///
 /// Uses AVX2, PCLMULQDQ, and hardware POPCNT (with 128-byte vertical newline
 /// counting across quote-free spans) when available, falling back to
-/// block-by-block summarization otherwise.
+/// block-by-block summaries otherwise.
 #[must_use]
 #[cfg_attr(
     target_arch = "x86_64",
