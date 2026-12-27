@@ -15,6 +15,11 @@ parameters:
 - name: previousVersion
   type: string
   default: 'HEAD^'
+# Use ^(performables|tick)$ for exact names. Include unpublished dependencies explicitly.
+- name: packageNameFilter
+  displayName: 'Package name filter (case-sensitive regular expression)'
+  type: string
+  default: '.*'
 # Whether to perform the publish. Defaults to false on the unofficial
 # (Testing) pipeline so per-commit runs skip publishing entirely. Set it to
 # true to exercise the publish path as a dry-run (the template forces
@@ -41,5 +46,6 @@ extends:
     validationOsList: ${{ parameters.validationOsList }}
     validationProfiles: ${{ parameters.validationProfiles }}
     previousVersion: ${{ parameters.previousVersion }}
+    packageNameFilter: ${{ parameters.packageNameFilter }}
     pipelineType: 'Testing'
     executePublish: ${{ parameters.executePublish }}

@@ -15,6 +15,11 @@ parameters:
 - name: previousVersion
   type: string
   default: 'HEAD^'
+# Use ^(performables|tick)$ for exact names. Include unpublished dependencies explicitly.
+- name: packageNameFilter
+  displayName: 'Package name filter (case-sensitive regular expression)'
+  type: string
+  default: '.*'
 # Whether to perform the publish. On the Official pipeline this defaults to
 # true so qualifying builds publish for real.
 - name: executePublish
@@ -36,4 +41,5 @@ extends:
     validationOsList: ${{ parameters.validationOsList }}
     validationProfiles: ${{ parameters.validationProfiles }}
     previousVersion: ${{ parameters.previousVersion }}
+    packageNameFilter: ${{ parameters.packageNameFilter }}
     executePublish: ${{ parameters.executePublish }}
