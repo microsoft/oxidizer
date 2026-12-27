@@ -84,9 +84,9 @@ impl StdError for FromBytesError {}
 /// this trait directly. That skips UTF-8 decoding on bytes that are inspected
 /// only as ASCII.
 ///
-/// Implementations in this crate report failures through [`FromBytesError`],
-/// except for conversions that cannot fail, which use
-/// [`core::convert::Infallible`].
+/// Built-in scalar and string conversions report failures through
+/// [`FromBytesError`]. The conversion to `Vec<u8>` accepts any bytes, and
+/// `Option<T>` uses the error type of `T`.
 ///
 /// # Examples
 ///
@@ -96,18 +96,17 @@ impl StdError for FromBytesError {}
 /// assert_eq!(u32::from_bytes(b"650706"), Ok(650_706));
 /// assert_eq!(f64::from_bytes(b"-2.25"), Ok(-2.25));
 /// assert_eq!(bool::from_bytes(b"true"), Ok(true));
+/// assert_eq!(Vec::<u8>::from_bytes(b"\xff"), Ok(vec![0xff]));
 /// assert!(u32::from_bytes(b"12a").is_err());
 /// ```
 pub trait FromBytes: Sized {
     /// Error returned when the bytes do not represent a valid value.
     ///
-    /// Any error type works, just like [`core::str::FromStr`]. The bound lets
-    /// a parser carry the failure as the source of a [`crate::Error`].
+    /// The error must implement `core::error::Error + Send + Sync + 'static`
+    /// so a parser can carry the failure as the source of a [`crate::Error`].
     /// Implementations with nothing type-specific to report can use
-    /// [`FromBytesError`]. Every fallible built-in conversion returns
-    /// [`FromBytesError`], which a parser records without allocating; infallible
-    /// conversions such as `Vec<u8>`, `Box<[u8]>`, and `Cow<'_, [u8]>` use
-    /// [`core::convert::Infallible`].
+    /// [`FromBytesError`], which a parser records without allocating. The
+    /// infallible conversion to `Vec<u8>` uses [`core::convert::Infallible`].
     type Err: StdError + Send + Sync + 'static;
 
     /// Convert `bytes` into a value.

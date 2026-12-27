@@ -1491,6 +1491,28 @@ fn pending_record_drop_rolls_back_without_cancelling() {
 }
 
 #[test]
+fn seeking_to_start_discovers_only_the_first_record_width() {
+    let options = ParseOptions::new().headers(Headers::None).field_count(FieldCount::MatchFirst);
+    for materialize in [None, Some(false), Some(true)] {
+        let mut reader = SliceReader::<Csv>::new(b"a,b\nshort\n", options.clone()).unwrap();
+        let start = reader.location();
+        if let Some(view) = materialize {
+            let mut first = reader.next_line().unwrap().unwrap();
+            if view {
+                assert_eq!(first.record().unwrap().len(), 2);
+            }
+        }
+
+        reader.seek(start).unwrap();
+        assert_eq!(reader.location(), start);
+        assert_eq!(reader.next_line().unwrap().unwrap().record().unwrap().len(), 2);
+        let error = reader.next_line().unwrap().unwrap().record().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::FieldCountMismatch { expected: 2, actual: 1 });
+        assert_eq!(error.location().record, 1);
+    }
+}
+
+#[test]
 fn seeking_before_the_first_read_preserves_the_original_first_record_width() {
     let input = b"a,b\nc,d\nshort\n";
     let mut reader = SliceReader::<Csv>::new(

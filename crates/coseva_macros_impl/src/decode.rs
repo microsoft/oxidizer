@@ -9,8 +9,8 @@ use syn::{DeriveInput, Error, GenericParam, Ident, Lifetime, Path, Result, Type,
 
 use crate::attrs::{DecodeStrategy, FieldAttrs, parse_container_attrs, parse_field_attrs};
 use crate::shared::{
-    ClaimedNames, FieldAccess, StructFields, claim_csv_alias, claim_csv_name, extract_fields, subst_lts_in_type, subst_lts_in_type_param,
-    subst_lts_in_where_clause,
+    ClaimedNames, FieldAccess, StructFields, claim_csv_alias, claim_csv_name, extract_fields, method_param, subst_lts_in_type,
+    subst_lts_in_type_param, subst_lts_in_where_clause,
 };
 
 #[expect(
@@ -32,6 +32,7 @@ pub(super) fn expand_decode(input: &DeriveInput, root: &Path) -> Result<TokenStr
 
     let row_lt: Lifetime = parse_quote!('__row);
     let record = Ident::new("__record", Span::mixed_site());
+    let record_ty = method_param(&input.generics, "__R");
 
     // The implementation declares only `'__row`, so every lifetime the input
     // declares is rewritten to it -- in field types and in the where clause
@@ -234,21 +235,21 @@ pub(super) fn expand_decode(input: &DeriveInput, root: &Path) -> Result<TokenStr
             for #struct_name #ty_generic_tokens
         #where_clause
         {
-            fn csv_decode<__R>(
-                #record: &__R,
+            fn csv_decode<#record_ty>(
+                #record: &#record_ty,
             ) -> ::core::result::Result<Self, #root::Error>
             where
-                __R: #root::encoding::DecodeRecord<'__row> + ?Sized,
+                #record_ty: #root::encoding::DecodeRecord<'__row> + ?::core::marker::Sized,
             {
                 #construct
             }
 
-            fn csv_decode_into<__R>(
+            fn csv_decode_into<#record_ty>(
                 &mut self,
-                #record: &__R,
+                #record: &#record_ty,
             ) -> ::core::result::Result<(), #root::Error>
             where
-                __R: #root::encoding::DecodeRecord<'__row> + ?Sized,
+                #record_ty: #root::encoding::DecodeRecord<'__row> + ?::core::marker::Sized,
             {
                 #(#into_stmts)*
                 ::core::result::Result::Ok(())

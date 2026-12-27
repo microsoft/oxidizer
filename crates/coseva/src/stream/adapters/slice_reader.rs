@@ -329,9 +329,9 @@ impl<'input, F: CsvFormat> SliceReader<'input, F> {
         if !self.core.headers_settled() {
             self.core.ensure_headers(self.input).map_err(|error| self.fail(error))?;
         }
-        if self.core.needs_first_record_width() && self.core.advance::<F>(self.input).map_err(|error| self.fail(error))? {
-            self.core.settle::<F>(self.input).map_err(|error| self.fail(error))?;
-        }
+        self.core
+            .discover_first_record_width::<F>(self.input)
+            .map_err(|error| self.fail(error))?;
         self.core.seek_to(location.byte, location.line, location.record);
         #[cfg(test)]
         SEEK_REPOSITIONS.set(SEEK_REPOSITIONS.get() + 1);

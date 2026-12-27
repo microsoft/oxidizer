@@ -7,7 +7,7 @@ impl<'a, T, const N: usize> ::coseva::encoding::CsvEncode for Row<'a, T, N>
 where
     T: Clone,
 {
-    fn csv_encode<__V: ::coseva::encoding::EncodeVisitor + ?Sized>(
+    fn csv_encode<__V: ::coseva::encoding::EncodeVisitor + ?::core::marker::Sized>(
         &self,
         __visitor: &mut __V,
     ) -> ::core::result::Result<(), ::coseva::Error> {

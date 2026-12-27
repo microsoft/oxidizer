@@ -79,6 +79,35 @@
 //! Counts from separate benchmark binaries are not interchangeable. Inlining
 //! decisions depend on the complete binary, so comparisons use identical
 //! fixtures and separate clean builds of the control and optimized sources.
+//!
+//! # Linked cost of static formats
+//!
+//! A separate minimal consumer measured format selection without the benchmark
+//! harness. It read `abc,def\n` (substituting tab or pipe for the comma) via
+//! `next_line` and `record`, without headers, and summed field lengths. Every
+//! format returned 600 and 6,000 for 100 and 1,000 rows. Runtime selection used
+//! `black_box` on the format. Callgrind counted construction and the read loop;
+//! subtracting the two runs and dividing by 900 gives instructions per row.
+//!
+//! Rust 1.97.1, `x86_64-unknown-linux-gnu`, `-C target-cpu=x86-64-v3`,
+//! default features. Text is linked `.text` in bytes (`size -A`). The bench
+//! profile uses fat LTO and one codegen unit. Three-format counts are in
+//! CSV, TSV, pipe order.
+//!
+//! | Consumer | Release text | Instructions | Bench text | Instructions |
+//! |---|---:|---:|---:|---:|
+//! | Static CSV | 797075 | 205 | 764426 | 210 |
+//! | Dynamic CSV | 855555 | 228 | 830682 | 229 |
+//! | Static three | 858499 | 205/205/205 | 829210 | 210/210/210 |
+//! | Dynamic three | 855571 | 228/226/228 | 831162 | 229/227/229 |
+//!
+//! `nm -SC` and `objdump -Cd` show three static scan bodies versus one
+//! dynamic body. The static loops retain boundary and failure checks, with
+//! slow materialization and parser errors out of line. Sharing more of the
+//! loop would trade a consistent instruction saving for little or no linked
+//! size reduction at three formats. `Engine`, `TypedMapping` and `Span` were
+//! 760, 16 and 16 bytes, all aligned to 8 bytes in the release build with
+//! debug information. These layouts are not API guarantees.
 
 #![expect(clippy::panic, reason = "a bad fixture must fail loudly")]
 

@@ -47,7 +47,7 @@ struct CommitIoError {
 
 impl core::fmt::Display for CommitIoError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "index commit {} failed: {}", self.stage, self.cause)
+        write!(f, "commit {} failed: {}", self.stage, self.cause)
     }
 }
 
@@ -136,12 +136,17 @@ pub(super) fn parent_directory(path: &Path) -> &Path {
     }
 }
 
+/// `Path::file_name` skips trailing separators and `.` components. Reject
+/// those directory-only paths before joining the name to a resolved parent.
+pub(super) fn destination_name(path: &Path) -> Option<&OsStr> {
+    path.file_name()
+        .filter(|name| path.as_os_str().as_encoded_bytes().ends_with(name.as_encoded_bytes()))
+}
+
 /// Resolve `target`'s parent directory once and return it with the target file
 /// name without following a symlink at `target` itself.
 pub(super) fn resolve_target(target: &Path) -> io::Result<(PathBuf, &OsStr)> {
-    let name = target
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "an index path must name a file"))?;
+    let name = destination_name(target).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "an index path must name a file"))?;
     let directory = fs::canonicalize(parent_directory(target))?;
     Ok((directory, name))
 }
@@ -161,6 +166,9 @@ pub(super) struct Replacement {
     file: Option<File>,
     committed: bool,
 }
+
+/// A staged file that can be renamed but no longer written to.
+pub(super) struct SyncedReplacement(Replacement);
 
 impl Replacement {
     /// Create a temporary file that will replace `target`.
@@ -279,21 +287,28 @@ impl Replacement {
     /// Returns an I/O error if syncing or renaming the temporary file fails.
     /// The target stays unchanged on error.
     pub(super) fn commit_into_file(self) -> Result<File, Error> {
-        self.commit_with(File::sync_all, |_| {})
+        self.sync_with(File::sync_all)?.rename_with(|from, to| fs::rename(from, to))
     }
 
-    fn commit_with(mut self, sync: impl FnOnce(&File) -> io::Result<()>, after_rename: impl FnOnce(&Path)) -> Result<File, Error> {
-        let file = self
-            .file
-            .as_ref()
-            .expect("replacement holds its temporary file until committed or dropped");
-        sync(file).map_err(|error| commit_io_error(CommitStage::Sync, error))?;
-        fs::rename(&self.temporary, &self.target).map_err(|error| commit_io_error(CommitStage::Rename, error))?;
+    pub(super) fn sync_with(mut self, sync: impl FnOnce(&File) -> io::Result<()>) -> Result<SyncedReplacement, Error> {
+        sync(self.file_mut()).map_err(|error| commit_io_error(CommitStage::Sync, error))?;
+        Ok(SyncedReplacement(self))
+    }
+}
+
+impl SyncedReplacement {
+    pub(super) fn rename_with(self, rename: impl FnOnce(&Path, &Path) -> io::Result<()>) -> Result<File, Error> {
+        let mut replacement = self.0;
+        rename(&replacement.temporary, &replacement.target).map_err(|error| commit_io_error(CommitStage::Rename, error))?;
+        replacement.committed = true;
         #[cfg(unix)]
-        sync_parent_directory(self.target.parent().expect("resolved replacement target has a parent directory"));
-        self.committed = true;
-        after_rename(&self.temporary);
-        Ok(self
+        sync_parent_directory(
+            replacement
+                .target
+                .parent()
+                .expect("resolved replacement target has a parent directory"),
+        );
+        Ok(replacement
             .file
             .take()
             .expect("replacement holds its temporary file until committed or dropped"))
@@ -485,8 +500,9 @@ mod tests {
         let target = directory.path().join("sync.idx");
         let replacement = Replacement::begin(&target).unwrap();
         let sync_err = replacement
-            .commit_with(|_| Err(io::Error::new(io::ErrorKind::WriteZero, "disk full")), |_| {})
-            .unwrap_err();
+            .sync_with(|_| Err(io::Error::new(io::ErrorKind::WriteZero, "disk full")))
+            .err()
+            .unwrap();
         assert_eq!(sync_err.kind(), ErrorKind::Io(io::ErrorKind::WriteZero));
         let sync_source = std::error::Error::source(&sync_err).unwrap();
         assert!(sync_source.to_string().contains("sync"), "{sync_source}");
@@ -495,7 +511,7 @@ mod tests {
         let dir_target = directory.path().join("rename_target");
         fs::create_dir(&dir_target).unwrap();
         let replacement = Replacement::begin(&dir_target).unwrap();
-        let rename_err = replacement.commit_with(|_| Ok(()), |_| {}).unwrap_err();
+        let rename_err = replacement.commit().unwrap_err();
         assert!(matches!(rename_err.kind(), ErrorKind::Io(_)));
         let rename_msg = std::error::Error::source(&rename_err).unwrap().to_string();
         assert!(rename_msg.contains("rename"), "{rename_msg}");

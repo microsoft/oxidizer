@@ -3570,6 +3570,53 @@ impl CsvEncode for SimpleRow {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "filesystem integration runs natively and under cargo careful; in-memory reader and writer tests are the manual Miri targets"
+)]
+fn streamed_indexes_reopen_or_reject_append_mode_header_rewrites() {
+    let directory = tempfile::tempdir().unwrap();
+    for records in [2, 12_000] {
+        let source = b"row,1\n".repeat(records);
+        for generate in [false, true] {
+            for append in [false, true] {
+                let path = directory.path().join(format!("{records}-{generate}-{append}.idx"));
+                let file = fs::OpenOptions::new()
+                    .create_new(true)
+                    .read(true)
+                    .write(!append)
+                    .append(append)
+                    .open(&path)
+                    .unwrap();
+                let result = if generate {
+                    let mut output = Vec::new();
+                    let result = coseva::index::generate(
+                        &mut output,
+                        file,
+                        std::iter::repeat_n(SimpleRow { a: "row", b: 1 }, records),
+                        IndexOptions::default(),
+                        EmitOptions::new().headers(coseva::config::WriteHeaders::None),
+                    );
+                    assert_eq!(output, source);
+                    result
+                } else {
+                    coseva::index::create(source.as_slice(), file, IndexOptions::default())
+                };
+                if append && records == 12_000 {
+                    assert_eq!(result.unwrap_err().kind(), ErrorKind::Configuration);
+                } else {
+                    drop(result.unwrap());
+                    let mut reopened = CsvIndexReader::open(&path).unwrap();
+                    assert_eq!(reopened.len(), records as u64);
+                    reopened.verify().unwrap();
+                    reopened.validate_reader(source.as_slice()).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn generation_flushes_at_both_sides_of_the_exact_capacity_boundary() {
     #[derive(Default)]
     struct WriteTrace {
@@ -3713,9 +3760,8 @@ fn late_index_finalization_preserves_each_io_error() {
 
     impl Seek for StageFailIndex {
         fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-            let begins_checksums = matches!(pos, SeekFrom::Start(offset) if offset > 0);
             let offset = self.inner.seek(pos)?;
-            if begins_checksums {
+            if offset > 0 && offset == self.inner.get_ref().len() as u64 {
                 self.checksum_writes.get_or_insert(0);
             }
             Ok(offset)
@@ -3753,6 +3799,47 @@ fn late_index_finalization_preserves_each_io_error() {
     )
     .expect_err("the final index flush must fail");
     assert_eq!(error.kind(), ErrorKind::Io(kind));
+}
+
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "filesystem integration runs natively and under cargo careful; in-memory reader and writer tests are the manual Miri targets"
+)]
+fn directory_only_destinations_never_replace_or_create_the_shortened_file() {
+    let index = CsvIndex::build(b"city\nBoston\n", IndexOptions::default()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("file");
+    let other = directory.path().join("other");
+    for existing in [false, true] {
+        if existing {
+            fs::write(&target, b"original").unwrap();
+        }
+        for suffix in ["/", "/."] {
+            let invalid = directory.path().join(format!("file{suffix}"));
+            assert_eq!(index.save(&invalid).unwrap_err().kind(), ErrorKind::Io(io::ErrorKind::InvalidInput));
+            for (source, destination) in [(&invalid, &other), (&other, &invalid)] {
+                let error = coseva::index::generate_path(
+                    source,
+                    destination,
+                    [SimpleRow { a: "row", b: 1 }],
+                    IndexOptions::default(),
+                    EmitOptions::new(),
+                )
+                .unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::InvalidInput));
+            }
+            assert!(!other.exists());
+            if existing {
+                assert_eq!(fs::read(&target).unwrap(), b"original");
+            } else {
+                assert!(!target.exists());
+            }
+        }
+    }
+    index.save(&target).unwrap();
+    assert_eq!(CsvIndex::load(&target).unwrap(), index);
 }
 
 #[test]
@@ -3885,11 +3972,10 @@ fn path_generation_preserves_source_creation_generation_and_commit_failures() {
     let source = directory.path().join("source.csv");
     let index = directory.path().join("index.idx");
     fs::write(&index, b"existing index").unwrap();
-    let creation_error = fs::File::create(directory.path()).unwrap_err().kind();
     let error = coseva::index::generate_path(directory.path(), &index, [Row("x")], IndexOptions::default(), EmitOptions::new())
         .err()
         .unwrap();
-    assert_eq!(error.kind(), ErrorKind::Io(creation_error));
+    assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::IsADirectory));
     assert_eq!(fs::read(&index).unwrap(), b"existing index");
     let error = coseva::index::generate_path(
         &source,
@@ -3905,12 +3991,12 @@ fn path_generation_preserves_source_creation_generation_and_commit_failures() {
     assert!(!source.exists());
     fs::remove_file(&index).unwrap();
     fs::create_dir(&index).unwrap();
-    fs::write(&source, b"").unwrap();
-    let commit_error = fs::rename(&source, &index).unwrap_err().kind();
+    fs::write(&source, b"existing source").unwrap();
     let error = coseva::index::generate_path(&source, &index, [Row("x")], IndexOptions::default(), EmitOptions::new())
         .err()
         .unwrap();
-    assert_eq!(error.kind(), ErrorKind::Io(commit_error));
+    assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::IsADirectory));
+    assert_eq!(fs::read(&source).unwrap(), b"existing source");
     assert!(index.is_dir());
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
 }

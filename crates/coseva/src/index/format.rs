@@ -362,7 +362,13 @@ pub(super) fn finish_index(
     let end = entries_len
         .checked_add(FIXED_HEADER_BYTES as u64)
         .ok_or_else(|| Error::detailed(ErrorKind::InvalidIndex, INDEX_LENGTH_OVERFLOW))?;
-    index_seek(index, SeekFrom::Start(end))?;
+    // Append-mode files accept the seek to zero but append the header instead.
+    if index_seek(index, SeekFrom::End(0))? != end {
+        return Err(Error::detailed(
+            ErrorKind::Configuration,
+            "index destination must support overwriting the header after a seek",
+        ));
+    }
     for checksum in trailer_checksums(header, entries_digest) {
         index.write_all(&checksum)?;
     }

@@ -82,7 +82,7 @@ impl Engine {
     }
 
     #[inline]
-    fn record_error_location(input: &[u8], line_base: u64, line_origin: usize, start: usize, record: u64) -> Location {
+    pub(super) fn record_error_location(input: &[u8], line_base: u64, line_origin: usize, start: usize, record: u64) -> Location {
         Location {
             byte: start,
             line: physical_line(input, line_base, line_origin, start),
@@ -600,8 +600,8 @@ impl Engine {
     where
         T: CsvDecode<'record>,
     {
-        let mapping = self.resolve_optional_typed_mapping(input, T::field_names(), T::field_aliases())?;
-        self.decode_with_mapping::<_, F>(input, &mapping, DecodeNew::<T>::new())
+        self.prepare_line_mapping(input, T::field_names(), T::field_aliases())?;
+        self.decode_resolved::<_, F>(input, None, DecodeNew::<T>::new())
     }
 
     /// Decode the current record into a caller-owned value, reusing its
@@ -619,8 +619,8 @@ impl Engine {
     where
         T: CsvDecodeOwned,
     {
-        let mapping = self.resolve_optional_typed_mapping(input, T::field_names(), T::field_aliases())?;
-        self.decode_with_mapping::<_, F>(input, &mapping, output)
+        self.prepare_line_mapping(input, T::field_names(), T::field_aliases())?;
+        self.decode_resolved::<_, F>(input, None, output)
     }
 
     #[inline]
@@ -631,16 +631,23 @@ impl Engine {
         Ok(())
     }
 
-    /// Decode the current record through `mapping`.
-    ///
-    /// Parsing and any required unescaping still materialize the full record
-    /// via `materialize_full`; `mapping` skips typed conversion for un-mapped
-    /// columns and remaps field access over the borrowed record without
-    /// building a separate projected record.
+    /// Decode an iterator row through its run-wide mapping.
     pub(crate) fn decode_with_mapping<'record, S, F: CsvFormat>(
         &'record mut self,
         input: &'record [u8],
         mapping: &TypedMapping,
+        sink: S,
+    ) -> Result<S::Output, Error>
+    where
+        S: DecodeSink<'record>,
+    {
+        self.decode_resolved::<_, F>(input, Some(mapping), sink)
+    }
+
+    fn decode_resolved<'record, S, F: CsvFormat>(
+        &'record mut self,
+        input: &'record [u8],
+        iterator_mapping: Option<&TypedMapping>,
         sink: S,
     ) -> Result<S::Output, Error>
     where
@@ -664,6 +671,9 @@ impl Engine {
         // `materialize_full` rewinds itself only when it must reparse, so it
         // must not be handed a position dragged back to the record start.
         let (range, record_index) = self.materialize_full::<F>(input)?;
+        // Resolve before parsing for error precedence, then borrow the cache
+        // after materialization so a line does not clone the shared indices.
+        let mapping = iterator_mapping.unwrap_or_else(|| self.typed_mapping.as_ref().map_or(&TypedMapping::Identity, |entry| &entry.2));
         let start = range.start;
         let spans = self.spans.resolved(input);
         let null_aware = self.distinguishes_nulls();
@@ -681,6 +691,15 @@ impl Engine {
         self.location
     }
 
+    /// Account for bytes skipped without a record fold before losing access
+    /// to a caller-owned window. Drop must not call the caller's `AsRef`.
+    pub(crate) fn finish_line_fold(&mut self, input: &[u8]) {
+        if self.folded_upto < self.location {
+            self.folded_lines = physical_line(input, self.folded_lines, self.folded_upto, self.location);
+            self.folded_upto = self.location;
+        }
+    }
+
     /// Current parser location without reading from an external input buffer.
     #[must_use]
     pub(crate) const fn folded_location(&self) -> Location {
@@ -695,11 +714,22 @@ impl Engine {
     /// Current parser location.
     #[must_use]
     pub(crate) fn location(&self, input: &[u8]) -> Location {
+        if self.folded_upto == self.location {
+            return self.folded_location();
+        }
+        let line = if self.folded_upto < self.location {
+            physical_line(
+                input,
+                self.line_base.saturating_add(self.folded_lines),
+                self.folded_upto,
+                self.location,
+            )
+        } else {
+            physical_line(input, self.line_base, self.line_origin, self.location)
+        };
         Location {
-            byte: self.location,
-            line: physical_line(input, self.line_base, self.line_origin, self.location),
-            record: self.record_index,
-            field: 0,
+            line,
+            ..self.folded_location()
         }
     }
 

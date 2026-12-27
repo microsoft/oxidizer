@@ -11,7 +11,7 @@ use std::io::Cursor;
 use std::num::NonZeroUsize;
 
 use bytesbuf::mem::GlobalPool;
-use coseva::config::{EmitOptions, FieldCount, FormatOptions, Headers, ParseOptions, RecordEnding, WriteBom};
+use coseva::config::{EmitOptions, FieldCount, FormatOptions, Headers, Limits, ParseOptions, RecordEnding, WriteBom};
 use coseva::encoding::{CollectVisitor, CsvDecode, CsvDecodeOwned, CsvEncode, DecodeField};
 use coseva::format::Csv;
 #[cfg(feature = "serde")]
@@ -173,6 +173,22 @@ fn projected_decode_iterators_and_reusable_output() -> Result<(), Box<dyn StdErr
     let mut line = slice.next_line()?.expect("record");
     line.decode_into(&mut reusable)?;
     assert_eq!(reusable, SparseTypedRow { ordinal: 1, active: true });
+    assert_eq!(line.record()?.get(0), Some(b"x\"x".as_slice()));
+    Ok(())
+}
+
+#[test]
+fn sparse_iterator_validates_omitted_escapes_like_a_full_record() -> Result<(), Error> {
+    for omitted in ["\"12345678\"\"x\"", "\"a\"\"1234567\"", "\"a\"\"b\"x", "\"a\"\"b"] {
+        let input = format!("ignored,ordinal,active\n{omitted},42,true\n");
+        let options = ParseOptions::new().limits(Limits::new(128, 8, 3));
+        let mut full = SliceReader::<Csv>::new(&input, options.clone())?;
+        let expected = full.next_line()?.unwrap().record().unwrap_err();
+        let mut sparse = SliceReader::<Csv>::new(&input, options)?;
+        let error = sparse.decoded_records::<SparseTypedRow>().next().unwrap().unwrap_err();
+        assert_eq!(error.kind(), expected.kind());
+        assert_eq!(error.location(), expected.location());
+    }
     Ok(())
 }
 
@@ -2379,11 +2395,14 @@ fn the_primary_name_still_binds_alongside_aliases() -> Result<(), Box<dyn StdErr
 
 /// A document naming one field twice is ambiguous, whichever spellings it used.
 #[test]
-fn a_primary_name_and_an_alias_in_one_document_is_ambiguous() {
-    let mut parser =
-        SliceReader::with_options(b"city,town,pop\nBoston,Boston,650706\n", FormatOptions::CSV, ParseOptions::new()).expect("parser");
-    let result: Result<Vec<AliasedCity>, _> = parser.decoded_records().collect();
-    result.expect_err("the duplicated field to be ambiguous");
+fn multiple_headers_matching_one_field_through_aliases_are_duplicates() {
+    for header in ["city,town,pop", "town,municipality,pop"] {
+        let input = format!("{header}\nBoston,Boston,650706\n");
+        let mut parser = SliceReader::with_options(input.as_bytes(), FormatOptions::CSV, ParseOptions::new()).unwrap();
+        let error = parser.decoded_records::<AliasedCity>().next().unwrap().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::DuplicateHeader);
+        assert_eq!(error.field_name(), Some("city"));
+    }
 }
 
 /// Two types sharing a field-name list keep their own mappings, even though

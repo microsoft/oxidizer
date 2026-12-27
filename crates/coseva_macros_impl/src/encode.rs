@@ -8,7 +8,7 @@ use quote::quote;
 use syn::{DeriveInput, Error, Path, Result};
 
 use crate::attrs::{FieldAttrs, parse_container_attrs, parse_field_attrs};
-use crate::shared::{ClaimedNames, FieldAccess, claim_csv_name, extract_fields};
+use crate::shared::{ClaimedNames, FieldAccess, claim_csv_name, extract_fields, method_param};
 
 pub(super) fn expand_encode(input: &DeriveInput, root: &Path) -> Result<TokenStream2> {
     let struct_name = &input.ident;
@@ -16,6 +16,7 @@ pub(super) fn expand_encode(input: &DeriveInput, root: &Path) -> Result<TokenStr
     let struct_fields = extract_fields(input)?;
 
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let visitor_ty = method_param(&input.generics, "__V");
 
     let container = parse_container_attrs(&input.attrs)?;
 
@@ -62,7 +63,7 @@ pub(super) fn expand_encode(input: &DeriveInput, root: &Path) -> Result<TokenStr
                     __visitor.visit_field(
                         #idx,
                         #name,
-                        ::core::convert::AsRef::<[u8]>::as_ref(&__encoded),
+                        ::core::convert::AsRef::<[::core::primitive::u8]>::as_ref(&__encoded),
                     )?;
                 }
             }
@@ -86,9 +87,9 @@ pub(super) fn expand_encode(input: &DeriveInput, root: &Path) -> Result<TokenStr
             for #struct_name #ty_generics
         #where_clause
         {
-            fn csv_encode<__V: #root::encoding::EncodeVisitor + ?Sized>(
+            fn csv_encode<#visitor_ty: #root::encoding::EncodeVisitor + ?::core::marker::Sized>(
                 &self,
-                __visitor: &mut __V,
+                __visitor: &mut #visitor_ty,
             ) -> ::core::result::Result<(), #root::Error> {
                 #(#encode_stmts)*
                 ::core::result::Result::Ok(())

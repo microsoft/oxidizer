@@ -24,7 +24,7 @@
 //! | `rename = "name"` | Use `name` as the column header instead of the field name |
 //! | `default` | Use [`Default::default()`] when the column is absent or empty |
 //! | `skip` | Consume no column and decode as [`Default::default()`] |
-//! | `parse_with = "fn"` | Call `fn(&[u8]) -> Result<T, E>` (where `E` implements `core::error::Error`) instead of [`DecodeField`] |
+//! | `parse_with = "fn"` | Call `fn(&[u8]) -> Result<T, E>` where `E: core::error::Error + Send + Sync + 'static` instead of [`DecodeField`] |
 //!
 //! A column past the end of a short record is missing. Decoding a missing
 //! column is an error for text, byte, and numeric fields, so a truncated record
@@ -174,7 +174,7 @@ mod encode_visitor;
 /// | `alias = "name"` | Also accept `name` as this column during decode. Repeatable. |
 /// | `default` | Use [`Default::default()`] when the column is absent or empty |
 /// | `skip` | Consume no column and decode as [`Default::default()`] |
-/// | `parse_with = "fn"` | Call `fn(&[u8]) -> Result<T, E>` (where `E` implements `core::error::Error`) instead of [`DecodeField`] |
+/// | `parse_with = "fn"` | Call `fn(&[u8]) -> Result<T, E>` where `E: core::error::Error + Send + Sync + 'static` instead of [`DecodeField`] |
 ///
 /// `#[csv(format_with = "...")]` is accepted, but it affects only [`CsvEncode`](trait@CsvEncode).
 ///

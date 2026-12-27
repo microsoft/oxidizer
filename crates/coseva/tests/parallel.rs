@@ -1506,3 +1506,27 @@ fn huge_batch_records_on_sparse_input_bounds_capacity_and_flushes_at_configured_
     assert_eq!(batch_sizes, [flush_limit, 1]);
     same(&want_dense, &got_dense);
 }
+
+#[test]
+fn callback_added_records_never_leak_into_later_batches() {
+    let input = b"a\nb\nc\n".repeat(512);
+    let options = ParseOptions::new().headers(Headers::None);
+    let expected = serial(&input, FormatOptions::CSV, options.clone());
+    for threads in [1, 2] {
+        let parser = ParallelParser::<Csv>::builder(options.clone())
+            .threads(nz(threads))
+            .parallel_threshold(0)
+            .batch_records(nz(1))
+            .build()
+            .unwrap();
+        let mut seen = Vec::new();
+        parser
+            .for_each_batch::<_, Error>(&input, |batch| {
+                seen.extend_from_slice(batch);
+                batch.push(ByteRecord::new());
+                Ok(())
+            })
+            .unwrap();
+        same(&expected, &seen);
+    }
+}

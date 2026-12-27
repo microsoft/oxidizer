@@ -161,37 +161,51 @@ fn parser_validation_reports_eof_syntax_errors_and_recovers_for_the_next_value()
 
 #[test]
 fn generated_custom_terminators_keep_shared_lines_and_embedded_lf_counts() {
-    let format = FormatOptions::CSV.record_ending(RecordEnding::Byte(b'|'));
-    let mut output = Vec::new();
-    let mut index = generate(
-        &mut output,
-        io::Cursor::new(Vec::new()),
-        [Row("alpha"), Row("two\nlines"), Row("last")],
-        IndexOptions {
-            format,
-            ..IndexOptions::default()
-        },
-        EmitOptions::new().headers(WriteHeaders::None),
-    )
-    .unwrap();
-    assert_eq!(output, b"alpha|two\nlines|last|");
-    index.verify().unwrap();
-    index.validate_reader(output.as_slice()).unwrap();
-    for (record, offset, line) in [(0, 0, 1), (1, 6, 1), (2, 16, 2)] {
-        assert_eq!(index.record_offset(record).unwrap(), Some(offset));
-        assert_eq!(index.record_line(record).unwrap(), Some(line));
-    }
-    let rebuilt = CsvIndex::build(
-        &output,
-        IndexOptions {
-            format,
-            ..IndexOptions::default()
-        },
-    )
-    .unwrap();
-    for record in 0..3 {
-        assert_eq!(index.record_offset(record).unwrap(), rebuilt.record_offset(record));
-        assert_eq!(index.record_line(record).unwrap(), rebuilt.record_line(record));
+    let base = FormatOptions::CSV.record_ending(RecordEnding::Byte(b'|'));
+    for (format, rows, bytes, positions) in [
+        (
+            base,
+            [Fields(&["alpha"]), Fields(&["two\nlines"]), Fields(&["last"])],
+            b"alpha|two\nlines|last|".as_slice(),
+            [(0, 1), (6, 1), (16, 2)],
+        ),
+        (
+            base.delimiter(b'\n'),
+            [Fields(&["a", "b"]), Fields(&["x\ny", "z"]), Fields(&["c", "d"])],
+            b"a\nb|\"x\ny\"\nz|c\nd|",
+            [(0, 1), (4, 2), (12, 4)],
+        ),
+        (
+            base.quote(b'\n').quoting(Quoting::Always),
+            [Fields(&["a", "b"]), Fields(&["x\ny", "z"]), Fields(&["c", "d"])],
+            b"\na\n,\nb\n|\nx\n\ny\n,\nz\n|\nc\n,\nd\n|",
+            [(0, 1), (8, 5), (19, 11)],
+        ),
+    ] {
+        let options = IndexOptions::new().format(format);
+        let mut output = Vec::new();
+        PARSER_BUILDS.set(0);
+        let mut index = generate(
+            &mut output,
+            io::Cursor::new(Vec::new()),
+            rows,
+            options,
+            EmitOptions::new().headers(WriteHeaders::None),
+        )
+        .unwrap();
+        assert_eq!(PARSER_BUILDS.get(), 0, "the fast validator must handle these fields");
+        assert_eq!(output, bytes);
+        index.verify().unwrap();
+        index.validate_reader(output.as_slice()).unwrap();
+        let rebuilt = CsvIndex::build(&output, options).unwrap();
+        assert_eq!(rebuilt.len(), positions.len());
+        assert_eq!(index.len(), rebuilt.len() as u64);
+        for (record, (offset, line)) in positions.into_iter().enumerate() {
+            assert_eq!(index.record_offset(record).unwrap(), Some(offset));
+            assert_eq!(index.record_line(record).unwrap(), Some(line));
+            assert_eq!(index.record_offset(record).unwrap(), rebuilt.record_offset(record));
+            assert_eq!(index.record_line(record).unwrap(), rebuilt.record_line(record));
+        }
     }
 }
 
@@ -454,6 +468,74 @@ fn generate_path_rejects_directory_destinations_without_replacing_existing_files
         .unwrap();
     assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::IsADirectory));
     assert_eq!(fs::read(&index_path).unwrap(), b"original-index");
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "filesystem integration runs natively and under cargo careful; in-memory reader and writer tests are the manual Miri targets"
+)]
+fn paired_commit_failures_preserve_outputs_and_identify_the_failing_stage() {
+    for (target, stage, fail_at) in [
+        ("source CSV", "sync", 1),
+        ("index", "sync", 2),
+        ("source CSV", "rename", 1),
+        ("index", "rename", 2),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("data.csv");
+        let index = directory.path().join("data.idx");
+        fs::write(&source, b"old CSV").unwrap();
+        fs::write(&index, b"old index").unwrap();
+        let mut syncs = 0;
+        let mut renames = 0;
+        let fault = || io::Error::new(io::ErrorKind::PermissionDenied, "injected failure");
+        let error = generate_path_with(
+            &source,
+            &index,
+            [Row("new")],
+            IndexOptions::default(),
+            EmitOptions::new().headers(WriteHeaders::None),
+            |file| {
+                syncs += 1;
+                if stage == "sync" && syncs == fail_at {
+                    return Err(fault());
+                }
+                file.sync_all()
+            },
+            |from, to| {
+                renames += 1;
+                if stage == "rename" && renames == fail_at {
+                    return Err(fault());
+                }
+                fs::rename(from, to)
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::PermissionDenied));
+        let output = std::error::Error::source(&error).unwrap();
+        assert_eq!(
+            output.to_string(),
+            format!("{target} output I/O error: commit {stage} failed: injected failure")
+        );
+        let commit = output.source().unwrap();
+        assert_eq!(commit.to_string(), format!("commit {stage} failed: injected failure"));
+        let cause = commit.source().unwrap().downcast_ref::<io::Error>().unwrap();
+        assert_eq!(cause.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(cause.to_string(), "injected failure");
+
+        let attempts = if stage == "sync" { (fail_at, 0) } else { (2, fail_at) };
+        assert_eq!((syncs, renames), attempts);
+        let expected = if stage == "rename" && fail_at == 2 {
+            b"new\n".as_slice()
+        } else {
+            b"old CSV"
+        };
+        assert_eq!(fs::read(&source).unwrap(), expected);
+        assert_eq!(fs::read(&index).unwrap(), b"old index");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+    }
 }
 
 #[test]

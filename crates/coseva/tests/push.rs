@@ -116,6 +116,21 @@ fn invalid_push_seek_preserves_the_pending_record() {
 }
 
 #[test]
+fn seeking_after_dropping_an_undrained_push_clears_cancellation() {
+    let mut reader = unheaded_push();
+    let start = reader.location();
+    drop(reader.push(b"unread,row\n").unwrap());
+    assert_eq!(reader.failure().map(Error::kind), Some(ErrorKind::Cancelled));
+    assert_eq!(reader.seek_to(start).unwrap(), start.byte);
+    assert!(reader.failure().is_none());
+    let rows = push_chunk(&mut reader, b"fresh,row\n").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get(0), Some(b"fresh".as_slice()));
+    assert_eq!(rows[0].byte_range(), 0..10);
+    assert_eq!(rows[0].index(), 0);
+}
+
+#[test]
 fn seeking_with_a_forgotten_push_operation_cancels_until_reset() {
     let mut reader = unheaded_push();
     let start = reader.location();

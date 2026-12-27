@@ -22,9 +22,10 @@ use coseva::encoding::{ByteRecordRef, CollectVisitor, CsvDecode, DecodeField, De
 use coseva::stream::adapters::SliceReader;
 use coseva::{ByteRecord, Error, ErrorKind, FromBytes, FromBytesError, TextRecord};
 
-mod common;
-
-use common::unheaded;
+fn unheaded(input: &(impl AsRef<[u8]> + ?Sized)) -> SliceReader<'_> {
+    SliceReader::with_options(input, FormatOptions::CSV, ParseOptions::new().headers(Headers::None))
+        .expect("the default CSV options accept headerless input")
+}
 
 #[test]
 fn reused_text_records_advance_the_slice_cursor_without_borrowed_views() {
@@ -352,20 +353,17 @@ fn text_record_get_bytes_returns_utf8_as_byte_slice() {
 }
 
 #[test]
-fn text_record_set_field_returns_false_for_out_of_bounds_index() {
+fn text_record_set_field_preserves_neighbors_through_repeated_edits() {
     let mut record = TextRecord::new();
-    record.push_field("a");
-    assert!(!record.set_field(5, "x"));
-}
-
-#[test]
-fn text_record_set_field_replaces_with_longer_value() {
-    let mut record = TextRecord::new();
-    record.push_field("hi");
+    record.push_field("foo");
     record.push_field("world");
-    assert!(record.set_field(0, "longer_replacement"));
-    assert_eq!(record.get(0), Some("longer_replacement"));
-    assert_eq!(record.get(1), Some("world"));
+    for replacement in ["bar", "bar", "longer_than_before", "longer_than_before"] {
+        assert!(record.set_field(0, replacement));
+        assert_eq!(record.get(0), Some(replacement));
+        assert_eq!(record.get(1), Some("world"));
+    }
+    assert!(!record.set_field(10, "baz"));
+    assert_eq!(record.iter().collect::<Vec<_>>(), ["longer_than_before", "world"]);
 }
 
 #[test]
@@ -495,17 +493,21 @@ fn text_record_into_vec_string_collects_owned_fields() {
 
 #[test]
 fn text_record_try_from_byte_record_ref_succeeds_for_valid_utf8() {
-    let mut bytes = ByteRecord::new();
-    bytes.push_field(b"hello");
-    let text = TextRecord::try_from(&bytes).expect("valid UTF-8");
-    assert_eq!(text.get(0), Some("hello"));
+    let empty = TextRecord::try_from(&ByteRecord::new()).unwrap();
+    assert!(empty.is_empty());
+    assert_eq!((empty.field_capacity(), empty.byte_capacity()), (0, 0));
+
+    let bytes = ByteRecord::from_iter(["hello", "東京", ""]);
+    let text = TextRecord::try_from(&bytes).unwrap();
+    assert_eq!(text.iter().collect::<Vec<_>>(), ["hello", "東京", ""]);
 }
 
 #[test]
 fn text_record_try_from_byte_record_ref_rejects_invalid_utf8() {
-    let mut bytes = ByteRecord::new();
-    bytes.push_field(b"\xff");
-    TextRecord::try_from(&bytes).expect_err("TryFrom<&ByteRecord> must fail for invalid UTF-8");
+    let bytes = ByteRecord::from_iter([b"ok", b"\xff\xfe"]);
+    let error = TextRecord::try_from(&bytes).unwrap_err();
+    assert!(error.is_utf8());
+    assert_eq!(error.location().field, 1);
 }
 
 #[test]
@@ -523,6 +525,29 @@ fn text_record_try_from_parsed_record_rejects_invalid_utf8() -> Result<(), Box<d
     let record = line.record()?;
     TextRecord::try_from(&record).expect_err("field with invalid UTF-8");
     Ok(())
+}
+
+#[test]
+fn byte_record_and_iterators_debug_omit_raw_payloads() {
+    let mut record = ByteRecord::from_iter(["SECRET_BYTE_RECORD_XYZ", "tail"]);
+    record.set_location(5..31, 3);
+
+    let record_debug = format!("{record:?}");
+    assert!(record_debug.contains("ByteRecord"), "{record_debug}");
+    assert!(record_debug.contains("len: 2"), "{record_debug}");
+    assert!(record_debug.contains("bytes_len: 26"), "{record_debug}");
+    assert!(record_debug.contains("index: 3"), "{record_debug}");
+
+    let iter_debug = format!("{:?}", record.iter());
+    assert!(iter_debug.contains("ByteRecordIter"), "{iter_debug}");
+    assert!(iter_debug.contains("remaining: 2"), "{iter_debug}");
+
+    let into_iter_debug = format!("{:?}", record.into_iter());
+    assert!(into_iter_debug.contains("ByteRecordIntoIter"), "{into_iter_debug}");
+    for output in [record_debug, iter_debug, into_iter_debug] {
+        assert!(!output.contains("SECRET_BYTE_RECORD_XYZ"), "{output}");
+        assert!(!output.contains("83, 69, 67"), "{output}");
+    }
 }
 
 #[test]
@@ -1895,6 +1920,7 @@ fn text_record_rejects_a_multibyte_sequence_split_across_two_fields() {
 
     let error = TextRecord::try_from(&br).expect_err("a field boundary inside a sequence must be rejected");
     assert!(matches!(error.kind(), ErrorKind::InvalidUtf8(_)), "{error}");
+    assert!(error.is_utf8());
     assert_eq!(error.location().field, 0, "the first invalid field is named");
 }
 
@@ -2583,7 +2609,8 @@ fn differential_inputs() -> Vec<Vec<u8>> {
         }
         bodies.extend([vec![b'0'; len], leading_one]);
     }
-    for _ in 0..common::iterations(2000, 16) {
+    let iterations = if cfg!(miri) { 16 } else { 2000 };
+    for _ in 0..iterations {
         let len = next() % 41;
         bodies.push(
             (0..len)

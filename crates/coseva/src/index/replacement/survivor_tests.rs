@@ -141,8 +141,9 @@ fn failed_sync_rolls_back_before_attempting_the_rename() {
     let temporary = replacement.temporary.clone();
     replacement.file_mut().write_all(b"new index").unwrap();
     let error = replacement
-        .commit_with(|_| Err(io::Error::other("injected sync failure")), |_| {})
-        .unwrap_err();
+        .sync_with(|_| Err(io::Error::other("injected sync failure")))
+        .err()
+        .unwrap();
     assert!(matches!(error.kind(), ErrorKind::Io(_)));
     assert_eq!(fs::read(&target).unwrap(), b"old index");
     assert!(!temporary.exists());
@@ -248,8 +249,11 @@ fn committed_replacements_never_remove_a_new_owner_of_the_old_temporary_name() {
     let temporary = replacement.temporary.clone();
     replacement.file_mut().write_all(b"committed index").unwrap();
     replacement
-        .commit_with(File::sync_all, |path| {
-            fs::write(path, b"another writer now owns this name").unwrap();
+        .sync_with(File::sync_all)
+        .unwrap()
+        .rename_with(|path, target| {
+            fs::rename(path, target)?;
+            fs::write(path, b"another writer now owns this name")
         })
         .unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"committed index");

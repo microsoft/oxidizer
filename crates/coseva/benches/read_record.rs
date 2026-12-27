@@ -103,13 +103,39 @@
 //! exchange `csv-core` is a raw state machine with no header handling, no
 //! field-count validation, and no record bookkeeping. Read the gap as "these
 //! two are in the same ballpark", not as a like-for-like ratio.
+//!
+//! # Per-record bookmarks
+//!
+//! This separate group uses eight bytes per row and two fields. It checks
+//! the sum of the line numbers after each row outside the measured loop.
+//! Callgrind instructions on x86-64-v3, Rust 1.97.1, bench profile:
+//!
+//! | Input and operation | 256 | 512 | 1024 | 2048 |
+//! |---|---:|---:|---:|---:|
+//! | Plain, scan only | 48581 | 95005 | 187853 | 373549 |
+//! | Plain, query from origin | 105874 | 255066 | 689402 | 2115370 |
+//! | Plain, query from checkpoint | 58310 | 114462 | 226766 | 451374 |
+//! | Multiline, scan only | 114099 | 226995 | 452787 | 904371 |
+//! | Multiline, query from origin | 171392 | 387056 | 954336 | 2646192 |
+//! | Multiline, query from checkpoint | 174187 | 392667 | 965579 | 2668699 |
+//! | Comments, scan only | 150260 | 299132 | 596876 | 1192364 |
+//! | Comments, query from origin | 207553 | 459193 | 1098425 | 2934185 |
+//! | Comments, query from checkpoint | 210348 | 464804 | 1109668 | 2956692 |
+//!
+//! Scan-only counts did not change. Counting every prefix visits
+//! `4 * n * (n + 1)` bytes. For plain rows, the scan counter shows that
+//! the running tally limits the total to at most the length of the input.
+//! The quoted and comment cases leave gaps in the tally: they still scan
+//! the suffix from the last checkpoint and pay about 11 extra instructions
+//! per query. The reader does not maintain a separate line index.
 
 #![expect(clippy::panic, reason = "a bad fixture must fail loudly")]
 
 use std::hint::black_box;
+use std::sync::LazyLock;
 
-use coseva::config::{Headers, ParseOptions};
-use coseva::format::Csv;
+use coseva::config::{FormatOptions, Headers, ParseOptions};
+use coseva::format::{Csv, Dynamic};
 use coseva::stream::adapters::SliceReader;
 use coseva::stream::{ByteReader, ReaderItems};
 use macro_rules_attribute::apply;
@@ -233,4 +259,62 @@ fn csv_core(state: (::csv_core::Reader, Vec<u8>, Vec<usize>, &'static [u8])) -> 
     (black_box(check(total, corpus)), (reader, output, ends))
 }
 
-suite!(SLICE, PUSH, CSV_CORE);
+const BOOKMARKS: &str = "read_record/bookmarks";
+type BookmarkState = (SliceReader<'static, Dynamic>, u64);
+static PLAIN: LazyLock<Vec<u8>> = LazyLock::new(|| b"abc,def\n".repeat(2048));
+static MULTI: LazyLock<Vec<u8>> = LazyLock::new(|| b"\"a\nb\",c\n".repeat(2048));
+static COMMENT: LazyLock<Vec<u8>> = LazyLock::new(|| b"#ab\nc,d\n".repeat(2048));
+
+fn bookmark_state(input: &'static [u8], rows: usize, query: bool) -> BookmarkState {
+    let comments = input[0] == b'#';
+    let format = FormatOptions::CSV.comment(comments.then_some(b'#'));
+    let reader = SliceReader::with_options(&input[..8 * rows], format, options()).expect("valid bookmark benchmark options");
+    let lines = u64::from(comments || input[0] == b'"') + 1;
+    let n = rows as u64;
+    let expected = 2 * n + if query { n + lines * n * (n + 1) / 2 } else { 0 };
+    (reader, expected)
+}
+
+fn verify_bookmarks((total, (_, expected)): (u64, BookmarkState)) {
+    assert_eq!(total, expected);
+}
+
+macro_rules! bookmarks {
+    ($id:ident, $function:ident, $name:literal, $input:ident, $query:literal) => {
+        #[apply(benchmark!)]
+        #[metabench::benchmark($id, BOOKMARKS, $name)]
+        #[bench::rows_256(args = (&$input, 256, $query), setup = bookmark_state, teardown = verify_bookmarks)]
+        #[bench::rows_512(args = (&$input, 512, $query), setup = bookmark_state, teardown = verify_bookmarks)]
+        #[bench::rows_1024(args = (&$input, 1024, $query), setup = bookmark_state, teardown = verify_bookmarks)]
+        #[bench::rows_2048(args = (&$input, 2048, $query), setup = bookmark_state, teardown = verify_bookmarks)]
+        fn $function(mut state: BookmarkState) -> (u64, BookmarkState) {
+            let mut total = 0;
+            while let Some(mut line) = state.0.next_line().expect("valid bookmark corpus") {
+                total += line.record().expect("two fields in each generated row").len() as u64;
+                if $query {
+                    total += state.0.location().line;
+                }
+            }
+            (black_box(total), state)
+        }
+    };
+}
+
+bookmarks!(PLAIN_SCAN, plain_scan, "plain_scan", PLAIN, false);
+bookmarks!(PLAIN_QUERY, plain_query, "plain_query", PLAIN, true);
+bookmarks!(MULTI_SCAN, multi_scan, "multi_scan", MULTI, false);
+bookmarks!(MULTI_QUERY, multi_query, "multi_query", MULTI, true);
+bookmarks!(COMMENT_SCAN, comment_scan, "comment_scan", COMMENT, false);
+bookmarks!(COMMENT_QUERY, comment_query, "comment_query", COMMENT, true);
+
+suite!(
+    SLICE,
+    PUSH,
+    CSV_CORE,
+    PLAIN_SCAN,
+    PLAIN_QUERY,
+    MULTI_SCAN,
+    MULTI_QUERY,
+    COMMENT_SCAN,
+    COMMENT_QUERY
+);

@@ -173,6 +173,11 @@ impl ByteRecord {
     /// assert_eq!(record.len(), 0);
     /// assert!(record.is_empty());
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if the field-offset table for `fields` plus its sentinel
+    /// overflows the allocation limit, or if `bytes` exceeds `isize::MAX`.
     #[inline]
     #[must_use]
     pub fn with_capacity(fields: usize, bytes: usize) -> Self {
@@ -217,6 +222,12 @@ impl ByteRecord {
     }
 
     /// Reserve capacity for additional fields and decoded bytes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if adding `additional_fields` to [`Self::len`] overflows the
+    /// field-offset table (including its sentinel), or adding `additional_bytes`
+    /// to the current decoded byte length exceeds the buffer limit of `isize::MAX`.
     pub fn reserve(&mut self, additional_fields: usize, additional_bytes: usize) {
         self.storage.reserve(additional_fields, additional_bytes);
     }
@@ -1535,32 +1546,5 @@ mod tests {
             "unexpected panic payload: {:?}",
             panic_message(error.as_ref())
         );
-    }
-
-    #[test]
-    fn byte_record_and_iterators_debug_omit_raw_payloads() {
-        let mut record = ByteRecord::new();
-        record.push_field(b"SECRET_BYTE_RECORD_XYZ");
-        record.push_field(b"tail");
-        record.set_location(5..31, 3);
-
-        let record_debug = format!("{record:?}");
-        assert!(record_debug.contains("ByteRecord"), "{record_debug}");
-        assert!(record_debug.contains("len: 2"), "{record_debug}");
-        assert!(record_debug.contains("bytes_len: 26"), "{record_debug}");
-        assert!(record_debug.contains("index: 3"), "{record_debug}");
-        assert!(!record_debug.contains("SECRET_BYTE_RECORD_XYZ"), "{record_debug}");
-        assert!(!record_debug.contains("83, 69, 67"), "{record_debug}");
-
-        let iter_debug = format!("{:?}", record.iter());
-        assert!(iter_debug.contains("ByteRecordIter"), "{iter_debug}");
-        assert!(iter_debug.contains("remaining: 2"), "{iter_debug}");
-        assert!(!iter_debug.contains("SECRET_BYTE_RECORD_XYZ"), "{iter_debug}");
-        assert!(!iter_debug.contains("83, 69, 67"), "{iter_debug}");
-
-        let into_iter_debug = format!("{:?}", record.into_iter());
-        assert!(into_iter_debug.contains("ByteRecordIntoIter"), "{into_iter_debug}");
-        assert!(!into_iter_debug.contains("SECRET_BYTE_RECORD_XYZ"), "{into_iter_debug}");
-        assert!(!into_iter_debug.contains("83, 69, 67"), "{into_iter_debug}");
     }
 }

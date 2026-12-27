@@ -4,7 +4,7 @@ expression: encode(&input)
 ---
 #[automatically_derived]
 impl ::coseva::encoding::CsvEncode for Row {
-    fn csv_encode<__V: ::coseva::encoding::EncodeVisitor + ?Sized>(
+    fn csv_encode<__V: ::coseva::encoding::EncodeVisitor + ?::core::marker::Sized>(
         &self,
         __visitor: &mut __V,
     ) -> ::core::result::Result<(), ::coseva::Error> {
@@ -14,7 +14,7 @@ impl ::coseva::encoding::CsvEncode for Row {
                 .visit_field(
                     0usize,
                     "value",
-                    ::core::convert::AsRef::<[u8]>::as_ref(&__encoded),
+                    ::core::convert::AsRef::<[::core::primitive::u8]>::as_ref(&__encoded),
                 )?;
         }
         ::core::result::Result::Ok(())

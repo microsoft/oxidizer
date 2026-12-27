@@ -7,6 +7,8 @@ use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
+#[cfg(feature = "multibyte")]
+use coseva::TextRecord;
 use coseva::config::{FieldCount, FormatOptions, Headers, Limits, ParseOptions, ReadBom, Recovery, Syntax};
 use coseva::format::{Csv, CsvFormat};
 use coseva::stream::adapters::{IoReader, SliceReader};
@@ -38,12 +40,18 @@ fn nonzero(value: usize) -> NonZeroUsize {
 
 /// Read `input` through `ByteReader`, cut into chunks of `size` bytes, and
 /// return the shapes plus the reset reader for reuse tests.
-fn chunked_with_reset<F: CsvFormat>(
+fn chunked_with_reset<F: CsvFormat>(parser: ByteReader<F>, input: &[u8], size: NonZeroUsize) -> Result<(Vec<Shape>, ByteReader<F>), Error> {
+    let mut shapes = Vec::new();
+    let reset = collect_chunks(parser, input, size, &mut shapes)?;
+    Ok((shapes, reset))
+}
+
+fn collect_chunks<F: CsvFormat>(
     mut parser: ByteReader<F>,
     input: &[u8],
     size: NonZeroUsize,
-) -> Result<(Vec<Shape>, ByteReader<F>), Error> {
-    let mut shapes = Vec::new();
+    shapes: &mut Vec<Shape>,
+) -> Result<ByteReader<F>, Error> {
     let mut record = ByteRecord::new();
     for piece in input.chunks(size.get()) {
         let mut items = parser.push(piece)?;
@@ -57,8 +65,7 @@ fn chunked_with_reset<F: CsvFormat>(
         line.read_byte_record_into(&mut record)?;
         shapes.push(shape(&record));
     }
-    let reset = items.into_reset_reader().expect("finished session resets");
-    Ok((shapes, reset))
+    Ok(items.into_reset_reader().expect("the finished session was fully drained"))
 }
 
 fn chunked<F: CsvFormat>(parser: ByteReader<F>, input: &[u8], size: NonZeroUsize) -> Result<Vec<Shape>, Error> {
@@ -450,40 +457,42 @@ fn the_reported_location_tracks_the_stream_across_chunks() {
     assert!(items.next_line().expect("eof").is_none());
 }
 
-/// A parse result reduced to what a caller can observe: the records read, or
-/// the kind, full location, and target field name of the error that stopped
-/// the stream.
-///
-/// The boundary parity helpers below compare incremental front ends against
-/// the slice parser at every chunk boundary so resumable parsing and full
-/// re-parse fallbacks always produce the same observable result.
-type Outcome = Result<Vec<Shape>, (ErrorKind, Location, Option<String>)>;
+/// Keep the ordered prefix even when the parser eventually fails.
+#[derive(Debug, PartialEq, Eq)]
+struct Outcome {
+    rows: Vec<Shape>,
+    error: Option<(ErrorKind, Location, Option<String>)>,
+}
 
-fn observe(result: Result<Vec<Shape>, Error>) -> Outcome {
-    result.map_err(|error| (error.kind(), error.location(), error.field_name().map(str::to_owned)))
+fn observe(read: impl FnOnce(&mut Vec<Shape>) -> Result<(), Error>) -> Outcome {
+    let mut rows = Vec::new();
+    let error = read(&mut rows)
+        .err()
+        .map(|error| (error.kind(), error.location(), error.field_name().map(str::to_owned)));
+    Outcome { rows, error }
 }
 
 /// The whole input read at once through the dynamic slice parser, the oracle.
 fn whole_dyn(input: &[u8], format: FormatOptions, options: ParseOptions) -> Outcome {
-    observe((|| {
+    observe(|shapes| {
         let mut parser = SliceReader::with_options(input, format, options)?;
-        let mut shapes = Vec::new();
         while let Some(mut line) = parser.next_line()? {
             let mut record = ByteRecord::new();
             line.read_byte_record_into(&mut record)?;
             shapes.push(shape(&record));
         }
-        Ok(shapes)
-    })())
+        Ok(())
+    })
 }
 
 /// The same input pushed through the dynamic chunk interface in `size`-byte
 /// pieces.
 fn chunked_dyn(input: &[u8], size: NonZeroUsize, format: FormatOptions, options: ParseOptions) -> Outcome {
-    observe((|| {
+    observe(|shapes| {
         let parser = ByteReader::with_options(format, options)?;
-        chunked(parser, input, size)
-    })())
+        collect_chunks(parser, input, size, shapes)?;
+        Ok(())
+    })
 }
 
 /// A reader that hands out at most `size` bytes per `read` call, so the
@@ -505,17 +514,16 @@ impl Read for ChunkReader<'_> {
 /// The same input pulled through the streaming front end, refilled `size`
 /// bytes at a time.
 fn streamed_dyn(input: &[u8], size: NonZeroUsize, format: FormatOptions, options: ParseOptions) -> Outcome {
-    observe((|| {
+    observe(|shapes| {
         let reader = ChunkReader { input, size };
         let mut parser = IoReader::with_options(reader, format, options)?;
-        let mut shapes = Vec::new();
         let mut record = ByteRecord::new();
         while let Some(mut line) = parser.next_line()? {
             line.read_byte_record_into(&mut record)?;
             shapes.push(shape(&record));
         }
-        Ok(shapes)
-    })())
+        Ok(())
+    })
 }
 
 /// Assert that every chunk boundary reproduces the oracle for one input,
@@ -524,7 +532,7 @@ fn streamed_dyn(input: &[u8], size: NonZeroUsize, format: FormatOptions, options
 /// The push arm and the `io` arm cut the input identically, so a divergence
 /// that only one of them has is a divergence in that front end rather than in
 /// the boundary pre-scan they share.
-fn assert_every_boundary_matches(input: &[u8], format: FormatOptions, options: &ParseOptions) {
+fn assert_every_boundary_matches(input: &[u8], format: FormatOptions, options: &ParseOptions) -> Outcome {
     let expected = whole_dyn(input, format, options.clone());
     for size in 1..=input.len().max(1) {
         let size = nonzero(size);
@@ -544,6 +552,7 @@ fn assert_every_boundary_matches(input: &[u8], format: FormatOptions, options: &
             String::from_utf8_lossy(input),
         );
     }
+    expected
 }
 
 /// Run the whole corpus through one format at every boundary.
@@ -658,6 +667,87 @@ fn resume_reproduces_the_oracle_for_multibyte_delimiters_and_endings() {
     for input in &wide_corpus {
         assert_every_boundary_matches(input, wide, &unheaded());
     }
+
+    let malformed = b"a<->b[==]c<->d[==]\"unfinished";
+    let outcome = assert_every_boundary_matches(malformed, wide, &unheaded());
+    assert_eq!(
+        fields(&outcome.rows),
+        [vec![b"a".to_vec(), b"b".to_vec()], vec![b"c".to_vec(), b"d".to_vec()]]
+    );
+    assert_eq!(outcome.error.unwrap().0, ErrorKind::UnterminatedQuotedField);
+}
+
+#[cfg(feature = "multibyte")]
+#[test]
+fn delimiter_prefix_does_not_expose_an_embedded_terminator() {
+    let format = FormatOptions::CSV.delimiter_sequence(b"|;|").record_ending_sequence(b";");
+    let outcome = assert_every_boundary_matches(b"a|;|b;", format, &unheaded());
+    assert!(outcome.error.is_none());
+    assert_eq!(fields(&outcome.rows), [vec![b"a".to_vec(), b"b".to_vec()]]);
+    assert_eq!(outcome.rows[0].byte_range, 0..6);
+    sweep(format, &unheaded(), &[b"a|;xb;", b"a|;", b"a|", b"\"a\"|;|b;"]);
+    assert_every_boundary_matches(b"a|;|b;c|;|d;", format, &ParseOptions::new());
+
+    let spaced = format.delimiter_sequence(b" ;|").syntax(Syntax::Compatible(Recovery::PERMISSIVE));
+    assert_every_boundary_matches(b"\"a\" ;|b;", spaced, &unheaded());
+}
+
+#[cfg(feature = "multibyte")]
+fn assert_text_boundaries(input: &[u8], format: FormatOptions) -> Outcome {
+    let expected = observe(|rows| {
+        let mut parser = SliceReader::with_options(input, format, unheaded())?;
+        let mut text = TextRecord::new();
+        while let Some(mut line) = parser.next_line()? {
+            line.read_text_record_into(&mut text)?;
+            rows.push(shape(&text.to_byte_record()));
+        }
+        Ok(())
+    });
+    for size in 1..=input.len() {
+        let pushed = observe(|rows| {
+            let mut parser = ByteReader::with_options(format, unheaded())?;
+            let mut text = TextRecord::new();
+            for piece in input.chunks(size) {
+                let mut items = parser.push(piece)?;
+                while items.read_text_record_into(&mut text)? {
+                    rows.push(shape(&text.to_byte_record()));
+                }
+            }
+            let mut items = parser.finish()?;
+            while items.read_text_record_into(&mut text)? {
+                rows.push(shape(&text.to_byte_record()));
+            }
+            Ok(())
+        });
+        assert_eq!(pushed, expected, "chunk size {size} for {input:?}");
+        let streamed = observe(|rows| {
+            let size = nonzero(size);
+            let mut parser = IoReader::with_options(ChunkReader { input, size }, format, unheaded())?;
+            let mut text = TextRecord::new();
+            while parser.read_text_record_into(&mut text)? {
+                rows.push(shape(&text.to_byte_record()));
+            }
+            Ok(())
+        });
+        assert_eq!(streamed, expected, "read size {size} for {input:?}");
+    }
+    expected
+}
+
+#[cfg(feature = "multibyte")]
+#[test]
+fn direct_text_reads_exclude_only_confirmed_separators_from_utf8_validation() {
+    let delimiter = FormatOptions::CSV.delimiter_sequence(b"\xff|");
+    let ending = FormatOptions::CSV.record_ending_sequence(b"\xff|");
+    for (format, input) in [(delimiter, &b"a\xff|b\n"[..]), (ending, b"a,b\xff|")] {
+        let bytes = assert_every_boundary_matches(input, format, &unheaded());
+        assert_eq!(fields(&bytes.rows), [vec![b"a".to_vec(), b"b".to_vec()]]);
+        assert_eq!(assert_text_boundaries(input, format), bytes);
+        for invalid in [&b"a\xffx\n"[..], b"a\xff"] {
+            let outcome = assert_text_boundaries(invalid, format);
+            assert!(matches!(outcome.error, Some((ErrorKind::InvalidUtf8(_), _, _))));
+        }
+    }
 }
 
 #[test]
@@ -754,7 +844,8 @@ fn resume_keeps_a_long_record_delivered_one_byte_at_a_time_correct() {
         let actual = chunked_dyn(&input, nonzero(size), FormatOptions::CSV, unheaded());
         assert_eq!(actual, expected, "chunk size {size}");
     }
-    assert!(matches!(expected, Ok(ref shapes) if shapes.len() == 2));
+    assert!(expected.error.is_none());
+    assert_eq!(expected.rows.len(), 2);
 }
 
 /// Push one long adversarial record for `format` through the chunk interface at
@@ -770,7 +861,7 @@ fn assert_long_record_chunks(format: FormatOptions, input: &[u8]) {
         assert_eq!(actual, expected, "format={format:?} chunk size {size}");
     }
     assert!(
-        matches!(expected, Ok(ref shapes) if shapes.len() >= 2),
+        expected.error.is_none() && expected.rows.len() >= 2,
         "format={format:?} corpus must parse as a long record plus a tail",
     );
 }

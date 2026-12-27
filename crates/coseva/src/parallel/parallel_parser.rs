@@ -1038,11 +1038,11 @@ impl<F: CsvFormat> ParallelParser<F> {
                 match parser.read_next_byte_record_into(&mut batch.0[written]) {
                     Ok(ControlFlow::Continue(())) => Some(batch.0[written].byte_range().end),
                     Ok(ControlFlow::Break(())) => {
-                        pool.extend(batch.0.drain(written..));
+                        recycle_tail(batch, written, pool, capacity);
                         None
                     }
                     Err(error) => {
-                        pool.extend(batch.0.drain(written..));
+                        recycle_tail(batch, written, pool, capacity);
                         return emit_before_error(mem::take(batch), &mut emit, error).map(|()| false);
                     }
                 }
@@ -1074,7 +1074,7 @@ impl<F: CsvFormat> ParallelParser<F> {
             if last || written >= capacity {
                 // #[gamma::skip(cond.always_true, relational.lt_to_le, tag = "equivalent", reason = "written never exceeds len; when equal, draining len.. moves zero records and cannot change either Vec allocation.")]
                 if written < batch.0.len() {
-                    pool.extend(batch.0.drain(written..));
+                    recycle_tail(batch, written, pool, capacity);
                 }
                 let stopped = take_back(emit(mem::take(batch), last)?, batch, pool, capacity).is_break();
                 // #[gamma::skip(cond.always_false, tag = "timeout", reason = "written by cargo gamma suppress 2026-12-11")]
@@ -1802,16 +1802,20 @@ fn recycled_batch(ready: Result<Batch, SpscTryRecvError>, spare_batches: &mut us
     }
 }
 
+fn recycle_tail(batch: &mut Batch, keep: usize, pool: &mut Vec<ByteRecord>, capacity: usize) {
+    pool.extend(batch.0.drain(keep..).take(capacity.saturating_sub(pool.len())));
+}
+
 /// Keep the container that `emit` returned as the next batch.
 ///
-/// Retains up to `capacity` records in place for reuse and moves any overflow
-/// into `pool`. Returns [`ControlFlow::Break`] if `emit` asked to stop.
+/// Retain at most one batch in place and one in reserve. A callback can
+/// return more records than it received, even when the pool is already full.
 fn take_back(disposition: BatchDisposition, batch: &mut Batch, pool: &mut Vec<ByteRecord>, capacity: usize) -> ControlFlow<()> {
     match disposition {
         BatchDisposition::Reuse(mut returned) => {
             // #[gamma::skip(relational.gt_to_ge, tag = "equivalent", reason = "At equal length, drain(capacity..) is empty and changes neither records nor either Vec allocation.")]
             if returned.0.len() > capacity {
-                pool.extend(returned.0.drain(capacity..));
+                recycle_tail(&mut returned, capacity, pool, capacity);
             }
             *batch = returned;
             ControlFlow::Continue(())

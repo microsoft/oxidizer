@@ -689,13 +689,6 @@ pub(crate) struct Engine {
     /// double-quote dialects under default limits).
     borrowed_fast_nulls: bool,
     windowed: bool,
-    #[cfg_attr(
-        not(any(
-            target_arch = "x86_64",
-            all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")
-        )),
-        expect(dead_code, reason = "only x86_64 and little-endian NEON parser paths use structural masks")
-    )]
     plain_mask_cache: PlainMaskCache,
     /// The delimiter of a non-comma dialect the batched kernels are built for.
     kernel_delimiter: Option<u8>,
@@ -748,46 +741,8 @@ pub(crate) struct Engine {
     /// quote-aware kernel read with a quote in it predicts that the next few
     /// hold one too, so they skip the plain attempt. Each quote-free record
     /// counts down until the plain kernel is tried again.
-    #[cfg_attr(
-        not(any(
-            target_arch = "x86_64",
-            all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")
-        )),
-        expect(
-            dead_code,
-            reason = "borrowed quote prediction is read only by x86_64 and little-endian NEON fast paths"
-        )
-    )]
     borrowed_quotes: u8,
-    #[cfg_attr(
-        all(
-            not(test),
-            not(any(
-                target_arch = "x86",
-                target_arch = "x86_64",
-                all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")
-            ))
-        ),
-        expect(
-            dead_code,
-            reason = "only the x86 and little-endian NEON ASCII structural kernels read this prediction"
-        )
-    )]
     ascii_structural_backoff: u8,
-    #[cfg_attr(
-        all(
-            not(test),
-            not(any(
-                target_arch = "x86",
-                target_arch = "x86_64",
-                all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")
-            ))
-        ),
-        expect(
-            dead_code,
-            reason = "only the x86 and little-endian NEON ASCII structural kernels read this prediction"
-        )
-    )]
     ascii_structural_succeeded: bool,
     /// Records left to walk before the filter scan is probed again.
     filter_backoff: u32,

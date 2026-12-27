@@ -151,6 +151,7 @@ impl<F: CsvFormat> StreamCore<F> {
         }
         match self.core.headers_window(window, at_eof) {
             Ok(true) => {
+                self.core.finish_line_fold(window);
                 self.core.rebase_header_record(self.consumed);
                 self.headers_resolved = true;
                 Ok(true)
@@ -208,7 +209,10 @@ impl<F: CsvFormat> StreamCore<F> {
             return Ok(Advance::NeedMore);
         }
         match step(&mut self.core) {
-            Ok(Advance::Record) => Ok(Advance::Record),
+            Ok(Advance::Record) => {
+                self.core.finish_line_fold(window);
+                Ok(Advance::Record)
+            }
             Ok(Advance::NeedMore) => Ok(Advance::NeedMore),
             Ok(Advance::Done) => {
                 self.done = true;

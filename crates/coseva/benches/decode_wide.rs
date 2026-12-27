@@ -62,6 +62,40 @@
 //! per record with short names and 7,104 with long ones, about 30 more per
 //! name. The name length does not change the cost either way.
 //!
+//! In a separate paired run (Rust 1.97.1, x86-64-v3, bench profile),
+//! borrowing the cached mapping after materialization instead of cloning
+//! its `Arc` cut the marginal cost from 4962 to 4931 instructions for both
+//! name lengths. The `full_line` plain identity control went from 19424
+//! to 19385 instructions per row. Counts use the difference between the
+//! two sizes in each group, divided by the difference in row counts.
+//!
+//! # Sparse projection with escaped fields
+//!
+//! `projection` holds the five selected columns fixed and gives each of the
+//! other 95 columns 128 input bytes. The full-width control reads all fields
+//! in header order but computes the same checksum. Only the sparse target
+//! owns a five-byte string per row. Entries are microseconds per row for
+//! one row / 100 rows (Criterion quick run on a shared host, not a gate).
+//!
+//! | Target | Plain | Quoted | Doubled quote |
+//! |---|---:|---:|---:|
+//! | Sparse iterator | 5.55 / 3.95 | 22.22 / 4.49 | 43.83 / 11.29 |
+//! | Sparse line | 15.59 / 3.68 | 8.42 / 5.18 | 16.07 / 14.83 |
+//! | Full iterator | 10.18 / 4.20 | 16.17 / 8.10 | 19.18 / 12.83 |
+//! | Full line | 10.85 / 3.24 | 19.73 / 4.55 | 43.71 / 17.00 |
+//!
+//! Plain and quoted values borrow the input. Doubled quotes require
+//! `95 * 125 = 11875` decoded scratch bytes per row. For both APIs, sparse
+//! allocations were 15/114, 10/109 and 18/117 respectively. Full-width
+//! counts were 14/14, 9/9 and 17/17. The extra eight allocations for escapes
+//! occur on the first row; subsequent rows reuse that storage.
+//!
+//! A trial skipped omitted scratch writes in the general quoted parser.
+//! The vectorized path still materialized those fields. For 100 escaped
+//! rows the sparse iterator still allocated 43205 bytes in 117 allocations,
+//! and Callgrind counted 6721900 instructions versus 6719700 without the
+//! trial. Plain rows also cost more, so the extra checks were not retained.
+//!
 //! # Results
 //!
 //! Callgrind instruction counts. Per record is `(rows_1000 - rows_100) / 900`,
@@ -163,9 +197,10 @@
 
 use std::hint::black_box;
 use std::io::Cursor;
+use std::sync::LazyLock;
 
 use coseva::config::{Headers, ParseOptions};
-use coseva::encoding::{CsvDecode, CsvDecodeOwned};
+use coseva::encoding::{CsvDecode, CsvDecodeOwned, DecodeRecord};
 use coseva::format::Csv;
 use coseva::stream::adapters::{IoReader, SliceReader};
 use coseva::stream::{ByteReader, ReaderItems};
@@ -734,6 +769,110 @@ fn long_names(state: MappedState) -> (u64, SliceReader<'static, Csv>) {
     decode_mapped(state, LongNames::total)
 }
 
+const PROJECTION: &str = "decode_wide/projection";
+const OMITTED_WIDTH: usize = 128;
+const PROJECTION_ROW: usize = SELECTED.len() * (VALUE_LEN + 1) + (COLUMNS - SELECTED.len()) * (OMITTED_WIDTH + 1);
+
+fn projection_input(quoted: bool, escaped: bool) -> Vec<u8> {
+    let mut row = Vec::with_capacity(PROJECTION_ROW);
+    for index in 0..COLUMNS {
+        if SELECTED.contains(&index) {
+            row.extend_from_slice(value(index).to_string().as_bytes());
+        } else {
+            let start = row.len();
+            row.resize(start + OMITTED_WIDTH, b'x');
+            if quoted {
+                row[start] = b'"';
+                row[start + OMITTED_WIDTH - 1] = b'"';
+            }
+            if escaped {
+                row[start + 64..start + 66].copy_from_slice(b"\"\"");
+            }
+        }
+        row.push(if index + 1 == COLUMNS { b'\n' } else { b',' });
+    }
+    assert_eq!(row.len(), PROJECTION_ROW);
+    let mut input = HEADER.to_vec();
+    input.extend(row.repeat(100));
+    input
+}
+
+static PLAIN: LazyLock<Vec<u8>> = LazyLock::new(|| projection_input(false, false));
+static QUOTED: LazyLock<Vec<u8>> = LazyLock::new(|| projection_input(true, false));
+static ESCAPED: LazyLock<Vec<u8>> = LazyLock::new(|| projection_input(true, true));
+
+struct FullWidth(u64);
+
+impl<'row> CsvDecode<'row> for FullWidth {
+    fn field_names() -> &'static [&'static str] {
+        static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| {
+            HEADER
+                .chunks_exact(NAME_LEN + 1)
+                .map(|name| str::from_utf8(&name[..NAME_LEN]).expect("generated ASCII header"))
+                .collect()
+        });
+        &NAMES
+    }
+
+    fn csv_decode<R: DecodeRecord<'row> + ?Sized>(record: &R) -> Result<Self, coseva::Error> {
+        let fields: [&[u8]; COLUMNS] = std::array::from_fn(|index| record.get_field(index).expect("every generated row has 100 columns"));
+        black_box(&fields);
+        let [first, rest @ ..] = SELECTED;
+        Ok(Self(
+            fields[first].len() as u64
+                + rest
+                    .iter()
+                    .map(|&i| {
+                        str::from_utf8(fields[i])
+                            .expect("ASCII digits")
+                            .parse::<u64>()
+                            .expect("five-digit integer")
+                    })
+                    .sum::<u64>(),
+        ))
+    }
+}
+
+fn projection_state(input: &'static [u8], rows: usize) -> MappedState {
+    let input = &input[..HEADER_LEN + rows * PROJECTION_ROW];
+    (slice_state(input).0, rows as u64)
+}
+
+fn verify_projection((total, (_, rows)): (u64, MappedState)) {
+    assert_eq!(total, rows * PER_RECORD);
+}
+
+macro_rules! projection {
+    ($id:ident, $function:ident, $name:literal, $target:ty, $fold:expr, $iterator:literal) => {
+        #[apply(benchmark_large!)]
+        #[metabench::benchmark($id, PROJECTION, $name)]
+        #[bench::plain_1(args = (&PLAIN, 1), setup = projection_state, teardown = verify_projection)]
+        #[bench::quoted_1(args = (&QUOTED, 1), setup = projection_state, teardown = verify_projection)]
+        #[bench::escaped_1(args = (&ESCAPED, 1), setup = projection_state, teardown = verify_projection)]
+        #[bench::plain_100(args = (&PLAIN, 100), setup = projection_state, teardown = verify_projection)]
+        #[bench::quoted_100(args = (&QUOTED, 100), setup = projection_state, teardown = verify_projection)]
+        #[bench::escaped_100(args = (&ESCAPED, 100), setup = projection_state, teardown = verify_projection)]
+        fn $function(mut state: MappedState) -> (u64, MappedState) {
+            let mut total = 0;
+            if $iterator {
+                for row in state.0.decoded_records::<$target>() {
+                    total += ($fold)(&row.expect("valid projection corpus"));
+                }
+            } else {
+                while let Some(mut line) = state.0.next_line().expect("valid projection corpus") {
+                    total += ($fold)(&line.decoded::<$target>().expect("all selected columns are present"));
+                }
+            }
+            (black_box(total), state)
+        }
+    };
+}
+
+projection!(SPARSE_ITER, sparse_iter, "sparse_iter", WideOwned, fold_owned, true);
+projection!(SPARSE_LINE, sparse_line, "sparse_line", WideOwned, fold_owned, false);
+projection!(FULL_ITER, full_iter, "full_iter", FullWidth, |row: &FullWidth| row.0, true);
+projection!(FULL_LINE, full_line, "full_line", FullWidth, |row: &FullWidth| row.0, false);
+
 suite!(
     SLICE_BORROWED,
     IO_BORROWED,
@@ -745,4 +884,8 @@ suite!(
     CSV_OWNED,
     SHORT_NAMES,
     LONG_NAMES,
+    SPARSE_ITER,
+    SPARSE_LINE,
+    FULL_ITER,
+    FULL_LINE,
 );

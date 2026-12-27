@@ -12,7 +12,20 @@ use syn::ext::IdentExt as _;
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
 use syn::visit_mut::VisitMut;
-use syn::{Data, DeriveInput, Error, Field, Fields, Ident, Index, Lifetime, Result, Type, TypeParam, WhereClause};
+use syn::{Data, DeriveInput, Error, Field, Fields, GenericParam, Generics, Ident, Index, Lifetime, Result, Type, TypeParam, WhereClause};
+
+/// Method parameters cannot reuse the names of the enclosing impl's type or const parameters.
+pub(super) fn method_param(generics: &Generics, base: &str) -> Ident {
+    let mut name = base.to_owned();
+    while generics.params.iter().any(|param| match param {
+        GenericParam::Type(ty) => ty.ident.unraw() == name,
+        GenericParam::Const(value) => value.ident.unraw() == name,
+        GenericParam::Lifetime(_) => false,
+    }) {
+        name.push('_');
+    }
+    Ident::new(&name, Span::mixed_site())
+}
 
 /// The field that claimed a CSV name, and whether it claimed it as an alias
 /// rather than as its column name.
@@ -26,10 +39,9 @@ pub(super) type ClaimedNames = BTreeMap<String, NameOwner>;
 
 /// Records one field's resolved CSV name, rejecting a collision.
 ///
-/// Two fields resolving to the same CSV column name make typed header matching
-/// ambiguous (`coseva`'s typed decoding rejects a field that matches two header
-/// columns with `ErrorKind::Decode`). Both names are known at expansion time,
-/// which makes this a compile error rather than a run-time failure.
+/// The derive rejects two fields claiming one name at expansion time. The
+/// converse, two input columns matching one field, is a run-time error
+/// (`ErrorKind::DuplicateHeader`).
 ///
 /// Claim every column name before any alias, so that a collision between the
 /// two is reported at the alias by [`claim_csv_alias`].
@@ -57,12 +69,9 @@ pub(super) fn claim_csv_name(claimed: &mut ClaimedNames, csv_name: &str, ident_s
 
 /// Records a field's decode alias, rejecting name or alias collisions.
 ///
-/// Rejects collisions with any column name or with another alias. Decoding
-/// binds a field to every header column matching its name or one of its
-/// aliases, and rejects a field that matches two columns with
-/// `ErrorKind::Decode`. An alias shared with another field therefore either
-/// binds both fields to one column, or makes the header `CsvEncode` writes for
-/// the type unreadable, so it is a compile error.
+/// Collisions with a column name or another alias are compile errors. At run
+/// time, two input columns matching the same field through its name or aliases
+/// produce `ErrorKind::DuplicateHeader`.
 pub(super) fn claim_csv_alias(claimed: &mut ClaimedNames, alias: &str, ident_str: &str, span: Span) -> Result<()> {
     if let Some(owner) = claimed.get(alias) {
         let message = if owner.field == ident_str {

@@ -12,7 +12,8 @@ use coseva::config::{
 };
 use coseva::encoding::{CsvDecode, DecodeRecord};
 use coseva::format::Csv;
-use coseva::stream::adapters::SliceReader;
+use coseva::stream::ByteReader;
+use coseva::stream::adapters::{IoReader, SliceReader};
 use coseva::{ByteRecord, Error, ErrorKind, Predicate, Record};
 
 mod common;
@@ -3112,37 +3113,39 @@ fn a_typed_decode_without_headers_maps_fields_positionally() -> Result<(), Box<d
     Ok(())
 }
 
-/// A header record that lacks one of the target's field names cannot be
-/// permuted into the target, and the failure names the offending field.
 #[test]
-fn a_typed_decode_rejects_a_header_missing_a_target_field() -> Result<(), Box<dyn StdError>> {
-    let mut parser = SliceReader::with_options(
-        b"left,middle\none,two\n",
-        FormatOptions::CSV,
-        ParseOptions::new().headers(Headers::FirstRecord),
-    )?;
-    let mut line = parser.next_line()?.expect("a record");
-    let error = line.decoded::<Pair>().expect_err("`right` is absent from the header");
-
-    assert_eq!(error.kind(), ErrorKind::MissingHeader);
-    assert_eq!(error.field_name(), Some("right"));
-    Ok(())
-}
-
-/// A header record that repeats one of the target's field names is ambiguous,
-/// so it is rejected rather than resolved to the first match.
-#[test]
-fn a_typed_decode_rejects_an_ambiguous_header() -> Result<(), Box<dyn StdError>> {
-    let mut parser = SliceReader::with_options(
-        b"left,right,right\none,two,three\n",
-        FormatOptions::CSV,
-        ParseOptions::new().headers(Headers::FirstRecord),
-    )?;
-    let mut line = parser.next_line()?.expect("a record");
-    let error = line.decoded::<Pair>().expect_err("`right` appears twice in the header");
-
-    assert_eq!(error.kind(), ErrorKind::DuplicateHeader);
-    assert_eq!(error.field_name(), Some("right"));
+fn typed_header_errors_are_anchored_to_the_data_row_in_every_view() -> Result<(), Error> {
+    for (input, kind, byte) in [
+        (b"left,middle\none,two\n".as_slice(), ErrorKind::MissingHeader, 12),
+        (b"left,right,right\none,two,three\n".as_slice(), ErrorKind::DuplicateHeader, 17),
+    ] {
+        for view_first in [false, true] {
+            let check = |mut line: coseva::Line<'_>| {
+                if view_first {
+                    line.record().unwrap();
+                }
+                let error = line.decoded::<Pair>().unwrap_err();
+                assert_eq!(error.kind(), kind);
+                assert_eq!(error.field_name(), Some("right"));
+                assert_eq!(
+                    error.location(),
+                    coseva::Location {
+                        byte,
+                        line: 2,
+                        record: 1,
+                        field: 1
+                    }
+                );
+            };
+            let options = ParseOptions::new().headers(Headers::FirstRecord);
+            let mut slice = SliceReader::with_options(input, FormatOptions::CSV, options.clone())?;
+            check(slice.next_line()?.unwrap());
+            let mut io = IoReader::with_options(input, FormatOptions::CSV, options.clone())?;
+            check(io.next_line()?.unwrap());
+            let mut push = ByteReader::with_options(FormatOptions::CSV, options)?;
+            check(push.push(input)?.next_line()?.unwrap());
+        }
+    }
     Ok(())
 }
 

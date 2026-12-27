@@ -35,6 +35,22 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
             )
         }
         'coseva' {
+            # Keep the facade's dev-dependencies out of both no_std builds.
+            $toolchainArgs = @({{anvil_stable_toolchain_arg}})
+            if ($toolchainArgs.Count -gt 0) {
+                $env:RUSTUP_TOOLCHAIN = $toolchainArgs[0].Substring(1)
+            }
+            rustup target add thumbv7em-none-eabi | Out-Host
+            cargo check --locked -p coseva --lib --no-default-features --target thumbv7em-none-eabi | Out-Host
+            if ([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -eq 'X64') {
+                $test = 'no_std_x86_features_match_compile_time_target_features'
+                $isolated = @('test', '--locked', '-p', 'coseva_unsafe', '--no-default-features', '--lib', $test)
+                $listed = cargo @isolated -- --list
+                if (-not ($listed -match "::$test`: test$")) {
+                    throw "required no_std dispatch test is missing: $test"
+                }
+                cargo @isolated | Out-Host
+            }
             @(
                 @{
                     ExtraArgs = @('--features', 'serde,index,derive,parallel', '--test', 'coseva_serde', '--test', 'coseva_index')

@@ -143,6 +143,32 @@ fn direct_owned_reads_preserve_null_awareness_without_null_fields() -> Result<()
 }
 
 #[test]
+fn append_inspection_enforces_the_default_field_limit_before_writing() {
+    use bytesbuf::mem::GlobalPool;
+    use coseva::config::EmitOptions;
+    use coseva::stream::adapters::IoWriter;
+
+    let memory = GlobalPool::new();
+    let limit = Limits::DEFAULT.max_field_bytes;
+    let mut field = vec![b'a'; limit];
+    field.push(b'\n');
+    let mut valid = Cursor::new(field.clone());
+    {
+        let mut writer = IoWriter::append(&mut valid, FormatOptions::CSV, EmitOptions::new(), &memory).unwrap();
+        writer.push(["next"]).unwrap();
+        writer.finish().unwrap();
+    }
+    assert_eq!(&valid.get_ref()[..field.len()], field);
+    assert_eq!(&valid.get_ref()[field.len()..], b"next\n");
+
+    field.insert(limit, b'a');
+    let mut oversized = Cursor::new(field.clone());
+    let error = IoWriter::append(&mut oversized, FormatOptions::CSV, EmitOptions::new(), &memory).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::FieldTooLarge { limit });
+    assert_eq!(oversized.into_inner(), field);
+}
+
+#[test]
 fn default_streaming_reader_discovers_headers() -> Result<(), Box<dyn StdError>> {
     let input = b"city,tag,tag\nBoston,east,large\n";
     let mut reader = IoReader::<_, Csv>::new(Cursor::new(input), ParseOptions::new()).expect("parser");
@@ -2892,6 +2918,32 @@ fn streaming_parser_seek_io_error_propagates() -> Result<(), Box<dyn StdError>> 
     let err = parser.seek(loc).expect_err("seek io error");
     assert_eq!(err.kind(), ErrorKind::Io(io::ErrorKind::PermissionDenied));
     Ok(())
+}
+
+#[test]
+fn failed_recovery_reports_the_seek_error_without_replacing_the_parse_failure() {
+    type Recover = fn(&mut IoReader<FailingReader, Csv>, Location) -> Result<(), Error>;
+    let methods: [Recover; 3] = [
+        IoReader::seek,
+        |reader, start| reader.seek_raw(SeekFrom::Start(0), start),
+        |reader, _| reader.rewind(),
+    ];
+    for recover in methods {
+        let source = FailingReader::new(b"city,pop\nbad\"quote,1\n").fail_on_seek(1, io::ErrorKind::PermissionDenied);
+        let mut reader = IoReader::<_, Csv>::new(source, ParseOptions::new().field_count(FieldCount::MatchFirst)).unwrap();
+        let start = reader.location();
+        let parse = reader.read_byte_record_into(&mut ByteRecord::new()).unwrap_err();
+        assert_eq!(parse.kind(), ErrorKind::UnexpectedQuote);
+        let error = recover(&mut reader, start).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::PermissionDenied));
+        let failure = reader.failure().unwrap();
+        assert_eq!(failure.kind(), parse.kind());
+        assert_eq!(failure.location(), parse.location());
+
+        recover(&mut reader, start).unwrap();
+        assert!(reader.failure().is_none());
+        assert_eq!(reader.headers().unwrap().unwrap().get(0), Some(&b"city"[..]));
+    }
 }
 
 #[test]

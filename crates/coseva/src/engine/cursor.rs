@@ -1195,8 +1195,8 @@ impl Engine {
         reason = "inlining avoids a per-record call frame on every streaming window advance"
     )]
     fn speculate<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
-        // The enclosing window operation discards unterminated-quote errors
-        // and retries without this flag when it reaches EOF.
+        // The enclosing window operation discards the incomplete-input marker
+        // for an open quote or split separator and retries normally at EOF.
         self.speculative_window = true;
         let result = parse(self);
         self.speculative_window = false;
@@ -2434,6 +2434,15 @@ impl Engine {
     /// Whether a first-record field width still has to be established.
     pub(crate) fn needs_first_record_width(&self) -> bool {
         self.field_count == FieldCount::MatchFirst && self.expected_fields.is_none()
+    }
+
+    /// Before a slice seek, the first record may already be positioned but
+    /// untouched. Parse at the current offset without advancing past it first.
+    pub(crate) fn discover_first_record_width<F: CsvFormat>(&mut self, input: &[u8]) -> Result<(), Error> {
+        if self.needs_first_record_width() {
+            _ = self.fill_record_spans::<F>(input, false)?;
+        }
+        Ok(())
     }
 
     /// Fold the lines counted so far into the physical-line origin.

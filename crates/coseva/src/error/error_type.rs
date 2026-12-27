@@ -117,9 +117,13 @@ impl fmt::Debug for ErrorSource {
 /// A reporter that walks the error chain therefore prints the cause once.
 /// Text taken from the input, such as a header name, prints with control characters escaped so a crafted header cannot forge a log line.
 ///
-/// With the `std` feature, an error also captures a call stack that `backtrace` returns.
+/// With the `std` feature, an error can also capture a call stack.
 /// As with `std::backtrace::Backtrace::capture`, capture stays off unless `RUST_LIB_BACKTRACE` or `RUST_BACKTRACE` enables it.
-/// `Display` omits the trace; inspect it through [`Error::backtrace`].
+#[cfg_attr(
+    any(test, feature = "std"),
+    doc = "`Display` omits the trace; inspect it through [`Error::backtrace`]."
+)]
+#[cfg_attr(not(any(test, feature = "std")), doc = "`Error::backtrace` requires the `std` feature.")]
 /// Clones created through [`Clone`] do not retain a captured backtrace and expose a disabled backtrace instead.
 ///
 /// Because an error can retain an arbitrary caller-provided cause, `Error` does not implement [`core::panic::UnwindSafe`] or [`core::panic::RefUnwindSafe`].
@@ -431,13 +435,15 @@ impl Error {
 
     /// Error category.
     ///
-    /// Prefer the high-level category predicates ([`is_io`](Self::is_io),
-    /// [`is_utf8`](Self::is_utf8), [`is_syntax`](Self::is_syntax),
+    /// Prefer the high-level category predicates
+    /// ([`is_utf8`](Self::is_utf8), [`is_syntax`](Self::is_syntax),
     /// [`is_limit`](Self::is_limit), [`is_decode`](Self::is_decode),
     /// [`is_encode`](Self::is_encode), [`is_index`](Self::is_index),
     /// [`is_configuration`](Self::is_configuration), and
     /// [`is_cancelled`](Self::is_cancelled)) unless your code needs to react
     /// to a specific [`ErrorKind`] variant or payload.
+    #[cfg_attr(any(test, feature = "std"), doc = "The `std` feature also provides [`is_io`](Self::is_io).")]
+    #[cfg_attr(not(any(test, feature = "std")), doc = "The `is_io` predicate requires the `std` feature.")]
     #[must_use]
     #[inline]
     pub const fn kind(&self) -> ErrorKind {

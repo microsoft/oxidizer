@@ -437,7 +437,8 @@ impl CsvIndex {
 /// stays constant regardless of record count. The returned [`CsvIndexReader`]
 /// reads positions from `index` on demand for large sources.
 ///
-/// `index` must be empty, such as a new `Cursor<Vec<u8>>` or a truncated file.
+/// `index` must be empty and support overwriting bytes after a seek, such as
+/// a new `Cursor<Vec<u8>>` or a truncated file opened without append mode.
 /// This function overwrites `index` from offset 0 and rejects a non-empty
 /// `index` before reading `source`. On success, `index` holds the complete
 /// index and sits at its end. On failure, the contents of `index` are

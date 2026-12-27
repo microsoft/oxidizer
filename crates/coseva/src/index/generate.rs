@@ -18,7 +18,7 @@ use super::format::{
     ENCODED_VALUE_MULTIPLE_RECORDS, ENCODED_VALUE_NO_RECORD, HASH_BYTES, IndexHeader, OUTPUT_LENGTH_OVERFLOW, WRITE_OVERRAN_BUFFER,
     encode_header, hash_bytes, require_empty_index, widen,
 };
-use super::replacement::{Replacement, parent_directory, resolve_target};
+use super::replacement::{Replacement, destination_name, parent_directory, resolve_target};
 use crate::config::{
     BlankRecords, EmitOptions, Escape, FieldCount, FormatOptions, Headers, Limits, ParseOptions, Quoting, ReadBom, RecordEnding, WriteBom,
 };
@@ -62,7 +62,8 @@ const fn should_flush_buffer(buffered: usize, threshold: usize) -> bool {
 ///
 /// [`CsvIndex::build`]: crate::index::CsvIndex::build
 ///
-/// `index` must be empty, such as a new `Cursor<Vec<u8>>` or a truncated file.
+/// `index` must be empty and support overwriting bytes after a seek, such as
+/// a new `Cursor<Vec<u8>>` or a truncated file opened without append mode.
 /// Generation overwrites `index` from offset 0 and rejects a non-empty `index`
 /// before writing to `output`. On success, `index` holds the complete index and
 /// sits at its end. On failure, the contents of `index` are unspecified.
@@ -429,8 +430,8 @@ fn buffer_offset(flushed: u64, start: usize) -> Result<u64, Error> {
 ///
 /// Both `source_path` and `index_path` are staged through temporary files in
 /// their respective target directories, synced, and validated before either
-/// destination is replaced, so any configuration, encoding, generation, or
-/// pre-commit validation error (such as aliased destinations or a destination
+/// destination is replaced, so any configuration, encoding, generation, sync,
+/// or pre-commit validation error (such as aliased destinations or a destination
 /// naming an existing directory) leaves preexisting files unchanged.
 ///
 /// Because file systems do not provide an atomic two-file rename, `source_path`
@@ -450,8 +451,28 @@ where
     T: CsvEncode,
     I: IntoIterator<Item = T>,
 {
+    generate_path_with(
+        source_path.as_ref(),
+        index_path.as_ref(),
+        values,
+        options,
+        encode,
+        File::sync_all,
+        |from, to| fs::rename(from, to),
+    )
+}
+
+fn generate_path_with<T: CsvEncode>(
+    source_path: &Path,
+    index_path: &Path,
+    values: impl IntoIterator<Item = T>,
+    options: IndexOptions,
+    encode: EmitOptions,
+    mut sync: impl FnMut(&File) -> io::Result<()>,
+    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<CsvIndexReader<File>, Error> {
     options.format.validate()?;
-    let bound = bind_distinct_destinations(source_path.as_ref(), index_path.as_ref())?;
+    let bound = bind_distinct_destinations(source_path, index_path)?;
     let (source_directory, source_name) = resolve_target(&bound.source).map_err(source_io_error)?;
     let mut source_replacement = Replacement::begin_in(&source_directory, source_name).map_err(map_source_io_error)?;
     let mut replacement = Replacement::begin_in(&bound.index_directory, &bound.index_name).map_err(map_index_io_error)?;
@@ -463,9 +484,11 @@ where
     ensure_distinct_resolved(&bound.source, &bound.index_resolved)?;
     ensure_not_directory(&bound.source).map_err(map_source_io_error)?;
     ensure_not_directory(&bound.index_resolved).map_err(map_index_io_error)?;
-    source_replacement.commit().map_err(map_source_io_error)?;
+    let source_replacement = source_replacement.sync_with(&mut sync).map_err(map_source_io_error)?;
+    let replacement = replacement.sync_with(sync).map_err(map_index_io_error)?;
+    source_replacement.rename_with(&mut rename).map_err(map_source_io_error)?;
     ensure_distinct_resolved(&bound.source, &bound.index_resolved)?;
-    let file = replacement.commit_into_file().map_err(map_index_io_error)?;
+    let file = replacement.rename_with(rename).map_err(map_index_io_error)?;
     Ok(reader.with_reader(file))
 }
 
@@ -519,9 +542,7 @@ fn resolved_destination_with(
     canonicalize: &mut impl FnMut(&Path) -> io::Result<PathBuf>,
     read_link: &mut impl FnMut(&Path) -> io::Result<PathBuf>,
 ) -> io::Result<PathBuf> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a destination path must name a file"))?;
+    let name = destination_name(path).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a destination path must name a file"))?;
     if let Some(path) = allow_missing(canonicalize(path))? {
         return Ok(path);
     }
@@ -959,7 +980,10 @@ impl FastValidator {
             }
             match end {
                 FieldEnd::Record => return Ok(Some(newlines)),
-                FieldEnd::Delimiter(at) => pos = at + 1,
+                FieldEnd::Delimiter(at) => {
+                    newlines += u64::from(self.delimiter == b'\n');
+                    pos = at + 1;
+                }
             }
         }
     }
@@ -1035,7 +1059,7 @@ impl FastValidator {
             close - content_start,
             "the field content starts after the opening quote"
         );
-        let newlines = count_newlines(field);
+        let newlines = count_newlines(field) + if self.quote == b'\n' { 2 } else { 0 };
         let field_bytes = close - content_start;
         let after = close + 1;
         if after == content.len() {
@@ -1125,9 +1149,9 @@ impl FastValidator {
 
 /// Append the index entry for one record and advance the running line number.
 ///
-/// `validated.total_newlines` includes line feeds in fields and in the
-/// terminator; `validated.leading_newlines` shifts the recorded start line past
-/// any skipped comments or blank lines.
+/// `validated.total_newlines` includes line feeds in fields, quotes, delimiters,
+/// and the terminator. `validated.leading_newlines` shifts the recorded start
+/// line past any skipped comments or blank lines.
 fn record_entry<X: Write>(
     entries: &mut EntryWriter<'_, X>,
     offset: u64,

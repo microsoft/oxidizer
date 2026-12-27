@@ -19,8 +19,13 @@
 //! them. The record must hold one field.
 //!
 //! `()` and unit structs carry no fields, so they ignore the record.
-//! A field `Option<T>` is `None` when the field is absent or marked as an
-//! explicit NULL by the configured [`Nulls`](crate::config::Nulls) policy.
+//! With headers, a missing value for a named `Option<T>` field becomes `None`.
+//! Positional decoding ends at the last field in the record. A tuple or a
+//! headerless struct that expects a trailing `Option<T>` therefore reports a
+//! short record unless the visitor supplies a default. Sequences are not padded.
+//!
+//! In either mode, an explicit NULL under the configured
+//! [`Nulls`](crate::config::Nulls) policy becomes `None` for `Option<T>`.
 //! Present non-NULL empty bytes are passed to `T`, yielding `Some(T)` if `T`
 //! accepts them or an error otherwise. A whole-record `Option<T>` is `None`
 //! for a zero-field record or a single-field record whose field is marked as

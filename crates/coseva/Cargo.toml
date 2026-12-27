@@ -485,7 +485,6 @@ required-features = ["std", "derive"]
 [[test]]
 name = "coseva_records"
 path = "tests/records.rs"
-required-features = ["std"]
 
 [[test]]
 name = "coseva_benchmark_api"

@@ -10,7 +10,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 
-use super::{Engine, FieldAliases, resolve_decode_mapping, resolve_decode_mapping_indexed, wide_mapping};
+use super::{Engine, FieldAliases, NO_OFFSET, resolve_decode_mapping, resolve_decode_mapping_indexed, wide_mapping};
 use crate::byte_record::ByteRecord;
 use crate::config::FieldCount;
 use crate::error::{Error, ErrorKind};
@@ -261,9 +261,14 @@ impl Engine {
         if let Some(mapping) = self.cached_typed_mapping(names, aliases) {
             return Ok(mapping);
         }
-        let mapping = self
-            .compute_typed_mapping(names, aliases)
-            .map_err(|error| error.at(self.location(input)))?;
+        let mapping = self.compute_typed_mapping(names, aliases).map_err(|error| {
+            let location = if self.cursor_start == NO_OFFSET {
+                self.location(input)
+            } else {
+                Self::record_error_location(input, self.line_base, self.line_origin, self.cursor_start, self.cursor_index)
+            };
+            error.at(location)
+        })?;
         self.typed_mapping = Some((names, aliases, mapping.clone()));
         Ok(mapping)
     }
@@ -294,6 +299,22 @@ impl Engine {
             resolve_decode_mapping(headers, names, aliases)?
         };
         Ok(typed_mapping_from(source, header_len))
+    }
+
+    #[inline]
+    pub(super) fn prepare_line_mapping(
+        &mut self,
+        input: &[u8],
+        names: &'static [&'static str],
+        aliases: FieldAliases,
+    ) -> Result<(), Error> {
+        if self.headers_initialized
+            && let Some((cached_names, cached_aliases, _)) = &self.typed_mapping
+            && Self::cached_identity_matches(cached_names, cached_aliases, names, aliases)
+        {
+            return Ok(());
+        }
+        self.resolve_optional_typed_mapping(input, names, aliases).map(drop)
     }
 
     #[inline]

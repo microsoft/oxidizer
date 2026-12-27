@@ -819,6 +819,12 @@ impl Engine {
         }
     }
 
+    /// A failed tail check in a growing window can still be a separator.
+    /// Do not scan its bytes as field data or as another separator yet.
+    fn separator_pending(&self, tail: Tail, after_lead: &[u8]) -> bool {
+        self.speculative_window && tail.as_slice().starts_with(after_lead)
+    }
+
     /// One dialect class of [`Self::parse_general_unquoted_field`].
     ///
     /// `EXTRA` selects whether the scan carries the additional bare-`\r` or
@@ -929,6 +935,9 @@ impl Engine {
                     return Err(self.error(input, ErrorKind::InvalidRecordEnding(b'\n'), at));
                 }
                 if !ending_tail.confirms(&input[at + 1..]) {
+                    if self.separator_pending(ending_tail, &input[at + 1..]) {
+                        return Err(Error::speculative_unterminated());
+                    }
                     // #[gamma::skip(arith.add_to_mul, arith.add_to_sub, literal.int_decrement, stmt.delete_assign, tag = "timeout", reason = "written by cargo gamma suppress 2026-12-11")]
                     cursor = at + 1;
                     continue;
@@ -949,6 +958,9 @@ impl Engine {
                 "a stop byte that is not an escape, quote, or record ending must be the delimiter"
             );
             if !delimiter_tail.confirms(&input[at + 1..]) {
+                if self.separator_pending(delimiter_tail, &input[at + 1..]) {
+                    return Err(Error::speculative_unterminated());
+                }
                 // #[gamma::skip(arith.add_to_mul, literal.int_decrement, stmt.delete_assign, tag = "timeout", reason = "written by cargo gamma suppress 2026-12-11")]
                 cursor = at + 1;
                 continue;
@@ -1208,7 +1220,7 @@ impl Engine {
         after_quote: usize,
         config: QuotedFieldConfig,
     ) -> Result<ControlFlow<()>, Error> {
-        let after_quote = Self::skip_post_quote_whitespace_runtime(
+        let after_quote = self.skip_post_quote_whitespace_runtime(
             input,
             after_quote,
             config.permits_trailing_ws,
@@ -1255,6 +1267,7 @@ impl Engine {
     }
 
     fn skip_post_quote_whitespace_runtime(
+        &self,
         input: &[u8],
         mut location: usize,
         permits_trailing_ws: bool,
@@ -1268,7 +1281,9 @@ impl Engine {
             if !matches!(byte, b' ' | b'\t') {
                 break;
             }
-            if byte == delimiter && delimiter_tail.confirms(&input[location + 1..]) {
+            if byte == delimiter
+                && (delimiter_tail.confirms(&input[location + 1..]) || self.separator_pending(delimiter_tail, &input[location + 1..]))
+            {
                 break;
             }
             // #[gamma::skip(literal.int_decrement, stmt.delete_assign, tag = "timeout", reason = "written by cargo gamma suppress 2026-12-11")]
@@ -1278,7 +1293,7 @@ impl Engine {
     }
 
     pub(super) fn skip_compatible_post_quote_whitespace<F: CsvFormat>(&self, input: &[u8], location: usize) -> usize {
-        Self::skip_post_quote_whitespace_runtime(
+        self.skip_post_quote_whitespace_runtime(
             input,
             location,
             self.fmt_permits_trailing_whitespace::<F>(),

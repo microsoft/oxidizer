@@ -10,7 +10,7 @@ where
 {
     fn csv_decode<__R>(__record: &__R) -> ::core::result::Result<Self, ::coseva::Error>
     where
-        __R: ::coseva::encoding::DecodeRecord<'__row> + ?Sized,
+        __R: ::coseva::encoding::DecodeRecord<'__row> + ?::core::marker::Sized,
     {
         ::core::result::Result::Ok(Self {
             name: <&'__row str as ::coseva::encoding::DecodeField<
@@ -26,7 +26,7 @@ where
         __record: &__R,
     ) -> ::core::result::Result<(), ::coseva::Error>
     where
-        __R: ::coseva::encoding::DecodeRecord<'__row> + ?Sized,
+        __R: ::coseva::encoding::DecodeRecord<'__row> + ?::core::marker::Sized,
     {
         <&'__row str as ::coseva::encoding::DecodeField<
             '__row,

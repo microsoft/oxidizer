@@ -1072,6 +1072,43 @@ fn abandoning_a_leading_empty_record_preserves_its_newline_location() {
 }
 
 #[test]
+fn cancellation_retains_skipped_and_embedded_lines_on_both_window_paths() {
+    for split in [0, 12] {
+        let input = b"#\nskip\n\"one\ntwo\"\nnext\n";
+        let mut reader = ByteReader::with_options(FormatOptions::COMMENTED_CSV, ParseOptions::new().headers(Headers::None)).unwrap();
+        let predicate = Predicate::equals(0, b"one\ntwo".to_vec());
+        if split != 0 {
+            assert!(
+                reader
+                    .push(&input[..split])
+                    .unwrap()
+                    .next_matching_line(&predicate)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let mut items = reader.push(&input[split..]).unwrap();
+        let mut line = items.next_matching_line(&predicate).unwrap().unwrap();
+        assert_eq!(line.record().unwrap().get(0), Some(b"one\ntwo".as_slice()));
+        assert_eq!(items.borrowed, split == 0);
+        let location = items.location();
+        assert_eq!(
+            location,
+            Location {
+                byte: 17,
+                line: 5,
+                record: 2,
+                field: 0
+            }
+        );
+        drop(items);
+        let error = reader.failure().unwrap();
+        assert_eq!(error.kind(), ErrorKind::Cancelled);
+        assert_eq!(error.location(), location);
+    }
+}
+
+#[test]
 fn abandoning_a_buffered_multiline_record_uses_window_coordinates() {
     let mut reader = make_reader();
     {

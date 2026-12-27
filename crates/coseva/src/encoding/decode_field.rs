@@ -224,12 +224,9 @@ impl<'record> DecodeField<'record> for String {
 
 // CompactString — owned UTF-8, stored inline when short
 
-/// Decodes exactly like [`String`], but a field of 24 bytes or fewer is held
-/// inline and allocates nothing.
-///
-/// CSV fields are often that short, such as state codes, currencies, enum
-/// flags, city names, and formatted numbers. This is the cheaper owned string
-/// for most columns and is no larger than [`String`].
+/// Decodes UTF-8 like [`String`]. A newly decoded string stores up to 24 bytes
+/// inline on 64-bit targets or 12 bytes on 32-bit targets. Decoding into an
+/// existing string can reuse its heap allocation even for shorter fields.
 #[cfg(any(test, feature = "compact_str"))]
 impl<'record> DecodeField<'record> for CompactString {
     #[inline]

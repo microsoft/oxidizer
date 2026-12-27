@@ -84,9 +84,8 @@ impl EncodeField for String {
 
 // CompactString
 
-/// Encodes exactly like [`String`], which a
-/// [`CompactString`](https://docs.rs/compact_str/latest/compact_str/struct.CompactString.html)
-/// field of 24 bytes or fewer reaches without ever having allocated.
+/// Passes the string's UTF-8 bytes to the visitor without allocating a copy,
+/// whether the string is stored inline or on the heap.
 #[cfg(any(test, feature = "compact_str"))]
 impl EncodeField for CompactString {
     #[inline]

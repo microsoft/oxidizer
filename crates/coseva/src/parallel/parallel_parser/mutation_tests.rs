@@ -833,16 +833,21 @@ fn a_panicked_collector_does_not_wait_for_workers_still_in_phase_one() {
 }
 
 #[test]
-fn reused_batches_retain_exactly_the_requested_records_and_recycle_overflow() {
+fn reused_batches_keep_at_most_one_batch_of_spares() {
     for capacity in [0, 1, 2, 3, 4] {
-        let records = (0..3).map(|i| iter::once(i.to_string()).collect::<ByteRecord>()).collect();
         let mut batch = Batch::new();
         let mut pool = Vec::new();
-        assert!(take_back(BatchDisposition::Reuse(Batch(records)), &mut batch, &mut pool, capacity).is_continue());
-        assert_eq!(batch.len(), capacity.min(3));
-        assert_eq!(pool.len(), 3 - capacity.min(3));
-        let all: Vec<_> = batch.0.iter().chain(&pool).map(|record| record.get(0)).collect();
-        assert_eq!(all, [Some(b"0".as_slice()), Some(b"1".as_slice()), Some(b"2".as_slice())]);
+        for iteration in 1..=32 {
+            let records = (0..3).map(|i| iter::once(i.to_string()).collect::<ByteRecord>()).collect();
+            assert!(take_back(BatchDisposition::Reuse(Batch(records)), &mut batch, &mut pool, capacity).is_continue());
+            assert_eq!(batch.len(), capacity.min(3));
+            assert_eq!(pool.len(), (iteration * (3 - capacity.min(3))).min(capacity));
+            let all: Vec<_> = batch.0.iter().chain(&pool).take(3).map(|record| record.get(0)).collect();
+            assert_eq!(
+                all,
+                [Some(b"0".as_slice()), Some(b"1".as_slice()), Some(b"2".as_slice())][..(2 * capacity).min(3)]
+            );
+        }
         assert!(take_back(BatchDisposition::Stop, &mut batch, &mut pool, capacity).is_break());
     }
 }

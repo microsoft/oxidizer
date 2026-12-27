@@ -23,9 +23,10 @@ use crate::{ByteRecord, Error, ErrorKind, Line, Location, Predicate, TextRecord}
 /// `IoReader` wraps a [`Read`] implementation and drives the same streaming
 /// core as [`crate::stream::ByteReader`]. It refills a reusable rolling window
 /// on demand. Once a fatal error occurs, that error is returned once and later
-/// calls return [`ErrorKind::ParserFailed`] until a successful [`Self::seek`],
+/// reads return [`ErrorKind::ParserFailed`] until a successful [`Self::seek`],
 /// [`Self::seek_raw`], or [`Self::rewind`] clears the failure; call
-/// [`Self::failure`] to inspect the original root cause.
+/// [`Self::failure`] to inspect the original root cause. If a recovery seek
+/// fails, it reports its own I/O error without replacing the original cause.
 ///
 /// ```
 /// use std::io::Cursor;
@@ -431,12 +432,10 @@ impl<R: Read + Seek, F: CsvFormat> IoReader<R, F> {
     /// first-record field count. A successful seek clears EOF and any earlier
     /// parse or I/O failure. `location.field` must be zero.
     ///
-    /// Reported [`Location::byte`] offsets are measured from the position where
-    /// this reader began reading, while `seek` positions the underlying source
-    /// using [`SeekFrom::Start`]. Reuse observed locations with `seek` only
-    /// when the reader started at byte 0 of the underlying seekable stream; for
-    /// already-positioned files or cursors, use [`Self::seek_raw`] with an adjusted
-    /// [`SeekFrom`].
+    /// `seek` uses [`SeekFrom::Start`] and requires an absolute [`Location::byte`].
+    /// Initially, byte offsets are relative to where the reader began reading.
+    /// If the source started at a nonzero position, see the [`Self::seek_raw`]
+    /// example for converting a saved bookmark to an absolute position.
     ///
     /// # Errors
     ///
@@ -458,7 +457,7 @@ impl<R: Read + Seek, F: CsvFormat> IoReader<R, F> {
         let actual = self
             .input
             .seek(SeekFrom::Start(offset))
-            .map_err(|error| self.stream.fail(Error::io(error, previous)))?;
+            .map_err(|error| self.fail_seek(Error::io(error, previous)))?;
         if actual != offset {
             let err = Error::io(
                 io::Error::new(
@@ -467,7 +466,7 @@ impl<R: Read + Seek, F: CsvFormat> IoReader<R, F> {
                 ),
                 previous,
             );
-            return Err(self.stream.fail(err));
+            return Err(self.fail_seek(err));
         }
         self.restart_at(location)
     }
@@ -499,6 +498,47 @@ impl<R: Read + Seek, F: CsvFormat> IoReader<R, F> {
 
     /// Perform a raw seek and restore the supplied logical record location.
     ///
+    /// The absolute position reached by `seek_from` must equal `location.byte`.
+    /// If reading started after a prefix, add its length to the original
+    /// bookmark's byte offset, leaving the line and record unchanged. After
+    /// the seek, reported byte offsets are absolute and can be passed directly
+    /// to [`Self::seek`] without adding the prefix again.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(not(feature = "std"))] fn main() {}
+    /// # #[cfg(feature = "std")]
+    /// # fn main() -> Result<(), coseva::Error> {
+    /// use std::io::{Cursor, SeekFrom};
+    ///
+    /// use coseva::ByteRecord;
+    /// use coseva::config::{Headers, ParseOptions};
+    /// use coseva::format::Csv;
+    /// use coseva::stream::adapters::IoReader;
+    ///
+    /// let prefix = b"prefix:".len();
+    /// let mut input = Cursor::new(b"prefix:first\nsecond\n");
+    /// input.set_position(prefix as u64);
+    /// let mut reader = IoReader::<_, Csv>::new(input, ParseOptions::new().headers(Headers::None))?;
+    /// let mut row = ByteRecord::new();
+    /// assert!(reader.read_byte_record_into(&mut row)?);
+    /// let mut bookmark = reader.location();
+    /// assert_eq!(bookmark.byte, b"first\n".len());
+    /// assert!(reader.read_byte_record_into(&mut row)?);
+    ///
+    /// bookmark.byte += prefix;
+    /// reader.seek_raw(SeekFrom::Start(bookmark.byte as u64), bookmark)?;
+    /// assert_eq!(reader.location(), bookmark);
+    /// assert!(reader.read_byte_record_into(&mut row)?);
+    /// assert_eq!(row.get(0), Some(b"second".as_slice()));
+    /// let next = reader.location();
+    /// assert_eq!((next.line, next.record), (3, 2));
+    /// assert_eq!(next.byte, b"prefix:first\nsecond\n".len());
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// # Errors
     ///
     /// Returns an error if initial header or field-width discovery fails, or if
@@ -518,7 +558,7 @@ impl<R: Read + Seek, F: CsvFormat> IoReader<R, F> {
         let actual = self
             .input
             .seek(seek_from)
-            .map_err(|error| self.stream.fail(Error::io(error, previous)))?;
+            .map_err(|error| self.fail_seek(Error::io(error, previous)))?;
         if actual != location.byte as u64 {
             let err = Error::io(
                 io::Error::new(
@@ -530,7 +570,7 @@ impl<R: Read + Seek, F: CsvFormat> IoReader<R, F> {
                 ),
                 previous,
             );
-            return Err(self.stream.fail(err));
+            return Err(self.fail_seek(err));
         }
         self.restart_at(location)
     }
@@ -545,13 +585,13 @@ impl<R: Read + Seek, F: CsvFormat> IoReader<R, F> {
         let actual = self
             .input
             .seek(SeekFrom::Start(0))
-            .map_err(|error| self.stream.fail(Error::io(error, previous)))?;
+            .map_err(|error| self.fail_seek(Error::io(error, previous)))?;
         if actual != 0 {
             let err = Error::io(
                 io::Error::new(io::ErrorKind::InvalidData, "Seek implementation did not rewind to byte zero"),
                 previous,
             );
-            return Err(self.stream.fail(err));
+            return Err(self.fail_seek(err));
         }
         self.filled = 0;
         self.eof = false;
@@ -559,6 +599,10 @@ impl<R: Read + Seek, F: CsvFormat> IoReader<R, F> {
         self.stream.core.reset_headers();
         self.stream.headers_resolved = !self.stream.discovers_headers;
         Ok(())
+    }
+
+    fn fail_seek(&mut self, error: Error) -> Error {
+        if self.stream.is_failed() { error } else { self.stream.fail(error) }
     }
 
     fn prepare_seek_state(&mut self) -> Result<(), Error> {

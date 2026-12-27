@@ -279,14 +279,15 @@ impl<F: CsvFormat> ByteReader<F> {
     ///
     /// Returns the byte offset where the caller must push bytes next. Seeking
     /// keeps discovered or configured headers and any established first-record
-    /// width. It clears buffered bytes, EOF, and any prior failure.
+    /// width. It clears buffered bytes, EOF, and any prior failure, including
+    /// cancellation from dropping [`ReaderItems`] before draining it.
     /// `location.field` must be zero.
     ///
     /// # Errors
     ///
     /// Returns [`ErrorKind::Configuration`] when `location.field != 0`, or
-    /// [`ErrorKind::Cancelled`] when the caller dropped a prior [`ReaderItems`]
-    /// early.
+    /// [`ErrorKind::Cancelled`] when a forgotten [`ReaderItems`] operation is
+    /// still active. Call [`Self::reset`] to recover from a forgotten operation.
     pub fn seek_to(&mut self, location: Location) -> Result<usize, Error> {
         if self.active {
             self.stream.cancel(&self.window);
@@ -683,6 +684,7 @@ impl<B: AsRef<[u8]>, F: CsvFormat> ReaderItems<'_, B, F> {
             match direct(&mut reader.stream, region, at_eof, output) {
                 Ok(outcome) => {
                     if matches!(outcome, Advance::Record) {
+                        reader.stream.core.finish_line_fold(region);
                         output.rebase_location(reader.stream.consumed);
                         return Ok(true);
                     }

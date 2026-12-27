@@ -586,6 +586,20 @@ fn absent_column_deserializes_as_none_for_option() {
 }
 
 #[test]
+fn named_optional_fields_distinguish_missing_null_and_empty() {
+    let mut reader = SliceReader::with_options(
+        b"name,note\nBoston\nBoston,\nBoston,\"\"\n",
+        FormatOptions::POSTGRES_COPY_CSV,
+        ParseOptions::new().headers(Headers::FirstRecord).field_count(FieldCount::Flexible),
+    )
+    .unwrap();
+    for expected in [None, None, Some(String::new())] {
+        let mut line = reader.next_line().unwrap().unwrap();
+        assert_eq!(line.deserialized::<WithOptional>().unwrap().note, expected);
+    }
+}
+
+#[test]
 fn option_present_field_is_some() {
     // FieldDeserializer::deserialize_option path (present, not null)
     let mut record = ByteRecord::new();
@@ -702,6 +716,29 @@ fn deserialize_tuple_with_too_few_fields_uses_none_branch() {
     record.push_field(b"1"); // only 1 field, but we ask for a 2-tuple
     let result: Result<(i32, i32), _> = record.deserialize();
     result.expect_err("too few fields must fail");
+}
+
+#[test]
+fn positional_option_needs_a_field_even_when_it_accepts_null() {
+    let mut reader = SliceReader::with_options(
+        b"Boston\nBoston,\nBoston,\"\"\n",
+        FormatOptions::POSTGRES_COPY_CSV,
+        ParseOptions::new().headers(Headers::None).field_count(FieldCount::Flexible),
+    )
+    .unwrap();
+    let mut short = reader.next_line().unwrap().unwrap();
+    assert_eq!(
+        short.deserialized::<(String, Option<String>)>().unwrap_err().kind(),
+        ErrorKind::Serde
+    );
+    assert_eq!(short.deserialized::<WithOptional>().unwrap_err().kind(), ErrorKind::Serde);
+    assert_eq!(short.deserialized::<Vec<Option<String>>>().unwrap(), [Some("Boston".to_owned())]);
+
+    for expected in [None, Some(String::new())] {
+        let mut line = reader.next_line().unwrap().unwrap();
+        assert_eq!(line.deserialized::<(String, Option<String>)>().unwrap().1, expected);
+        assert_eq!(line.deserialized::<WithOptional>().unwrap().note, expected);
+    }
 }
 
 /// Reads one element through `deserialize_any` or `deserialize_seq` and stops,
@@ -3080,7 +3117,27 @@ fn deny_unknown_fields_keeps_failing_on_every_record() {
         let mut line = reader.next_line().unwrap().expect("record");
         let error = line.deserialized::<StrictPair>().expect_err("unknown column must be rejected");
         assert!(matches!(error.kind(), ErrorKind::Serde));
+        assert_eq!(error.location().field, 2);
+        assert_eq!(error.field_name(), Some("zz"));
     }
+}
+
+#[test]
+fn rejected_map_entry_key_names_the_offending_column() {
+    #[derive(Debug, Deserialize, Eq, Hash, PartialEq)]
+    #[serde(rename_all = "lowercase")]
+    enum Key {
+        A,
+        B,
+    }
+
+    // Serde's HashMap visitor reads key/value pairs through MapAccess::next_entry.
+    let mut reader = slice_reader_with_headers(b"a,b,zz\n1,2,3\n");
+    let mut line = reader.next_line().unwrap().unwrap();
+    let error = line.deserialized::<HashMap<Key, u32>>().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Serde);
+    assert_eq!(error.location().field, 2);
+    assert_eq!(error.field_name(), Some("zz"));
 }
 
 #[derive(Debug, Deserialize, PartialEq)]

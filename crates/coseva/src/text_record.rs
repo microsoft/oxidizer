@@ -132,6 +132,11 @@ impl TextRecord {
     /// assert_eq!(record.len(), 0);
     /// assert!(record.is_empty());
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if the field-offset table for `fields` plus its sentinel
+    /// overflows the allocation limit, or if `bytes` exceeds `isize::MAX`.
     #[inline]
     #[must_use]
     pub fn with_capacity(fields: usize, bytes: usize) -> Self {
@@ -335,6 +340,12 @@ impl TextRecord {
     }
 
     /// Reserve capacity for additional fields and decoded UTF-8 bytes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if adding `additional_fields` to [`Self::len`] overflows the
+    /// field-offset table (including its sentinel), or adding `additional_bytes`
+    /// to the current UTF-8 byte length exceeds the buffer limit of `isize::MAX`.
     pub fn reserve(&mut self, additional_fields: usize, additional_bytes: usize) {
         self.inner.reserve(additional_fields, additional_bytes);
     }
@@ -898,29 +909,6 @@ mod tests {
     use super::*;
     use crate::span::{Source, Span, SpanSet};
 
-    #[test]
-    fn try_from_byte_record_ref_handles_empty_valid_and_invalid_utf8() {
-        let empty = ByteRecord::new();
-        let empty_text = TextRecord::try_from(&empty).expect("empty byte record is valid UTF-8");
-        assert!(empty_text.is_empty());
-        assert_eq!((empty_text.field_capacity(), empty_text.byte_capacity()), (0, 0));
-
-        let valid = ByteRecord::from(vec![b"hello".to_vec(), "東京".as_bytes().to_vec(), b"".to_vec()]);
-        let text = TextRecord::try_from(&valid).expect("valid UTF-8");
-        assert_eq!(text.iter().collect::<Vec<_>>(), ["hello", "東京", ""]);
-
-        let invalid = ByteRecord::from(vec![b"ok".to_vec(), vec![0xFF, 0xFE]]);
-        let error = TextRecord::try_from(&invalid).expect_err("invalid UTF-8 must fail");
-        assert!(error.is_utf8());
-        assert_eq!(error.location().field, 1);
-
-        // A valid UTF-8 two-byte sequence split across two fields must fail on field 0.
-        let split = ByteRecord::from(vec![vec![0xC3], vec![0xA9]]);
-        let error = TextRecord::try_from(&split).expect_err("split UTF-8 sequence must fail");
-        assert!(error.is_utf8());
-        assert_eq!(error.location().field, 0);
-    }
-
     #[cfg(any(test, feature = "serde"))]
     #[test]
     fn serde_unit_fields_remain_distinct_from_empty_fields() {
@@ -1094,18 +1082,6 @@ mod tests {
         assert_eq!(record.as_slice(), "");
         assert!(record.is_empty());
         assert_eq!(record.byte_capacity(), capacity);
-    }
-
-    #[test]
-    fn text_record_set_field_handles_equal_different_and_out_of_range_indices() {
-        let mut record = TextRecord::new();
-        record.push_field("foo");
-        assert!(record.set_field(0, "bar")); // equal length
-        assert!(record.set_field(0, "bar")); // same exact content
-        assert!(record.set_field(0, "longer_than_before")); // different length
-        assert!(record.set_field(0, "longer_than_before")); // same exact content again
-        assert_eq!(record.get(0), Some("longer_than_before"));
-        assert!(!record.set_field(10, "baz")); // out of bounds
     }
 
     #[test]

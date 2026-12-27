@@ -777,9 +777,11 @@ where
             return Ok(None);
         };
 
+        let key = seed
+            .deserialize(de::value::BorrowedStrDeserializer::<Error>::new(name))
+            .map_err(|error| annotate_map_error(self.cache, self.column, true, error))?;
         self.has_key = true;
-        let key: &'de str = name;
-        seed.deserialize(de::value::BorrowedStrDeserializer::<Error>::new(key)).map(Some)
+        Ok(Some(key))
     }
 
     #[inline]
@@ -812,9 +814,10 @@ where
             return Ok(None);
         };
         let index = self.column;
+        let k = kseed
+            .deserialize(de::value::BorrowedStrDeserializer::<Error>::new(name))
+            .map_err(|error| annotate_map_error(self.cache, index, true, error))?;
         self.column = index + 1;
-        let key: &'de str = name;
-        let k = kseed.deserialize(de::value::BorrowedStrDeserializer::<Error>::new(key))?;
         let field = match self.fields.next() {
             Some((bytes, null)) => FieldDeserializer::present(bytes, null),
             None => FieldDeserializer::missing(),

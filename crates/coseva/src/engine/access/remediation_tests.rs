@@ -140,14 +140,30 @@ fn eof_owned_views_reject_retained_staging_instead_of_returning_the_previous_row
 fn metadata_lookups_use_folded_lines_and_scan_no_already_located_prefix() {
     let input = b"one\nsecond\nthird\n";
     let mut engine = Engine::from_config(input, ParserSettings::unheaded(Dialect::CSV, Limits::DEFAULT));
-    for (start, end, line) in [(0, 4, 1), (4, 11, 2), (11, 17, 3)] {
+    for (start, line) in [(0, 1), (4, 2), (11, 3)] {
         assert!(engine.advance::<Dynamic>(input).unwrap());
         PHYSICAL_LINE_SCAN_BYTES.with(|count| count.set(0));
         assert_eq!(engine.locate_record::<Dynamic>(input).unwrap(), (start, line));
         assert_eq!(PHYSICAL_LINE_SCAN_BYTES.with(Cell::get), 0);
         assert_eq!(engine.spans.capacity(), 0);
         assert_eq!(engine.location(input).line, line + 1);
-        assert_eq!(PHYSICAL_LINE_SCAN_BYTES.with(Cell::get), end - start);
+        assert_eq!(PHYSICAL_LINE_SCAN_BYTES.with(Cell::get), 0);
+    }
+}
+
+#[test]
+fn per_row_bookmarks_do_not_rescan_folded_rows() {
+    for rows in [256, 512, 1024, 2048] {
+        let input = b"abc,def\n".repeat(rows);
+        let mut engine = Engine::from_config(&input, ParserSettings::unheaded(Dialect::CSV, Limits::DEFAULT));
+        PHYSICAL_LINE_SCAN_BYTES.set(0);
+        for i in 1..=rows {
+            assert!(engine.advance::<Dynamic>(&input).unwrap());
+            assert_eq!(engine.record::<Dynamic>(&input).unwrap().len(), 2);
+            let position = engine.location(&input);
+            assert_eq!((position.byte, position.line, position.record), (8 * i, i as u64 + 1, i as u64));
+        }
+        assert!(PHYSICAL_LINE_SCAN_BYTES.get() <= input.len());
     }
 }
 
