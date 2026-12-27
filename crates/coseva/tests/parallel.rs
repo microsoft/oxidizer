@@ -688,10 +688,14 @@ fn a_dynamic_format_splits_as_a_static_one_does() {
 
 #[test]
 fn a_document_with_carriage_returns_splits_the_same_way() {
-    let document = hostile_document(common::iterations(3_000, 64))
-        .into_iter()
-        .flat_map(|byte| if byte == b'\n' { vec![b'\r', b'\n'] } else { vec![byte] })
-        .collect::<Vec<_>>();
+    let source = hostile_document(common::iterations(3_000, 64));
+    let mut document = Vec::with_capacity(source.len());
+    for byte in source {
+        if byte == b'\n' {
+            document.push(b'\r');
+        }
+        document.push(byte);
+    }
     let want = serial(&document, FormatOptions::CSV, ParseOptions::new());
     let got = eager(4).byte_records(&document).expect("a well-formed document");
     same(&want, &got);

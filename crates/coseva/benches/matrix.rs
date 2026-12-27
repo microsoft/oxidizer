@@ -18,13 +18,13 @@
 //!
 //! Five ways to get at a record, each across `slice`, `io` and `push`:
 //!
-//! | Shape          | What it gives you                       | `csv` counterpart |
-//! |----------------|-----------------------------------------|-------------------|
-//! | `record`       | fields borrowed from the input          | none              |
-//! | `text_record`  | an owned record of `String`s            | `StringRecord`    |
-//! | `byte_record`  | an owned record of `Vec<u8>`s           | `ByteRecord`      |
-//! | `decoded`      | a struct, via `#[derive(CsvDecode)]`     | none              |
-//! | `deserialized` | a struct, via Serde                     | Serde             |
+//! | Shape          | What it gives you                                        | `csv` counterpart |
+//! |----------------|----------------------------------------------------------|-------------------|
+//! | `record`       | fields borrowed from the input                           | none              |
+//! | `text_record`  | an owned UTF-8 `TextRecord` with contiguous storage      | `StringRecord`    |
+//! | `byte_record`  | an owned `ByteRecord` with contiguous storage            | `ByteRecord`      |
+//! | `decoded`      | a struct, via `#[derive(CsvDecode)]`                     | none              |
+//! | `deserialized` | a struct, via Serde                                      | Serde             |
 //!
 //! Two of the five have no `csv` counterpart at all. `csv` has no borrowed
 //! record form — its `StringRecord` always owns — and no typed decoding of its

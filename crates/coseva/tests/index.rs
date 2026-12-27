@@ -3244,7 +3244,7 @@ fn differential_single_record_no_terminator() -> Result<(), Box<dyn StdError>> {
 fn differential_many_records() -> Result<(), Box<dyn StdError>> {
     let mut source = Vec::new();
     for i in 0..200u32 {
-        source.extend_from_slice(format!("row{i},{i}\n").as_bytes());
+        writeln!(&mut source, "row{i},{i}")?;
     }
     differential_index_vs_linear(&source, FormatOptions::CSV)
 }

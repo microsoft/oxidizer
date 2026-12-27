@@ -162,7 +162,7 @@ const SHAPES: &[Shape] = &[
     Shape {
         key: "record",
         title: "`Record`",
-        blurb: "fields borrowed straight from the input, with no allocation per record",
+        blurb: "borrowed fields backed by the active input or reusable parser scratch, with no per-record allocation",
         csv_equivalent: None,
     },
     Shape {
@@ -1249,15 +1249,17 @@ fn render_mechanisms(out: &mut String, documents: &[Document], counts: &ReadInde
     }
     writeln!(
         out,
-        "**Borrowing is worth more the wider the record.** `Record` hands back fields that\n\
-         point into the input, whereas `TextRecord` validates UTF-8 and copies every field\n\
-         into owned `String` storage. Within `{wide_rec_bench}` on `SliceReader`, a `wide`\n\
-         `Record` costs {wide_rec:.0} instructions against {wide_text:.0} for a `TextRecord`;\n\
-         on `metrics` the figures are {metrics_rec:.0} and {metrics_text:.0}. (`ByteRecord`\n\
-         slice counts are measured in a separate benchmark binary and are reported as\n\
-         standalone observations rather than directly ratioed against `Record`.) Borrowing\n\
-         is available only on `SliceReader` and inside a `ByteReader` chunk, where the\n\
-         input outlives the record.\n",
+        "**Borrowing is worth more the wider the record.** `Record` hands back borrowed\n\
+         fields backed by the active input buffer or reusable parser scratch (for\n\
+         unescaped quoted fields and records spanning refills), whereas `TextRecord`\n\
+         validates UTF-8 and copies every field into owned `String` storage. Within\n\
+         `{wide_rec_bench}` on `SliceReader`, a `wide` `Record` costs {wide_rec:.0}\n\
+         instructions against {wide_text:.0} for a `TextRecord`; on `metrics` the figures\n\
+         are {metrics_rec:.0} and {metrics_text:.0}. (`ByteRecord` slice counts are\n\
+         measured in a separate benchmark binary and are reported as standalone\n\
+         observations rather than directly ratioed against `Record`.) Each `Record` stays\n\
+         valid while its `Line` is alive across `SliceReader`, `IoReader` (backed by its\n\
+         refill window), and `ByteReader`.\n",
     )
     .unwrap();
     let raw = |function: &str| {

@@ -4465,8 +4465,8 @@ fn null_aware_records_take_the_nullable_encoding_path() {
 fn dynamic_path_generators_propagate_file_creation_errors() {
     struct StaticRow;
 
-    impl coseva::encoding::CsvEncode for StaticRow {
-        fn csv_encode<V: coseva::encoding::EncodeVisitor + ?Sized>(&self, visitor: &mut V) -> Result<(), coseva::Error> {
+    impl CsvEncode for StaticRow {
+        fn csv_encode<V: EncodeVisitor + ?Sized>(&self, visitor: &mut V) -> Result<(), Error> {
             visitor.visit_field(0, "heading", b"value")
         }
 
@@ -4477,12 +4477,12 @@ fn dynamic_path_generators_propagate_file_creation_errors() {
 
     let directory = tempfile::tempdir().expect("create temporary test directory");
     let path = directory.path().join("absent").join("output.tsv");
-    let error = coseva::encode_to_path(&path, [StaticRow], FormatOptions::TSV, EmitOptions::new()).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::Io(std::io::ErrorKind::NotFound));
+    let error = encode_to_path(&path, [StaticRow], FormatOptions::TSV, EmitOptions::new()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::NotFound));
     #[cfg(feature = "serde")]
     {
-        let error = coseva::serde::serialize_to_path(&path, [7], FormatOptions::TSV, EmitOptions::new()).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Io(std::io::ErrorKind::NotFound));
+        let error = serialize_to_path(&path, [7], FormatOptions::TSV, EmitOptions::new()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::NotFound));
     }
 }
 
@@ -4492,16 +4492,14 @@ fn dynamic_path_generators_propagate_file_creation_errors() {
     ignore = "filesystem integration runs natively and under cargo careful; in-memory reader and writer tests are the manual Miri targets"
 )]
 fn segmented_path_output_boundaries_are_exact() {
-    use core::num::NonZeroUsize;
-
     #[derive(Clone, Copy)]
     struct Row {
         a: u32,
         b: &'static str,
     }
 
-    impl coseva::encoding::CsvEncode for Row {
-        fn csv_encode<V: coseva::encoding::EncodeVisitor + ?Sized>(&self, visitor: &mut V) -> Result<(), coseva::Error> {
+    impl CsvEncode for Row {
+        fn csv_encode<V: EncodeVisitor + ?Sized>(&self, visitor: &mut V) -> Result<(), Error> {
             visitor.visit_field(0, "a", self.a.to_string().as_bytes())?;
             visitor.visit_field(1, "b", self.b.as_bytes())
         }

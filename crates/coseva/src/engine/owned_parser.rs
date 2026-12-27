@@ -70,7 +70,6 @@ fn unreachable_owned_unquoted_escape() -> ! {
 
 impl Engine {
     #[cfg(target_arch = "x86_64")]
-    #[inline]
     pub(super) fn can_read_general_plain(&self) -> bool {
         !self.failed && self.plain_kernel && self.batched_plain && self.dialect.comment.is_none() && self.borrowed_quotes == 0
     }
@@ -146,7 +145,6 @@ impl Engine {
         true
     }
 
-    #[inline]
     fn owned_resume_window<'a>(&self, input: &'a [u8], record_start: usize, record_bytes: usize) -> Option<&'a [u8]> {
         let window_end = cmp::min(input.len(), record_start.saturating_add(record_bytes));
         input.get(self.location..window_end).filter(|window| !window.is_empty())
@@ -188,7 +186,6 @@ impl Engine {
     }
 
     #[cfg(target_arch = "x86_64")]
-    #[inline]
     fn try_parse_owned_quoted_kernel<F: CsvFormat, const CERTIFY_ASCII: bool>(
         &mut self,
         input: &[u8],
@@ -564,6 +561,9 @@ impl Engine {
     /// `output` and `self.location` as the general loop needs them -- either to
     /// finish a record no scalar parser is configured for, or to reproduce a
     /// malformed record's exact error from where it began.
+    ///
+    /// Kept out of line so the common unquoted owned-parser loop stays compact
+    /// and avoids register-pressure spills from interior-quote recovery.
     #[inline(never)]
     fn parse_owned_interior_prefix(&mut self, input: &[u8], output: &mut RecordStorage, record_start: usize) -> Result<bool, Error> {
         let Some(parse) = self.interior_prefix_parser else {
@@ -617,6 +617,9 @@ impl Engine {
     /// `output` and `self.location` at the bail point so the general scalar
     /// loop can finish a declined suffix (for example under custom limits or
     /// unsupported dialects) or reproduce a malformed record's exact error.
+    ///
+    /// Kept out of line so the unquoted plain-scan hot loop stays compact
+    /// and free of interior-quote recovery spills.
     #[inline(never)]
     fn resume_owned_after_interior_quote(&mut self, input: &[u8], output: &mut RecordStorage, record_start: usize) -> Result<bool, Error> {
         self.resume_owned_after_interior_quote_with_budget(input, output, record_start, self.limits.max_record_bytes)

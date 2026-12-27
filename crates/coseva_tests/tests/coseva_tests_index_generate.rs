@@ -13,9 +13,11 @@ extern crate renamed_coseva as coseva;
 use std::error::Error as StdError;
 use std::io::{self, Cursor, Write};
 
-use coseva::config::{EmitOptions, Escape, FormatOptions, Headers, Limits, ParseOptions, Quoting, ReadBom, RecordEnding, WriteBom};
+use coseva::config::{
+    EmitOptions, Escape, FormatOptions, Headers, Limits, ParseOptions, Quoting, ReadBom, RecordEnding, WriteBom, WriteHeaders,
+};
 use coseva::encoding::CsvEncode;
-use coseva::index::{CsvIndex, IndexOptions};
+use coseva::index::{CsvIndex, IndexOptions, generate, generate_path};
 use coseva::stream::adapters::SliceReader;
 use coseva::{Error, ErrorKind, encode_to_vec};
 
@@ -30,11 +32,11 @@ struct Value {
     value: String,
 }
 
-#[derive(CsvEncode, Clone)]
+#[derive(CsvEncode, Clone, Copy)]
 struct Mixed {
-    first: String,
+    first: &'static str,
     count: u32,
-    last: String,
+    last: &'static str,
 }
 
 #[derive(CsvEncode)]
@@ -66,9 +68,13 @@ impl Write for LyingWriter {
 }
 
 /// Generate a document and index in memory without rebuilding via `CsvIndex::build`.
-fn generate_in_memory<T: CsvEncode>(values: Vec<T>, options: IndexOptions, encode: EmitOptions) -> Result<(Vec<u8>, CsvIndex), Error> {
+fn generate_in_memory<T: CsvEncode>(
+    values: impl IntoIterator<Item = T>,
+    options: IndexOptions,
+    encode: EmitOptions,
+) -> Result<(Vec<u8>, CsvIndex), Error> {
     let mut document = Vec::new();
-    let reader = coseva::index::generate(&mut document, Cursor::new(Vec::new()), values, options, encode)?;
+    let reader = generate(&mut document, Cursor::new(Vec::new()), values, options, encode)?;
     let stored = reader.into_inner().into_inner();
     let index = CsvIndex::load_from(Cursor::new(stored))?;
     Ok((document, index))
@@ -79,7 +85,7 @@ fn generate_in_memory<T: CsvEncode>(values: Vec<T>, options: IndexOptions, encod
 /// Returns the generated document, the index written during generation, and
 /// the index recovered by indexing that document afterwards.
 fn generated_and_reparsed<T: CsvEncode>(
-    values: Vec<T>,
+    values: impl IntoIterator<Item = T>,
     options: IndexOptions,
     encode: EmitOptions,
 ) -> Result<(Vec<u8>, CsvIndex, CsvIndex), Box<dyn StdError>> {
@@ -123,7 +129,7 @@ fn generated_offsets_address_the_right_records() -> Result<(), Box<dyn StdError>
     let dir = tempfile::Builder::new().prefix("seek").tempdir()?;
     let csv = dir.path().join("data.csv");
     let index = dir.path().join("data.idx");
-    coseva::index::generate_path(&csv, &index, cities(20), IndexOptions::default(), EmitOptions::new())?;
+    generate_path(&csv, &index, cities(20), IndexOptions::default(), EmitOptions::new())?;
     let document = std::fs::read(&csv)?;
     let generated = CsvIndex::load(&index)?;
 
@@ -154,7 +160,7 @@ fn generating_replaces_a_link_at_the_index_path_with_a_private_file() -> Result<
     std::fs::write(&sentinel, b"must not change")?;
     symlink(&sentinel, &index)?;
 
-    coseva::index::generate_path(&csv, &index, cities(3), IndexOptions::default(), EmitOptions::new())?;
+    generate_path(&csv, &index, cities(3), IndexOptions::default(), EmitOptions::new())?;
     assert_eq!(std::fs::read(&sentinel)?, b"must not change");
     let metadata = std::fs::symlink_metadata(&index)?;
     assert!(metadata.file_type().is_file());
@@ -179,7 +185,7 @@ fn generating_rejects_equivalent_destinations_without_touching_them() -> Result<
             std::fs::write(&csv, b"must not change")?;
         }
         for index in [csv.clone(), nested.join("../data.csv")] {
-            let error = coseva::index::generate_path(&csv, &index, cities(1), IndexOptions::default(), EmitOptions::new())
+            let error = generate_path(&csv, &index, cities(1), IndexOptions::default(), EmitOptions::new())
                 .err()
                 .unwrap();
             assert_eq!(error.kind(), ErrorKind::Configuration, "{index:?}");
@@ -205,7 +211,7 @@ fn generating_rejects_hard_linked_destinations_without_touching_them() -> Result
     let index = dir.path().join("data.idx");
     std::fs::write(&csv, b"must not change")?;
     std::fs::hard_link(&csv, &index)?;
-    let error = coseva::index::generate_path(&csv, &index, cities(1), IndexOptions::default(), EmitOptions::new())
+    let error = generate_path(&csv, &index, cities(1), IndexOptions::default(), EmitOptions::new())
         .err()
         .unwrap();
     assert_eq!(error.kind(), ErrorKind::Configuration);
@@ -230,7 +236,7 @@ fn generating_rejects_symbolic_link_aliases_without_touching_them() -> Result<()
     std::fs::write(&csv, b"must not change")?;
     symlink(&csv, &index)?;
     for (source, destination) in [(&csv, &index), (&index, &csv)] {
-        let error = coseva::index::generate_path(source, destination, cities(1), IndexOptions::default(), EmitOptions::new())
+        let error = generate_path(source, destination, cities(1), IndexOptions::default(), EmitOptions::new())
             .err()
             .unwrap();
         assert_eq!(error.kind(), ErrorKind::Configuration);
@@ -258,7 +264,7 @@ fn destination_resolution_errors_preserve_existing_files() -> Result<(), Box<dyn
         dir.path().join("bad\0name"),
     ] {
         for (source, index) in [(&invalid, &existing), (&existing, &invalid)] {
-            let error = coseva::index::generate_path(source, index, cities(1), IndexOptions::default(), EmitOptions::new())
+            let error = generate_path(source, index, cities(1), IndexOptions::default(), EmitOptions::new())
                 .err()
                 .unwrap();
             assert!(matches!(error.kind(), ErrorKind::Io(_)));
@@ -282,7 +288,7 @@ fn generating_rejects_a_source_link_to_a_missing_index() -> Result<(), Box<dyn S
     let csv = dir.path().join("data.csv");
     let index = dir.path().join("data.idx");
     symlink("data.idx", &csv)?;
-    let error = coseva::index::generate_path(&csv, &index, cities(1), IndexOptions::default(), EmitOptions::new())
+    let error = generate_path(&csv, &index, cities(1), IndexOptions::default(), EmitOptions::new())
         .err()
         .unwrap();
     assert_eq!(error.kind(), ErrorKind::Configuration);
@@ -309,7 +315,7 @@ fn generation_rechecks_destinations_before_replacing_the_index() -> Result<(), B
             pop: 42,
         }
     });
-    let error = coseva::index::generate_path(&csv, &index, values, IndexOptions::default(), EmitOptions::new())
+    let error = generate_path(&csv, &index, values, IndexOptions::default(), EmitOptions::new())
         .err()
         .unwrap();
     assert_eq!(error.kind(), ErrorKind::Configuration);
@@ -330,7 +336,7 @@ fn generation_never_replaces_csv_bytes_through_new_case_aliases() -> Result<(), 
     for (source, destination) in [("data.csv", "DATA.CSV"), ("data_\u{03B1}.csv", "DATA_\u{0391}.CSV")] {
         let csv = dir.path().join(source);
         let index = dir.path().join(destination);
-        let error = coseva::index::generate_path(&csv, &index, cities(1), IndexOptions::default(), EmitOptions::new())
+        let error = generate_path(&csv, &index, cities(1), IndexOptions::default(), EmitOptions::new())
             .err()
             .unwrap();
         assert_eq!(error.kind(), ErrorKind::Configuration);
@@ -385,7 +391,7 @@ fn a_generated_index_matches_when_a_byte_order_mark_is_written() -> Result<(), B
     // would shift every offset already measured.
     let options = IndexOptions::new()
         .format(FormatOptions::CSV.write_bom(WriteBom::Emit))
-        .limits(coseva::config::Limits::DEFAULT);
+        .limits(Limits::DEFAULT);
     let (document, generated, reparsed) = generated_and_reparsed(cities(20), options, EmitOptions::new())?;
     assert!(document.starts_with(b"\xEF\xBB\xBF"));
     assert_eq!(generated, reparsed);
@@ -394,7 +400,7 @@ fn a_generated_index_matches_when_a_byte_order_mark_is_written() -> Result<(), B
 
 #[test]
 fn generation_matches_encoding_and_build_for_each_bom_policy() -> Result<(), Box<dyn StdError>> {
-    let encode = EmitOptions::new().headers(coseva::config::WriteHeaders::None);
+    let encode = EmitOptions::new().headers(WriteHeaders::None);
     for read in [ReadBom::Detect, ReadBom::Preserve, ReadBom::Reject] {
         for (write, quoting, value) in [
             (WriteBom::Emit, Quoting::Necessary, None),
@@ -407,7 +413,7 @@ fn generation_matches_encoding_and_build_for_each_bom_policy() -> Result<(), Box
             let values = value.map(|value| Value { value: value.to_owned() });
             let expected = encode_to_vec(value.map(|value| Value { value: value.to_owned() }), format, encode)?;
             let mut actual = Vec::new();
-            let generated = coseva::index::generate(&mut actual, Cursor::new(Vec::new()), values, options, encode);
+            let generated = generate(&mut actual, Cursor::new(Vec::new()), values, options, encode);
             match CsvIndex::build(&expected, options) {
                 Ok(reparsed) => {
                     let stored = generated?.into_inner();
@@ -426,11 +432,8 @@ fn generation_matches_encoding_and_build_for_each_bom_policy() -> Result<(), Box
 
 #[test]
 fn a_generated_index_matches_without_headers() -> Result<(), Box<dyn StdError>> {
-    let (_, generated, reparsed) = generated_and_reparsed(
-        cities(20),
-        IndexOptions::default(),
-        EmitOptions::new().headers(coseva::config::WriteHeaders::None),
-    )?;
+    let (_, generated, reparsed) =
+        generated_and_reparsed(cities(20), IndexOptions::default(), EmitOptions::new().headers(WriteHeaders::None))?;
     assert_eq!(generated.len(), 20);
     assert_eq!(generated, reparsed);
     Ok(())
@@ -440,7 +443,7 @@ fn a_generated_index_matches_without_headers() -> Result<(), Box<dyn StdError>> 
 fn a_generated_index_matches_for_crlf_documents() -> Result<(), Box<dyn StdError>> {
     let options = IndexOptions::new()
         .format(FormatOptions::CSV.record_ending(RecordEnding::CrLf))
-        .limits(coseva::config::Limits::DEFAULT);
+        .limits(Limits::DEFAULT);
     let (_, generated, reparsed) = generated_and_reparsed(cities(20), options, EmitOptions::new())?;
     assert_eq!(generated, reparsed);
     Ok(())
@@ -477,7 +480,7 @@ fn generation_rejects_an_invalid_format_without_touching_existing_files() {
     let dir = tempfile::Builder::new().prefix("badfmt").tempdir().expect("temp directory");
     let source = dir.path().join("data.csv");
     std::fs::write(&source, b"existing,record\n").expect("existing CSV");
-    let error = coseva::index::generate_path(
+    let error = generate_path(
         &source,
         dir.path().join("data.idx"),
         cities(1),
@@ -492,14 +495,14 @@ fn generation_rejects_an_invalid_format_without_touching_existing_files() {
 #[test]
 fn generation_enforces_the_stored_parser_limits() {
     let options = IndexOptions::new().format(FormatOptions::CSV).limits(Limits::new(4, 2, 1));
-    let error = coseva::index::generate(
+    let error = generate(
         Cursor::new(Vec::<u8>::new()),
         Cursor::new(Vec::<u8>::new()),
         [Value {
             value: "oversized".to_owned(),
         }],
         options,
-        EmitOptions::new().headers(coseva::config::WriteHeaders::None),
+        EmitOptions::new().headers(WriteHeaders::None),
     )
     .expect_err("generated records must obey the index parser limits");
     assert!(matches!(
@@ -510,15 +513,14 @@ fn generation_enforces_the_stored_parser_limits() {
 
 #[test]
 fn generation_rejects_a_record_with_too_many_fields() {
-    // The fallback validator uses `FieldCount::MatchFirst` to keep the
-    // whole-record shortcut off, so the general parser checks the configured
-    // limits for each record. This case checks `Limits::max_fields`.
+    // Generation rejects a CSV record whose field count exceeds the configured
+    // `Limits::max_fields`.
     let options = IndexOptions::new().format(FormatOptions::CSV).limits(Limits::new(
         Limits::DEFAULT.max_record_bytes,
         Limits::DEFAULT.max_field_bytes,
         2,
     ));
-    let error = coseva::index::generate(
+    let error = generate(
         Cursor::new(Vec::<u8>::new()),
         Cursor::new(Vec::<u8>::new()),
         [Triple {
@@ -527,7 +529,7 @@ fn generation_rejects_a_record_with_too_many_fields() {
             c: "z".to_owned(),
         }],
         options,
-        EmitOptions::new().headers(coseva::config::WriteHeaders::None),
+        EmitOptions::new().headers(WriteHeaders::None),
     )
     .expect_err("a three-field record exceeds a two-field limit");
     assert_eq!(error.kind(), ErrorKind::TooManyFields { limit: 2 });
@@ -539,7 +541,7 @@ fn generation_rejects_an_oversized_field_after_earlier_records_reused_the_valida
     // check must still fire on a later record even after several short ones
     // already validated successfully on the same parser instance.
     let options = IndexOptions::new().format(FormatOptions::CSV).limits(Limits::new(1024, 8, 16));
-    let error = coseva::index::generate(
+    let error = generate(
         Cursor::new(Vec::<u8>::new()),
         Cursor::new(Vec::<u8>::new()),
         [
@@ -550,7 +552,7 @@ fn generation_rejects_an_oversized_field_after_earlier_records_reused_the_valida
             },
         ],
         options,
-        EmitOptions::new().headers(coseva::config::WriteHeaders::None),
+        EmitOptions::new().headers(WriteHeaders::None),
     )
     .expect_err("a field exceeding the byte limit must still be rejected after reuse");
     assert_eq!(error.kind(), ErrorKind::FieldTooLarge { limit: 8 });
@@ -565,7 +567,7 @@ fn generation_rejects_raw_quoting_ambiguity_after_several_valid_records() {
     let options = IndexOptions::new()
         .format(FormatOptions::CSV.quoting(Quoting::Raw))
         .limits(Limits::DEFAULT);
-    let error = coseva::index::generate(
+    let error = generate(
         Cursor::new(Vec::<u8>::new()),
         Cursor::new(Vec::<u8>::new()),
         [
@@ -576,7 +578,7 @@ fn generation_rejects_raw_quoting_ambiguity_after_several_valid_records() {
             Value { value: "a\nb".to_owned() },
         ],
         options,
-        EmitOptions::new().headers(coseva::config::WriteHeaders::None),
+        EmitOptions::new().headers(WriteHeaders::None),
     )
     .expect_err("an ambiguous record must be rejected even after prior successful reuse");
     assert_eq!(error.kind(), ErrorKind::Encode);
@@ -663,15 +665,15 @@ const AWKWARD_VALUES: [&str; 20] = [
 fn awkward_rows() -> Vec<Mixed> {
     let mut rows = Vec::new();
     let mut count = 0;
-    for (first_index, first) in AWKWARD_VALUES.iter().enumerate() {
-        for (second_index, second) in AWKWARD_VALUES.iter().enumerate() {
+    for (first_index, &first) in AWKWARD_VALUES.iter().enumerate() {
+        for (second_index, &second) in AWKWARD_VALUES.iter().enumerate() {
             if cfg!(miri) && second_index != (first_index + 1) % AWKWARD_VALUES.len() {
                 continue;
             }
             rows.push(Mixed {
-                first: first.to_string(),
+                first,
                 count,
-                last: second.to_string(),
+                last: second,
             });
             count += 1;
         }
@@ -734,8 +736,9 @@ fn generated_limit_checks_match_reparsing_in_every_scanner_mode() {
     // boundary is crossed in both directions, and require generation to fail
     // exactly when reparsing the complete document fails.
     for (tag, format) in SCANNER_MODES {
+        let rows = awkward_rows();
         let (document, full) = generate_in_memory(
-            awkward_rows(),
+            rows.iter().copied(),
             IndexOptions::new().format(format).limits(Limits::DEFAULT),
             EmitOptions::new(),
         )
@@ -755,7 +758,7 @@ fn generated_limit_checks_match_reparsing_in_every_scanner_mode() {
         }
         for limits in limits {
             let options = IndexOptions::new().format(format).limits(limits);
-            let generated = generate_in_memory(awkward_rows(), options, EmitOptions::new());
+            let generated = generate_in_memory(rows.iter().copied(), options, EmitOptions::new());
             let reparsed = CsvIndex::build(&document, options);
             match (generated, reparsed) {
                 (Ok((generated_document, generated)), Ok(reparsed)) => {
@@ -780,12 +783,12 @@ fn generation_rejects_one_value_that_parses_as_multiple_records() {
     let options = IndexOptions::new()
         .format(FormatOptions::CSV.quoting(Quoting::Raw))
         .limits(Limits::DEFAULT);
-    let error = coseva::index::generate(
+    let error = generate(
         Cursor::new(Vec::<u8>::new()),
         Cursor::new(Vec::<u8>::new()),
         [Value { value: "a\nb".to_owned() }],
         options,
-        EmitOptions::new().headers(coseva::config::WriteHeaders::None),
+        EmitOptions::new().headers(WriteHeaders::None),
     )
     .expect_err("one encoded value cannot create two parser-visible records");
     assert_eq!(error.kind(), ErrorKind::Encode);
@@ -796,14 +799,14 @@ fn generation_rejects_one_value_that_parses_only_as_a_comment() {
     let options = IndexOptions::new()
         .format(FormatOptions::CSV.comment(Some(b'#')).quoting(Quoting::Raw))
         .limits(Limits::DEFAULT);
-    let error = coseva::index::generate(
+    let error = generate(
         Cursor::new(Vec::<u8>::new()),
         Cursor::new(Vec::<u8>::new()),
         [Value {
             value: "#hidden".to_owned(),
         }],
         options,
-        EmitOptions::new().headers(coseva::config::WriteHeaders::None),
+        EmitOptions::new().headers(WriteHeaders::None),
     )
     .expect_err("one encoded value cannot disappear from the parser-visible index");
     assert_eq!(error.kind(), ErrorKind::Encode);
@@ -811,7 +814,7 @@ fn generation_rejects_one_value_that_parses_only_as_a_comment() {
 
 #[test]
 fn generation_rejects_a_writer_that_reports_too_many_bytes() {
-    let error = coseva::index::generate(
+    let error = generate(
         LyingWriter,
         Cursor::new(Vec::<u8>::new()),
         cities(1),
@@ -852,7 +855,7 @@ impl io::Seek for RefusingWriter {
 fn generation_rejects_a_non_empty_index_before_writing_the_document() {
     let mut output = Vec::new();
     let mut index = Cursor::new(vec![0xAA; 4096]);
-    let error = coseva::index::generate(&mut output, &mut index, cities(3), IndexOptions::default(), EmitOptions::new())
+    let error = generate(&mut output, &mut index, cities(3), IndexOptions::default(), EmitOptions::new())
         .expect_err("stale index bytes must be rejected");
     assert_eq!(error.kind(), ErrorKind::Configuration);
     assert!(error.to_string().contains("index destination must be empty"), "{error}");
@@ -868,12 +871,12 @@ fn generation_rejects_a_non_empty_index_before_writing_the_document() {
 /// at the close.
 #[test]
 fn generation_reports_an_index_sink_that_fails_on_a_data_record() {
-    let error = coseva::index::generate(
+    let error = generate(
         Cursor::new(Vec::<u8>::new()),
         RefusingWriter::default(),
         cities(2_000),
         IndexOptions::default(),
-        EmitOptions::new().headers(coseva::config::WriteHeaders::None),
+        EmitOptions::new().headers(WriteHeaders::None),
     )
     .expect_err("the index sink refuses every write");
     assert_eq!(error.kind(), ErrorKind::Io(io::ErrorKind::PermissionDenied));

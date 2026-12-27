@@ -79,7 +79,10 @@ fn random_access(index: &CsvIndex, path: &Path) -> Result<(), AppError> {
     println!("== random access ==");
     for record_number in [1_usize, 251, 1000] {
         // `parser_at_path` opens the file and positions it, so the parser
-        // starts at the record you asked for rather than at the top.
+        // starts at the record you asked for rather than at the top. It checks
+        // index integrity and file length rather than full content identity;
+        // when the source may be modified in place, call `validate_reader` and
+        // `parser_at_reader` on the same open handle (see `staleness` below).
         let mut parser = index
             .parser_at_path(path, record_number)
             .context(format!("seeking to record {record_number} in {}", path.display()))?;
@@ -164,6 +167,9 @@ fn from_disk(index_path: &Path, path: &Path) -> Result<(), AppError> {
         reader.record_offset(500).context("reading offset of record 500")?
     );
 
+    // As with `CsvIndex::parser_at_path`, this verifies index integrity and
+    // file length only; use `validate_reader` and `parser_at_reader` on a
+    // single open handle when full source identity must be checked.
     let mut parser = reader
         .parser_at_path(path, 500)
         .context(format!("seeking to record 500 in {}", path.display()))?;

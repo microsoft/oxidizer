@@ -54,7 +54,7 @@ shape, so compare down a column and not across a row. A `wide` record has 128
 columns and a `metrics` record has five, and no ratio between those two means
 anything.
 
-### `Record`: fields borrowed straight from the input, with no allocation per record
+### `Record`: borrowed fields backed by the active input or reusable parser scratch, with no per-record allocation
 
 | Front end | Benchmark | `metrics` | `wide` | `quoted` | `prose` | `spreadsheet` |
 |---|---|---:|---:|---:|---:|---:|
@@ -159,15 +159,17 @@ in between. That is a structural difference rather than a faster loop. The
 deserialized rows save more against `csv` than either record row does on 4 of
 the 5 documents: `metrics`, `wide`, `quoted`, `spreadsheet`.
 
-**Borrowing is worth more the wider the record.** `Record` hands back fields that
-point into the input, whereas `TextRecord` validates UTF-8 and copies every field
-into owned `String` storage. Within `coseva_matrix` on `SliceReader`, a `wide`
-`Record` costs 2563 instructions against 2705 for a `TextRecord`;
-on `metrics` the figures are 270 and 411. (`ByteRecord`
-slice counts are measured in a separate benchmark binary and are reported as
-standalone observations rather than directly ratioed against `Record`.) Borrowing
-is available only on `SliceReader` and inside a `ByteReader` chunk, where the
-input outlives the record.
+**Borrowing is worth more the wider the record.** `Record` hands back borrowed
+fields backed by the active input buffer or reusable parser scratch (for
+unescaped quoted fields and records spanning refills), whereas `TextRecord`
+validates UTF-8 and copies every field into owned `String` storage. Within
+`coseva_matrix` on `SliceReader`, a `wide` `Record` costs 2563
+instructions against 2705 for a `TextRecord`; on `metrics` the figures
+are 270 and 411. (`ByteRecord` slice counts are
+measured in a separate benchmark binary and are reported as standalone
+observations rather than directly ratioed against `Record`.) Each `Record` stays
+valid while its `Line` is alive across `SliceReader`, `IoReader` (backed by its
+refill window), and `ByteReader`.
 
 `IoReader` and `ByteReader` run the same parse; they differ in how input
 reaches it. The copy into the `IoReader` read buffer costs about 0.1

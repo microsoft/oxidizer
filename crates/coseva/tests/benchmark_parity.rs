@@ -40,15 +40,16 @@
 //! - **Checksums.** Every side of a pair must return a bit-identical value, and
 //!   that value is additionally checked against `fixture`'s own formula, so a
 //!   bug shared by both sides still fails.
-//! - **Unescaping.** The `quoted` suite's three corpora carry the same fields
-//!   written three ways, so a correct parser returns one checksum for all
-//!   three. A case that skipped unescaping would return a larger one.
+//! - **Unescaping.** The `quoted` suite's corpora write fields with different
+//!   quoting and escape patterns that all decode to the same per-record byte
+//!   length (escaped fields differ in content while retaining their lengths),
+//!   so a correct parser returns one byte-length checksum and record count for
+//!   each shape. A case that skipped unescaping would return a larger total.
 //! - **Shortcut equivalence.** Predicate pushdown must find exactly the records
 //!   the same scan finds by hand, which is what `filter`'s `manual` row claims.
 
 #![expect(clippy::expect_used, reason = "an invalid benchmark fixture must fail loudly")]
 
-use core::num::NonZeroUsize;
 use std::io::Cursor;
 
 use coseva::config::{Headers, ParseOptions};
@@ -57,9 +58,17 @@ use coseva::stream::adapters::{IoReader, SliceReader};
 use coseva::stream::{ByteReader, ReaderItems};
 use coseva::{ByteRecord, Column, Predicate, TextRecord};
 
+#[path = "../benches/filter_corpus.rs"]
+#[expect(dead_code, reason = "the filter corpus serves benchmark targets")]
+mod filter_corpus;
+
 #[path = "../benches/fixture.rs"]
 #[expect(dead_code, reason = "the fixture serves several benchmark targets")]
 mod fixture;
+
+#[path = "../benches/quoted_corpus.rs"]
+#[expect(dead_code, reason = "the quoted corpus serves benchmark targets")]
+mod quoted_corpus;
 
 use fixture::{BUFFER, FIELD_BYTES, FIELDS, ROW_LEN, ROWS_1, ROWS_10, ROWS_100, ROWS_1000};
 
@@ -217,58 +226,104 @@ fn record_shape_sides_agree() {
     }
 }
 
-/// The three rows `benches/quoted.rs` measures, written to decode identically.
-const PLAIN_ROW: &[u8] = b"Boston,Massachusetts,4500000,42.3601,-71.0589,true\n";
-const QUOTED_ROW: &[u8] = b"\"Boston\",\"Massachusetts\",4500000,42.3601,-71.0589,true\n";
-const ESCAPED_ROW: &[u8] = b"\"Bo\"\"ton\",\"Ma\"\"sachusetts\",4500000,42.3601,-71.0589,true\n";
-
-fn repeat(row: &[u8], rows: usize) -> Vec<u8> {
-    row.repeat(rows)
-}
-
-/// Quoting changes the bytes on the wire but not the fields they decode to.
+/// Quoting changes the bytes on the wire while preserving decoded field lengths
+/// and record counts across all six `benches/quoted.rs` workloads.
 ///
-/// `benches/quoted.rs` publishes the cost of quoting as the difference between
-/// three rows of one table, which is only a cost of *quoting* if all three
-/// decode to the same thing. They are built to: `"Boston"` and `"Bo""ton"` are
-/// both six characters once unescaped, as is `Boston`. A regression that
-/// returned the raw bytes, or that stopped collapsing a doubled quote, would
-/// make the quoted rows look cheap and would fail here.
+/// Escaped fields differ in content while retaining their lengths: `"Bo""ton"`
+/// unescapes to `Bo"ton` (6 bytes, matching `Boston`), and `"Ma""sachusetts"`
+/// unescapes to `Ma"sachusetts` (13 bytes, matching `Massachusetts`). A
+/// regression that returned raw bytes or stopped collapsing doubled quotes
+/// would inflate the byte total and fail here.
 #[test]
 #[cfg_attr(
     miri,
     ignore = "benchmark corpus breadth runs natively and under cargo careful; miri_unsafe retains compact parser cases"
 )]
-fn quoted_corpora_decode_identically() {
-    for rows in [1, 10, 100, 1000] {
-        let expected = Walked {
-            bytes: rows as u64 * FIELD_BYTES,
-            records: rows as u64,
-        };
-        for (name, row) in [("plain", PLAIN_ROW), ("quoted", QUOTED_ROW), ("escaped", ESCAPED_ROW)] {
-            let input = repeat(row, rows);
-            assert_eq!(slice_side(&input), expected, "{name} slice, {rows} rows");
-            assert_eq!(io_side(&input), expected, "{name} io, {rows} rows");
-            assert_eq!(push_side(&input), expected, "{name} push, {rows} rows");
-            assert_eq!(csv_side(&input), expected, "{name} csv, {rows} rows");
+fn quoted_corpora_match_decoded_byte_totals_and_counts() {
+    type CorpusCase<'a> = (&'a str, [(&'a [u8], u64); 4]);
+
+    let four_front_end_cases: [CorpusCase<'_>; 4] = [
+        (
+            "plain",
+            [
+                (&quoted_corpus::PLAIN_1, 1),
+                (&quoted_corpus::PLAIN_10, 10),
+                (&quoted_corpus::PLAIN_100, 100),
+                (&quoted_corpus::PLAIN_1000, 1000),
+            ],
+        ),
+        (
+            "quoted",
+            [
+                (&quoted_corpus::QUOTED_1, 1),
+                (&quoted_corpus::QUOTED_10, 10),
+                (&quoted_corpus::QUOTED_100, 100),
+                (&quoted_corpus::QUOTED_1000, 1000),
+            ],
+        ),
+        (
+            "interior",
+            [
+                (&quoted_corpus::INTERIOR_1, 1),
+                (&quoted_corpus::INTERIOR_10, 10),
+                (&quoted_corpus::INTERIOR_100, 100),
+                (&quoted_corpus::INTERIOR_1000, 1000),
+            ],
+        ),
+        (
+            "escaped",
+            [
+                (&quoted_corpus::ESCAPED_1, 1),
+                (&quoted_corpus::ESCAPED_10, 10),
+                (&quoted_corpus::ESCAPED_100, 100),
+                (&quoted_corpus::ESCAPED_1000, 1000),
+            ],
+        ),
+    ];
+
+    for (name, sizes) in four_front_end_cases {
+        for (input, rows) in sizes {
+            let expected = Walked {
+                bytes: rows * FIELD_BYTES,
+                records: rows,
+            };
+            assert_eq!(slice_side(input), expected, "{name} slice, {rows} rows");
+            assert_eq!(io_side(input), expected, "{name} io, {rows} rows");
+            assert_eq!(push_side(input), expected, "{name} push, {rows} rows");
+            assert_eq!(csv_side(input), expected, "{name} csv, {rows} rows");
         }
     }
-}
 
-const HIT: &[u8] = b"Boston";
-const MISS: &[u8] = b"Austin";
-const TAIL: &[u8] = b",Massachusetts,4500000,42.3601,-71.0589,true\n";
-const NEEDLE: &[u8] = b"osto";
-const FILTER_ROWS: usize = 1000;
+    let slice_only_cases: [CorpusCase<'_>; 2] = [
+        (
+            "dense",
+            [
+                (&quoted_corpus::DENSE_1, 1),
+                (&quoted_corpus::DENSE_10, 10),
+                (&quoted_corpus::DENSE_100, 100),
+                (&quoted_corpus::DENSE_1000, 1000),
+            ],
+        ),
+        (
+            "mixed",
+            [
+                (&quoted_corpus::MIXED_4, 4),
+                (&quoted_corpus::MIXED_40, 40),
+                (&quoted_corpus::MIXED_100, 100),
+                (&quoted_corpus::MIXED_1000, 1000),
+            ],
+        ),
+    ];
 
-/// `benches/filter.rs`'s corpus: every `stride`-th record matches.
-fn filter_corpus(stride: NonZeroUsize) -> Vec<u8> {
-    let mut out = Vec::new();
-    for record in 0..FILTER_ROWS {
-        out.extend_from_slice(if record % stride.get() == 0 { HIT } else { MISS });
-        out.extend_from_slice(TAIL);
+    for (name, sizes) in slice_only_cases {
+        for (input, rows) in sizes {
+            let expected = Walked {
+                bytes: rows * FIELD_BYTES,
+                records: rows,
+            };
+            assert_eq!(slice_side(input), expected, "{name} slice, {rows} rows");
+        }
     }
-    out
 }
 
 /// Count matches through predicate pushdown.
@@ -281,14 +336,14 @@ fn filtered(input: &[u8], predicate: &Predicate) -> u64 {
     found
 }
 
-/// Count the same matches by reading every record and testing column 0.
-fn filtered_manually(input: &[u8], test: impl Fn(&[u8]) -> bool) -> u64 {
+/// Count the same matches by reading every record and testing `column`.
+fn filtered_manually(input: &[u8], column: usize, test: impl Fn(&[u8]) -> bool) -> u64 {
     let mut parser = SliceReader::<Csv>::new(input, options()).expect("parser");
     let mut record = ByteRecord::with_capacity(FIELDS, ROW_LEN);
     let mut found = 0;
     while let Some(mut line) = parser.next_line().expect("parse") {
         line.read_byte_record_into(&mut record).expect("record");
-        if record.get(0).is_some_and(&test) {
+        if record.get(column).is_some_and(&test) {
             found += 1;
         }
     }
@@ -300,46 +355,36 @@ fn filtered_manually(input: &[u8], test: impl Fn(&[u8]) -> bool) -> u64 {
 /// `benches/filter.rs` publishes `filtered` against `manual` and says plainly
 /// that `manual` is the row that matters, because it is the same crate over the
 /// same bytes with only the filter changing. That comparison means nothing
-/// unless both rows find the same records, which is what this asserts — at
-/// every selectivity the suite measures, since a shortcut that is correct when
-/// everything matches can still be wrong when almost nothing does.
+/// unless both rows find the same records across both early and late columns at
+/// every selectivity the suite measures.
 #[test]
 #[cfg_attr(
     miri,
     ignore = "benchmark corpus breadth runs natively and under cargo careful; miri_unsafe retains compact parser cases"
 )]
 fn pushdown_matches_a_manual_scan() {
-    for (stride, expected) in [(1, 1000), (100, 10), (1000, 1)] {
-        let input = filter_corpus(NonZeroUsize::new(stride).expect("nonzero stride"));
+    let cases: [(&[u8], usize, u64); 3] = [
+        (&filter_corpus::ALL, 1, 1000),
+        (&filter_corpus::HUNDREDTH, 100, 10),
+        (&filter_corpus::THOUSANDTH, 1000, 1),
+    ];
 
-        let equals = filtered(&input, &Predicate::equals(0, HIT));
-        let equals_manual = filtered_manually(&input, |field| field == HIT);
-        assert_eq!(equals, expected, "equals pushdown, stride {stride}");
-        assert_eq!(equals_manual, expected, "equals manual, stride {stride}");
+    for (input, stride, expected) in cases {
+        for (label, column, hit, needle) in [
+            ("early", 0, filter_corpus::EARLY_HIT, filter_corpus::EARLY_NEEDLE),
+            ("late", 5, filter_corpus::LATE_HIT, filter_corpus::LATE_NEEDLE),
+        ] {
+            let equals = filtered(input, &Predicate::equals(column, hit));
+            let equals_manual = filtered_manually(input, column, |field| field == hit);
+            assert_eq!(equals, expected, "{label} equals pushdown, stride {stride}");
+            assert_eq!(equals_manual, expected, "{label} equals manual, stride {stride}");
 
-        let contains = filtered(&input, &Predicate::contains(0, NEEDLE));
-        let contains_manual = filtered_manually(&input, |field| field.windows(NEEDLE.len()).any(|w| w == NEEDLE));
-        assert_eq!(contains, expected, "contains pushdown, stride {stride}");
-        assert_eq!(contains_manual, expected, "contains manual, stride {stride}");
+            let contains = filtered(input, &Predicate::contains(column, needle));
+            let contains_manual = filtered_manually(input, column, |field| field.windows(needle.len()).any(|w| w == needle));
+            assert_eq!(contains, expected, "{label} contains pushdown, stride {stride}");
+            assert_eq!(contains_manual, expected, "{label} contains manual, stride {stride}");
+        }
     }
-}
-
-/// The needle really is present in one city and absent from the other.
-///
-/// `filter`'s `contains` table only measures what it says if `MISS` fails the
-/// search, and it fails it late — `Austin` shares no prefix with `osto`, so the
-/// scan runs to the end of the field. If a future edit made `MISS` match, every
-/// selectivity in that table would silently become 100%.
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "benchmark corpus breadth runs natively and under cargo careful; miri_unsafe retains compact parser cases"
-)]
-fn filter_fixture_preconditions_hold() {
-    assert_eq!(HIT.len(), MISS.len(), "corpora must be the same size");
-    assert!(HIT.windows(NEEDLE.len()).any(|w| w == NEEDLE));
-    assert!(!MISS.windows(NEEDLE.len()).any(|w| w == NEEDLE));
-    assert_ne!(HIT, MISS);
 }
 
 /// A `Column::Name` predicate resolves to the same column an index does.
@@ -354,7 +399,7 @@ fn filter_fixture_preconditions_hold() {
 )]
 fn named_and_indexed_predicates_agree() {
     let mut input = Vec::from(&b"city,state,population,latitude,longitude,active\n"[..]);
-    input.extend_from_slice(&filter_corpus(NonZeroUsize::new(100).expect("nonzero stride")));
+    input.extend_from_slice(&filter_corpus::HUNDREDTH);
 
     let headed = || ParseOptions::new().headers(Headers::FirstRecord).buffer_capacity(BUFFER);
 
@@ -367,8 +412,8 @@ fn named_and_indexed_predicates_agree() {
         found
     };
 
-    let by_index = count(Predicate::equals(0, HIT));
-    let by_name = count(Predicate::equals(Column::from("city"), HIT));
+    let by_index = count(Predicate::equals(0, filter_corpus::EARLY_HIT));
+    let by_name = count(Predicate::equals(Column::from("city"), filter_corpus::EARLY_HIT));
     assert_eq!(by_index, 10, "the corpus matches every hundredth record");
     assert_eq!(by_name, by_index, "named and indexed must agree");
 }
