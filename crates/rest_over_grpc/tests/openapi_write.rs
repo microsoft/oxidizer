@@ -5,54 +5,12 @@
 
 #![allow(clippy::unwrap_used, reason = "test fixtures must fail immediately")]
 
-use std::collections::BTreeMap;
 use std::fs::read_to_string;
 
-use protox::file::{File, FileResolver, GoogleFileResolver};
-use protox::{Compiler, Error};
 use rest_over_grpc::build::{DescriptorOptions, Generator, OpenApiInfo, ServiceDefinition};
 
-struct InMemoryResolver {
-    files: BTreeMap<String, String>,
-    well_known: GoogleFileResolver,
-}
-
-impl InMemoryResolver {
-    fn new(files: &[(&str, &str)]) -> Self {
-        let mut all_files = BTreeMap::new();
-        all_files.insert(
-            "google/api/annotations.proto".to_owned(),
-            include_str!("proto/google/api/annotations.proto").to_owned(),
-        );
-        all_files.insert(
-            "google/api/http.proto".to_owned(),
-            include_str!("proto/google/api/http.proto").to_owned(),
-        );
-        all_files.extend(files.iter().map(|(name, source)| ((*name).to_owned(), (*source).to_owned())));
-
-        Self {
-            files: all_files,
-            well_known: GoogleFileResolver::new(),
-        }
-    }
-}
-
-impl FileResolver for InMemoryResolver {
-    fn open_file(&self, name: &str) -> Result<File, Error> {
-        if let Some(source) = self.files.get(name) {
-            return File::from_source(name, source);
-        }
-
-        self.well_known.open_file(name)
-    }
-}
-
 fn compile(source: &str) -> Vec<u8> {
-    let mut compiler = Compiler::with_file_resolver(InMemoryResolver::new(&[("test.proto", source)]));
-    compiler.include_imports(true);
-    compiler.include_source_info(true);
-    compiler.open_file("test.proto").unwrap();
-    compiler.encode_file_descriptor_set()
+    rest_over_grpc_fixtures::compile_files(&[("test.proto", source)], true)
 }
 
 #[test]

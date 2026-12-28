@@ -10,56 +10,13 @@
     reason = "scratch-directory fixture assertions run only in tests"
 )]
 
-use std::collections::BTreeMap;
-
 use http_path_template::{Grammar, PathTemplate};
-use protox::file::{File, FileResolver, GoogleFileResolver};
-use protox::{Compiler, Error};
 use rest_over_grpc::build::{DescriptorOptions, Generator, HttpRule, OpenApiInfo, ServiceDefinition};
 use routerama::HttpMethod;
 
-struct InMemoryResolver {
-    files: BTreeMap<String, String>,
-    well_known: GoogleFileResolver,
-}
-
-impl InMemoryResolver {
-    fn new(files: &[(&str, &str)]) -> Self {
-        let mut all_files = BTreeMap::new();
-        all_files.insert(
-            "google/api/annotations.proto".to_owned(),
-            include_str!("proto/google/api/annotations.proto").to_owned(),
-        );
-        all_files.insert(
-            "google/api/http.proto".to_owned(),
-            include_str!("proto/google/api/http.proto").to_owned(),
-        );
-        all_files.extend(files.iter().map(|(name, source)| ((*name).to_owned(), (*source).to_owned())));
-
-        Self {
-            files: all_files,
-            well_known: GoogleFileResolver::new(),
-        }
-    }
-}
-
-impl FileResolver for InMemoryResolver {
-    fn open_file(&self, name: &str) -> Result<File, Error> {
-        if let Some(source) = self.files.get(name) {
-            return File::from_source(name, source);
-        }
-
-        self.well_known.open_file(name)
-    }
-}
-
 /// Compiles an inline proto with its imports entirely in memory.
 fn descriptor_set(source: &str) -> Vec<u8> {
-    let mut compiler = Compiler::with_file_resolver(InMemoryResolver::new(&[("api.proto", source)]));
-    compiler.include_imports(true);
-    compiler.include_source_info(true);
-    compiler.open_file("api.proto").expect("proto compiles");
-    compiler.encode_file_descriptor_set()
+    rest_over_grpc_fixtures::compile_files(&[("api.proto", source)], true)
 }
 
 const PROTO: &str = r#"

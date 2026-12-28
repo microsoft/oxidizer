@@ -380,18 +380,6 @@ mod descriptor {
     }
 
     #[test]
-||||||| parent of bee3e1e (test: address PR #1166 review feedback across fixtures, filesystem, and host-dependency tests)
-    fn compile_fds_writes_generated_code() {
-        let descriptor = descriptor_set(PROTO);
-        let out = tempfile::tempdir().unwrap();
-        assert!(!out.path().join("api.rest.rs").exists());
-
-        compile_fds(&descriptor, out.path()).expect("compiles and writes");
-        let written = std::fs::read_to_string(out.path().join("api.rest.rs")).expect("output file exists");
-        assert!(written.contains("trait ThingService"));
-    }
-
-    #[test]
     fn compile_fds_reports_a_write_error() {
         let descriptor = descriptor_set(PROTO);
         let dir = tempfile::tempdir().unwrap();

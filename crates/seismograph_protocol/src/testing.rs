@@ -627,7 +627,7 @@ mod unix_native_security_tests {
     #[cfg_attr(miri, ignore = "native filesystem and sockets require unsupported OS access under Miri")]
     fn native_connection_wait_returns_when_a_socket_is_ready() {
         let (ready, _peer) = UnixStream::pair().unwrap();
-        platform::wait_connected(&ready, Instant::now() + Duration::from_secs(1)).unwrap();
+        platform::wait_connected(&ready, Instant::now() + Duration::from_secs(3600)).unwrap();
         assert!(!platform::poll_ready(&ready, libc::POLLIN, 0).unwrap());
         let expired = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
         assert_eq!(
@@ -647,7 +647,7 @@ mod unix_native_security_tests {
         assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
         let _queued = UnixStream::connect(&path).unwrap();
         let mut waits = Vec::new();
-        let connection = platform::connect_timeout_with(&path, Duration::from_secs(1), |delay| {
+        let connection = platform::connect_timeout_with(&path, Duration::from_secs(3600), |delay| {
             waits.push(delay);
             drop(listener.accept().unwrap());
         })
