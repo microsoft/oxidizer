@@ -3,7 +3,10 @@
 
 use alloc::borrow::Cow;
 use alloc::sync::Arc;
+use core::borrow::Borrow;
+use core::cmp::Ordering;
 use core::fmt;
+use core::hash::{Hash, Hasher};
 
 use smallvec::SmallVec;
 
@@ -54,6 +57,11 @@ pub trait RouteTable {
 /// The template of a route, such as `/books/{book}`.
 ///
 /// A clone does not copy the text, so a caller can keep the template of a match.
+/// Equality, ordering, and hashing compare the template text returned by
+/// [`as_str`](Self::as_str), so [`Static`](Self::Static) and
+/// [`Shared`](Self::Shared) values with the same text are interchangeable keys.
+/// Because `RouteTemplate` implements [`Borrow<str>`], maps keyed by
+/// `RouteTemplate` can also be queried with `&str`.
 #[derive(Clone, Debug)]
 pub enum RouteTemplate {
     /// The template of a route that [`#[resolver]`](macro@crate::resolver) generates.
@@ -70,6 +78,40 @@ impl RouteTemplate {
             Self::Static(text) => text,
             Self::Shared(text) => text,
         }
+    }
+}
+
+impl PartialEq for RouteTemplate {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for RouteTemplate {}
+
+impl PartialOrd for RouteTemplate {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RouteTemplate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl Hash for RouteTemplate {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl Borrow<str> for RouteTemplate {
+    #[inline]
+    fn borrow(&self) -> &str {
+        self.as_str()
     }
 }
 

@@ -164,7 +164,7 @@ anvil-mutants-diff: anvil-mutants-diff-validate-prereqs anvil-impact && _anvil-m
 [private]
 _anvil-mutants-diff-run \
     skip_prefix=(if anvil_impact_mode == "off" { "" } else if trim(read(anvil_impact_input_dir + "/affected.packages")) == "" { "# " } else { "" }):
-    {{ skip_prefix }}git diff --src-prefix=a/ --dst-prefix=b/ {{ anvil_mutants_diff_base_arg }} --output={{ anvil_mutants_diff_file_arg }} -- . ":(exclude)scripts/publish-gh-release.rs"
+    {{ skip_prefix }}git diff --src-prefix=a/ --dst-prefix=b/ {{ anvil_mutants_diff_base_arg }} --output={{ anvil_mutants_diff_file_arg }} -- . ":(exclude)scripts/publish-gh-release.rs" ":(exclude)crates/*/scripts/*.rs"
     {{ skip_prefix }}cargo {{ anvil_stable_toolchain_arg }} gamma run --workspace --in-diff {{ anvil_mutants_diff_file_arg }} --min-score 100 --max-flaky 0 --update-hints {{ if env("GITHUB_ACTIONS", "") == "true" { "--artifact-dir target/cargo-gamma" } else { "" } }}
     {{ skip_prefix }}rm {{ anvil_mutants_diff_file_arg }}
 

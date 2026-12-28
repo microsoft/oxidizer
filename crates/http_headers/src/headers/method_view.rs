@@ -56,7 +56,7 @@ impl<'a> MethodView<'a> {
         if validate::token(method.as_bytes()) {
             Ok(Self(method.as_bytes()))
         } else {
-            Err(InvalidMethod)
+            Err(InvalidMethod::new())
         }
     }
 

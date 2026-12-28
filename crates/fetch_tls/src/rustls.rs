@@ -12,7 +12,7 @@ use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::CryptoProvider;
 
 use crate::alpn::map_to_alpn;
-use crate::backend::BackendError;
+use crate::backend::{BackendError, MissingRustlsCryptoProvider, MissingRustlsServerVerifier};
 use crate::options::{SharedOptions, TlsOptions, TlsOptionsBuilder, TlsOptionsKind};
 
 /// Configuration for the rustls backend.
@@ -32,29 +32,24 @@ impl RustlsOptions {
         }
     }
 
-    /// Builds a [`rustls::ClientConfig`] from this configuration.
+    /// Builds a rustls [`ClientConfig`](https://docs.rs/rustls/latest/rustls/client/struct.ClientConfig.html).
     pub(crate) fn build(self, backend_defaults: &crate::TlsBackendBuilder, shared: &SharedOptions) -> Result<ClientConfig, BackendError> {
         let rustls_defaults = backend_defaults.rustls.as_ref();
         let crypto_provider = self
             .crypto_provider
             .or_else(|| rustls_defaults.map(|d| Arc::clone(&d.crypto_provider)))
-            .ok_or_else(|| {
-                BackendError::caused_by(
-                    "No rustls crypto provider was provided. Call TlsOptionsBuilder::crypto_provider or TlsBackendBuilder::configure_rustls(...)",
-                )
-            })?;
+            .ok_or_else(|| BackendError::from(MissingRustlsCryptoProvider))?;
         let verifier = match self.verifier_factory {
             Some(factory) => factory.invoke(Arc::clone(&crypto_provider)),
-            None => rustls_defaults.map(|d| Arc::clone(&d.verifier)).ok_or_else(|| {
-                BackendError::caused_by(
-                    "No rustls server certificate verifier was provided. Call TlsOptionsBuilder::server_certificate_verifier or TlsBackendBuilder::configure_rustls(...)",
-                )
-            })?,
+            None => rustls_defaults
+                .and_then(|d| d.verifier.as_ref())
+                .map(Arc::clone)
+                .ok_or_else(|| BackendError::from(MissingRustlsServerVerifier))?,
         };
 
         let builder = ClientConfig::builder_with_provider(crypto_provider)
             .with_safe_default_protocol_versions()
-            .map_err(BackendError::caused_by)?
+            .map_err(BackendError::other)?
             .dangerous()
             .with_custom_certificate_verifier(verifier);
 
@@ -62,7 +57,7 @@ impl RustlsOptions {
             (Some(resolver), _) => Ok(builder.with_client_cert_resolver(resolver)),
             (None, Some(identity)) => builder
                 .with_client_auth_cert(identity.cert_chain().to_vec(), identity.private_key().clone_key())
-                .map_err(BackendError::caused_by),
+                .map_err(BackendError::other),
             (None, None) => Ok(builder.with_no_client_auth()),
         }?;
         config.alpn_protocols = map_to_alpn(shared.resolved_supported_http_versions(backend_defaults))
@@ -95,7 +90,8 @@ impl TlsOptions {
     }
 }
 
-/// Converts a pre-built [`rustls::ClientConfig`] to [`TlsOptions`].
+/// Converts a pre-built rustls [`ClientConfig`](https://docs.rs/rustls/latest/rustls/client/struct.ClientConfig.html)
+/// to [`TlsOptions`].
 impl From<ClientConfig> for TlsOptions {
     fn from(config: ClientConfig) -> Self {
         Self {
@@ -105,7 +101,7 @@ impl From<ClientConfig> for TlsOptions {
     }
 }
 
-/// Converts a pre-built `Arc<rustls::ClientConfig>` to [`TlsOptions`].
+/// Converts a shared, pre-built rustls `ClientConfig` to [`TlsOptions`].
 ///
 /// This conversion does not clone the `rustls::ClientConfig`.
 impl From<Arc<ClientConfig>> for TlsOptions {
@@ -118,11 +114,14 @@ impl From<Arc<ClientConfig>> for TlsOptions {
 }
 
 impl TlsOptionsBuilder<RustlsOptions> {
-    /// Sets the rustls [`CryptoProvider`](rustls::crypto::CryptoProvider).
+    /// Selects the rustls
+    /// [`CryptoProvider`](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html).
     ///
-    /// This value takes priority over the provider from
-    /// [`TlsBackendBuilder::configure_rustls`](crate::TlsBackendBuilder::configure_rustls).
-    /// If neither source provides one,
+    /// This value takes priority over a backend provider from
+    /// [`TlsBackendBuilder::configure_rustls`](crate::TlsBackendBuilder::configure_rustls)
+    /// or
+    /// [`TlsBackendBuilder::configure_rustls_crypto_provider`](crate::TlsBackendBuilder::configure_rustls_crypto_provider).
+    /// If neither the option nor the builder provides one,
     /// [`TlsBackendBuilder::build_backend`](crate::TlsBackendBuilder::build_backend)
     /// returns [`BackendError`](crate::BackendError).
     pub fn crypto_provider(mut self, crypto_provider: Arc<rustls::crypto::CryptoProvider>) -> Self {
@@ -130,12 +129,15 @@ impl TlsOptionsBuilder<RustlsOptions> {
         self
     }
 
-    /// Sets a factory that builds the server certificate verifier from the
-    /// selected [`CryptoProvider`].
+    /// Sets the factory that creates the server certificate verifier from the selected
+    /// [`CryptoProvider`](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html).
     ///
     /// [`TlsBackendBuilder::build_backend`](crate::TlsBackendBuilder::build_backend)
-    /// calls the factory with the provider from this builder or
-    /// [`TlsBackendBuilder::configure_rustls`](crate::TlsBackendBuilder::configure_rustls).
+    /// calls the factory with the provider selected for these options. An
+    /// option-level provider takes priority over the backend provider from
+    /// [`TlsBackendBuilder::configure_rustls`](crate::TlsBackendBuilder::configure_rustls)
+    /// or
+    /// [`TlsBackendBuilder::configure_rustls_crypto_provider`](crate::TlsBackendBuilder::configure_rustls_crypto_provider).
     /// The factory must implement `Fn + Send + Sync + 'static`. It can ignore
     /// the provider and return a pre-built verifier, such as
     /// `|_| Arc::new(MyVerifier)`.
@@ -153,7 +155,9 @@ impl TlsOptionsBuilder<RustlsOptions> {
         self
     }
 
-    /// Sets a [`ResolvesClientCert`] for mutual TLS authentication.
+    /// Sets a
+    /// [`ResolvesClientCert`](https://docs.rs/rustls/latest/rustls/client/trait.ResolvesClientCert.html)
+    /// for mutual TLS authentication.
     ///
     /// Use this when an external signer, such as an `HSM` or secure enclave,
     /// holds the private key. This resolver takes priority over
@@ -172,7 +176,9 @@ impl TlsOptionsBuilder<RustlsOptions> {
     }
 }
 
-/// A factory that builds [`ServerCertVerifier`] from [`CryptoProvider`].
+/// Creates a
+/// [`ServerCertVerifier`](https://docs.rs/rustls/latest/rustls/client/danger/trait.ServerCertVerifier.html)
+/// from a [`CryptoProvider`](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html).
 type ServerCertVerifierFactoryType = Arc<dyn Fn(Arc<CryptoProvider>) -> Arc<dyn ServerCertVerifier> + Send + Sync>;
 
 #[derive(Clone)]
@@ -366,6 +372,7 @@ mod tests {
             .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("crypto provider"), "unexpected error: {msg}");
+        assert!(err.is_missing_rustls_crypto_provider());
     }
 
     #[test]
@@ -381,6 +388,7 @@ mod tests {
             .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("server certificate verifier"), "unexpected error: {msg}");
+        assert!(err.is_missing_rustls_server_certificate_verifier());
     }
 
     #[test]

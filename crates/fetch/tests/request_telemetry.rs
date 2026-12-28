@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
-use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
+use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
 use fetch::fake::{FakeDeps, FakeHandler};
 use fetch::pipeline::RecoveryMode;
 use fetch::{HttpClient, HttpClientBuilder, HttpResponseBuilder};
@@ -212,8 +212,11 @@ fn custom_transport_names_reach_request_events() {
         extras: (),
     };
     let client = create_builder(
-        "my-runtime",
-        "my-custom",
+        TelemetryLabels {
+            runtime: "my-runtime".into(),
+            transport: "my-custom".into(),
+            io: "my-io".into(),
+        },
         |_: CustomContext| FakeHandler::from(StatusCode::OK),
         Isolation::Shared,
         deps,
@@ -224,7 +227,7 @@ fn custom_transport_names_reach_request_events() {
 
     assert_eq!(
         client_attributes(&processor),
-        vec![attributes("my-runtime", "my-custom", "http_client"); 2]
+        vec![attributes("my-runtime", "my-custom", "my-io", "http_client"); 2]
     );
 }
 
@@ -239,13 +242,16 @@ fn custom_transport_gets_client_attributes() {
         extras: (),
     };
     let client = create_builder(
-        "my-runtime",
-        "my-custom",
+        TelemetryLabels {
+            runtime: "my-runtime".into(),
+            transport: "my-custom".into(),
+            io: "my-io".into(),
+        },
         move |context: CustomContext| {
             recorded
                 .lock()
                 .unwrap()
-                .push(attributes(&context.runtime, &context.transport, &context.client_name));
+                .push(attributes(&context.runtime, &context.transport, &context.io, &context.client_name));
             FakeHandler::from(StatusCode::OK)
         },
         Isolation::Shared,
@@ -256,7 +262,7 @@ fn custom_transport_gets_client_attributes() {
 
     block_on(client.get(URI).fetch()).unwrap();
 
-    assert_eq!(*seen.lock().unwrap(), [attributes("my-runtime", "my-custom", "books")]);
+    assert_eq!(*seen.lock().unwrap(), [attributes("my-runtime", "my-custom", "my-io", "books")]);
 }
 
 #[test]
@@ -269,7 +275,7 @@ fn custom_pipeline_with_telemetry_layer_emits_client_attributes() {
 
     block_on(client.get(URI).fetch()).unwrap();
 
-    assert_eq!(client_attributes(&processor), [attributes("fake", "fake", "custom_client")]);
+    assert_eq!(client_attributes(&processor), [attributes("fake", "fake", "fake", "custom_client")]);
 }
 
 #[test]
@@ -384,11 +390,16 @@ fn outcomes(processor: &MockProcessor) -> Vec<Outcome> {
         .collect()
 }
 
-/// The `fetch.runtime`, the `fetch.transport` and the `http.client.name` of an event.
-type Attributes = [Option<String>; 3];
+/// The `fetch.runtime`, `fetch.transport`, `fetch.io` and `http.client.name` of an event.
+type Attributes = [Option<String>; 4];
 
-fn attributes(runtime: &str, transport: &str, client_name: &str) -> Attributes {
-    [Some(runtime.to_owned()), Some(transport.to_owned()), Some(client_name.to_owned())]
+fn attributes(runtime: &str, transport: &str, io: &str, client_name: &str) -> Attributes {
+    [
+        Some(runtime.to_owned()),
+        Some(transport.to_owned()),
+        Some(io.to_owned()),
+        Some(client_name.to_owned()),
+    ]
 }
 
 fn client_attributes(processor: &MockProcessor) -> Vec<Attributes> {
@@ -399,6 +410,7 @@ fn client_attributes(processor: &MockProcessor) -> Vec<Attributes> {
             [
                 field(event, "fetch.runtime"),
                 field(event, "fetch.transport"),
+                field(event, "fetch.io"),
                 field(event, "http.client.name"),
             ]
         })

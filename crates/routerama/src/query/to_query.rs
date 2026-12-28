@@ -16,13 +16,22 @@ use super::{EncodeFields, Encoder, Error, QueryLimits};
 /// use routerama::query::ToQuery;
 ///
 /// #[derive(ToQuery)]
-/// struct Paging {
-///     page: usize,
+/// #[query(rename_all = "camelCase")]
+/// struct Search<'q> {
+///     search_term: &'q str,
+///     #[query(rename = "tag")]
+///     tags: Vec<&'q str>,
 /// }
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let query = Paging { page: 3 }.to_query_string()?;
-/// assert_eq!(query, "page=3");
+/// let value = Search {
+///     search_term: "rust language",
+///     tags: vec!["fast", "safe"],
+/// };
+/// assert_eq!(
+///     value.to_query_string()?,
+///     "searchTerm=rust+language&tag=fast&tag=safe"
+/// );
 /// # Ok(())
 /// # }
 /// ```
@@ -31,8 +40,8 @@ pub trait ToQuery: EncodeFields {
     ///
     /// # Errors
     ///
-    /// Returns an error when formatting, limits, or the destination writer
-    /// reject output.
+    /// Fails for the same schema, formatting, limit, and writer conditions as
+    /// [`write_query_with`](Self::write_query_with).
     fn write_query<W: fmt::Write>(&self, output: &mut W) -> Result<(), Error> {
         self.write_query_with(output, QueryLimits::default())
     }
@@ -41,9 +50,21 @@ pub trait ToQuery: EncodeFields {
     ///
     /// # Errors
     ///
-    /// Returns an error when formatting, limits, or the destination writer
-    /// reject output.
+    /// Returns [`ErrorKind::AmbiguousParameter`](super::ErrorKind::AmbiguousParameter)
+    /// before writing anything to `output` if any canonical output parameter
+    /// name is claimed (as a canonical name or decoding alias) by another field
+    /// across a `#[query(flatten)]` boundary. Schema rejection is
+    /// value-independent and still applies when an involved field emits nothing
+    /// (such as [`Option::None`] or an empty [`Vec`](alloc::vec::Vec)). Overlap
+    /// strictly between decoding aliases of distinct canonical names does not
+    /// cause this encoding error.
+    ///
+    /// Returns a formatting, limit, or writer error if streaming fails after
+    /// schema validation; those failures may leave partial output in `output`.
     fn write_query_with<W: fmt::Write>(&self, output: &mut W, limits: QueryLimits) -> Result<(), Error> {
+        if let Some(parameter) = Self::AMBIGUOUS_PARAMETER {
+            return Err(Error::ambiguous_production(parameter));
+        }
         let mut encoder = Encoder::new(output, limits);
         self.encode_fields(&mut encoder)
     }
@@ -52,7 +73,8 @@ pub trait ToQuery: EncodeFields {
     ///
     /// # Errors
     ///
-    /// Returns an error when formatting or the output limit fails.
+    /// Fails for the same schema, formatting, and limit conditions as
+    /// [`write_query_with`](Self::write_query_with).
     fn to_query_string(&self) -> Result<String, Error> {
         self.to_query_string_with(QueryLimits::default())
     }
@@ -61,7 +83,8 @@ pub trait ToQuery: EncodeFields {
     ///
     /// # Errors
     ///
-    /// Returns an error when formatting or the output limit fails.
+    /// Fails for the same schema, formatting, and limit conditions as
+    /// [`write_query_with`](Self::write_query_with).
     fn to_query_string_with(&self, limits: QueryLimits) -> Result<String, Error> {
         let mut output = String::new();
         self.write_query_with(&mut output, limits)?;
