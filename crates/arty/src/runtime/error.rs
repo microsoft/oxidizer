@@ -150,8 +150,6 @@ impl Display for SharedDriverError {
 }
 
 impl StdError for SharedDriverError {
-    // `Error::source()` is non-contractual error-chain metadata not asserted by tests.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         Some(self.0.as_ref())
     }
@@ -159,7 +157,7 @@ impl StdError for SharedDriverError {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-// These tests exercise the public display contract of errors assembled from private wrappers.
+// These tests exercise errors assembled from private wrappers.
 mod tests {
     use std::io;
     use std::thread::current;
@@ -175,26 +173,59 @@ mod tests {
     }
 
     #[test]
-    fn internal_constructor_formats_io_error() {
+    fn internal_constructor_preserves_typed_source() {
         let error = Error::new(io::Error::from(io::ErrorKind::PermissionDenied));
-        assert!(!error.to_string().is_empty());
+        // Intentional implementation-detail check: verify the original I/O cause remains available.
+        let mut source = Some(&error as &dyn StdError);
+        let mut found = false;
+        while let Some(current) = source {
+            if let Some(error) = current.downcast_ref::<io::Error>() {
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                found = true;
+                break;
+            }
+            source = current.source();
+        }
+        assert!(found, "typed I/O error is missing from the error chain");
     }
 
     #[test]
-    fn relocation_preserves_display_message() {
+    fn relocation_preserves_typed_source() {
         let mut error = Error::new(io::Error::other("options failed"));
         let destination = ThreadBuilder::default().build(current().id());
 
         error.relocate(None, &destination);
 
-        assert!(error.to_string().contains("options failed"));
+        // Intentional implementation-detail check: verify relocation keeps the owned I/O cause.
+        let mut source = Some(&error as &dyn StdError);
+        let mut found = false;
+        while let Some(current) = source {
+            if let Some(error) = current.downcast_ref::<io::Error>() {
+                assert_eq!(error.kind(), io::ErrorKind::Other);
+                found = true;
+                break;
+            }
+            source = current.source();
+        }
+        assert!(found, "relocated I/O error is missing from the error chain");
     }
 
     #[test]
-    fn internal_constructor_formats_boxed_error() {
+    fn internal_constructor_preserves_boxed_source() {
         let source: Box<dyn StdError + Send + Sync> = Box::new(io::Error::from(io::ErrorKind::TimedOut));
         let error = Error::new(source);
-        assert!(!error.to_string().is_empty());
+        // Intentional implementation-detail check: verify boxed constructors retain the I/O cause.
+        let mut source = Some(&error as &dyn StdError);
+        let mut found = false;
+        while let Some(current) = source {
+            if let Some(error) = current.downcast_ref::<io::Error>() {
+                assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                found = true;
+                break;
+            }
+            source = current.source();
+        }
+        assert!(found, "boxed I/O error is missing from the error chain");
     }
 
     #[test]
@@ -210,16 +241,39 @@ mod tests {
     }
 
     #[test]
-    fn io_failure_reports_driver_message() {
+    fn io_failure_preserves_driver_error_as_its_source() {
         let error = Error::io_failure(Arc::new(DriverError::from_message("driver failed")));
-        assert!(error.to_string().contains("driver failed"));
+        // Intentional implementation-detail check: verify the underlying driver failure remains reachable.
+        let mut source = Some(&error as &dyn StdError);
+        let mut found = false;
+        while let Some(current) = source {
+            if let Some(driver) = current.downcast_ref::<DriverError>() {
+                assert!(driver.to_string().contains("driver failed"));
+                found = true;
+                break;
+            }
+            source = current.source();
+        }
+        assert!(found, "driver error is missing from the error chain");
     }
 
     #[test]
-    fn shutdown_failure_reports_the_shared_shutdown_message() {
+    fn shutdown_failure_preserves_the_shared_shutdown_source() {
         let shutdown = ShutdownError::new(io::Error::other("runtime subsystem failed"));
+        let expected = shutdown.clone();
         let error = Error::shutdown_failure(shutdown);
-        assert_eq!(error.to_string(), "runtime subsystem failed");
+        // Intentional implementation-detail check: verify wrapping preserves the shared shutdown cause.
+        let mut source = Some(&error as &dyn StdError);
+        let mut found = false;
+        while let Some(current) = source {
+            if let Some(shutdown) = current.downcast_ref::<ShutdownError>() {
+                assert!(std::ptr::eq(shutdown.inner(), expected.inner()));
+                found = true;
+                break;
+            }
+            source = current.source();
+        }
+        assert!(found, "shutdown error is missing from the error chain");
     }
 
     #[test]

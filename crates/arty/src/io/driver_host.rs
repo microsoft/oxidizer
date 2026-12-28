@@ -304,7 +304,20 @@ mod tests {
 
         let error = RuntimeDriverHost::execute_cycle_current(Duration::ZERO).unwrap_err();
 
-        assert!(error.to_string().contains("cycle failed"));
+        // Intentional implementation-detail check: verify the driver cycle cause is not silently dropped.
+        let mut source = Some(&error as &dyn std::error::Error);
+        let mut found = false;
+        while let Some(current) = source {
+            if current
+                .downcast_ref::<DriverError>()
+                .is_some_and(|error| error.to_string().contains("cycle failed"))
+            {
+                found = true;
+                break;
+            }
+            source = current.source();
+        }
+        assert!(found, "driver cycle failure is missing from the error chain");
     }
 
     #[test]

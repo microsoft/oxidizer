@@ -39,8 +39,11 @@ fn an_invalid_path_is_reported() {
         .add_book(HttpMethod::GET, "/books/{")
         .build()
         .expect_err("the path template does not parse");
-    assert!(!error.to_string().is_empty());
-    assert_eq!(error.causes().count(), 1);
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<ParseError>())
+        .expect("the path-template parse error is retained");
+    assert!(source.is_unbalanced_braces());
 }
 
 #[test]
@@ -68,6 +71,12 @@ fn every_invalid_template_cause_is_retained() {
     assert_eq!(causes.len(), 2);
     assert!(causes[0].is_unbalanced_braces());
     assert!(causes[1].is_missing_leading_slash());
+
+    let first_source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<ParseError>())
+        .expect("Error::source retains the first cause");
+    assert!(first_source.is_unbalanced_braces());
 }
 
 #[test]

@@ -676,8 +676,6 @@ impl std::fmt::Display for DescriptorCleanup {
 }
 
 impl std::error::Error for DescriptorCleanup {
-    // Exercised behaviorally by crates/seismograph's Unix fallback test (a_failed_descriptor_cleanup_does_not_mask_a_denied_write), which is outside this package's coverage run; workspace test policy excludes direct Error::source() probing.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.failure)
     }
@@ -946,7 +944,7 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_cleanup_ignores_absence_and_reports_other_failures() {
+    fn descriptor_cleanup_ignores_absence_but_preserves_both_other_failures() {
         let (io, control) = MonitorIo::new_mocked();
         let directory = Directory::current(&io).unwrap();
         let path = directory.path().join("missing.monitor");
@@ -958,6 +956,11 @@ mod tests {
         };
         assert_eq!(actual, &path);
         assert_eq!(source.kind(), std_io::ErrorKind::Other);
+        // Intentional implementation-detail check: cleanup must not mask the original descriptor failure.
+        assert!(
+            std::iter::successors(std::error::Error::source(&error), |source| std::error::Error::source(*source),)
+                .any(|source| matches!(source.downcast_ref::<Error>(), Some(Error::InvalidDescriptor)))
+        );
         assert!(error.to_string().contains("cleanup refused"));
     }
 }

@@ -677,7 +677,19 @@ mod tests {
                     crate::recoverability::detect_recoverability(&error),
                     seatbelt::RecoveryInfo::retry()
                 );
-                assert!(!error.to_string().is_empty());
+
+                // Intentional implementation-detail check: verify the actual Hyper timeout cause is preserved.
+                let mut current = Some(&error as &(dyn std::error::Error + 'static));
+                let mut timeout_preserved = false;
+                while let Some(source) = current {
+                    if let Some(hyper_error) = source.downcast_ref::<hyper::Error>() {
+                        assert!(hyper_error.is_timeout(), "{hyper_error:?}");
+                        timeout_preserved = true;
+                        break;
+                    }
+                    current = source.source();
+                }
+                assert!(timeout_preserved, "the HTTP/2 timeout must remain in the source chain");
             }
         });
     }

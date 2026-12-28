@@ -123,6 +123,11 @@ mod tests {
 
         let error = result.err().unwrap();
         assert!(!started.load(Ordering::SeqCst));
-        assert!(error.to_string().contains("runtime monitor startup failed"));
+        // Intentional implementation-detail check: verify monitor startup keeps the injected root cause.
+        let mut source = &error as &dyn std::error::Error;
+        while let Some(inner) = source.source() {
+            source = inner;
+        }
+        assert_eq!(source.to_string(), "runtime monitor startup failed");
     }
 }

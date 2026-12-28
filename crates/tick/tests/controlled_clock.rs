@@ -5,6 +5,7 @@
 
 #![cfg(feature = "test-util")]
 
+use std::error::Error as _;
 use std::future::Future as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -592,6 +593,11 @@ fn timeout_reports_error_with_controlled_time() {
         panic!("the future must time out on the second poll");
     };
     assert!(error.is_timeout());
+    // Intentional implementation-detail check: verify timeout errors retain their I/O category.
+    let source = std::iter::successors(error.source(), |source| (*source).source())
+        .find_map(|source| source.downcast_ref::<std::io::Error>())
+        .expect("timeout must retain its I/O cause");
+    assert_eq!(source.kind(), std::io::ErrorKind::TimedOut);
 }
 
 #[test]
@@ -759,6 +765,11 @@ fn controlled_timeout_expires_at_manual_deadline() {
         panic!("the controlled timeout must be ready at its deadline");
     };
     assert!(timeout.is_timeout());
+    // Intentional implementation-detail check: verify manually elapsed timeouts retain the I/O category.
+    let source = std::iter::successors(timeout.source(), |source| (*source).source())
+        .find_map(|source| source.downcast_ref::<std::io::Error>())
+        .expect("timeout must retain its I/O cause");
+    assert_eq!(source.kind(), std::io::ErrorKind::TimedOut);
 }
 
 #[test]

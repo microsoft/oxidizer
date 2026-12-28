@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::error::Error as StdError;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::task::{Poll, Waker};
@@ -310,17 +311,27 @@ fn a_start_error_stops_attached_workers_and_returns_from_build() {
         .build()
         .unwrap_err();
 
-    assert_eq!(error.to_string(), "the second processor is offline");
+    // Intentional implementation-detail check: verify startup propagation keeps the thread-pool I/O cause.
+    assert!(
+        std::iter::successors(Some(&error as &(dyn StdError + 'static)), |error| (*error).source())
+            .filter_map(|error| error.downcast_ref::<io::Error>())
+            .any(|source| source.to_string() == "the second processor is offline")
+    );
     let thread = started.lock().unwrap().take().unwrap();
     // The thread ends only after `run` returned, because build stopped the runtime.
     thread.join().unwrap();
 }
 
 #[test]
-fn a_thread_error_reports_its_message() {
+fn a_thread_error_shows_and_returns_its_source() {
     let error = Error::from(io::Error::other("no processor is available"));
 
-    assert_eq!(error.to_string(), "no processor is available");
+    // Intentional implementation-detail check: verify the thread wrapper keeps its I/O cause.
+    assert!(
+        std::iter::successors(Some(&error as &(dyn StdError + 'static)), |error| (*error).source())
+            .filter_map(|error| error.downcast_ref::<io::Error>())
+            .any(|source| source.to_string() == "no processor is available")
+    );
 }
 
 /// Requests runtime shutdown through a worker, and then starts the workers of a `ThreadPool`.

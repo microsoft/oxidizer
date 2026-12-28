@@ -170,6 +170,20 @@ mod tests {
 
     use super::*;
 
+    fn assert_shutdown_source(error: &JoinError, expected: &arty_executor::ShutdownError) {
+        let mut source = Some(error as &dyn std::error::Error);
+        let mut found = false;
+        while let Some(current) = source {
+            if let Some(shutdown) = current.downcast_ref::<arty_executor::ShutdownError>() {
+                assert!(std::ptr::eq(shutdown.inner(), expected.inner()));
+                found = true;
+                break;
+            }
+            source = current.source();
+        }
+        assert!(found, "shutdown error is missing from the error chain");
+    }
+
     #[test]
     fn private_sender_disposal_contains_a_panicking_panic_payload() {
         use std::sync::Arc;
@@ -267,49 +281,66 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_reports_the_executor_shutdown_cause() {
+    fn cancellation_preserves_the_executor_shutdown_cause() {
         let pool = JoinHandlePool::new(Shutdown::default());
         let (handle, sender) = pool.handle::<u32>();
         let cause = ShutdownCause::panic(&"task panic");
+        let expected = cause.as_error().unwrap().clone();
 
         sender.cancelled(cause);
         let error = handle.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        assert!(matches!(error.shutdown_cause(), Some(crate::runtime::ShutdownCause::Panic)));
-        assert!(!error.to_string().is_empty());
+        // Intentional implementation-detail check: verify cancellation retains the original shutdown cause.
+        assert_shutdown_source(&error, &expected);
     }
 
     #[test]
-    fn cancellation_reports_the_authoritative_runtime_shutdown_cause() {
+    fn cancellation_preserves_the_authoritative_runtime_shutdown_cause() {
         let shutdown = Shutdown::default();
         let pool = JoinHandlePool::new(shutdown.clone());
         let (handle, sender) = pool.handle::<u32>();
-        let cause = ShutdownCause::default();
+        let cause = ShutdownCause::panic(&"first task panic");
+        let expected = cause.as_error().unwrap().clone();
         shutdown.begin(cause);
 
         sender.cancelled(ShutdownCause::panic(&"later task panic"));
         let error = handle.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        assert!(matches!(error.shutdown_cause(), Some(crate::runtime::ShutdownCause::Requested)));
-        assert!(!error.to_string().is_empty());
+        // Intentional implementation-detail check: verify the first panic remains authoritative.
+        assert_shutdown_source(&error, &expected);
     }
 
     #[test]
-    fn disconnection_reports_the_runtime_shutdown_cause() {
+    fn requested_shutdown_remains_authoritative_over_a_later_panic() {
+        let shutdown = Shutdown::default();
+        let pool = JoinHandlePool::new(shutdown.clone());
+        let (handle, sender) = pool.handle::<u32>();
+        shutdown.begin(ShutdownCause::default());
+
+        sender.cancelled(ShutdownCause::panic(&"later task panic"));
+        let error = handle.join().unwrap_err();
+
+        assert!(error.is_shutdown());
+        assert!(matches!(error.shutdown_cause(), Some(crate::runtime::ShutdownCause::Requested)));
+    }
+
+    #[test]
+    fn disconnection_preserves_the_runtime_shutdown_cause() {
         let shutdown = Shutdown::default();
         let pool = JoinHandlePool::new(shutdown.clone());
         let (handle, sender) = pool.handle::<u32>();
         let cause = ShutdownCause::panic(&"task panic");
+        let expected = cause.as_error().unwrap().clone();
 
         shutdown.begin(cause);
         drop(sender);
         let error = handle.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        assert!(matches!(error.shutdown_cause(), Some(crate::runtime::ShutdownCause::Panic)));
-        assert!(!error.to_string().is_empty());
+        // Intentional implementation-detail check: verify disconnection retains the runtime shutdown cause.
+        assert_shutdown_source(&error, &expected);
     }
 
     #[test]

@@ -11,6 +11,17 @@ use arty::runtime::hook::{HookFn, WorkerRun};
 
 use crate::io::*;
 
+fn assert_cycle_failure(error: &JoinError) {
+    // Intentional implementation-detail check: verify cancellation retains the original driver cycle failure.
+    assert!(
+        std::iter::successors(Some(error as &(dyn StdError + 'static)), |error| (*error).source()).any(|source| {
+            source
+                .downcast_ref::<DriverError>()
+                .is_some_and(|driver| driver.to_string() == "normal driver cycle failed")
+        })
+    );
+}
+
 fn cycle_failure<M: Marker>(role_plan: RolePlan)
 where
     TestContext<M>: IoContext<ContextOptions = ScenarioOptions>,
@@ -39,6 +50,7 @@ where
     let cancellation = cancelled.join().unwrap_err();
 
     assert!(cancellation.is_shutdown());
+    assert_cycle_failure(&cancellation);
     assert_eq!(runtime.stop().unwrap_err().to_string(), "normal driver cycle failed");
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
 }
@@ -72,6 +84,7 @@ fn a_cycle_failure_on_an_attached_thread_finishes_its_tasks_before_run_returns()
     // The worker finished its task before `run` returned.
     let cancellation = futures::FutureExt::now_or_never(cancelled).unwrap().unwrap_err();
     assert!(cancellation.is_shutdown());
+    assert_cycle_failure(&cancellation);
     assert_eq!(runtime.stop().unwrap_err().to_string(), "normal driver cycle failed");
 }
 
@@ -160,6 +173,7 @@ fn secondary_only_worker_is_woken_for_another_cycle() {
     secondary.wake_owners();
     let cancellation = cancelled.join().unwrap_err();
     assert!(cancellation.is_shutdown());
+    assert_cycle_failure(&cancellation);
     assert_eq!(runtime.stop().unwrap_err().to_string(), "normal driver cycle failed");
     assert_eq!(secondary.shutdowns.load(Ordering::SeqCst), 1);
 }
@@ -189,6 +203,7 @@ fn cycle_failure_remains_primary_when_driver_shutdown_also_fails() {
     let cancellation = cancelled.join().unwrap_err();
 
     assert!(cancellation.is_shutdown());
+    assert_cycle_failure(&cancellation);
     assert_eq!(runtime.stop().unwrap_err().to_string(), "normal driver cycle failed");
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
 }

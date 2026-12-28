@@ -125,13 +125,19 @@ fn missing_working_directory_is_its_own_error() {
 }
 
 #[test]
-fn spawn_failure_reports_spawn_error() {
+fn spawn_failure_keeps_os_error() {
     let fake = FakeLauncher::new();
     fake.respond("tool", FakeResponse::new().fails_to_spawn(io::ErrorKind::PermissionDenied));
 
     let error = Launcher::fake(&fake).run(Command::new("tool")).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Spawn);
-    assert!(!error.to_string().is_empty());
+    // Intentional implementation-detail check: public spawn failures must retain the operating-system cause.
+    let source = std::iter::successors(Some(&error as &(dyn std::error::Error + 'static)), |error| {
+        std::error::Error::source(*error)
+    })
+    .find_map(|error| error.downcast_ref::<io::Error>())
+    .expect("the operating-system spawn error is retained");
+    assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
 }
 
 #[test]

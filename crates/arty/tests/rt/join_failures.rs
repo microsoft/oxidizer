@@ -6,6 +6,7 @@
 
 //! Task failure and shutdown are results, not unwinds or permanently pending joins.
 
+use std::error::Error as _;
 use std::future::{pending, poll_fn, ready};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
@@ -463,12 +464,30 @@ fn blocking_callback_can_poll_rejected_blocking_join_after_shutdown() {
 #[test]
 fn root_execution_returns_errors_and_preserves_borrowed_storage() {
     let runtime = runtime_builder().on(TaskPanic::ignore()).build().unwrap();
-    let panic = runtime.scheduler().block_on(async |_| panic!("root panic")).unwrap_err();
-    assert!(!panic.to_string().is_empty());
+    assert!(
+        runtime
+            .scheduler()
+            .block_on(async |_| panic!("root panic"))
+            .unwrap_err()
+            .source()
+            .unwrap()
+            .downcast_ref::<JoinError>()
+            .unwrap()
+            .is_panic()
+    );
     crate::support::runtime_control(&runtime).shutdown();
     let mut value = 0;
-    let shutdown = runtime.scheduler().block_on(async |_| value = 42).unwrap_err();
-    assert!(!shutdown.to_string().is_empty());
+    assert!(
+        runtime
+            .scheduler()
+            .block_on(async |_| value = 42)
+            .unwrap_err()
+            .source()
+            .unwrap()
+            .downcast_ref::<JoinError>()
+            .unwrap()
+            .is_shutdown()
+    );
     assert_eq!(value, 0);
     runtime.stop().unwrap();
 }
@@ -502,5 +521,13 @@ fn cancelling_the_root_returns_a_shutdown_error() {
         cx.control().shutdown();
         pending::<()>().await;
     });
-    assert!(!result.unwrap_err().to_string().is_empty());
+    assert!(
+        result
+            .unwrap_err()
+            .source()
+            .unwrap()
+            .downcast_ref::<JoinError>()
+            .unwrap()
+            .is_shutdown()
+    );
 }

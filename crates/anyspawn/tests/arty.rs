@@ -8,6 +8,7 @@
 
 testing::init_tracing!();
 
+use std::error::Error as _;
 use std::future;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
@@ -195,6 +196,7 @@ fn arty_task_panics_return_join_errors() {
         let error = futures::executor::block_on(handle).unwrap_err();
         assert!(error.is_panic());
         assert!(!error.is_cancelled());
+        assert!(error.source().unwrap().downcast_ref::<arty::task::JoinError>().unwrap().is_panic());
         assert!(error.to_string().contains("task panicked"));
     }
     runtime.stop().unwrap();
@@ -215,6 +217,14 @@ fn arty_shutdown_cancels_pending_task() {
 
     assert!(error.is_cancelled());
     assert!(!error.is_panic());
+    assert!(
+        error
+            .source()
+            .unwrap()
+            .downcast_ref::<arty::task::JoinError>()
+            .unwrap()
+            .is_shutdown()
+    );
 }
 
 /// A `ThreadPool` that also gives its registry to the test, so that the test thread can attach.
@@ -255,7 +265,9 @@ fn arty_worker_detach_cancels_pending_task() {
     let error = futures::executor::block_on(handle).unwrap_err();
     assert!(error.is_cancelled());
     assert!(!error.is_panic());
-    assert!(!error.to_string().is_empty());
+    let source = error.source().unwrap().downcast_ref::<arty::task::JoinError>().unwrap();
+    assert!(source.is_cancelled());
+    assert!(!source.is_shutdown());
     runtime.stop().unwrap();
 }
 

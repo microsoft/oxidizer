@@ -380,9 +380,28 @@ mod tests {
 
             let error = receive_context(&receiver, &dispatcher).err().unwrap();
 
-            let message = error.to_string();
-            assert!(!message.is_empty());
-            assert_eq!(message.contains("context worker stopped"), stopped);
+            // Intentional implementation-detail check: verify abandoned access retains the actual
+            // shutdown or channel failure instead of replacing it with only a category.
+            let mut source = Some(&error as &dyn StdError);
+            let mut preserved_shutdown = false;
+            let mut preserved_channel_close = false;
+            while let Some(current) = source {
+                if let Some(shutdown) = current.downcast_ref::<arty_executor::ShutdownError>() {
+                    preserved_shutdown = std::ptr::eq(
+                        shutdown.inner().downcast_ref::<std::io::Error>().unwrap(),
+                        cause.inner().downcast_ref::<std::io::Error>().unwrap(),
+                    );
+                }
+                if current
+                    .downcast_ref::<performables::Error>()
+                    .is_some_and(performables::Error::is_closed)
+                {
+                    preserved_channel_close = true;
+                }
+                source = current.source();
+            }
+            assert_eq!(preserved_shutdown, stopped);
+            assert_eq!(preserved_channel_close, !stopped);
         }
     }
 

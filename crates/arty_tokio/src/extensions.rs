@@ -29,8 +29,6 @@ impl Display for RuntimeCreationError {
 }
 
 impl Error for RuntimeCreationError {
-    // `Error::source()` is non-contractual error-chain metadata not asserted by tests.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&self.0)
     }
@@ -391,10 +389,13 @@ mod tests {
     }
 
     #[test]
-    fn runtime_creation_error_display_is_nonempty() {
+    fn a_runtime_creation_error_names_the_failure_and_keeps_the_tokio_error_as_its_source() {
         let error = RuntimeCreationError(std::io::Error::other("no threads"));
 
         assert!(!error.to_string().is_empty());
+        // Intentional implementation-detail check: verify the Tokio creation error is not silently dropped.
+        let source = std::error::Error::source(&error).unwrap();
+        assert_eq!(source.downcast_ref::<std::io::Error>().unwrap().to_string(), "no threads");
     }
 
     #[test]

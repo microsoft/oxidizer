@@ -267,9 +267,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn hyper_display_reports_formatter_errors() {
-        check_error_display(&HyperError::Hyper(create_hyper_error()));
+    fn assert_error_source_preserved<E>(error: &HyperError)
+    where
+        E: Error + 'static,
+    {
+        // Intentional implementation-detail check: verify both wrappers retain their supplied Hyper source.
+        let mut current = Some(error as &(dyn Error + 'static));
+        let mut found = false;
+        while let Some(source) = current {
+            if source.is::<E>() {
+                found = true;
+                break;
+            }
+            current = source.source();
+        }
+        assert!(found, "the Hyper wrapper must retain its source error");
     }
 
     #[test]
@@ -277,7 +289,11 @@ mod tests {
         miri,
         ignore = "native TLS construction requires OS/OpenSSL; Hyper error formatting retains Miri coverage"
     )]
-    fn legacy_display_reports_formatter_errors() {
+    fn hyper_error_variants_preserve_sources_and_report_formatter_errors() {
+        let hyper_error = HyperError::Hyper(create_hyper_error());
+        assert_error_source_preserved::<hyper::Error>(&hyper_error);
+        check_error_display(&hyper_error);
+
         crate::testing::run_async(async {
             let clock = tick::Clock::new_frozen();
             let connector = FakeConnector::new_success(Bytes::from_static(b"NOT HTTP"), clock.clone());
@@ -293,7 +309,9 @@ mod tests {
             );
             let handler = build_hyper_handler(builder, tls(), fake_body_builder());
             let error = handler.client.request(test_request()).await.unwrap_err();
-            check_error_display(&HyperError::Legacy(error));
+            let legacy_error = HyperError::Legacy(error);
+            assert_error_source_preserved::<legacy::Error>(&legacy_error);
+            check_error_display(&legacy_error);
         });
     }
 

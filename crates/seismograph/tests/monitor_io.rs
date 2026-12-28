@@ -19,6 +19,15 @@ use seismograph_protocol::message::{Request, Response, SnapshotOptions};
 use seismograph_protocol::transport::Connection;
 use seismograph_protocol::{read_response, write_request};
 
+fn find_io_source<'a>(mut error: &'a (dyn std::error::Error + 'static)) -> &'a io::Error {
+    loop {
+        if let Some(source) = error.downcast_ref::<io::Error>() {
+            return source;
+        }
+        error = std::error::Error::source(error).expect("error chain must retain the I/O cause");
+    }
+}
+
 #[test]
 fn startup_propagates_mock_directory_failure_before_spawning() {
     let (io, control) = MonitorIo::new_mocked();
@@ -28,6 +37,8 @@ fn startup_propagates_mock_directory_failure_before_spawning() {
     );
     let error = Monitor::builder().io(io).start().unwrap_err();
     assert!(error.to_string().contains("gamma directory denied"));
+    // Intentional implementation-detail check: verify protocol wrapping retains the directory failure.
+    assert_eq!(find_io_source(&error).kind(), io::ErrorKind::PermissionDenied);
     assert!(!control.operations().contains(&IoOperation::Bind));
 }
 
@@ -37,7 +48,8 @@ fn a_mocked_monitor_never_retries_in_the_host_temporary_directory() {
     let (io, control) = MonitorIo::new_mocked();
     control.fail_next(IoOperation::Bind, io::Error::from_raw_os_error(libc::EROFS));
     let error = Monitor::builder().io(io).start().unwrap_err();
-    assert!(error.to_string().contains(&io::Error::from_raw_os_error(libc::EROFS).to_string()));
+    // Intentional implementation-detail check: verify the fallback did not hide the bind cause.
+    assert_eq!(find_io_source(&error).raw_os_error(), Some(libc::EROFS));
     assert_eq!(control.operations().iter().filter(|op| **op == IoOperation::Bind).count(), 1);
 }
 
@@ -61,6 +73,8 @@ fn startup_failures_are_injectable_without_host_registry_setup() {
         );
         let error = Monitor::builder().io(io.clone()).start().unwrap_err();
         assert!(error.to_string().contains("injected startup failure"), "{operation:?}: {error}");
+        // Intentional implementation-detail check: both direct and protocol-wrapped paths retain the I/O cause.
+        assert_eq!(find_io_source(&error).kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(Directory::current(&io).unwrap().descriptors().unwrap().count(), 0);
     }
 }

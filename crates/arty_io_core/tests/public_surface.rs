@@ -74,12 +74,25 @@ fn driver_roles_have_distinct_nonempty_labels() {
 }
 
 #[test]
-fn driver_error_reports_messages() {
+fn driver_error_preserves_message_and_source() {
+    #[derive(Debug)]
+    struct SentinelError;
+
+    impl fmt::Display for SentinelError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("sentinel")
+        }
+    }
+
+    impl Error for SentinelError {}
+
     let error = DriverError::from_message("native driver failed");
     assert_eq!(error.to_string(), "native driver failed");
+    assert!(error.source().is_none());
 
-    let error = DriverError::from_source(std::io::Error::other("sentinel"));
+    let error = DriverError::from_source(SentinelError);
     assert_eq!(error.to_string(), "sentinel");
+    assert!(error.source().is_some_and(<dyn Error>::is::<SentinelError>));
 }
 
 #[derive(Debug, Default)]

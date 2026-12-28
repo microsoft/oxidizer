@@ -436,7 +436,19 @@ mod tests {
 
             assert_eq!(error.label(), mapping.class.label().as_str(), "code {}", mapping.code);
             assert_eq!(error.recovery(), mapping.class.recovery(), "code {}", mapping.code);
-            assert!(!error.to_string().is_empty(), "code {}", mapping.code);
+
+            // Intentional implementation-detail check: verify every mapping preserves the native WinHTTP cause.
+            let mut current = Some(&error as &(dyn std::error::Error + 'static));
+            let mut preserved = false;
+            while let Some(source) = current {
+                if let Some(source) = source.downcast_ref::<WinHttpError>() {
+                    assert_eq!(source.code(), mapping.code, "code {}", mapping.code);
+                    preserved = true;
+                    break;
+                }
+                current = source.source();
+            }
+            assert!(preserved, "code {}", mapping.code);
         }
 
         let unknown = WinHttpError::new(ERROR_WINHTTP_INTERNAL_ERROR, WinHttpOperation::SendRequest).into_http_error();

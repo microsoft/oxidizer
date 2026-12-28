@@ -182,5 +182,11 @@ fn required_http3_does_not_fall_back_when_quic_is_unavailable() {
     let error = futures::executor::block_on(test_client.client.get(tcp_only_server.url("/http3-required")).fetch()).unwrap_err();
     assert!(matches!(error.label().as_str(), "connect" | "request_winhttp"));
 
+    // Intentional implementation-detail check: verify the unavailable QUIC transport cause is not dropped.
+    assert!(
+        std::error::Error::source(&error).is_some(),
+        "required HTTP/3 should retain its native transport failure"
+    );
+
     assert!(tcp_only_server.finish().requests.is_empty());
 }

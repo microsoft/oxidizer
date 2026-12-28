@@ -10,7 +10,7 @@ use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, SystemTimeError};
 
 use thread_aware::ThreadAware as _;
 use tick::runtime::{ClockDriver, InactiveClock, Isolated, Shared};
@@ -286,13 +286,19 @@ fn clock_gone_error_is_public_and_has_no_source() {
 }
 
 #[test]
-fn system_time_error_conversion_is_not_timeout() {
+fn system_time_error_conversion_preserves_message_and_source() {
     let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
     let source = SystemTime::UNIX_EPOCH.duration_since(later).unwrap_err();
+    let expected_duration = source.duration();
 
     let error = Error::from(source);
 
     assert_eq!(write!(FailingWriter, "{error}"), Err(fmt::Error));
+    // Intentional implementation-detail check: conversion must retain the original SystemTimeError.
+    let source = std::iter::successors(error.source(), |source| (*source).source())
+        .find_map(|source| source.downcast_ref::<SystemTimeError>())
+        .expect("conversion error must retain the SystemTimeError");
+    assert_eq!(source.duration(), expected_duration);
     assert!(!error.is_timeout());
 }
 

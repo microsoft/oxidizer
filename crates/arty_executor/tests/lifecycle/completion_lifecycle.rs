@@ -4,6 +4,7 @@
 //! Public task-completion and executor-lifecycle contracts.
 
 use std::cell::{Cell, RefCell};
+use std::error::Error as _;
 use std::fmt;
 use std::future::{pending, poll_fn};
 use std::marker::PhantomPinned;
@@ -101,7 +102,9 @@ fn shutdown_cause_exposes_the_original_error() {
 
     assert_same_shutdown_source(actual, &expected);
     assert!(!actual.is_panic());
-    assert!(!actual.to_string().is_empty());
+    let source = actual.source().unwrap().downcast_ref::<TestShutdownError>().unwrap();
+    let expected = expected.inner().downcast_ref::<TestShutdownError>().unwrap();
+    assert!(std::ptr::eq(source, expected));
     assert_eq!(format!("{cause:?}"), "ShutdownCause { has_error: true }");
 }
 

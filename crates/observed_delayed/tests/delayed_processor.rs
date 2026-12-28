@@ -4,6 +4,7 @@
 //! Tests for [`observed_delayed::DelayedEventProcessor`] buffering, replay,
 //! and `OTel` pipeline integration.
 
+use std::error::Error as _;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 
@@ -12,7 +13,7 @@ use data_privacy::{DataClass, RedactionEngine};
 use observed::enrichment::EnrichFnExt;
 use observed::metadata::{EventDescription, InstrumentKind};
 use observed::processing::{EventProcessor, EventView};
-use observed::{Enrichment, FlushError, Severity, Sink, SinkId, Value, emit, event};
+use observed::{Enrichment, FlushError, Severity, Sink, SinkFlushError, SinkId, Value, emit, event};
 use observed_delayed::{DelayedEventProcessor, DelayedInitSender};
 use observed_destination_memory::{memory_logs, memory_metrics};
 use observed_testing::{CapturedEvent, ExpectedEvent, MockProcessor};
@@ -519,6 +520,8 @@ fn flush_before_initialization_reports_buffered_events() {
     let err = processor.flush().unwrap_err();
 
     assert_eq!(err.processor(), "delayed");
+    // Intentional implementation-detail check: buffered-event failures must remain attached as a cause.
+    assert!(err.source().is_some());
 }
 
 #[test]
@@ -850,7 +853,7 @@ fn mixed_buffered_and_live_events_reach_otel() {
 
 /// The aggregation branch reports failure when multiple inner processors fail.
 #[test]
-fn flush_reports_failure_from_multiple_inner_processors() {
+fn flush_reports_every_inner_processor_failure() {
     let (_sink, processor, init) = delayed_emitter(8);
 
     let inner: Vec<Arc<dyn EventProcessor>> = vec![
@@ -861,14 +864,17 @@ fn flush_reports_failure_from_multiple_inner_processors() {
 
     let err = processor.flush().unwrap_err();
     assert_eq!(err.processor(), "delayed");
-    let message = err.to_string();
-    assert!(message.contains("alpha unreachable"));
-    assert!(message.contains("beta unreachable"));
+    // Intentional implementation-detail check: delayed errors must not discard the aggregate.
+    let aggregate = std::iter::successors(Some(&err as &(dyn std::error::Error + 'static)), |error| (*error).source())
+        .find_map(|error| error.downcast_ref::<SinkFlushError>())
+        .expect("the aggregate of the inner failures is the cause");
+    let names: Vec<_> = aggregate.failures().iter().map(FlushError::processor).collect();
+    assert_eq!(names, ["alpha", "beta"]);
 }
 
 /// Flushing reports failure when one inner processor succeeds and another fails.
 #[test]
-fn flush_fails_when_one_inner_processor_fails() {
+fn flush_reports_only_the_failing_inner_processor() {
     let (_sink, processor, init) = delayed_emitter(8);
 
     let inner: Vec<Arc<dyn EventProcessor>> = vec![
@@ -879,7 +885,12 @@ fn flush_fails_when_one_inner_processor_fails() {
 
     let err = processor.flush().unwrap_err();
     assert_eq!(err.processor(), "delayed");
-    assert!(err.to_string().contains("beta unreachable"));
+    // Intentional implementation-detail check: successful processors must not enter the failure aggregate.
+    let aggregate = std::iter::successors(Some(&err as &(dyn std::error::Error + 'static)), |error| (*error).source())
+        .find_map(|error| error.downcast_ref::<SinkFlushError>())
+        .expect("the aggregate of the inner failures is the cause");
+    let names: Vec<_> = aggregate.failures().iter().map(FlushError::processor).collect();
+    assert_eq!(names, ["beta"]);
 }
 
 /// Every inner processor flushing cleanly produces `Ok`.

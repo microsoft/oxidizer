@@ -283,9 +283,6 @@ impl fmt::Display for SessionInitializationFailure {
 }
 
 impl Error for SessionInitializationFailure {
-    // Retain the originating WinHttpError for request diagnostics. Tests assert
-    // the stable operation and native code without probing Error::source().
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&self.error)
     }
@@ -851,11 +848,21 @@ mod tests {
     }
 
     #[test]
-    fn an_initialization_failure_reports_the_operation_and_code() {
+    fn an_initialization_failure_exposes_the_win_http_error_as_its_source() {
         let failure = SessionInitializationFailure::new(SessionInitializationOperation::Open, WinHttpError::new(8, WinHttpOperation::Open));
 
-        assert_eq!(failure.operation(), SessionInitializationOperation::Open);
-        assert_eq!(failure.code(), 8);
-        assert!(!failure.to_string().is_empty());
+        // Intentional implementation-detail check: verify initialization retains the originating native error.
+        let mut current = Some(&failure as &(dyn std::error::Error + 'static));
+        let mut source = None;
+        while let Some(error) = current {
+            if error.is::<WinHttpError>() {
+                source = error.downcast_ref::<WinHttpError>();
+                break;
+            }
+            current = error.source();
+        }
+        let source = source.expect("the initialization failure must retain its WinHttpError");
+        assert_eq!(source.code(), 8);
+        assert_eq!(source.operation(), WinHttpOperation::Open);
     }
 }

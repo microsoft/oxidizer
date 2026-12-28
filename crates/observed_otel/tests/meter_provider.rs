@@ -251,7 +251,13 @@ fn provider_flush_errors_are_surfaced_and_do_not_skip_drop() {
     let error = sink.flush().unwrap_err();
     let failure = &error.failures()[0];
     assert_eq!(failure.processor(), "otel-metrics");
-    assert!(failure.to_string().contains("test flush failure"));
+    // Intentional implementation-detail check: the provider's I/O flush cause must survive wrapping.
+    let io_error = std::iter::successors(Some(failure as &(dyn std::error::Error + 'static)), |error| {
+        std::error::Error::source(*error)
+    })
+    .find_map(|error| error.downcast_ref::<io::Error>())
+    .expect("the I/O flush failure is retained");
+    assert_eq!(io_error.kind(), io::ErrorKind::Other);
     drop(sink);
     assert_eq!(*calls.lock(), ["meter", "flush", "flush", "drop"]);
 }

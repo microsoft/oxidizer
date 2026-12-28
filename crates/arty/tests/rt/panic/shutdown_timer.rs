@@ -34,6 +34,13 @@ impl Wake for WorkerPanicWake {
     }
 }
 
+fn shutdown_cause<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a arty_executor::ShutdownError {
+    // Intentional implementation-detail check: keep the first panic cause observable across shutdown propagation.
+    std::iter::successors(Some(error), |error| (*error).source())
+        .find_map(|error| error.downcast_ref::<arty_executor::ShutdownError>())
+        .unwrap()
+}
+
 struct CancellationTimer {
     clock: Clock,
     control: ClockControl,
@@ -115,7 +122,12 @@ fn worker_panic_cause_reaches_other_task() {
         assert!(error.is_shutdown());
         // A worker panic is a runtime failure, not a contained task panic.
         assert_eq!(error.shutdown_cause(), None);
-        assert_eq!(runtime.stop().unwrap_err().to_string(), "a runtime worker panicked");
+        let stop = runtime.stop().unwrap_err();
+        assert_eq!(stop.to_string(), "a runtime worker panicked");
+        let task_cause = shutdown_cause(&error);
+        let stop_cause = shutdown_cause(&stop);
+        // Intentional implementation-detail check: keep the first panic cause observable across shutdown propagation.
+        assert!(std::ptr::addr_eq(task_cause.inner(), stop_cause.inner()));
         drop(retained_timer);
     })
     .unwrap();

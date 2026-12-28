@@ -55,9 +55,6 @@ impl<E> Error for ContextError<E>
 where
     E: Error + 'static,
 {
-    // The `Options` and `Driver` error chains are non-contractual and not asserted by
-    // tests. The `Unavailable` branch is tested to ensure it has no source.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Options(error) => Some(error),
@@ -469,6 +466,24 @@ mod tests {
 
     use crate::{ContextError, IoRuntime};
 
+    fn assert_error_chain_contains<T>(error: &(dyn StdError + 'static), expected: &str)
+    where
+        T: StdError + std::fmt::Display + 'static,
+    {
+        // Intentional implementation-detail check: verify wrapper refactors do not drop the supplied error.
+        let mut source = error.source();
+        let mut found = false;
+        while let Some(error) = source {
+            if let Some(error) = error.downcast_ref::<T>() {
+                assert_eq!(error.to_string(), expected);
+                found = true;
+                break;
+            }
+            source = error.source();
+        }
+        assert!(found, "error chain did not retain the expected error");
+    }
+
     assert_impl_all!(ContextError<StdIoError>: Send, Sync);
     assert_not_impl_any!(ContextError<Rc<()>>: Send, Sync);
     assert_not_impl_any!(
@@ -623,7 +638,7 @@ mod tests {
     fn context_error_options_preserves_provider_error() {
         let options = StdIoError::other("options payload");
         let options = ContextError::Options(options);
-        assert!(options.to_string().contains("options payload"));
+        assert_error_chain_contains::<StdIoError>(&options, "options payload");
     }
 
     #[test]
@@ -637,7 +652,7 @@ mod tests {
     fn context_error_driver_preserves_driver_error() {
         let driver = ContextError::<StdIoError>::Driver(DriverError::from_message("driver payload"));
 
-        assert!(driver.to_string().contains("driver payload"));
+        assert_error_chain_contains::<DriverError>(&driver, "driver payload");
     }
 
     #[test]

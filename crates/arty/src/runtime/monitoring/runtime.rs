@@ -163,7 +163,12 @@ mod tests {
         control.fail_next(IoOperation::CreateDirectory, std::io::Error::other("monitor directory failed"));
 
         let error = Monitoring::with_test_io(io, || Monitoring::from_config(&config(""))).unwrap_err();
-        assert!(error.to_string().contains("monitor directory failed"));
+        // Intentional implementation-detail check: verify monitoring keeps the injected directory failure.
+        let mut source = &error as &dyn std::error::Error;
+        while let Some(inner) = source.source() {
+            source = inner;
+        }
+        assert_eq!(source.to_string(), "monitor directory failed");
     }
 
     #[test]

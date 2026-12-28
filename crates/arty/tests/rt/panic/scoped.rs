@@ -4,6 +4,7 @@
 //! Borrowing factories and pinned futures are destroyed before a root join returns.
 
 use std::cell::Cell;
+use std::error::Error as _;
 use std::marker::PhantomPinned;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,7 +53,15 @@ fn pinned_borrowing_future_teardown_precedes_root_return() {
         });
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         if panic_poll || panic_drop {
-            assert!(!result.unwrap_err().to_string().is_empty());
+            assert!(
+                result
+                    .unwrap_err()
+                    .source()
+                    .unwrap()
+                    .downcast_ref::<arty::task::JoinError>()
+                    .unwrap()
+                    .is_panic()
+            );
         } else {
             assert_eq!(result.unwrap(), 42);
         }
@@ -80,7 +89,15 @@ fn borrowed_factory_capture_drop_panic_is_reported_after_destruction() {
         std::future::ready(42)
     });
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert!(!result.unwrap_err().to_string().is_empty());
+    assert!(
+        result
+            .unwrap_err()
+            .source()
+            .unwrap()
+            .downcast_ref::<arty::task::JoinError>()
+            .unwrap()
+            .is_panic()
+    );
     assert_eq!(runtime.scheduler().block_on(async |_| 7).unwrap(), 7);
     runtime.stop().unwrap();
 }

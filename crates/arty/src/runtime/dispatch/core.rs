@@ -602,7 +602,6 @@ impl DispatcherCore {
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // These checks inject inconsistent endpoints and inspect commands before any worker runs.
 mod tests {
-
     use std::pin::pin;
     use std::sync::atomic::AtomicUsize;
     use std::task;
@@ -972,14 +971,26 @@ mod tests {
     fn worker_failure_is_attached_to_rejected_task_joins() {
         let threads = test_threads(1);
         let dispatcher = DispatcherCore::new(NonEmpty::new(endpoint(&threads[0]).0), Shutdown::default(), Vec::new(), None);
-        dispatcher.stop_inner(ShutdownError::new(Error::worker_panicked()).into());
+        let shutdown = ShutdownError::new(Error::worker_panicked());
+        let expected = shutdown.clone();
+        dispatcher.stop_inner(shutdown.into());
 
         let mut join = pin!(spawn_for_test(&dispatcher, |_| async {}));
         let Poll::Ready(Err(error)) = join.as_mut().poll(&mut task::Context::from_waker(Waker::noop())) else {
             panic!("shutdown rejection must be immediately ready");
         };
-        assert!(error.is_shutdown());
-        assert!(!error.to_string().is_empty());
+        // Intentional implementation-detail check: verify rejection keeps the worker-panic shutdown cause.
+        let mut source = Some(&error as &dyn std::error::Error);
+        let mut found = false;
+        while let Some(current) = source {
+            if let Some(shutdown) = current.downcast_ref::<ShutdownError>() {
+                assert!(std::ptr::eq(shutdown.inner(), expected.inner()));
+                found = true;
+                break;
+            }
+            source = current.source();
+        }
+        assert!(found, "rejected task is missing the worker-panic shutdown cause");
     }
 
     #[test]

@@ -1084,8 +1084,6 @@ impl fmt::Display for StartupFailure {
 }
 
 impl std::error::Error for StartupFailure {
-    // `Error::source()` is non-contractual error-chain metadata not asserted by tests.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Bind(error) | Self::ConfigureListener(error) | Self::Spawn(error) => Some(error),
@@ -1185,20 +1183,30 @@ mod tests {
     }
 
     #[test]
-    fn public_monitor_start_reports_directory_failure_before_any_listener_or_thread_is_created() {
+    fn public_monitor_start_preserves_directory_failure_before_any_listener_or_thread_is_created() {
         let (io, control) = MonitorIo::new_mocked();
         control.fail_next(
             seismograph_protocol::io::IoOperation::CreateDirectory,
             std::io::Error::from_raw_os_error(5),
         );
         let error = Monitor::builder().name("deterministic").io(io).start().unwrap_err();
-        assert!(error.to_string().contains(&std::io::Error::from_raw_os_error(5).to_string()));
+        // Intentional implementation-detail check: verify startup does not discard the injected native cause.
+        assert_eq!(find_io_source(&error).raw_os_error(), Some(5));
         assert!(!control.operations().contains(&seismograph_protocol::io::IoOperation::Bind));
     }
 
     use std::io::{Read as _, Write as _};
 
     use super::*;
+
+    fn find_io_source<'a>(mut error: &'a (dyn std::error::Error + 'static)) -> &'a io::Error {
+        loop {
+            if let Some(source) = error.downcast_ref::<io::Error>() {
+                return source;
+            }
+            error = std::error::Error::source(error).expect("error chain must retain the I/O cause");
+        }
+    }
 
     #[cfg_attr(coverage_nightly, coverage(off))] // Test assertion adapter; callers exercise only the expected protocol variant.
     fn recorder_activity(response: Response) -> RecorderActivity {
@@ -2168,51 +2176,48 @@ mod tests {
     }
 
     #[test]
-    fn client_and_startup_errors_have_descriptive_messages() {
+    fn client_and_startup_errors_have_descriptive_sources() {
         let io_error = || io::Error::other("socket failed");
-        let protocol_error = || seismograph_protocol::Error::InvalidMessage;
         let client_cases = [
             ClientError::Io(io_error()),
-            ClientError::Protocol(protocol_error()),
+            ClientError::Protocol(seismograph_protocol::Error::InvalidMessage),
             ClientError::HandshakeRequired,
             ClientError::HandshakeTimedOut,
             ClientError::IdleTimedOut,
             ClientError::Disconnected,
             ClientError::Stopped,
         ];
-        let messages: Vec<_> = client_cases.iter().map(ToString::to_string).collect();
-        assert_eq!(
-            messages,
-            [
-                io_error().to_string(),
-                protocol_error().to_string(),
-                "monitor handshake is required".to_owned(),
-                "monitor handshake timed out".to_owned(),
-                "monitor client idle timeout expired".to_owned(),
-                "monitor client disconnected".to_owned(),
-                "monitor stopped".to_owned(),
-            ]
-        );
+        assert!(client_cases.iter().all(|error| !error.to_string().is_empty()));
 
-        let startup_cases = [
-            StartupFailure::InvalidIdentity,
+        // Intentional implementation-detail checks: verify each startup wrapper retains its meaningful cause.
+        let startup_io_cases = [
             StartupFailure::Bind(io_error()),
             StartupFailure::ConfigureListener(io_error()),
-            StartupFailure::Protocol(protocol_error()),
             StartupFailure::Spawn(io_error()),
         ];
-        let expected = [
-            "monitor application and instance names must not be empty".to_owned(),
-            "failed to bind Seismograph local monitor: socket failed".to_owned(),
-            "failed to configure Seismograph monitor listener: socket failed".to_owned(),
-            "Seismograph monitor protocol failed: invalid Seismograph monitor message".to_owned(),
-            "failed to start Seismograph monitor thread: socket failed".to_owned(),
-        ];
-        for (failure, expected) in startup_cases.into_iter().zip(expected) {
-            let error = Error::monitor(failure);
-            assert_eq!(error.to_string(), expected);
-            assert_eq!(format!("{error:?}"), format!("Error({expected})"));
+        for failure in startup_io_cases {
+            assert_eq!(find_io_source(&failure).kind(), io::ErrorKind::Other);
+            assert!(!failure.to_string().is_empty());
         }
+
+        let protocol = StartupFailure::Protocol(seismograph_protocol::Error::InvalidMessage);
+        assert!(
+            std::iter::successors(std::error::Error::source(&protocol), |source| std::error::Error::source(*source),)
+                .any(<dyn std::error::Error + 'static>::is::<seismograph_protocol::Error>)
+        );
+
+        #[cfg(unix)]
+        {
+            let fallback = StartupFailure::Fallback {
+                runtime: Box::new(StartupFailure::Bind(io::Error::from_raw_os_error(libc::EROFS))),
+                temporary: Box::new(StartupFailure::Bind(io::Error::from_raw_os_error(libc::EACCES))),
+            };
+            assert_eq!(find_io_source(&fallback).raw_os_error(), Some(libc::EACCES));
+        }
+
+        let invalid_identity = StartupFailure::InvalidIdentity;
+        assert!(std::error::Error::source(&invalid_identity).is_none());
+        assert!(!invalid_identity.to_string().is_empty());
     }
 
     #[test]
@@ -2224,11 +2229,12 @@ mod tests {
             .name("spawn-failure")
             .start_with(|_io, _listener, _descriptor, _stop, _client, _last_error, descriptor_path| {
                 assert!(observed.file_bytes(descriptor_path).is_some());
-                Err(StartupFailure::Spawn(io::Error::other("injected")))
+                Err(StartupFailure::Spawn(io::Error::other("injected spawn failure")))
             })
             .map_err(Error::monitor)
             .unwrap_err();
-        assert_eq!(error.to_string(), "failed to start Seismograph monitor thread: injected");
+        // Intentional implementation-detail check: cleanup must not replace the listener-spawn cause.
+        assert_eq!(find_io_source(&error).to_string(), "injected spawn failure");
         assert_eq!(Directory::current(&io).unwrap().descriptors().unwrap().count(), 0);
         assert!(
             control

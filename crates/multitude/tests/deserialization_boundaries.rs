@@ -370,7 +370,15 @@ fn limits_boundaries_and_error_sources() {
                 .to_string()
                 .starts_with(&format!("JSON deserialization exceeded the {label} limit of 1"))
         );
-        assert!(!error.as_json_error().to_string().is_empty());
+        let json_error = error.as_json_error();
+        assert!(!json_error.to_string().is_empty());
+        // Intentional implementation-detail check: limit errors must retain the original JSON cause.
+        assert!(
+            std::iter::successors(Some(&error as &(dyn std::error::Error + 'static)), |source| {
+                std::error::Error::source(*source)
+            })
+            .any(<dyn std::error::Error + 'static>::is::<serde_json::Error>)
+        );
         expect_success(arena.deserialize_json_with_limits::<Value, _>(input, DeserializationLimits::unlimited()));
     }
     for (input, limits) in [

@@ -569,6 +569,11 @@ mod tests {
         assert_eq!(EventIndex::from_usize(u32::MAX as usize).unwrap().as_usize(), u32::MAX as usize);
         let overflow = u32::MAX as usize + 1;
         let error = EventIndex::from_usize(overflow).unwrap_err();
+        // Intentional implementation-detail check: verify conversion failure is not silently dropped.
+        assert!(
+            std::iter::successors(std::error::Error::source(&error), |source| std::error::Error::source(*source),)
+                .any(<dyn std::error::Error + 'static>::is::<std::num::TryFromIntError>)
+        );
         assert!(!error.to_string().is_empty());
         assert!(!EventId::from_index(usize::MAX).unwrap_err().to_string().is_empty());
         assert!(!StackId::from_index(usize::MAX).unwrap_err().to_string().is_empty());

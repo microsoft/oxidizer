@@ -461,6 +461,23 @@ fn test_runtime() -> IoRuntime {
     IoRuntime::new(observed::Sink::noop())
 }
 
+fn assert_error_chain_contains<T>(error: &(dyn error::Error + 'static))
+where
+    T: error::Error + 'static,
+{
+    // Intentional implementation-detail check: verify a cached driver failure retains its original cause.
+    let mut source = error.source();
+    let mut found = false;
+    while let Some(error) = source {
+        if error.is::<T>() {
+            found = true;
+            break;
+        }
+        source = error.source();
+    }
+    assert!(found, "error chain did not retain the expected error type");
+}
+
 #[test]
 fn secondary_cycle_failure_prevents_primary_but_allows_next_successful_cycle() {
     let runtime = test_runtime();
@@ -854,6 +871,7 @@ fn failure_formatting_stays_lazy_without_locking_the_runtime() {
         panic!("runtime failure should reject later retrievals");
     };
     assert!(matches!(stored_error, ContextError::Driver(_)));
+    assert_error_chain_contains::<ReentrantFormatError>(&stored_error);
     assert_eq!(state.format_calls.load(Ordering::SeqCst), 0);
 }
 

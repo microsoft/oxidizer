@@ -5,6 +5,7 @@
 
 #![cfg(not(miri))] // high-level runtime compatibility contracts run natively and under cargo careful; arty::lib, rt_macros::spawning, rt_macros::panic, rt_io::io, and arty_executor retain Miri coverage.
 
+use std::error::Error as _;
 use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 use arty::runtime::hook::TaskPanic;
 use arty::runtime::{Runtime, ThreadPool};
+use arty::task::JoinError;
 use testing::TEST_TIMEOUT;
 use thread_aware::{ThreadAware, Unaware};
 
@@ -336,7 +338,9 @@ fn scoped_borrowed_storage_is_destroyed_before_success_or_error() {
         assert!(destroyed.load(Ordering::Acquire));
         match result {
             Ok(value) => assert_eq!((should_panic, value), (false, 42)),
-            Err(error) => assert!(should_panic && !error.to_string().is_empty()),
+            Err(error) => {
+                assert!(should_panic && error.source().unwrap().downcast_ref::<JoinError>().unwrap().is_panic());
+            }
         }
     }
 }

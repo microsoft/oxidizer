@@ -487,7 +487,13 @@ fn selected_map_field_returns_value_fallback_serialization_errors_without_panick
     )
     .unwrap_err();
     assert_eq!(error.code(), Code::Internal);
-    assert!(!error.to_string().is_empty());
+    // Intentional implementation-detail check: fallback serialization must retain the JSON cause.
+    assert!(
+        std::iter::successors(Some(&error as &(dyn std::error::Error + 'static)), |error| {
+            std::error::Error::source(*error)
+        })
+        .any(<dyn std::error::Error + 'static>::is::<serde_json::Error>)
+    );
 }
 
 #[test]
@@ -565,7 +571,13 @@ fn response_field_selection_fallback_and_failures() {
     )
     .unwrap_err();
     assert_eq!(error.code(), Code::Internal);
-    assert!(!error.to_string().is_empty());
+    // Intentional implementation-detail check: field serialization must retain the JSON cause.
+    assert!(
+        std::iter::successors(Some(&error as &(dyn std::error::Error + 'static)), |error| {
+            std::error::Error::source(*error)
+        })
+        .any(<dyn std::error::Error + 'static>::is::<serde_json::Error>)
+    );
     let error = encode_response(&Bad, kind).unwrap_err();
     assert_eq!(error.code(), Code::Internal);
     assert!(error.to_string().contains("deliberate serialization failure"));
@@ -1056,7 +1068,17 @@ fn decode_fast_path_source_and_map_access_errors() {
     }
     let error = decode_request::<RejectDecode>(&[], b"", RequestBodyKind::None).unwrap_err();
     assert_eq!(error.code(), Code::InvalidArgument);
-    assert!(!error.to_string().is_empty());
+    // Intentional implementation-detail check: decoding must retain the injected visitor failure.
+    assert!(
+        std::iter::successors(Some(&error as &(dyn std::error::Error + 'static)), |error| {
+            std::error::Error::source(*error)
+        })
+        .any(|error| {
+            error
+                .downcast_ref::<serde::de::value::Error>()
+                .is_some_and(|de_error| de_error.to_string().contains("visitor sentinel"))
+        })
+    );
     assert_eq!(decode_request::<Value>(&[], b"", RequestBodyKind::Whole).unwrap(), json!({}));
 
     let error = decode_request::<ValueBeforeKey>(&[("x", "1")], b"", RequestBodyKind::None).unwrap_err();

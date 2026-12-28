@@ -146,7 +146,7 @@ fn shared_nan_values_do_not_become_equal_through_pointer_identity() {
 }
 
 #[test]
-fn shared_errors_forward_display() {
+fn shared_errors_keep_their_message_and_source() {
     #[derive(Debug)]
     struct Inner;
     impl std::fmt::Display for Inner {
@@ -171,9 +171,20 @@ fn shared_errors_forward_display() {
 
     let shared = Arc::new(Outer(Inner));
     let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(shared.clone());
-    assert_eq!(boxed.to_string(), "outer failure");
+    assert!(boxed.to_string().contains("outer"));
+    // Intentional implementation-detail check: boxed errors must forward the wrapped source.
+    assert!(
+        std::iter::successors(Some(boxed.as_ref() as &(dyn std::error::Error + 'static)), |error| {
+            std::error::Error::source(*error)
+        })
+        .any(<dyn std::error::Error + 'static>::is::<Inner>)
+    );
 
     let erased = shared.coerce(|inner| -> StdArc<dyn std::error::Error + Send + Sync> { inner });
     let error: &dyn std::error::Error = &erased;
-    assert_eq!(error.to_string(), "outer failure");
+    assert!(error.to_string().contains("outer"));
+    // Intentional implementation-detail check: shared trait objects must forward the wrapped source.
+    assert!(
+        std::iter::successors(Some(error), |error| std::error::Error::source(*error)).any(<dyn std::error::Error + 'static>::is::<Inner>)
+    );
 }

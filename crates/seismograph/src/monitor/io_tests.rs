@@ -405,9 +405,15 @@ fn a_failed_fallback_reports_both_errors_without_retrying_again() {
         .unwrap_err();
         let message = error.to_string();
         assert!(message.contains(&io::Error::from_raw_os_error(libc::EROFS).to_string()));
+        // Intentional implementation-detail check: verify the temporary-registry cause is retained.
+        let fallback_cause = std::iter::successors(std::error::Error::source(&error), |source| std::error::Error::source(*source))
+            .find_map(|source| source.downcast_ref::<io::Error>())
+            .expect("fallback failure must retain its I/O cause");
         if fail_setup {
+            assert_eq!(fallback_cause.to_string(), "temporary directory refused");
             assert!(message.contains("temporary directory refused"));
         } else {
+            assert_eq!(fallback_cause.raw_os_error(), Some(libc::EACCES));
             assert!(message.contains(&io::Error::from_raw_os_error(libc::EACCES).to_string()));
         }
     }

@@ -215,7 +215,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn error_messages_render() {
+    fn error_messages_and_json_causes() {
         for (error, expected) in [
             (
                 Error::ConflictingOutputOptions,
@@ -259,6 +259,18 @@ mod tests {
                 }
             };
             assert!(!error.to_string().is_empty());
+
+            // Intentional implementation-detail check: verify JSON wrappers retain their parser error.
+            let mut current = std::error::Error::source(&error);
+            let mut preserved = false;
+            while let Some(source) = current {
+                if source.is::<serde_json::Error>() {
+                    preserved = true;
+                    break;
+                }
+                current = source.source();
+            }
+            assert!(preserved, "the JSON parser error must remain in the source chain");
         }
     }
 

@@ -725,19 +725,29 @@ mod tests {
     )]
     fn unsupported_scheme_is_rejected() {
         run_async(async {
-            let mut connector = NativeTlsConnector::new(
-                native_tls_backend_config_with_override(),
+            let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
+                native_tls_backend_with_override(),
                 fake_connector(),
-                &RequestFilter::HttpAndHttps,
+                RequestFilter::HttpAndHttps,
+                &[Version::HTTP_11],
             );
 
-            let Err(error) = connector.call(Uri::from_static("ftp://example.com")).await else {
+            let Err(error) = connector.execute(templated_uri::BaseUri::from_static("ftp://example.com")).await else {
                 panic!("unsupported scheme should be rejected");
             };
-            let Some(unsupported) = error.downcast_ref::<UnsupportedScheme>() else {
-                panic!("expected UnsupportedScheme, got: {error}");
-            };
-            assert_eq!(unsupported.0, "ftp");
+
+            // Intentional implementation-detail check: verify the TLS layer does not discard the native scheme error.
+            let mut current = Some(&error as &(dyn std::error::Error + 'static));
+            let mut found = false;
+            while let Some(source) = current {
+                if let Some(unsupported) = source.downcast_ref::<UnsupportedScheme>() {
+                    assert_eq!(unsupported.0, "ftp");
+                    found = true;
+                    break;
+                }
+                current = source.source();
+            }
+            assert!(found, "the unsupported native TLS scheme must remain in the source chain");
         });
     }
 

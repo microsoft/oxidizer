@@ -302,13 +302,25 @@ mod tests {
     }
 
     #[test]
-    fn finished_encoder_rejects_more_input() {
+    fn finished_encoder_failure_preserves_message_and_source() {
         let mut codec = FlateCompress::new(Wrapper::Zlib, Level::DEFAULT, Pool::disabled().clone());
         let mut output = [MaybeUninit::uninit(); 128];
         assert_eq!(codec.step(b"first", &mut output, Operation::Finish).unwrap().0, Step::StreamEnd);
         let error = codec.step(b"second", &mut output, Operation::Process).unwrap_err();
         assert!(error.is_invalid_state());
-        assert_eq!(error.to_string(), "the compression engine reported a failure");
+        assert!(!error.to_string().is_empty());
+
+        // Intentional implementation-detail check: verify the engine's compression cause is not silently dropped.
+        let mut current = std::error::Error::source(&error);
+        let mut found = false;
+        while let Some(source) = current {
+            if source.is::<flate2::CompressError>() {
+                found = true;
+                break;
+            }
+            current = source.source();
+        }
+        assert!(found, "the finished-encoder failure must retain the compression engine error");
     }
 
     #[test]

@@ -1071,6 +1071,13 @@ fn json_each_error_preserves_display_sources_and_conversions() {
     let callback = arena.try_deserialize_json_each("[1]", |_: u64| Err(CallbackFailure)).unwrap_err();
     assert_eq!(callback.to_string(), "JSON element callback failed");
     assert_eq!(callback.callback_error(), Some(&CallbackFailure));
+    // Intentional implementation-detail check: callback failures must not be silently dropped from the chain.
+    assert!(
+        std::iter::successors(Some(&callback as &(dyn std::error::Error + 'static)), |error| {
+            std::error::Error::source(*error)
+        })
+        .any(<dyn std::error::Error + 'static>::is::<CallbackFailure>)
+    );
 
     let source = serde_json::from_str::<u64>("not JSON").unwrap_err();
     let json: JsonEachError<CallbackFailure> = JsonError::from(source).into();

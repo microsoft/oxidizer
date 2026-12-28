@@ -22,6 +22,11 @@ fn snapshot_file_persistence_uses_the_caller_path() {
     let missing_parent = directory.path().join("missing").join("snapshot.bin");
     let error = encoded.write_file(&missing_parent).unwrap_err();
     assert!(error.to_string().contains(&missing_parent.display().to_string()));
+    // Intentional implementation-detail check: verify the filesystem cause is not silently dropped.
+    let source = std::iter::successors(std::error::Error::source(&error), |source| std::error::Error::source(*source))
+        .find_map(|source| source.downcast_ref::<std::io::Error>())
+        .expect("snapshot write failure must retain its I/O cause");
+    assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
     assert!(!format!("{error:?}").is_empty());
 }
 

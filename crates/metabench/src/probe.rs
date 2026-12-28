@@ -533,8 +533,30 @@ mod tests {
     #[test]
     fn lifecycle_tears_down_after_success_error_and_panic() {
         with_lifecycle(setup, teardown, || Ok(())).unwrap();
-        let error = with_lifecycle(setup, teardown, || Err(InvalidProbeArguments::new().into())).unwrap_err();
-        assert!(!error.to_string().is_empty());
+        let error = with_lifecycle(setup, teardown, || {
+            Err(Error::ArtifactIo {
+                path: "workload".into(),
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "workload failed"),
+            }
+            .into())
+        })
+        .unwrap_err();
+
+        // Intentional implementation-detail check: verify lifecycle propagation does not discard the workload cause.
+        let mut current = std::error::Error::source(&error);
+        let mut preserved = false;
+        while let Some(source) = current {
+            if source
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|source| source.kind() == std::io::ErrorKind::PermissionDenied)
+            {
+                preserved = true;
+                break;
+            }
+            current = source.source();
+        }
+        assert!(preserved, "the lifecycle error must retain the workload failure");
+
         let panic = panic::catch_unwind(|| with_lifecycle(setup, teardown, || panic!("workload failed")));
         panic.unwrap_err();
         assert_eq!(SETUP.load(Ordering::Relaxed), 3);
@@ -560,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_selection_rejects_invalid_arguments_and_indexes() {
+    fn worker_selection_preserves_typed_argument_and_index_errors() {
         static CASES: [InternalMacroLibBench; 1] = [native_case(InternalLibFunctionKind::Default(default_case))];
         static BENCHMARKS: [ProbeBenchmark; 1] = [ProbeBenchmark {
             identity: BenchmarkIdentity::__new("group", "default", "native_group", "native_default", true),
@@ -584,7 +606,19 @@ mod tests {
             assert!(error.to_string().contains("expected private native probe worker arguments"));
         }
         let error = run(&["--metabench-probe", "invalid", "0", "0", "-"]).unwrap_err();
-        assert!(!error.to_string().is_empty());
+
+        // Intentional implementation-detail check: verify argument parsing retains the standard numeric cause.
+        let mut current = std::error::Error::source(&error);
+        let mut preserved = false;
+        while let Some(source) = current {
+            if source.is::<std::num::ParseIntError>() {
+                preserved = true;
+                break;
+            }
+            current = source.source();
+        }
+        assert!(preserved, "invalid worker indexes must retain the ParseIntError");
+
         for (arguments, level) in [
             (["--metabench-probe", "1", "0", "0", "-"], "group"),
             (["--metabench-probe", "0", "1", "0", "-"], "benchmark"),
@@ -596,13 +630,26 @@ mod tests {
     }
 
     #[test]
-    fn probe_artifact_errors_render_for_workers() {
+    fn probe_artifact_errors_retain_the_original_source_until_worker_rendering() {
         let missing = publish_targets(None, &[]).unwrap_err();
         assert!(missing.to_string().contains("missing native probe discovery artifact path"));
         let error = ProbeError::from(crate::error::Error::ArtifactIo {
             path: "discovery.json".into(),
             source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "write denied"),
         });
-        assert!(error.to_string().contains("failed to access artifact discovery.json: write denied"));
+
+        // Intentional implementation-detail check: verify worker rendering retains the artifact path and I/O cause.
+        let mut current = std::error::Error::source(&error);
+        let mut artifact_preserved = false;
+        while let Some(source) = current {
+            if let Some(Error::ArtifactIo { path, source }) = source.downcast_ref::<Error>() {
+                assert_eq!(path, Path::new("discovery.json"));
+                assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+                artifact_preserved = true;
+                break;
+            }
+            current = source.source();
+        }
+        assert!(artifact_preserved, "the worker error must retain the artifact I/O failure");
     }
 }

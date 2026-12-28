@@ -183,8 +183,6 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {
-    // `Error::source()` is non-contractual error-chain metadata not asserted by tests.
-    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.kind {
             ErrorKind::SourceFailed { error, .. } => Some(error),
@@ -231,19 +229,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn errors_report_context_and_messages() {
+    fn errors_report_context_and_sources() {
         let allocation = Error::allocation_failed();
         let format = Error::invalid_format();
         assert!(matches!(&allocation.kind, ErrorKind::Message(_)));
         assert!(matches!(&format.kind, ErrorKind::InvalidFormat));
         assert_renderable(&allocation);
         assert_renderable(&format);
+        // Intentional implementation-detail checks: verify important causes are not silently dropped.
+        assert!(std::error::Error::source(&allocation).is_none());
+        assert!(std::error::Error::source(&format).is_none());
 
         let source_id = snapshot::SourceId::new(7);
         let custom = Error::new("custom failure");
         assert!(matches!(&custom.kind, ErrorKind::Message(_)));
         assert!(custom.to_string().contains("custom failure"));
         assert_renderable(&custom);
+        assert!(std::error::Error::source(&custom).is_none());
 
         let nested = Error::source_failed(source_id, Error::new("nested cause"));
         assert!(matches!(
@@ -252,6 +254,7 @@ mod tests {
         ));
         assert!(nested.to_string().contains("nested cause"));
         assert_renderable(&nested);
+        assert_source_text(&nested, "nested cause");
 
         let duplicate = Error::duplicate_source(source_id);
         assert!(matches!(&duplicate.kind, ErrorKind::DuplicateSource(source) if *source == source_id));
@@ -269,6 +272,31 @@ mod tests {
         ));
         assert!(write.to_string().contains("write cause"));
         assert_renderable(&write);
+        assert!(source_chain(&write).any(|source| {
+            source
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::Other)
+        }));
+
+        let monitor = Error::monitor(monitor::StartupFailure::Bind(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "monitor cause",
+        )));
+        assert!(source_chain(&monitor).any(|source| {
+            source
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+        }));
+        let invalid_identity = Error::monitor(monitor::StartupFailure::InvalidIdentity);
+        assert!(std::error::Error::source(&invalid_identity).is_none());
+    }
+
+    fn assert_source_text(error: &Error, expected: &str) {
+        assert!(source_chain(error).any(|source| source.to_string().contains(expected)));
+    }
+
+    fn source_chain<'a>(error: &'a Error) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> + 'a {
+        std::iter::successors(std::error::Error::source(error), |source| std::error::Error::source(*source))
     }
 
     /// Verifies the public error renders without constraining its wording or layout.
