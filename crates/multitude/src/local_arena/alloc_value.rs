@@ -79,7 +79,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// assert_eq!(&*value, "local");
     /// ```
     pub fn alloc_rc<T>(&self, value: T) -> LocalRc<T, A> {
-        self.try_alloc_rc_with::<T, _>(move || value).expect_alloc()
+        self.impl_alloc_smart_prefixed_with::<T, _>(move || value).expect_alloc()
     }
 
     /// Fallible variant of [`Self::alloc_rc`].
@@ -99,7 +99,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// assert_eq!(*value, 10);
     /// ```
     pub fn try_alloc_rc<T>(&self, value: T) -> Result<LocalRc<T, A>, AllocError> {
-        self.try_alloc_rc_with::<T, _>(move || value)
+        self.impl_alloc_smart_prefixed_with::<T, _>(move || value)
     }
 
     /// Allocate the result of `f` in a chunk and return an [`LocalRc`].
@@ -284,7 +284,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     where
         A: 'static,
     {
-        self.try_alloc_box(value).map(LocalBox::into_pin)
+        self.impl_alloc_box_with::<T, _>(move || value).map(LocalBox::into_pin)
     }
 
     /// Allocate the result of `f` in a pinned [`LocalBox<T, A>`](crate::LocalBox).
@@ -379,7 +379,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     where
         A: 'static,
     {
-        self.try_alloc_rc(value).map(|owner| {
+        self.impl_alloc_smart_prefixed_with::<T, _>(move || value).map(|owner| {
             // SAFETY: the new owner has not been exposed or cloned.
             unsafe { LocalRc::pin_fresh(owner) }
         })
@@ -556,6 +556,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// Shared body for the scalar entry points (`alloc`, `try_alloc`,
     /// `alloc_with`, `try_alloc_with`): bump-allocate one `T`, write it, and
     /// adopt the slot into an owning [`Alloc`] handle.
+    #[inline(always)]
     fn impl_alloc_value_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<Alloc<'_, T>, AllocError> {
         let slot = self.alloc_value_with_raw::<T, F>(f)?;
         // SAFETY: `alloc_value_with_raw` returns the unique `&mut T` for a
@@ -568,6 +569,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// Raw scalar allocation returning the bare arena `&mut T` (before adoption
     /// into [`Alloc`]). Split out so the single `Alloc::from_mut` lives in
     /// [`Self::impl_alloc_value_with`].
+    #[inline(always)]
     fn alloc_value_with_raw<T, F: FnOnce() -> T>(&self, f: F) -> Result<&mut T, AllocError> {
         if self.rejects_smart_ptr_align(mem::align_of::<T>()) {
             return Err(AllocError::ALIGNMENT_TOO_LARGE);
@@ -661,10 +663,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
         if self.rejects_smart_ptr_align(mem::align_of::<T>()) {
             return Err(AllocError::ALIGNMENT_TOO_LARGE);
         }
-        let mut f = Some(f);
         loop {
             if let Some(reservation) = self.try_reserve_strong_prefixed_value::<T>() {
-                let f = f.take().expect("closure taken twice");
                 let ptr = initialize_smart_slot(reservation, f);
                 // The strong prefix was written (count = 1) and the chunk holds
                 // a fresh +1 for this smart-pointer family.
@@ -673,7 +673,6 @@ impl<A: Allocator + Clone> LocalArena<A> {
             let wcp = worst_case_strong_payload::<LocalStrong, T>();
             // #[gamma::skip(cond.always_true, expr.decrement, expr.increment, reason = "Normal and dedicated chunks both satisfy the smart-owner contract; selecting either route is permitted.")]
             if self.is_oversized(wcp) {
-                let f = f.take().expect("closure taken twice");
                 // #[gamma::skip(expr.decrement, expr.increment, reason = "Adjacent hint values only affect conservative chunk selection.")]
                 return self.alloc_oversized_smart_prefixed_with::<T, F>(wcp, f);
             }

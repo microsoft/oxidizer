@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use allocator_api2::alloc::{AllocError, Allocator, Global};
 
-use crate::internal::constants::CHUNK_ALIGN;
+use crate::internal::constants::{CHUNK_ALIGN, max_smart_ptr_align};
 
 /// A highly aligned fixture that remains below the smart-pointer cap.
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +48,37 @@ const _: () = {
     assert!(align_of::<ChunkOverAligned>() < CHUNK_ALIGN);
     assert!(align_of::<SmartPtrOverAligned>() == align_of::<ChunkOverAligned>() / 2);
     assert!(align_of::<SmartPtrOverAlignedDrop>() == align_of::<SmartPtrOverAligned>());
+};
+
+/// Zero-sized fixture aligned exactly at the smart-pointer rejection cap.
+#[derive(Clone, Copy, Debug)]
+#[repr(C, align(32768))]
+pub(crate) struct SmartPtrCapZst;
+
+/// [`SmartPtrCapZst`] with a destructor, for paths that branch on `needs_drop`.
+#[derive(Debug)]
+#[repr(C, align(32768))]
+pub(crate) struct SmartPtrCapDropZst;
+
+#[expect(clippy::empty_drop, reason = "the impl exists to make needs_drop::<T>() true")]
+impl Drop for SmartPtrCapDropZst {
+    fn drop(&mut self) {}
+}
+
+/// Zero-sized fixture aligned exactly at the chunk rejection cap.
+#[derive(Clone, Copy, Debug)]
+#[repr(C, align(65536))]
+pub(crate) struct ChunkCapZst;
+
+// `repr(align)` requires a literal, so these assertions keep the fixtures tied
+// to the production caps if either cap changes.
+const _: () = {
+    assert!(size_of::<SmartPtrCapZst>() == 0);
+    assert!(size_of::<SmartPtrCapDropZst>() == 0);
+    assert!(size_of::<ChunkCapZst>() == 0);
+    assert!(align_of::<SmartPtrCapZst>() == max_smart_ptr_align());
+    assert!(align_of::<SmartPtrCapDropZst>() == max_smart_ptr_align());
+    assert!(align_of::<ChunkCapZst>() == CHUNK_ALIGN);
 };
 
 /// Send-and-Sync allocator that fails after a fixed number of successful
