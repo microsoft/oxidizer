@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::convert::Infallible;
 use std::fmt;
 #[cfg(any(
     any(test, feature = "headers-authorization"),
@@ -18,7 +19,8 @@ use std::fmt;
 ))]
 use std::iter;
 
-use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, EnumAccess, Error as SerdeError, IgnoredAny, MapAccess, SeqAccess, Unexpected, VariantAccess, Visitor};
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[cfg(any(
@@ -65,6 +67,7 @@ use crate::Field;
     any(test, feature = "headers-websocket"),
 ))]
 use crate::SingleValueField;
+use crate::field_value::INLINE_CAPACITY;
 #[cfg(any(
     any(test, feature = "headers-authorization"),
     any(test, feature = "headers-cache-control"),
@@ -106,10 +109,98 @@ const FIELD_VALUE_FIELDS: &[&str] = &["bytes", "sensitivity"];
 // Bound speculative allocation from untrusted Serde size hints.
 const SIZE_HINT_RESERVE_LIMIT: usize = 1_024;
 
-#[derive(Serialize)]
+const FIELD_SENSITIVITY_VARIANTS: &[&str] = &["NonSensitive", "Sensitive"];
+
+impl Serialize for FieldSensitivity {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::NonSensitive => serializer.serialize_unit_variant("FieldSensitivity", 0, "NonSensitive"),
+            Self::Sensitive => serializer.serialize_unit_variant("FieldSensitivity", 1, "Sensitive"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FieldSensitivity {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct VariantIdentifier;
+
+        impl Visitor<'_> for VariantIdentifier {
+            type Value = FieldSensitivity;
+
+            #[cfg_attr(coverage_nightly, coverage(off))]
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("variant identifier")
+            }
+
+            fn visit_u64<E: SerdeError>(self, v: u64) -> Result<Self::Value, E> {
+                match v {
+                    0 => Ok(FieldSensitivity::NonSensitive),
+                    1 => Ok(FieldSensitivity::Sensitive),
+                    _ => Err(E::invalid_value(Unexpected::Unsigned(v), &"variant index 0 <= i < 2")),
+                }
+            }
+
+            fn visit_str<E: SerdeError>(self, v: &str) -> Result<Self::Value, E> {
+                match v {
+                    "NonSensitive" => Ok(FieldSensitivity::NonSensitive),
+                    "Sensitive" => Ok(FieldSensitivity::Sensitive),
+                    _ => Err(E::unknown_variant(v, FIELD_SENSITIVITY_VARIANTS)),
+                }
+            }
+
+            fn visit_bytes<E: SerdeError>(self, v: &[u8]) -> Result<Self::Value, E> {
+                match v {
+                    b"NonSensitive" => Ok(FieldSensitivity::NonSensitive),
+                    b"Sensitive" => Ok(FieldSensitivity::Sensitive),
+                    _ => {
+                        let value = String::from_utf8_lossy(v);
+                        Err(E::unknown_variant(&value, FIELD_SENSITIVITY_VARIANTS))
+                    }
+                }
+            }
+        }
+
+        struct FieldSensitivityVisitor;
+
+        impl<'de> Visitor<'de> for FieldSensitivityVisitor {
+            type Value = FieldSensitivity;
+
+            #[cfg_attr(coverage_nightly, coverage(off))]
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("enum FieldSensitivity")
+            }
+
+            fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
+                struct Seed;
+                impl<'de> DeserializeSeed<'de> for Seed {
+                    type Value = FieldSensitivity;
+
+                    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+                        deserializer.deserialize_identifier(VariantIdentifier)
+                    }
+                }
+                let (variant, access) = data.variant_seed(Seed)?;
+                access.unit_variant()?;
+                Ok(variant)
+            }
+        }
+
+        deserializer.deserialize_enum("FieldSensitivity", FIELD_SENSITIVITY_VARIANTS, FieldSensitivityVisitor)
+    }
+}
+
 struct FieldValueRepr<'a> {
     bytes: &'a [u8],
     sensitivity: FieldSensitivity,
+}
+
+impl Serialize for FieldValueRepr<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("FieldValueRepr", 2)?;
+        state.serialize_field("bytes", self.bytes)?;
+        state.serialize_field("sensitivity", &self.sensitivity)?;
+        state.end()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -131,7 +222,15 @@ impl<'de> Deserialize<'de> for FieldValueField {
                 formatter.write_str("`bytes` or `sensitivity`")
             }
 
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            fn visit_u64<E: SerdeError>(self, v: u64) -> Result<Self::Value, E> {
+                match v {
+                    0 => Ok(FieldValueField::Bytes),
+                    1 => Ok(FieldValueField::Sensitivity),
+                    _ => Err(E::invalid_value(Unexpected::Unsigned(v), &self)),
+                }
+            }
+
+            fn visit_str<E: SerdeError>(self, v: &str) -> Result<Self::Value, E> {
                 Ok(match v {
                     "bytes" => FieldValueField::Bytes,
                     "sensitivity" => FieldValueField::Sensitivity,
@@ -139,7 +238,7 @@ impl<'de> Deserialize<'de> for FieldValueField {
                 })
             }
 
-            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+            fn visit_bytes<E: SerdeError>(self, v: &[u8]) -> Result<Self::Value, E> {
                 Ok(match v {
                     b"bytes" => FieldValueField::Bytes,
                     b"sensitivity" => FieldValueField::Sensitivity,
@@ -152,12 +251,30 @@ impl<'de> Deserialize<'de> for FieldValueField {
     }
 }
 
+struct SourceLimitExceededSeed {
+    message: &'static str,
+}
+
+impl<'de> DeserializeSeed<'de> for SourceLimitExceededSeed {
+    type Value = Infallible;
+
+    fn deserialize<D: Deserializer<'de>>(self, _deserializer: D) -> Result<Self::Value, D::Error> {
+        Err(D::Error::custom(format_args!(
+            "{}: {}",
+            DecodeErrorKind::SourceLimitExceeded,
+            self.message
+        )))
+    }
+}
+
 struct FieldBytesSeed {
     limit: Option<usize>,
 }
 
+type FieldByteBuf = smallvec::SmallVec<[u8; INLINE_CAPACITY]>;
+
 impl<'de> DeserializeSeed<'de> for FieldBytesSeed {
-    type Value = Vec<u8>;
+    type Value = FieldByteBuf;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         struct BytesVisitor {
@@ -165,7 +282,7 @@ impl<'de> DeserializeSeed<'de> for FieldBytesSeed {
         }
 
         impl<'de> Visitor<'de> for BytesVisitor {
-            type Value = Vec<u8>;
+            type Value = FieldByteBuf;
 
             #[cfg_attr(coverage_nightly, coverage(off))]
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -176,25 +293,25 @@ impl<'de> DeserializeSeed<'de> for FieldBytesSeed {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                // #[gamma::skip(iter.min_to_max, literal.int_increment, fallback.unwrap_or_to_default, expr.decrement, expr.increment, tag = "equivalent", reason = "This expression only chooses initial Vec capacity; the remaining clamp or configured 64-KiB byte budget bounds every altered reservation, while the independent loop still enforces the original byte limit")]
+                // #[gamma::skip(literal.int_increment, fallback.unwrap_or_to_default, expr.decrement, expr.increment, tag = "equivalent", reason = "Minor capacity variations stay bounded by SIZE_HINT_RESERVE_LIMIT while the independent loop enforces the exact byte limit")]
                 let capacity = seq
                     .size_hint()
                     .unwrap_or(0)
                     .min(self.limit.unwrap_or(SIZE_HINT_RESERVE_LIMIT))
                     .min(SIZE_HINT_RESERVE_LIMIT);
-                let mut bytes = Vec::with_capacity(capacity);
+                let mut bytes = FieldByteBuf::new();
+                if capacity > bytes.capacity() {
+                    bytes.reserve(capacity);
+                }
                 while self.limit.is_none_or(|limit| bytes.len() < limit) {
                     match seq.next_element()? {
                         Some(byte) => bytes.push(byte),
                         None => return Ok(bytes),
                     }
                 }
-                if seq.next_element::<IgnoredAny>()?.is_some() {
-                    return Err(A::Error::custom(format_args!(
-                        "{}: field-value byte budget exceeded",
-                        DecodeErrorKind::SourceLimitExceeded
-                    )));
-                }
+                let _ = seq.next_element_seed(SourceLimitExceededSeed {
+                    message: "field-value byte budget exceeded",
+                })?;
                 Ok(bytes)
             }
         }
@@ -216,12 +333,15 @@ impl<'de> DeserializeSeed<'de> for FieldValueSeed {
         }
 
         impl FieldValueVisitor {
-            fn finish<E: serde::de::Error>(bytes: Option<Vec<u8>>, sensitivity: Option<FieldSensitivity>) -> Result<FieldValue, E> {
+            fn finish<E: SerdeError>(bytes: Option<FieldByteBuf>, sensitivity: Option<FieldSensitivity>) -> Result<FieldValue, E> {
                 let bytes = bytes.ok_or_else(|| E::missing_field("bytes"))?;
                 let sensitivity = sensitivity.ok_or_else(|| E::missing_field("sensitivity"))?;
-                FieldValue::try_from(bytes)
-                    .map(|value| value.with_sensitivity(sensitivity))
-                    .map_err(E::custom)
+                let value = if bytes.spilled() {
+                    FieldValue::try_from(bytes.into_vec())
+                } else {
+                    FieldValue::from_bytes(&bytes)
+                };
+                value.map(|value| value.with_sensitivity(sensitivity)).map_err(E::custom)
             }
         }
 
@@ -314,18 +434,315 @@ enum ListBudgets {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod field_identifier_tests {
     use serde::de::value::{Error, U32Deserializer};
-    use serde::de::{Error as _, Visitor};
+    use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
     use serde::{Deserialize, Deserializer, forward_to_deserialize_any};
 
-    use super::ListBudgets;
-    use crate::FieldName;
+    use super::{FieldBytesSeed, FieldValueField, FieldValueSeed, FieldValuesVisitor, ListBudgets};
+    use crate::field_value::INLINE_CAPACITY;
+    use crate::{FieldName, FieldValue};
 
     #[test]
-    fn serde_field_identifier_error_names_the_supported_fields() {
-        let error = super::FieldValueField::deserialize(U32Deserializer::<Error>::new(7)).err().unwrap();
-        assert_eq!(error.to_string(), "invalid type: integer `7`, expected `bytes` or `sensitivity`");
+    fn serde_field_identifier_accepts_numeric_ordinals_and_rejects_unknown_ones() {
+        assert!(matches!(
+            FieldValueField::deserialize(U32Deserializer::<Error>::new(0)).unwrap(),
+            FieldValueField::Bytes
+        ));
+        assert!(matches!(
+            FieldValueField::deserialize(U32Deserializer::<Error>::new(1)).unwrap(),
+            FieldValueField::Sensitivity
+        ));
+        let error = FieldValueField::deserialize(U32Deserializer::<Error>::new(7)).err().unwrap();
+        assert_eq!(error.to_string(), "invalid value: integer `7`, expected `bytes` or `sensitivity`");
+    }
+
+    struct NumericKeyFieldValueDeserializer<'a> {
+        bytes: &'a [u8],
+        sensitive: bool,
+    }
+
+    struct NumericKeyMapAccess<'a> {
+        bytes: &'a [u8],
+        sensitive: bool,
+        index: u32,
+    }
+
+    impl<'de> MapAccess<'de> for NumericKeyMapAccess<'_> {
+        type Error = Error;
+
+        fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error> {
+            if self.index >= 2 {
+                return Ok(None);
+            }
+            let key = self.index;
+            self.index += 1;
+            seed.deserialize(U32Deserializer::<Error>::new(key)).map(Some)
+        }
+
+        fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, Self::Error> {
+            match self.index {
+                1 => seed.deserialize(NoSkipByteSeqDeserializer {
+                    bytes: self.bytes,
+                    hint: Some(self.bytes.len()),
+                }),
+                2 => {
+                    let variant = if self.sensitive { "Sensitive" } else { "NonSensitive" };
+                    seed.deserialize(serde::de::value::StrDeserializer::<Error>::new(variant))
+                }
+                _ => unreachable!("only two numeric fields are yielded"),
+            }
+        }
+    }
+
+    impl<'de> Deserializer<'de> for NumericKeyFieldValueDeserializer<'_> {
+        type Error = Error;
+
+        fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
+            Err(Error::custom("arbitrary value skipping unsupported"))
+        }
+
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _name: &'static str,
+            _fields: &'static [&'static str],
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            visitor.visit_map(NumericKeyMapAccess {
+                bytes: self.bytes,
+                sensitive: self.sensitive,
+                index: 0,
+            })
+        }
+
+        forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf option
+            unit unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+        }
+    }
+
+    #[test]
+    fn serde_field_value_deserializes_from_numeric_map_keys() {
+        let value = FieldValue::deserialize(NumericKeyFieldValueDeserializer {
+            bytes: b"secret-token",
+            sensitive: true,
+        })
+        .unwrap();
+        assert_eq!(value.as_bytes(), b"secret-token");
+        assert!(value.is_sensitive());
+    }
+
+    struct NoSkipByteDeserializer(u8);
+
+    impl<'de> Deserializer<'de> for NoSkipByteDeserializer {
+        type Error = Error;
+
+        fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
+            Err(Error::custom("arbitrary value skipping unsupported"))
+        }
+
+        fn deserialize_u8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_u8(self.0)
+        }
+
+        forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 u16 u32 u64 f32 f64 char str string bytes byte_buf option
+            unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    struct NoSkipByteSeqDeserializer<'a> {
+        bytes: &'a [u8],
+        hint: Option<usize>,
+    }
+
+    struct NoSkipByteSeqAccess<'a> {
+        bytes: &'a [u8],
+        index: usize,
+        hint: Option<usize>,
+    }
+
+    impl<'de> SeqAccess<'de> for NoSkipByteSeqAccess<'_> {
+        type Error = Error;
+
+        fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error> {
+            let Some(&byte) = self.bytes.get(self.index) else {
+                return Ok(None);
+            };
+            self.index += 1;
+            seed.deserialize(NoSkipByteDeserializer(byte)).map(Some)
+        }
+
+        fn size_hint(&self) -> Option<usize> {
+            self.hint
+        }
+    }
+
+    impl<'de> Deserializer<'de> for NoSkipByteSeqDeserializer<'_> {
+        type Error = Error;
+
+        fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
+            Err(Error::custom("arbitrary value skipping unsupported"))
+        }
+
+        fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_seq(NoSkipByteSeqAccess {
+                bytes: self.bytes,
+                index: 0,
+                hint: self.hint,
+            })
+        }
+
+        forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf option
+            unit unit_struct newtype_struct tuple tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    struct NoSkipLinesDeserializer<'a> {
+        lines: &'a [&'a [u8]],
+    }
+
+    struct NoSkipLinesSeqAccess<'a> {
+        lines: &'a [&'a [u8]],
+        index: usize,
+    }
+
+    impl<'de> SeqAccess<'de> for NoSkipLinesSeqAccess<'_> {
+        type Error = Error;
+
+        fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error> {
+            let Some(&line) = self.lines.get(self.index) else {
+                return Ok(None);
+            };
+            self.index += 1;
+            seed.deserialize(NumericKeyFieldValueDeserializer {
+                bytes: line,
+                sensitive: false,
+            })
+            .map(Some)
+        }
+
+        fn size_hint(&self) -> Option<usize> {
+            Some(self.lines.len().saturating_sub(self.index))
+        }
+    }
+
+    impl<'de> Deserializer<'de> for NoSkipLinesDeserializer<'_> {
+        type Error = Error;
+
+        fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
+            Err(Error::custom("arbitrary value skipping unsupported"))
+        }
+
+        fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_seq(NoSkipLinesSeqAccess {
+                lines: self.lines,
+                index: 0,
+            })
+        }
+
+        forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf option
+            unit unit_struct newtype_struct tuple tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    #[test]
+    fn serde_budget_overruns_do_not_require_arbitrary_value_skipping() {
+        let exact_bytes = FieldBytesSeed { limit: Some(2) }
+            .deserialize(NoSkipByteSeqDeserializer {
+                bytes: b"ab",
+                hint: Some(2),
+            })
+            .unwrap();
+        assert_eq!(exact_bytes.as_slice(), b"ab");
+
+        let byte_err = FieldBytesSeed { limit: Some(2) }
+            .deserialize(NoSkipByteSeqDeserializer {
+                bytes: b"abc",
+                hint: Some(3),
+            })
+            .unwrap_err();
+        assert_eq!(byte_err.to_string(), "source limit exceeded: field-value byte budget exceeded");
+
+        let exact_lines = NoSkipLinesDeserializer { lines: &[b"one"] }
+            .deserialize_seq(FieldValuesVisitor {
+                name: None,
+                byte_limit: None,
+                line_limit: Some(1),
+            })
+            .unwrap();
+        assert_eq!(exact_lines.len(), 1);
+        assert_eq!(exact_lines[0].as_bytes(), b"one");
+
+        let line_err = NoSkipLinesDeserializer { lines: &[b"one", b"two"] }
+            .deserialize_seq(FieldValuesVisitor {
+                name: None,
+                byte_limit: None,
+                line_limit: Some(1),
+            })
+            .unwrap_err();
+        assert_eq!(line_err.to_string(), "source limit exceeded: field-value line budget exceeded");
+    }
+
+    #[test]
+    fn serde_staging_tracks_inline_and_spill_boundaries() {
+        let inline_bytes = [b'a'; INLINE_CAPACITY];
+        let spilled_bytes = [b'b'; INLINE_CAPACITY + 1];
+
+        let inline_buf = FieldBytesSeed {
+            limit: Some(INLINE_CAPACITY),
+        }
+        .deserialize(NoSkipByteSeqDeserializer {
+            bytes: &inline_bytes,
+            hint: Some(INLINE_CAPACITY),
+        })
+        .unwrap();
+        assert!(!inline_buf.spilled());
+        assert_eq!(inline_buf.as_slice(), &inline_bytes);
+
+        let spilled_buf = FieldBytesSeed {
+            limit: Some(INLINE_CAPACITY + 1),
+        }
+        .deserialize(NoSkipByteSeqDeserializer {
+            bytes: &spilled_bytes,
+            hint: Some(INLINE_CAPACITY + 1),
+        })
+        .unwrap();
+        assert!(spilled_buf.spilled());
+        assert_eq!(spilled_buf.as_slice(), &spilled_bytes);
+
+        let inline_value = FieldValueSeed {
+            byte_limit: Some(INLINE_CAPACITY),
+        }
+        .deserialize(NumericKeyFieldValueDeserializer {
+            bytes: &inline_bytes,
+            sensitive: false,
+        })
+        .unwrap();
+        assert_eq!(inline_value.as_bytes(), &inline_bytes);
+
+        let spilled_value = FieldValueSeed {
+            byte_limit: Some(INLINE_CAPACITY + 1),
+        }
+        .deserialize(NumericKeyFieldValueDeserializer {
+            bytes: &spilled_bytes,
+            sensitive: false,
+        })
+        .unwrap();
+        assert_eq!(spilled_value.as_bytes(), &spilled_bytes);
+
+        let over_inline = FieldValueSeed {
+            byte_limit: Some(INLINE_CAPACITY),
+        }
+        .deserialize(NumericKeyFieldValueDeserializer {
+            bytes: &spilled_bytes,
+            sensitive: false,
+        })
+        .unwrap_err();
+        assert_eq!(over_inline.to_string(), "source limit exceeded: field-value byte budget exceeded");
     }
 
     struct StructName;
@@ -432,8 +849,10 @@ struct FieldValuesVisitor {
     line_limit: Option<usize>,
 }
 
+type FieldValueBuf = smallvec::SmallVec<[FieldValue; 1]>;
+
 impl<'de> Visitor<'de> for FieldValuesVisitor {
-    type Value = Vec<FieldValue>;
+    type Value = FieldValueBuf;
 
     #[cfg_attr(coverage_nightly, coverage(off))]
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -444,13 +863,16 @@ impl<'de> Visitor<'de> for FieldValuesVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        // #[gamma::skip(iter.min_to_max, literal.int_increment, fallback.unwrap_or_to_default, expr.decrement, expr.increment, tag = "equivalent", reason = "This expression only chooses initial Vec capacity; the remaining clamp or fixed field-line budget bounds every altered reservation, while the independent loop enforces the unchanged line and byte limits")]
+        // #[gamma::skip(literal.int_increment, fallback.unwrap_or_to_default, expr.decrement, expr.increment, tag = "equivalent", reason = "Minor capacity variations stay bounded by SIZE_HINT_RESERVE_LIMIT while the independent loop enforces exact line and byte limits")]
         let capacity = seq
             .size_hint()
             .unwrap_or(0)
             .min(self.line_limit.unwrap_or(SIZE_HINT_RESERVE_LIMIT))
             .min(SIZE_HINT_RESERVE_LIMIT);
-        let mut values = Vec::with_capacity(capacity);
+        let mut values = FieldValueBuf::new();
+        if capacity > values.capacity() {
+            values.reserve(capacity);
+        }
         let mut total_bytes = 0_usize;
         let mut list_budgets = ListBudgets::for_name(self.name);
         while self.line_limit.is_none_or(|limit| values.len() < limit) {
@@ -465,23 +887,14 @@ impl<'de> Visitor<'de> for FieldValuesVisitor {
             total_bytes = checked_total_bytes::<A::Error>(total_bytes, value.as_bytes().len())?;
             values.push(value);
         }
-        if seq.next_element::<IgnoredAny>()?.is_some() {
-            return Err(A::Error::custom(format_args!(
-                "{}: field-value line budget exceeded",
-                DecodeErrorKind::SourceLimitExceeded
-            )));
-        }
+        let _ = seq.next_element_seed(SourceLimitExceededSeed {
+            message: "field-value line budget exceeded",
+        })?;
         Ok(values)
     }
 }
 
-fn checked_total_bytes<E: serde::de::Error>(total: usize, additional: usize) -> Result<usize, E> {
-    #[cfg(test)]
-    let total = if tests::FAIL_NEXT_TOTAL_BYTES.replace(false) {
-        usize::MAX
-    } else {
-        total
-    };
+fn checked_total_bytes<E: SerdeError>(total: usize, additional: usize) -> Result<usize, E> {
     total.checked_add(additional).ok_or_else(|| {
         E::custom(format_args!(
             "{}: aggregate field-value size overflow",
@@ -490,7 +903,7 @@ fn checked_total_bytes<E: serde::de::Error>(total: usize, additional: usize) -> 
     })
 }
 
-fn deserialize_field_values<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<FieldValue>, D::Error> {
+fn deserialize_field_values<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FieldValueBuf, D::Error> {
     deserializer.deserialize_seq(FieldValuesVisitor {
         name: None,
         byte_limit: None,
@@ -517,7 +930,7 @@ fn deserialize_field_values<'de, D: Deserializer<'de>>(deserializer: D) -> Resul
 fn deserialize_field_values_for<'de, D: Deserializer<'de>>(
     name: Option<&'static FieldName>,
     deserializer: D,
-) -> Result<Vec<FieldValue>, D::Error> {
+) -> Result<FieldValueBuf, D::Error> {
     deserializer.deserialize_seq(FieldValuesVisitor {
         name,
         byte_limit: Some(MAX_CUSTOM_FIELD_BYTES),
@@ -568,15 +981,28 @@ impl Serialize for FieldName {
 
 impl<'de> Deserialize<'de> for FieldName {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        if let Ok(name) = Self::try_from_bytes(&value) {
-            return Ok(name);
+        struct FieldNameVisitor;
+
+        impl Visitor<'_> for FieldNameVisitor {
+            type Value = FieldName;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an HTTP field name")
+            }
+
+            fn visit_str<E: SerdeError>(self, v: &str) -> Result<Self::Value, E> {
+                if let Ok(name) = FieldName::try_from_bytes(v) {
+                    return Ok(name);
+                }
+                #[cfg(any(test, feature = "http"))]
+                if let Ok(name) = http::HeaderName::from_lowercase(v.as_bytes()) {
+                    return Ok(FieldName::from(name));
+                }
+                Err(E::custom(crate::InvalidFieldName::new()))
+            }
         }
-        #[cfg(any(test, feature = "http"))]
-        if let Ok(name) = http::HeaderName::from_lowercase(value.as_bytes()) {
-            return Ok(Self::from(name));
-        }
-        Err(D::Error::custom(crate::InvalidFieldName))
+
+        deserializer.deserialize_str(FieldNameVisitor)
     }
 }
 
@@ -600,7 +1026,12 @@ impl Serialize for EncodedValues {
 
 impl<'de> Deserialize<'de> for EncodedValues {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserialize_field_values(deserializer).map(Self::from_vec)
+        let mut values = deserialize_field_values(deserializer)?;
+        Ok(match values.len() {
+            0 => Self::new(),
+            1 => Self::single(values.pop().expect("length was checked to be 1")),
+            _ => Self::from_vec(values.into_vec()),
+        })
     }
 }
 
@@ -621,7 +1052,7 @@ impl<'de> Deserialize<'de> for EncodedValues {
     any(test, feature = "headers-websocket"),
 ))]
 struct SerdeSource {
-    values: Vec<FieldValue>,
+    values: FieldValueBuf,
 }
 
 #[cfg(any(
@@ -936,8 +1367,9 @@ impl Serialize for AccessControlAllowCredentialsOwned {
 #[cfg(any(test, feature = "headers-cors"))]
 impl Serialize for AccessControlMaxAgeOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let value = FieldValue::from(self.seconds());
-        serialize_field_values(iter::once(value.as_field_value_ref()), serializer)
+        let mut buffer = itoa::Buffer::new();
+        let value = FieldValueRef::new(buffer.format(self.seconds()).as_bytes());
+        serialize_field_values(iter::once(value), serializer)
     }
 }
 
@@ -958,8 +1390,9 @@ impl Serialize for AccessControlRequestMethodOwned {
 #[cfg(any(test, feature = "headers-content-length"))]
 impl Serialize for ContentLengthOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let value = FieldValue::from(self.get());
-        serialize_field_values(iter::once(value.as_field_value_ref()), serializer)
+        let mut buffer = itoa::Buffer::new();
+        let value = FieldValueRef::new(buffer.format(self.get()).as_bytes());
+        serialize_field_values(iter::once(value), serializer)
     }
 }
 
@@ -1007,7 +1440,7 @@ impl<'de> Deserialize<'de> for SetCookieOwned {
 
 #[cfg(any(test, feature = "headers-set-cookie"))]
 #[cfg_attr(coverage_nightly, coverage(off))] // Nonempty SerdeSource always provides Set-Cookie lines.
-fn nonempty_set_cookie_missing<E: serde::de::Error>() -> E {
+fn nonempty_set_cookie_missing<E: SerdeError>() -> E {
     E::custom(
         // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "equivalent", reason = "SerdeSource::lines is present for the already checked nonempty vector and SetCookie::owned returns Some for every present source; this error is unreachable")]
         "nonempty Set-Cookie values must decode as present",
@@ -1017,26 +1450,6 @@ fn nonempty_set_cookie_missing<E: serde::de::Error>() -> E {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    std::thread_local! {
-        pub(super) static FAIL_NEXT_TOTAL_BYTES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-
-    #[cfg(any(test, feature = "headers-negotiation"))]
-    #[test]
-    fn public_deserialization_propagates_aggregate_size_overflow() {
-        let value = crate::sink::EncodedValues::single(crate::FieldValue::from_static("text/plain"));
-        let json = serde_json::to_string(&value).unwrap();
-        FAIL_NEXT_TOTAL_BYTES.set(true);
-        let result = serde_json::from_str::<crate::headers::AcceptOwned>(&json);
-        assert!(!FAIL_NEXT_TOTAL_BYTES.get());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("source limit exceeded: aggregate field-value size overflow")
-        );
-    }
-
     use serde::de::value::Error;
 
     use super::checked_total_bytes;

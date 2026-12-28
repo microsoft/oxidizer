@@ -9,6 +9,23 @@ use super::shared::invalid_syntax;
 use crate::{DecodeError, FieldName};
 
 /// The wildcard semantics of a validated media range.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{MediaRange, MediaRangeKind};
+///
+/// assert_eq!(MediaRange::parse("*/*")?.kind(), MediaRangeKind::Any);
+/// assert_eq!(
+///     MediaRange::parse("text/*")?.kind(),
+///     MediaRangeKind::TypeWildcard
+/// );
+/// assert_eq!(
+///     MediaRange::parse("text/html")?.kind(),
+///     MediaRangeKind::Exact
+/// );
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum MediaRangeKind {
     /// `*/*`, accepting any media type.
@@ -23,6 +40,18 @@ pub enum MediaRangeKind {
 ///
 /// Only a complete `*` component is a wildcard. Embedded stars remain ordinary
 /// token characters, and the original spelling is retained.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::MediaRange;
+///
+/// let range = MediaRange::parse("Text/HTML")?;
+/// assert_eq!(range.type_().as_str(), "Text");
+/// assert_eq!(range.subtype().as_str(), "HTML");
+/// assert_eq!(range, MediaRange::parse("text/html")?);
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct MediaRange<'a> {
     type_: NegotiationToken<'a>,

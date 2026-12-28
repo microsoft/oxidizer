@@ -153,7 +153,7 @@ pub(super) fn accepts(window: &[u8; WINDOW], masks: &RangeMasks, len: usize) -> 
 /// compare byte by byte.
 #[inline]
 fn ordered(window: &[u8; WINDOW], gaps: u64, dash: u32) -> bool {
-    let first_len = (gaps << (u64::BITS - dash)).leading_zeros();
+    let first_len = (gaps << (u64::BITS - dash)).leading_zeros().min(dash);
     let last_len = (gaps >> (dash + 1)).trailing_zeros();
     if first_len != last_len {
         // #[gamma::skip(relational.lt_to_le, tag = "equivalent", reason = "The enclosing branch already established that first_len and last_len are unequal")]
@@ -312,6 +312,28 @@ mod tests {
     fn one_member_can_start_at_the_lowest_window_lane() {
         assert!(scan(b"123456789012345-"));
         assert!(!scan(b"123456789012345x"));
+        // 16-byte `first-last` inputs starting at lane 0 (COR11).
+        assert!(scan(b"1-12345678901234"));
+        assert!(scan(b"1-2,3-4,5-6,7-89"));
+        assert!(scan(b"12-3456789012345"));
+        assert!(!scan(b"12345678901234-1"));
+        assert!(scan(b"99-1234567890123"));
+    }
+
+    #[test]
+    fn prefix_bytes_before_start_never_contaminate_range_masks() {
+        // Prefix contains digits, zeros, dashes, commas, spaces, and invalid bytes
+        // inside the same 16-byte trailing window before `start`.
+        for (line, start, expected) in [
+            (&b"000-99, 12345=1-2"[..], 14, true),
+            (b"0000000000000=0-5", 14, true),
+            (b"9999999999999=1-2", 14, true),
+            (b"---,,,   000= 1-2", 13, false), // leading space not after comma in payload
+            (b"00000000000, 0-9", 13, true),
+            (b"1234567890, 00-9", 12, false), // leading zero in payload
+        ] {
+            assert_eq!(scan_byte_range_set(line, start), expected, "{line:?}@{start}");
+        }
     }
 
     #[test]

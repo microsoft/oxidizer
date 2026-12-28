@@ -100,6 +100,11 @@ impl<T> Sender<T> {
 }
 
 impl<T> Receiver<T> {
+    /// Checks for buffered values without locking the queue or registering a waiter.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Tries to receive a buffered value without waiting.
     ///
     /// # Errors
@@ -221,7 +226,10 @@ mod tests {
         rx.close();
 
         assert!(tx.is_closed());
-        assert_eq!((rx.try_recv(), rx.try_recv()), (Ok(1), Err(TryRecvKind::Closed)));
+        assert!(!rx.is_empty());
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert!(rx.is_empty());
+        assert_eq!(rx.try_recv(), Err(TryRecvKind::Closed));
     }
 
     #[test]

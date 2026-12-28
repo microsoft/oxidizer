@@ -188,7 +188,7 @@ layered or Tower service.
 `ConnectionPoolOptions`, `Http2Options`, and `ConnectionKeepAlive` remain on `TransportOptions`.
 Their current behavior comes from `fetch_hyper`, so another transport cannot guarantee it.
 
-`SocketOptions` is correctly on `TokioTransportOptions`. Only the bundled socket-owning transport
-uses it.
+`SocketOptions` is correctly on `TokioTransportOptions`. Only the Tokio builder exposes these
+settings to callers.
 
 No bundled transport currently reads `TransportOptions::extra`.

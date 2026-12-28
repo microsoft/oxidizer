@@ -8,12 +8,18 @@ use std::error::Error as _;
 use std::{fmt, io};
 
 use ohno::ErrorExt as _;
+use recoverable::{Recovery, RecoveryInfo};
 
 /// Reports a failure to register a Mio source.
 ///
 /// The error can contain an unavailable or closed driver, exhausted
 /// registration space, or a native Mio registration failure. The retained
 /// cause is available through [`std::error::Error::source`].
+///
+/// Registration failures are classified as non-recoverable. The
+/// [`Recovery`](https://docs.rs/recoverable/latest/recoverable/trait.Recovery.html)
+/// implementation returns
+/// [`RecoveryInfo::never()`](https://docs.rs/recoverable/latest/recoverable/struct.RecoveryInfo.html#method.never).
 #[ohno::error]
 #[no_debug]
 #[from(ContextNotAttached)]
@@ -22,6 +28,14 @@ use ohno::ErrorExt as _;
 #[from(DriverClosedDuringRegistration)]
 #[from(SourceRegistrationFailed)]
 pub struct RegisterError;
+
+impl Recovery for RegisterError {
+    fn recovery(&self) -> RecoveryInfo {
+        // If an I/O primitive cannot be created or registered, retrying the
+        // registration cannot recover regardless of the underlying cause.
+        RecoveryInfo::never()
+    }
+}
 
 impl fmt::Debug for RegisterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -152,3 +166,15 @@ pub(crate) struct SecondaryCreationError;
 #[from(SecondaryDriverClosed)]
 #[derive(Clone)]
 pub(crate) struct WorkerFailure;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_error_is_never_recoverable() {
+        let error = RegisterError::from(ContextNotAttached::new());
+
+        assert_eq!(error.recovery(), RecoveryInfo::never());
+    }
+}

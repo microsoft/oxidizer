@@ -47,8 +47,15 @@ fn accepts<H: Field>(values: &[&str]) {
 fn rejects<H: Field>(values: &[&str]) {
     let source = source::<H>(values);
     for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
-        assert!(H::view_with(&source, mode).err().is_some(), "{values:?}");
-        assert!(H::owned_with(&source, mode).err().is_some(), "{values:?}");
+        let view_err = H::view_with(&source, mode).err();
+        let owned_err = H::owned_with(&source, mode).err();
+        assert!(view_err.is_some(), "{values:?} ({mode:?}) must reject view");
+        assert_eq!(view_err, owned_err, "{values:?} ({mode:?}) view/owned error mismatch");
+        assert_eq!(
+            view_err.map(|error| error.header()),
+            Some(H::name()),
+            "{values:?} ({mode:?}) error header mismatch"
+        );
     }
 }
 
@@ -602,8 +609,8 @@ fn negotiation_parameters_and_strict_relaxed_errors() {
         assert_eq!(view.entries().next().unwrap().quality().to_quality().unwrap().thousandths(), 500);
     }
     let source = source::<Accept>(&["text/plain", "text/html;a=\"unfinished"]);
-    assert_eq!(Accept::view(&source).unwrap_err().value_index(), None);
-    assert_eq!(Accept::owned(&source).unwrap_err().value_index(), None);
+    assert_eq!(Accept::view(&source).unwrap_err().value_index(), Some(1));
+    assert_eq!(Accept::owned(&source).unwrap_err().value_index(), Some(1));
 }
 
 #[test]
@@ -615,7 +622,7 @@ fn cors_empty_lists_multiple_lines_and_case_sensitive_methods() {
     ])
     .unwrap();
     assert_eq!(
-        owned.iter().take(8).map(MethodView::as_str).collect::<Vec<_>>(),
+        owned.methods().take(8).map(MethodView::as_str).collect::<Vec<_>>(),
         ["GET", "POST", "get"]
     );
     let mut manual = HashWrites::default();

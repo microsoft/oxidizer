@@ -534,139 +534,139 @@ including a custom DST with a trait-object tail.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/multitude">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb3f6d9_rhLP8b0RmD6DQGHGgblP9P2T68U-QbNtnZnwYWezthZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4xgmhieXRlc2J1ZmYwLjE2LjGCaW11bHRpdHVkZWYwLjE2LjGCZXNlcmRlZzEuMC4yMjiCaHplcm9jb3B5ZjAuOC42Mw
- [__link0]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena
- [__link1]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link10]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::String
- [__link100]: https://docs.rs/multitude/0.16.1/multitude/de/index.html
- [__link101]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena
- [__link102]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_dst_arc
- [__link103]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_dst_rc
- [__link104]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_dst_box
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb3f6d9_rhLP8b0RmD6DQGHGgblP9P2T68U-QbNtnZnwYWezthZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4xgmhieXRlc2J1ZmYwLjE2LjKCaW11bHRpdHVkZWYwLjE2LjKCZXNlcmRlZzEuMC4yMjiCaHplcm9jb3B5ZjAuOC42Mw
+ [__link0]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
+ [__link1]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link10]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::String
+ [__link100]: https://docs.rs/multitude/0.16.2/multitude/de/index.html
+ [__link101]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
+ [__link102]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_dst_arc
+ [__link103]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_dst_rc
+ [__link104]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_dst_box
  [__link105]: https://doc.rust-lang.org/stable/core/?search=alloc::Layout
  [__link106]: https://crates.io/crates/dst-factory
- [__link107]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
- [__link108]: https://docs.rs/multitude/0.16.1/multitude/?search=Rc
- [__link109]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link11]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::LocalString
+ [__link107]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
+ [__link108]: https://docs.rs/multitude/0.16.2/multitude/?search=Rc
+ [__link109]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link11]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::LocalString
  [__link110]: `coerce!`
  [__link111]: `coerce!`
  [__link112]: https://doc.rust-lang.org/stable/std/?search=io::Write
- [__link113]: https://docs.rs/multitude/0.16.1/multitude/?search=vec::Vec
- [__link114]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::deserialize_json
+ [__link113]: https://docs.rs/multitude/0.16.2/multitude/?search=vec::Vec
+ [__link114]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::deserialize_json
  [__link115]: https://crates.io/crates/widestring
- [__link116]: https://docs.rs/multitude/0.16.1/multitude/?search=zerocopy::ZerocopyView
+ [__link116]: https://docs.rs/multitude/0.16.2/multitude/?search=zerocopy::ZerocopyView
  [__link117]: https://docs.rs/zerocopy/0.8.63/zerocopy/?search=FromZeros
- [__link118]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::zerocopy
- [__link119]: https://docs.rs/multitude/0.16.1/multitude/?search=bytemuck::BytemuckView
- [__link12]: https://docs.rs/multitude/0.16.1/multitude/?search=vec::Vec
+ [__link118]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::zerocopy
+ [__link119]: https://docs.rs/multitude/0.16.2/multitude/?search=bytemuck::BytemuckView
+ [__link12]: https://docs.rs/multitude/0.16.2/multitude/?search=vec::Vec
  [__link120]: https://docs.rs/bytemuck/1.25.2/bytemuck/?search=Zeroable
- [__link121]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::bytemuck
+ [__link121]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::bytemuck
  [__link122]: https://doc.rust-lang.org/stable/std/convert/trait.From.html
- [__link123]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link124]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
+ [__link123]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link124]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
  [__link125]: https://docs.rs/bytes/1.12.1/bytes/?search=Bytes
- [__link126]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=mem::Memory
- [__link127]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena
- [__link128]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
- [__link129]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena
- [__link13]: https://docs.rs/multitude/0.16.1/multitude/?search=vec::LocalVec
+ [__link126]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=mem::Memory
+ [__link127]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
+ [__link128]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=BytesBuf
+ [__link129]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
+ [__link13]: https://docs.rs/multitude/0.16.2/multitude/?search=vec::LocalVec
  [__link130]: https://crates.io/crates/hashbrown
- [__link131]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_hash_map
- [__link132]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_hash_map_with_capacity
- [__link133]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_set
- [__link134]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_set_with_capacity
- [__link14]: https://docs.rs/multitude/0.16.1/multitude/?search=Cow
- [__link15]: https://docs.rs/multitude/0.16.1/multitude/?search=LocalCow
- [__link16]: https://docs.rs/multitude/0.16.1/multitude/vec/index.html
- [__link17]: https://docs.rs/multitude/0.16.1/multitude/?search=Alloc
- [__link18]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena
- [__link19]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::new
- [__link2]: https://docs.rs/multitude/0.16.1/multitude/?search=LocalArena
- [__link20]: https://docs.rs/multitude/0.16.1/multitude/?search=LocalArena::new
- [__link21]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::builder
- [__link22]: https://docs.rs/multitude/0.16.1/multitude/?search=LocalArena::builder
+ [__link131]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_hash_map
+ [__link132]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_hash_map_with_capacity
+ [__link133]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_set
+ [__link134]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_set_with_capacity
+ [__link14]: https://docs.rs/multitude/0.16.2/multitude/?search=Cow
+ [__link15]: https://docs.rs/multitude/0.16.2/multitude/?search=LocalCow
+ [__link16]: https://docs.rs/multitude/0.16.2/multitude/vec/index.html
+ [__link17]: https://docs.rs/multitude/0.16.2/multitude/?search=Alloc
+ [__link18]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
+ [__link19]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::new
+ [__link2]: https://docs.rs/multitude/0.16.2/multitude/?search=LocalArena
+ [__link20]: https://docs.rs/multitude/0.16.2/multitude/?search=LocalArena::new
+ [__link21]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::builder
+ [__link22]: https://docs.rs/multitude/0.16.2/multitude/?search=LocalArena::builder
  [__link23]: https://github.com/microsoft/oxidizer/blob/main/crates/multitude/examples/local_arena.rs
  [__link24]: https://github.com/microsoft/oxidizer/blob/main/crates/multitude/examples/local_serde.rs
- [__link25]: https://docs.rs/multitude/0.16.1/multitude/?search=Alloc
- [__link26]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link27]: https://docs.rs/multitude/0.16.1/multitude/?search=Rc
- [__link28]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
- [__link29]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link3]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena
- [__link30]: https://docs.rs/multitude/0.16.1/multitude/?search=Rc
- [__link31]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
- [__link32]: https://docs.rs/multitude/0.16.1/multitude/?search=Alloc
- [__link33]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::String
- [__link34]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::Utf16String
- [__link35]: https://docs.rs/multitude/0.16.1/multitude/?search=vec::Vec
- [__link36]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::format
+ [__link25]: https://docs.rs/multitude/0.16.2/multitude/?search=Alloc
+ [__link26]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link27]: https://docs.rs/multitude/0.16.2/multitude/?search=Rc
+ [__link28]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
+ [__link29]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link3]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
+ [__link30]: https://docs.rs/multitude/0.16.2/multitude/?search=Rc
+ [__link31]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
+ [__link32]: https://docs.rs/multitude/0.16.2/multitude/?search=Alloc
+ [__link33]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::String
+ [__link34]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::Utf16String
+ [__link35]: https://docs.rs/multitude/0.16.2/multitude/?search=vec::Vec
+ [__link36]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::format
  [__link37]: https://github.com/microsoft/oxidizer/blob/main/crates/multitude/docs/BUMPALO.md
  [__link38]: https://crates.io/crates/bumpalo
  [__link39]: https://github.com/microsoft/oxidizer/blob/main/crates/multitude/docs/PERF.md
- [__link4]: https://docs.rs/multitude/0.16.1/multitude/?search=LocalArena
- [__link40]: https://docs.rs/multitude/0.16.1/multitude/?search=Alloc
- [__link41]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
- [__link42]: https://docs.rs/multitude/0.16.1/multitude/?search=Rc
- [__link43]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link44]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc
- [__link45]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_box
- [__link46]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_rc
- [__link47]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_arc
- [__link48]: https://docs.rs/multitude/0.16.1/multitude/?search=Alloc
- [__link49]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link5]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
- [__link50]: https://docs.rs/multitude/0.16.1/multitude/?search=Rc
- [__link51]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
+ [__link4]: https://docs.rs/multitude/0.16.2/multitude/?search=LocalArena
+ [__link40]: https://docs.rs/multitude/0.16.2/multitude/?search=Alloc
+ [__link41]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
+ [__link42]: https://docs.rs/multitude/0.16.2/multitude/?search=Rc
+ [__link43]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link44]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc
+ [__link45]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_box
+ [__link46]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_rc
+ [__link47]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_arc
+ [__link48]: https://docs.rs/multitude/0.16.2/multitude/?search=Alloc
+ [__link49]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link5]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
+ [__link50]: https://docs.rs/multitude/0.16.2/multitude/?search=Rc
+ [__link51]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
  [__link52]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
  [__link53]: https://doc.rust-lang.org/stable/std/marker/trait.Sync.html
- [__link54]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link55]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
+ [__link54]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link55]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
  [__link56]: https://doc.rust-lang.org/stable/alloc/?search=boxed::Box
- [__link57]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena
+ [__link57]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
  [__link58]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
- [__link59]: https://docs.rs/multitude/0.16.1/multitude/?search=Alloc
- [__link6]: https://docs.rs/multitude/0.16.1/multitude/?search=LocalBox
- [__link60]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link61]: https://docs.rs/multitude/0.16.1/multitude/?search=vec::Vec
- [__link62]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::String
- [__link63]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::Utf16String
+ [__link59]: https://docs.rs/multitude/0.16.2/multitude/?search=Alloc
+ [__link6]: https://docs.rs/multitude/0.16.2/multitude/?search=LocalBox
+ [__link60]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link61]: https://docs.rs/multitude/0.16.2/multitude/?search=vec::Vec
+ [__link62]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::String
+ [__link63]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::Utf16String
  [__link64]: https://crates.io/crates/allocator-api2
- [__link65]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::String
- [__link66]: https://docs.rs/multitude/0.16.1/multitude/?search=vec::Vec
- [__link67]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::String::into_boxed_str
- [__link68]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
- [__link69]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
- [__link7]: https://docs.rs/multitude/0.16.1/multitude/?search=Rc
- [__link70]: https://docs.rs/multitude/0.16.1/multitude/?search=vec::Vec::into_boxed_slice
- [__link71]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
- [__link72]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
- [__link73]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link74]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link75]: https://docs.rs/multitude/0.16.1/multitude/?search=vec::Vec::leak
- [__link76]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena
+ [__link65]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::String
+ [__link66]: https://docs.rs/multitude/0.16.2/multitude/?search=vec::Vec
+ [__link67]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::String::into_boxed_str
+ [__link68]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
+ [__link69]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
+ [__link7]: https://docs.rs/multitude/0.16.2/multitude/?search=Rc
+ [__link70]: https://docs.rs/multitude/0.16.2/multitude/?search=vec::Vec::into_boxed_slice
+ [__link71]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
+ [__link72]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
+ [__link73]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link74]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link75]: https://docs.rs/multitude/0.16.2/multitude/?search=vec::Vec::leak
+ [__link76]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
  [__link77]: https://crates.io/crates/hashbrown
- [__link78]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_hash_map
- [__link79]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_hash_map_with_capacity
- [__link8]: https://docs.rs/multitude/0.16.1/multitude/?search=LocalRc
- [__link80]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_set
- [__link81]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena::alloc_set_with_capacity
- [__link82]: https://docs.rs/multitude/0.16.1/multitude/strings/index.html
- [__link83]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link84]: https://docs.rs/multitude/0.16.1/multitude/?search=Rc
- [__link85]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
- [__link86]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena
- [__link87]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::String
- [__link88]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::Utf16String
- [__link89]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::format
- [__link9]: https://docs.rs/multitude/0.16.1/multitude/?search=Arc
- [__link90]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::format_utf16
- [__link91]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::String
- [__link92]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::String::into_boxed_str
- [__link93]: https://docs.rs/multitude/0.16.1/multitude/?search=Box
- [__link94]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::Utf16String
- [__link95]: https://docs.rs/multitude/0.16.1/multitude/?search=strings::Utf16String::into_boxed_utf16_str
- [__link96]: https://docs.rs/multitude/0.16.1/multitude/?search=de::DeserializeIn
- [__link97]: https://docs.rs/multitude/0.16.1/multitude/?search=Arena
+ [__link78]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_hash_map
+ [__link79]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_hash_map_with_capacity
+ [__link8]: https://docs.rs/multitude/0.16.2/multitude/?search=LocalRc
+ [__link80]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_set
+ [__link81]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::alloc_set_with_capacity
+ [__link82]: https://docs.rs/multitude/0.16.2/multitude/strings/index.html
+ [__link83]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link84]: https://docs.rs/multitude/0.16.2/multitude/?search=Rc
+ [__link85]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
+ [__link86]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
+ [__link87]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::String
+ [__link88]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::Utf16String
+ [__link89]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::format
+ [__link9]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
+ [__link90]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::format_utf16
+ [__link91]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::String
+ [__link92]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::String::into_boxed_str
+ [__link93]: https://docs.rs/multitude/0.16.2/multitude/?search=Box
+ [__link94]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::Utf16String
+ [__link95]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::Utf16String::into_boxed_utf16_str
+ [__link96]: https://docs.rs/multitude/0.16.2/multitude/?search=de::DeserializeIn
+ [__link97]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
  [__link98]: https://docs.rs/serde/1.0.228/serde/?search=Deserialize
- [__link99]: https://docs.rs/multitude/0.16.1/multitude/?search=de::DeserializeIn
+ [__link99]: https://docs.rs/multitude/0.16.2/multitude/?search=de::DeserializeIn

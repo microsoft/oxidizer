@@ -1,13 +1,33 @@
 # TODO
 
-## Query codec follow-ups
+Open work for `routerama`, `routerama_build`, and `routerama_macros`. Delete items when completed.
 
-The direct `FromQuery` and `ToQuery` codecs are implemented. Potential extensions
-are an optional Serde migration adapter, custom per-field codecs, type and const
-generic schemas, configurable scalar-duplicate and key-only policies, and
-compile-time collision diagnostics across flattened schemas.
+## Contents
 
-## Path canonicalization
+### Features
+- [F1](#f1) — Evaluate query codec extensions
+- [F2](#f2) — Add opt-in path canonicalization
+
+## Features
+
+<a id="f1"></a>
+### F1 — Evaluate query codec extensions
+
+**Area:** `routerama` query codecs · **Priority:** Low · **Effort:** Medium
+
+Potential extensions to `FromQuery` and `ToQuery` are an optional Serde migration
+adapter, custom per-field codecs, configurable scalar-duplicate and key-only
+policies, and compile-time collision diagnostics across flattened schemas.
+
+**Done when:** Each retained extension has a defined API and compatibility expectations
+for existing schemas.
+
+---
+
+<a id="f2"></a>
+### F2 — Add opt-in path canonicalization
+
+**Area:** `routerama` path preparation · **Priority:** Medium · **Effort:** Large
 
 Add an explicit path-preparation API that runs before route matching. A
 `PreparedPath` should borrow unchanged input and own rewritten input, expose
@@ -90,3 +110,6 @@ if prepared.was_changed() {
 
 let route = resolver.resolve(method, prepared.as_str())?;
 ```
+
+**Done when:** Tests cover both presets, borrowed and rewritten paths, redirect
+signaling, and the encoded-separator and dot-segment rules without changing exact matching.

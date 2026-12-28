@@ -4,9 +4,10 @@
 //! Deterministic, bounded decoder fuzzing and a replayable regression corpus.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use rest_over_grpc::codegen_helpers::{RequestBodyKind, RestParse, decode_request};
+use rest_over_grpc::codegen_helpers::{RequestBodyKind, RestParse, decode_request, decode_request_with_fields};
 use rest_over_grpc::handling::Code;
 use serde::Deserialize;
 
@@ -41,6 +42,16 @@ struct Repeated {
 #[derive(Debug, Deserialize)]
 struct RepeatedNested {
     value: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Catalog {
+    entries: BTreeMap<String, Book>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Book {
+    record_key: String,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -232,7 +243,7 @@ const FUZZ_SEEDS: &[u64] = &[0x54f2_981a_3b6c_704d, 0xfedc_ba98_7654_3210, 0x1a2
 const CASES_PER_SEED: usize = if cfg!(miri) { 4 } else { 64 };
 
 #[test]
-fn bounded_generated_cases_round_trip_flat_and_nested_overlays() {
+fn bounded_generated_cases_round_trip_flat_nested_and_map_overlays() {
     const ALPHABET: &[char] = &['a', 'Z', '0', ' ', '+', '%', '/', 'é'];
 
     for &seed in FUZZ_SEEDS {
@@ -268,6 +279,32 @@ fn bounded_generated_cases_round_trip_flat_and_nested_overlays() {
 
             let flat = decode_seed(Shape::Flat, &[("value", &encoded)], br#"{"value":"body"}"#, RequestBodyKind::Whole);
             assert_eq!(flat.as_deref(), Ok(value.as_str()), "seed {seed:#x}, iteration {iteration}, flat");
+
+            let key = format!("key_{}.{}", state % 10, iteration);
+            let field = if state & 1 == 0 { "book_id" } else { "record_key" };
+            let path = format!("entries.{}.{field}", key.replace('.', "%2E"));
+            let body = format!(r#"{{"entries":{{"{key}":{{"record_key":"old"}},"other":{{"record_key":"keep"}}}}}}"#);
+            let catalog = decode_request_with_fields::<Catalog>(
+                &[(&path, &encoded)],
+                body.as_bytes(),
+                RequestBodyKind::Whole,
+                |message, key| if message == 2 && key == "book_id" { "record_key" } else { key },
+                |message, key| match (message, key) {
+                    (0, "entries") => Some((1, true)),
+                    (1, _) => Some((2, false)),
+                    _ => None,
+                },
+                |_, _, _| None,
+            )
+            .unwrap();
+            assert_eq!(
+                catalog.entries[&key].record_key, value,
+                "seed {seed:#x}, iteration {iteration}, {path}"
+            );
+            assert_eq!(
+                catalog.entries["other"].record_key, "keep",
+                "seed {seed:#x}, iteration {iteration}, {path}"
+            );
         }
     }
 }

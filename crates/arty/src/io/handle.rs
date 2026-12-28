@@ -16,7 +16,6 @@ use crate::io::driver_host::{ContextLookup, RuntimeDriverHost};
 use crate::runtime::Error;
 use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
 use crate::runtime::worker::asynchronous::LocalWorker;
-use crate::task::Context;
 
 /// Provides access to an Arty runtime's I/O contexts.
 ///
@@ -163,7 +162,7 @@ impl Io {
     {
         let (result_tx, result_rx) = channel::unbounded();
         let io = self.clone();
-        let access = Box::new(move |_: &Context| {
+        let access = Box::new(move || {
             // Record the worker panic before closing `result_tx` so a waiting
             // external caller observes the worker panic rather than a closed
             // channel, without treating discarded queued commands as panics.
@@ -175,7 +174,7 @@ impl Io {
             let result_tx = scopeguard::ScopeGuard::into_inner(result_tx);
             _ = result_tx.send(result);
         });
-        self.dispatcher.access_io(worker, access)?;
+        self.dispatcher.core().access_io(worker, access)?;
         receive_context(&result_rx, &self.dispatcher)
     }
 }

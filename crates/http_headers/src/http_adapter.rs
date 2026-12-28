@@ -25,6 +25,13 @@ impl From<http::header::MaxSizeReached> for InsertError {
     }
 }
 
+impl From<http::header::InvalidHeaderValue> for InsertError {
+    #[inline]
+    fn from(_error: http::header::InvalidHeaderValue) -> Self {
+        Self::new(InsertErrorKind::InvalidValue)
+    }
+}
+
 // HeaderMap::try_entry also reports capacity failures as InvalidHeaderName.
 // This adapter passes only validated HeaderName values to that method.
 fn capacity_exceeded<E>(_: E) -> InsertError {
@@ -37,7 +44,7 @@ impl FieldSource for HeaderMap {
     fn contains(&self, name: &'static FieldName) -> bool {
         match name.http_name() {
             Some(http_name) => self.contains_key(http_name),
-            None => self.contains_key(HeaderName::from_static(name.as_str())),
+            None => self.contains_key(custom_http_name(name)),
         }
     }
 
@@ -48,7 +55,7 @@ impl FieldSource for HeaderMap {
         // custom typed name supplies validated static bytes without allocation.
         match name.http_name() {
             Some(http_name) => FieldLines::from_http(name, self.get_all(http_name)),
-            None => FieldLines::from_http(name, self.get_all(HeaderName::from_static(name.as_str()))),
+            None => FieldLines::from_http(name, self.get_all(custom_http_name(name))),
         }
     }
 }
@@ -73,20 +80,35 @@ impl FieldSink for HeaderMap {
         if output.values.len() > 1 {
             return append_http_values(self, http_name(name), output.values);
         }
-        self.try_reserve(output.values.len()).map_err(InsertError::from)?;
-        let name = http_name(name);
-        for value in output.values {
-            self.append(name.clone(), value);
+        self.try_reserve(output.values.len())?;
+        if let Some(value) = output.values.into_iter().next() {
+            self.append(http_name(name), value);
         }
         Ok(())
     }
 
     fn set_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
-        self.set_encoded(name, values)
+        let mut output = HttpOutput::default();
+        if values.len() > 1 {
+            reserve_http_values(&mut output.values, values.len())?;
+        }
+        values.encode(&mut output)?;
+        insert_http_values(self, http_name(name), output.values)
     }
 
     fn append_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
-        self.append_encoded(name, values)
+        let mut output = HttpOutput::default();
+        if values.len() > 1 {
+            reserve_http_values(&mut output.values, values.len())?;
+            values.encode(&mut output)?;
+            return append_http_values(self, http_name(name), output.values);
+        }
+        values.encode(&mut output)?;
+        self.try_reserve(output.values.len())?;
+        if let Some(value) = output.values.into_iter().next() {
+            self.append(http_name(name), value);
+        }
+        Ok(())
     }
 
     fn remove_values(&mut self, name: &'static FieldName) {
@@ -95,7 +117,7 @@ impl FieldSink for HeaderMap {
                 drop(self.remove(http_name));
             }
             None => {
-                drop(self.remove(HeaderName::from_static(name.as_str())));
+                drop(self.remove(custom_http_name(name)));
             }
         }
     }
@@ -149,7 +171,19 @@ impl_http_message!(Response);
 fn http_name(name: &'static FieldName) -> HeaderName {
     match name.http_name() {
         Some(known) => known.clone(),
-        None => HeaderName::from_static(name.as_str()),
+        None => custom_http_name(name),
+    }
+}
+
+/// Converts a custom static [`FieldName`] into an `http::HeaderName` without
+/// panicking on `http`-admitted `"` bytes.
+fn custom_http_name(name: &'static FieldName) -> HeaderName {
+    let text = name.as_str();
+    if text.as_bytes().contains(&b'"') {
+        HeaderName::from_lowercase(text.as_bytes())
+            .expect("custom FieldName values containing `\"` are only constructed from validated lowercase http::HeaderName bytes")
+    } else {
+        HeaderName::from_static(text)
     }
 }
 
@@ -228,7 +262,7 @@ impl FieldEncodeOutput for HttpOutput {
 
     fn push_value(&mut self, value: FieldValue) -> Result<(), InsertError> {
         // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "Every owned FieldValue already satisfies the HTTP field-value byte invariant required by HeaderValue")]
-        let value = HeaderValue::try_from(value).map_err(|_invalid| InsertError::new(InsertErrorKind::InvalidValue))?;
+        let value = HeaderValue::try_from(value)?;
         try_push_http_value(&mut self.values, value)
     }
 
@@ -284,11 +318,11 @@ impl FieldValueWriter for HttpWriter<'_> {
                     tests::LAST_BUFFER_CONVERSION.set(Some("owned"));
                     // `into_vec` retains the spilled allocation; doing this for
                     // inline bytes would allocate before constructing the value.
-                    HeaderValue::try_from(bytes.into_vec()).map_err(|_invalid| InsertError::new(InsertErrorKind::InvalidValue))?
+                    HeaderValue::try_from(bytes.into_vec())?
                 } else {
                     #[cfg(test)]
                     tests::LAST_BUFFER_CONVERSION.set(Some("copied"));
-                    HeaderValue::from_bytes(&bytes).map_err(|_invalid| InsertError::new(InsertErrorKind::InvalidValue))?
+                    HeaderValue::from_bytes(&bytes)?
                 }
             }
         };
@@ -313,7 +347,7 @@ fn append_http_values(map: &mut HeaderMap, name: HeaderName, encoded: SmallVec<[
         }
         Entry::Vacant(entry) => {
             // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The successful reservation above covers this first insertion and no intervening insertion has consumed it")]
-            let mut entry = entry.try_insert_entry(first).map_err(capacity_exceeded)?;
+            let mut entry = entry.try_insert_entry(first)?;
             for value in values {
                 entry.append(value);
             }
@@ -340,7 +374,7 @@ fn insert_http_values(map: &mut HeaderMap, name: HeaderName, encoded: SmallVec<[
         }
         Entry::Vacant(entry) => {
             // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The successful reservation above covers this first insertion and no intervening insertion has consumed it")]
-            let mut entry = entry.try_insert_entry(first).map_err(capacity_exceeded)?;
+            let mut entry = entry.try_insert_entry(first)?;
             for value in values {
                 entry.append(value);
             }

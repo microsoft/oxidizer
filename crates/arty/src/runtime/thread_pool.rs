@@ -433,7 +433,6 @@ mod tests {
     fn submitting_to_a_slot_wakes_the_worker_unless_it_submitted_the_task_itself() {
         use thread_aware::ThreadBuilder;
 
-        use crate::runtime::worker::asynchronous::QueuedFactory;
         use crate::task::preparation::RemoteFutureFactory;
 
         let placement = Placement::new();
@@ -443,7 +442,7 @@ mod tests {
         slots[0].waker.set(waker.clone()).unwrap();
 
         let thread = ThreadBuilder::default().build(std::thread::current().id());
-        let job = || RemoteTask::new(QueuedFactory::new(RemoteFutureFactory::new(|_, _| ())), thread.owner().clone());
+        let job = || RemoteTask::new(RemoteFutureFactory::new(|_, _| ()), thread.owner().clone());
         placement.submit_remote(job());
         assert_eq!(notifications.0.load(Ordering::Relaxed), 1);
 

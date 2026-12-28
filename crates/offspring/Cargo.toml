@@ -4,7 +4,7 @@
 [package]
 name = "offspring"
 description = "Child processes that stay contained, bounded, cancellable, and testable."
-version = "0.1.1"
+version = "0.1.2"
 readme = "README.md"
 keywords = ["oxidizer", "process", "subprocess", "command", "spawn"]
 categories = ["os"]

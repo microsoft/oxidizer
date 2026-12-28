@@ -217,6 +217,13 @@ fn bridge_future_is_send() {
 }
 
 #[tokio::test]
+async fn custom_frames_pass_through_unchanged_until_eof() {
+    let frames = [Ok(b"a\n".to_vec()), Ok(b"b\n".to_vec())];
+    let response = StreamingResponse::new(http::HeaderValue::from_static("application/x-ndjson"), stream::iter(frames.clone()));
+    assert_eq!(response.into_frames().collect::<Vec<_>>().await, frames);
+}
+
+#[tokio::test]
 async fn streaming_response_encodes_ndjson_frames_lazily() {
     let items = stream::iter(vec![Ok::<_, Status>(Msg { n: 1 }), Ok(Msg { n: 2 })]);
     let response = StreamingResponse::encode(items, StreamEncoding::NdJson);

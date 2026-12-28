@@ -134,7 +134,7 @@ pub use security::{
 };
 #[cfg(any(test, feature = "headers-set-cookie"))]
 #[doc(inline)]
-pub use set_cookie::{SetCookie, SetCookieOwned, SetCookieView};
+pub use set_cookie::{SetCookie, SetCookieIntoIter, SetCookieIter, SetCookieIterMut, SetCookieOwned, SetCookieView};
 #[cfg(any(test, feature = "headers-negotiation", feature = "headers-user-agent"))]
 use shared::has_non_ows;
 #[cfg(any(
@@ -162,14 +162,6 @@ use shared::normalized_comma_value;
     feature = "headers-websocket",
 ))]
 use shared::trim_ows;
-#[cfg(any(
-    test,
-    feature = "headers-authorization",
-    feature = "headers-cors",
-    feature = "headers-etag",
-    feature = "headers-websocket",
-))]
-use shared::value_from_bytes;
 #[cfg(any(test, feature = "headers-user-agent"))]
 #[doc(inline)]
 pub use user_agent::{UserAgent, UserAgentOwned, UserAgentView};
@@ -181,3 +173,39 @@ pub use websocket::{
     SecWebSocketProtocol, SecWebSocketProtocolOwned, SecWebSocketProtocolView, SecWebSocketVersion, SecWebSocketVersionOwned,
     WebSocketExtensionParameterView, WebSocketExtensionParameters, WebSocketExtensionView,
 };
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::panic::{RefUnwindSafe, UnwindSafe};
+
+    use super::{SetCookieIntoIter, SetCookieIter, SetCookieIterMut};
+
+    fn assert_send_sync_unpin<T: Send + Sync + Unpin>() {}
+    fn assert_unwind_safe<T: UnwindSafe + RefUnwindSafe>() {}
+    fn assert_ref_unwind_safe<T: RefUnwindSafe>() {}
+
+    // Compile-time negative trait check: calling `assert_not_unwind_safe` becomes
+    // ambiguous if `T` ever implements `UnwindSafe`.
+    trait NotUnwindSafe<Marker> {
+        fn assert_not_unwind_safe() {}
+    }
+
+    impl<T: ?Sized> NotUnwindSafe<()> for T {}
+    impl<T: ?Sized + UnwindSafe> NotUnwindSafe<u8> for T {}
+
+    #[test]
+    fn exported_set_cookie_iterators_pin_auto_traits() {
+        // Shared and owning iterators expose full thread- and unwind-safety guarantees.
+        assert_send_sync_unpin::<SetCookieIter<'_>>();
+        assert_unwind_safe::<SetCookieIter<'_>>();
+        assert_send_sync_unpin::<SetCookieIntoIter>();
+        assert_unwind_safe::<SetCookieIntoIter>();
+
+        // The mutable iterator yields `&mut FieldValue`, so it is intentionally `!UnwindSafe`
+        // while remaining `Send + Sync + Unpin + RefUnwindSafe`.
+        assert_send_sync_unpin::<SetCookieIterMut<'_>>();
+        assert_ref_unwind_safe::<SetCookieIterMut<'_>>();
+        <SetCookieIterMut<'_> as NotUnwindSafe<_>>::assert_not_unwind_safe();
+    }
+}

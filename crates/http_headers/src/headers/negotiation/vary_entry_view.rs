@@ -9,6 +9,21 @@ use super::FieldNameView;
 ///
 /// Wildcards have no field name. Named members compare and hash
 /// case-insensitively while retaining their original spelling.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{FieldNameView, VaryEntryView};
+///
+/// let entry = VaryEntryView::from_field_name(FieldNameView::new("Accept-Encoding")?);
+/// assert!(!entry.is_wildcard());
+/// assert_eq!(
+///     entry.field_name().map(FieldNameView::as_str),
+///     Some("Accept-Encoding")
+/// );
+/// assert!(VaryEntryView::WILDCARD.is_wildcard());
+/// # Ok::<(), http_headers::InvalidFieldName>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct VaryEntryView<'a>(Option<FieldNameView<'a>>);
 
@@ -66,5 +81,12 @@ impl<'a> VaryEntryView<'a> {
 impl fmt::Display for VaryEntryView<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+impl AsRef<str> for VaryEntryView<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
     }
 }

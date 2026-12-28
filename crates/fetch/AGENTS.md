@@ -2,16 +2,20 @@
 
 ## Conditional Compilation
 
-A real-network `HttpClient` requires a TLS backend. The `tokio` feature alone is not
-enough because the hyper transport requires TLS. Enable `rustls` or `native-tls` with
-`tokio`. Use this conditional compilation pattern:
+A real-network `HttpClient` requires a TLS backend.
+Each bundled runtime integration requires its runtime feature and at least one
+TLS backend. The `arty` and `tokio` features can be enabled together. There are
+two TLS backends, `rustls` and `native-tls`.
 
 ```rust
-// Compile with Tokio and at least one TLS backend.
+// Compile the Tokio integration when a TLS backend is enabled.
 #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
+
+// Compile the Arty integration when a TLS backend is enabled.
+#[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
 ```
 
-If you add a TLS backend, add its feature to the inner `any(...)`.
+If you add a TLS backend, add its feature to each applicable `any(...)` expression.
 
 Some items use one TLS backend or `test`. TLS error labels use this pattern:
 

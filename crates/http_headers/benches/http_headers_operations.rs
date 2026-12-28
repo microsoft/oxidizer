@@ -125,7 +125,7 @@ pub(crate) fn http_headers_allow_methods_owned(map: &HeaderMap) -> usize {
     let header = AccessControlAllowMethods::owned(black_box(map))
         .expect("fixture must decode")
         .expect("fixture must be present");
-    let count = consume_items(header.iter());
+    let count = consume_items(header.methods());
     consume(header);
     count
 }
@@ -135,7 +135,7 @@ pub(crate) fn http_headers_allow_methods_borrowed(map: &HeaderMap) -> usize {
     let header = AccessControlAllowMethods::view(black_box(map))
         .expect("fixture must decode")
         .expect("fixture must be present");
-    let count = consume_items(header.iter());
+    let count = consume_items(header.methods());
     consume(header);
     count
 }
