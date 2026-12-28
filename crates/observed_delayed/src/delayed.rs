@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use data_privacy::RedactionEngine;
 use observed::metadata::EventDescription;
-use observed::processing::{EventProcessor, EventView};
+use observed::processing::{EventProcessor, EventView, Interest, InterestGeneration};
 use observed::{FlushError, SinkFlushError};
 use performables::Error;
 use performables::arc::Arc;
@@ -28,6 +28,8 @@ struct SharedState {
     replay: Mutex<()>,
     capacity: usize,
     dropped: AtomicU64,
+    // `initialize` invalidates it, because the answer of `interest` changes then.
+    generation: InterestGeneration,
 }
 
 /// The processor half of a delayed event channel.
@@ -38,6 +40,14 @@ struct SharedState {
 ///
 /// Before initialization, [`flush`](EventProcessor::flush) returns an error
 /// while events are buffered, because they have no destination yet.
+///
+/// Before initialization, [`interest`](EventProcessor::interest) answers
+/// [`Interest::Sometimes`]. After initialization, it combines the answers of
+/// the inner processors: [`Interest::Always`] if one of them always wants the
+/// event type, [`Interest::Never`] if none of them can want it. An inner
+/// processor that does not answer, or whose answers can change, counts as
+/// [`Interest::Sometimes`], because the Sinks of this processor cannot watch
+/// its [`InterestGeneration`].
 ///
 /// Created via [`DelayedEventProcessor::new`].
 pub struct DelayedEventProcessor {
@@ -69,6 +79,7 @@ impl DelayedEventProcessor {
             replay: Mutex::new(()),
             capacity,
             dropped: AtomicU64::new(0),
+            generation: InterestGeneration::new(),
         });
         (
             Self {
@@ -87,6 +98,22 @@ impl EventProcessor for DelayedEventProcessor {
             // accept everything so nothing is lost.
             None => true,
         }
+    }
+
+    fn answers_interest(&self) -> bool {
+        true
+    }
+
+    fn interest(&self, description: &EventDescription) -> Interest {
+        match self.shared.inner.get() {
+            Some(inner) => combined_interest(inner, description),
+            // `initialize` can install inner processors with any answer at any time.
+            None => Interest::Sometimes,
+        }
+    }
+
+    fn interest_generation(&self) -> Option<InterestGeneration> {
+        Some(self.shared.generation.clone())
     }
 
     fn process(&self, event: &EventView<'_>) {
@@ -200,6 +227,10 @@ impl DelayedInitSender {
     ///
     /// Consumes `self` — this can only be called once.
     ///
+    /// Invalidates the [`InterestGeneration`] of the processor after it
+    /// installs the inner processors, so Sinks ask the processor for its
+    /// [`Interest`] again.
+    ///
     /// Events from other threads reach the inner processors while the replay
     /// runs, so they can arrive before older buffered events. A flush during
     /// the replay waits until the replay ends. If an inner processor flushes
@@ -220,6 +251,7 @@ impl DelayedInitSender {
             // set processors right away to avoid blocking incoming telemetry
             (self.shared.inner.get_or_init(|| processors), std::mem::take(&mut *buffer))
         };
+        self.shared.generation.invalidate();
 
         let mut replayed = 0usize;
         for event in &buffered {
@@ -277,6 +309,31 @@ fn forward(processors: &[Arc<dyn EventProcessor>], view: &EventView<'_>) {
             p.process(view);
         }
     }
+}
+
+/// Combines the answers of the inner processors, of which [`forward`]
+/// delivers an event to every one that wants it.
+///
+/// An inner processor that does not answer, or whose answers can change,
+/// counts as [`Interest::Sometimes`]: the Sinks of the delayed processor
+/// collected the generations of their processors before the inner processors
+/// existed, so they cannot see when such an answer changes.
+fn combined_interest(processors: &[Arc<dyn EventProcessor>], description: &EventDescription) -> Interest {
+    let mut combined = Interest::Never;
+    for processor in processors {
+        let answer = if processor.answers_interest() && processor.interest_generation().is_none() {
+            processor.interest(description)
+        } else {
+            Interest::Sometimes
+        };
+        match answer {
+            Interest::Never => {}
+            Interest::Always => return Interest::Always,
+            // `Sometimes`, and any answer added later, needs a question per event.
+            _ => combined = Interest::Sometimes,
+        }
+    }
+    combined
 }
 
 /// Acquires a lock while retaining its poison state.

@@ -139,8 +139,14 @@ impl WakeSignal {
     pub(crate) unsafe fn waker_ref(self: Pin<&Self>) -> impl Deref<Target = Waker> + '_ {
         let signal_ptr: *const Self = self.get_ref();
         BorrowedWakerRef {
-            // SAFETY: The returned wrapper suppresses drop and is lifetime-bound to the signal.
-            waker: ManuallyDrop::new(unsafe { Waker::from_raw(RawWaker::new(signal_ptr.cast(), &BORROWED_WAKER_VTABLE)) }),
+            // SAFETY: The wrapper is bound to the lifetime of the pinned signal, so the pointer
+            // stays valid while the polling waker is reachable. The polling waker holds no strong
+            // count of its own. The wrapper keeps it in `ManuallyDrop` and only lends `&Waker`, so
+            // the owned vtable's `drop` and consuming `wake`, which give up a strong count, never
+            // run for it. `clone` and `wake_by_ref` are the same functions for polling and owned
+            // wakers. Sharing the owned vtable makes the polling waker and its clones equal under
+            // `Waker::will_wake`.
+            waker: ManuallyDrop::new(unsafe { Waker::from_raw(RawWaker::new(signal_ptr.cast(), &OWNED_WAKER_VTABLE)) }),
             _lifetime: PhantomData,
         }
     }
@@ -273,6 +279,9 @@ impl std::fmt::Debug for RemoteWake {
     }
 }
 
+// The polling waker holds no strong count. This wrapper must only lend `&Waker`. If it gets
+// `DerefMut`, `Clone`, or a by-value accessor, callers can drop or consume the polling waker and
+// release a count that it never took.
 struct BorrowedWakerRef<'a> {
     waker: ManuallyDrop<Waker>,
     _lifetime: PhantomData<&'a WakeSignal>,
@@ -286,32 +295,7 @@ impl Deref for BorrowedWakerRef<'_> {
     }
 }
 
-static BORROWED_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(waker_clone, borrowed_consume, waker_wake_by_ref, borrowed_drop);
 static OWNED_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(waker_clone, waker_wake, waker_wake_by_ref, waker_drop);
-
-#[cfg_attr(coverage_nightly, coverage(off))]
-fn borrowed_consume(_: *const ()) {
-    unreachable!("a borrowed polling waker cannot be consumed");
-}
-
-#[cfg_attr(coverage_nightly, coverage(off))]
-fn borrowed_drop(_: *const ()) {
-    unreachable!("a borrowed polling waker cannot be dropped");
-}
-
-#[cfg(test)]
-#[test]
-#[should_panic(expected = "a borrowed polling waker cannot be consumed")]
-fn borrowed_polling_waker_cannot_be_consumed() {
-    borrowed_consume(std::ptr::null());
-}
-
-#[cfg(test)]
-#[test]
-#[should_panic(expected = "a borrowed polling waker cannot be dropped")]
-fn borrowed_polling_waker_cannot_be_dropped() {
-    borrowed_drop(std::ptr::null());
-}
 
 fn waker_clone(ptr: *const ()) -> RawWaker {
     let signal = signal_from_raw(ptr);
@@ -343,6 +327,7 @@ fn signal_from_raw(ptr: *const ()) -> &'static WakeSignal {
 #[cfg(test)]
 // Public wakers cannot force queue disconnection or expose wake flags and pool references.
 mod tests {
+    use std::ops::DerefMut;
     use std::pin::pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Wake;
@@ -350,9 +335,15 @@ mod tests {
 
     use plurality::MultiPool;
     use seismograph::recorder::{Configuration, Policy};
+    use static_assertions::assert_not_impl_any;
 
     use super::*;
     use crate::TaskIdentity;
+
+    #[test]
+    fn borrowed_polling_waker_is_only_lent_by_shared_reference() {
+        assert_not_impl_any!(BorrowedWakerRef<'static>: DerefMut, Clone, Into<Waker>);
+    }
 
     #[test]
     fn executor_shutdown_closes_the_retained_task_wakers_remote_sender() {

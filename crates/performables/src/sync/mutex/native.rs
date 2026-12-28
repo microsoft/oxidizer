@@ -8,6 +8,7 @@ impl<T: ?Sized> Mutex<T, Sync> {
         &self.raw.inner
     }
 
+    #[inline]
     #[track_caller]
     pub(in crate::sync) fn lock_result_native(&self) -> Result<MutexGuard<'_, T>, Error<MutexGuard<'_, T>>> {
         let raw = if let Some(raw) = self.raw.inner.try_lock() {
@@ -18,12 +19,16 @@ impl<T: ?Sized> Mutex<T, Sync> {
         self.acquired_native(raw, std::thread::panicking())
     }
 
+    // Out of line and cold, so the uncontended lock stays small enough to inline.
+    #[cold]
+    #[inline(never)]
     #[track_caller]
     fn lock_contended_native(&self) -> hal::Guard<'_> {
         self.record(EventKind::MutexContention);
         self.raw.inner.lock()
     }
 
+    #[inline]
     #[track_caller]
     pub(in crate::sync) fn try_lock_result_native(&self) -> Result<Option<MutexGuard<'_, T>>, Error<MutexGuard<'_, T>>> {
         if let Some(raw) = self.raw.inner.try_lock() {
@@ -34,6 +39,7 @@ impl<T: ?Sized> Mutex<T, Sync> {
         }
     }
 
+    #[inline]
     #[track_caller]
     pub(in crate::sync) fn acquired_native<'a>(
         &'a self,
@@ -95,6 +101,7 @@ impl<'a, T: ?Sized> MutexGuard<'a, T, Sync> {
         (unlock.into_guard(), panicking_at_acquisition)
     }
 
+    #[inline]
     pub(in crate::sync) fn release_native(&mut self) {
         let mutex = self.mutex;
         // SAFETY: only the sealed mode calls this from the guard destructor.

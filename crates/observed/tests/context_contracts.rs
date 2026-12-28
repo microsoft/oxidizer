@@ -5,6 +5,7 @@
 
 use std::future::{poll_fn, ready};
 use std::ops::ControlFlow;
+use std::panic::AssertUnwindSafe;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -112,6 +113,55 @@ fn future_enrichment_keeps_values_order_and_restores_each_poll() {
             vec![("parent".to_owned(), Value::from(3_i64)), ("child".to_owned(), Value::from(2_i64))],
         ]
     );
+}
+
+#[test]
+fn attached_future_keeps_its_context_after_a_panicking_poll() {
+    let capture = Arc::new(Capture::default());
+    let sink = sink(&capture);
+    let transfer = (|| sink.transfer_context()).enrich(&sink, Layer("captured", 1))();
+    let mut polls = 0;
+    let mut future = pin!(
+        poll_fn(|_| {
+            polls += 1;
+            assert_ne!(polls, 1, "the first poll fails");
+            emit!(sink, Probe);
+            Poll::Ready(())
+        })
+        .attach(transfer)
+    );
+
+    std::panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut Context::from_waker(Waker::noop())))).unwrap_err();
+    assert!(sink.current_enrichments().is_empty());
+
+    assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
+    assert!(sink.current_enrichments().is_empty());
+    assert_eq!(*capture.fields.lock().unwrap(), [vec![("captured".to_owned(), Value::from(1_i64))]]);
+}
+
+#[test]
+fn context_captured_inside_an_attached_poll_carries_the_transferred_entries() {
+    let capture = Arc::new(Capture::default());
+    let sink = sink(&capture);
+    let transfer = (|| sink.transfer_context()).enrich(&sink, Layer("captured", 1))();
+    let mut child = None;
+    {
+        let mut future = pin!(
+            poll_fn(|_| {
+                child = Some(sink.transfer_context());
+                Poll::Ready(())
+            })
+            .attach(transfer)
+        );
+        assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
+    }
+    assert!(sink.current_enrichments().is_empty());
+
+    let child = child.unwrap();
+    let applied = child.apply_current_thread();
+    emit!(sink, Probe);
+    drop(applied);
+    assert_eq!(*capture.fields.lock().unwrap(), [vec![("captured".to_owned(), Value::from(1_i64))]]);
 }
 
 #[test]

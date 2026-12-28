@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 
 use observed::FlushError;
 use observed::metadata::EventDescription;
-use observed::processing::{EventProcessor, EventView};
+use observed::processing::{EventProcessor, EventView, Interest};
 use observed_destination_core::FlushableMetricsProvider;
 use smallvec::SmallVec;
 
@@ -15,8 +15,15 @@ const DEFAULT_METER_NAME: &str = "observed_meter";
 
 /// An [`EventProcessor`] that dispatches events as metric recordings through `OTel`.
 ///
-/// Instruments are created lazily on first use per thread and cached in an
-/// internal lock-free `thread_local` cache.
+/// Instruments are created lazily on first use and cached in a table that all
+/// threads share. A recording finds its instrument without a lock and without
+/// thread-local storage, so it also works in a thread-local destructor while
+/// its thread exits.
+///
+/// It wants exactly the events that carry a metric and are not disabled.
+/// [`interest`](EventProcessor::interest) therefore answers
+/// [`Interest::Always`] for these event types and [`Interest::Never`] for all
+/// others.
 ///
 /// Retains a full [`FlushableMetricsProvider`] independently of its instrument
 /// cache. [`flush`](Self::flush) delegates to the provider's `force_flush`, and
@@ -77,10 +84,26 @@ impl EventProcessor for MetricEventProcessor {
         !description.is_disabled() && description.contains_metrics()
     }
 
+    fn answers_interest(&self) -> bool {
+        true
+    }
+
+    fn interest(&self, description: &EventDescription) -> Interest {
+        // The answer depends only on the description, so it never changes.
+        if self.is_interested(description) {
+            Interest::Always
+        } else {
+            Interest::Never
+        }
+    }
+
     fn process(&self, event: &EventView<'_>) {
-        // Events typically carry few instruments and dimensions; reserve stack space to avoid heap alloc in the common case.
+        // Events typically carry few instruments; reserve stack space to avoid heap alloc in the common case.
         const EXPECTED_FIELD_METRICS_COUNT: usize = 4;
-        const EXPECTED_DIMENSIONS_COUNT: usize = 8;
+        // Field and enrichment dimensions of one record share this list. Services attach about ten process
+        // dimensions to every record as enrichment, so 8 entries spilled to the heap on every such record.
+        // 16 entries take 16 `KeyValue`s (56 bytes each with opentelemetry 0.33) of stack while `process` runs.
+        const EXPECTED_DIMENSIONS_COUNT: usize = 16;
 
         let engine = &self.redaction_engine;
         let description = event.description();

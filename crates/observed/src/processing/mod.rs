@@ -10,12 +10,14 @@
 
 mod event_state;
 mod event_view;
+mod interest;
 mod processor;
 
 use std::ops::ControlFlow;
 
 pub(crate) use event_state::IntermediateEvent;
 pub use event_view::EventView;
+pub use interest::{Interest, InterestGeneration};
 pub use processor::EventProcessor;
 
 use crate::Value;

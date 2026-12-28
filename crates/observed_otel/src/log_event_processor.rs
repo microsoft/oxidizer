@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 
 use observed::FlushError;
 use observed::metadata::EventDescription;
-use observed::processing::{EventProcessor, EventView};
+use observed::processing::{EventProcessor, EventView, Interest};
 use opentelemetry::Context;
 use opentelemetry::logs::{Logger, LoggerProvider};
 use opentelemetry_sdk::logs::{SdkLogger, SdkLoggerProvider};
@@ -27,6 +27,12 @@ const DEFAULT_LOGGER_NAME: &str = "observed_logger";
 /// - [`Logger::event_enabled`] of the destination's logger returns `true` for
 ///   the event's severity and log name. The destination's `.level(...)` filter
 ///   applies at this step.
+///
+/// For an event type that fails one of the first two conditions,
+/// [`interest`](EventProcessor::interest) answers [`Interest::Never`], so
+/// Sinks stop asking. For other event types it answers
+/// [`Interest::Sometimes`], because the logger can start to accept a level at
+/// any time.
 ///
 /// This processor creates enriched and redacted log records from events.
 /// If a sampler is supplied, the processor sends the records returned by that
@@ -92,6 +98,19 @@ impl EventProcessor for LogEventProcessor {
                 self.logger
                     .event_enabled(observed_utils::otel_severity_of(log.severity()), "", Some(log.name()))
             })
+    }
+
+    fn answers_interest(&self) -> bool {
+        true
+    }
+
+    fn interest(&self, description: &EventDescription) -> Interest {
+        if description.is_disabled() || description.log().is_none() {
+            Interest::Never
+        } else {
+            // The logger can enable a level at any time, for example when an ETW session starts.
+            Interest::Sometimes
+        }
     }
 
     fn process(&self, event: &EventView<'_>) {
@@ -176,13 +195,13 @@ mod tests {
     use std::error::Error;
     use std::ops::ControlFlow;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use data_privacy::RedactionEngine;
     use observed::enrichment::EnrichFnExt;
     use observed::interop::{DynEvent, emit_dyn_event};
     use observed::metadata::{EventDescription, FieldDescriptor, LogDescription};
-    use observed::processing::{EventProcessor, FieldVisitorFn};
+    use observed::processing::{EventProcessor, FieldVisitorFn, Interest};
     use observed::{Enrichment, Severity, Sink, SinkId, Value, emit, event};
     use observed_destination_core::{SeverityFilter, severity_of_level};
     use opentelemetry::logs::{AnyValue, LogRecord, Logger, LoggerProvider};
@@ -519,5 +538,72 @@ mod tests {
 
         let logs = exporter_clone.get_emitted_logs().expect("should get logs");
         assert!(logs.is_empty(), "disabled event should not produce logs");
+    }
+
+    #[test]
+    fn interest_is_never_without_a_log_signal_and_sometimes_otherwise() {
+        let processor = allocation_test_processor(InMemoryLogExporter::default(), log::LevelFilter::Error);
+        let log = Some(LogDescription::new("interest.logged", Severity::Info, None));
+        let logged = EventDescription::new("interest.logged", None, log, None, false, false);
+        let disabled = EventDescription::new("interest.disabled", None, log, None, false, true);
+        let silent = EventDescription::new("interest.silent", None, None, None, false, false);
+
+        // The level filter rejects Info now, but a session can enable it later.
+        assert!(!processor.is_interested(&logged));
+        assert!(processor.answers_interest());
+        assert!(processor.interest_generation().is_none());
+        assert_eq!(processor.interest(&logged), Interest::Sometimes);
+        assert_eq!(processor.interest(&disabled), Interest::Never);
+        assert_eq!(processor.interest(&silent), Interest::Never);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
+    fn a_logger_that_enables_a_level_later_receives_the_next_event() {
+        /// Accepts records only while `enabled` is set, like a tracing session that starts later.
+        #[derive(Debug, Clone, Default)]
+        struct Switch {
+            enabled: Arc<AtomicBool>,
+            emitted: Arc<AtomicUsize>,
+        }
+
+        impl opentelemetry_sdk::logs::LogProcessor for Switch {
+            fn emit(&self, _data: &mut SdkLogRecord, _instrumentation: &opentelemetry::InstrumentationScope) {
+                self.emitted.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn force_flush(&self) -> opentelemetry_sdk::error::OTelSdkResult {
+                Ok(())
+            }
+
+            fn event_enabled(&self, _level: opentelemetry::logs::Severity, _target: &str, _name: Option<&str>) -> bool {
+                self.enabled.load(Ordering::Relaxed)
+            }
+        }
+
+        #[event("test.switched_log")]
+        #[info]
+        struct SwitchedLog;
+
+        let switch = Switch::default();
+        let provider = SdkLoggerProvider::builder().with_log_processor(switch.clone()).build();
+        let sink = Sink::builder(SinkId::new("switched_log_test"))
+            .processors(vec![Arc::new(LogEventProcessor::new(
+                provider,
+                RedactionEngine::builder().build(),
+                None,
+            ))])
+            .clock(tick::SimpleClock::new_frozen())
+            .build();
+
+        emit!(sink, SwitchedLog);
+        assert_eq!(switch.emitted.load(Ordering::Relaxed), 0);
+
+        switch.enabled.store(true, Ordering::Relaxed);
+        emit!(sink, SwitchedLog);
+        assert_eq!(switch.emitted.load(Ordering::Relaxed), 1);
     }
 }

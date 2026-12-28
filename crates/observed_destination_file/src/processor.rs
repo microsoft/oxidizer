@@ -4,7 +4,7 @@
 //! [`LogProcessor`] implementation that forwards records to the background
 //! writer thread via a bounded channel.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -39,11 +39,17 @@ impl LogProcessor for BackgroundLogProcessor {
         };
 
         // Drop newest on full / disconnected — never block the caller.
-        match self.inner.log_tx.try_send(payload) {
-            Ok(()) => self.inner.wake_worker(),
-            Err(_) => {
-                self.inner.dropped_event_count.fetch_add(1, Ordering::Relaxed);
+        if self.inner.log_tx.try_send(payload).is_ok() {
+            if self.inner.log_tx.is_full() {
+                // A full queue ends a pause of the worker, so that it makes room before records drop.
+                self.inner.wake_worker();
+            } else {
+                self.inner.wake_waiting_worker();
             }
+        } else {
+            self.inner.dropped_event_count.fetch_add(1, Ordering::Relaxed);
+            // A full queue ends a pause of the worker, so that it makes room at once.
+            self.inner.wake_worker();
         }
     }
 
@@ -134,26 +140,31 @@ mod tests {
 
     /// Receivers of a worker that never answers requests.
     struct UnresponsiveWorker {
-        _records: Receiver<QueuedLog>,
+        records: Receiver<QueuedLog>,
         requests: Receiver<ControlMessage>,
         wakes: Receiver<()>,
     }
 
-    fn processor_with_unresponsive_worker(flush_ack_timeout: Duration) -> (BackgroundLogProcessor, UnresponsiveWorker) {
-        let (log_tx, log_rx) = bounded(1);
+    /// The record queue of the worker holds `queue_capacity` records.
+    fn processor_with_unresponsive_worker(
+        queue_capacity: usize,
+        flush_ack_timeout: Duration,
+    ) -> (BackgroundLogProcessor, UnresponsiveWorker) {
+        let (log_tx, log_rx) = bounded(queue_capacity);
         let (control_tx, control_rx) = unbounded();
         let (wake_tx, wake_rx) = bounded(1);
         let inner = Arc::new(BackgroundWriterInner {
             log_tx,
             control_tx,
             wake_tx,
+            worker_waiting: Arc::new(AtomicBool::new(false)),
             flush_ack_timeout,
             is_shutdown: AtomicBool::new(false),
             worker: Mutex::new(None),
             dropped_event_count: Arc::new(AtomicU64::new(0)),
         });
         let worker = UnresponsiveWorker {
-            _records: log_rx,
+            records: log_rx,
             requests: control_rx,
             wakes: wake_rx,
         };
@@ -163,12 +174,52 @@ mod tests {
 
     /// The worker inputs are closed, as after the worker stopped.
     fn processor_without_worker(flush_ack_timeout: Duration) -> BackgroundLogProcessor {
-        processor_with_unresponsive_worker(flush_ack_timeout).0
+        processor_with_unresponsive_worker(1, flush_ack_timeout).0
+    }
+
+    fn emit_record(processor: &BackgroundLogProcessor) {
+        use opentelemetry::logs::{Logger as _, LoggerProvider as _};
+        use opentelemetry_sdk::logs::SdkLoggerProvider;
+
+        let mut record = SdkLoggerProvider::builder().build().logger("test").create_log_record();
+        processor.emit(&mut record, &InstrumentationScope::builder("test").build());
+    }
+
+    #[test]
+    fn records_wake_the_worker_only_while_it_waits() {
+        let (processor, worker) = processor_with_unresponsive_worker(2, Duration::ZERO);
+
+        // A busy or pausing worker reads the queue again without a wake.
+        emit_record(&processor);
+        assert!(worker.wakes.is_empty());
+        worker.records.try_recv().unwrap();
+
+        // Only the first record for a waiting worker wakes it.
+        processor.inner.worker_waiting.store(true, Ordering::Relaxed);
+        emit_record(&processor);
+        worker.wakes.try_recv().unwrap();
+        worker.records.try_recv().unwrap();
+        emit_record(&processor);
+        assert!(worker.wakes.is_empty());
+    }
+
+    #[test]
+    fn records_that_fill_the_queue_or_find_it_full_wake_the_worker() {
+        let (processor, worker) = processor_with_unresponsive_worker(1, Duration::ZERO);
+
+        // The worker does not wait, but a full queue must end a pause of the worker.
+        emit_record(&processor);
+        worker.wakes.try_recv().unwrap();
+        emit_record(&processor);
+        worker.wakes.try_recv().unwrap();
+
+        // No concurrent worker uses the counter in this fixture.
+        assert_eq!(processor.inner.dropped_event_count.load(Ordering::Relaxed), 1);
     }
 
     #[test]
     fn unanswered_requests_wake_the_worker_and_time_out() {
-        let (processor, worker) = processor_with_unresponsive_worker(Duration::ZERO);
+        let (processor, worker) = processor_with_unresponsive_worker(1, Duration::ZERO);
 
         let error = processor.force_flush().unwrap_err();
 
@@ -270,6 +321,8 @@ pub(super) struct BackgroundWriterInner {
     pub(super) log_tx: Sender<QueuedLog>,
     pub(super) control_tx: Sender<ControlMessage>,
     pub(super) wake_tx: Sender<()>,
+    /// Set while the worker waits for records, so that the next record wakes it.
+    pub(super) worker_waiting: Arc<AtomicBool>,
     pub(super) flush_ack_timeout: Duration,
     pub(super) is_shutdown: AtomicBool,
     pub(super) worker: Mutex<Option<JoinHandle<Result<(), String>>>>,
@@ -282,6 +335,24 @@ impl BackgroundWriterInner {
         self.control_tx.send(message)?;
         self.wake_worker();
         Ok(())
+    }
+
+    /// Wakes the worker if it waits for records.
+    ///
+    /// A busy or pausing worker reads the queue again without a wake. So most
+    /// records skip the wake, and with it the system calls that wake a thread.
+    fn wake_waiting_worker(&self) {
+        // Pairs with the fence in `Worker::wait_for_record`. Either the worker sees the
+        // record that this thread queued, or this thread sees that the worker waits.
+        // #[gamma::skip(stmt.delete_call, reason = "The fence orders the queued record against the waiting flag that the worker sets at the same time. Only a concurrency model checker can observe a missing fence.")]
+        fence(Ordering::SeqCst);
+        // The load skips the write while the worker does not wait. The swap lets
+        // only one producer wake the worker. The fences and the wake channel order
+        // everything else, so the flag needs no stronger ordering.
+        // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "The load only saves the write of the swap while the worker does not wait. The swap alone wakes the same worker.")]
+        if self.worker_waiting.load(Ordering::Relaxed) && self.worker_waiting.swap(false, Ordering::Relaxed) {
+            self.wake_worker();
+        }
     }
 
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "The mutant never wakes the worker, so cold runs stall in tests that wait for a real worker before unanswered_requests_wake_the_worker_and_time_out detects it.")]

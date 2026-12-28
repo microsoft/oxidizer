@@ -1183,3 +1183,68 @@ fn bounded_queue_with_one_place_per_thread_never_rejects_a_send() {
         assert!(receiver.is_empty(), "{name}");
     }
 }
+
+#[test]
+fn an_idle_channel_releases_its_buffer_when_no_value_arrived_since_the_previous_call() {
+    let (sender, receiver) = bounded_lazy::<u32>(8);
+    sender.try_send(1).unwrap();
+    assert_eq!(receiver.try_recv(), Ok(1));
+    assert!(!receiver.release_idle_buffer());
+    assert!(sender.release_idle_buffer());
+    // A channel without a buffer has nothing to free.
+    assert!(!receiver.release_idle_buffer());
+
+    // The channel gets room again as values queue up, and keeps its bound.
+    for value in 0..8 {
+        sender.try_send(value).unwrap();
+    }
+    assert!(sender.try_send(8).unwrap_err().is_full());
+    for value in 0..8 {
+        assert_eq!(receiver.try_recv(), Ok(value));
+    }
+}
+
+#[test]
+fn a_channel_that_holds_values_keeps_its_buffer() {
+    let (sender, receiver) = unbounded::<u32>();
+    sender.try_send(1).unwrap();
+    sender.try_send(2).unwrap();
+    assert!(!receiver.release_idle_buffer());
+    assert!(!receiver.release_idle_buffer());
+    assert_eq!((receiver.try_recv(), receiver.try_recv()), (Ok(1), Ok(2)));
+}
+
+#[test]
+fn a_bounded_channel_that_never_received_a_value_releases_its_buffer() {
+    let (sender, receiver) = bounded::<u32>(2);
+    assert!(receiver.release_idle_buffer());
+    sender.try_send(1).unwrap();
+    sender.try_send(2).unwrap();
+    assert!(sender.try_send(3).unwrap_err().is_full());
+    assert_eq!((receiver.try_recv(), receiver.try_recv()), (Ok(1), Ok(2)));
+}
+
+#[test]
+fn a_channel_of_zero_sized_values_has_no_buffer_to_release() {
+    let (sender, receiver) = bounded::<()>(4);
+    assert!(!receiver.release_idle_buffer());
+    sender.try_send(()).unwrap();
+    assert_eq!(receiver.try_recv(), Ok(()));
+    assert!(!receiver.release_idle_buffer());
+    assert!(!sender.release_idle_buffer());
+}
+
+#[test]
+fn a_bounded_channel_is_full_until_a_receive_makes_room() {
+    let (sender, receiver) = bounded::<u32>(2);
+    sender.try_send(1).unwrap();
+    assert!(!sender.is_full());
+    sender.try_send(2).unwrap();
+    assert!(sender.is_full());
+    assert_eq!(receiver.try_recv(), Ok(1));
+    assert!(!sender.is_full());
+
+    let (sender, _receiver) = unbounded::<u32>();
+    sender.try_send(1).unwrap();
+    assert!(!sender.is_full());
+}

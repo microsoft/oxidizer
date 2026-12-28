@@ -3,6 +3,8 @@
 
 //! Test wakers that count how often primitives clone and wake them.
 
+use std::marker::PhantomData;
+use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{RawWaker, RawWakerVTable, Waker};
@@ -100,3 +102,89 @@ unsafe fn distinct_drop(data: *const ()) {
 }
 
 static DISTINCT: RawWakerVTable = RawWakerVTable::new(distinct_clone, distinct_wake, distinct_wake_by_ref, distinct_drop);
+
+/// The task whose counts the clones of a [`SharedPollingWaker`] use.
+pub(crate) type CurrentTask = std::sync::Mutex<Arc<WakerCounts>>;
+
+/// A waker with one address for every task, like the waker of an executor that
+/// points at the task that it polls.
+///
+/// A clone is a [`counting_waker`] of the task in the borrowed `CurrentTask`
+/// when the clone is made, so clones do not `will_wake` this waker. Wakes of
+/// this waker itself do nothing. The waker points at the borrowed task cell, so
+/// the wrapper only lends `&Waker` while it borrows that cell.
+pub(crate) struct SharedPollingWaker<'a> {
+    waker: Waker,
+    _current: PhantomData<&'a CurrentTask>,
+}
+
+impl Deref for SharedPollingWaker<'_> {
+    type Target = Waker;
+
+    fn deref(&self) -> &Waker {
+        &self.waker
+    }
+}
+
+/// Returns a [`SharedPollingWaker`] that points at `current`.
+pub(crate) fn shared_polling_waker(current: &CurrentTask) -> SharedPollingWaker<'_> {
+    let data = std::ptr::from_ref(current).cast::<()>();
+    SharedPollingWaker {
+        // SAFETY: SHARED_POLLING only reads `current` through `data`, and the
+        // wrapper borrows `current` for as long as it lends the waker.
+        waker: unsafe { Waker::from_raw(RawWaker::new(data, &SHARED_POLLING)) },
+        _current: PhantomData,
+    }
+}
+
+unsafe fn shared_polling_clone(data: *const ()) -> RawWaker {
+    // SAFETY: `data` points at the `CurrentTask` that the `SharedPollingWaker` borrows.
+    let current = unsafe { &*data.cast::<CurrentTask>() };
+    let counts = Arc::clone(&current.lock().expect("a test does not panic while it holds the current task"));
+    counts.clones.fetch_add(1, Ordering::Relaxed);
+    RawWaker::new(Arc::into_raw(counts).cast(), &COUNTING)
+}
+
+unsafe fn shared_polling_ignore(_data: *const ()) {}
+
+static SHARED_POLLING: RawWakerVTable = RawWakerVTable::new(
+    shared_polling_clone,
+    shared_polling_ignore,
+    shared_polling_ignore,
+    shared_polling_ignore,
+);
+
+type DropHook = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+/// Returns a waker whose clones share `on_drop`, which runs when the first of
+/// them drops. Its wakes do nothing.
+///
+/// A test uses it to change a primitive at the moment the primitive drops a
+/// replaced waker, which it does outside its lock.
+pub(crate) fn drop_hook_waker(on_drop: impl FnOnce() + Send + 'static) -> Waker {
+    let hook: Arc<DropHook> = Arc::new(std::sync::Mutex::new(Some(Box::new(on_drop))));
+    // SAFETY: DROP_HOOK keeps exactly one strong reference for each raw waker.
+    unsafe { Waker::from_raw(RawWaker::new(Arc::into_raw(hook).cast(), &DROP_HOOK)) }
+}
+
+unsafe fn drop_hook_clone(data: *const ()) -> RawWaker {
+    // SAFETY: `data` came from `Arc::into_raw`, and the source waker keeps it alive.
+    unsafe { Arc::increment_strong_count(data.cast::<DropHook>()) };
+    RawWaker::new(data, &DROP_HOOK)
+}
+
+unsafe fn drop_hook_drop(data: *const ()) {
+    // SAFETY: dropping a raw waker releases its strong reference.
+    let hook = unsafe { Arc::from_raw(data.cast::<DropHook>()) };
+    let on_drop = hook
+        .lock()
+        .expect("a drop hook runs once and does not panic while it holds the lock")
+        .take();
+    if let Some(on_drop) = on_drop {
+        on_drop();
+    }
+}
+
+unsafe fn drop_hook_wake_by_ref(_data: *const ()) {}
+
+static DROP_HOOK: RawWakerVTable = RawWakerVTable::new(drop_hook_clone, drop_hook_drop, drop_hook_wake_by_ref, drop_hook_drop);

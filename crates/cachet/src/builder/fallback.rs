@@ -9,6 +9,7 @@ use tick::Clock;
 use super::buildable::Buildable;
 use super::sealed::{CacheTierBuilder, Sealed};
 use crate::Cache;
+use crate::cache::StampedeProtection;
 use crate::refresh::TimeToRefresh;
 use crate::telemetry::CacheTelemetry;
 
@@ -25,7 +26,7 @@ pub struct FallbackBuilder<K, V, PB, FB> {
     pub(crate) clock: Clock,
     pub(crate) refresh: Option<TimeToRefresh<K>>,
     pub(crate) telemetry: CacheTelemetry,
-    pub(crate) stampede_protection: bool,
+    pub(crate) stampede_protection: StampedeProtection,
     pub(crate) _phantom: PhantomData<(K, V)>,
 }
 
@@ -47,9 +48,45 @@ impl<K, V, PB, FB> FallbackBuilder<K, V, PB, FB> {
     ///
     /// This prevents the "thundering herd" problem where many concurrent cache
     /// misses for the same key overwhelm the backend.
+    ///
+    /// If every tier is in memory and most calls are hits, see
+    /// [`stampede_protection_for_misses()`](Self::stampede_protection_for_misses).
     #[must_use]
     pub fn stampede_protection(mut self) -> Self {
-        self.stampede_protection = true;
+        self.stampede_protection = StampedeProtection::All;
+        self
+    }
+
+    /// Enables stampede protection only for get-or-insert calls that miss.
+    ///
+    /// A hit returns at once without coalescing, and concurrent misses for the
+    /// same key still share one computation. Use this mode when every tier is in
+    /// memory. A miss reads every tier twice, and concurrent hits in a lower tier
+    /// do not share one read. For a remote tier, keep
+    /// [`stampede_protection()`](Self::stampede_protection).
+    ///
+    /// See [`CacheBuilder::stampede_protection_for_misses`](crate::CacheBuilder::stampede_protection_for_misses)
+    /// for all differences between the two modes. If you call both methods, the
+    /// last call sets the mode.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use cachet::Cache;
+    /// use tick::Clock;
+    ///
+    /// let clock = Clock::new_tokio();
+    /// let l2 = Cache::builder::<String, i32>(clock.clone()).memory();
+    ///
+    /// let cache = Cache::builder::<String, i32>(clock)
+    ///     .memory()
+    ///     .fallback(l2)
+    ///     .stampede_protection_for_misses()
+    ///     .build();
+    /// ```
+    #[must_use]
+    pub fn stampede_protection_for_misses(mut self) -> Self {
+        self.stampede_protection = StampedeProtection::Misses;
         self
     }
 }

@@ -6,6 +6,7 @@
 mod builder;
 mod core;
 mod id;
+mod interest_cache;
 mod recursion_guard;
 
 pub use core::Sink;

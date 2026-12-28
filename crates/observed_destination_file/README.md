@@ -60,6 +60,15 @@ in the destination output.
   returning to control messages, so `force_flush`, `shutdown`, and resource
   updates stay responsive under sustained logging. A `force_flush` writes only
   the records queued when the worker starts it.
+* A record wakes the worker only when the worker waits for records. After a
+  batch that empties the queue, the worker pauses for the `batch_delay`
+  builder option, 1 ms by default. New records collect during the pause and
+  do not wake the worker, so that it writes them in one batch. This saves most
+  of the wake-ups of the worker thread, and each wake-up costs system calls. A
+  `force_flush`, a shutdown, a resource update, a full queue, or a due
+  automatic flush ends the pause at once. On Windows, a pause can last until
+  the next tick of the system timer, about 16 ms at the default timer
+  resolution. Set `batch_delay` to zero to turn the pause off.
 * The destination buffers formatted bytes on the worker thread to coalesce
   small writes. Use the `buffer_size` builder option to change it,
   or zero to disable buffering. Pending
@@ -99,7 +108,7 @@ in the destination output.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_destination_file">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbvD6lqoaVNSUbEExrBL1P5JIbk5UInIQvsP4bui0mP_1VDQVhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMi4ygnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbHsOPO5NkcQwbYC9l2ooJpdsbeSAZQngikpcb4lXfVy_yQfxhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMi4ygnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
  [__link0]: https://docs.rs/observed_destination_file/0.2.2/observed_destination_file/?search=rolling_file_logs
  [__link1]: https://docs.rs/performables/
  [__link2]: https://docs.rs/observed_destination_file/0.2.2/observed_destination_file/?search=rolling_file_logs

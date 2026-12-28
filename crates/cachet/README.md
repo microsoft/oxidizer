@@ -58,24 +58,28 @@ stampede protection is enabled, all concurrent requests for the same key are mer
 so that only one computes the value. The rest wait and share the result, including
 any error. Enable it with [`CacheBuilder::stampede_protection`][__link2].
 
+If the cache is in memory and most calls are hits, use
+[`CacheBuilder::stampede_protection_for_misses`][__link3] instead. Then a hit returns without
+coalescing, and only misses are coalesced.
+
 ## Flexibility
 
 `cachet` is designed to adapt to your infrastructure rather than the other way
 around:
 
-* **Any storage backend** - implement [`CacheTier`][__link3] to plug in Redis, Memcached,
+* **Any storage backend** - implement [`CacheTier`][__link4] to plug in Redis, Memcached,
   a database, or any other store.
 * **Service middleware** - with the `service` feature, any
   `Service<CacheOperation>` becomes a `CacheTier`, so you can compose retry,
   timeout, and circuit-breaker middleware around your storage using standard Tower
   or `layered` patterns.
 * **Dynamic dispatch** - the builder type-erases the storage tier into a
-  [`DynamicCache<K, V>`][__link4], so all builders produce the same `Cache<K, V>`
+  [`DynamicCache<K, V>`][__link5], so all builders produce the same `Cache<K, V>`
   output type regardless of the underlying storage or tier composition.
 * **Configurable insert policy** - choose whether, and under what conditions,
-  values are inserted into a tier ([`InsertPolicy`][__link5]).
+  values are inserted into a tier ([`InsertPolicy`][__link6]).
 * **Clock injection** - all time-based logic (TTL, TTR, timestamps) goes through
-  a [`tick::Clock`][__link6], making caches fully controllable in tests without sleeping.
+  a [`tick::Clock`][__link7], making caches fully controllable in tests without sleeping.
 
 ## Why Use This Instead of Moka/Other Caches?
 
@@ -101,13 +105,13 @@ right choice.
 
 |Type|Description|
 |----|-----------|
-|[`Cache`][__link7]|The user-facing cache. Wraps any `CacheTier` with `get`, `insert`, `invalidate`, `clear`, `get_or_insert`, `try_get_or_insert`, and `optionally_get_or_insert`.|
-|[`CacheBuilder`][__link8]|Builder for `Cache`. Configure storage, TTL, name, telemetry, fallback, insert policy, stampede protection, and background refresh.|
-|[`CacheEntry<V>`][__link9]|A value together with an optional cached-at timestamp and TTL. Returned by all `get` operations.|
-|[`CacheTier`][__link10]|The core trait for storage backends. Implement this to add your own storage.|
-|[`InsertPolicy`][__link11]|Decides whether a value should be inserted into a tier.|
-|[`TimeToRefresh`][__link12]|Configures background refresh: how stale an entry must be before a background task refreshes it.|
-|[`Error`][__link13]|The error type returned by all fallible cache operations.|
+|[`Cache`][__link8]|The user-facing cache. Wraps any `CacheTier` with `get`, `insert`, `invalidate`, `clear`, `get_or_insert`, `try_get_or_insert`, and `optionally_get_or_insert`.|
+|[`CacheBuilder`][__link9]|Builder for `Cache`. Configure storage, TTL, name, telemetry, fallback, insert policy, stampede protection, and background refresh.|
+|[`CacheEntry<V>`][__link10]|A value together with an optional cached-at timestamp and TTL. Returned by all `get` operations.|
+|[`CacheTier`][__link11]|The core trait for storage backends. Implement this to add your own storage.|
+|[`InsertPolicy`][__link12]|Decides whether a value should be inserted into a tier.|
+|[`TimeToRefresh`][__link13]|Configures background refresh: how stale an entry must be before a background task refreshes it.|
+|[`Error`][__link14]|The error type returned by all fallible cache operations.|
 
 ## How Tiers Compose
 
@@ -150,9 +154,9 @@ Invalidation and clear are sent to **all** tiers concurrently.
 
 |Crate|Purpose|
 |-----|-------|
-|[`cachet_tier`][__link14]|Core `CacheTier` trait, `CacheEntry`, `Error`, and `MockCache` for testing.|
-|[`cachet_memory`][__link15]|In-process memory cache backed by [moka][__link16] (`TinyLFU` eviction).|
-|[`cachet_service`][__link17]|Adapters between the `CacheTier` trait and the `layered::Service` / Tower service patterns.|
+|[`cachet_tier`][__link15]|Core `CacheTier` trait, `CacheEntry`, `Error`, and `MockCache` for testing.|
+|[`cachet_memory`][__link16]|In-process memory cache backed by [moka][__link17] (`TinyLFU` eviction).|
+|[`cachet_service`][__link18]|Adapters between the `CacheTier` trait and the `layered::Service` / Tower service patterns.|
 
 You rarely need to depend on companion crates directly - `cachet` re-exports the
 most commonly used types from all of them.
@@ -162,7 +166,7 @@ most commonly used types from all of them.
 |Feature|Default|Description|
 |-------|-------|-----------|
 |`memory`|✅|Enables `InMemoryCache` and the `.memory()` builder method via `cachet_memory`.|
-|`logs`|❌|Enables structured `tracing` log events for every cache operation. Subscribe via [`telemetry::attributes`][__link18] constants.|
+|`logs`|❌|Enables structured `tracing` log events for every cache operation. Subscribe via [`telemetry::attributes`][__link19] constants.|
 |`service`|❌|Enables `ServiceAdapter`, `CacheServiceExt`, and `CacheOperation`/`CacheResponse` types for service middleware integration.|
 |`serialize`|❌|Enables `.serialize()` on builders for automatic postcard serialization of keys and values to `BytesView`.|
 |`test-util`|❌|Enables `MockCache`, frozen-clock utilities, and other test helpers.|
@@ -205,7 +209,7 @@ let cache = Cache::builder::<String, String>(clock)
 
 When a fallback tier operates on serialized bytes (e.g., Redis), use `.serialize()`
 to add a postcard serialization boundary. Keys and values are automatically serialized
-to [`BytesView`][__link19] before reaching the fallback tier, and
+to [`BytesView`][__link20] before reaching the fallback tier, and
 deserialized on the way back. Pass the memory provider that serialized bytes must use.
 
 ```rust
@@ -235,13 +239,13 @@ Cachet provides two complementary telemetry channels:
 ### Tracing events
 
 Enable with the `logs` feature and `.enable_logs()` on the cache builder.
-Each tier outcome and operation completion emits a structured [`tracing`][__link20] event.
+Each tier outcome and operation completion emits a structured [`tracing`][__link21] event.
 
 **Tier events** carry `cache.name`, `cache.event`, and `cache.duration_ns`.
 **Operation-complete events** carry `cache.name`, `cache.operation`,
 `cache.duration_ns`, and `cache.coalesced`.
 
-Use [`telemetry::attributes`][__link21] constants to filter and match events in a
+Use [`telemetry::attributes`][__link22] constants to filter and match events in a
 custom `tracing_subscriber::Layer`:
 
 ```rust
@@ -267,10 +271,10 @@ See the `telemetry_subscriber` example for a complete demonstration.
 
 ### Event handler callback API
 
-Register a [`CacheEventHandler`][__link22] via
+Register a [`CacheEventHandler`][__link23] via
 `.event_handler(handler)` on the cache builder to receive typed
-[`CacheTierEvent`][__link23] and
-[`CacheOperationEvent`][__link24] callbacks.
+[`CacheTierEvent`][__link24] and
+[`CacheOperationEvent`][__link25] callbacks.
 Events carry a `request_id` for correlating tier outcomes with their parent
 operation. Works independently of the `logs` feature.
 
@@ -282,29 +286,30 @@ See the `telemetry_accumulator` example for a DashMap-based accumulation pattern
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/cachet">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbTjWo0xpf7OYbkpwviPpNV78bzj9mZ2fmh80bW4ErbgerQOZhZIiCaGJ5dGVzYnVmZjAuMTYuMoJmY2FjaGV0ZjAuMjEuMYJtY2FjaGV0X21lbW9yeWYwLjExLjKCbmNhY2hldF9zZXJ2aWNlZTAuNi40gmtjYWNoZXRfdGllcmUwLjYuNIJkdGlja2YwLjExLjKCZ3RyYWNpbmdmMC4xLjQ0gml1bmlmbGlnaHRmMC4xMS4y
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbzAXX26E6ccsbRBQDkZG_uZAbo-00KawByPcblZtSk6h7M0BhZIiCaGJ5dGVzYnVmZjAuMTYuMoJmY2FjaGV0ZjAuMjEuMYJtY2FjaGV0X21lbW9yeWYwLjExLjKCbmNhY2hldF9zZXJ2aWNlZTAuNi40gmtjYWNoZXRfdGllcmUwLjYuNIJkdGlja2YwLjExLjKCZ3RyYWNpbmdmMC4xLjQ0gml1bmlmbGlnaHRmMC4xMS4y
  [__link0]: https://docs.rs/cachet/0.21.1/cachet/?search=TimeToRefresh
  [__link1]: https://crates.io/crates/uniflight/0.11.2
- [__link10]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheTier
- [__link11]: https://docs.rs/cachet/0.21.1/cachet/?search=InsertPolicy
- [__link12]: https://docs.rs/cachet/0.21.1/cachet/?search=TimeToRefresh
- [__link13]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=Error
- [__link14]: https://crates.io/crates/cachet_tier/0.6.4
- [__link15]: https://crates.io/crates/cachet_memory/0.11.2
- [__link16]: https://docs.rs/moka
- [__link17]: https://crates.io/crates/cachet_service/0.6.4
- [__link18]: https://docs.rs/cachet/0.21.1/cachet/?search=telemetry::attributes
- [__link19]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=BytesView
+ [__link10]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheEntry
+ [__link11]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheTier
+ [__link12]: https://docs.rs/cachet/0.21.1/cachet/?search=InsertPolicy
+ [__link13]: https://docs.rs/cachet/0.21.1/cachet/?search=TimeToRefresh
+ [__link14]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=Error
+ [__link15]: https://crates.io/crates/cachet_tier/0.6.4
+ [__link16]: https://crates.io/crates/cachet_memory/0.11.2
+ [__link17]: https://docs.rs/moka
+ [__link18]: https://crates.io/crates/cachet_service/0.6.4
+ [__link19]: https://docs.rs/cachet/0.21.1/cachet/?search=telemetry::attributes
  [__link2]: https://docs.rs/cachet/0.21.1/cachet/?search=CacheBuilder::stampede_protection
- [__link20]: https://crates.io/crates/tracing/0.1.44
- [__link21]: https://docs.rs/cachet/0.21.1/cachet/?search=telemetry::attributes
- [__link22]: https://docs.rs/cachet/0.21.1/cachet/?search=telemetry::handler::CacheEventHandler
- [__link23]: https://docs.rs/cachet/0.21.1/cachet/?search=telemetry::handler::CacheTierEvent
- [__link24]: https://docs.rs/cachet/0.21.1/cachet/?search=telemetry::handler::CacheOperationEvent
- [__link3]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheTier
- [__link4]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=DynamicCache
- [__link5]: https://docs.rs/cachet/0.21.1/cachet/?search=InsertPolicy
- [__link6]: https://docs.rs/tick/0.11.2/tick/?search=Clock
- [__link7]: https://docs.rs/cachet/0.21.1/cachet/?search=Cache
- [__link8]: https://docs.rs/cachet/0.21.1/cachet/?search=CacheBuilder
- [__link9]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheEntry
+ [__link20]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=BytesView
+ [__link21]: https://crates.io/crates/tracing/0.1.44
+ [__link22]: https://docs.rs/cachet/0.21.1/cachet/?search=telemetry::attributes
+ [__link23]: https://docs.rs/cachet/0.21.1/cachet/?search=telemetry::handler::CacheEventHandler
+ [__link24]: https://docs.rs/cachet/0.21.1/cachet/?search=telemetry::handler::CacheTierEvent
+ [__link25]: https://docs.rs/cachet/0.21.1/cachet/?search=telemetry::handler::CacheOperationEvent
+ [__link3]: https://docs.rs/cachet/0.21.1/cachet/?search=CacheBuilder::stampede_protection_for_misses
+ [__link4]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheTier
+ [__link5]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=DynamicCache
+ [__link6]: https://docs.rs/cachet/0.21.1/cachet/?search=InsertPolicy
+ [__link7]: https://docs.rs/tick/0.11.2/tick/?search=Clock
+ [__link8]: https://docs.rs/cachet/0.21.1/cachet/?search=Cache
+ [__link9]: https://docs.rs/cachet/0.21.1/cachet/?search=CacheBuilder

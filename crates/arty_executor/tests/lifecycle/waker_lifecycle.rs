@@ -26,6 +26,27 @@ impl Wake for CountingWake {
 }
 
 #[test]
+fn a_clone_of_the_polling_waker_will_wake_the_same_task() {
+    let mut executor = Executor::builder().build();
+    let mut handle = executor
+        .tasks()
+        .task(
+            TaskIdentity::from_location(std::panic::Location::caller()),
+            poll_fn(|cx| {
+                let clone = cx.waker().clone();
+                Poll::Ready((clone.will_wake(cx.waker()), cx.waker().will_wake(&clone)))
+            }),
+        )
+        .register_test();
+
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(
+        Pin::new(&mut handle).poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(TaskOutcome::Completed((true, true)))
+    ));
+}
+
+#[test]
 fn remote_wake_burst_notifies_the_owner_once() {
     let owner = Arc::new(CountingWake(AtomicUsize::new(0)));
     let mut executor = Executor::builder().owner_waker(Waker::from(Arc::clone(&owner))).build();
