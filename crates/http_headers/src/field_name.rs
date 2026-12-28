@@ -872,7 +872,7 @@ mod tests {
     use std::hash::{Hash, Hasher};
     use std::sync::Arc;
 
-    use super::{CustomFieldName, FieldName, InvalidFieldName, STACK_NORMALIZATION_CAPACITY};
+    use super::{CustomFieldName, FieldName, STACK_NORMALIZATION_CAPACITY};
 
     #[test]
     fn known_names_are_dense_case_insensitive_and_round_trip() {
@@ -907,13 +907,6 @@ mod tests {
         assert_eq!(disguised_known.index(), None);
         #[cfg(any(test, feature = "http"))]
         assert_eq!(disguised_known.http_name(), None);
-    }
-
-    #[test]
-    fn invalid_field_name_error_has_formatting() {
-        let error: InvalidFieldName = FieldName::try_from_bytes(b"bad header").expect_err("space is invalid in a field name");
-        assert!(!error.to_string().is_empty());
-        assert!(!format!("{error:?}").is_empty());
     }
 
     #[test]

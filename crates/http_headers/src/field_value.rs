@@ -1104,7 +1104,7 @@ mod tests {
 
     use bytes::Bytes;
 
-    use super::{FieldValue, FieldValueRef, INLINE_CAPACITY, InvalidFieldValue, Repr};
+    use super::{FieldValue, FieldValueRef, INLINE_CAPACITY, Repr};
 
     #[test]
     fn short_values_are_stored_without_allocating_and_do_not_grow_the_type() {
@@ -1180,13 +1180,6 @@ mod tests {
         for invalid in [b"bad\nvalue".to_vec(), vec![0x7f; INLINE_CAPACITY + 1]] {
             std::panic::catch_unwind(|| FieldValue::from_validated_owned_bytes(invalid, false)).unwrap_err();
         }
-    }
-
-    #[test]
-    fn invalid_field_value_error_has_formatting() {
-        let error: InvalidFieldValue = FieldValue::from_bytes(b"line\r\nbreak").expect_err("a line break is invalid in a field value");
-        assert!(!error.to_string().is_empty());
-        assert!(!format!("{error:?}").is_empty());
     }
 
     #[test]

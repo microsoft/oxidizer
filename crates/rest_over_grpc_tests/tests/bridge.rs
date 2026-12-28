@@ -385,7 +385,6 @@ async fn check_authorization_parity() {
 
     use futures::stream::{self, Stream};
     use hyper_util::rt::TokioIo;
-    use rest_over_grpc_tests::tonic_bridge::greeter::{HelloReply, HelloRequest, greeter_server};
 
     const READER: &str = "Bearer reader-1";
     const GUEST: &str = "Bearer guest-1";

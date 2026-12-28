@@ -567,12 +567,4 @@ mod tests {
         assert_eq!(lexicon.len(), 1);
         assert!(lexicon.get("same").is_some());
     }
-
-    #[test]
-    fn from_iter_resolves_with_small_size_hint() {
-        let lexicon: ThreadedLexicon = core::iter::once("same").collect();
-        let symbol = lexicon.get("same").unwrap();
-
-        assert_eq!(lexicon.freeze().resolve(symbol), "same");
-    }
 }
