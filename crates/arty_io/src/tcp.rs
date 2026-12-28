@@ -213,7 +213,7 @@ impl TcpListener {
 ///   write simultaneously from separate tasks.
 /// * **High-throughput bulk downloads** — call
 ///   [`into_concurrent_reader`](Self::into_concurrent_reader) to keep multiple receive buffers
-///   posted in flight simultaneously.
+///   posted in flight simultaneously on supported backends (see [`TcpConcurrentReader`]).
 /// * **Closing gracefully** — prefer awaiting [`shutdown`](Self::shutdown) before dropping the
 ///   stream so all queued writes flush cleanly.
 #[derive(Debug)]
@@ -478,12 +478,17 @@ impl TcpStream {
     /// Splits into a [`TcpConcurrentReader`] and [`TcpWriteHalf`].
     ///
     /// Unlike an ordinary [`TcpStream`] or [`TcpReadHalf`] (which posts one receive buffer at
-    /// a time and pins no memory while idle), the returned [`TcpConcurrentReader`] keeps up to
-    /// `in_flight` receive buffers pre-posted simultaneously so incoming chunks are filled while
-    /// earlier chunks are processed.
+    /// a time and pins no memory while idle), the returned [`TcpConcurrentReader`] can keep up to
+    /// `in_flight` receive buffers pre-posted simultaneously on backends that support ordered
+    /// multi-buffer pipelined receives (currently Windows IOCP and RIO) so incoming chunks are
+    /// filled while earlier chunks are processed. On Linux `io_uring`, receives are currently
+    /// serialized to at most 1 in-flight buffer (`in_flight` values greater than `1` are clamped
+    /// to `1`) to preserve strict TCP stream ordering; readiness backends fall back to ordinary
+    /// readiness reads.
     ///
-    /// Use this only for high-bandwidth bulk downloads where pinning `in_flight` receive buffers
-    /// per connection (for example, `16 × 64 KiB = 1 MiB`) is justified by higher throughput.
+    /// Use this for high-bandwidth bulk downloads on backends that support multi-buffer pipelined
+    /// receives, where pinning `in_flight` receive buffers per connection (for example,
+    /// `16 × 64 KiB = 1 MiB`) is justified by higher throughput.
     #[must_use]
     pub fn into_concurrent_reader(self, in_flight: usize) -> (TcpConcurrentReader, TcpWriteHalf) {
         let (r, w) = self.into_split();
@@ -565,8 +570,10 @@ pub struct TcpReadHalf {
 impl TcpReadHalf {
     /// Converts this read half into a pipelined [`TcpConcurrentReader`].
     ///
-    /// Keeps up to `in_flight` receive buffers pre-posted simultaneously for high-throughput
-    /// bulk downloads; see [`TcpConcurrentReader`] for the memory-vs-bandwidth trade-off.
+    /// Keeps up to `in_flight` receive buffers pre-posted simultaneously on Windows IOCP and RIO
+    /// for high-throughput bulk downloads; on Linux `io_uring`, serializes to at most 1 in-flight
+    /// receive to preserve TCP stream ordering. See [`TcpConcurrentReader`] for platform behavior
+    /// and the memory-vs-bandwidth trade-off.
     #[must_use]
     pub fn into_concurrent(self, in_flight: usize) -> TcpConcurrentReader {
         let inner = match self.inner {
@@ -718,17 +725,21 @@ impl Write for TcpWriteHalf {
 ///   receive at a time and pins zero receive memory while idle, which is right for RPC, HTTP,
 ///   and services with many connections.
 /// * **High-bandwidth bulk downloads** — switch to `TcpConcurrentReader` via
-///   [`TcpStream::into_concurrent_reader`] or [`TcpReadHalf::into_concurrent`]. It keeps
-///   multiple receive buffers pre-posted so the OS fills upcoming chunks while your task
-///   processes the current one, trading per-connection buffer RAM (`in_flight × chunk_size`)
-///   for higher streaming throughput.
+///   [`TcpStream::into_concurrent_reader`] or [`TcpReadHalf::into_concurrent`]. On backends that
+///   support ordered multi-buffer pipelined receives, it keeps multiple receive buffers pre-posted
+///   so the OS fills upcoming chunks while your task processes the current one, trading
+///   per-connection buffer RAM (`in_flight × chunk_size`) for higher streaming throughput.
 ///
 /// # Platform notes
 ///
 /// *Platform-specific behavior below is informational and may change in future releases.*
 ///
-/// Keeps multiple receives posted simultaneously on completion backends (Windows IOCP/RIO
-/// and Linux `io_uring`) and falls back to readiness reads elsewhere.
+/// * **Windows (IOCP and RIO)** — keeps up to `in_flight` receives posted simultaneously (clamped
+///   to the backend's outstanding-receive limit on RIO).
+/// * **Linux (`io_uring`)** — currently ignores `in_flight` values greater than `1` and serializes
+///   to a single in-flight receive (`max_in_flight = 1`) so independent `IORING_OP_RECV`
+///   submissions cannot consume TCP stream bytes out of order across kernels.
+/// * **Readiness backends (`epoll` / `kqueue`)** — falls back to ordinary readiness reads.
 #[derive(Debug)]
 pub struct TcpConcurrentReader {
     inner: ConcurrentReaderInner,
