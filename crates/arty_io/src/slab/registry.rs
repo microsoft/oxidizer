@@ -240,26 +240,11 @@ impl<M: Copy + Send + Sync + 'static> SlabRegistry<M> {
     #[inline]
     pub(crate) unsafe fn try_lock_borrowed(&self, m: SlabMatch<M>) -> Option<BorrowedLocks> {
         debug_assert!(m.slab_index < self.count.load(Ordering::Acquire));
-        // SAFETY: `m.slab_index` came from `lookup` on this registry.
+        // SAFETY: `m.slab_index` came from `lookup` on this registry and caller guarantees
+        // `self` outlives all returned `BorrowedLocks`.
         let entry = unsafe { self.entry_ref(m.slab_index) };
-        if m.first_slot == m.last_slot {
-            let lock = &entry.slot_locks[m.first_slot];
-            if lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-                return Some(BorrowedLocks::One(BorrowedSlotLock { lock: &raw const *lock }));
-            }
-            return None;
-        }
-        let mut guards = SmallVec::<[BorrowedSlotLock; 4]>::new();
-        for slot in m.first_slot..=m.last_slot {
-            let lock = &entry.slot_locks[slot];
-            if lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-                guards.push(BorrowedSlotLock { lock: &raw const *lock });
-            } else {
-                drop(guards);
-                return None;
-            }
-        }
-        Some(BorrowedLocks::Many(guards))
+        // SAFETY: `entry.slot_locks` lives inside `self`, which outlives the returned guard.
+        unsafe { BorrowedLocks::try_lock_slice(&entry.slot_locks, m.first_slot, m.last_slot) }
     }
 
     /// Safe `'static` version of [`try_lock_borrowed`](Self::try_lock_borrowed)
@@ -307,6 +292,35 @@ pub(crate) enum BorrowedLocks {
     Empty,
     One(BorrowedSlotLock),
     Many(SmallVec<[BorrowedSlotLock; 4]>),
+}
+
+#[cfg(windows)]
+impl BorrowedLocks {
+    /// Attempts to exclusively lock `slot_locks[first_slot..=last_slot]`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure `slot_locks` outlives the returned [`BorrowedLocks`] guard.
+    #[inline]
+    pub(crate) unsafe fn try_lock_slice(slot_locks: &[AtomicBool], first_slot: usize, last_slot: usize) -> Option<Self> {
+        if first_slot == last_slot {
+            let lock = &slot_locks[first_slot];
+            if lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                return Some(Self::One(BorrowedSlotLock { lock: &raw const *lock }));
+            }
+            return None;
+        }
+        let mut guards = SmallVec::<[BorrowedSlotLock; 4]>::new();
+        for lock in &slot_locks[first_slot..=last_slot] {
+            if lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                guards.push(BorrowedSlotLock { lock: &raw const *lock });
+            } else {
+                drop(guards);
+                return None;
+            }
+        }
+        Some(Self::Many(guards))
+    }
 }
 
 /// Lightweight 8-byte RAII exclusive lock guard on one slab slot.

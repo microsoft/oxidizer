@@ -27,8 +27,8 @@ use windows_sys::Win32::Networking::WinSock::{
 
 use super::iocp::{socket_local_addr, socket_peer_addr, socket_set_linger_zero, socket_set_nodelay, socket_shutdown_write};
 use super::{
-    OpState, RIO_INVALID_RQ, RioBorrowOpFuture, RioEngine, RioExtraGuard, RioOpFuture, RioOpState, SocketGuard, WindowsIoContext,
-    finish_submit, from_sockaddr_in, load_accept_ex, load_connect_ex, to_sockaddr_in,
+    OpState, PreparedRioOp, RIO_INVALID_RQ, RioBorrowOpFuture, RioEngine, RioExtraGuard, RioOpFuture, RioOpState, RioRegisteredPool,
+    SocketGuard, WindowsIoContext, finish_submit, from_sockaddr_in, load_accept_ex, load_connect_ex, to_sockaddr_in,
 };
 use crate::slab::{PinnedRegion, PinnedSlabPool};
 
@@ -50,6 +50,7 @@ struct RioSocketInner {
     rq: Mutex<RIO_RQ>,
     rio: Arc<RioEngine>,
     recv_pool: crate::slab::RecvPool,
+    custom_reg: Option<Arc<RioRegisteredPool>>,
     _context: Option<ContextHandle<WindowsIoContext>>,
 }
 
@@ -117,6 +118,7 @@ pub(crate) struct RioTcpListener {
     context: ContextHandle<WindowsIoContext>,
     rio: Arc<RioEngine>,
     recv_pool: crate::slab::RecvPool,
+    custom_reg: Option<Arc<RioRegisteredPool>>,
 }
 
 impl Drop for RioTcpListener {
@@ -136,12 +138,12 @@ impl RioTcpListener {
     ) -> io::Result<Self> {
         let shared = Arc::clone(context.shared()?);
         let rio = shared.rio()?;
-        let recv_pool = match recv_pool {
+        let (recv_pool, custom_reg) = match recv_pool {
             Some(pool) => {
-                rio.ensure_pool_registered(pool.pool())?;
-                pool
+                let (_, reg) = rio.acquire_pool_registration(pool.pool())?;
+                (pool, reg)
             }
-            None => rio.recv_pool.clone(),
+            None => (rio.recv_pool.clone(), None),
         };
         let raw_addr = to_sockaddr_in(addr)?;
         let socket = create_rio_tcp_socket()?;
@@ -185,6 +187,7 @@ impl RioTcpListener {
             context,
             rio,
             recv_pool,
+            custom_reg,
         })
     }
 
@@ -255,6 +258,7 @@ impl RioTcpListener {
                     rq: Mutex::new(rq),
                     rio: Arc::clone(&self.rio),
                     recv_pool: self.recv_pool.clone(),
+                    custom_reg: self.custom_reg.clone(),
                     _context: Some(self.context.clone()),
                 }),
             },
@@ -286,12 +290,12 @@ impl RioTcpStream {
     ) -> io::Result<Self> {
         let shared = Arc::clone(context.shared()?);
         let rio = shared.rio()?;
-        let recv_pool = match recv_pool {
+        let (recv_pool, custom_reg) = match recv_pool {
             Some(pool) => {
-                rio.ensure_pool_registered(pool.pool())?;
-                pool
+                let (_, reg) = rio.acquire_pool_registration(pool.pool())?;
+                (pool, reg)
             }
-            None => rio.recv_pool.clone(),
+            None => (rio.recv_pool.clone(), None),
         };
         let socket = SocketGuard::new(create_rio_tcp_socket()?);
         let local_any = to_sockaddr_in(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))?;
@@ -347,6 +351,7 @@ impl RioTcpStream {
                 rq: Mutex::new(rq),
                 rio,
                 recv_pool,
+                custom_reg,
                 _context: Some(context),
             }),
         })
@@ -546,9 +551,20 @@ impl RioConcurrentReader {
                 let unfilled = buf.first_unfilled_slice();
                 (unfilled.as_ptr().cast::<u8>(), unfilled.len())
             };
-            let rio_buf = self.inner.rio.rio_buf_for_rx_slot(ptr, cap)?;
+            let (rio_buf, extra) = match self.inner.rio.rio_buf_for_rx_slot(ptr, cap, self.inner.custom_reg.as_ref()) {
+                Ok(v) => v,
+                Err(err) => {
+                    for (_, _, op) in prepared {
+                        // SAFETY: Never submitted to kernel; sole owner recycles `op`.
+                        unsafe {
+                            RioOpState::recycle_sole_owner(op);
+                        }
+                    }
+                    return Err(err);
+                }
+            };
             // Freshly popped from `recv_pool` exclusively for this op; skip redundant atomic slot lock.
-            let op = RioOpState::acquire(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty);
+            let op = RioOpState::acquire_with_extra(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty, extra);
             prepared.push((buf, rio_buf, op));
         }
         let count = prepared.len();
@@ -630,7 +646,7 @@ impl RioConcurrentReader {
                 let unfilled = buf.first_unfilled_slice();
                 (unfilled.as_ptr().cast::<u8>(), unfilled.len())
             };
-            let rio_buf = self.inner.rio.rio_buf_for_rx_slot(ptr, cap)?;
+            let (rio_buf, extra) = self.inner.rio.rio_buf_for_rx_slot(ptr, cap, self.inner.custom_reg.as_ref())?;
             let recv_fn = self
                 .inner
                 .rio
@@ -639,7 +655,7 @@ impl RioConcurrentReader {
                 .RIOReceive
                 .ok_or_else(|| io::Error::other("RIOReceive missing"))?;
             self.inner.rio.try_begin_op()?;
-            let op = RioOpState::acquire(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty);
+            let op = RioOpState::acquire_with_extra(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty, extra);
             let ctx_ptr = op.as_ptr().cast::<c_void>();
             let ok = {
                 let rq = self.inner.rq.lock();
@@ -698,7 +714,10 @@ fn submit_rio_recv_buf<'a, A: Allocator + Clone + Send + 'static>(
     max_len: usize,
 ) -> io::Result<Option<RioBorrowOpFuture<'a>>> {
     inner.rio.try_begin_op()?;
-    let Some((rio_buf, guard, locks)) = inner.rio.prepare_recv_buf(buf, max_len, inner.recv_pool.pool()) else {
+    let Some(prepared) = inner
+        .rio
+        .prepare_recv_buf(buf, max_len, inner.recv_pool.pool(), inner.custom_reg.as_ref())
+    else {
         inner.rio.end_op();
         return Ok(None);
     };
@@ -706,11 +725,12 @@ fn submit_rio_recv_buf<'a, A: Allocator + Clone + Send + 'static>(
         inner.rio.end_op();
         return Err(io::Error::other("RIOReceive missing"));
     };
-    let op = RioOpState::acquire(guard, locks);
+    let rio_buf = prepared.rio_buf;
+    let op = RioOpState::acquire_prepared(prepared);
     let ctx_ptr = op.as_ptr().cast::<c_void>();
     let ok = {
         let rq = inner.rq.lock();
-        // SAFETY: `rio_buf` references a registered, exclusively locked slot pinned by `guard`.
+        // SAFETY: `rio_buf` references a registered, exclusively locked slot pinned by `op`.
         unsafe { recv_fn(*rq, &raw const rio_buf, 1, 0, ctx_ptr) }
     };
     if ok == 0 {
@@ -730,12 +750,12 @@ fn submit_rio_recv_exclusive_slot<'a>(inner: &'a RioSocketInner, buf: &mut Bytes
         let unfilled = buf.first_unfilled_slice();
         (unfilled.as_ptr().cast::<u8>(), unfilled.len().min(max_len))
     };
-    let rio_buf = inner.rio.rio_buf_for_rx_slot(ptr, cap)?;
+    let (rio_buf, extra) = inner.rio.rio_buf_for_rx_slot(ptr, cap, inner.custom_reg.as_ref())?;
     let recv_fn = inner.rio.fns.0.RIOReceive.ok_or_else(|| io::Error::other("RIOReceive missing"))?;
     inner.rio.try_begin_op()?;
     // Freshly popped from `recv_pool` or `private_rx_staging_pool` exclusively for this op;
     // skip redundant atomic slot lock.
-    let op = RioOpState::acquire(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty);
+    let op = RioOpState::acquire_with_extra(buf.extend_lifetime(), crate::slab::BorrowedLocks::Empty, extra);
     let ctx_ptr = op.as_ptr().cast::<c_void>();
     let ok = {
         let rq = inner.rq.lock();
@@ -808,27 +828,24 @@ async fn read_any_impl(inner: &RioSocketInner) -> io::Result<BytesBuf> {
     Ok(buf)
 }
 
-fn flush_staging_slot(
-    rio: &RioEngine,
-    staging: Option<(BytesBuf, usize, usize)>,
-    prepared: &mut SmallVec<[(RIO_BUF, bytesbuf::raw::MemoryGuard, crate::slab::BorrowedLocks); 16]>,
-) {
+fn flush_staging_slot(rio: &RioEngine, staging: Option<(BytesBuf, usize, usize)>, prepared: &mut SmallVec<[PreparedRioOp; 16]>) {
     if let Some((buf, base_addr, len)) = staging
         && len > 0
     {
         rio.stats.shadow_copy_sends.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let rio_buf = rio.rio_buf_for_tx_staging(base_addr, len);
         let guard = buf.extend_lifetime();
-        prepared.push((rio_buf, guard, crate::slab::BorrowedLocks::Empty));
+        prepared.push(PreparedRioOp {
+            rio_buf,
+            locks: crate::slab::BorrowedLocks::Empty,
+            guard,
+            extra: RioExtraGuard::None,
+        });
     }
 }
 
-async fn prepare_send_batch(
-    rio: &RioEngine,
-    data: &BytesView,
-    max_slot: usize,
-) -> SmallVec<[(RIO_BUF, bytesbuf::raw::MemoryGuard, crate::slab::BorrowedLocks); 16]> {
-    let mut prepared = SmallVec::<[(RIO_BUF, bytesbuf::raw::MemoryGuard, crate::slab::BorrowedLocks); 16]>::new();
+async fn prepare_send_batch(rio: &RioEngine, data: &BytesView, max_slot: usize) -> SmallVec<[PreparedRioOp; 16]> {
+    let mut prepared = SmallVec::<[PreparedRioOp; 16]>::new();
     let mut staging: Option<(BytesBuf, usize, usize)> = None;
     for slice in data.slices() {
         let mut rem = slice;
@@ -905,13 +922,14 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
     // Fast path: single-slice send fitting inside one slot — skips both `SmallVec`s and `Arc::clone`.
     if data.slices().len() == 1 && !data.is_empty() && data.len() <= max_slot {
         let slice = data.first_slice();
-        let (rio_buf, guard, locks) = inner.rio.prepare_send_slice_async(&data, slice).await;
+        let prepared = inner.rio.prepare_send_slice_async(&data, slice).await;
         inner.rio.try_begin_op()?;
-        let op = RioOpState::acquire(guard, locks);
+        let rio_buf = prepared.rio_buf;
+        let op = RioOpState::acquire_prepared(prepared);
         let ctx_ptr = op.as_ptr().cast::<c_void>();
         let ok = {
             let rq = inner.rq.lock();
-            // SAFETY: `rio_buf` is registered, exclusively locked, and pinned by `guard`.
+            // SAFETY: `rio_buf` is registered, exclusively locked, and pinned by `op`.
             unsafe { send_fn(*rq, &raw const rio_buf, 1, 0, ctx_ptr) }
         };
         if ok == 0 {
@@ -943,7 +961,7 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
         let mut futures = SmallVec::<[RioBorrowOpFuture<'_>; 16]>::new();
         {
             let rq = inner.rq.lock();
-            for (idx, (rio_buf, guard, locks)) in prepared.into_iter().enumerate() {
+            for (idx, item) in prepared.into_iter().enumerate() {
                 if let Err(err) = inner.rio.try_begin_op() {
                     if idx > 0 {
                         // SAFETY: Zero-buffer commit flushes previously deferred `RIOSend` calls on `*rq`.
@@ -952,9 +970,10 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
                     return Err(err);
                 }
                 let flags = if idx == last_idx { 0 } else { RIO_MSG_DEFER };
-                let op = RioOpState::acquire(guard, locks);
+                let rio_buf = item.rio_buf;
+                let op = RioOpState::acquire_prepared(item);
                 let ctx_ptr = op.as_ptr().cast::<c_void>();
-                // SAFETY: `rio_buf` is registered, exclusively locked, and pinned by `guard`.
+                // SAFETY: `rio_buf` is registered, exclusively locked, and pinned by `op`.
                 let ok = unsafe { send_fn(*rq, &raw const rio_buf, 1, flags, ctx_ptr) };
                 if ok == 0 {
                     let err = io::Error::last_os_error();
@@ -998,6 +1017,7 @@ pub(crate) struct RioUdpSocket {
     rq: Mutex<RIO_RQ>,
     rio: Arc<RioEngine>,
     recv_pool: crate::slab::RecvPool,
+    custom_reg: Option<Arc<RioRegisteredPool>>,
     recv_buf_id: RIO_BUFFERID,
     recv_base: usize,
     recv_region_len: usize,
@@ -1043,13 +1063,13 @@ impl RioUdpSocket {
         // own registered `RecvPool` (bypassing `SlabRegistry`'s fixed capacity and unregistering
         // on drop) so idle UDP sockets cannot exhaust the shared worker RX pool or starve TCP/UDP
         // on the same worker.
-        let (recv_pool, recv_buf_id) = if let Some(pool) = recv_pool {
-            let buf_id = rio.ensure_pool_registered_id(pool.pool())?;
-            (pool, buf_id)
+        let (recv_pool, recv_buf_id, custom_reg) = if let Some(pool) = recv_pool {
+            let (buf_id, reg) = rio.acquire_pool_registration(pool.pool())?;
+            (pool, buf_id, reg)
         } else {
             let slab = PinnedSlabPool::new(rio.recv_pool.slot_size(), UDP_SOCKET_POOL_SLOTS)?;
             let buf_id = rio.register_region(slab.region())?;
-            (crate::slab::RecvPool::new(slab), buf_id)
+            (crate::slab::RecvPool::new(slab), buf_id, None)
         };
         let recv_base = recv_pool.pool().base().as_ptr().addr();
         let recv_region_len = recv_pool.pool().region().len();
@@ -1100,6 +1120,7 @@ impl RioUdpSocket {
             rq: Mutex::new(rq),
             rio,
             recv_pool,
+            custom_reg,
             recv_buf_id,
             recv_base,
             recv_region_len,
@@ -1176,13 +1197,15 @@ impl RioUdpSocket {
             .RIOReceiveEx
             .ok_or_else(|| io::Error::other("RIOReceiveEx missing"))?;
         self.rio.try_begin_op()?;
-        // Retain `addr_region` inside `RioOpState` so dropping `RioUdpSocket` while pre-posted
-        // receives remain in flight cannot deregister/unmap address memory before completion.
+        // Retain `addr_region` and any custom `RioRegisteredPool` inside `RioOpState` so
+        // dropping `RioUdpSocket` while pre-posted receives remain in flight cannot
+        // deregister/unmap address or receive memory before completion.
         let op = RioOpState::acquire_with_extra(
             guard,
             locks,
             RioExtraGuard::Region {
                 _region: Arc::clone(&self.addr_region),
+                reg: self.custom_reg.clone(),
             },
         );
         let ctx_ptr = op.as_ptr().cast::<c_void>();
@@ -1317,8 +1340,9 @@ impl RioUdpSocket {
             .lock()
             .pop()
             .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO UDP send address slots exhausted"))?;
-        let slot_guard = RioExtraGuard::SendAddrSlot {
+        let mut slot_guard = RioExtraGuard::SendAddrSlot {
             _region: Arc::clone(&self.addr_region),
+            reg: None,
             pool: Arc::clone(&self.free_send_slots),
             slot: send_slot,
         };
@@ -1358,8 +1382,8 @@ impl RioUdpSocket {
                 "UDP datagram could not fit contiguously in one registered slab slot",
             ));
         }
-        let (data_rio, guard, locks) = self.rio.prepare_send_slice_async(&single_view, slice).await;
-        if data_rio.Length as usize != total_len {
+        let prepared = self.rio.prepare_send_slice_async(&single_view, slice).await;
+        if prepared.rio_buf.Length as usize != total_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "UDP datagram exceeds single registered slab slot",
@@ -1367,7 +1391,9 @@ impl RioUdpSocket {
         }
         let send_ex = self.rio.fns.0.RIOSendEx.ok_or_else(|| io::Error::other("RIOSendEx missing"))?;
         self.rio.try_begin_op()?;
-        let op = RioOpState::acquire_with_extra(guard, locks, slot_guard);
+        let data_rio = prepared.rio_buf;
+        slot_guard.attach_pool_reg(prepared.extra.into_pool_reg());
+        let op = RioOpState::acquire_with_extra(prepared.guard, prepared.locks, slot_guard);
         let ctx_ptr = op.as_ptr().cast::<c_void>();
         let ok = {
             let rq = self.rq.lock();
@@ -1404,6 +1430,7 @@ impl RioUdpSocket {
 mod tests {
     use std::future::Future as _;
     use std::pin::pin;
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use std::task::{Context, Poll, Waker};
 
     use windows_sys::Win32::Networking::WinSock::RIO_EXTENSION_FUNCTION_TABLE;
@@ -1411,16 +1438,38 @@ mod tests {
     use super::*;
     use crate::arch::windows::RioFnTable;
 
-    struct StubRecvCall {
+    struct StubRioCall {
         buf: RIO_BUF,
         op: NonNull<RioOpState>,
     }
 
-    // SAFETY: `StubRecvCall` is only accessed under `STUB_RECV_QUEUE`'s mutex in synchronized tests.
-    unsafe impl Send for StubRecvCall {}
+    // SAFETY: `StubRioCall` is only accessed under `STUB_*_QUEUE`'s mutex in synchronized tests.
+    unsafe impl Send for StubRioCall {}
 
     static STUB_TEST_LOCK: Mutex<()> = Mutex::new(());
-    static STUB_RECV_QUEUE: Mutex<VecDeque<StubRecvCall>> = Mutex::new(VecDeque::new());
+    static STUB_RECV_QUEUE: Mutex<VecDeque<StubRioCall>> = Mutex::new(VecDeque::new());
+    static STUB_SEND_QUEUE: Mutex<VecDeque<StubRioCall>> = Mutex::new(VecDeque::new());
+    static STUB_NEXT_BUF_ID: AtomicIsize = AtomicIsize::new(1000);
+    static STUB_REGISTERED_IDS: Mutex<Vec<RIO_BUFFERID>> = Mutex::new(Vec::new());
+    static STUB_DEREGISTERED_IDS: Mutex<Vec<RIO_BUFFERID>> = Mutex::new(Vec::new());
+
+    fn reset_stub_state() {
+        STUB_RECV_QUEUE.lock().clear();
+        STUB_SEND_QUEUE.lock().clear();
+        STUB_REGISTERED_IDS.lock().clear();
+        STUB_DEREGISTERED_IDS.lock().clear();
+        STUB_NEXT_BUF_ID.store(1000, Ordering::Relaxed);
+    }
+
+    unsafe extern "system" fn stub_rio_register_buffer(_data_buffer: *const u8, _data_length: u32) -> RIO_BUFFERID {
+        let id = STUB_NEXT_BUF_ID.fetch_add(1, Ordering::Relaxed);
+        STUB_REGISTERED_IDS.lock().push(id);
+        id
+    }
+
+    unsafe extern "system" fn stub_rio_deregister_buffer(buffer_id: RIO_BUFFERID) {
+        STUB_DEREGISTERED_IDS.lock().push(buffer_id);
+    }
 
     unsafe extern "system" fn stub_rio_receive(
         _socket_queue: RIO_RQ,
@@ -1435,14 +1484,34 @@ mod tests {
         // SAFETY: Caller passed a valid `&raw const rio_buf`.
         let buf = unsafe { *data };
         let op = NonNull::new(request_context.cast_mut().cast::<RioOpState>()).unwrap();
-        STUB_RECV_QUEUE.lock().push_back(StubRecvCall { buf, op });
+        STUB_RECV_QUEUE.lock().push_back(StubRioCall { buf, op });
+        1
+    }
+
+    unsafe extern "system" fn stub_rio_send(
+        _socket_queue: RIO_RQ,
+        data: *const RIO_BUF,
+        data_buffer_count: u32,
+        _flags: u32,
+        request_context: *const c_void,
+    ) -> i32 {
+        if data_buffer_count == 0 || data.is_null() || request_context.is_null() {
+            return 1;
+        }
+        // SAFETY: Caller passed a valid `&raw const rio_buf`.
+        let buf = unsafe { *data };
+        let op = NonNull::new(request_context.cast_mut().cast::<RioOpState>()).unwrap();
+        STUB_SEND_QUEUE.lock().push_back(StubRioCall { buf, op });
         1
     }
 
     fn make_stub_fn_table() -> RioFnTable {
         // SAFETY: `RIO_EXTENSION_FUNCTION_TABLE` is a plain C struct of integers/Option fn pointers.
         let mut table: RIO_EXTENSION_FUNCTION_TABLE = unsafe { std::mem::zeroed() };
+        table.RIORegisterBuffer = Some(stub_rio_register_buffer);
+        table.RIODeregisterBuffer = Some(stub_rio_deregister_buffer);
         table.RIOReceive = Some(stub_rio_receive);
+        table.RIOSend = Some(stub_rio_send);
         RioFnTable(table)
     }
 
@@ -1465,10 +1534,23 @@ mod tests {
         call.buf.BufferId
     }
 
+    fn complete_next_send(rio: &RioEngine) -> RIO_BUFFERID {
+        let call = STUB_SEND_QUEUE.lock().pop_front().unwrap();
+        // SAFETY: Kernel ref keeps `call.op` valid through `complete`.
+        let op_ref = unsafe { &*call.op.as_ptr() };
+        op_ref.complete(Ok(call.buf.Length));
+        // SAFETY: Releasing kernel ref on completion.
+        unsafe {
+            RioOpState::release(call.op);
+        }
+        rio.end_op();
+        call.buf.BufferId
+    }
+
     #[test]
     fn rio_concurrent_reader_single_rx_slot_fallback_copies_out_and_preserves_cancellation() {
         let _guard = STUB_TEST_LOCK.lock();
-        STUB_RECV_QUEUE.lock().clear();
+        reset_stub_state();
 
         let slot_size = 4096;
         let rio = RioEngine::new_stub_for_test(make_stub_fn_table(), slot_size, 1, 1).unwrap();
@@ -1478,6 +1560,7 @@ mod tests {
             rq: Mutex::new(0),
             rio: Arc::clone(&rio),
             recv_pool: rio.recv_pool.clone(),
+            custom_reg: None,
             _context: None,
         });
         let mut reader = RioConcurrentReader {
@@ -1580,7 +1663,7 @@ mod tests {
     #[test]
     fn rio_read_any_single_rx_slot_falls_back_to_private_staging_without_deadlock() {
         let _guard = STUB_TEST_LOCK.lock();
-        STUB_RECV_QUEUE.lock().clear();
+        reset_stub_state();
 
         let rio = RioEngine::new_stub_for_test(make_stub_fn_table(), 4096, 1, 1).unwrap();
         let (rx_buf_id, rx_staging_buf_id) = rio.test_rx_buf_ids();
@@ -1589,6 +1672,7 @@ mod tests {
             rq: Mutex::new(0),
             rio: Arc::clone(&rio),
             recv_pool: rio.recv_pool.clone(),
+            custom_reg: None,
             _context: None,
         });
         let mut tcx = Context::from_waker(Waker::noop());
@@ -1618,5 +1702,165 @@ mod tests {
         assert!(rio.private_rx_staging_pool().try_acquire_buf().is_some());
         drop(held1);
         drop(held2);
+    }
+
+    #[test]
+    fn rio_custom_recv_pools_reclaim_and_deduplicate_registrations() {
+        let _guard = STUB_TEST_LOCK.lock();
+        reset_stub_state();
+
+        let rio = RioEngine::new_stub_for_test(make_stub_fn_table(), 4096, 2, 1).unwrap();
+        let mut tcx = Context::from_waker(Waker::noop());
+
+        // 1) Register, exercise (receive + zero-copy send), and drop 20 distinct custom pools
+        //    (> MAX_REGISTERED_SLABS = 16). Every pool must register cleanly, deregister on
+        //    socket drop, and leave zero stale entries in `RioEngine`.
+        for idx in 0..20usize {
+            let slab = PinnedSlabPool::new(4096, 2).unwrap();
+            let recv_pool = crate::slab::RecvPool::new(slab);
+            let (custom_buf_id, custom_reg) = rio.acquire_pool_registration(recv_pool.pool()).unwrap();
+            assert!(custom_reg.is_some());
+            assert_eq!(rio.active_custom_pool_count(), 1);
+            assert_eq!(rio.custom_pool_table_len(), 1);
+
+            let inner = Arc::new(RioSocketInner {
+                socket: !0usize,
+                rq: Mutex::new(0),
+                rio: Arc::clone(&rio),
+                recv_pool,
+                custom_reg,
+                _context: None,
+            });
+            let payload = format!("custom-pool-{idx}");
+            let got = {
+                let mut fut = pin!(read_any_impl(&inner));
+                assert!(matches!(fut.as_mut().poll(&mut tcx), Poll::Pending));
+                assert_eq!(complete_next_recv(&rio, payload.as_bytes()), custom_buf_id);
+                match fut.as_mut().poll(&mut tcx) {
+                    Poll::Ready(Ok(buf)) => buf,
+                    other => panic!("expected Ready(Ok), got {other:?}"),
+                }
+            };
+            assert_eq!(got.peek(), payload.as_bytes());
+            let view = got.into_view();
+            {
+                let mut send_fut = pin!(write_impl(&inner, view));
+                assert!(matches!(send_fut.as_mut().poll(&mut tcx), Poll::Pending));
+                assert_eq!(complete_next_send(&rio), custom_buf_id);
+                assert!(matches!(send_fut.as_mut().poll(&mut tcx), Poll::Ready(Ok(()))));
+            }
+            drop(inner);
+
+            assert_eq!(rio.active_custom_pool_count(), 0);
+            assert_eq!(rio.custom_pool_table_len(), 0);
+            assert_eq!(STUB_DEREGISTERED_IDS.lock().last().copied(), Some(custom_buf_id));
+        }
+        assert_eq!(STUB_REGISTERED_IDS.lock().len(), 20);
+        assert_eq!(STUB_DEREGISTERED_IDS.lock().len(), 20);
+
+        // 2) Deduplication: two sockets sharing one custom pool reuse a single RIO registration
+        //    and deregister only once both sockets drop.
+        let shared_pool = crate::slab::RecvPool::new(PinnedSlabPool::new(4096, 2).unwrap());
+        let (shared_id_1, reg_1) = rio.acquire_pool_registration(shared_pool.pool()).unwrap();
+        let (shared_id_2, reg_2) = rio.acquire_pool_registration(shared_pool.pool()).unwrap();
+        assert_eq!(shared_id_1, shared_id_2);
+        assert!(Arc::ptr_eq(reg_1.as_ref().unwrap(), reg_2.as_ref().unwrap()));
+        assert_eq!(STUB_REGISTERED_IDS.lock().len(), 21);
+        assert_eq!(rio.active_custom_pool_count(), 1);
+        drop(reg_1);
+        assert_eq!(STUB_DEREGISTERED_IDS.lock().len(), 20, "must remain registered while reg_2 lives");
+        drop(reg_2);
+        assert_eq!(STUB_DEREGISTERED_IDS.lock().len(), 21);
+        assert_eq!(STUB_DEREGISTERED_IDS.lock().last().copied(), Some(shared_id_1));
+        assert_eq!(rio.active_custom_pool_count(), 0);
+        assert_eq!(rio.custom_pool_table_len(), 0);
+    }
+
+    #[test]
+    fn rio_custom_recv_pool_defers_deregister_until_in_flight_ops_complete() {
+        let _guard = STUB_TEST_LOCK.lock();
+        reset_stub_state();
+
+        let rio = RioEngine::new_stub_for_test(make_stub_fn_table(), 4096, 2, 1).unwrap();
+        let mut tcx = Context::from_waker(Waker::noop());
+        let custom_pool = crate::slab::RecvPool::new(PinnedSlabPool::new(4096, 2).unwrap());
+        let (inflight_buf_id, inflight_reg) = rio.acquire_pool_registration(custom_pool.pool()).unwrap();
+        let custom_inner = Arc::new(RioSocketInner {
+            socket: !0usize,
+            rq: Mutex::new(0),
+            rio: Arc::clone(&rio),
+            recv_pool: custom_pool,
+            custom_reg: inflight_reg,
+            _context: None,
+        });
+        let retained_view = {
+            let mut fut = pin!(read_any_impl(&custom_inner));
+            assert!(matches!(fut.as_mut().poll(&mut tcx), Poll::Pending));
+            assert_eq!(complete_next_recv(&rio, b"retain-me"), inflight_buf_id);
+            match fut.as_mut().poll(&mut tcx) {
+                Poll::Ready(Ok(buf)) => buf.into_view(),
+                other => panic!("expected Ready(Ok), got {other:?}"),
+            }
+        };
+
+        // Post a `RIOReceive` and a zero-copy `RIOSend` on the custom pool, then cancel/drop
+        // both futures AND drop `custom_inner` while the kernel ops are still pending.
+        {
+            let mut recv_fut = pin!(read_any_impl(&custom_inner));
+            assert!(matches!(recv_fut.as_mut().poll(&mut tcx), Poll::Pending));
+            let mut send_fut = pin!(write_impl(&custom_inner, retained_view.clone()));
+            assert!(matches!(send_fut.as_mut().poll(&mut tcx), Poll::Pending));
+            // A second concurrent send on the exact same custom-pool slot must detect slot-lock
+            // contention and fall back to TX staging instead of double-submitting the slot.
+            let mut contended_send = pin!(write_impl(&custom_inner, retained_view.clone()));
+            assert!(matches!(contended_send.as_mut().poll(&mut tcx), Poll::Pending));
+            assert_eq!(STUB_RECV_QUEUE.lock().len(), 1);
+            assert_eq!(STUB_SEND_QUEUE.lock().len(), 2);
+            let first_send = STUB_SEND_QUEUE.lock().pop_front().unwrap();
+            assert_eq!(first_send.buf.BufferId, inflight_buf_id);
+            let second_send_id = complete_next_send(&rio);
+            assert_ne!(second_send_id, inflight_buf_id);
+            assert!(matches!(contended_send.as_mut().poll(&mut tcx), Poll::Ready(Ok(()))));
+            STUB_SEND_QUEUE.lock().push_front(first_send);
+        }
+        drop(custom_inner);
+
+        assert_eq!(
+            rio.active_custom_pool_count(),
+            1,
+            "custom registration must remain active until all in-flight ops complete"
+        );
+        assert!(STUB_DEREGISTERED_IDS.lock().is_empty());
+
+        // Completing only the receive must still keep the registration live for the in-flight send.
+        assert_eq!(complete_next_recv(&rio, b"late-rx"), inflight_buf_id);
+        assert_eq!(rio.active_custom_pool_count(), 1);
+        assert!(STUB_DEREGISTERED_IDS.lock().is_empty());
+
+        // Completing the final in-flight send must immediately deregister `inflight_buf_id`.
+        assert_eq!(complete_next_send(&rio), inflight_buf_id);
+        assert_eq!(rio.active_custom_pool_count(), 0);
+        assert_eq!(rio.custom_pool_table_len(), 0);
+        assert_eq!(STUB_DEREGISTERED_IDS.lock().as_slice(), &[inflight_buf_id]);
+
+        // Sending `retained_view` on another socket AFTER `inflight_buf_id` was unregistered
+        // must safely fall back to TX staging and never submit the unregistered buffer ID.
+        let default_inner = Arc::new(RioSocketInner {
+            socket: !0usize,
+            rq: Mutex::new(0),
+            rio: Arc::clone(&rio),
+            recv_pool: rio.recv_pool.clone(),
+            custom_reg: None,
+            _context: None,
+        });
+        let shadow_before = rio.stats.shadow_copy_sends.load(Ordering::Relaxed);
+        {
+            let mut send_fut = pin!(write_impl(&default_inner, retained_view));
+            assert!(matches!(send_fut.as_mut().poll(&mut tcx), Poll::Pending));
+            let used_id = complete_next_send(&rio);
+            assert_ne!(used_id, inflight_buf_id);
+            assert!(matches!(send_fut.as_mut().poll(&mut tcx), Poll::Ready(Ok(()))));
+        }
+        assert_eq!(rio.stats.shadow_copy_sends.load(Ordering::Relaxed), shadow_before + 1);
     }
 }

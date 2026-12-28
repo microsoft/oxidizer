@@ -21,7 +21,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::pin::Pin;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, Once, OnceLock, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle};
 use std::{fmt, io};
@@ -214,8 +214,189 @@ pub(crate) struct RioEngine {
     /// self-deadlock when the caller holds 100% of `rx_pool`.
     private_rx_staging_pool: RecvPool,
     pub(crate) registry: Arc<SlabRegistry<RIO_BUFFERID>>,
-    register_lock: Mutex<()>,
+    active_custom_pools: Arc<AtomicUsize>,
+    custom_pools: Arc<Mutex<Vec<CustomPoolEntry>>>,
     pub(crate) stats: RioStatsAtomic,
+}
+
+struct CustomPoolEntry {
+    pool_id: u64,
+    base: usize,
+    len: usize,
+    weak: Weak<RioRegisteredPool>,
+}
+
+enum CustomPoolLock {
+    NotContained,
+    Contended,
+    Locked(RIO_BUF, BorrowedLocks),
+}
+
+enum CustomPoolLookup {
+    NotFound,
+    Contended,
+    Locked(RIO_BUF, BorrowedLocks, Arc<RioRegisteredPool>),
+}
+
+/// Reference-counted Winsock RIO registration for a user-supplied custom [`PinnedSlabPool`].
+///
+/// Sockets and in-flight [`RioOpState`]s hold `Arc<RioRegisteredPool>`. When the final socket
+/// and final in-flight RIO operation referencing this pool drop, `Drop` invokes
+/// `RIODeregisterBuffer` before releasing `self.pool`, reclaiming both kernel registration
+/// resources and the backing OS-pinned memory without occupying [`SlabRegistry`]'s fixed slots.
+pub(crate) struct RioRegisteredPool {
+    fns: RioFnTable,
+    pool: PinnedSlabPool,
+    base: usize,
+    len: usize,
+    slot_size: usize,
+    slot_shift: Option<u32>,
+    buf_id: RIO_BUFFERID,
+    slot_locks: Box<[AtomicBool]>,
+    active_counter: Arc<AtomicUsize>,
+    custom_pools: Arc<Mutex<Vec<CustomPoolEntry>>>,
+}
+
+impl fmt::Debug for RioRegisteredPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RioRegisteredPool")
+            .field("pool_id", &self.pool.id())
+            .field("buf_id", &self.buf_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RioRegisteredPool {
+    fn register(
+        fns: RioFnTable,
+        pool: &PinnedSlabPool,
+        active_counter: Arc<AtomicUsize>,
+        custom_pools: Arc<Mutex<Vec<CustomPoolEntry>>>,
+    ) -> io::Result<Arc<Self>> {
+        let register_fn = fns
+            .0
+            .RIORegisterBuffer
+            .ok_or_else(|| io::Error::other("RIORegisterBuffer missing"))?;
+        if fns.0.RIODeregisterBuffer.is_none() {
+            return Err(io::Error::other("RIODeregisterBuffer missing"));
+        }
+        let region = pool.region();
+        let len_u32 = u32::try_from(region.len()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        // SAFETY: `region` is OS-committed pinned memory kept alive by `self.pool` until after
+        // `RIODeregisterBuffer` runs in `Drop::drop`.
+        let buf_id = unsafe { register_fn(region.base().as_ptr(), len_u32) };
+        if buf_id == RIO_INVALID_BUFFERID {
+            return Err(io::Error::last_os_error());
+        }
+        let base = pool.base().as_ptr().addr();
+        let len = pool.len();
+        let slot_size = pool.slot_size();
+        let slot_count = len.div_ceil(slot_size).max(1);
+        let slot_locks = (0..slot_count)
+            .map(|_| AtomicBool::new(false))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let slot_shift = slot_size.is_power_of_two().then(|| slot_size.trailing_zeros());
+        active_counter.fetch_add(1, Ordering::Release);
+        Ok(Arc::new(Self {
+            fns,
+            pool: pool.clone(),
+            base,
+            len,
+            slot_size,
+            slot_shift,
+            buf_id,
+            slot_locks,
+            active_counter,
+            custom_pools,
+        }))
+    }
+
+    #[inline]
+    pub(crate) fn buf_id(&self) -> RIO_BUFFERID {
+        self.buf_id
+    }
+
+    #[inline]
+    fn slot_for_offset(&self, offset: usize) -> usize {
+        match self.slot_shift {
+            Some(shift) => offset >> shift,
+            None => offset / self.slot_size,
+        }
+    }
+
+    #[inline]
+    fn match_slice(&self, ptr: *const u8, len: usize) -> Option<(usize, usize, usize)> {
+        let delta = ptr.addr().wrapping_sub(self.base);
+        if delta < self.len && len <= self.len - delta {
+            let first_slot = self.slot_for_offset(delta);
+            let last_byte = if len == 0 { delta } else { delta + len - 1 };
+            let last_slot = self.slot_for_offset(last_byte);
+            return Some((delta, first_slot, last_slot));
+        }
+        None
+    }
+
+    #[inline]
+    fn rio_buf_for_slice(&self, ptr: *const u8, len: usize) -> Option<RIO_BUF> {
+        let (offset, _, _) = self.match_slice(ptr, len)?;
+        Some(RIO_BUF {
+            BufferId: self.buf_id,
+            Offset: u32::try_from(offset).expect("custom slab offset fits u32"),
+            Length: u32::try_from(len).expect("custom slab len fits u32"),
+        })
+    }
+
+    /// Attempts to exclusively lock the slots covering `[ptr .. ptr + len)`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must retain an `Arc<RioRegisteredPool>` covering this `self` until after the
+    /// returned [`BorrowedLocks`] has dropped.
+    #[inline]
+    unsafe fn try_lock_slice(&self, ptr: *const u8, len: usize) -> CustomPoolLock {
+        let Some((offset, first_slot, last_slot)) = self.match_slice(ptr, len) else {
+            return CustomPoolLock::NotContained;
+        };
+        // SAFETY: Caller guarantees `Arc<RioRegisteredPool>` outlives the returned `BorrowedLocks`.
+        if let Some(locks) = unsafe { BorrowedLocks::try_lock_slice(&self.slot_locks, first_slot, last_slot) } {
+            let rio_buf = RIO_BUF {
+                BufferId: self.buf_id,
+                Offset: u32::try_from(offset).expect("custom slab offset fits u32"),
+                Length: u32::try_from(len).expect("custom slab len fits u32"),
+            };
+            CustomPoolLock::Locked(rio_buf, locks)
+        } else {
+            CustomPoolLock::Contended
+        }
+    }
+}
+
+impl Drop for RioRegisteredPool {
+    fn drop(&mut self) {
+        if let Some(deregister_fn) = self.fns.0.RIODeregisterBuffer {
+            // SAFETY: Final strong reference dropped; zero sockets or in-flight RIO operations
+            // reference `self.buf_id`, and `self.pool` stays mapped until after `Drop::drop`.
+            unsafe {
+                deregister_fn(self.buf_id);
+            }
+        }
+        self.active_counter.fetch_sub(1, Ordering::AcqRel);
+        if let Some(mut entries) = self.custom_pools.try_lock() {
+            entries.retain(|entry| entry.weak.strong_count() > 0);
+        }
+    }
+}
+
+/// Prepared Winsock RIO buffer descriptor together with its lifetime guards.
+///
+/// Field declaration order enforces the drop invariant: `locks` unlocks slot locks BEFORE
+/// `guard` returns slab memory and BEFORE `extra` drops any custom `Arc<RioRegisteredPool>`.
+pub(crate) struct PreparedRioOp {
+    pub(crate) rio_buf: RIO_BUF,
+    pub(crate) locks: BorrowedLocks,
+    pub(crate) guard: MemoryGuard,
+    pub(crate) extra: RioExtraGuard,
 }
 
 impl std::fmt::Debug for RioEngine {
@@ -341,7 +522,8 @@ impl RioEngine {
             private_staging_pool,
             private_rx_staging_pool,
             registry,
-            register_lock: Mutex::new(()),
+            active_custom_pools: Arc::new(AtomicUsize::new(0)),
+            custom_pools: Arc::new(Mutex::new(Vec::new())),
             stats: RioStatsAtomic::default(),
         }))
     }
@@ -357,25 +539,89 @@ impl RioEngine {
         self.tx_pool.slot_size().min(self.rx_pool.slot_size())
     }
 
-    pub(crate) fn ensure_pool_registered(&self, pool: &PinnedSlabPool) -> io::Result<()> {
-        let _ = self.ensure_pool_registered_id(pool)?;
-        Ok(())
+    #[inline]
+    fn builtin_pool_buf_id(&self, pool: &PinnedSlabPool) -> Option<RIO_BUFFERID> {
+        let id = pool.id();
+        if id == self.rx_pool.id() {
+            Some(self.rx_buf_id)
+        } else if id == self.tx_pool.id() {
+            Some(self.tx_buf_id)
+        } else if id == self.private_staging_pool.pool().id() {
+            Some(self.staging_buf_id)
+        } else if id == self.private_rx_staging_pool.pool().id() {
+            Some(self.rx_staging_buf_id)
+        } else {
+            None
+        }
     }
 
-    pub(crate) fn ensure_pool_registered_id(&self, pool: &PinnedSlabPool) -> io::Result<RIO_BUFFERID> {
-        if let Some(m) = self.registry.lookup(pool.base().as_ptr(), 1) {
-            return Ok(m.meta);
+    /// Acquires a RIO buffer registration for `pool`.
+    ///
+    /// Built-in worker pools return `(buf_id, None)` directly. User-supplied custom pools return
+    /// `(buf_id, Some(Arc<RioRegisteredPool>))` deduplicated across active sockets on this worker;
+    /// once the final socket and final in-flight RIO op drop their `Arc`, the buffer is
+    /// automatically unregistered via `RIODeregisterBuffer` and the backing pool released.
+    pub(crate) fn acquire_pool_registration(&self, pool: &PinnedSlabPool) -> io::Result<(RIO_BUFFERID, Option<Arc<RioRegisteredPool>>)> {
+        if let Some(buf_id) = self.builtin_pool_buf_id(pool) {
+            return Ok((buf_id, None));
         }
-        let _guard = self.register_lock.lock();
-        if let Some(m) = self.registry.lookup(pool.base().as_ptr(), 1) {
-            return Ok(m.meta);
+        let pool_id = pool.id();
+        let mut entries = self.custom_pools.lock();
+        entries.retain(|entry| entry.weak.strong_count() > 0);
+        for entry in entries.iter() {
+            if entry.pool_id == pool_id
+                && let Some(existing) = entry.weak.upgrade()
+            {
+                return Ok((existing.buf_id(), Some(existing)));
+            }
         }
-        let buf_id = self.register_region(pool.region())?;
-        let _ = self
-            .registry
-            .register_pool(pool, buf_id)
-            .ok_or_else(|| io::Error::other("RIO SlabRegistry full"))?;
-        Ok(buf_id)
+        let reg = RioRegisteredPool::register(
+            self.fns,
+            pool,
+            Arc::clone(&self.active_custom_pools),
+            Arc::clone(&self.custom_pools),
+        )?;
+        let buf_id = reg.buf_id();
+        entries.push(CustomPoolEntry {
+            pool_id,
+            base: reg.base,
+            len: reg.len,
+            weak: Arc::downgrade(&reg),
+        });
+        Ok((buf_id, Some(reg)))
+    }
+
+    fn try_lock_active_custom_pool(&self, ptr: *const u8, len: usize) -> CustomPoolLookup {
+        if self.active_custom_pools.load(Ordering::Acquire) == 0 {
+            return CustomPoolLookup::NotFound;
+        }
+        let addr = ptr.addr();
+        let candidate = {
+            let mut entries = self.custom_pools.lock();
+            entries.retain(|entry| entry.weak.strong_count() > 0);
+            let mut found = None;
+            for entry in entries.iter() {
+                let delta = addr.wrapping_sub(entry.base);
+                if delta < entry.len
+                    && len <= entry.len - delta
+                    && let Some(reg) = entry.weak.upgrade()
+                {
+                    found = Some(reg);
+                    break;
+                }
+            }
+            found
+        };
+        let Some(reg) = candidate else {
+            return CustomPoolLookup::NotFound;
+        };
+        // SAFETY: `reg` (`Arc<RioRegisteredPool>`) is returned alongside `locks` and kept alive
+        // inside `PreparedRioOp::extra` / `RioOpState::extra` until after `locks` drops.
+        match unsafe { reg.try_lock_slice(ptr, len) } {
+            CustomPoolLock::Locked(rio_buf, locks) => CustomPoolLookup::Locked(rio_buf, locks, reg),
+            CustomPoolLock::Contended => CustomPoolLookup::Contended,
+            CustomPoolLock::NotContained => CustomPoolLookup::NotFound,
+        }
     }
 
     #[inline]
@@ -387,34 +633,59 @@ impl RioEngine {
         register_region_with_fns(&self.fns, region)
     }
 
-    /// Direct O(1) `RIO_BUF` lookup for a freshly popped receive or RX staging slot
-    /// (falls back to `SlabRegistry` only for custom user-supplied `RecvPool`s).
+    /// Direct O(1) `RIO_BUF` construction for a freshly popped receive or RX staging slot,
+    /// returning the [`RioExtraGuard`] needed to keep any custom [`RioRegisteredPool`] registered
+    /// across the in-flight operation.
     #[inline]
-    pub(crate) fn rio_buf_for_rx_slot(&self, ptr: *const u8, len: usize) -> io::Result<RIO_BUF> {
+    pub(crate) fn rio_buf_for_rx_slot(
+        &self,
+        ptr: *const u8,
+        len: usize,
+        custom_reg: Option<&Arc<RioRegisteredPool>>,
+    ) -> io::Result<(RIO_BUF, RioExtraGuard)> {
+        if let Some(reg) = custom_reg
+            && let Some(rio_buf) = reg.rio_buf_for_slice(ptr, len)
+        {
+            return Ok((
+                rio_buf,
+                RioExtraGuard::Pool {
+                    reg: Some(Arc::clone(reg)),
+                },
+            ));
+        }
         let addr = ptr.addr();
         if addr >= self.rx_base && addr.checked_add(len).is_some_and(|end| end <= self.rx_end) {
-            return Ok(RIO_BUF {
-                BufferId: self.rx_buf_id,
-                Offset: u32::try_from(addr - self.rx_base).expect("slab offset fits u32"),
-                Length: u32::try_from(len).expect("recv len fits u32"),
-            });
+            return Ok((
+                RIO_BUF {
+                    BufferId: self.rx_buf_id,
+                    Offset: u32::try_from(addr - self.rx_base).expect("slab offset fits u32"),
+                    Length: u32::try_from(len).expect("recv len fits u32"),
+                },
+                RioExtraGuard::None,
+            ));
         }
         if addr >= self.rx_staging_base && addr.checked_add(len).is_some_and(|end| end <= self.rx_staging_end) {
-            return Ok(RIO_BUF {
-                BufferId: self.rx_staging_buf_id,
-                Offset: u32::try_from(addr - self.rx_staging_base).expect("rx staging offset fits u32"),
-                Length: u32::try_from(len).expect("rx staging len fits u32"),
-            });
+            return Ok((
+                RIO_BUF {
+                    BufferId: self.rx_staging_buf_id,
+                    Offset: u32::try_from(addr - self.rx_staging_base).expect("rx staging offset fits u32"),
+                    Length: u32::try_from(len).expect("rx staging len fits u32"),
+                },
+                RioExtraGuard::None,
+            ));
         }
         let m = self
             .registry
             .lookup(ptr, len)
             .ok_or_else(|| io::Error::other("fresh RecvPool slot missing from RIO registry"))?;
-        Ok(RIO_BUF {
-            BufferId: m.meta,
-            Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
-            Length: u32::try_from(len).expect("recv len fits u32"),
-        })
+        Ok((
+            RIO_BUF {
+                BufferId: m.meta,
+                Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
+                Length: u32::try_from(len).expect("recv len fits u32"),
+            },
+            RioExtraGuard::None,
+        ))
     }
 
     #[inline]
@@ -509,9 +780,20 @@ impl RioEngine {
             private_staging_pool,
             private_rx_staging_pool,
             registry,
-            register_lock: Mutex::new(()),
+            active_custom_pools: Arc::new(AtomicUsize::new(0)),
+            custom_pools: Arc::new(Mutex::new(Vec::new())),
             stats: RioStatsAtomic::default(),
         }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_custom_pool_count(&self) -> usize {
+        self.active_custom_pools.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn custom_pool_table_len(&self) -> usize {
+        self.custom_pools.lock().len()
     }
 
     #[cfg(test)]
@@ -528,12 +810,22 @@ impl RioEngine {
     pub(crate) fn test_rx_region_ptr(&self, buf_id: RIO_BUFFERID, offset: usize) -> *mut u8 {
         if buf_id == self.rx_buf_id {
             // SAFETY: Test offset stays within `self.rx_pool`'s committed region.
-            unsafe { self.rx_pool.base().as_ptr().add(offset) }
-        } else {
-            assert_eq!(buf_id, self.rx_staging_buf_id);
-            // SAFETY: Test offset stays within `self.private_rx_staging_pool`'s committed region.
-            unsafe { self.private_rx_staging_pool.pool().base().as_ptr().add(offset) }
+            return unsafe { self.rx_pool.base().as_ptr().add(offset) };
         }
+        if buf_id == self.rx_staging_buf_id {
+            // SAFETY: Test offset stays within `self.private_rx_staging_pool`'s committed region.
+            return unsafe { self.private_rx_staging_pool.pool().base().as_ptr().add(offset) };
+        }
+        let entries = self.custom_pools.lock();
+        for entry in entries.iter() {
+            if let Some(reg) = entry.weak.upgrade()
+                && reg.buf_id == buf_id
+            {
+                // SAFETY: Test offset stays within `reg.pool`'s committed region.
+                return unsafe { reg.pool.base().as_ptr().add(offset) };
+            }
+        }
+        panic!("unknown test RIO_BUFFERID: {buf_id:?}");
     }
 
     /// Direct O(1) `RIO_BUF` construction for a freshly popped slot from either
@@ -573,7 +865,7 @@ impl RioEngine {
     }
 
     #[inline]
-    pub(crate) fn try_prepare_zero_copy_send(&self, view: &BytesView, slice: &[u8]) -> Option<(RIO_BUF, MemoryGuard, BorrowedLocks)> {
+    pub(crate) fn try_prepare_zero_copy_send(&self, view: &BytesView, slice: &[u8]) -> Option<PreparedRioOp> {
         let len_u32 = u32::try_from(slice.len()).unwrap_or(u32::MAX);
         if let Some(m) = self.registry.lookup(slice.as_ptr(), slice.len()) {
             // SAFETY: `self.registry` lives in `Arc<RioEngine>` inside `WinShared`, outliving all RIO ops.
@@ -584,15 +876,36 @@ impl RioEngine {
                     Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
                     Length: len_u32,
                 };
-                return Some((rio_buf, view.extend_lifetime(), locks));
+                return Some(PreparedRioOp {
+                    rio_buf,
+                    locks,
+                    guard: view.extend_lifetime(),
+                    extra: RioExtraGuard::None,
+                });
             }
             self.stats.lock_contention_shadow_copies.fetch_add(1, Ordering::Relaxed);
+            return None;
         }
-        None
+        match self.try_lock_active_custom_pool(slice.as_ptr(), slice.len()) {
+            CustomPoolLookup::Locked(rio_buf, locks, reg) => {
+                self.stats.zero_copy_sends.fetch_add(1, Ordering::Relaxed);
+                Some(PreparedRioOp {
+                    rio_buf,
+                    locks,
+                    guard: view.extend_lifetime(),
+                    extra: RioExtraGuard::Pool { reg: Some(reg) },
+                })
+            }
+            CustomPoolLookup::Contended => {
+                self.stats.lock_contention_shadow_copies.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+            CustomPoolLookup::NotFound => None,
+        }
     }
 
     #[inline]
-    pub(crate) fn stage_slice_in_tx_buf(&self, mut copy_buf: BytesBuf, slice: &[u8]) -> (RIO_BUF, MemoryGuard, BorrowedLocks) {
+    pub(crate) fn stage_slice_in_tx_buf(&self, mut copy_buf: BytesBuf, slice: &[u8]) -> PreparedRioOp {
         self.stats.shadow_copy_sends.fetch_add(1, Ordering::Relaxed);
         let dst = copy_buf.first_unfilled_slice();
         let copy_len = slice.len().min(dst.len());
@@ -605,10 +918,15 @@ impl RioEngine {
         // This slot was just popped exclusively from our staging pool and never exposed outside this op,
         // so `BorrowedLocks::Empty` is sound without taking an extra atomic slot lock.
         let guard = copy_buf.extend_lifetime();
-        (rio_buf, guard, BorrowedLocks::Empty)
+        PreparedRioOp {
+            rio_buf,
+            locks: BorrowedLocks::Empty,
+            guard,
+            extra: RioExtraGuard::None,
+        }
     }
 
-    pub(crate) async fn prepare_send_slice_async(&self, view: &BytesView, slice: &[u8]) -> (RIO_BUF, MemoryGuard, BorrowedLocks) {
+    pub(crate) async fn prepare_send_slice_async(&self, view: &BytesView, slice: &[u8]) -> PreparedRioOp {
         if let Some(zc) = self.try_prepare_zero_copy_send(view, slice) {
             return zc;
         }
@@ -621,7 +939,8 @@ impl RioEngine {
         buf: &mut BytesBuf<A>,
         max_len: usize,
         recv_pool: &PinnedSlabPool,
-    ) -> Option<(RIO_BUF, MemoryGuard, BorrowedLocks)> {
+        custom_reg: Option<&Arc<RioRegisteredPool>>,
+    ) -> Option<PreparedRioOp> {
         let want = max_len.min(recv_pool.slot_size());
         if buf.remaining_capacity() == 0 {
             buf.reserve_in(want, recv_pool);
@@ -630,6 +949,23 @@ impl RioEngine {
             let unfilled = buf.first_unfilled_slice();
             (unfilled.as_ptr().cast::<u8>(), unfilled.len().min(want))
         };
+        if let Some(reg) = custom_reg {
+            // SAFETY: `Arc::clone(reg)` is stored in `PreparedRioOp::extra` and dropped after `locks`.
+            match unsafe { reg.try_lock_slice(ptr, cap) } {
+                CustomPoolLock::Locked(rio_buf, locks) => {
+                    return Some(PreparedRioOp {
+                        rio_buf,
+                        locks,
+                        guard: buf.extend_lifetime(),
+                        extra: RioExtraGuard::Pool {
+                            reg: Some(Arc::clone(reg)),
+                        },
+                    });
+                }
+                CustomPoolLock::Contended => return None,
+                CustomPoolLock::NotContained => {}
+            }
+        }
         if let Some(m) = self.registry.lookup(ptr, cap) {
             // SAFETY: `self.registry` outlives every RIO op.
             if let Some(locks) = unsafe { self.registry.try_lock_borrowed(m) } {
@@ -638,8 +974,22 @@ impl RioEngine {
                     Offset: u32::try_from(m.offset).expect("slab offset fits u32"),
                     Length: u32::try_from(cap).expect("recv len fits u32"),
                 };
-                return Some((rio_buf, buf.extend_lifetime(), locks));
+                return Some(PreparedRioOp {
+                    rio_buf,
+                    locks,
+                    guard: buf.extend_lifetime(),
+                    extra: RioExtraGuard::None,
+                });
             }
+            return None;
+        }
+        if let CustomPoolLookup::Locked(rio_buf, locks, reg) = self.try_lock_active_custom_pool(ptr, cap) {
+            return Some(PreparedRioOp {
+                rio_buf,
+                locks,
+                guard: buf.extend_lifetime(),
+                extra: RioExtraGuard::Pool { reg: Some(reg) },
+            });
         }
         None
     }
@@ -1823,17 +2173,47 @@ impl Drop for SocketGuard {
 }
 
 /// Optional secondary lifetime/slot retainer stored in [`RioOpState`] until kernel completion
-/// (used by RIO UDP to keep registered address memory and send address slots alive across drop/cancel).
+/// (retains custom [`RioRegisteredPool`] registrations and RIO UDP address regions/slots across
+/// socket drop or future cancellation).
 pub(crate) enum RioExtraGuard {
     None,
+    Pool {
+        reg: Option<Arc<RioRegisteredPool>>,
+    },
     Region {
         _region: Arc<PinnedRegion>,
+        reg: Option<Arc<RioRegisteredPool>>,
     },
     SendAddrSlot {
         _region: Arc<PinnedRegion>,
+        reg: Option<Arc<RioRegisteredPool>>,
         pool: Arc<Mutex<smallvec::SmallVec<[usize; 32]>>>,
         slot: usize,
     },
+}
+
+impl RioExtraGuard {
+    #[inline]
+    pub(crate) fn into_pool_reg(mut self) -> Option<Arc<RioRegisteredPool>> {
+        match &mut self {
+            Self::None => None,
+            Self::Pool { reg } | Self::Region { reg, .. } | Self::SendAddrSlot { reg, .. } => reg.take(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn attach_pool_reg(&mut self, pool_reg: Option<Arc<RioRegisteredPool>>) {
+        match self {
+            Self::Pool { reg } | Self::Region { reg, .. } | Self::SendAddrSlot { reg, .. } => {
+                *reg = pool_reg;
+            }
+            Self::None => {
+                if pool_reg.is_some() {
+                    *self = Self::Pool { reg: pool_reg };
+                }
+            }
+        }
+    }
 }
 
 impl Drop for RioExtraGuard {
@@ -1862,8 +2242,8 @@ unsafe impl Sync for RioOpState {}
 
 impl RioOpState {
     #[inline]
-    pub(crate) fn acquire(guard: MemoryGuard, locks: BorrowedLocks) -> NonNull<Self> {
-        Self::acquire_with_extra(guard, locks, RioExtraGuard::None)
+    pub(crate) fn acquire_prepared(prepared: PreparedRioOp) -> NonNull<Self> {
+        Self::acquire_with_extra(prepared.guard, prepared.locks, prepared.extra)
     }
 
     #[inline]

@@ -997,6 +997,55 @@ fn rio_honors_custom_recv_pool_on_tcp_and_udp() {
 
 #[cfg(windows)]
 #[test]
+fn rio_many_sequential_custom_recv_pools_reclaim_registrations() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            configure(&cx, IoConfig::new().net(NetBackend::Rio)).unwrap();
+
+            // Exceed `SlabRegistry`'s 16-entry capacity (20 > 16) with distinct custom TCP and UDP
+            // `RecvPool`s on the same RIO worker; each dropped socket must deregister and reclaim
+            // its RIO registration rather than exhausting a fixed registration table.
+            let mut listener = TcpListener::bind(&cx, localhost_any()).unwrap();
+            let tcp_addr = listener.local_addr().unwrap();
+            let server = cx.scheduler().spawn(move |_| async move {
+                for _ in 0..20 {
+                    let (mut s, _) = listener.accept().await.unwrap();
+                    let req = s.read_exactly(10).await.unwrap();
+                    s.write(req).await.unwrap();
+                    s.shutdown().await.unwrap();
+                }
+            });
+
+            for idx in 0..20usize {
+                let pool = arty_io::pool::RecvPool::new(PinnedSlabPool::new(4096, 4).unwrap());
+                let mut client = TcpStream::builder(&cx).recv_pool(pool).connect(tcp_addr).await.unwrap();
+                let payload = format!("tcp-msg-{idx:02}");
+                client.write(BytesBuf::from_slice(payload.as_bytes()).into_view()).await.unwrap();
+                let reply = client.read_exactly(10).await.unwrap();
+                assert_eq!(reply, payload.as_bytes());
+                client.shutdown().await.unwrap();
+            }
+            server.await.unwrap();
+
+            let mut u_tx = UdpSocket::bind(&cx, localhost_any()).unwrap();
+            for idx in 0..20usize {
+                let pool = arty_io::pool::RecvPool::new(PinnedSlabPool::new(4096, 4).unwrap());
+                let mut u_rx = UdpSocket::builder(&cx).recv_pool(pool).bind(localhost_any()).unwrap();
+                let payload = format!("udp-msg-{idx:02}");
+                u_tx.send_to(BytesBuf::from_slice(payload.as_bytes()).into_view(), u_rx.local_addr().unwrap())
+                    .await
+                    .unwrap();
+                let (pkt, _) = u_rx.recv_from().await.unwrap();
+                assert_eq!(pkt, payload.as_bytes());
+            }
+        })
+        .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
 fn rio_single_rx_slot_read_exactly_larger_than_pool_does_not_deadlock() {
     let runtime = Runtime::builder().build().unwrap();
     runtime
