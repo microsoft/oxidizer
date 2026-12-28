@@ -3,12 +3,24 @@
 
 //! Adapters between generated transcoders and the `http`/`http-body` ecosystem.
 //!
-//! [`serve_http`] handles one request, [`serve_http_fn`] accepts a closure, and
-//! [`RestService`] integrates with `tower` or `layered`. Requests are buffered
+//! [`serve_http`] handles one request and [`serve_http_fn`] accepts a closure.
+#![cfg_attr(
+    any(test, feature = "tower", feature = "layered"),
+    doc = "[`RestService`] integrates with `tower` or `layered`."
+)]
+#![cfg_attr(
+    not(any(test, feature = "tower", feature = "layered")),
+    doc = "Enable `tower` or `layered` for `RestService`."
+)]
+//! Requests are buffered
 //! because JSON decoding requires contiguous bytes. Unary responses are
 //! buffered; server-streaming responses forward frames as they arrive.
 //! All adapters enforce a 1 MiB request-body limit by default. The bounded
-//! variants and [`RestService::with_max_body_bytes`] override that limit.
+//! variants override that limit.
+#![cfg_attr(
+    any(test, feature = "tower", feature = "layered"),
+    doc = "For services, use [`RestService::with_max_body_bytes`]."
+)]
 //!
 //! ```
 //! # fn main() {
@@ -57,8 +69,8 @@ pub type BoxError = Box<dyn Error + Send + Sync>;
 /// Default maximum size of a buffered HTTP request body (1 MiB).
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 
-/// The response body of every serving adapter ([`serve_http`], [`serve_http_fn`],
-/// and [`RestService`]).
+/// The response body of [`serve_http`] and [`serve_http_fn`].
+#[cfg_attr(any(test, feature = "tower", feature = "layered"), doc = "Also returned by [`RestService`].")]
 ///
 /// A fully-buffered unary body or a live server-streaming frame stream, behind a
 /// single [`http_body::Body`] type.
@@ -349,8 +361,11 @@ where
 /// [`serve_http`] with an explicit request-body limit.
 ///
 /// A body longer than `max_body_bytes` returns `413 Payload Too Large` before
-/// it is fully buffered; a read failure returns `400 Bad Request`. Also backs
-/// [`RestService::with_max_body_bytes`].
+/// it is fully buffered; a read failure returns `400 Bad Request`.
+#[cfg_attr(
+    any(test, feature = "tower", feature = "layered"),
+    doc = "Also backs [`RestService::with_max_body_bytes`]."
+)]
 pub async fn serve_http_with_max_body_bytes<B, D>(request: Request<B>, max_body_bytes: usize, transcoder: &D) -> Response<RestBody>
 where
     B: Body,
@@ -369,7 +384,7 @@ where
     transcode_response_into_http(response)
 }
 
-/// A [`tower_service::Service`] / [`layered::Service`] that serves a
+/// A `tower_service::Service` / `layered::Service` that serves a
 /// [`Transcode`] implementation over a web stack.
 ///
 /// Wrap a generated `Transcoder` (or any [`Transcode`])
@@ -378,8 +393,8 @@ where
 /// conversion, calls [`transcode`](crate::transcoding::Transcode::transcode), and
 /// returns an [`http::Response`] with a [`RestBody`]. It handles both unary and
 /// server-streaming RPCs — a unary reply is buffered, a server-streaming reply is
-/// forwarded frame by frame. It implements both [`tower_service::Service`]
-/// (feature `tower`) and [`layered::Service`] (feature `layered`).
+/// forwarded frame by frame. It implements both [`tower_service::Service`](https://docs.rs/tower-service/latest/tower_service/trait.Service.html)
+/// (feature `tower`) and [`layered::Service`](https://docs.rs/layered/latest/layered/trait.Service.html) (feature `layered`).
 ///
 /// A shared transcoder works too: [`Arc<T>`](std::sync::Arc) implements
 /// [`Transcode`], so `RestService::new(Arc::new(transcoder))`
@@ -428,9 +443,10 @@ impl<T> RestService<T> {
         }
     }
 
-    /// Caps the request body at `max` bytes: a longer body is rejected with
-    /// `413 Payload Too Large` before it is fully buffered (the length is checked
-    /// as the body streams in, so an over-cap upload cannot exhaust memory).
+    /// Caps the request body at `max` bytes.
+    ///
+    /// The service checks the length as frames arrive and returns
+    /// `413 Payload Too Large` before buffering an oversized body in full.
     ///
     /// The default is [`DEFAULT_MAX_BODY_BYTES`]. For finer control (an HTTP-level `415`, a
     /// custom over-limit body), read the body yourself and call the generated
