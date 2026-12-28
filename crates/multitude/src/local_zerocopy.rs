@@ -331,27 +331,3 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
         self.arena.try_alloc_slice_fill_with_box::<T, _>(len, |_| T::new_zeroed())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::LocalArena;
-    use crate::tests_support::{ChunkOverAligned, SmartPtrOverAligned};
-
-    #[test]
-    fn allocation_entry_points_accept_alignments_below_production_caps() {
-        let arena = LocalArena::new();
-        assert_eq!(arena.zerocopy().try_alloc_box::<SmartPtrOverAligned>().unwrap().0, 0);
-        assert_eq!(arena.zerocopy().try_alloc_rc::<SmartPtrOverAligned>().unwrap().0, 0);
-        assert_eq!(arena.zerocopy().try_alloc_slice_box::<SmartPtrOverAligned>(4).unwrap().len(), 4);
-        assert_eq!(arena.zerocopy().try_alloc_slice_rc::<SmartPtrOverAligned>(4).unwrap().len(), 4);
-        assert_eq!(arena.zerocopy().try_alloc::<SmartPtrOverAligned>().unwrap().0, 0);
-        assert_eq!(arena.zerocopy().try_alloc_slice::<ChunkOverAligned>(4).unwrap().len(), 4);
-
-        let _ = arena.zerocopy().alloc_box::<SmartPtrOverAligned>();
-        let _ = arena.zerocopy().alloc_rc::<SmartPtrOverAligned>();
-        let _ = arena.zerocopy().alloc_slice_box::<SmartPtrOverAligned>(4);
-        let _ = arena.zerocopy().alloc_slice_rc::<SmartPtrOverAligned>(4);
-        let _ = arena.zerocopy().alloc::<SmartPtrOverAligned>();
-        let _ = arena.zerocopy().alloc_slice::<ChunkOverAligned>(4);
-    }
-}

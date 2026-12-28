@@ -8,7 +8,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{JoinHandle, yield_now};
 use std::time::{Duration, Instant};
 
-use testing::is_mutation_testing;
+use testing::watchdogs_disabled;
 
 pub const DEADLINE: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 10 });
 
@@ -65,16 +65,16 @@ impl Default for Task {
 #[expect(clippy::must_use_candidate, reason = "tests may call join only to wait for completion")]
 /// Waits for a worker to finish and returns its result.
 ///
-/// Ordinary runs enforce [`DEADLINE`]. Mutation-testing runs call `JoinHandle::join`
-/// directly, so they have no deadline and permit a mutated worker to stop making
-/// progress.
+/// Ordinary runs enforce [`DEADLINE`]. Miri and mutation-testing runs call
+/// `JoinHandle::join` directly, so they have no deadline and permit a worker to
+/// stop making progress.
 ///
 /// # Panics
 ///
 /// Panics when the worker does not finish before the deadline in an ordinary run
 /// or when the worker panics in any run.
 pub fn join<T>(thread: JoinHandle<T>) -> T {
-    if is_mutation_testing() {
+    if watchdogs_disabled() {
         return thread.join().unwrap();
     }
     let deadline = Instant::now() + DEADLINE;

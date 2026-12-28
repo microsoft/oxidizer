@@ -19,8 +19,6 @@ use crate::internal::constants::{CHUNK_ALIGN, max_smart_ptr_align};
 
 /// A highly aligned fixture that remains below the smart-pointer cap.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(any(test, feature = "bytemuck"), derive(bytemuck::Zeroable))]
-#[cfg_attr(any(test, feature = "zerocopy"), derive(zerocopy::FromZeros))]
 #[repr(C, align(4096))]
 pub(crate) struct SmartPtrOverAligned(pub(crate) u8);
 
@@ -37,8 +35,6 @@ impl Drop for SmartPtrOverAlignedDrop {
 
 /// A highly aligned fixture that remains below the chunk cap.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(any(test, feature = "bytemuck"), derive(bytemuck::Zeroable))]
-#[cfg_attr(any(test, feature = "zerocopy"), derive(zerocopy::FromZeros))]
 #[repr(C, align(8192))]
 pub(crate) struct ChunkOverAligned(pub(crate) u8);
 

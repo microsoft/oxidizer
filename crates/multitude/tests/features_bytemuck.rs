@@ -27,6 +27,93 @@ use multitude_testing as common;
 fn assert_unwind_safe<T: core::panic::UnwindSafe>() {}
 fn assert_ref_unwind_safe<T: core::panic::RefUnwindSafe>() {}
 
+mod allocation_entry_point_alignment_caps {
+    use bytemuck::Zeroable;
+    use multitude::{Arena, LocalArena};
+
+    // Production smart-pointer paths cap alignment at 32768 bytes. The 4096-byte
+    // fixture remains below that cap while exercising an over-aligned value.
+    #[derive(Clone, Copy, Debug, Zeroable)]
+    #[repr(C, align(4096))]
+    struct SmartPtrOverAligned(u8);
+
+    // Production chunk-backed slices cap alignment at 65536 bytes. The 8192-byte
+    // fixture remains below that cap while preserving the 1:2 alignment ratio.
+    #[derive(Clone, Copy, Debug, Zeroable)]
+    #[repr(C, align(8192))]
+    struct ChunkOverAligned(u8);
+
+    // Four elements makes each slice assertion verify a nontrivial length.
+    const SLICE_LEN: usize = 4;
+
+    #[test]
+    fn arena_allocation_entry_points_accept_alignments_below_production_caps() {
+        let arena = Arena::new();
+        // `Zeroable` initializes each scalar value to the contractual literal zero.
+        assert_eq!(arena.bytemuck().try_alloc_box::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(arena.bytemuck().try_alloc_arc::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(
+            arena
+                .bytemuck()
+                .try_alloc_slice_box::<SmartPtrOverAligned>(SLICE_LEN)
+                .unwrap()
+                .len(),
+            SLICE_LEN
+        );
+        assert_eq!(
+            arena
+                .bytemuck()
+                .try_alloc_slice_arc::<SmartPtrOverAligned>(SLICE_LEN)
+                .unwrap()
+                .len(),
+            SLICE_LEN
+        );
+        assert_eq!(arena.bytemuck().try_alloc::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(
+            arena.bytemuck().try_alloc_slice::<ChunkOverAligned>(SLICE_LEN).unwrap().len(),
+            SLICE_LEN
+        );
+
+        let _ = arena.bytemuck().alloc_box::<SmartPtrOverAligned>();
+        let _ = arena.bytemuck().alloc_arc::<SmartPtrOverAligned>();
+        let _ = arena.bytemuck().alloc_slice_box::<SmartPtrOverAligned>(SLICE_LEN);
+        let _ = arena.bytemuck().alloc_slice_arc::<SmartPtrOverAligned>(SLICE_LEN);
+        let _ = arena.bytemuck().alloc::<SmartPtrOverAligned>();
+        let _ = arena.bytemuck().alloc_slice::<ChunkOverAligned>(SLICE_LEN);
+    }
+
+    #[test]
+    fn local_arena_allocation_entry_points_accept_alignments_below_production_caps() {
+        let arena = LocalArena::new();
+        assert_eq!(arena.bytemuck().try_alloc_box::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(arena.bytemuck().try_alloc_rc::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(
+            arena
+                .bytemuck()
+                .try_alloc_slice_box::<SmartPtrOverAligned>(SLICE_LEN)
+                .unwrap()
+                .len(),
+            SLICE_LEN
+        );
+        assert_eq!(
+            arena.bytemuck().try_alloc_slice_rc::<SmartPtrOverAligned>(SLICE_LEN).unwrap().len(),
+            SLICE_LEN
+        );
+        assert_eq!(arena.bytemuck().try_alloc::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(
+            arena.bytemuck().try_alloc_slice::<ChunkOverAligned>(SLICE_LEN).unwrap().len(),
+            SLICE_LEN
+        );
+
+        let _ = arena.bytemuck().alloc_box::<SmartPtrOverAligned>();
+        let _ = arena.bytemuck().alloc_rc::<SmartPtrOverAligned>();
+        let _ = arena.bytemuck().alloc_slice_box::<SmartPtrOverAligned>(SLICE_LEN);
+        let _ = arena.bytemuck().alloc_slice_rc::<SmartPtrOverAligned>(SLICE_LEN);
+        let _ = arena.bytemuck().alloc::<SmartPtrOverAligned>();
+        let _ = arena.bytemuck().alloc_slice::<ChunkOverAligned>(SLICE_LEN);
+    }
+}
+
 mod bytemuck_alignment_views {
     use bytemuck::Zeroable;
     use multitude::{Arena, LocalArena};
