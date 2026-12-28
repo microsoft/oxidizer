@@ -22,7 +22,7 @@ use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::thread::{RemoteRequest, SharedPool};
-use crate::runtime::worker::asynchronous::{CommandReceiver, LocalWorker, Signal, SpawnCommand, SystemCommand};
+use crate::runtime::worker::asynchronous::{CommandReceiver, LocalWorker, Signal, SystemCommand};
 #[cfg(test)]
 use crate::runtime::worker::asynchronous::{CommandSender, command_channel};
 #[cfg(test)]
@@ -40,10 +40,6 @@ const COMMANDS_PER_CYCLE: usize = if cfg!(miri) { 8 } else { 256 };
 
 /// The most tasks that a worker takes from its thread pool in one request phase.
 const JOBS_PER_CYCLE: usize = 256;
-
-fn resolve_task_panic(panic: arty_executor::TaskPanicPayload) -> (arty_executor::PanicAction, arty_executor::TaskPanicPayload) {
-    LocalWorker::on_panic(panic)
-}
 
 fn suspend_wait(deadline: Instant, now: Instant) -> Duration {
     deadline.saturating_duration_since(now)
@@ -153,7 +149,7 @@ impl Worker {
         let executor = Executor::builder()
             .owner_waker(worker_waker)
             .thread(thread.clone())
-            .panic_policy(arty_executor::PanicPolicy::dynamic(resolve_task_panic))
+            .panic_policy(arty_executor::PanicPolicy::dynamic(LocalWorker::on_panic))
             .monitoring(monitoring.clone());
         let executor = executor.build();
         let tasks = executor.tasks();
@@ -390,7 +386,7 @@ impl Worker {
                     // External I/O access runs inside the worker panic boundary.
                     // Returning a response after an options-provider panic would
                     // continue the worker with partially initialized I/O state.
-                    access.into_inner()(&state.context);
+                    access();
                 }
                 SystemCommand::RegisterHook { hook, source } => {
                     LocalWorker::install_hook(hook, source.as_ref());
@@ -444,11 +440,11 @@ impl Worker {
             return BatchProgress::Drained;
         };
 
-        // Registration does not invoke user factories. If shutdown starts during
-        // this batch, prepare_cycle stops before polling the registered tasks.
+        // Registration can invoke user factories to materialize futures. If shutdown starts
+        // during this batch, prepare_cycle stops before polling newly registered tasks.
         let mut processed = 0_usize;
-        for SpawnCommand { future_factory } in std::iter::from_fn(|| commands.spawn_receiver().try_recv().ok()).take(COMMANDS_PER_CYCLE) {
-            future_factory.into_inner().register(context.clone(), &self.tasks);
+        for future_factory in std::iter::from_fn(|| commands.spawn_receiver().try_recv().ok()).take(COMMANDS_PER_CYCLE) {
+            future_factory.register(context, &self.tasks);
             processed = processed.saturating_add(1);
             if !commands.system_receiver().is_empty() {
                 return BatchProgress::LimitReached;
@@ -1019,7 +1015,6 @@ mod tests {
     use super::*;
     use crate::runtime::dispatch::DispatcherCore;
     use crate::runtime::testing::{JobQueue, QueuePool, blocking_worker, worker_endpoint};
-    use crate::runtime::worker::asynchronous::{QueuedFactory, QueuedIoAccess};
     use crate::task::preparation::RemoteFutureFactory;
 
     fn test_blocking_worker() -> (Arc<blocking::Worker>, Shutdown) {
@@ -1045,7 +1040,8 @@ mod tests {
         let core = worker_context(worker).dispatcher().core();
         (0..count)
             .map(|_| {
-                core.place_relocating(
+                core.spawn_remote_relocating(
+                    None,
                     |_| async {},
                     seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
                 )
@@ -1089,14 +1085,14 @@ mod tests {
     trait TestTaskSetExt {
         fn add_test<F>(&self, future: F)
         where
-            F: IntoFuture + 'static,
+            F: Future + 'static,
             F::Output: 'static;
     }
 
     impl TestTaskSetExt for TaskSet {
         fn add_test<F>(&self, future: F)
         where
-            F: IntoFuture + 'static,
+            F: Future + 'static,
             F::Output: 'static,
         {
             self.task(
@@ -1151,16 +1147,6 @@ mod tests {
         }
 
         fn cancelled(self, _cause: ShutdownCause) {}
-    }
-
-    fn enqueue(factory: RemoteFutureFactory) -> SpawnCommand {
-        SpawnCommand {
-            future_factory: QueuedFactory::new(factory),
-        }
-    }
-
-    fn test_factory(factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> RemoteFutureFactory {
-        RemoteFutureFactory::new(factory)
     }
 
     #[derive(Clone)]
@@ -1268,14 +1254,14 @@ mod tests {
         )
     }
 
-    fn replenishing_command(sender: CommandSender, processed: Arc<AtomicUsize>) -> SpawnCommand {
-        enqueue(test_factory(move |_, _| {
+    fn replenishing_command(sender: CommandSender, processed: Arc<AtomicUsize>) -> RemoteFutureFactory {
+        RemoteFutureFactory::new(move |_, _| {
             processed.fetch_add(1, Ordering::Relaxed);
             sender
                 .spawn_sender()
                 .send(replenishing_command(sender.clone(), Arc::clone(&processed)))
                 .unwrap();
-        }))
+        })
     }
 
     #[cfg(not(miri))]
@@ -1385,12 +1371,12 @@ mod tests {
                 if self
                     .commands
                     .spawn_sender()
-                    .send(enqueue(test_factory(move |_, _| {
+                    .send(RemoteFutureFactory::new(move |_, _| {
                         invocations.fetch_add(1, Ordering::Relaxed);
                         if forbidden_after_queued_shutdown {
                             forbidden.fetch_add(1, Ordering::Relaxed);
                         }
-                    })))
+                    }))
                     .is_err()
                 {
                     break;
@@ -1494,9 +1480,9 @@ mod tests {
             let order = Arc::clone(&order);
             commands
                 .spawn_sender()
-                .send(enqueue(test_factory(move |_, _| {
+                .send(RemoteFutureFactory::new(move |_, _| {
                     order.lock().unwrap().push(index);
-                })))
+                }))
                 .unwrap();
         }
         for index in 0..2 {
@@ -1504,9 +1490,9 @@ mod tests {
             commands
                 .system_sender()
                 .send(SystemCommand::AccessIo {
-                    access: QueuedIoAccess::new(Box::new(move |_| {
+                    access: Box::new(move || {
                         order.lock().unwrap().push(index);
-                    })),
+                    }),
                 })
                 .unwrap();
         }
@@ -1533,21 +1519,21 @@ mod tests {
             commands
                 .system_sender()
                 .send(SystemCommand::AccessIo {
-                    access: QueuedIoAccess::new(Box::new(move |_| {
+                    access: Box::new(move || {
                         processed.fetch_add(1, Ordering::Relaxed);
-                    })),
+                    }),
                 })
                 .unwrap();
         }
         commands
             .spawn_sender()
-            .send(enqueue(test_factory({
+            .send(RemoteFutureFactory::new({
                 let processed = Arc::clone(&processed);
                 let spawned_after = Arc::clone(&spawned_after);
                 move |_, _| {
                     spawned_after.store(processed.load(Ordering::Relaxed), Ordering::Relaxed);
                 }
-            })))
+            }))
             .unwrap();
         worker.tasks.add_test({
             let task_polled = Arc::clone(&task_polled);
@@ -1581,16 +1567,14 @@ mod tests {
             let registered = Arc::clone(&registered);
             commands
                 .spawn_sender()
-                .send(enqueue(test_factory(move |_, _| {
+                .send(RemoteFutureFactory::new(move |_, _| {
                     registered.fetch_add(1, Ordering::Relaxed);
-                })))
+                }))
                 .unwrap();
         }
         commands
             .system_sender()
-            .send(SystemCommand::AccessIo {
-                access: QueuedIoAccess::new(Box::new(|_| {})),
-            })
+            .send(SystemCommand::AccessIo { access: Box::new(|| {}) })
             .unwrap();
 
         assert_eq!(worker.process_spawn_commands(), BatchProgress::LimitReached);
@@ -1612,18 +1596,18 @@ mod tests {
         commands
             .system_sender()
             .send(SystemCommand::AccessIo {
-                access: QueuedIoAccess::new(Box::new(move |_| {
+                access: Box::new(move || {
                     first_processed.fetch_add(1, Ordering::Relaxed);
                     let second_processed = Arc::clone(&first_processed);
                     follow_up_commands
                         .system_sender()
                         .send(SystemCommand::AccessIo {
-                            access: QueuedIoAccess::new(Box::new(move |_| {
+                            access: Box::new(move || {
                                 second_processed.fetch_add(1, Ordering::Relaxed);
-                            })),
+                            }),
                         })
                         .unwrap();
-                })),
+                }),
             })
             .unwrap();
         let task_polled = Arc::new(AtomicBool::new(false));
@@ -1652,9 +1636,7 @@ mod tests {
         for _ in 0..COMMANDS_PER_CYCLE {
             commands
                 .system_sender()
-                .send(SystemCommand::AccessIo {
-                    access: QueuedIoAccess::new(Box::new(|_| {})),
-                })
+                .send(SystemCommand::AccessIo { access: Box::new(|| {}) })
                 .unwrap();
         }
 
@@ -1689,15 +1671,15 @@ mod tests {
             let invocations = Arc::clone(&invocations);
             commands
                 .spawn_sender()
-                .send(enqueue(test_factory(move |_, _| {
+                .send(RemoteFutureFactory::new(move |_, _| {
                     invocations.fetch_add(1, Ordering::Relaxed);
-                })))
+                }))
                 .unwrap();
         }
         let dispatcher = worker_context(&worker).dispatcher();
         let endpoint = dispatcher.worker(worker_context(&worker).thread().id()).unwrap();
-        let join = dispatcher.spawn_on_worker(
-            &endpoint,
+        let join = dispatcher.core().spawn_remote(
+            Some(&endpoint),
             |_| std::future::ready(()),
             seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
         );
@@ -1712,7 +1694,7 @@ mod tests {
         };
         assert!(error.is_shutdown());
         assert!(commands.system_sender().send(SystemCommand::Shutdown).is_err());
-        assert!(commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).is_err());
+        assert!(commands.spawn_sender().send(RemoteFutureFactory::new(|_, _| {})).is_err());
     }
 
     #[test]
@@ -1758,17 +1740,19 @@ mod tests {
         let completed = std::rc::Rc::clone(&polled);
         let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
         let tasks = worker.tasks.clone();
-        crate::task::preparation::SpawnOptions::new(worker_context(&worker).dispatcher().monitoring(), identity, || {
-            crate::task::preparation::SpawnOptions::context(0, None)
-        })
-        .register(
-            worker_context(&worker).thread(),
+        crate::task::preparation::register_factory(
             &worker.tasks,
-            async move {
-                assert_eq!(tasks.current(), Some(identity));
-                completed.set(true);
-            },
-            DiscardCompletion,
+            worker_context(&worker),
+            identity,
+            None,
+            None,
+            (
+                move |_| async move {
+                    assert_eq!(tasks.current(), Some(identity));
+                    completed.set(true);
+                },
+                DiscardCompletion,
+            ),
         );
         seismograph::recorder::without_recording(|| {
             worker.prepare_cycle();
@@ -1786,7 +1770,7 @@ mod tests {
             .unwrap();
         assert!(worker.execute_step().is_continue());
         for _ in 0..COMMANDS_PER_CYCLE {
-            commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
+            commands.spawn_sender().send(RemoteFutureFactory::new(|_, _| {})).unwrap();
         }
         assert!(worker.execute_step().is_continue());
 
@@ -2037,7 +2021,7 @@ mod tests {
         assert!(!signal.is_notified());
 
         for _ in 0..COMMANDS_PER_CYCLE {
-            commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
+            commands.spawn_sender().send(RemoteFutureFactory::new(|_, _| {})).unwrap();
         }
         Signal::waker(&signal).wake_by_ref();
         assert!(signal.is_notified());
@@ -2069,7 +2053,7 @@ mod tests {
         assert!(matches!(worker.prepare_cycle(), CycleAction::WaitForIo(None)));
 
         for _ in 0..=COMMANDS_PER_CYCLE {
-            commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
+            commands.spawn_sender().send(RemoteFutureFactory::new(|_, _| {})).unwrap();
         }
         Signal::waker(&signal).wake_by_ref();
         assert!(signal.is_notified());
@@ -2133,7 +2117,7 @@ mod tests {
         let (inner_completed_tx, inner_completed_rx) = Event::boxed();
         commands
             .spawn_sender()
-            .send(enqueue(test_factory(move |_: Context, tasks: &TaskSet| {
+            .send(RemoteFutureFactory::new(move |_: &Context, tasks: &TaskSet| {
                 tasks.add_test(async move {
                     inner_completed_tx.send(());
                 });
@@ -2141,7 +2125,7 @@ mod tests {
                     inner_completed_rx.await.unwrap();
                     completion.store(true, Ordering::Relaxed);
                 });
-            })))
+            }))
             .unwrap();
 
         for _ in 0..3 {
@@ -2192,17 +2176,15 @@ mod tests {
 
             commands
                 .spawn_sender()
-                .send(enqueue(test_factory({
-                    move |_: Context, tasks: &TaskSet| {
-                        tasks.add_test(async move {
-                            inner_completed_tx.send(());
-                        });
-                        tasks.add_test(async move {
-                            inner_completed_rx.await.unwrap();
-                            outer_completed_tx.send(());
-                        });
-                    }
-                })))
+                .send(RemoteFutureFactory::new(move |_: &Context, tasks: &TaskSet| {
+                    tasks.add_test(async move {
+                        inner_completed_tx.send(());
+                    });
+                    tasks.add_test(async move {
+                        inner_completed_rx.await.unwrap();
+                        outer_completed_tx.send(());
+                    });
+                }))
                 .unwrap();
             Signal::waker(&signal).wake_by_ref();
 
@@ -2233,11 +2215,11 @@ mod tests {
         worker.tasks.add_test(async move { initial_completed_tx.send(()) });
         commands
             .spawn_sender()
-            .send(enqueue(test_factory(move |_: Context, tasks: &TaskSet| {
+            .send(RemoteFutureFactory::new(move |_: &Context, tasks: &TaskSet| {
                 tasks.add_test(async move {
                     spawned_completed_tx.send(());
                 });
-            })))
+            }))
             .unwrap();
         for _ in 0..3 {
             Signal::waker(&signal).wake_by_ref();
@@ -2281,11 +2263,11 @@ mod tests {
         // The channel can already be closed because the worker is shutting down.
         let _ = commands
             .spawn_sender()
-            .send(enqueue(test_factory(move |_: Context, tasks: &TaskSet| {
+            .send(RemoteFutureFactory::new(move |_: &Context, tasks: &TaskSet| {
                 tasks.add_test(async move {
                     completed_tx.send(14);
                 });
-            })));
+            }));
 
         // This waits for the worker to shut down.
         async_worker_thread.join().unwrap();
@@ -2378,13 +2360,13 @@ mod tests {
         commands
             .system_sender()
             .send(SystemCommand::AccessIo {
-                access: QueuedIoAccess::new(Box::new({
+                access: Box::new({
                     let invoked = Arc::clone(&invoked);
-                    move |_| {
+                    move || {
                         let _ = &drop_signal;
                         invoked.store(true, Ordering::Release);
                     }
-                })),
+                }),
             })
             .unwrap();
         worker.shutdown.begin(ShutdownCause::default());
@@ -2412,14 +2394,14 @@ mod tests {
             let shutdown = shutdown.clone();
             commands
                 .spawn_sender()
-                .send(enqueue(test_factory(move |_, tasks| {
+                .send(RemoteFutureFactory::new(move |_, tasks| {
                     if index + 1 == COMMANDS_PER_CYCLE {
                         shutdown.begin(ShutdownCause::default());
                     }
                     tasks.add_test(async move {
                         invoked.fetch_add(1, Ordering::Relaxed);
                     });
-                })))
+                }))
                 .unwrap();
         }
 
@@ -2429,7 +2411,7 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_published_during_registration_skips_later_user_factories() {
+    fn shutdown_published_during_registration_cancels_later_tasks_before_polling() {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
@@ -2440,20 +2422,19 @@ mod tests {
         let shutdown = worker.shutdown.clone();
         commands
             .spawn_sender()
-            .send(enqueue(test_factory(move |_, _| {
+            .send(RemoteFutureFactory::new(move |_, _| {
                 shutdown.begin(ShutdownCause::default());
-            })))
+            }))
             .unwrap();
-        let invoked = Arc::new(AtomicBool::new(false));
+        let polled = Arc::new(AtomicBool::new(false));
         let dispatcher = worker_context(&worker).dispatcher();
         let endpoint = dispatcher.worker(worker_context(&worker).thread().id()).unwrap();
-        let join = dispatcher.spawn_on_worker(
-            &endpoint,
+        let join = dispatcher.core().spawn_remote(
+            Some(&endpoint),
             {
-                let invoked = Arc::clone(&invoked);
-                move |_| {
-                    invoked.store(true, Ordering::Relaxed);
-                    std::future::ready(())
+                let polled = Arc::clone(&polled);
+                move |_| async move {
+                    polled.store(true, Ordering::Relaxed);
                 }
             },
             seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
@@ -2461,7 +2442,7 @@ mod tests {
 
         assert!(worker.execute_step().is_break());
 
-        assert!(!invoked.load(Ordering::Relaxed));
+        assert!(!polled.load(Ordering::Relaxed));
         let mut join = std::pin::pin!(join);
         let std::task::Poll::Ready(Err(error)) = join.as_mut().poll(&mut std::task::Context::from_waker(Waker::noop())) else {
             panic!("task registered during shutdown must be cancelled");

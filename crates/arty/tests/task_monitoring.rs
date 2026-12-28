@@ -251,6 +251,32 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
 
 #[test]
 #[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn factory_panic_records_task_panicked_outcome() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-factory-panic-monitoring";
+    let runtime = Runtime::builder()
+        .name(name)
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(arty::runtime::hook::TaskPanic::ignore())
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    seismograph::recorder::clear_buffers().unwrap();
+
+    let panicked = runtime
+        .scheduler()
+        .spawn_anywhere((), |_, ()| -> std::future::Ready<()> { panic!("recorded factory panic") });
+    assert!(panicked.join().unwrap_err().is_panic());
+
+    let events = capture_runtime(name).events;
+    assert_eq!(events.iter().filter(|event| event.kind == EventKind::TaskPanicked).count(), 1);
+    assert_eq!(events.iter().filter(|event| event.kind == EventKind::TaskCanceled).count(), 0);
+    runtime.stop().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
 fn remote_task_records_spawn_before_the_destination_consumes_its_submission() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
