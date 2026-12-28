@@ -8,7 +8,9 @@
 testing::init_tracing!();
 
 mod telemetry_attributes {
-    use cachet::telemetry::attributes::{EVENT_HIT, EVENT_INSERTED, EVENT_MISS};
+    use cachet::telemetry::attributes::{
+        EVENT_HIT, EVENT_INSERTED, EVENT_MISS, FIELD_COALESCED, FIELD_DURATION_NS, FIELD_EVENT, FIELD_NAME, FIELD_OPERATION,
+    };
     use cachet::{Cache, CacheEntry};
     use cachet_tier::MockCache;
     use testing::tracing_logs::Capture;
@@ -46,35 +48,35 @@ mod telemetry_attributes {
     fn assert_event_and_operation(capture: &Capture, event: &str, operation: &str) {
         let output = capture.output();
         let lines = output.lines().collect::<Vec<_>>();
-        let event_field = format!("cache.event=\"{event}\"");
+        let event_field = format!("{FIELD_EVENT}=\"{event}\"");
         let tier = lines
             .iter()
             .copied()
             .find(|line| line.split_whitespace().any(|field| field == event_field))
             .unwrap_or_else(|| panic!("missing tier event {event} in:\n{output}"));
         let tier_fields = tier.split_whitespace().collect::<Vec<_>>();
-        let name_field = "cache.name=\"behavioral-telemetry\"";
+        let name_field = format!("{FIELD_NAME}=\"behavioral-telemetry\"");
         // The frozen clock and omitted stampede protection make duration zero and coalescing false.
-        let duration_field = "cache.duration_ns=0";
-        assert!(tier_fields.contains(&name_field), "{tier}");
-        assert!(tier_fields.contains(&duration_field), "{tier}");
-        let operation_prefix = "cache.operation=";
-        assert!(!tier_fields.iter().any(|field| field.starts_with(operation_prefix)), "{tier}");
+        let duration_field = format!("{FIELD_DURATION_NS}=0");
+        assert!(tier_fields.contains(&name_field.as_str()), "{tier}");
+        assert!(tier_fields.contains(&duration_field.as_str()), "{tier}");
+        let operation_prefix = format!("{FIELD_OPERATION}=");
+        assert!(!tier_fields.iter().any(|field| field.starts_with(&operation_prefix)), "{tier}");
 
-        let operation_field = format!("cache.operation=\"{operation}\"");
+        let operation_field = format!("{FIELD_OPERATION}=\"{operation}\"");
         let completion = lines
             .iter()
             .copied()
             .find(|line| line.split_whitespace().any(|field| field == operation_field))
             .unwrap_or_else(|| panic!("missing operation {operation} in:\n{output}"));
         let completion_fields = completion.split_whitespace().collect::<Vec<_>>();
-        assert!(completion_fields.contains(&name_field), "{completion}");
-        assert!(completion_fields.contains(&duration_field), "{completion}");
-        let coalesced_field = "cache.coalesced=false";
-        assert!(completion_fields.contains(&coalesced_field), "{completion}");
-        let event_prefix = "cache.event=";
+        assert!(completion_fields.contains(&name_field.as_str()), "{completion}");
+        assert!(completion_fields.contains(&duration_field.as_str()), "{completion}");
+        let coalesced_field = format!("{FIELD_COALESCED}=false");
+        assert!(completion_fields.contains(&coalesced_field.as_str()), "{completion}");
+        let event_prefix = format!("{FIELD_EVENT}=");
         assert!(
-            !completion_fields.iter().any(|field| field.starts_with(event_prefix)),
+            !completion_fields.iter().any(|field| field.starts_with(&event_prefix)),
             "{completion}"
         );
     }
@@ -83,6 +85,7 @@ mod telemetry_attributes {
 mod events {
     use std::time::Duration;
 
+    use cachet::telemetry::attributes::{EVENT_EXPIRED, EVENT_GET_ERROR, EVENT_HIT, FIELD_EVENT};
     use cachet::{Cache, CacheEntry};
     use cachet_tier::MockCache;
     use testing::tracing_logs::Capture;
@@ -105,9 +108,10 @@ mod events {
                 let _guard = tracing::subscriber::set_default(capture.subscriber());
                 cache.get("key").await.unwrap_err();
                 let output = capture.output();
+                let expected = format!("{FIELD_EVENT}=\"{EVENT_GET_ERROR}\"");
                 let error = output
                     .lines()
-                    .find(|line| line.split_whitespace().any(|field| field == "cache.event=\"cache.get_error\""))
+                    .find(|line| line.split_whitespace().any(|field| field == expected))
                     .unwrap();
                 assert_eq!(error.split_whitespace().next(), Some("ERROR"), "{output}");
             }
@@ -118,9 +122,10 @@ mod events {
                 let _guard = tracing::subscriber::set_default(capture.subscriber());
                 assert!(cache.get("key").await.unwrap().is_none());
                 let output = capture.output();
+                let expected = format!("{FIELD_EVENT}=\"{EVENT_EXPIRED}\"");
                 let expired = output
                     .lines()
-                    .find(|line| line.split_whitespace().any(|field| field == "cache.event=\"cache.expired\""))
+                    .find(|line| line.split_whitespace().any(|field| field == expected))
                     .unwrap();
                 assert_eq!(expired.split_whitespace().next(), Some("INFO"), "{output}");
             }
@@ -129,9 +134,10 @@ mod events {
             let _guard = tracing::subscriber::set_default(capture.subscriber());
             assert!(cache.get("key").await.unwrap().is_some());
             let output = capture.output();
+            let expected = format!("{FIELD_EVENT}=\"{EVENT_HIT}\"");
             let hit = output
                 .lines()
-                .find(|line| line.split_whitespace().any(|field| field == "cache.event=\"cache.hit\""))
+                .find(|line| line.split_whitespace().any(|field| field == expected))
                 .unwrap();
             assert_eq!(hit.split_whitespace().next(), Some("DEBUG"), "{output}");
         });
