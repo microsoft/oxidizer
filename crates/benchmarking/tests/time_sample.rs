@@ -97,15 +97,27 @@ fn time_sample_with_inputs_ends_measurement_before_teardown() {
         },
     );
 
-    assert_eq!(
-        *events.borrow(),
-        [
-            "measurement started",
-            "benchmark invoked",
-            "measurement ended",
-            "output dropped",
-            "input dropped",
-        ]
+    // The contract requires measurement to end before either input or output teardown,
+    // without specifying their relative drop order.
+    let recorded = events.borrow();
+    assert!(
+        matches!(
+            recorded.as_slice(),
+            [
+                "measurement started",
+                "benchmark invoked",
+                "measurement ended",
+                "output dropped",
+                "input dropped",
+            ] | [
+                "measurement started",
+                "benchmark invoked",
+                "measurement ended",
+                "input dropped",
+                "output dropped",
+            ]
+        ),
+        "unexpected lifecycle event sequence: {recorded:?}"
     );
 }
 
