@@ -75,6 +75,10 @@ pub(crate) enum SystemCommand {
     #[debug("RegisterHook")]
     RegisterHook { hook: HookRegistration, source: Option<Thread> },
 
+    /// Registers an internal runtime maintenance future without user hooks or task monitoring.
+    #[debug("SpawnInternal")]
+    SpawnInternal { future_factory: QueuedFactory },
+
     /// Starts shutdown on this worker.
     ///
     /// The worker stops accepting new tasks and discards all queued submissions,

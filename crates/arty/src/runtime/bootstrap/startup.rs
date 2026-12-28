@@ -24,14 +24,15 @@ pub(crate) fn build(config: RuntimeConfig, clock: &InactiveClock) -> Result<Runt
         ..
     } = config;
     let late_workers = monitoring.late_workers().clone();
-    let (pool, blocking) = match pool {
+    let (pool, blocking, builtin_pool) = match pool {
         PoolChoice::Default(pool) => {
-            let blocking = BlockingSetup::Builtin(pool.blocking_config().pool(name.clone(), late_workers.clone()));
-            (std::sync::Arc::new(SharedPool::new(Box::new(pool))), blocking)
+            let builtin = pool.blocking_config().pool(name.clone(), late_workers.clone());
+            let blocking = BlockingSetup::Builtin(builtin.clone());
+            (std::sync::Arc::new(SharedPool::new(Box::new(pool))), blocking, Some(builtin))
         }
         PoolChoice::Custom(pool) => {
             let pool = std::sync::Arc::new(SharedPool::new(pool));
-            (std::sync::Arc::clone(&pool), BlockingSetup::Custom(pool))
+            (std::sync::Arc::clone(&pool), BlockingSetup::Custom(pool), None)
         }
     };
     // Without monitoring, the threads of an application pool do not register.
@@ -59,6 +60,9 @@ pub(crate) fn build(config: RuntimeConfig, clock: &InactiveClock) -> Result<Runt
         services,
         std::sync::Arc::clone(&pool),
     );
+    if let Some(builtin_pool) = builtin_pool {
+        builtin_pool.attach_dispatcher(&core);
+    }
     let dispatcher = DispatcherClient::new(core);
     let runtime = Runtime::with_dispatcher(dispatcher);
     match pool.start(runtime.registry()) {

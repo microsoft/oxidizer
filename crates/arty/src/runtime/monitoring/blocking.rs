@@ -161,7 +161,7 @@ mod tests {
             let run = |index: usize| {
                 let identity = TaskIdentity::from_location(std::panic::Location::caller());
                 let monitoring = runtimes[index].runtime().blocking_task(identity);
-                let (job, handle) = prepare_blocking(&JoinHandlePool::new(Shutdown::default()), || (), monitoring);
+                let (job, handle) = prepare_blocking(&JoinHandlePool::new(Shutdown::default()), || (), monitoring, None);
                 pools[index].run(job).unwrap();
                 futures::executor::block_on(handle).unwrap();
                 POOL_WORKERS.with_borrow(Vec::len)
@@ -199,7 +199,7 @@ mod tests {
                 let thread_id = seismograph::recorder::thread_id();
                 let identity = TaskIdentity::from_location(std::panic::Location::caller());
                 let task = runtime.blocking_task(identity);
-                let (job, handle) = prepare_blocking(&JoinHandlePool::new(Shutdown::default()), || (), task);
+                let (job, handle) = prepare_blocking(&JoinHandlePool::new(Shutdown::default()), || (), task, None);
                 pool.run(job).unwrap();
                 futures::executor::block_on(handle).unwrap();
                 thread_id
@@ -230,10 +230,10 @@ mod tests {
         let runtime = Runtime::builder("blocking-job-transitions").build();
         let monitoring = runtime.blocking_task(TaskIdentity::from_location(std::panic::Location::caller()));
         let pool = JoinHandlePool::new(Shutdown::default());
-        let (job, handle) = prepare_blocking(&pool, || 1, monitoring);
+        let (job, handle) = prepare_blocking(&pool, || 1, monitoring, None);
         job();
         assert_eq!(futures::executor::block_on(handle).unwrap(), 1);
-        let (job, handle) = prepare_blocking(&pool, || 2, None);
+        let (job, handle) = prepare_blocking(&pool, || 2, None, None);
         job();
         assert_eq!(futures::executor::block_on(handle).unwrap(), 2);
 
@@ -244,7 +244,7 @@ mod tests {
     fn a_function_runs_also_when_its_thread_has_no_monitoring_worker() {
         // Monitoring that the runtime did not enable has no worker for the thread to record on.
         let pool = JoinHandlePool::new(Shutdown::default());
-        let (job, handle) = prepare_blocking(&pool, || 7, None);
+        let (job, handle) = prepare_blocking(&pool, || 7, None, None);
 
         PoolMonitoring::default().run(job).unwrap();
 
@@ -266,7 +266,7 @@ mod tests {
             task.spawned(seismograph_runtime::TaskProperties::default);
         }
         let pool = JoinHandlePool::new(Shutdown::default());
-        let (job, _handle) = prepare_blocking(&pool, || 1, monitoring);
+        let (job, _handle) = prepare_blocking(&pool, || 1, monitoring, None);
 
         drop(job);
 
