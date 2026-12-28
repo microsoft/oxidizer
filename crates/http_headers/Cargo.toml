@@ -244,6 +244,10 @@ required-features = ["headers-all", "serde"]
 
 [[test]]
 name = "conformance_api"
+required-features = ["headers-all"]
+
+[[test]]
+name = "conformance_api_http"
 required-features = ["headers-all", "http"]
 
 [[test]]
@@ -473,6 +477,10 @@ required-features = []
 
 [[test]]
 name = "field_value_text"
+required-features = []
+
+[[test]]
+name = "field_value_text_http"
 required-features = ["http"]
 
 [[test]]

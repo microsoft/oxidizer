@@ -6,11 +6,17 @@
 use std::sync::LazyLock;
 
 use http::HeaderName;
-use http_headers::sink::{EncodedValues, FieldSink};
+use http_headers::sink::{EncodedValues, FieldSink, InsertError, InsertErrorKind};
 use http_headers::source::FieldSource;
 use http_headers::{DecodeError, DecodeErrorKind, Field, FieldName, FieldValue, FieldValueRef, SingleValueField};
 
 static REQUEST_ID: LazyLock<FieldName> = LazyLock::new(|| FieldName::from_static("x-request-id"));
+
+#[test]
+fn insert_error_converts_invalid_http_header_values() {
+    let invalid_header_value = http::HeaderValue::from_bytes(b"bad\r\nvalue").unwrap_err();
+    assert_eq!(InsertError::from(invalid_header_value).kind(), InsertErrorKind::InvalidValue);
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct RequestId(FieldValue);
