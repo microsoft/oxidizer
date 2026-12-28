@@ -405,20 +405,17 @@ fn unsupported_policy_does_not_apply_when_decompression_is_disabled() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn an_unsupported_response_format_is_passed_through_by_default() {
     block_on(async {
-        let compressed = compress(Format::Brotli, payload().as_bytes());
-        let expected = compressed.clone();
+        // Unknown encodings are passed through without invoking a codec.
+        let opaque = BytesView::copied_from_slice(b"opaque-unsupported-payload", &builder());
+        let expected = opaque.clone();
         let handler = client().decompress_responses(&[Format::Gzip]).layer(responds_with(move || {
             HttpResponseBuilder::new_fake()
                 .status(StatusCode::OK)
                 .header(CONTENT_ENCODING, HeaderValue::from_static("br"))
-                .bytes(compressed.clone())
+                .bytes(opaque.clone())
                 .build()
         }));
 
@@ -546,10 +543,6 @@ fn a_server_decompresses_the_request_it_receives() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn an_empty_request_is_not_decompressed() {
     block_on(async {
@@ -711,10 +704,6 @@ fn response_compression_defaults_to_fast_and_honours_the_configured_level() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn a_server_sends_plain_text_when_nothing_is_accepted() {
     block_on(async {
@@ -1026,10 +1015,6 @@ fn a_partial_representation_is_not_compressed() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn an_empty_body_is_not_grown_by_compressing_it() {
     block_on(async {
@@ -1117,10 +1102,6 @@ fn a_body_is_not_returned_when_no_representation_is_acceptable() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn an_acceptable_pre_encoded_response_is_not_replaced_with_406() {
     block_on(async {
@@ -1144,10 +1125,6 @@ fn an_acceptable_pre_encoded_response_is_not_replaced_with_406() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn empty_content_encoding_members_do_not_make_an_acceptable_response_fail() {
     block_on(async {
@@ -1169,10 +1146,6 @@ fn empty_content_encoding_members_do_not_make_an_acceptable_response_fail() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn an_unacceptable_pre_encoded_response_is_replaced_with_406() {
     block_on(async {
@@ -1444,10 +1417,6 @@ fn a_wildcard_allowlist_cannot_override_the_builtin_exclusions() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn a_response_with_an_unreadable_content_type_is_left_unchanged() {
     block_on(async {
@@ -1589,10 +1558,6 @@ fn base_subtype_allowlist_matches_suffix_not_structured_prefix() {
     });
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "zlib-rs Deflate/Inflate teardown violates Miri Stacked Borrows (upstream 491); native and cargo careful cover gzip/deflate"
-)]
 #[test]
 fn a_body_without_a_content_type_is_left_alone_once_filtering_is_on() {
     block_on(async {
