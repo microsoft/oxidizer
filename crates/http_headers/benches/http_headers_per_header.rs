@@ -254,7 +254,7 @@ compare_iter_header!(
     &["content-type, x-request-id"],
     AccessControlAllowHeaders,
     headers::AccessControlAllowHeaders,
-    ours = iter,
+    ours = header_names,
     theirs = iter
 );
 compare_shared_iter_header!(
@@ -278,7 +278,7 @@ compare_iter_header!(
     &["etag, x-request-id"],
     AccessControlExposeHeaders,
     headers::AccessControlExposeHeaders,
-    ours = iter,
+    ours = header_names,
     theirs = iter
 );
 compare_header!(
@@ -294,7 +294,7 @@ compare_iter_header!(
     &["content-type, x-request-id"],
     AccessControlRequestHeaders,
     headers::AccessControlRequestHeaders,
-    ours = iter,
+    ours = header_names,
     theirs = iter
 );
 compare_header!(

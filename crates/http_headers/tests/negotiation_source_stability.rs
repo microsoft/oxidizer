@@ -131,12 +131,22 @@ fn assert_precedence<F: Field>(good: &str, invalid_token: &[u8]) {
         DecodeErrorKind::SourceLimitExceeded,
     );
     for (count, expected) in [
-        (MAX_CUSTOM_LIST_ITEMS - 1, DecodeErrorKind::UnterminatedQuote),
-        (MAX_CUSTOM_LIST_ITEMS, DecodeErrorKind::SourceLimitExceeded),
+        (
+            MAX_CUSTOM_LIST_ITEMS - 1,
+            DecodeError::new(F::name(), DecodeErrorKind::UnterminatedQuote).at_value(0),
+        ),
+        (
+            MAX_CUSTOM_LIST_ITEMS,
+            DecodeError::new(F::name(), DecodeErrorKind::SourceLimitExceeded),
+        ),
     ] {
         let mut wire = iter::repeat_n(good, count).collect::<Vec<_>>().join(",");
         wire.push_str(",\"unterminated");
-        assert_error::<F>(&[FieldValueRef::new(wire.as_bytes())], expected);
+        let source = BorrowedSource(&[FieldValueRef::new(wire.as_bytes())]);
+        for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
+            assert_eq!(F::view_with(&source, mode).err().unwrap(), expected);
+            assert_eq!(F::owned_with(&source, mode).err().unwrap(), expected);
+        }
     }
 }
 

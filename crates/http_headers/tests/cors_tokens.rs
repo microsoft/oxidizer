@@ -48,8 +48,8 @@ fn cors_names_share_case_insensitive_identity_without_changing_wire_spelling() {
             };
             let owned = <$header>::owned(&source).unwrap().unwrap();
             let borrowed = <$header>::view(&source).unwrap().unwrap();
-            let owned_names: Vec<FieldNameView<'_>> = owned.iter().collect();
-            let borrowed_names: Vec<FieldNameView<'_>> = borrowed.iter().collect();
+            let owned_names: Vec<FieldNameView<'_>> = owned.header_names().collect();
+            let borrowed_names: Vec<FieldNameView<'_>> = borrowed.header_names().collect();
             assert_eq!(owned_names, borrowed_names);
             assert_eq!(
                 borrowed_names.iter().map(|name| name.as_str()).collect::<Vec<_>>(),
@@ -88,8 +88,8 @@ fn cors_empty_response_lists_preserve_repeated_field_lines() {
                 };
                 let owned = <$header>::owned(&source).unwrap().unwrap();
                 let borrowed = <$header>::view(&source).unwrap().unwrap();
-                assert_eq!(owned.iter().count(), 0);
-                assert_eq!(borrowed.iter().count(), 0);
+                assert_eq!(owned.header_names().count(), 0);
+                assert_eq!(borrowed.header_names().count(), 0);
                 assert_eq!(
                     owned.field_values().map(|value| value.as_bytes()).collect::<Vec<_>>(),
                     wire.iter().map(|value| value.as_bytes()).collect::<Vec<_>>()
@@ -109,14 +109,14 @@ fn cors_methods_share_case_sensitive_identity_and_extension_tokens() {
     };
     let borrowed = AccessControlAllowMethods::view(&source).unwrap().unwrap();
     let owned = AccessControlAllowMethods::owned(&source).unwrap().unwrap();
-    let methods: Vec<MethodView<'_>> = borrowed.iter().collect();
-    assert_eq!(methods, owned.iter().collect::<Vec<_>>());
+    let methods: Vec<MethodView<'_>> = borrowed.methods().collect();
+    assert_eq!(methods, owned.methods().collect::<Vec<_>>());
     assert_eq!(
         methods.iter().map(|method| method.as_str()).collect::<Vec<_>>(),
         ["GET", "get", "X-CUSTOM", "*", "GET"]
     );
     assert_eq!(
-        owned.iter().map(MethodView::as_str).collect::<Vec<_>>(),
+        owned.methods().map(MethodView::as_str).collect::<Vec<_>>(),
         ["GET", "get", "X-CUSTOM", "*", "GET"]
     );
     assert_eq!(methods[0], MethodView::GET);
@@ -125,7 +125,8 @@ fn cors_methods_share_case_sensitive_identity_and_extension_tokens() {
     assert_ne!(methods[2], MethodView::new("x-custom").unwrap());
     assert_eq!(methods.iter().copied().collect::<HashSet<_>>().len(), 4);
     assert_eq!(hash(&methods[0]), hash(&methods[4]));
-    assert_eq!(MethodView::new("bad method").unwrap_err(), InvalidMethod);
+    let invalid_method: InvalidMethod = MethodView::new("bad method").unwrap_err();
+    assert_eq!(invalid_method.to_string(), "invalid HTTP method");
 
     for wire in ["GET", "get", "X-CUSTOM", "*"] {
         let source = Source {
@@ -148,9 +149,9 @@ fn shared_cors_tokens_convert_to_http_names_and_methods() {
     let exposed = AccessControlExposeHeadersOwned::from_header_names(["Content-Type", "X-Trace"]).unwrap();
     let requested = AccessControlRequestHeadersOwned::from_header_names(["Content-Type", "X-Trace"]).unwrap();
     for names in [
-        allowed.iter().collect::<Vec<_>>(),
-        exposed.iter().collect(),
-        requested.iter().collect(),
+        allowed.header_names().collect::<Vec<_>>(),
+        exposed.header_names().collect(),
+        requested.header_names().collect(),
     ] {
         assert_eq!(names[0].try_to_http_header_name().unwrap(), http::header::CONTENT_TYPE);
         assert_eq!(names[1].try_to_http_header_name().unwrap().as_str(), "x-trace");

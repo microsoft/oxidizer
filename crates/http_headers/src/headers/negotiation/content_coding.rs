@@ -8,6 +8,22 @@ use super::shared::invalid;
 use crate::{DecodeError, DecodeErrorKind, FieldName, validate};
 
 /// The semantic classification of a content coding.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{ContentCoding, ContentCodingKind};
+///
+/// assert_eq!(
+///     ContentCoding::parse("gzip")?.kind(),
+///     ContentCodingKind::Gzip
+/// );
+/// assert_eq!(
+///     ContentCoding::parse("*")?.kind(),
+///     ContentCodingKind::Wildcard
+/// );
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum ContentCodingKind {
@@ -37,6 +53,17 @@ pub enum ContentCodingKind {
 ///
 /// Wildcard and identity are distinct; no implicit coding entries or codec
 /// selection policies are applied.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::{ContentCoding, ContentCodingKind};
+///
+/// let coding = ContentCoding::parse("BR")?;
+/// assert_eq!(coding.kind(), ContentCodingKind::Br);
+/// assert_eq!(coding, ContentCoding::parse("br")?);
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ContentCoding<'a> {
     token: NegotiationToken<'a>,
@@ -109,5 +136,12 @@ impl<'a> ContentCoding<'a> {
 impl fmt::Display for ContentCoding<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.token.fmt(f)
+    }
+}
+
+impl AsRef<str> for ContentCoding<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
     }
 }

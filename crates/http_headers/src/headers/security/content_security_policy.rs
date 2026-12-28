@@ -160,8 +160,9 @@ impl ContentSecurityPolicyOwned {
     /// assert_eq!(policies, ["default-src 'self'", "script-src 'none'"]);
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn with_policy(mut self, policy: &str) -> Result<Self, DecodeError> {
-        let value = FieldValue::from_str(policy).map_err(|_invalid| super::super::invalid_syntax(&FieldName::ContentSecurityPolicy))?;
+    pub fn with_policy(mut self, policy: impl AsRef<str>) -> Result<Self, DecodeError> {
+        let value =
+            FieldValue::from_str(policy.as_ref()).map_err(|_invalid| super::super::invalid_syntax(&FieldName::ContentSecurityPolicy))?;
         self.values.push(value);
         Ok(self)
     }
@@ -360,7 +361,7 @@ mod tests {
     use super::{ContentSecurityPolicy, ContentSecurityPolicyOwned};
     use crate::sink::{EncodedValues, FieldSink};
     use crate::source::FieldSource;
-    use crate::{DecodeErrorKind, Field, FieldValue, TestSink};
+    use crate::{DecodeErrorKind, FieldValue, TestSink};
 
     #[test]
     fn constructors_preserve_policy_lines_and_reject_unsafe_bytes() {

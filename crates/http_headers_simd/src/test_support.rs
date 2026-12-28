@@ -5,11 +5,13 @@ pub(crate) const BYTE_BOUNDARIES: &[u8] = b"\0\t\n\r\x1f !\"#$%&'()*+,-./09:;<=>
 const EXHAUSTIVE_BYTE_LANES: &[usize] = &[0, 15, 16, 31, 32];
 const EXTRA_SAMPLE_LANES: &[usize] = &[63, 64];
 
-pub(crate) fn lane_bytes(length: usize, lane: usize) -> impl Iterator<Item = u8> {
+/// Returns the candidate byte values to probe at `lane` in a buffer of `length` bytes.
+pub fn lane_bytes(length: usize, lane: usize) -> impl Iterator<Item = u8> {
     probe_bytes(length, lane, reduce_miri_probes())
 }
 
-pub(crate) fn lanes(length: usize) -> impl Iterator<Item = usize> {
+/// Returns the lane indices to probe in a buffer of `length` bytes.
+pub fn lanes(length: usize) -> impl Iterator<Item = usize> {
     probe_lanes(length, reduce_miri_probes())
 }
 
@@ -41,7 +43,8 @@ pub(crate) fn probe_bytes(length: usize, lane: usize, reduced: bool) -> impl Ite
         )
 }
 
-pub(crate) fn case_partners(left: u8) -> impl Iterator<Item = u8> {
+/// Returns the candidate partner bytes to pair with `left` in case-folding tests.
+pub fn case_partners(left: u8) -> impl Iterator<Item = u8> {
     let reduced = reduce_miri_probes();
     (u8::MIN..=u8::MAX).take(if reduced { 0 } else { 256 }).chain(
         [

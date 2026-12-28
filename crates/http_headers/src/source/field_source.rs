@@ -20,6 +20,9 @@ use crate::source::FieldLines;
 /// [`FieldName::try_from_bytes`] remains available for validating, comparing,
 /// and converting runtime names.
 ///
+/// Blanket forwarding implementations are provided for both `&S` and `&mut S`
+/// where `S: FieldSource + ?Sized`, enabling borrowed and trait-object sources.
+///
 /// # Examples
 ///
 /// ```rust
@@ -71,6 +74,21 @@ pub trait FieldSource {
 }
 
 impl<S> FieldSource for &S
+where
+    S: FieldSource + ?Sized,
+{
+    #[inline]
+    fn contains(&self, name: &'static FieldName) -> bool {
+        (**self).contains(name)
+    }
+
+    #[inline]
+    fn lines(&self, name: &'static FieldName) -> Option<FieldLines<'_>> {
+        (**self).lines(name)
+    }
+}
+
+impl<S> FieldSource for &mut S
 where
     S: FieldSource + ?Sized,
 {

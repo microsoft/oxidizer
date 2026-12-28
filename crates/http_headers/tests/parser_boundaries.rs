@@ -32,8 +32,15 @@ fn source<H: Field>(values: &[&str]) -> TestMap {
 fn rejects<H: Field>(wire: &str) {
     let source = source::<H>(&[wire]);
     for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
-        assert!(H::view_with(&source, mode).is_err(), "{wire:?}/{mode:?}");
-        assert!(H::owned_with(&source, mode).is_err(), "{wire:?}/{mode:?}");
+        let view_err = H::view_with(&source, mode).err();
+        let owned_err = H::owned_with(&source, mode).err();
+        assert!(view_err.is_some(), "{wire:?}/{mode:?} must reject view");
+        assert_eq!(view_err, owned_err, "{wire:?}/{mode:?} view/owned error mismatch");
+        assert_eq!(
+            view_err.map(|error| error.header()),
+            Some(H::name()),
+            "{wire:?}/{mode:?} error header mismatch"
+        );
     }
 }
 
