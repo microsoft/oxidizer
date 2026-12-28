@@ -11,130 +11,32 @@ mod field_deserializer;
 mod field_serializer;
 mod overlay;
 mod percent;
+mod request;
 mod request_body_kind;
 mod response_body_kind;
 mod rest_parse;
 
 #[doc(inline)]
 pub use error::TranscodeError;
-use field_deserializer::FieldDeserializer;
 use field_serializer::{FieldSerError, FieldSerializer};
+#[cfg(any(test, feature = "build"))]
+pub(crate) use overlay::is_special_float_name;
+pub use request::{decode_request, decode_request_with_fields};
 #[doc(inline)]
 pub use request_body_kind::RequestBodyKind;
 #[doc(inline)]
 pub use response_body_kind::ResponseBodyKind;
 pub use rest_parse::{RestParse, parse_path_enum_value, parse_path_field, parse_reserved_path_enum_value, parse_reserved_path_field};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
-use serde::de::value::MapDeserializer;
-use serde_json::{from_slice, to_value, to_writer};
-
-use crate::path::{MAX_QUERY_BYTES, MAX_QUERY_KEY_BYTES, MAX_QUERY_PAIRS};
-
-/// Decodes an HTTP request body and query into a typed request message `T`.
-///
-/// The message JSON is assembled by layering the body (per `body_kind`) and then
-/// the `query` parameters, and deserializing the result into `T`. Captured
-/// **path** variables are *not* handled here — the generated transcoder pokes
-/// them straight into `T`'s fields afterwards (see [`parse_path_field`]), since
-/// they take highest precedence.
-///
-/// Query-parameter values are percent-decoded before binding (treating `+` as a
-/// space); body JSON is used as-is. Every call, including calls that supply raw
-/// query pairs without [`QueryPairs::parse_limited`](crate::codegen_helpers::QueryPairs::parse_limited),
-/// rejects more than 128 pairs, 4096 aggregate raw key bytes, or 16 KiB of
-/// aggregate key/value bytes. The bounded raw-query parser also counts URI
-/// separators against its 16 KiB limit.
-///
-/// # Errors
-///
-/// Returns a [`TranscodeError`] if the body is not valid JSON, if the assembled
-/// value cannot form an object, if it fails to deserialize into `T`, or if the
-/// query exceeds these limits. Exceeding a limit returns `Code::InvalidArgument`.
-///
-/// # Examples
-///
-/// ```
-/// use rest_over_grpc::codegen_helpers::{RequestBodyKind, decode_request};
-/// use serde::Deserialize;
-///
-/// #[derive(Debug, Deserialize)]
-/// struct ListBooksRequest {
-///     theme: String,
-///     page_size: String,
-/// }
-///
-/// let query = [("theme", "history"), ("page_size", "20")];
-///
-/// let request: ListBooksRequest = decode_request(&query, b"", RequestBodyKind::None)?;
-/// assert_eq!(request.theme, "history");
-/// assert_eq!(request.page_size, "20");
-/// # Ok::<(), rest_over_grpc::codegen_helpers::TranscodeError>(())
-/// ```
-pub fn decode_request<T: DeserializeOwned>(query: &[(&str, &str)], body: &[u8], body_kind: RequestBodyKind) -> Result<T, TranscodeError> {
-    validate_query_budget(query)?;
-    if let Some(result) = try_decode_fast(&body_kind, query, body) {
-        return result;
-    }
-
-    if let Some(result) = overlay::try_decode_overlay(&body_kind, query, body) {
-        return result;
-    }
-
-    debug_assert!(matches!(body_kind, RequestBodyKind::Field(_)) && query.is_empty() && body.is_empty());
-    from_slice(b"{}").map_err(TranscodeError::deserialize)
-}
-
-fn validate_query_budget(query: &[(&str, &str)]) -> Result<(), TranscodeError> {
-    if query.len() > MAX_QUERY_PAIRS {
-        return Err(TranscodeError::structure(
-            "query exceeds the parameter count or field-name size limit",
-        ));
-    }
-    let mut key_bytes = 0usize;
-    let mut total_bytes = 0usize;
-    for &(key, value) in query {
-        key_bytes = key_bytes.saturating_add(key.len());
-        if key_bytes > MAX_QUERY_KEY_BYTES {
-            return Err(TranscodeError::structure(
-                "query exceeds the parameter count or field-name size limit",
-            ));
-        }
-        total_bytes = total_bytes.saturating_add(key.len()).saturating_add(value.len());
-        if total_bytes > MAX_QUERY_BYTES {
-            return Err(TranscodeError::structure("query exceeds the request query size limit"));
-        }
-    }
-    Ok(())
-}
-
-/// Deserializes directly when no body/query merge is needed.
-fn try_decode_fast<T: DeserializeOwned>(
-    body_kind: &RequestBodyKind,
-    query: &[(&str, &str)],
-    body: &[u8],
-) -> Option<Result<T, TranscodeError>> {
-    match body_kind {
-        RequestBodyKind::None if query.is_empty() => {
-            let pairs = query.iter().map(|(k, v)| (*k, *v));
-            Some(T::deserialize(MapDeserializer::<_, serde::de::value::Error>::new(pairs)).map_err(TranscodeError::deserialize_value))
-        }
-        RequestBodyKind::Whole if query.is_empty() && !body.is_empty() => {
-            Some(from_slice(body).map_err(TranscodeError::body_or_deserialize))
-        }
-        RequestBodyKind::Field(field) if query.is_empty() && !body.is_empty() => {
-            Some(T::deserialize(FieldDeserializer::new(field, body)).map_err(TranscodeError::deserialize))
-        }
-        _ => None,
-    }
-}
+use serde_json::{to_value, to_writer};
 
 /// Encodes a typed response message into a JSON response body.
 ///
 /// # Errors
 ///
-/// Returns a [`TranscodeError`] if `message` fails to serialize, or if
-/// `kind` selects a field that the serialized message does not contain.
+/// Returns a [`TranscodeError`] if serialization fails or a non-struct
+/// representation (such as a map) lacks the selected field. For a struct,
+/// an omitted field instead emits the configured JSON default.
 ///
 /// # Examples
 ///
@@ -165,6 +67,13 @@ fn try_decode_fast<T: DeserializeOwned>(
 ///     },
 /// )?;
 /// assert_eq!(title, br#""The Rust Book""#);
+///
+/// let rating = ResponseBodyKind::Field {
+///     name: "rating",
+///     default: "0",
+/// };
+/// assert_eq!(encode_response(&book, rating)?, b"0");
+/// assert!(encode_response(&serde_json::json!({}), rating).is_err());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn encode_response<T: Serialize>(message: &T, kind: ResponseBodyKind) -> Result<Vec<u8>, TranscodeError> {

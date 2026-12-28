@@ -9,7 +9,7 @@ use std::task::Waker;
 use std::thread::ThreadId;
 
 use arc_swap::ArcSwap;
-use arty_executor::{ShutdownCause, ShutdownError};
+use arty_executor::{ShutdownCause, ShutdownError, TaskCompletion};
 use foldhash::HashMap;
 #[cfg(test)]
 use nonempty::NonEmpty;
@@ -21,12 +21,12 @@ use crate::runtime::hook::{self, HookRegistration, RetainedHooks, TaskObservers,
 use crate::runtime::monitoring::Monitoring;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::thread::{RemoteTask, SharedPool, WorkerServices};
-use crate::runtime::worker::asynchronous::{CommandSender, LocalWorker, QueuedFactory, QueuedIoAccess, SpawnCommand, SystemCommand};
+use crate::runtime::worker::asynchronous::{CommandSender, LocalWorker, SystemCommand};
 use crate::runtime::worker::blocking::Worker;
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{RemoteFutureFactory, SpawnOptions, prepare_remote, prepare_remote_relocating};
+use crate::task::preparation::{RemoteFutureFactory, register_factory, start_async_monitoring};
 
 #[derive(Debug)]
 pub(crate) struct WorkerEndpoint {
@@ -390,86 +390,78 @@ impl DispatcherCore {
         &self.pool
     }
 
-    /// Gives a task to the thread pool, which decides which worker runs it.
-    pub(crate) fn place<FF, F>(&self, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        if let Some(join_handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
-            drop(future_factory);
-            return join_handle;
-        }
-        let identity = options.identity();
-        let observers = match self.submission_observers(identity) {
-            Ok(observers) => observers,
-            Err(error) => return self.reject_after_hook_failure(error),
-        };
-        // The queue of the thread pool is not visible, so the task counts as queued from now on.
-        let options = options.observed_by(observers);
-        let (future_factory, join_handle) = prepare_remote(&self.remote_results, future_factory, options);
-        self.submit(future_factory);
-        join_handle
-    }
-
-    /// Gives a task to the thread pool, and relocates its result from the worker that runs it.
-    pub(crate) fn place_relocating<FF, F>(&self, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: ThreadAware + 'static,
-    {
-        if let Some(join_handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
-            drop(future_factory);
-            return join_handle;
-        }
-        let options = SpawnOptions::new(self.monitoring(), identity, || {
-            SpawnOptions::future_context(&future_factory, LocalWorker::current_task())
-        });
-        let observers = match self.submission_observers(identity) {
-            Ok(observers) => observers,
-            Err(error) => return self.reject_after_hook_failure(error),
-        };
-        // The queue of the thread pool is not visible, so the task counts as queued from now on.
-        let options = options.observed_by(observers);
-        let (future_factory, join_handle) = prepare_remote_relocating(&self.remote_results, future_factory, options);
-        self.submit(future_factory);
-        join_handle
-    }
-
-    fn submit(&self, future_factory: RemoteFutureFactory) {
-        let job = RemoteTask::new(QueuedFactory::new(future_factory), self.owner.clone());
-        // A pool that the runtime released drops the job, which cancels the task.
-        self.pool.submit_remote(job);
-    }
-
-    pub(crate) fn spawn_at_worker_relocating<FF, F>(
+    /// Submits a remote task to `worker`, or to the thread pool when `worker` is `None`.
+    pub(crate) fn spawn_remote<FF, F>(
         &self,
-        worker: &WorkerRef,
+        worker: Option<&WorkerRef>,
         future_factory: FF,
         identity: TaskIdentity,
     ) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
+        F::Output: Send + 'static,
+    {
+        self.submit_remote(worker, move |cx| future_factory(cx.clone()), identity, JoinHandlePool::handle)
+    }
+
+    /// Submits a remote task whose result relocates from the worker that runs it.
+    pub(crate) fn spawn_remote_relocating<FF, F>(
+        &self,
+        worker: Option<&WorkerRef>,
+        future_factory: FF,
+        identity: TaskIdentity,
+    ) -> JoinHandle<F::Output>
+    where
+        FF: FnOnce(&Context) -> F + Send + 'static,
+        F: Future + 'static,
         F::Output: ThreadAware + 'static,
     {
-        if let Some(join_handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
-            drop(future_factory);
-            return join_handle;
+        self.submit_remote(worker, future_factory, identity, JoinHandlePool::relocating_handle)
+    }
+
+    /// Packs `future_factory` into a remote factory and sends it to `worker` or the thread pool.
+    ///
+    /// `rent` creates the join handle and its completion target.
+    fn submit_remote<FF, F, T>(
+        &self,
+        worker: Option<&WorkerRef>,
+        future_factory: FF,
+        identity: TaskIdentity,
+        rent: impl FnOnce(&JoinHandlePool) -> (JoinHandle<F::Output>, T),
+    ) -> JoinHandle<F::Output>
+    where
+        FF: FnOnce(&Context) -> F + Send + 'static,
+        F: Future + 'static,
+        F::Output: Send + 'static,
+        T: TaskCompletion<F::Output> + Send,
+    {
+        if let Some(handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
+            return handle;
         }
-        let options = SpawnOptions::new(self.monitoring(), identity, || {
-            SpawnOptions::future_context(&future_factory, LocalWorker::current_task())
-        });
+        let monitoring = start_async_monitoring::<F>(self.monitoring(), identity, LocalWorker::current_task);
         let observers = match self.submission_observers(identity) {
             Ok(observers) => observers,
-            Err(error) => return self.reject_after_hook_failure(error),
+            // The runtime stops with the error of the hook, and the task does not start.
+            Err(error) => return JoinHandle::shutdown(self.fail(error.into_runtime_error())),
         };
-        let options = options.observed_by(observers);
-        let (future_factory, join_handle) = prepare_remote_relocating(&self.remote_results, future_factory, options);
-        Self::send_prepared(worker, future_factory);
-        join_handle
+        let (handle, result_tx) = rent(&self.remote_results);
+        // Capture the tuple as a whole: cancellation drops its factory before its sender notifies the joiner.
+        let submission = (future_factory, result_tx);
+        let future_factory =
+            RemoteFutureFactory::new(move |cx, tasks| register_factory(tasks, cx, identity, monitoring, observers, submission));
+        match worker {
+            Some(worker) => {
+                // A worker can close its channel before this send if shutdown already
+                // reached that worker, or if its thread detached. The join handle detects
+                // the disconnection.
+                _ = worker.commands.spawn_sender().send(future_factory);
+                worker.waker.wake_by_ref();
+            }
+            // A pool that the runtime released drops the job, which cancels the task.
+            None => self.pool.submit_remote(RemoteTask::new(future_factory, self.owner.clone())),
+        }
+        handle
     }
 
     /// Returns the attached worker that runs on `thread_id`.
@@ -498,13 +490,11 @@ impl DispatcherCore {
         &self.owner == thread.owner()
     }
 
-    pub(crate) fn access_io(&self, worker: &WorkerRef, access: Box<dyn FnOnce(&Context) + Send>) -> Result<(), Error> {
+    pub(crate) fn access_io(&self, worker: &WorkerRef, access: Box<dyn FnOnce() + Send>) -> Result<(), Error> {
         if matches!(self.shutdown().state(), ShutdownState::Started) {
             return Err(self.runtime_shutting_down_error());
         }
-        let send_result = worker.commands.system_sender().send(SystemCommand::AccessIo {
-            access: QueuedIoAccess::new(access),
-        });
+        let send_result = worker.commands.system_sender().send(SystemCommand::AccessIo { access });
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         worker.waker.wake_by_ref();
         send_result.map_err(|_error| self.runtime_shutting_down_error())
@@ -594,39 +584,6 @@ impl DispatcherCore {
         Arc::clone(&self.runtime_blocking)
     }
 
-    pub(crate) fn spawn_on_worker<FF, F>(&self, worker: &WorkerRef, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        let options = SpawnOptions::new(self.monitoring(), identity, || {
-            SpawnOptions::future_context(&future_factory, LocalWorker::current_task())
-        });
-        self.enqueue(worker, future_factory, options)
-    }
-
-    fn enqueue<FF, F>(&self, worker: &WorkerRef, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        if let Some(join_handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
-            drop(future_factory);
-            return join_handle;
-        }
-        let identity = options.identity();
-        let observers = match self.submission_observers(identity) {
-            Ok(observers) => observers,
-            Err(error) => return self.reject_after_hook_failure(error),
-        };
-        let options = options.observed_by(observers);
-        let (future_factory, join_handle) = prepare_remote(&self.remote_results, future_factory, options);
-        Self::send_prepared(worker, future_factory);
-        join_handle
-    }
-
     /// Runs the `TaskSpawn` hooks on the submitting thread, until one of them returns an error.
     fn submission_observers(&self, identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
         // #[gamma::skip(cond.always_false, reason = "This guard only avoids hook discovery; the empty hook snapshot also returns no observers.")]
@@ -638,22 +595,6 @@ impl DispatcherCore {
         } else {
             self.retained_hooks.execute_task_spawn(|| TaskSpawn::new(None, identity))
         }
-    }
-
-    /// Stops the runtime after a `TaskSpawn` hook returned `error`, and rejects the task.
-    #[cold]
-    fn reject_after_hook_failure<T: Send + 'static>(&self, error: hook::Error) -> JoinHandle<T> {
-        JoinHandle::shutdown(self.fail(error.into_runtime_error()))
-    }
-
-    fn send_prepared(worker: &WorkerRef, future_factory: RemoteFutureFactory) {
-        // A worker can close its channel before this send if shutdown already
-        // reached that worker, or if its thread detached. The join handle detects
-        // the disconnection.
-        _ = worker.commands.spawn_sender().send(SpawnCommand {
-            future_factory: QueuedFactory::new(future_factory),
-        });
-        worker.waker.wake_by_ref();
     }
 }
 
@@ -722,7 +663,7 @@ mod tests {
             Vec::new(),
             None,
         );
-        core.access_io(&core.worker(threads[0].id()).unwrap(), Box::new(|_| {})).unwrap();
+        core.access_io(&core.worker(threads[0].id()).unwrap(), Box::new(|| {})).unwrap();
         assert!(matches!(rx.system_receiver().try_recv().unwrap(), SystemCommand::AccessIo { .. }));
         assert_eq!(counter.0.load(Ordering::Relaxed), 1);
         let client = DispatcherClient::new(core);
@@ -760,7 +701,7 @@ mod tests {
         let core = DispatcherCore::with_pool(NonEmpty::new(endpoint(&threads[0]).0), Shutdown::default(), Vec::new(), None, pool);
 
         let _outside = spawn_for_test(&core, |_| async {});
-        let _relocating = core.place_relocating(|_| async {}, TaskIdentity::from_location(std::panic::Location::caller()));
+        let _relocating = core.spawn_remote_relocating(None, |_| async {}, TaskIdentity::from_location(std::panic::Location::caller()));
 
         assert_eq!(jobs.lock().unwrap().len(), 2);
     }
@@ -797,13 +738,7 @@ mod tests {
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        let client = DispatcherClient::new(Arc::clone(dispatcher));
-        let options = SpawnOptions::new(
-            client.monitoring(),
-            TaskIdentity::from_location(std::panic::Location::caller()),
-            || SpawnOptions::context(size_of::<F>(), None),
-        );
-        dispatcher.place(future_factory, options)
+        dispatcher.spawn_remote(None, future_factory, TaskIdentity::from_location(std::panic::Location::caller()))
     }
 
     #[test]
@@ -961,7 +896,11 @@ mod tests {
         );
 
         let worker = dispatcher.worker(threads[1].id()).unwrap();
-        dispatcher.spawn_on_worker(&worker, |_| async {}, TaskIdentity::from_location(std::panic::Location::caller()));
+        dispatcher.spawn_remote(
+            Some(&worker),
+            |_| async {},
+            TaskIdentity::from_location(std::panic::Location::caller()),
+        );
 
         assert_eq!((drain_spawn(&first_rx).len(), drain_spawn(&second_rx).len()), (0, 1),);
     }
@@ -976,8 +915,8 @@ mod tests {
         dispatcher.shutdown().begin(ShutdownCause::default());
         let identity = TaskIdentity::from_location(std::panic::Location::caller());
 
-        let spawned = dispatcher.spawn_on_worker(&worker, |_| async {}, identity);
-        let relocating = dispatcher.spawn_at_worker_relocating(&worker, |_| async {}, identity);
+        let spawned = dispatcher.spawn_remote(Some(&worker), |_| async {}, identity);
+        let relocating = dispatcher.spawn_remote_relocating(Some(&worker), |_| async {}, identity);
 
         assert!(spawned.join().unwrap_err().is_shutdown());
         assert!(relocating.join().unwrap_err().is_shutdown());
@@ -1018,7 +957,7 @@ mod tests {
                     &dispatcher.worker(threads[0].id()).unwrap(),
                     Box::new({
                         let invoked = Arc::clone(&invoked);
-                        move |_| invoked.store(true, Ordering::Relaxed)
+                        move || invoked.store(true, Ordering::Relaxed)
                     }),
                 )
                 .is_err()
@@ -1171,7 +1110,7 @@ mod tests {
         commands
     }
 
-    fn drain_spawn(worker_rx: &CommandReceiver) -> Vec<SpawnCommand> {
+    fn drain_spawn(worker_rx: &CommandReceiver) -> Vec<RemoteFutureFactory> {
         let mut commands = Vec::new();
         commands.extend(std::iter::from_fn(|| worker_rx.spawn_receiver().try_recv().ok()));
         commands

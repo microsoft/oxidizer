@@ -3,13 +3,14 @@
 
 use std::path::Path;
 
+use foldhash::{HashMap, HashMapExt};
 use proc_macro2::TokenStream;
 
 #[cfg(any(test, feature = "build-openapi"))]
 use super::OpenApiInfo;
 use super::generator_builder::GeneratorBuilder;
 use super::generator_output::GeneratedOutput;
-use super::service_definition::{ServiceDefinition, generate_transcoder};
+use super::service_definition::{ServiceDefinition, generate_transcoder, prost_identifier, rust_module_segments};
 use super::{DescriptorError, DescriptorOptions};
 
 /// Code-generation options applied by a [`Generator`] when rendering each
@@ -112,11 +113,45 @@ impl Generator {
     /// Renders all collected services, returning the top-level `Transcoder`
     /// code and one [`GeneratedOutput`] per service.
     ///
+    /// Each optional OpenAPI document is rendered independently. Use
+    /// [`write`](Self::write) to combine services and check module-wide conflicts.
+    ///
     /// # Errors
     ///
-    /// Returns an error if two REST operations in a service conflict in the
-    /// optional OpenAPI document.
+    /// Returns [`std::io::ErrorKind::InvalidInput`] for an invalid service name,
+    /// duplicate generated trait names in one Rust module, or conflicting operations
+    /// within a service's OpenAPI document.
     pub fn generate(&self) -> std::io::Result<(TokenStream, Vec<GeneratedOutput>)> {
+        let (transcoder, outputs) = self.generate_code()?;
+        #[cfg(any(test, feature = "build-openapi"))]
+        if let Some(info) = &self.openapi {
+            let outputs = outputs
+                .into_iter()
+                .zip(&self.services)
+                .map(|(output, service)| Ok(output.with_openapi_spec(service.openapi_spec(info)?)))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            return Ok((transcoder, outputs));
+        }
+        Ok((transcoder, outputs))
+    }
+
+    fn generate_code(&self) -> std::io::Result<(TokenStream, Vec<GeneratedOutput>)> {
+        let mut traits = HashMap::new();
+        for service in &self.services {
+            service.validate_name()?;
+            let module = service.module_name();
+            let name = service.trait_name();
+            let key = (rust_module_segments(module).collect::<Vec<_>>(), prost_identifier(name));
+            if let Some((first_module, first)) = traits.insert(key, (module, name)) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "services `{first}` in `{first_module}` and `{name}` in `{module}` both generate trait `{}` in the same Rust module",
+                        prost_identifier(name)
+                    ),
+                ));
+            }
+        }
         let options = self.codegen_options();
         let outputs = self
             .services
@@ -124,20 +159,14 @@ impl Generator {
             .map(|service| {
                 let service_trait = service.trait_code();
                 let tonic_bridge = options.emit_tonic.then(|| service.tonic_bridge());
-                let output = GeneratedOutput::new(
+                GeneratedOutput::new(
                     service.module_name().to_owned(),
                     service.trait_name().to_owned(),
                     service_trait,
                     tonic_bridge,
-                );
-                #[cfg(any(test, feature = "build-openapi"))]
-                let output = output.with_openapi_spec(match &self.openapi {
-                    Some(info) => service.openapi_spec(info)?,
-                    None => None,
-                });
-                Ok(output)
+                )
             })
-            .collect::<std::io::Result<Vec<_>>>()?;
+            .collect();
         let transcoder = generate_transcoder(&self.services);
         Ok((transcoder, outputs))
     }
@@ -146,7 +175,8 @@ impl Generator {
     /// top-level `transcoder.rest.rs`.
     ///
     /// When OpenAPI output is enabled, it also writes a `{module}.openapi.json`
-    /// for each descriptor-decoded service.
+    /// for each module with descriptor-decoded services. Path parameter names
+    /// and operation IDs are finalized for the combined document.
     ///
     /// Include each `{module}.rest.rs` beside the generated message and serde
     /// files for that proto package. Include `transcoder.rest.rs` at a scope
@@ -156,8 +186,12 @@ impl Generator {
     ///
     /// # Errors
     ///
-    /// Returns an [`std::io::Error`] if a generated file cannot be written,
-    /// or two services contribute conflicting OpenAPI operations or schemas.
+    /// Returns [`std::io::ErrorKind::InvalidInput`] for invalid service names,
+    /// duplicate generated trait names in a Rust module, conflicting OpenAPI
+    /// operations, or incompatible component schemas in a module. Module stems
+    /// must not differ only in ASCII case or match the reserved `transcoder`
+    /// stem in any ASCII case, regardless of the filesystem.
+    /// Also returns an error if a generated file cannot be written.
     pub fn write(&self, out_dir: impl AsRef<Path>) -> std::io::Result<()> {
         self.write_with(out_dir, &mut |path, bytes| std::fs::write(path, bytes))
     }
@@ -165,61 +199,78 @@ impl Generator {
     /// Separates rendering from file I/O so write failures can be tested at
     /// each output stage without depending on filesystem permissions.
     fn write_with(&self, out_dir: impl AsRef<Path>, writer: &mut impl FnMut(&Path, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
-        let (transcoder, outputs) = self.generate()?;
-        write_generated(out_dir.as_ref(), &transcoder, outputs, writer)
+        write_files(self.render_files()?, out_dir.as_ref(), writer)
+    }
+
+    fn render_files(&self) -> std::io::Result<Vec<(String, String)>> {
+        let (transcoder, outputs) = self.generate_code()?;
+        let mut rendered = render_modules(outputs)?;
+        #[cfg(any(test, feature = "build-openapi"))]
+        if let Some(info) = &self.openapi {
+            let mut modules: Vec<(&str, super::openapi::Builder)> = Vec::new();
+            for service in &self.services {
+                let Some(model) = &service.openapi else { continue };
+                if let Some((_, document)) = modules.iter_mut().find(|(name, _)| *name == service.module_name()) {
+                    document.merge(model)?;
+                } else {
+                    modules.push((service.module_name(), model.clone()));
+                }
+            }
+            for (module, document) in modules {
+                rendered.push((format!("{module}.openapi.json"), document.into_json(info)?));
+            }
+        }
+        rendered.push(("transcoder.rest.rs".to_owned(), transcoder.to_string()));
+        Ok(rendered)
     }
 }
 
-fn write_generated(
+fn write_files(
+    files: Vec<(String, String)>,
     out_dir: &Path,
-    transcoder: &TokenStream,
-    outputs: Vec<GeneratedOutput>,
     writer: &mut impl FnMut(&Path, &[u8]) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let rendered = render_files(transcoder, outputs)?;
-    for (file_name, contents) in rendered {
+    for (file_name, contents) in files {
         writer(&out_dir.join(file_name), contents.as_bytes())?;
     }
     Ok(())
 }
 
-fn render_files(transcoder: &TokenStream, outputs: Vec<GeneratedOutput>) -> std::io::Result<Vec<(String, String)>> {
+fn render_modules(outputs: Vec<GeneratedOutput>) -> std::io::Result<Vec<(String, String)>> {
     let mut by_module: Vec<(String, String)> = Vec::new();
-    #[cfg(any(test, feature = "build-openapi"))]
-    let mut openapi_by_module: Vec<(String, Vec<String>)> = Vec::new();
     for output in outputs {
+        if output.module_name().eq_ignore_ascii_case("transcoder") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "module `{}` conflicts with the dispatcher file `transcoder.rest.rs`",
+                    output.module_name()
+                ),
+            ));
+        }
         let mut code = output.service_trait().to_string();
         if let Some(bridge) = output.tonic_bridge() {
             code.push('\n');
             code.push_str(&bridge.to_string());
         }
-        if let Some((_, existing)) = by_module.iter_mut().find(|(m, _)| *m == output.module_name()) {
+        if let Some((module, existing)) = by_module.iter_mut().find(|(m, _)| m.eq_ignore_ascii_case(output.module_name())) {
+            if module != output.module_name() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("module stems `{module}` and `{}` differ only in ASCII case", output.module_name()),
+                ));
+            }
             existing.push('\n');
             existing.push_str(&code);
         } else {
             by_module.push((output.module_name().to_owned(), code));
         }
-
-        #[cfg(any(test, feature = "build-openapi"))]
-        if let Some(spec) = output.openapi_spec() {
-            if let Some((_, specs)) = openapi_by_module.iter_mut().find(|(m, _)| *m == output.module_name()) {
-                specs.push(spec.to_owned());
-            } else {
-                openapi_by_module.push((output.module_name().to_owned(), vec![spec.to_owned()]));
-            }
-        }
     }
 
-    let mut rendered: Vec<(String, String)> = by_module
+    Ok(by_module
         .into_iter()
         .map(|(module, code)| (format!("{module}.rest.rs"), code))
-        .collect();
-    #[cfg(any(test, feature = "build-openapi"))]
-    for (module, specs) in openapi_by_module {
-        rendered.push((format!("{module}.openapi.json"), merge_openapi_docs(&specs)?));
-    }
-    rendered.push(("transcoder.rest.rs".to_owned(), transcoder.to_string()));
-    Ok(rendered)
+        .collect())
 }
 
 #[test]
@@ -240,85 +291,8 @@ fn rendered_module_keeps_each_bridge_and_service_separator() {
         assert_eq!(first_output.openapi_spec(), None);
         assert_eq!(second_output.openapi_spec(), None);
     }
-    let rendered = render_files(&TokenStream::new(), vec![first_output, second_output]).unwrap();
-    assert_eq!(
-        rendered,
-        [
-            ("shared.rest.rs".to_owned(), format!("{first}\n{bridge}\n{second}")),
-            ("transcoder.rest.rs".to_owned(), String::new()),
-        ]
-    );
-}
-
-/// Merges one or more per-service OpenAPI documents (pretty JSON) that share a
-/// module into a single document by unioning their `paths` and
-/// `components.schemas` objects. The documents share identical top-level
-/// metadata (`openapi`, `info`, `servers`) since they come from one generator.
-#[cfg(any(test, feature = "build-openapi"))]
-fn merge_openapi_docs(specs: &[String]) -> std::io::Result<String> {
-    use serde_json::Value;
-
-    const OMITTED: &str = "x-rest-over-grpc-omitted-operations";
-
-    // Each service already renders valid, pretty-printed JSON; only multiple
-    // services sharing a module need the parse/merge/serialize round trip.
-    if specs.len() == 1 {
-        return Ok(specs[0].clone());
-    }
-
-    let mut docs = specs
-        .iter()
-        .map(|spec| serde_json::from_str::<Value>(spec).expect("a generated OpenAPI document is always valid JSON"));
-    let mut merged = docs.next().expect("write only records a module with at least one spec");
-
-    for doc in docs {
-        if let (Some(into), Some(from)) = (merged["paths"].as_object_mut(), doc["paths"].as_object()) {
-            for (path, operations) in from {
-                let existing = into.entry(path).or_insert_with(|| Value::Object(serde_json::Map::default()));
-                let (Some(existing), Some(operations)) = (existing.as_object_mut(), operations.as_object()) else {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("invalid OpenAPI path item {path}"),
-                    ));
-                };
-                for (verb, operation) in operations {
-                    if existing.contains_key(verb) {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            format!("conflicting OpenAPI operation {verb} {path}"),
-                        ));
-                    }
-                    existing.insert(verb.clone(), operation.clone());
-                }
-            }
-        }
-        if let (Some(into), Some(from)) = (
-            merged["components"]["schemas"].as_object_mut(),
-            doc["components"]["schemas"].as_object(),
-        ) {
-            for (key, value) in from {
-                if into.get(key).is_some_and(|existing| existing != value) {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!("conflicting OpenAPI schema {key}"),
-                    ));
-                }
-                into.insert(key.clone(), value.clone());
-            }
-        }
-        if let Some(omitted) = doc.get(OMITTED).and_then(Value::as_array) {
-            merged
-                .as_object_mut()
-                .expect("generated OpenAPI document is an object")
-                .entry(OMITTED)
-                .or_insert_with(|| Value::Array(Vec::new()))
-                .as_array_mut()
-                .expect("generated omitted operations are an array")
-                .extend(omitted.iter().cloned());
-        }
-    }
-
-    Ok(serde_json::to_string_pretty(&merged).expect("the merged OpenAPI document always serializes to JSON"))
+    let rendered = render_modules(vec![first_output, second_output]).unwrap();
+    assert_eq!(rendered, [("shared.rest.rs".to_owned(), format!("{first}\n{bridge}\n{second}")),]);
 }
 
 /// Reads the `google.api.http` annotations from an encoded `FileDescriptorSet`
@@ -372,19 +346,56 @@ fn merge_openapi_docs(specs: &[String]) -> std::io::Result<String> {
 /// # Errors
 ///
 /// Returns a [`DescriptorError`] if the descriptor bytes cannot be decoded,
-/// an annotation is malformed, or a generated file cannot be written.
+/// an annotation is invalid, request fields share a proto or JSON spelling,
+/// or a query-reachable message has a JSON field name containing `.` (see
+/// [`ServiceDefinition`]). Invalid service names, duplicate Rust trait paths,
+/// package stems differing only in ASCII case, and the reserved package stem
+/// `transcoder` (ASCII case-insensitive) fail before writing. Only failures
+/// writing generated files set [`DescriptorError::is_io`].
 #[cfg(any(test, feature = "build"))]
 pub fn compile_fds(descriptor_set: impl AsRef<[u8]>, out_dir: impl AsRef<Path>) -> Result<(), DescriptorError> {
     let mut generator = Generator::new();
     generator.add_all(ServiceDefinition::from_fds(descriptor_set.as_ref(), &DescriptorOptions::new())?);
-    generator.write(out_dir.as_ref()).map_err(DescriptorError::io)?;
-    Ok(())
+    let files = generator.render_files().map_err(DescriptorError::generation)?;
+    write_files(files, out_dir.as_ref(), &mut |path, bytes| std::fs::write(path, bytes)).map_err(DescriptorError::io)
 }
 
 #[cfg(all(test, not(miri)))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn case_only_module_collisions_fail_before_any_write() {
+        let mut books = ServiceDefinition::new("Books", None);
+        books.set_module_name("Catalog");
+        let mut shelves = ServiceDefinition::new("Shelves", None);
+        shelves.set_module_name("catalog");
+        let error = Generator::new()
+            .add_all([books, shelves])
+            .write_with("unused", &mut |_, _| panic!("unexpected write"))
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(error.to_string(), "module stems `Catalog` and `catalog` differ only in ASCII case");
+    }
+
+    #[test]
+    fn invalid_names_fail_before_writing() {
+        use crate::build::service_definition::InvalidServiceName;
+
+        for (name, module) in [("Bad Name", "safe"), ("Good", "Transcoder")] {
+            let mut service = ServiceDefinition::new(name, None);
+            service.set_module_name(module);
+            let error = Generator::new()
+                .add(service)
+                .write_with("unused", &mut |_, _| panic!("unexpected write"))
+                .unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            if name == "Bad Name" {
+                assert_eq!(error.get_ref().unwrap().downcast_ref::<InvalidServiceName>().unwrap().name, name);
+            }
+        }
+    }
 
     #[cfg(any(test, feature = "build-openapi"))]
     #[test]
@@ -407,32 +418,69 @@ mod tests {
         })
         .unwrap();
         let input = pool.get_message_by_name("Empty").unwrap();
-        let route = Route::new(
-            "Fetch".to_owned(),
-            routerama::HttpMethod::GET,
-            "/same".to_owned(),
-            RequestBody::None,
-            ResponseBody::Whole,
-        );
-        let mut openapi = Builder::default();
-        openapi.add_operation(&route, &input, &input, false);
-        openapi.add_operation(&route, &input, &input, false);
-        let mut service = ServiceDefinition::new("Fixture", None);
-        service.set_openapi(openapi);
+        let service = |name: &str, routes: &[(&str, &str)]| {
+            let mut openapi = Builder::for_service(name);
+            for &(rpc, path) in routes {
+                let route = Route::new(
+                    rpc.to_owned(),
+                    routerama::HttpMethod::GET,
+                    path.to_owned(),
+                    RequestBody::None,
+                    ResponseBody::Whole,
+                );
+                openapi.add_operation(&route, &input, &input, false, 0);
+            }
+            let mut definition = ServiceDefinition::new(name, None);
+            definition.set_module_name("fixture");
+            definition.set_openapi(openapi);
+            definition
+        };
         let mut generator = Generator::builder()
             .emit_openapi_spec(Some(OpenApiInfo::new("fixture", "v1")))
             .build();
-        generator.add(service);
-        let mut writes = 0;
-        let error = generator
-            .write_with("unused", &mut |_, _| {
-                writes += 1;
+        generator.add(ServiceDefinition::new("Manual", None));
+        let mut first_only = generator.clone();
+        generator.add(service("Fixture", &[("Fetch", "/pets/{id}")]));
+        let (_, outputs) = generator.generate().unwrap();
+        let mut spec = None;
+        generator
+            .write_with("unused", &mut |path, bytes| {
+                if path.ends_with("fixture.openapi.json") {
+                    spec = Some(bytes.to_vec());
+                }
                 Ok(())
             })
-            .unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(error.to_string().contains("get /same"), "{error}");
-        assert_eq!(writes, 0);
+            .unwrap();
+        assert_eq!(spec.unwrap(), outputs[1].openapi_spec().unwrap().as_bytes());
+        let assert_conflict = |generator: &Generator, expected: &str| {
+            let error = generator
+                .write_with("unused", &mut |_, _| panic!("conflict must precede writes"))
+                .unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(error.to_string(), format!("conflicting OpenAPI operation {expected}"));
+        };
+
+        // Only merging the two services reveals the equivalent GET templates.
+        assert_conflict(
+            generator.clone().add(service("Second", &[("Fetch", "/pets/{name}")])),
+            "get /pets/{id}: Fixture.Fetch (/pets/{id}) and Second.Fetch (/pets/{name})",
+        );
+
+        // Exact duplicates in the second model fail during merge; in the first alone, during rendering.
+        let duplicates = [("Fetch", "/same"), ("Lookup", "/same")];
+        assert_conflict(
+            generator.add(service("Second", &duplicates)),
+            "get /same: Second.Fetch (/same) and Second.Lookup (/same)",
+        );
+        assert_conflict(
+            first_only.add(service("Fixture", &duplicates)),
+            "get /same: Fixture.Fetch (/same) and Fixture.Lookup (/same)",
+        );
+        // A conflict already present in the destination must also fail before merging another service.
+        assert_conflict(
+            first_only.add(service("Second", &[("List", "/other")])),
+            "get /same: Fixture.Fetch (/same) and Fixture.Lookup (/same)",
+        );
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
@@ -466,20 +514,6 @@ mod tests {
         let info = some.openapi_info().expect("openapi info stored");
         assert_eq!(info.title(), "Title");
         assert_eq!(info.version(), "v3");
-    }
-
-    #[cfg(any(test, feature = "build-openapi"))]
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
-    #[test]
-    fn merge_openapi_docs_unions_sections_and_tolerates_missing_ones() {
-        let a = r#"{"openapi":"3.1.0","paths":{"/a":{}},"components":{"schemas":{"A":{}}}}"#.to_owned();
-        let b = r#"{"openapi":"3.1.0","paths":{"/b":{}},"components":{"schemas":{"B":{}}}}"#.to_owned();
-        let bare = r#"{"openapi":"3.1.0"}"#.to_owned();
-
-        let merged = merge_openapi_docs(&[a, b, bare]).unwrap();
-
-        assert!(merged.contains("/a") && merged.contains("/b"), "{merged}");
-        assert!(merged.contains("\"A\"") && merged.contains("\"B\""), "{merged}");
     }
 
     #[test]
@@ -526,46 +560,81 @@ mod tests {
         }
     }
 
-    #[cfg(any(test, feature = "build-openapi"))]
     #[test]
-    fn merge_openapi_docs_preserves_single_service_document() {
-        let document = "{\n  \"openapi\": \"3.1.0\",\n  \"info\": {\"title\": \"Library\"}\n}".to_owned();
-        assert_eq!(merge_openapi_docs(std::slice::from_ref(&document)).unwrap(), document);
-    }
+    fn merged_openapi_uses_one_template_and_unique_ids_across_services_and_bindings() {
+        use std::collections::BTreeSet;
 
-    #[cfg(any(test, feature = "build-openapi"))]
-    #[test]
-    fn merge_openapi_docs_merges_verbs_but_rejects_duplicate_operations() {
-        let get = r#"{"paths":{"/x":{"get":{"operationId":"A"}}}}"#.to_owned();
-        let post = r#"{"paths":{"/x":{"post":{"operationId":"B"}}}}"#.to_owned();
-        let merged: serde_json::Value = serde_json::from_str(&merge_openapi_docs(&[get.clone(), post]).unwrap()).unwrap();
-        assert_eq!(merged["paths"]["/x"]["get"]["operationId"], "A");
-        assert_eq!(merged["paths"]["/x"]["post"]["operationId"], "B");
-        let error = merge_openapi_docs(&[get.clone(), get]).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(error.to_string().contains("get /x"));
-    }
+        use prost_types::{DescriptorProto, FileDescriptorProto, FileDescriptorSet};
+        use routerama::HttpMethod;
+        use serde_json::Value;
 
-    #[cfg(any(test, feature = "build-openapi"))]
-    #[test]
-    fn conflicting_openapi_documents_are_rejected_before_any_write() {
-        let spec = r#"{"paths":{"/x":{"get":{"operationId":"A"}}}}"#.to_owned();
-        let outputs = ["A", "B"]
-            .into_iter()
-            .map(|name| {
-                GeneratedOutput::new("shared".to_owned(), name.to_owned(), TokenStream::new(), None).with_openapi_spec(Some(spec.clone()))
-            })
-            .collect();
-        let mut writes = 0;
+        use crate::build::openapi::Builder;
+        use crate::build::route::Route;
+        use crate::build::{RequestBody, ResponseBody};
 
-        let error = write_generated(Path::new("target"), &TokenStream::new(), outputs, &mut |_, _| {
-            writes += 1;
-            Ok(())
+        let pool = prost_reflect::DescriptorPool::from_file_descriptor_set(FileDescriptorSet {
+            file: vec![FileDescriptorProto {
+                name: Some("shared.proto".to_owned()),
+                message_type: vec![DescriptorProto {
+                    name: Some("Reply".to_owned()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
         })
-        .unwrap_err();
-
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert_eq!(writes, 0);
+        .unwrap();
+        let message = pool.get_message_by_name("Reply").unwrap();
+        let mut generator = Generator::builder().emit_openapi_spec(Some(OpenApiInfo::new("Pets", "v1"))).build();
+        for (service_name, method, path, alias) in [
+            ("First", HttpMethod::GET, "/pets/{id}", "/first"),
+            ("Second", HttpMethod::DELETE, "/pets/{name}", "/second"),
+        ] {
+            let mut builder = Builder::for_service(service_name);
+            for (index, binding) in [path, alias].into_iter().enumerate() {
+                let route = Route::new(
+                    "Lookup".to_owned(),
+                    method.clone(),
+                    binding.to_owned(),
+                    RequestBody::None,
+                    ResponseBody::Whole,
+                );
+                builder.add_operation(&route, &message, &message, false, index);
+            }
+            let mut service = ServiceDefinition::new(service_name, None);
+            service.set_module_name("shared");
+            service.set_openapi(builder);
+            generator.add(service);
+        }
+        let render = || {
+            let mut document = Value::Null;
+            generator
+                .write_with("unused", &mut |path, bytes| {
+                    if path.ends_with("shared.openapi.json") {
+                        document = serde_json::from_slice(bytes).unwrap();
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            document
+        };
+        let document = render();
+        assert_eq!(document, render());
+        let paths = document["paths"].as_object().unwrap();
+        assert_eq!(paths.len(), 3);
+        for method in ["get", "delete"] {
+            assert_eq!(paths["/pets/{id}"][method]["parameters"][0]["name"], "id");
+        }
+        let ids: Vec<_> = paths
+            .values()
+            .flat_map(|item| item.as_object().unwrap().values())
+            .map(|op| op["operationId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(paths["/pets/{id}"]["get"]["operationId"], "First.Lookup");
+        assert_eq!(paths["/pets/{id}"]["delete"]["operationId"], "Second.Lookup");
+        assert_eq!(paths["/first"]["get"]["operationId"], "First.Lookup.2");
+        assert_eq!(paths["/second"]["delete"]["operationId"], "Second.Lookup.2");
+        assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
     }
 
     #[test]
@@ -604,49 +673,5 @@ mod tests {
                 if implementation.items.iter().any(|item| matches!(item, syn::ImplItem::Fn(method)
                     if method.sig.ident.to_string().contains("convert_status"))))));
         }
-    }
-
-    #[cfg(any(test, feature = "build-openapi"))]
-    #[test]
-    fn merge_openapi_docs_rejects_invalid_path_items_and_conflicting_schemas() {
-        let path = r#"{"paths":{"/x":{"get":{}}}}"#.to_owned();
-        let invalid_path = r#"{"paths":{"/x":null}}"#.to_owned();
-        let error = merge_openapi_docs(&[invalid_path, path]).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        assert!(error.to_string().contains("/x"));
-
-        let first = r#"{"components":{"schemas":{"R":{"type":"string"}}}}"#.to_owned();
-        let second = r#"{"components":{"schemas":{"R":{"type":"integer"}}}}"#.to_owned();
-        let error = merge_openapi_docs(&[first, second]).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(error.to_string().contains('R'));
-    }
-
-    #[cfg(any(test, feature = "build-openapi"))]
-    #[test]
-    fn merge_openapi_docs_retains_explicit_omissions_from_every_service() {
-        let first = r#"{"paths":{"/x":{"get":{}}},"x-rest-over-grpc-omitted-operations":[{"path":"/a/{p=**}"}]}"#.to_owned();
-        let second = r#"{"paths":{"/y":{"get":{}}},"x-rest-over-grpc-omitted-operations":[{"path":"/b/{p=**}"}]}"#.to_owned();
-        let merged: serde_json::Value = serde_json::from_str(&merge_openapi_docs(&[first, second]).unwrap()).unwrap();
-        assert!(merged["paths"].get("/x").is_some());
-        assert!(merged["paths"].get("/y").is_some());
-        let omissions = merged["x-rest-over-grpc-omitted-operations"].as_array().unwrap();
-        assert_eq!(omissions.len(), 2);
-        assert_eq!(omissions[0]["path"], "/a/{p=**}");
-        assert_eq!(omissions[1]["path"], "/b/{p=**}");
-    }
-
-    #[cfg(any(test, feature = "build-openapi"))]
-    #[test]
-    fn merge_openapi_docs_adds_omissions_absent_from_the_first_service() {
-        let first = r#"{"paths":{"/x":{"get":{}}}}"#.to_owned();
-        let second = r#"{"paths":{},"x-rest-over-grpc-omitted-operations":[{"path":"/b/{p=**}"}]}"#.to_owned();
-
-        let merged: serde_json::Value = serde_json::from_str(&merge_openapi_docs(&[first, second]).unwrap()).unwrap();
-
-        assert!(merged["paths"].get("/x").is_some());
-        let omissions = merged["x-rest-over-grpc-omitted-operations"].as_array().unwrap();
-        assert_eq!(omissions.len(), 1);
-        assert_eq!(omissions[0]["path"], "/b/{p=**}");
     }
 }
