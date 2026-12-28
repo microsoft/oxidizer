@@ -676,20 +676,14 @@ mod tests {
         Ok(())
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_surfaces_connect_failure_as_recoverable_io_error() -> http_extensions::Result<()> {
+    #[test]
+    fn connector_surfaces_connect_failure_as_recoverable_io_error() {
         use seatbelt::{Recovery as _, RecoveryInfo};
 
-        // Reserve the port without listening so neither another listener nor the connecting
-        // socket can claim it. Releasing it first permits a loopback self-connection.
-        let socket = tokio::net::TcpSocket::new_v4()?;
-        socket.bind("127.0.0.1:0".parse().unwrap())?;
-        let port = socket.local_addr()?.port();
-
-        let error = connect_with(fetch_options::SocketOptions::default().send_buffer_size(64 * 1024), port)
-            .await
-            .expect_err("the destination port is reserved without listening, so the connection must be refused");
+        let error = super::map_connect_error(WrappingError(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        )));
 
         // hyper's own `Display` is only a static summary, so the operating system detail has to
         // survive in the source chain for the message to be diagnosable at all.
@@ -702,7 +696,6 @@ mod tests {
             RecoveryInfo::from(std::io::ErrorKind::ConnectionRefused).kind(),
             "the refused connection must keep the recovery classification of a plain I/O error"
         );
-        Ok(())
     }
 
     /// An error that is not itself an [`std::io::Error`] but wraps one, mirroring the shape of

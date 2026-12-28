@@ -528,6 +528,8 @@ fn runtime_identity_is_shared_only_by_clones() {
 #[cfg_attr(miri, ignore = "Debug snapshots run natively and under cargo careful")]
 fn driver_host_debug_snapshot() {
     let host = host(&test_runtime());
+    let state = Arc::new(State::default());
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(state)).unwrap();
     insta::with_settings!({filters => [
         (r"alloc::rcs::rc::Rc", "alloc::rc::Rc"),
         (r"0x[0-9a-fA-F]+", "[address]"),
@@ -1075,10 +1077,6 @@ fn interrupt_waker_tracks_primary_and_is_safe_after_drop() {
     let state = Arc::new(State::default());
     let interrupt = host.waker();
     let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
-    let debug = format!("{host:?}");
-    assert!(debug.starts_with("DriverHost { runtime: "));
-    assert!(debug.contains(", thread: "));
-
     interrupt.wake_by_ref();
     assert_eq!(state.interrupts.load(Ordering::SeqCst), 1);
 
