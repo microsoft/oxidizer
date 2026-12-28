@@ -60,6 +60,8 @@ impl Scheduler {
     ///
     /// The factory runs on that worker, so the returned future can be non-[`Send`].
     /// On that worker, Arty can call the factory before `spawn` returns.
+    /// Nested `spawn` calls inside a factory can therefore run on the same stack,
+    /// so avoid deep synchronous spawn chains inside factories.
     /// From another thread, Arty queues the factory for the worker.
     /// Arty does not relocate captured values or the result.
     /// Use [`spawn_blocking`](Self::spawn_blocking) for blocking calls.

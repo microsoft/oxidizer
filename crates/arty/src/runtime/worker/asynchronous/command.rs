@@ -55,7 +55,7 @@ impl CommandReceiver {
         &self.system
     }
 
-    /// Receives factories after system commands. Shutdown drops queued factories without calling them.
+    /// Receives factories after system commands. Once the worker observes shutdown, it drops queued factories without calling them.
     pub(crate) fn spawn_receiver(&self) -> &channel::Receiver<RemoteFutureFactory> {
         &self.spawn
     }
