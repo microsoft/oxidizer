@@ -14,10 +14,12 @@ use bytes::Bytes;
 use http_extensions::{HttpBody, HttpBodyBuilder, HttpError, HttpRequest, HttpRequestBuilder};
 use hyper::rt::{Read, ReadBufCursor, Write};
 use hyper_util::client::legacy::connect::{Connected, Connection};
+use hyper_util::rt::TokioIo;
 use observed::Text;
 use seatbelt::RecoveryInfo;
 use templated_uri::BaseUri;
 use tick::Clock;
+use tokio::io::DuplexStream;
 
 use crate::error_labels::LABEL_CONNECT;
 use crate::telemetry::ClientAttributes;
@@ -62,6 +64,46 @@ impl Write for PanickingStream {
 impl Connection for PanickingStream {
     fn connected(&self) -> Connected {
         panic!("connected");
+    }
+}
+
+/// One end of an in-memory [`tokio::io::duplex`] pipe usable as a hyper client stream.
+///
+/// `TokioIo<DuplexStream>` lacks the [`Connection`] implementation that connectors need.
+#[derive(Debug)]
+pub struct DuplexIo(TokioIo<DuplexStream>);
+
+impl DuplexIo {
+    /// Wraps the client half of a duplex pipe.
+    #[must_use]
+    pub fn new(stream: DuplexStream) -> Self {
+        Self(TokioIo::new(stream))
+    }
+}
+
+impl Read for DuplexIo {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: ReadBufCursor<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl Write for DuplexIo {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+impl Connection for DuplexIo {
+    fn connected(&self) -> Connected {
+        Connected::new()
     }
 }
 
