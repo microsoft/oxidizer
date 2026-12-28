@@ -93,6 +93,10 @@ fn display_output(output: &Output) -> String {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    careful,
+    ignore = "spawns cargo check subprocesses for macro compile-pass contracts; covered natively"
+)]
 fn compile_pass_contracts() {
     let fixture = compile_fixture();
     for name in PASS_CASES {
@@ -103,6 +107,10 @@ fn compile_pass_contracts() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    careful,
+    ignore = "spawns cargo check subprocesses for macro compile-fail contracts; covered natively"
+)]
 fn compile_fail_contracts() {
     let fixture = compile_fixture();
     for (name, expected) in FAIL_CASES {

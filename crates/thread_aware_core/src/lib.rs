@@ -76,11 +76,12 @@
 //! # Runtime authors: driving relocation
 //!
 //! Runtime authors create [`Thread`] values for their workers. After a runtime moves a value, the
-//! destination thread calls [`relocate`](ThreadAware::relocate).
+//! destination thread calls [`relocate`](ThreadAware::relocate) on itself.
 //!
-//! `destination` describes the thread that runs the callback. It does not request work on another
-//! thread. This order lets the callback release or create state with the destination thread's
-//! memory locality.
+//! The caller must always provide a `destination` [`Thread`] describing the current thread and
+//! must not reuse the same [`Thread`] metadata on multiple threads. This order lets the callback
+//! release, create, or initialize state with the destination thread's memory locality and
+//! thread-local resources.
 //!
 //! # Performance, not correctness
 //!

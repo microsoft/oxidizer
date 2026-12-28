@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use alloc::string::String;
+use core::error::Error;
 use core::fmt;
 
 use http_path_template::ParseError;
@@ -29,7 +30,7 @@ pub(crate) enum BuildErrorEntry {
 }
 
 impl BuildErrorEntry {
-    pub(crate) fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    pub(crate) fn source(&self) -> Option<&(dyn Error + Send + Sync + 'static)> {
         match self {
             Self::InvalidTemplate { source, .. } => Some(source),
             Self::MissingRoute { .. } | Self::CaptureMismatch { .. } | Self::Conflict { .. } => None,

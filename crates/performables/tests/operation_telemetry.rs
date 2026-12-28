@@ -4,6 +4,7 @@
 //! Exact event counts for uncontended, contended, and terminal operations.
 
 #![cfg(feature = "seismograph")]
+#![cfg(not(miri))] // pure safe telemetry snapshot event-count tests are covered natively and under cargo careful; performables::lib covers all unsafe primitives under Miri.
 
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};

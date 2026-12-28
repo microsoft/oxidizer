@@ -115,16 +115,17 @@ fn attribute_diagnostics() {
             r#"#[serde(other = "x")]"#,
             "unsupported serde container attribute for `DeserializeIn`",
         ),
+        (r#"#[serde(content = "data")]"#, "serde `content` requires `tag`"),
+        (
+            r#"#[serde(tag = "kind", untagged)]"#,
+            "serde `untagged` cannot be combined with `tag` or `content`",
+        ),
+        (r#"#[serde(tag = "one", tag = "two")]"#, "duplicate serde `tag`"),
+        (r#"#[serde(content = "one", content = "two")]"#, "duplicate serde `content`"),
+        (r"#[serde(untagged, untagged)]", "duplicate serde `untagged`"),
     ];
     for (source, message) in container_cases {
         assert_eq!(parse_container(&attributes(source)).err().unwrap().to_string(), message, "{source}");
-    }
-    for source in [r#"#[serde(tag = "kind")]"#, r#"#[serde(content = "data")]"#, "#[serde(untagged)]"] {
-        assert_eq!(
-            parse_container(&attributes(source)).err().unwrap().to_string(),
-            "tagged and untagged serde enums cannot replay buffered Value payloads because `&Value<A>` ties the Deserializer lifetime to its temporary borrow",
-            "{source}",
-        );
     }
     let modes = [
         "#[multitude(via_serde)]",

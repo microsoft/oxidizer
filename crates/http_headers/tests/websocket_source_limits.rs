@@ -137,15 +137,15 @@ fn websocket_fallback_errors_preserve_kind_and_physical_line_index() {
     let protocol_token = Err(DecodeError::new(&FieldName::SecWebSocketProtocol, DecodeErrorKind::InvalidToken));
     let protocol_quote = Err(DecodeError::new(&FieldName::SecWebSocketProtocol, DecodeErrorKind::UnterminatedQuote).at_value(1));
     check::<SecWebSocketProtocol>(&[b"/", b"\"chat"], protocol_token, protocol_token);
-    check::<SecWebSocketProtocol>(&[b"chat", b"\"chat"], protocol_quote, protocol_token);
-    check::<SecWebSocketProtocol>(&[b"chat", b"\"chat", b"chat\""], protocol_quote, protocol_token);
+    check::<SecWebSocketProtocol>(&[b"chat", b"\"chat"], protocol_quote, protocol_quote);
+    check::<SecWebSocketProtocol>(&[b"chat", b"\"chat", b"chat\""], protocol_quote, protocol_quote);
 
     let extension_token = Err(DecodeError::new(&FieldName::SecWebSocketExtensions, DecodeErrorKind::InvalidToken));
     let extension_quote = Err(DecodeError::new(&FieldName::SecWebSocketExtensions, DecodeErrorKind::UnterminatedQuote).at_value(1));
     check::<SecWebSocketExtensions>(&[b"/", b"x;p=\"a"], extension_token, extension_token);
     check::<SecWebSocketExtensions>(&[b"x", b"x;p=\"a"], extension_quote, extension_quote);
     check::<SecWebSocketExtensions>(&[b"x;p=\"ab\"", b"x;p=\"a"], extension_quote, extension_quote);
-    check::<SecWebSocketExtensions>(&[b"x", b"\"x"], extension_quote, extension_token);
+    check::<SecWebSocketExtensions>(&[b"x", b"\"x"], extension_quote, extension_quote);
 }
 
 #[cfg(feature = "http")]

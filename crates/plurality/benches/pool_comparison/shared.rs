@@ -17,8 +17,6 @@
 
 use std::hint::black_box;
 
-use plurality::Pool;
-
 /// Slots each pool is pre-warmed with, so a measured body only ever reuses a
 /// slot and never grows the pool.
 pub(crate) const CAP: usize = 1024;
@@ -39,29 +37,6 @@ impl Obj {
             b: [i, i ^ 0xFF, i.wrapping_mul(0x9E37_79B9)],
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// plurality
-// ---------------------------------------------------------------------------
-
-pub(crate) fn setup_plurality(n: usize) -> Pool<Obj> {
-    let pool = Pool::<Obj>::builder().chunk_size(CAP as u32).build();
-    let warm: Vec<_> = (0..n).map(|i| pool.alloc_box(Obj::new(i as u64))).collect();
-    drop(warm);
-    pool
-}
-
-#[inline]
-pub(crate) fn plurality_box(pool: &Pool<Obj>, i: u64) {
-    let handle = pool.alloc_box(black_box(Obj::new(i)));
-    drop(black_box(handle));
-}
-
-#[inline]
-pub(crate) fn plurality_alloc(pool: &Pool<Obj>, i: u64) {
-    let handle = pool.alloc(black_box(Obj::new(i)));
-    drop(black_box(handle));
 }
 
 // ---------------------------------------------------------------------------

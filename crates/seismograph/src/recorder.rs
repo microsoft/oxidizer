@@ -1978,6 +1978,7 @@ const UNIX_STACK_SKIP: usize = 4;
 
 #[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
 fn capture_platform_stack(frames: &mut [u64]) -> usize {
+    // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "backtrace writes every address within its returned count; no path reads the unreported suffix.")]
     let mut addresses = [0usize; MAX_STACK_FRAMES + UNIX_STACK_SKIP];
     let capacity = i32::try_from(addresses.len()).expect("the fixed frame buffer fits in i32");
     // SAFETY: addresses contains capacity writable pointer-sized elements.

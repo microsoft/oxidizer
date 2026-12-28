@@ -10,7 +10,7 @@ use alloc::boxed::Box as StdBox;
 
 use allocator_api2::alloc::Allocator;
 
-use super::Vec;
+use crate::vec::Vec;
 use crate::{Arena, FromIn};
 
 impl<'a, 'b, T: Clone, A: Allocator + Clone> FromIn<'a, &'b [T], A> for Vec<'a, T, A> {
@@ -50,9 +50,10 @@ impl<'a, T, A: Allocator + Clone> FromIn<'a, StdBox<[T]>, A> for Vec<'a, T, A> {
 }
 
 impl<'a, 'b, T: Clone, A: Allocator + Clone> FromIn<'a, Cow<'b, [T]>, A> for Vec<'a, T, A> {
-    /// Build a fresh arena vector from a clone-on-write slice — cloning a
-    /// borrowed slice or moving an owned one. Mirrors `std`'s
-    /// `From<Cow<[T]>> for Vec<T>`.
+    /// Build a fresh arena vector from a clone-on-write slice.
+    ///
+    /// A borrowed slice is cloned; elements from an owned slice are moved.
+    /// This mirrors `std`'s `From<Cow<[T]>> for Vec<T>`.
     #[inline]
     fn from_in(value: Cow<'b, [T]>, arena: &'a Arena<A>) -> Self {
         match value {

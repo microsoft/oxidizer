@@ -175,6 +175,7 @@ impl StackProvenance {
                 incomplete = true;
             }
         }
+        // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "This helper visits only interned nonempty stacks. If no path is found, at least one unresolved frame already marked the stack incomplete.")]
         incomplete |= paths.is_empty();
         Self {
             paths: paths.into_boxed_slice(),

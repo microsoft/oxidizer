@@ -3,8 +3,8 @@
 
 [package]
 name = "enactor"
-description = "Typed actors with prioritized lifecycle control for the Arty thread-per-core runtime."
-version = "0.2.0"
+description = "Actors for the Arty thread-per-core runtime."
+version = "0.4.1"
 readme = "README.md"
 keywords = ["oxidizer", "actor", "async", "arty", "thread-per-core"]
 categories = ["asynchronous", "concurrency"]
@@ -14,7 +14,19 @@ rust-version = { workspace = true }
 authors = { workspace = true }
 license = { workspace = true }
 homepage = { workspace = true }
-include = { workspace = true }
+# The integration tests need path-only development dependencies that Cargo
+# removes at publication. Bolero stores each corpus next to its fuzz target.
+# Keep the implementation guide in the package. The crate docs link to
+# the design notes and comparison on GitHub.
+include = [
+    "/src/**",
+    "!/src/**/__fuzz__/**",
+    "/build.rs",
+    "/docs/implementation.md",
+    "/Cargo.toml",
+    "/README.md",
+    "/LICENSE*",
+]
 repository = "https://github.com/microsoft/oxidizer/tree/main/crates/enactor"
 autotests = false
 
@@ -44,13 +56,14 @@ tick = { workspace = true }
 [dev-dependencies]
 arty = { path = "../arty", features = ["rt", "macros", "test-util"] }
 benchmarking = { path = "../benchmarking" }
+bolero = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
-flume = { workspace = true, features = ["async"] }
 futures = { workspace = true, features = ["std", "executor", "async-await"] }
+static_assertions = { workspace = true }
 tick = { path = "../tick", features = ["test-util"] }
 
 [[test]]
-name = "integration"
+name = "enactor_integration"
 path = "tests/main.rs"
 
 [[bench]]
@@ -68,9 +81,6 @@ name = "enactor_worker_pool"
 
 [[example]]
 name = "enactor_supervisor"
-
-[[example]]
-name = "enactor_handshake"
 
 # >>> anvil-managed: anvil-lints
 [lints]

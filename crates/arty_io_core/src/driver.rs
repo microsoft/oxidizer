@@ -56,8 +56,7 @@ pub trait Driver: 'static {
     /// The runtime calls this method synchronously after it stops calling `execute_cycle` on the
     /// async worker. The driver can cancel or disrupt in-flight operations instead of waiting for
     /// them. Remaining cleanup must make progress by itself or on the driver's own threads. It
-    /// must not require another driver on that async worker. The driver uses a finite time limit
-    /// and returns an error instead of waiting indefinitely.
+    /// must not require another driver on that async worker.
     ///
     /// The runtime attempts to shut down the remaining drivers after an error. It can shut down
     /// secondaries before the primary.
@@ -69,7 +68,7 @@ pub trait Driver: 'static {
     ///
     /// # Errors
     ///
-    /// Returns an error if operations do not finish and the driver cannot complete shutdown.
+    /// Returns an error if the driver cannot complete shutdown.
     fn shutdown(self) -> Result<(), DriverError>
     where
         Self: Sized;

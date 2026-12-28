@@ -4,6 +4,8 @@
 //! Public monitor behavior using instance-scoped in-memory I/O.
 
 #![cfg(feature = "monitor")]
+#![cfg(not(miri))]
+// pure safe mocked monitor I/O integration is covered natively and under cargo careful; seismograph::lib and seismograph_protocol::lib cover Miri.
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
 
@@ -31,6 +33,17 @@ fn startup_propagates_mock_directory_failure_before_spawning() {
     let io_error = std::error::Error::source(source).unwrap().downcast_ref::<io::Error>().unwrap();
     assert_eq!(io_error.kind(), io::ErrorKind::PermissionDenied);
     assert!(!control.operations().contains(&IoOperation::Bind));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_mocked_monitor_never_retries_in_the_host_temporary_directory() {
+    let (io, control) = MonitorIo::new_mocked();
+    control.fail_next(IoOperation::Bind, io::Error::from_raw_os_error(libc::EROFS));
+    let error = Monitor::builder().io(io).start().unwrap_err();
+    let cause = std::error::Error::source(&error).unwrap().downcast_ref::<io::Error>().unwrap();
+    assert_eq!(cause.raw_os_error(), Some(libc::EROFS));
+    assert_eq!(control.operations().iter().filter(|op| **op == IoOperation::Bind).count(), 1);
 }
 
 #[test]

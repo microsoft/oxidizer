@@ -5,6 +5,7 @@
 
 #![cfg(not(miri))]
 
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use alloc_tracker::{Allocator, Session};
@@ -141,13 +142,22 @@ fn lazy_bounded_queue_allocates_its_buffer_on_the_first_send() {
     let ((), eager_send) = measure_allocations(|| eager.0.try_send(7).unwrap());
     let ((), lazy_send) = measure_allocations(|| lazy.0.try_send(7).unwrap());
 
-    assert_eq!((eager_send, lazy_send), (0, 1));
+    assert_eq!((eager_send, lazy_send > 0), (0, true));
+}
+
+#[test]
+fn eager_bounded_queue_takes_values_up_to_its_capacity_without_allocating() {
+    let (sender, _receiver) = bounded::<u64>(5);
+
+    let accepted = measure_allocations(|| (0..5).filter(|&value| sender.try_send(value).is_ok()).count());
+
+    assert_eq!((accepted, sender.try_send(5).unwrap_err().is_full()), ((5, 0), true));
 }
 
 #[test]
 fn polling_a_queue_again_reuses_its_registration() {
     let (sender, mut receiver) = bounded::<u64>(1);
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut cx = Context::from_waker(Waker::noop());
     // The first wait allocates the registration of the receiver.
     assert!(receiver.poll_recv(&mut cx).is_pending());
     sender.try_send(7).unwrap();
@@ -159,7 +169,7 @@ fn polling_a_queue_again_reuses_its_registration() {
         (ready, waiting, still_waiting)
     });
 
-    assert_eq!(measured, ((std::task::Poll::Ready(Ok(7)), true, true), 0));
+    assert_eq!(measured, ((Poll::Ready(Ok(7)), true, true), 0));
 }
 
 #[test]

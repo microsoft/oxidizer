@@ -3,6 +3,7 @@
 
 //! Public runtime hierarchy and strict lifecycle contracts.
 
+#![cfg(not(miri))] // pure safe offline runtime-hierarchy analysis is covered natively and under cargo careful; other seismograph_model tests cover Miri.
 #![expect(clippy::too_many_arguments, reason = "test events expose the fixed runtime payload")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
@@ -288,6 +289,25 @@ fn first_location_wins_and_blocking_terminal_events_set_kind_and_state() {
             },
         );
     assert_eq!((outcomes.completed, outcomes.cancelled, outcomes.panicked), (1, 1, 1));
+}
+
+#[test]
+fn a_retained_poll_finish_identifies_an_async_task_without_earlier_events() {
+    let model = Model::from_snapshot(snapshot(vec![runtime_event(
+        1,
+        2,
+        20,
+        1,
+        EventKind::TaskPollFinished,
+        Some(1),
+        7,
+        17,
+        10,
+        0,
+    )]))
+    .unwrap();
+
+    assert_eq!(task(&model, 7).kind(), &TaskKind::Asynchronous);
 }
 
 #[test]

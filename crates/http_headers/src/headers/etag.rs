@@ -369,21 +369,20 @@ impl TryFrom<FieldValue> for ETagOwned {
 }
 
 fn construct(opaque: &[u8], weak: bool) -> Result<ETagOwned, DecodeError> {
-    if !opaque.iter().copied().all(valid_opaque_byte) {
+    if !opaque_is_valid(opaque) {
         return Err(super::invalid_syntax(&FieldName::Etag));
     }
     let prefix: &[u8] = if weak { b"W/\"" } else { b"\"" };
-    // #[gamma::skip(expr.decrement, tag = "equivalent", reason = "This prefix has one or three bytes, so decrement cannot underflow and only reduces the initial Vec capacity estimate")]
+    // #[gamma::skip(expr.decrement, tag = "equivalent", reason = "This prefix has one or three bytes, so decrement cannot underflow and only reduces the initial capacity estimate")]
     let prefix_len = prefix.len();
-    // #[gamma::skip(try.propagate_to_unwrap, expr.increment, tag = "equivalent", reason = "The prefix has one or three bytes and opaque is isize::MAX-bounded, so this sum and its one-byte increases fit usize; only initial Vec capacity observes the result")]
+    // #[gamma::skip(try.propagate_to_unwrap, expr.increment, tag = "equivalent", reason = "The prefix has one or three bytes and opaque is isize::MAX-bounded, so this sum and its one-byte increases fit usize; only initial capacity observes the result")]
     let total_len = etag_wire_len(prefix_len, opaque.len())?;
-    let mut wire = Vec::with_capacity(total_len);
-    wire.extend_from_slice(prefix);
-    wire.extend_from_slice(opaque);
+    let mut wire = super::shared::WireBuf::with_capacity(total_len);
+    wire.push_bytes(prefix);
+    wire.push_bytes(opaque);
     wire.push(b'"');
     Ok(ETagOwned {
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The opaque bytes passed etagc validation; the fixed prefix and closing quote introduce no forbidden field-value byte")]
-        value: super::value_from_bytes(&FieldName::Etag, wire)?,
+        value: wire.into_validated_field_value(false),
     })
 }
 

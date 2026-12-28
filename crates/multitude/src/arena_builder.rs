@@ -1,17 +1,21 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use core::any::type_name;
 use core::fmt;
 use core::marker::PhantomData;
+use core::num::NonZeroUsize;
 
 use allocator_api2::alloc::{Allocator, Global};
 
-use crate::internal::chunk::max_bump_extent;
 use crate::internal::constants::{MAX_NORMAL_ALLOC, MIN_CHUNK_BYTES, SizeClass};
 use crate::{AllocError, Arena};
 
-/// Minimum value accepted for the `max_normal_alloc` knob.
-const MIN_MAX_NORMAL_ALLOC: usize = 4096;
+/// Minimum accepted cutover between normal and oversized chunks.
+///
+/// Builders use this common floor to apply the same allocation policy. Each
+/// builder still derives its independent upper limit from its chunk header.
+pub(crate) const MIN_MAX_NORMAL_ALLOC: usize = 4096;
 
 /// Fluent builder for [`Arena`].
 ///
@@ -22,7 +26,8 @@ const MIN_MAX_NORMAL_ALLOC: usize = 4096;
 ///
 /// ```
 /// let builder: multitude::ArenaBuilder = multitude::Arena::builder();
-/// assert!(format!("{builder:?}").contains("ArenaBuilder"));
+/// let arena = builder.build();
+/// assert_eq!(*arena.alloc(1_u8), 1);
 /// ```
 pub struct ArenaBuilder<A: Allocator + Clone = Global> {
     allocator: A,
@@ -69,8 +74,11 @@ impl<A: Allocator + Clone> ArenaBuilder<A> {
     /// # Example
     ///
     /// ```
-    /// let builder = multitude::Arena::builder().max_normal_alloc(8 * 1024);
-    /// assert!(format!("{builder:?}").contains("8192"));
+    /// let arena = multitude::Arena::builder()
+    ///     .max_normal_alloc(8 * 1024)
+    ///     .build();
+    /// let values = arena.alloc_slice_fill_with_box(9 * 1024, |_| 0_u8);
+    /// assert_eq!(values.len(), 9 * 1024);
     /// ```
     #[must_use]
     #[inline]
@@ -97,10 +105,11 @@ impl<A: Allocator + Clone> ArenaBuilder<A> {
         self
     }
 
-    /// Preallocate `bytes` bytes of total chunk allocation up front
-    /// (header + payload), warming the arena's chunk cache. `bytes` must be
-    /// `0` or at least 512. One capacity knob covers references and smart
-    /// pointers alike.
+    /// Sets the arena's preallocation target.
+    ///
+    /// The target counts total chunk bytes, including headers, and warms the
+    /// chunk cache during construction. It must be `0` or at least 512 bytes.
+    /// One capacity knob covers references and smart pointers alike.
     ///
     /// # Example
     ///
@@ -115,8 +124,7 @@ impl<A: Allocator + Clone> ArenaBuilder<A> {
         self
     }
 
-    /// Replace the backing allocator. Returns a builder over the new
-    /// allocator type with all other settings preserved.
+    /// Replaces the backing allocator without changing the other settings.
     ///
     /// # Example
     ///
@@ -137,34 +145,15 @@ impl<A: Allocator + Clone> ArenaBuilder<A> {
         }
     }
 
-    /// Validate this builder's configuration. Panics if any knob is
-    /// out of range.
+    /// Validates settings owned by the builder. The arena validates its
+    /// allocator-specific normal-allocation cutoff during construction.
     #[cold]
     fn validate(&self) {
-        let upper = max_bump_extent::<A>();
-        assert!(
-            (MIN_MAX_NORMAL_ALLOC..=upper).contains(&self.max_normal_alloc),
-            "max_normal_alloc must be in [{MIN_MAX_NORMAL_ALLOC}, {upper}], got {}",
-            self.max_normal_alloc,
-        );
         assert!(
             self.capacity == 0 || self.capacity >= MIN_CHUNK_BYTES,
             "with_capacity(bytes) must be either 0 or at least {MIN_CHUNK_BYTES}, got {}",
             self.capacity,
         );
-    }
-
-    /// Resolve a desired preallocation `capacity` (total chunk-allocation
-    /// bytes) into a `(target_class, chunk_count)` pair.
-    fn resolve_capacity(capacity: usize) -> Option<(SizeClass, usize)> {
-        // #[gamma::skip(cond.always_false, literal.int_increment, reason = "The builder validates capacity as zero or at least MIN_CHUNK_BYTES; resolving zero to Some with count zero still preallocates no chunks")]
-        if capacity == 0 {
-            return None;
-        }
-        let target_class = SizeClass::min_for_bytes(capacity).min(SizeClass::MAX);
-        let class_total = target_class.bytes();
-        let count = capacity.div_ceil(class_total);
-        Some((target_class, count))
     }
 
     /// Consume this builder and produce a configured [`Arena`].
@@ -207,10 +196,14 @@ impl<A: Allocator + Clone> ArenaBuilder<A> {
     /// # Example
     ///
     /// ```
-    /// let Ok(arena) = multitude::Arena::builder().try_build() else {
-    ///     panic!("arena construction failed");
-    /// };
-    /// assert_eq!(*arena.alloc(2), 2);
+    /// fn example() -> Result<(), multitude::AllocError> {
+    ///     let arena = multitude::Arena::builder()
+    ///         .with_capacity(4096)
+    ///         .try_build()?;
+    ///     assert_eq!(*arena.try_alloc(2)?, 2);
+    ///     Ok(())
+    /// }
+    /// example().unwrap();
     /// ```
     #[cold]
     pub fn try_build(self) -> Result<Arena<A>, AllocError>
@@ -218,16 +211,28 @@ impl<A: Allocator + Clone> ArenaBuilder<A> {
         A: 'static,
     {
         self.validate();
-        let capacity = Self::resolve_capacity(self.capacity);
+        let capacity = resolve_preallocation(self.capacity);
         // #[gamma::skip(try.propagate_to_unwrap, reason = "try_from_config only constructs provider and empty state and unconditionally returns Ok; preallocation errors below still propagate")]
         let arena = Arena::try_from_config(self.allocator, self.max_normal_alloc, self.byte_budget)?;
-        if let Some((class, n)) = capacity {
-            for _ in 0..n {
+        if let Some((class, count)) = capacity {
+            for _ in 0..count.get() {
                 arena.preallocate_one(class)?;
             }
         }
         Ok(arena)
     }
+}
+
+/// Resolves shared arena preallocation bytes into a class and positive count.
+pub(crate) fn resolve_preallocation(capacity: usize) -> Option<(SizeClass, NonZeroUsize)> {
+    if capacity == 0 {
+        return None;
+    }
+
+    let target_class = SizeClass::min_for_bytes(capacity).min(SizeClass::MAX);
+    let count = capacity.div_ceil(target_class.bytes());
+    let count = NonZeroUsize::new(count).expect("a nonzero capacity divided by a positive chunk class cannot yield zero");
+    Some((target_class, count))
 }
 
 #[expect(
@@ -236,7 +241,15 @@ impl<A: Allocator + Clone> ArenaBuilder<A> {
 )]
 impl<A: Allocator + Clone> fmt::Debug for ArenaBuilder<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ArenaBuilder")
+        let full_name = type_name::<Self>();
+        let name = full_name
+            .split('<')
+            .next()
+            .expect("type names are nonempty")
+            .rsplit("::")
+            .next()
+            .expect("type names contain a final identifier");
+        f.debug_struct(name)
             .field("max_normal_alloc", &self.max_normal_alloc)
             .field("byte_budget", &self.byte_budget)
             .field("capacity", &self.capacity)
@@ -246,7 +259,7 @@ impl<A: Allocator + Clone> fmt::Debug for ArenaBuilder<A> {
 
 #[cold]
 #[inline(never)]
-#[expect(clippy::panic, reason = "panicking constructor matches Arena's `panic_alloc` style")]
+#[expect(clippy::panic, reason = "panicking constructor matches Arena's allocation panic style")]
 fn panic_build() -> ! {
     panic!("multitude::ArenaBuilder::build: backing allocator failed");
 }

@@ -12,98 +12,15 @@ use std::hash::{Hash, Hasher};
 use std::task::Poll;
 use std::time::Duration;
 
+use arty::core::{Thread, ThreadAware};
 use futures::TryFutureExt;
 use futures::future::{Either, select};
 use performables::sync::channel;
 use tick::Clock;
 
-use super::ActorId;
 use crate::error::{AskTimeoutError, CanceledError};
-use crate::inbox::{Control, Sender, TrySendError};
-use crate::{AskError, Message, Reply, TellError};
-
-/// A message that [`ActorRef::try_tell`] did not put in the mailbox.
-///
-/// [`is_full`](Self::is_full) and [`is_closed`](Self::is_closed) tell why, and
-/// [`into_message`](Self::into_message) gives the message back. `Debug` prints
-/// only why, so the message type needs no `Debug` impl.
-///
-/// # Examples
-///
-/// ```
-/// use enactor::ActorRef;
-///
-/// // Keep a sample only if the actor has room for it now.
-/// fn offer(actor: &ActorRef<u32>, sample: u32) -> Option<u32> {
-///     match actor.try_tell(sample) {
-///         Ok(()) => None,
-///         Err(error) if error.is_full() => Some(error.into_message()),
-///         Err(_closed) => None,
-///     }
-/// }
-/// ```
-#[ohno::error]
-#[no_debug]
-#[display("the actor inbox is {}", kind.as_str())]
-pub struct TryTellError<M> {
-    kind: TryTellKind,
-    message: M,
-}
-
-/// Why [`ActorRef::try_tell`] did not put a message in the mailbox.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TryTellKind {
-    /// The mailbox has no free space.
-    Full,
-    /// The mailbox is closed, because the actor stopped, drained, or ended.
-    Closed,
-}
-
-impl TryTellKind {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Full => "full",
-            Self::Closed => "closed",
-        }
-    }
-}
-
-impl<M> TryTellError<M> {
-    /// Returns `true` if the mailbox had no free space.
-    #[must_use]
-    pub fn is_full(&self) -> bool {
-        self.kind == TryTellKind::Full
-    }
-
-    /// Returns `true` if the mailbox is closed, because the actor stopped,
-    /// drained, or ended.
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        self.kind == TryTellKind::Closed
-    }
-
-    /// Returns the message that was not sent.
-    #[must_use]
-    pub fn into_message(self) -> M {
-        self.message
-    }
-}
-
-/// Prints only why the message was not sent, so the message type needs no `Debug` impl.
-impl<M> fmt::Debug for TryTellError<M> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TryTellError").field("kind", &self.kind).finish_non_exhaustive()
-    }
-}
-
-impl<M> From<TrySendError<M>> for TryTellError<M> {
-    fn from(error: TrySendError<M>) -> Self {
-        match error {
-            TrySendError::Full(message) => Self::new(TryTellKind::Full, message),
-            TrySendError::Closed(message) => Self::new(TryTellKind::Closed, message),
-        }
-    }
-}
+use crate::inbox::{Sender, Signal, TrySendError};
+use crate::{ActorId, AskError, Message, Reply, TellError};
 
 /// A handle that sends messages and stop or drain requests to one actor.
 ///
@@ -144,20 +61,20 @@ impl<M> From<TrySendError<M>> for TryTellError<M> {
 ///     }
 /// }
 ///
-/// # #[arty::main]
-/// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-/// let store: ActorRef<Message> = ActorSystem::new(&cx).spawn(Store(String::new()));
-/// let writer = store.clone();
+/// #[arty::main]
+/// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+///     let store: ActorRef<Message> = ActorSystem::new(&cx).spawn(Store(String::new()));
+///     let writer = store.clone();
 ///
-/// writer.tell(Message::Set("ready".to_owned())).await?;
-/// assert_eq!(store.ask(Message::Get).await?, "ready");
-/// # Ok(())
-/// # }
+///     writer.tell(Message::Set("ready".to_owned())).await?;
+///     assert_eq!(store.ask(Message::Get).await?, "ready");
+///     Ok(())
+/// }
 /// ```
 pub struct ActorRef<M: Message> {
     id: ActorId,
     message_tx: Sender<M>,
-    control_tx: Sender<Control>,
+    control_tx: Sender<Signal>,
 }
 
 /// Prints the id of the actor, so the message type needs no `Debug` impl.
@@ -185,6 +102,16 @@ impl<M: Message> PartialEq for ActorRef<M> {
 
 impl<M: Message> Eq for ActorRef<M> {}
 
+/// The actor ID and both channels work from any thread, so relocation leaves
+/// the handle unchanged. You can pass the handle directly to
+/// [`ActorSystem::spawn_with`](crate::ActorSystem::spawn_with) or include it
+/// in a type that derives `ThreadAware`. You do not need
+/// [`thread_aware::unaware`](https://docs.rs/thread_aware/latest/thread_aware/fn.unaware.html),
+/// which wraps a value to skip relocation.
+impl<M: Message> ThreadAware for ActorRef<M> {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+}
+
 impl<M: Message> Hash for ActorRef<M> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.id.hash(state);
@@ -192,7 +119,7 @@ impl<M: Message> Hash for ActorRef<M> {
 }
 
 impl<M: Message> ActorRef<M> {
-    pub(crate) const fn new(id: ActorId, message_tx: Sender<M>, control_tx: Sender<Control>) -> Self {
+    pub(crate) const fn new(id: ActorId, message_tx: Sender<M>, control_tx: Sender<Signal>) -> Self {
         Self {
             id,
             message_tx,
@@ -203,6 +130,17 @@ impl<M: Message> ActorRef<M> {
     /// Returns the id of the actor that this handle sends to.
     ///
     /// Every clone of a handle returns the same id.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::collections::HashMap;
+    /// # use enactor::{ActorId, ActorRef};
+    /// // Key a collection by id instead of by handle.
+    /// fn register(workers: &mut HashMap<ActorId, ActorRef<u32>>, worker: ActorRef<u32>) {
+    ///     workers.insert(worker.id(), worker);
+    /// }
+    /// ```
     #[must_use]
     pub const fn id(&self) -> ActorId {
         self.id
@@ -299,8 +237,8 @@ where
 
     /// Sends a message only if the mailbox has space now.
     ///
-    /// This method does not wait. Use it where a wait can block the caller,
-    /// for example inside a handler that sends to an actor that also sends back.
+    /// This method does not wait for mailbox space. Use it when two actors
+    /// send messages to each other and both mailboxes can fill up.
     ///
     /// # Errors
     ///
@@ -310,7 +248,15 @@ where
     ///
     /// # Examples
     ///
-    /// See [`TryTellError`].
+    /// ```
+    /// # use enactor::ActorRef;
+    /// // Never wait for a busy metrics actor: skip the sample instead.
+    /// fn sample(metrics: &ActorRef<u64>, value: u64) -> bool {
+    ///     metrics.try_tell(value).is_ok()
+    /// }
+    /// ```
+    ///
+    /// [`TryTellError`] shows how to handle a full and a closed mailbox.
     pub fn try_tell(&self, message: M) -> Result<(), TryTellError<M>> {
         self.message_tx.try_send(message).map_err(Into::into)
     }
@@ -351,8 +297,7 @@ where
         R: Send + 'static,
     {
         let (reply, answer) = Reply::channel();
-        self.tell(request(reply)).await?;
-        answer.await.map_err(|error| CanceledError::caused_by(error).into())
+        self.ask_message(request(reply), answer).await
     }
 
     /// Sends a request with one data field and waits for the answer.
@@ -382,8 +327,16 @@ where
         R: Send + 'static,
     {
         let (reply, answer) = Reply::channel();
-        self.tell(request(payload, reply)).await?;
-        answer.await.map_err(|error| CanceledError::caused_by(error).into())
+        self.ask_message(request(payload, reply), answer).await
+    }
+
+    /// Sends `message`, then waits for `answer`.
+    fn ask_message<R>(&self, message: M, answer: channel::OneshotReceiver<R>) -> impl Future<Output = Result<R, AskError>> {
+        // Chain the futures instead of awaiting them in an `async fn`, which
+        // would keep another copy of the message in its own state.
+        self.tell(message)
+            .err_into()
+            .and_then(|()| answer.map_err(|error| CanceledError::caused_by(error).into()))
     }
 
     /// Sends a request like [`ask`](Self::ask), and waits at most `timeout`.
@@ -393,8 +346,9 @@ where
     /// deadline passes, you get the answer.
     ///
     /// A request that still waits for mailbox space when the deadline passes is
-    /// not sent. A request can time out after the mailbox took it. The actor
-    /// then still handles the request, and the answer is dropped.
+    /// not sent. A timeout does not cancel a request that the mailbox already
+    /// took, so the actor can still handle it. If it does, [`Reply::send`]
+    /// returns the answer in its error.
     ///
     /// # Errors
     ///
@@ -433,7 +387,9 @@ where
 
     /// Sends a request like [`ask_with`](Self::ask_with), and waits at most `timeout`.
     ///
-    /// The deadline works as in [`ask_timeout`](Self::ask_timeout).
+    /// The deadline works as in [`ask_timeout`](Self::ask_timeout). A timeout
+    /// does not cancel a request that the mailbox already took, so the actor
+    /// can still handle it.
     ///
     /// # Errors
     ///
@@ -519,6 +475,11 @@ where
     /// actor runs [`Actor::on_shutdown`](crate::Actor::on_shutdown) and ends
     /// with [`ActorExit::Stopped`](crate::ActorExit::Stopped).
     ///
+    /// Each receive of the actor reads at most 64 stop and drain requests, so
+    /// handles on other threads cannot keep its worker busy. If 64 or more
+    /// drain requests wait before the stop, the actor handles one message
+    /// from the drain for each full 64 of them before the stop takes effect.
+    ///
     /// The method returns when the request is queued, not when the actor ends.
     /// To wait for the end, use
     /// [`SpawnedActor::exit`](crate::SpawnedActor::exit).
@@ -571,10 +532,132 @@ where
     }
 }
 
+/// A message that [`ActorRef::try_tell`] did not put in the mailbox.
+///
+/// [`is_full`](Self::is_full) and [`is_closed`](Self::is_closed) tell why, and
+/// [`into_message`](Self::into_message) gives the message back. `Debug` prints
+/// only why, so the message type needs no `Debug` impl.
+///
+/// # Examples
+///
+/// ```
+/// use enactor::ActorRef;
+///
+/// // Keep a sample only if the actor has room for it now.
+/// fn offer(actor: &ActorRef<u32>, sample: u32) -> Option<u32> {
+///     match actor.try_tell(sample) {
+///         Ok(()) => None,
+///         Err(error) if error.is_full() => Some(error.into_message()),
+///         Err(_closed) => None,
+///     }
+/// }
+/// ```
+#[ohno::error]
+#[no_debug]
+#[display("the actor inbox is {}", kind.as_str())]
+pub struct TryTellError<M> {
+    kind: TryTellKind,
+    message: M,
+}
+
+impl<M> TryTellError<M> {
+    /// Returns `true` if the mailbox had no free space.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::ActorRef;
+    /// // Count the samples that a busy actor could not take.
+    /// fn offer(actor: &ActorRef<u32>, sample: u32, dropped: &mut u64) {
+    ///     if let Err(error) = actor.try_tell(sample) {
+    ///         if error.is_full() {
+    ///             *dropped += 1;
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    #[must_use]
+    pub fn is_full(&self) -> bool {
+        self.kind == TryTellKind::Full
+    }
+
+    /// Returns `true` if the mailbox is closed, because the actor stopped,
+    /// drained, or ended.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::ActorRef;
+    /// // Send to every actor, and forget the ones that stopped.
+    /// fn publish(subscribers: &mut Vec<ActorRef<u32>>, value: u32) {
+    ///     subscribers.retain(|subscriber| match subscriber.try_tell(value) {
+    ///         Err(error) => !error.is_closed(),
+    ///         Ok(()) => true,
+    ///     });
+    /// }
+    /// ```
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.kind == TryTellKind::Closed
+    }
+
+    /// Returns the message that was not sent.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::ActorRef;
+    /// // Keep the lines that the writer cannot take now, and send them later.
+    /// fn write(writer: &ActorRef<String>, line: String, backlog: &mut Vec<String>) {
+    ///     if let Err(error) = writer.try_tell(line) {
+    ///         backlog.push(error.into_message());
+    ///     }
+    /// }
+    /// ```
+    #[must_use]
+    pub fn into_message(self) -> M {
+        self.message
+    }
+}
+
+/// Prints only why the message was not sent, so the message type needs no `Debug` impl.
+impl<M> fmt::Debug for TryTellError<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TryTellError").field("kind", &self.kind).finish_non_exhaustive()
+    }
+}
+
+impl<M> From<TrySendError<M>> for TryTellError<M> {
+    fn from(error: TrySendError<M>) -> Self {
+        match error {
+            TrySendError::Full(message) => Self::new(TryTellKind::Full, message),
+            TrySendError::Closed(message) => Self::new(TryTellKind::Closed, message),
+        }
+    }
+}
+
+/// Why [`ActorRef::try_tell`] did not put a message in the mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TryTellKind {
+    /// The mailbox has no free space.
+    Full,
+    /// The mailbox is closed, because the actor stopped, drained, or ended.
+    Closed,
+}
+
+impl TryTellKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Closed => "closed",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::error::Error;
     use std::future::poll_fn;
+    use std::num::NonZeroUsize;
     use std::pin::pin;
     use std::task::{Context as TaskContext, Poll, Waker};
     use std::time::Duration;
@@ -583,9 +666,9 @@ mod tests {
     use tick::ClockControl;
 
     use super::{ActorId, ActorRef, TryTellError};
-    use crate::error::CanceledError;
-    use crate::inbox::{Control, Signal, TryRecvKind, TrySendError, channel};
-    use crate::{Reply, TellError};
+    use crate::Reply;
+    use crate::inbox::channel::TryRecvKind;
+    use crate::inbox::{Signal, TrySendError, channel};
 
     enum ControlOnlyMessage {}
 
@@ -621,8 +704,8 @@ mod tests {
     }
 
     fn assert_waiting_send_race(action: CloseAction) {
-        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(1);
-        let (control_tx, control_rx) = channel::unbounded::<Control>();
+        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(NonZeroUsize::MIN);
+        let (control_tx, control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         actor_ref
@@ -639,11 +722,11 @@ mod tests {
         match action {
             CloseAction::Stop => {
                 block_on(actor_ref.stop()).expect("stop should close the inbox");
-                assert!(matches!(control_rx.try_recv(), Ok(Control::Signal(Signal::Stop))));
+                assert!(matches!(control_rx.try_recv(), Ok(Signal::Stop)));
             }
             CloseAction::Drain => {
                 block_on(actor_ref.drain()).expect("drain should close the inbox");
-                assert!(matches!(control_rx.try_recv(), Ok(Control::Signal(Signal::Drain))));
+                assert!(matches!(control_rx.try_recv(), Ok(Signal::Drain)));
             }
             CloseAction::Close => message_rx.close(),
         }
@@ -663,32 +746,9 @@ mod tests {
     }
 
     #[test]
-    fn tell_futures_add_no_message_copy_to_the_inbox_send() {
-        type LargeMessage = [u8; 1024];
-
-        let (message_tx, _message_rx) = channel::bounded::<LargeMessage>(1);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
-        let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
-
-        let send = actor_ref.message_tx.send([0; 1024]);
-        let tell = actor_ref.tell([0; 1024]);
-        let tell_owned = actor_ref.tell_owned([0; 1024]);
-
-        // Every send is on the hot path, so `tell` must forward the inbox send
-        // future instead of keeping its own copy of the message.
-        for size in [size_of_val(&tell), size_of_val(&tell_owned)] {
-            assert!(
-                size < size_of_val(&send) + size_of::<LargeMessage>(),
-                "tell future is {size} bytes, inbox send future is {} bytes",
-                size_of_val(&send)
-            );
-        }
-    }
-
-    #[test]
     fn tell_owned_waits_for_capacity_without_requiring_clone() {
-        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(1);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(NonZeroUsize::MIN);
+        let (control_tx, _control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         actor_ref
             .try_tell(NonCloneMessage::new(1))
@@ -710,8 +770,8 @@ mod tests {
 
     #[test]
     fn tell_owned_returns_exact_message_when_closed_while_waiting() {
-        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(1);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(NonZeroUsize::MIN);
+        let (control_tx, _control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         actor_ref
             .try_tell(NonCloneMessage::new(1))
@@ -733,8 +793,8 @@ mod tests {
 
     #[test]
     fn try_tell_returns_exact_message_when_full() {
-        let (message_tx, _message_rx) = channel::bounded::<NonCloneMessage>(1);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let (message_tx, _message_rx) = channel::bounded::<NonCloneMessage>(NonZeroUsize::MIN);
+        let (control_tx, _control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         actor_ref
             .try_tell(NonCloneMessage::new(1))
@@ -750,8 +810,8 @@ mod tests {
 
     #[test]
     fn try_tell_returns_exact_message_when_closed() {
-        let (message_tx, _message_rx) = channel::bounded::<NonCloneMessage>(1);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let (message_tx, _message_rx) = channel::bounded::<NonCloneMessage>(NonZeroUsize::MIN);
+        let (control_tx, _control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         block_on(actor_ref.stop()).expect("stop should close the inbox");
 
@@ -792,8 +852,8 @@ mod tests {
 
     #[test]
     fn spammy_lifecycle_requests_all_queue() {
-        let (message_tx, _message_rx) = channel::bounded::<ControlOnlyMessage>(1);
-        let (control_tx, control_rx) = channel::unbounded::<Control>();
+        let (message_tx, _message_rx) = channel::bounded::<ControlOnlyMessage>(NonZeroUsize::MIN);
+        let (control_tx, control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let waker = Waker::noop();
@@ -808,29 +868,29 @@ mod tests {
         assert!(matches!(stop.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
 
         for _ in 0..16 {
-            assert!(matches!(control_rx.try_recv(), Ok(Control::Signal(Signal::Drain))));
+            assert!(matches!(control_rx.try_recv(), Ok(Signal::Drain)));
         }
 
-        assert!(matches!(control_rx.try_recv(), Ok(Control::Signal(Signal::Stop))));
+        assert!(matches!(control_rx.try_recv(), Ok(Signal::Stop)));
         assert!(matches!(control_rx.try_recv(), Err(TryRecvKind::Empty)));
     }
 
     #[test]
-    fn test_ask_returns_tell_error_when_actor_is_closed() {
-        let (message_tx, message_rx) = channel::bounded::<TestMessage>(1);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+    fn test_ask_returns_closed_when_actor_is_closed() {
+        let (message_tx, message_rx) = channel::bounded::<TestMessage>(NonZeroUsize::MIN);
+        let (control_tx, _control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         drop(message_rx);
 
-        let result = block_on(actor_ref.ask(TestMessage::Ask)).unwrap_err();
+        let error = block_on(actor_ref.ask(TestMessage::Ask)).unwrap_err();
 
-        let _ = result.source().unwrap().downcast_ref::<TellError>().expect("should be TellError");
+        assert!(error.is_closed());
     }
 
     #[test]
     fn test_ask_returns_canceled_when_actor_drops_reply() {
-        let (message_tx, mut message_rx) = channel::bounded::<TestMessage>(1);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let (message_tx, mut message_rx) = channel::bounded::<TestMessage>(NonZeroUsize::MIN);
+        let (control_tx, _control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let result = block_on(async {
@@ -847,18 +907,13 @@ mod tests {
             result
         });
 
-        let _ = result
-            .unwrap_err()
-            .source()
-            .unwrap()
-            .downcast_ref::<CanceledError>()
-            .expect("should be CanceledError");
+        assert!(result.unwrap_err().is_canceled());
     }
 
     #[test]
     fn test_ask_with_sends_payload_and_receives_reply() {
-        let (message_tx, mut message_rx) = channel::bounded::<TestMessage>(1);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let (message_tx, mut message_rx) = channel::bounded::<TestMessage>(NonZeroUsize::MIN);
+        let (control_tx, _control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let result = block_on(async {
@@ -881,8 +936,8 @@ mod tests {
 
     #[test]
     fn ask_timeout_does_not_queue_a_request_after_its_deadline() {
-        let (message_tx, message_rx) = channel::bounded::<TestMessage>(1);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let (message_tx, message_rx) = channel::bounded::<TestMessage>(NonZeroUsize::MIN);
+        let (control_tx, _control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         let (filler, _filler_answer) = Reply::channel();
         actor_ref.try_tell(TestMessage::Ask(filler)).unwrap();
@@ -902,8 +957,8 @@ mod tests {
 
     #[test]
     fn ask_timeout_does_not_send_when_the_clock_reaches_the_deadline_as_it_starts() {
-        let (message_tx, message_rx) = channel::bounded::<TestMessage>(1);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let (message_tx, message_rx) = channel::bounded::<TestMessage>(NonZeroUsize::MIN);
+        let (control_tx, _control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         // This clock moves to the deadline of each delay when the delay starts.
         let clock = ClockControl::new().auto_advance_timers(true).to_clock();

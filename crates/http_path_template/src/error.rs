@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#[cfg(test)]
+use core::cell::Cell;
 use core::fmt;
 #[cfg(any(test, feature = "std"))]
 use std::backtrace::{Backtrace, BacktraceStatus};
@@ -32,6 +34,8 @@ pub(crate) enum ParseErrorKind {
     InvalidVerb,
     /// More than one top-level `:` verb separator was present.
     MultipleVerbs,
+    /// An affixed segment contained multiple or nested variable bindings.
+    MultipleAffixBindings,
 }
 
 impl ParseErrorKind {
@@ -48,6 +52,7 @@ impl ParseErrorKind {
             Self::EmptyVerb => "custom verb after ':' is empty",
             Self::InvalidVerb => "custom verb after ':' is not a valid path-template literal",
             Self::MultipleVerbs => "template contains more than one ':' verb separator",
+            Self::MultipleAffixBindings => "an affixed segment must contain exactly one variable binding",
         }
     }
 }
@@ -72,10 +77,20 @@ enum MaybeBacktrace {
     Disabled,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    // Override just the next capture on the parsing thread, not the process environment.
+    static NEXT_BACKTRACE: Cell<Option<Backtrace>> = const { Cell::new(None) };
+}
+
 impl MaybeBacktrace {
     /// Captures a backtrace, allocating only if capture is actually enabled.
     #[cfg(any(test, feature = "std"))]
     fn capture() -> Self {
+        #[cfg(test)]
+        if let Some(backtrace) = NEXT_BACKTRACE.take() {
+            return Self::from_backtrace(backtrace);
+        }
         Self::from_backtrace(Backtrace::capture())
     }
 
@@ -96,14 +111,6 @@ impl MaybeBacktrace {
             // nothing worth allocating for.
             _ => Self::Disabled,
         }
-    }
-
-    /// Unconditionally captures a backtrace, ignoring the `RUST_BACKTRACE`
-    /// setting. Used only in tests to exercise the [`MaybeBacktrace::Captured`]
-    /// path regardless of the environment.
-    #[cfg(test)]
-    fn force_capture() -> Self {
-        Self::from_backtrace(Backtrace::force_capture())
     }
 }
 
@@ -161,6 +168,12 @@ impl ParseError {
     #[must_use]
     pub const fn is_unbalanced_braces(&self) -> bool {
         matches!(self.kind, ParseErrorKind::UnbalancedBraces)
+    }
+
+    /// Whether an affixed segment contained multiple or nested variable bindings.
+    #[must_use]
+    pub const fn is_multiple_affix_bindings(&self) -> bool {
+        matches!(self.kind, ParseErrorKind::MultipleAffixBindings)
     }
 
     /// Whether a variable sub-template contained a nested `{` variable.
@@ -223,29 +236,31 @@ impl core::error::Error for ParseError {}
 
 #[cfg(test)]
 mod tests {
+    use alloc::format;
+
     use super::*;
+    use crate::{Grammar, PathTemplate};
 
     #[test]
     #[cfg_attr(
         miri,
         ignore = "Debug-formatting a captured Backtrace symbolicates frames via getcwd, unsupported under Miri isolation"
     )]
-    fn force_capture_produces_a_captured_backtrace() {
-        use alloc::format;
-
-        // `force_capture` ignores `RUST_BACKTRACE`, so this exercises the
-        // `Captured` arm even when backtraces are disabled in the environment.
-        let backtrace = MaybeBacktrace::force_capture();
-        assert!(matches!(backtrace, MaybeBacktrace::Captured(_)));
-        // The captured backtrace surfaces in `Debug` output.
-        assert!(format!("{backtrace:?}").starts_with("Captured"));
+    fn parse_error_reports_captured_backtrace() {
+        let backtrace = Backtrace::force_capture();
+        let expected = format!("ParseError {{ kind: MissingLeadingSlash, backtrace: Captured({backtrace:?}) }}");
+        NEXT_BACKTRACE.set(Some(backtrace));
+        let error = PathTemplate::parse("missing-slash", Grammar::default()).unwrap_err();
+        assert_eq!(format!("{error:?}"), expected);
     }
 
     #[test]
-    fn from_backtrace_stores_no_allocation_when_disabled() {
-        // A disabled backtrace holds no frames, so `from_backtrace` takes the
-        // `Disabled` arm and avoids boxing anything.
-        let backtrace = MaybeBacktrace::from_backtrace(Backtrace::disabled());
-        assert!(matches!(backtrace, MaybeBacktrace::Disabled));
+    fn parse_error_reports_disabled_backtrace() {
+        NEXT_BACKTRACE.set(Some(Backtrace::disabled()));
+        let error = PathTemplate::parse("missing-slash", Grammar::default()).unwrap_err();
+        assert_eq!(
+            format!("{error:?}"),
+            "ParseError { kind: MissingLeadingSlash, backtrace: Disabled }"
+        );
     }
 }

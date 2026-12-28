@@ -10,6 +10,11 @@ pub(crate) const MEDIUM: usize = 32;
 pub(crate) const LARGE: usize = 1_000;
 
 const PAYLOAD_BYTES: usize = 64;
+/// Adds fixed headroom to the exact payload capacity.
+///
+/// Both reset benchmarks use this convenience margin so their arena setup stays
+/// matched without deriving arena-specific metadata costs.
+const CAPACITY_HEADROOM: usize = 64 * 1024;
 type Payload = [u64; PAYLOAD_BYTES / size_of::<u64>()];
 
 pub(crate) struct StandardState<const N: usize>(Option<[std::boxed::Box<Payload>; N]>);
@@ -24,7 +29,7 @@ pub(crate) fn standard_state<const N: usize>() -> StandardState<N> {
 }
 
 pub(crate) fn multitude_state<const N: usize>() -> Arena {
-    let arena = Arena::builder().with_capacity(N * PAYLOAD_BYTES + 64 * 1024).build();
+    let arena = Arena::builder().with_capacity(N * PAYLOAD_BYTES + CAPACITY_HEADROOM).build();
     for index in 0..N {
         let _ = Alloc::leak(arena.alloc(payload(index)));
     }
@@ -32,7 +37,7 @@ pub(crate) fn multitude_state<const N: usize>() -> Arena {
 }
 
 pub(crate) fn bumpalo_state<const N: usize>() -> bumpalo::Bump {
-    let bump = bumpalo::Bump::with_capacity(N * PAYLOAD_BYTES + 64 * 1024);
+    let bump = bumpalo::Bump::with_capacity(N * PAYLOAD_BYTES + CAPACITY_HEADROOM);
     for index in 0..N {
         let _ = bump.alloc(payload(index));
     }

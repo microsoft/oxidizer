@@ -7,16 +7,21 @@ suites under `benches/` produce the numbers cited here.
 
 ## Cost model
 
-- **Allocate, typed pool:** pop the free list, write the value, and — for the
-  shared handles — initialize the slot counter and increment the pool
-  reference count.
-- **Allocate, multi pool:** the above, plus a scan of the key vector, a load of
-  the layout pool's pointer, and a slot address computed from a loaded stride
-  rather than a constant. With one layout present the scan is a single
-  comparison; each further layout adds a few instructions, so the structure
-  suits the handful of distinct layouts a program actually presents.
-- **Free:** the same erased reclamation path in both forms. The router is not
-  involved, and the arithmetic is what a typed pool's handle runs.
+- **Typed allocation with `Pool`:** pop the atomic-backed free list, write
+  the value, and — for shared handles — initialize the slot counter and
+  increment the pool reference count.
+- **Typed allocation with `LocalPool`:** use the shared geometry calculations
+  and lifecycle with direct `Cell` reads and writes instead of atomic loads,
+  stores, fences, and compare-exchange loops. The concrete slot layout can
+  differ because the selected counter storage can differ.
+- **Routed allocation with `MultiPool`:** add a key-vector scan, a layout-pool
+  pointer load, and slot addressing from a loaded stride to the corresponding
+  typed `Pool` path.
+- **Routed allocation with `LocalMultiPool`:** add the same routing work to the
+  corresponding typed `LocalPool` path. With one layout present, the scan is
+  a single comparison; each further layout adds a few instructions.
+- **Free:** typed and routed handles in a given atomic or local family use the
+  same erased reclamation path. The router is not involved.
 - **First use of a layout:** cold, and outlined so that an allocation whose
   layout is already known costs nothing beyond the scan. A miss clones the
   allocator, allocates the layout-pool metadata, reserves directory capacity
@@ -24,6 +29,10 @@ suites under `benches/` produce the numbers cited here.
   growth path.
 - **Growth:** cold and never inlined, so it costs one allocation plus the
   initialization of a whole chunk, amortised over the chunk's slots.
+- **Multi-chunk spill:** both paired spill benchmarks start from an empty pool.
+  They use one-slot chunks and hold four allocations at once, so each pool
+  grows four chunks before the allocations are released. Keeping the chunks
+  small makes growth visible without making the benchmark workload large.
 
 ## What must not regress
 
@@ -43,6 +52,12 @@ arithmetic the typed path performs instead — so this is very nearly a
 difference in shape rather than in work. It is confined to `LayoutPool`; the
 typed path keeps its constant.
 
+The local family must not regress independently. Every benchmark row added for
+an atomic typed, routed, or fat-pointer operation needs a local counterpart
+unless the operation is `Arc` or cross-thread reclamation. Local setup
+assertions also verify the intended warm capacity, empty state, and type
+erasure path before timing starts.
+
 ## Benchmarks
 
 Multi-pool coverage follows the workspace conventions: identical operation
@@ -54,6 +69,11 @@ publishes a curated wall-clock subset; the instruction-count suites stay in the
 repository for optimization work.
 
 ### Attributing the routing cost
+
+The x86-64 counts below are an earlier atomic-baseline measurement made before
+the shared routing path was refactored. They retain useful attribution for the
+atomic design, but they do not re-measure the current shared `MultiPool` and
+`LocalMultiPool` path.
 
 The routed path adds two costs over the typed path — a runtime stride on the
 addressing path and a directory scan — and a benchmark comparing only the two
@@ -173,3 +193,18 @@ their own heterogeneous pools.
 
 Allocation tracking asserts that a warmed multi pool performs no system
 allocations in steady state, including across a mix of layouts.
+
+### Typed pool growth and churn
+
+The **allocate across multiple chunks, then release** scenario is a bounded
+comparison of `Pool` and `LocalPool` growth and slot reclamation. Each run
+starts from an empty pool and grows four one-slot chunks while retaining four
+live allocations.
+
+The `graph_churn` scenario keeps a large live graph and replays the same
+operation stream through `mimalloc::MiMalloc`, `Pool<Node>`, and
+`LocalPool<Node>`. All three replay the same operation list, and matching
+checksums provide a consistency check over the node data used by the
+benchmark. The live set is large enough to cross chunk boundaries repeatedly
+and exercise nontrivial reclamation instead of only a one-slot
+allocate-and-drop loop.

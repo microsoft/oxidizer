@@ -3,6 +3,8 @@
 
 //! Public allocation, primitive, and thread relationship contracts.
 
+#![cfg(not(miri))] // pure safe offline domain analysis is covered natively and under cargo careful; other seismograph_model tests cover Miri.
+
 mod common;
 
 use common::{model_from_events, model_with_symbols, model_with_threads, snapshot_from_events, symbol, symbol_with_location};

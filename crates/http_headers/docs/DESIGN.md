@@ -14,15 +14,19 @@ The core owns these abstractions and depends on no external header crate:
   `from_shared` retain their backing storage even for short values.
   `FieldValueRef<'a>` is the borrowed counterpart every decoder observes.
 - `FieldName` is the single map-key, wire-name, and typed-field name type. It
-  has one variant for every recognized standard header and `Custom(Arc<str>)`
-  for other names. Runtime parsing normalizes custom names to lowercase.
-  The source/sink boundary uses `&'static FieldName`, so known variants and
-  static custom descriptors are passed without cloning their owned representation.
-  Custom descriptors can use `static LazyLock<FieldName>`. Runtime-owned names
-  support validation, comparison, and conversion to container-specific names;
-  locally constructed names cannot be used for source/sink lookup, insertion,
-  append, removal, or `FieldLines` construction. Dynamic name operations use
-  the container's native API instead.
+  has one variant for every recognized standard header and
+  `Custom(CustomFieldName)` for other names. `CustomFieldName` is an opaque
+  validated wrapper exposing `as_str` and `as_bytes` without exposing its
+  backing storage as public API. Runtime parsing normalizes custom names to
+  lowercase. The source/sink boundary uses `&'static FieldName`, so known
+  variants and static custom descriptors are passed without cloning their owned
+  representation. Custom descriptors can use `static LazyLock<FieldName>`
+  initialized with `FieldName::from_static(...)`. Runtime-owned names
+  constructed with `FieldName::try_from_bytes(...)` support validation,
+  comparison, and conversion to container-specific names; locally constructed
+  names cannot be used for source/sink lookup, insertion, append, removal, or
+  `FieldLines` construction. Dynamic name operations use the container's native
+  API instead.
 - `source::FieldSource` supplies the `source::FieldLines` stored for a
   typed field, and `sink::FieldSink` stores them. Each generic operation
   obtains its key from `Field::name`: a container that indexes well-known
@@ -82,15 +86,22 @@ according to the typed header's grammar rather than being confused with
 absence. Slice, borrowed, and `http::HeaderMap` constructors return `None` when
 given no lines.
 
-Custom sources are bounded at the shared decode boundary: one field name may
-contribute at most 64 KiB across at most 128 field lines, and one delimited
-decode may yield at most 1,024 list items. Owned decoding checks the byte and
-line budgets before copying source data, while `DelimitedItems` applies the
-item budget before yielding another item. Specialized list parsers invoke the
-same `FieldLines` item-budget check before their optimized scans. Opaque
-single-value parsers do not interpret delimiters as list members. The
+Custom sources are bounded by built-in typed decoders, `SingleValueField`, and
+`DelimitedItems` (`comma_items`/`semicolon_items`): one field name may
+contribute at most 64 KiB across at most 128 field lines, raw bytes from
+`Repr::Single` and `Repr::Borrowed` must satisfy HTTP field-value grammar, and
+one delimited decode may yield at most 1,024 list items. Owned decoding checks
+the byte and line budgets before copying source data, while `DelimitedItems`
+applies the item budget before yielding another item. Specialized list parsers
+invoke the same `FieldLines` item-budget check before their optimized scans.
+Opaque single-value parsers do not interpret delimiters as list members. The
 `http::HeaderMap` representation is exempt because that adapter exposes
-already validated values and is not a custom `FieldSource`.
+already validated values and is not a custom `FieldSource`. Raw `FieldLines`
+accessors (`exactly_one`, `iter`, `repeated`) return the underlying source
+bytes without performing these checks; manual downstream `Field`
+implementations that read raw lines directly rather than using
+`SingleValueField` or `DelimitedItems` are responsible for enforcing byte
+validity and source budgets themselves.
 
 Validated `FieldValue` slices supplied by custom sources remain subject to the
 same budgets. A budget rejection is `DecodeErrorKind::SourceLimitExceeded`,
@@ -175,8 +186,9 @@ Downstream crates can implement `Field` directly when they need repeated
 values, custom ownership, caching, or a nonstandard encoding. Implementations
 must:
 
-1. return a `&'static FieldName`; custom headers can initialize one
-   `FieldName::Custom` lazily with `std::sync::LazyLock`;
+1. return a `&'static FieldName`; static custom descriptors can initialize a
+   `static LazyLock<FieldName>` with `FieldName::from_static(...)` (callers
+   with runtime input construct names via `FieldName::try_from_bytes(...)`);
 2. validate grammar and cardinality when decoding;
 3. return views that borrow only for their declared lifetime;
 4. produce only valid `FieldValue` objects when encoding; and
@@ -226,7 +238,11 @@ as a Unicode string.
 - **Conditional requests and dates:** entity-tag lists preserve wildcard and
   weak/strong semantics. HTTP dates accept the three recipient date formats;
   semantic constructors emit IMF-fixdate. `If-Range` accepts only a strong
-  entity tag or an HTTP date.
+  entity tag or an HTTP date. To keep decoding deterministic without consulting
+  a wall clock and aligned with `SystemTime` / `httpdate`, two RFC 9110 §5.6.7
+  edge cases are intentionally fixed: RFC 850 two-digit years use `httpdate`'s
+  fixed `1970..=2069` pivot rather than a rolling 50-year future window, and
+  `:60` leap seconds are rejected.
 - **Ranges:** byte-range and content-range components are parsed without
   flattening field lines. Unknown syntactically valid range units remain
   visible rather than being rewritten as bytes.
@@ -260,24 +276,17 @@ layout guarantees.
 
 ## SIMD dispatch and unsafe isolation
 
-The token, token68, field-value, and interesting-byte scanners use scalar Rust
-below 16 bytes on x86 and x86-64, and below 32 bytes on other architectures.
-Token-list, Base64, and URI scanners use a 16-byte threshold on every
-architecture; ASCII case-insensitive equality uses 32 bytes. At or above each
-scanner's threshold, dispatch selects:
-
-- SSE2 on x86-64, where it is part of the architecture baseline, with an
-  SSE4.2 `pcmpestrm` fast path for token68 when runtime detection succeeds;
-- SSE2 on x86 when runtime detection (or the compile-time target feature
-  without `std`) confirms support, again preferring SSE4.2 for token68;
-- NEON on AArch64 when runtime detection (or the compile-time target feature
-  without `std`) confirms support; or
-- the scalar implementation on all other targets and whenever the optimized
-  backend is unavailable.
-
-Vector loops process 16-byte lanes and pass tails to the scalar reference
-implementation. Differential properties check backend equivalence, including
-lengths around vector and dispatch boundaries.
+Each scanner selects its acceleration path based on the scanner, input length,
+and CPU capabilities, using portable scalar Rust below its threshold or
+whenever hardware acceleration is unavailable. On x86 and x86-64, dispatch
+selects supported vector paths (including AVX2, SSSE3, SSE4.2, and SSE2
+depending on the scanner and runtime or compile-time feature detection); on
+AArch64, it selects NEON when available; all other targets use the scalar
+implementation. Vector loops process full lanes of the selected backend's width
+and pass tails to the scalar reference implementation. See
+`crates/http_headers_simd/src/dispatch.rs` for the current per-scanner
+backends, lane widths, and length thresholds. Differential properties check
+backend equivalence, including lengths around vector and dispatch boundaries.
 
 The user-facing `http_headers` crate declares `#![forbid(unsafe_code)]`.
 Project-owned pointer loads, intrinsics, and `target_feature` functions live
@@ -317,14 +326,27 @@ Immutable iteration preserves validity, but `iter_mut` and
 nonemptiness before changing the sink and restore cookie sensitivity.
 An empty collection remains valid; it is an empty stored entry that fails.
 
-**Built-in descriptors forward essential `Field` operations.** Every built-in
-descriptor exposes inherent `view`, `owned`, `insert`, and `remove` methods so
-callers can discover and invoke its essential operations without importing the
-`Field` trait. These methods are generated from the same built-in field list
-and delegate directly to `Field`, keeping their behavior and signatures tied
-to the trait implementation instead of maintaining hand-written duplicates.
-`Field` remains the generic contract and the extension point for downstream
-field descriptors.
+**`bytes::Bytes` is an intentional unconditional interoperability type.**
+`FieldValue` exposes conversions with `bytes::Bytes` (`from_shared`,
+`into_shared`, `TryFrom<Bytes>`, and `From<FieldValue> for Bytes`) without a
+Cargo feature gate. Incoming `Bytes` buffers (`from_shared` and
+`TryFrom<Bytes>`) can be adopted without copying, while outward conversions
+(`into_shared` and `From<FieldValue> for Bytes`) reuse shared backing without
+copying (and adopt `http::HeaderValue` ownership when present) but copy inline
+bytes. `bytes` 1.x is a stable, ubiquitous Rust networking buffer vocabulary
+type (also shared with `http` and async HTTP stacks) and is explicitly
+allowlisted in `package.metadata.anvil` / `allowed_external_types`. Making
+`bytes` optional would fragment `FieldValue`'s core shared-buffer API without
+reducing dependencies for typical HTTP callers.
+
+**Built-in descriptors forward all `Field` operations.** Every built-in
+descriptor exposes inherent `name`, `view`, `view_with`, `owned`, `owned_with`,
+`insert`, and `remove` methods so callers can discover and invoke its
+operations without importing the `Field` trait. These methods are generated
+from the same built-in field list and delegate directly to `Field`, keeping
+their behavior and signatures tied to the trait implementation instead of
+maintaining hand-written duplicates. `Field` remains the generic contract and
+the extension point for downstream field descriptors.
 
 **Type names follow RFC 9110; the crate name follows common usage.** RFC 9110
 calls the genus a *field*: a field has a field name and a field value, and a
@@ -355,7 +377,7 @@ Disabling default features leaves the core field names, values, errors,
 traits, and source/sink APIs; consumers then enable only the `headers-*`
 families they need. Family features activate their optional dependencies:
 for example, `headers-location` enables `fluent-uri`, while
-`headers-authorization` enables `base64` and `zeroize`.
+`headers-authorization` enables `base64` (`zeroize` is a core dependency).
 `headers-conditional` also enables `headers-etag`.
 
 The `http` and `serde` features add integrations independently of family
@@ -373,16 +395,12 @@ representation. This preserves sensitivity metadata, inline/shared storage,
 and round-trip behavior. Callers that only inspect a value should use `view`
 to borrow source storage instead.
 
-**Accessors keep re-validating UTF-8; views keep returning `Result`.**
-`LocationView::as_str` and the equivalent per-item CORS,
-`AcceptRanges`, and security-header accessors keep re-running
-`str::from_utf8` over bytes the decoder already proved to be ASCII, rather
-than carrying a pre-validated `&str` in the view and dropping the `Result`
-those accessors return. Storing `&str` instead of `&[u8]` in a view is an
-accessor-signature change for every caller matching on today's
-`Result<&str, Utf8Error>` return; per this item's own escape clause, the
-`from_utf8` pass is a validation over an already-short, already-ASCII slice
-next to work — grammar validation, quote/whitespace scanning — that has
-already walked the same bytes once, so it is not the dominant cache-and-clone
-cost. Kept as-is; accessor signatures and their `Result` returns are
-preserved.
+**`to_str` accessors keep returning `Result<&str, DecodeError>`.**
+`LocationView::to_str` returns its already-validated `&str` without rechecking
+UTF-8, retaining `Result<&str, DecodeError>` for API consistency with
+`LocationOwned::to_str`. `LocationOwned::to_str` — along with the equivalent
+owned and byte-backed accessors that store wire bytes rather than pre-validated
+text — runs `str::from_utf8` and maps UTF-8 failures to `DecodeError`. Because
+those slices are short and already grammar-validated during decoding, keeping
+the shared fallible signature preserves consistency between borrowed and owned
+forms without breaking callers.

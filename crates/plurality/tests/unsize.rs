@@ -28,9 +28,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::thread;
 
+use allocator_api2::alloc::Global;
 use common::DropCounter;
 use plurality::{Arc, Box, Coercion, Pool, Rc, coerce};
 use static_assertions::assert_not_impl_any;
+
+/// Gives pinned unsizing tests a non-default `'static` allocator-reference type.
+static GLOBAL: Global = Global;
 
 trait Shape {
     fn area(&self) -> u32;
@@ -396,7 +400,7 @@ fn rc_unsize_runs_destructor_once_on_last_drop() {
 #[test]
 fn arc_unsize_pin_preserves_address_and_pinned_clones() {
     let drops = StdArc::new(AtomicUsize::new(0));
-    let pool = Pool::<PinnedOwner>::new();
+    let pool = Pool::<PinnedOwner>::builder().allocator(&GLOBAL).build();
     let pinned = pool.alloc_arc_pin(PinnedOwner {
         value: 11,
         drops: StdArc::clone(&drops),
@@ -405,7 +409,7 @@ fn arc_unsize_pin_preserves_address_and_pinned_clones() {
     let sized_clone = pinned.clone();
     let address = from_ref(pinned.as_ref().get_ref());
 
-    let erased: Pin<Arc<dyn PinnedValue>> = Arc::unsize_pin(pinned, coerce!(dyn PinnedValue));
+    let erased: Pin<Arc<dyn PinnedValue, &'static Global>> = Arc::unsize_pin(pinned, coerce!(dyn PinnedValue));
     let erased_clone = erased.clone();
 
     assert!(addr_eq(address, from_ref(erased.as_ref().get_ref())));
@@ -424,7 +428,7 @@ fn arc_unsize_pin_preserves_address_and_pinned_clones() {
 #[test]
 fn rc_unsize_pin_preserves_address_and_pinned_clones() {
     let drops = StdArc::new(AtomicUsize::new(0));
-    let pool = Pool::<PinnedOwner>::new();
+    let pool = Pool::<PinnedOwner>::builder().allocator(&GLOBAL).build();
     let pinned = pool.alloc_rc_pin(PinnedOwner {
         value: 12,
         drops: StdArc::clone(&drops),
@@ -433,7 +437,7 @@ fn rc_unsize_pin_preserves_address_and_pinned_clones() {
     let sized_clone = pinned.clone();
     let address = from_ref(pinned.as_ref().get_ref());
 
-    let erased: Pin<Rc<dyn PinnedValue>> = Rc::unsize_pin(pinned, coerce!(dyn PinnedValue));
+    let erased: Pin<Rc<dyn PinnedValue, &'static Global>> = Rc::unsize_pin(pinned, coerce!(dyn PinnedValue));
     let erased_clone = erased.clone();
 
     assert!(addr_eq(address, from_ref(erased.as_ref().get_ref())));

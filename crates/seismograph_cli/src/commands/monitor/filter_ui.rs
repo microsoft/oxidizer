@@ -128,6 +128,7 @@ impl Filters {
         let worker_spec = spec.clone();
         let (sender, receiver) = unbounded();
         // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "native-adapter", reason = "A failed OS thread creation cannot be provoked deterministically; the failure is still returned to the caller.")]
         thread::Builder::new()
             .name("seismograph-filter".into())
             .spawn(move || {
@@ -528,6 +529,24 @@ mod tests {
         app
     }
 
+    fn connect_with_capture(app: &mut App) {
+        let owner = seismograph_protocol::monitor::MonitorOwner::current().unwrap();
+        let instance_id = InstanceId::from_bytes([1; 16]);
+        app.screen = Screen::Connected {
+            descriptor: MonitorDescriptor {
+                name: "test".into(),
+                instance: None,
+                process_id: 1,
+                instance_id,
+                endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(&std::env::temp_dir(), &owner, 1, instance_id),
+                owner,
+            },
+            recording: RecordingConfiguration::default(),
+            tab: MonitorTab::Threads,
+            snapshot: Some(capture()),
+        };
+    }
+
     fn wait_for_filter(app: &mut App) {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut completion_reported = false;
@@ -884,26 +903,7 @@ mod tests {
             &replacement
         ));
         assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
-        app.screen = Screen::Connected {
-            descriptor: MonitorDescriptor {
-                name: "test".into(),
-                instance: None,
-                process_id: 1,
-                instance_id: InstanceId::from_bytes([1; 16]),
-
-                owner: seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-
-                endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-                    &std::env::temp_dir(),
-                    &seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-                    1,
-                    InstanceId::from_bytes([1; 16]),
-                ),
-            },
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Threads,
-            snapshot: Some(capture()),
-        };
+        connect_with_capture(&mut app);
         app.filter_snapshot_arrived();
         wait_for_filter(&mut app);
         assert_eq!(app.filters.applied, include_app());
@@ -918,6 +918,7 @@ mod tests {
         app.start_filter(FilterSpec::default()).unwrap();
         app.finish_offline_load(capture());
         assert!(!app.filters.applied.is_active());
+        assert!(app.filters.pending.is_none());
         wait_for_filter(&mut app);
         assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
     }
@@ -970,8 +971,10 @@ mod tests {
         app.start_filter(include_app()).unwrap();
         app.finish_offline_load(capture());
         assert!(app.filters.queued);
-        app.filters.invalidate();
-        app.screen = Screen::Browse;
+        connect_with_capture(&mut app);
+        (app.io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
+        assert!(!app.handle_key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
         assert!(app.filters.receiver.is_some());
         assert!(!app.filters.queued);
         assert!(app.filters.pending.is_none());

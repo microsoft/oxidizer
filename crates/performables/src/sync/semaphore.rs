@@ -1036,6 +1036,22 @@ mod tests {
     }
 
     #[test]
+    fn native_release_dispatches_a_wake_only_for_registered_waiters() {
+        for (state, expected_locks) in [(0, 0), (WAITERS, 1)] {
+            let semaphore = Semaphore::<Sync> {
+                state: AtomicUsize::new(state),
+                waiters: WaitersSync::new(),
+            };
+            effects::take();
+
+            semaphore.add_permits(1);
+
+            assert_eq!(effects::take().locks, expected_locks);
+            semaphore.try_acquire().unwrap().forget();
+        }
+    }
+
+    #[test]
     fn native_releases_lock_only_while_a_thread_waits() {
         let semaphore = Arc::new(Semaphore::<Sync>::new(1));
         effects::take();

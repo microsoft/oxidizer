@@ -15,6 +15,20 @@
 //! Arty uses these public items across a crate boundary. The items do not form
 //! a standalone stable API.
 //!
+//! Each [`IoRuntime`] permits one shared context registration per context type
+//! and assigns the primary role when the first shared context is successfully
+//! published. Each [`DriverHost`] then creates and caches its worker-local
+//! driver when that worker first requests the type. Starting initialization
+//! does not claim the primary role.
+//!
+//! [`DriverHost::context`] keeps options construction lazy. An options
+//! provider error makes that context type unavailable for the runtime's
+//! lifetime without stopping the runtime. Once the shared context is published,
+//! driver creation failure is fatal because the runtime committed to that I/O
+//! service. [`ContextError`] covers options, availability, and driver failures.
+//! Driver operation failures during `execute_cycle` return directly to Arty or
+//! the embedding caller, which owns shutdown policy.
+//!
 //! # Quick start
 //!
 //! Create one [`IoRuntime`] for the runtime. Clone it for each worker, then
@@ -40,7 +54,7 @@
 //! # }
 //! ```
 
-pub use driver_host::DriverHost;
+pub use driver_host::{ContextError, DriverHost};
 pub use runtime::IoRuntime;
 
 mod driver_host;

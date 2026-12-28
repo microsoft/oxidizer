@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#![cfg(not(miri))]
+// pure safe anyspawn-to-arty adapter integration is covered natively and under cargo careful; anyspawn's handle and spawner_selection integration suites and arty's unit and core integration suites cover Miri.
 #![allow(missing_docs, reason = "test code")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 

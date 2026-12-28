@@ -3,7 +3,7 @@
 
 [package]
 name = "seismograph_protocol"
-version = "0.4.1"
+version = "0.4.2"
 description = "Local monitor protocol and discovery model for Seismograph."
 readme = "README.md"
 keywords = ["telemetry", "diagnostics", "protocol", "monitoring"]

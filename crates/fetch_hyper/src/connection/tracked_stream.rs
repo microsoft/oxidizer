@@ -63,6 +63,7 @@ impl<T> Drop for TrackedStream<T> {
                 duration_secs: self.info.age().as_secs_f64(),
                 runtime: self.client_attributes.as_ref().map(|attributes| attributes.runtime.clone()),
                 transport: self.client_attributes.as_ref().map(|attributes| attributes.transport.clone()),
+                io: self.client_attributes.as_ref().map(|attributes| attributes.io.clone()),
                 client_name: self.client_attributes.as_ref().map(|attributes| attributes.client_name.clone()),
             }
         );
@@ -176,6 +177,7 @@ mod tests {
                 .body("connection closed")
                 .dimension("fetch.runtime", "tokio")
                 .dimension("fetch.transport", "hyper")
+                .dimension("fetch.io", "test-io")
                 .dimension("http.client.connection.duration", 0.5)
                 .dimension("http.client.name", "books")
                 .dimension("network.protocol.version", "2")

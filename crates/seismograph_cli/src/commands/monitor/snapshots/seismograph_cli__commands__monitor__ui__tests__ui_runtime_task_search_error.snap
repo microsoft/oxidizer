@@ -31,7 +31,7 @@ expression: buffer_text(&terminal)
 │                                                                                                                                                                                  │
 │                                                              ┌ Find Runtime Task ─────────────────────────────────┐                                                              │
 │                                                              │Task ID: 42|                                        │                                                              │
-│                                                              │Task #42 is not retained.                           │                                                              │
+│                                                              │Task #42 is not retained in this snapshot.          │                                                              │
 │                                                              │                                                    │                                                              │
 │                                                              │                                                    │                                                              │
 │                                                              │                                                    │                                                              │

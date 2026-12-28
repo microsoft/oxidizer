@@ -72,9 +72,9 @@ never asks which pool the value came from, so it never consults the directory.
 
 This is why multi-pool handles are byte-for-byte the typed handles — one pointer for
 a sized value, with no layout key, no pool reference, and no per-handle
-metadata. It is also why freeing costs exactly what it costs in a typed pool,
-and why frees remain concurrent and lock-free while the directory stays
-confined to the single allocator thread.
+metadata. Borrowed handles skip pool reference-count updates, but they borrow
+the pool and therefore cannot outlive it. Frees remain concurrent and lock-free
+while the directory stays confined to the single allocator thread.
 
 ## Exact sizes, no size classes
 
@@ -248,8 +248,9 @@ implementation guide:
   with no pool state in flight, so they may allocate from and free into the pool
   freely.
 
-An allocator that re-enters unconditionally recurses until the stack is
-exhausted; the pool does not bound recursion depth. The ordering details are in
+Allocator operations that re-enter the pool must terminate, including allocator
+cloning. A reentry guard or non-recursive fallback can provide that termination.
+The pool does not bound recursion depth. The ordering details are in
 [allocator reentrancy](../implementation/reentrancy.md).
 
 ## Allocation surface
@@ -272,11 +273,11 @@ let erased: plurality::Box<dyn core::fmt::Display> =
 ```
 
 Introspection splits into two tiers, because a multi pool has no single slot
-size. Aggregate queries report the whole pool — the count of live detachable
+size. Aggregate queries report the whole pool — the count of live detached
 allocations (`Box`, `Arc`, and `Rc`), the chunks held, and the layout pools in
-play. Lifetime-bound `Alloc` handles can occupy slots, but they do not hold
-a pool-level reference and do not contribute to `len`; `is_empty` uses the same
-definition, so it is not a physical occupancy test. Per-layout queries are
+play. Lifetime-bound `Alloc` handles can occupy slots, but do not contribute to
+`len`; `is_empty` uses the same definition, so it is not a physical occupancy
+test. Per-layout queries are
 named for a type and report that type's layout pool: its capacity, its
 detachable-allocation count, and the effective chunk size and chunk cap in
 force for that layout. Per-layout queries never create a layout pool, so asking
@@ -326,13 +327,16 @@ configuration and its pool-metadata teardown as well.
 The multi pool reports the same two failures as the typed pool, and adds no
 third.
 
-Capacity exhaustion covers two cases: the layout pool serving the request
-cannot grow further, or the request is for an unseen layout and the pool
-already holds its maximum number of layouts.
+Capacity exhaustion covers a layout pool that cannot grow further, an unseen
+layout rejected by the layout-directory cap, or a requested layout that cannot
+be represented as a routing key after slot-metadata alignment is applied.
+[`AllocError::is_capacity_exhausted`](https://docs.rs/plurality/latest/plurality/struct.AllocError.html#method.is_capacity_exhausted)
+is `true` in all of these cases. The last case is independent of configured
+caps, and changing those caps cannot make the layout representable. Its
+`Display` message identifies layout representation as the cause.
 
-Allocator failure additionally covers the cold path where a previously unseen
-layout is encountered and router or layout-pool metadata must be allocated.
+Allocator failure covers a later failure to allocate chunk memory, router
+metadata, or layout-pool metadata. It also covers a representable routing key
+for which not even a one-slot chunk layout can be represented.
 That path is fallible end to end, so a failure there is reported rather than
-aborting. The error therefore means memory could not be obtained for the
-pool's own use — a chunk, directory capacity, or the metadata of a new layout
-pool — rather than naming chunks specifically.
+aborting.

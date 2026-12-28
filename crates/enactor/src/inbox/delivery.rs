@@ -65,6 +65,7 @@ impl<M: Message> Delivery<M> {
 #[cfg(test)]
 mod tests {
     use std::future::poll_fn;
+    use std::num::NonZeroUsize;
     use std::task::{Context as TaskContext, Poll, Waker};
 
     use futures::executor::block_on;
@@ -83,7 +84,7 @@ mod tests {
 
     #[test]
     fn recv_without_stream_delivers_channel_messages() {
-        let (tx, rx) = channel::bounded::<u8>(4);
+        let (tx, rx) = channel::bounded::<u8>(NonZeroUsize::new(4).unwrap());
         let mut delivery = Delivery::new(rx, None);
         tx.try_send(7).expect("message should queue");
 
@@ -92,7 +93,7 @@ mod tests {
 
     #[test]
     fn recv_without_stream_errors_when_channel_closed() {
-        let (tx, rx) = channel::bounded::<u8>(1);
+        let (tx, rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let mut delivery = Delivery::new(rx, None);
         drop(tx);
 
@@ -101,7 +102,7 @@ mod tests {
 
     #[test]
     fn recv_prefers_buffered_channel_message_over_stream() {
-        let (tx, rx) = channel::bounded::<u8>(4);
+        let (tx, rx) = channel::bounded::<u8>(NonZeroUsize::new(4).unwrap());
         tx.try_send(1).expect("message should queue");
         let mut delivery = Delivery::new(rx, Some(stream_of(&[10, 20])));
 
@@ -111,7 +112,7 @@ mod tests {
     #[test]
     fn recv_delivers_stream_item_when_channel_empty() {
         // Keep the sender alive so the channel stays open but empty.
-        let (_tx, rx) = channel::bounded::<u8>(4);
+        let (_tx, rx) = channel::bounded::<u8>(NonZeroUsize::new(4).unwrap());
         let mut delivery = Delivery::new(rx, Some(stream_of(&[10])));
 
         assert_eq!(block_on(recv(&mut delivery)), Some(10));
@@ -119,7 +120,7 @@ mod tests {
 
     #[test]
     fn recv_errors_when_channel_closes_even_with_live_stream() {
-        let (tx, rx) = channel::bounded::<u8>(1);
+        let (tx, rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let mut delivery = Delivery::new(rx, Some(stream_of(&[10, 20])));
         drop(tx);
 
@@ -129,7 +130,7 @@ mod tests {
 
     #[test]
     fn recv_retires_ended_stream_then_delivers_from_channel() {
-        let (tx, rx) = channel::bounded::<u8>(4);
+        let (tx, rx) = channel::bounded::<u8>(NonZeroUsize::new(4).unwrap());
         let mut delivery = Delivery::new(rx, Some(stream_of(&[])));
 
         let waker = Waker::noop();
@@ -143,7 +144,7 @@ mod tests {
 
     #[test]
     fn recv_errors_when_channel_closes_while_stream_waits() {
-        let (tx, rx) = channel::bounded::<u8>(1);
+        let (tx, rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let mut delivery = Delivery::new(rx, Some(Box::pin(stream::pending())));
         let mut cx = TaskContext::from_waker(Waker::noop());
         assert!(delivery.poll_recv(&mut cx).is_pending());
@@ -155,7 +156,7 @@ mod tests {
 
     #[test]
     fn try_recv_reads_only_the_channel() {
-        let (tx, rx) = channel::bounded::<u8>(4);
+        let (tx, rx) = channel::bounded::<u8>(NonZeroUsize::new(4).unwrap());
         let delivery = Delivery::new(rx, Some(stream_of(&[10])));
 
         delivery.try_recv().unwrap_err();

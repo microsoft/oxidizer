@@ -9,8 +9,9 @@
     reason = "route path templates use `{var}` capture syntax, not string formatting"
 )]
 
-use std::error::Error as _;
+use std::error::Error;
 
+use http_path_template::ParseError;
 use routerama::{HttpMethod, resolver};
 
 #[resolver]
@@ -47,13 +48,17 @@ fn an_invalid_path_is_reported() {
 
     let source = error
         .source()
-        .and_then(|source| source.downcast_ref::<http_path_template::ParseError>())
+        .and_then(|source| source.downcast_ref::<ParseError>())
         .expect("the path-template parse error is retained");
     assert!(source.is_unbalanced_braces());
 }
 
 #[test]
 fn every_invalid_template_cause_is_retained() {
+    fn as_send_sync_error<'a>(cause: &'a (dyn Error + Send + Sync + 'static)) -> &'a (dyn Error + Send + Sync + 'static) {
+        cause
+    }
+
     let error = Api::builder()
         .add_home(HttpMethod::GET, "/")
         .add_book(HttpMethod::GET, "/books/{")
@@ -61,17 +66,24 @@ fn every_invalid_template_cause_is_retained() {
         .build()
         .expect_err("both path templates are invalid");
 
-    let causes: Vec<&http_path_template::ParseError> = error
+    let causes: Vec<&ParseError> = error
         .causes()
+        .map(as_send_sync_error)
         .map(|cause| {
             cause
-                .downcast_ref::<http_path_template::ParseError>()
-                .expect("invalid-template causes retain their concrete type")
+                .downcast_ref::<ParseError>()
+                .expect("invalid-template causes are retained as ParseError")
         })
         .collect();
     assert_eq!(causes.len(), 2);
     assert!(causes[0].is_unbalanced_braces());
     assert!(causes[1].is_missing_leading_slash());
+
+    let first_source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<ParseError>())
+        .expect("Error::source retains the first cause");
+    assert!(first_source.is_unbalanced_braces());
 }
 
 #[test]

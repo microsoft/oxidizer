@@ -155,6 +155,10 @@ mod tests {
     const DEEP_TRIE_SEGMENTS: usize = 4_096;
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "deep trie iterative-drop stack-overflow test is covered natively; other Miri tests exercise DynBuilder"
+    )]
     fn failed_build_discards_deep_source_trie_iteratively() {
         std::thread::Builder::new()
             .stack_size(64 * 1024)

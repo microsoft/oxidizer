@@ -16,15 +16,18 @@
 //!
 //! - [`Box<T>`] — unique owner, `Send` when `T: Send` and `A: Send + Sync`, may
 //!   outlive the pool.
-//! - [`Alloc<'pool, T>`] — unique owner that borrows the pool; the cheapest
-//!   handle, but `!Send` and cannot outlive the pool.
+//! - [`Alloc<'pool, T>`] — unique owner that borrows the pool; allocation and
+//!   reclamation skip pool-reference updates, but it is `!Send` and cannot
+//!   outlive the pool.
 //! - [`Arc<T>`] — shared, atomically reference-counted, `Send + Sync` when
 //!   `T: Send + Sync` and `A: Send + Sync`.
 //! - [`Rc<T>`] — shared, non-atomically reference-counted, `!Send` (cheaper
 //!   clone/drop than [`Arc`] for single-threaded sharing).
 //!
-//! Every handle derefs to `&T`; [`Box`] and [`Alloc`] also give `&mut T`. Dropping a
-//! handle runs `T`'s destructor and returns the slot to the pool.
+//! Every handle derefs to `&T`. [`Alloc`] always gives `&mut T` because it is a
+//! unique pool-borrowed owner. [`Box`] gives `&mut T` when `T: Unpin`. Dropping
+//! the last handle to an allocation runs `T`'s destructor and returns the slot
+//! to the pool.
 //!
 //! A [`MultiPool`] moves the element type from the pool to each allocation, so
 //! one pool object backs values of many types. It creates an internal layout
@@ -41,6 +44,35 @@
 //! [`MultiPool`] growth also requires `max_layouts`, and total memory depends
 //! on the layouts and effective chunk sizes. Prefer a general allocator for
 //! long-lived values or an arena when values can all be reclaimed together.
+//! Borrowed [`Alloc`] and [`LocalAlloc`] handles still occupy slots. A
+//! positive availability result does not guarantee that another allocation
+//! will succeed; the allocation operation is the authoritative check.
+//!
+//! # Pool variants
+//!
+//! | Capability | `Pool` / `MultiPool` | `LocalPool` / `LocalMultiPool` |
+//! |---|---|---|
+//! | Thread affinity | Pool may move if its allocator is `Send`; value transfer depends on the handle | Pool and handles stay on one thread |
+//! | Can outlive the pool | `Box`, `Rc`, `Arc` | `LocalBox`, `LocalRc` |
+//! | Borrows the pool | `Alloc` | `LocalAlloc` |
+//! | Pool bookkeeping | Supports cross-thread reclamation of eligible detached handles | No crate-owned atomic bookkeeping; reclamation stays local |
+//! | Construction bounds | `Pool`: `Allocator`; `MultiPool`: `Allocator + Clone` | `LocalPool`: `Allocator`; `LocalMultiPool`: `Allocator + Clone` |
+//!
+//! Detached handles may outlive their pool; a borrowed handle cannot. Local
+//! `len` counts live detached allocations (a cloned `LocalRc` does not increase
+//! the count, and `LocalAlloc` is excluded), `is_empty` tests whether `len` is
+//! zero, and `available` reports allocated capacity minus `len`. A live
+//! `LocalAlloc` still occupies a slot, so a positive `available` result does
+//! not guarantee that another allocation can fit. Attempt the allocation and
+//! handle any error when capacity matters.
+#![cfg_attr(
+    any(test, feature = "stats"),
+    doc = " [`PoolStats`] instead reports cumulative chunks and bytes, including chunks grown for `LocalAlloc`."
+)]
+#![cfg_attr(
+    not(any(test, feature = "stats")),
+    doc = " With the `stats` feature, cumulative chunk and byte accounting is available through `PoolStats`, including chunks grown for `LocalAlloc`."
+)]
 //!
 //! # Performance
 //!
@@ -73,38 +105,69 @@
 //! The pool allocates chunks from the supplied allocator and retains them until
 //! teardown.
 //!
+//! # Pinning
+//!
+//! Ordinary allocations do not require `A: 'static`, nor does
+//! [`core::pin::Pin::new`] when it wraps an existing owner whose target is
+//! [`Unpin`].
+//!
+//! Plurality's pinned operations require `A: 'static`: [`Box::into_pin`],
+//! `From<Box<T, A>> for Pin<Box<T, A>>`, [`Box::as_pin_mut`],
+//! [`Box::assume_init_pin`], [`LocalBox::into_pin`],
+//! `From<LocalBox<T, A>> for Pin<LocalBox<T, A>>`, [`LocalBox::as_pin_mut`],
+//! [`LocalBox::assume_init_pin`], [`Arc::unsize_pin`], [`Rc::unsize_pin`],
+//! [`LocalRc::unsize_pin`], and the pinned allocation methods on [`Pool`],
+//! [`LocalPool`], [`MultiPool`], and [`LocalMultiPool`]. A detachable owner
+//! carries a pool claim. Forgetting that owner permanently leaks its slot and
+//! pool claim, retaining `PoolInner`, its stored allocator instance (or a
+//! layout pool's cloned allocator in a multi pool), and the chunks even after
+//! the pool and every other handle are dropped. This keeps the storage valid
+//! if `T::drop` has not run, as guaranteed by the
+//! [`Allocator`](allocator_api2::alloc::Allocator) contract. The `'static` bound
+//! excludes allocator types with shorter-lived borrows, which could otherwise
+//! reclaim storage while the claim remains. It does not require the pool or
+//! allocator value to be global.
+//!
 //! # Cargo features
 //!
 //! - **`std`** *(enabled by default)* — integrates with the standard library
 //!   through [`allocator-api2`]'s `std` feature. The crate is otherwise
 //!   `no_std` (it needs only [`alloc`]); disable default features to build for
 //!   a `no_std` target.
-//! - **`stats`** *(disabled by default)* — enables runtime allocation
-//!   statistics: the `PoolStats` type and the `Pool::stats` and
-//!   `MultiPool::stats` methods. The accounting counters are compiled in only
-//!   when this feature is active, so leaving it off keeps the pool free of any
-//!   tracking overhead.
+//! - **`stats`** *(disabled by default)* — enables the `PoolStats` type and the
+//!   `stats()` method on every pool variant. The accounting counters are
+//!   compiled in only when this feature is active, so leaving it off avoids
+//!   tracking overhead and its counter costs.
 //!
 //! [`allocator-api2`]: https://crates.io/crates/allocator-api2
 //!
 //! # Type erasure
 //!
-//! [`Box<T>`], [`Arc<T>`], and [`Rc<T>`] are generic over `T: ?Sized`, so they can
-//! hold an unsized value — a trait object or a slice — while the value stays in
-//! its pool slot. A sized handle is converted with [`Box::unsize`] /
-//! [`Arc::unsize`] / [`Rc::unsize`], which take a compiler-checked
+//! [`Box<T>`], [`LocalBox<T>`], [`Arc<T>`], [`Rc<T>`], and [`LocalRc<T>`] are
+//! generic over `T: ?Sized`, so they can hold an unsized value — a trait object
+//! or a slice — while the value stays in its pool slot. A sized handle is
+//! converted with [`Box::unsize`] / [`LocalBox::unsize`] / [`Arc::unsize`] /
+//! [`Rc::unsize`] / [`LocalRc::unsize`], which take a compiler-checked
 //! [`Coercion`](https://docs.rs/plurality/latest/plurality/struct.Coercion.html)
 //! token:
 //!
 //! ```
-//! use core::fmt::Debug;
+//! trait Value {
+//!     fn value(&self) -> u32;
+//! }
+//!
+//! impl Value for u32 {
+//!     fn value(&self) -> u32 {
+//!         *self
+//!     }
+//! }
 //!
 //! use plurality::{Box, Pool, coerce};
 //!
 //! let pool = Pool::<u32>::new();
 //! let b = pool.alloc_box(7u32);
-//! let erased = Box::unsize(b, coerce!(dyn Debug));
-//! assert_eq!(format!("{erased:?}"), "7");
+//! let erased = Box::unsize(b, coerce!(dyn Value));
+//! assert_eq!(erased.value(), 7);
 //! ```
 //!
 //! A sized handle stays exactly one pointer wide; the unsized forms carry the
@@ -140,12 +203,31 @@
 //! assert!(pool.try_alloc_box(2).is_err());
 //! ```
 //!
+//! A thread-confined pool accepts `!Send` state and detached handles can keep
+//! that state after the pool drops:
+//!
+//! ```
+//! # extern crate alloc;
+//! use alloc::rc::Rc;
+//! use core::cell::RefCell;
+//!
+//! use plurality::LocalPool;
+//!
+//! let pool = LocalPool::new();
+//! let value = pool.alloc_rc(Rc::new(RefCell::new(1)));
+//! let surviving_clone = value.clone();
+//! drop(pool);
+//! *surviving_clone.borrow_mut() = 2;
+//! assert_eq!(*value.borrow(), 2);
+//! ```
+//!
 //! Runnable programs covering larger scenarios:
 //!
 //! - [`pool_basic`](https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/pool_basic.rs): The handle flavors, address stability, and slot reuse.
 //! - [`pool_across_threads`](https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/pool_across_threads.rs): Sharing a pool through a `Mutex` and reclaiming slots from worker threads.
 //! - [`multi_pool_basic`](https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/multi_pool_basic.rs): Values of unrelated types in one pool, and per-layout capacity.
 //! - [`multi_pool_dyn_dispatch`](https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/multi_pool_dyn_dispatch.rs): A pipeline of differently sized trait objects backed by one pool.
+//! - [`local_pool`](https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/local_pool.rs): `LocalPool`, `LocalMultiPool`, every local handle, and a `!Send` custom allocator.
 
 extern crate alloc;
 
@@ -160,6 +242,12 @@ mod directory;
 mod error;
 mod geometry;
 mod layout_pool;
+mod local_alloc;
+mod local_box;
+mod local_multi_builder;
+mod local_multi_pool;
+mod local_pool;
+mod local_rc;
 mod multi_builder;
 mod multi_pool;
 mod pool;
@@ -178,6 +266,12 @@ pub use boxed::Box;
 pub use builder::PoolBuilder;
 pub use coerce::Coercion;
 pub use error::AllocError;
+pub use local_alloc::LocalAlloc;
+pub use local_box::LocalBox;
+pub use local_multi_builder::LocalMultiPoolBuilder;
+pub use local_multi_pool::LocalMultiPool;
+pub use local_pool::{LocalPool, LocalPoolBuilder};
+pub use local_rc::LocalRc;
 pub use multi_builder::MultiPoolBuilder;
 pub use multi_pool::MultiPool;
 pub use pool::Pool;

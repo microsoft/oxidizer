@@ -465,6 +465,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pure safe exhaustive ASCII/Unicode differential sweep is covered natively; other Miri tests exercise EscapedString"
+    )]
     fn escape_matches_reference_for_all_ascii_and_selected_unicode() {
         // Every ASCII scalar plus a spread of 2-, 3- and 4-byte UTF-8 characters, checked
         // individually and as a concatenated string, must match the reference encoder.
@@ -487,6 +491,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pure safe pseudo-random differential fuzz sweep is covered natively; other Miri tests exercise EscapedString"
+    )]
     fn escape_matches_reference_under_pseudo_random_fuzz() {
         // Deterministic LCG over a mixed alphabet (clean, ASCII-reserved and multi-byte
         // characters) across many lengths - a broad differential check against the

@@ -7,13 +7,33 @@
 
 use core::marker::PhantomData;
 
-use multitude::de::{DeserializationLimits, DeserializationResource, DeserializeIn, Entry, EnumValue, Number, Value};
-use multitude::{Arena, Box};
+use multitude::de::{DeserializationLimits, DeserializationResource, DeserializeIn, Entry, EnumValue, LocalDeserializeIn, Number, Value};
+use multitude::{Arena, Box, LocalArena, LocalBox};
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
 use serde::de::value::Error as ReplayError;
 
 mod common;
+
+#[test]
+fn local_deserialize_in_accepts_non_send_allocator() {
+    #[derive(LocalDeserializeIn)]
+    struct Record<T> {
+        #[serde(rename = "renamed")]
+        value: T,
+        #[multitude(via_serde)]
+        ordinary: String,
+    }
+
+    // The budget leaves headroom for the backing allocations required by a
+    // successful decode; it is not an assertion about the exact allocation count.
+    let allocator = common::FailingAllocator::new(8);
+    let arena = LocalArena::new_in(allocator);
+    let value: Record<LocalBox<str, common::FailingAllocator>> =
+        arena.deserialize_json(r#"{"renamed":"thread-affine","ordinary":"std"}"#).unwrap();
+    assert_eq!(value.value.as_str(), "thread-affine");
+    assert_eq!(value.ordinary, "std");
+}
 
 #[test]
 fn integer_widths_and_all_boundaries() {

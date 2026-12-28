@@ -4,7 +4,7 @@
 //! Structured decode errors shared by every header parser.
 
 use std::error::Error;
-use std::{fmt, mem};
+use std::{any, fmt, mem};
 
 use crate::FieldName;
 
@@ -62,11 +62,23 @@ pub enum DecodeErrorKind {
 /// assert_eq!(error.header(), &FieldName::ContentType);
 /// assert_eq!(error.kind(), DecodeErrorKind::InvalidSyntax);
 /// ```
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct DecodeError {
     header: &'static FieldName,
     value_index: u32,
     kind: DecodeErrorKind,
+}
+
+impl fmt::Debug for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let type_name = any::type_name::<Self>();
+        let short_name = type_name.rsplit("::").next().unwrap_or(type_name);
+        f.debug_struct(short_name)
+            .field("header", &self.header)
+            .field("value_index", &self.value_index())
+            .field("kind", &self.kind)
+            .finish()
+    }
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -202,5 +214,27 @@ struct KindDisplay(DecodeErrorKind);
 impl fmt::Display for KindDisplay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::{DecodeError, DecodeErrorKind};
+    use crate::FieldName;
+
+    #[test]
+    fn debug_formats_short_type_name_and_semantic_value_index() {
+        let unindexed = DecodeError::new(&FieldName::ContentType, DecodeErrorKind::InvalidSyntax);
+        assert_eq!(
+            format!("{unindexed:?}"),
+            "DecodeError { header: \"content-type\", value_index: None, kind: InvalidSyntax }"
+        );
+
+        let indexed = unindexed.at_value(2);
+        assert_eq!(
+            format!("{indexed:?}"),
+            "DecodeError { header: \"content-type\", value_index: Some(2), kind: InvalidSyntax }"
+        );
     }
 }
