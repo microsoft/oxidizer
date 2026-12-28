@@ -172,10 +172,6 @@ impl IoContext for LinuxIoContext {
     }
 
     fn driver(&mut self, options: DriverOptions) -> Result<Self::Driver, DriverError> {
-        let rx_pool = PinnedSlabPool::new(self.config.rx_slot_size, self.config.rx_slot_count).map_err(DriverError::from_source)?;
-        let tx_pool = PinnedSlabPool::new(self.config.tx_slot_size, self.config.tx_slot_count).map_err(DriverError::from_source)?;
-        self.tx_pool = Some(tx_pool.clone());
-
         let needs_uring = self.net == NetBackend::IoUring || self.file == FileBackend::IoUring;
         if !needs_uring {
             return Ok(LinuxDriver {
@@ -186,9 +182,13 @@ impl IoContext for LinuxIoContext {
             });
         }
 
+        let rx_pool = PinnedSlabPool::new(self.config.rx_slot_size, self.config.rx_slot_count).map_err(DriverError::from_source)?;
+        let tx_pool = PinnedSlabPool::new(self.config.tx_slot_size, self.config.tx_slot_count).map_err(DriverError::from_source)?;
+
         match options.role() {
             DriverRole::Primary => {
-                let engine = UringEngine::new(rx_pool, tx_pool, thread::current().id()).map_err(DriverError::from_source)?;
+                let engine = UringEngine::new(rx_pool, tx_pool.clone(), thread::current().id()).map_err(DriverError::from_source)?;
+                self.tx_pool = Some(tx_pool);
                 self.engine = Some(Arc::clone(&engine));
                 Ok(LinuxDriver {
                     engine: Some(engine),
@@ -204,9 +204,10 @@ impl IoContext for LinuxIoContext {
                 let owner_waker = options.owner_waker().clone();
                 let secondary_fault = Arc::new(SecondaryFault::new());
                 let fault_bg = Arc::clone(&secondary_fault);
+                let tx_pool_bg = tx_pool.clone();
                 let handle = thread::Builder::new()
                     .name("arty-io-uring-secondary".into())
-                    .spawn(move || match UringEngine::new(rx_pool, tx_pool, thread::current().id()) {
+                    .spawn(move || match UringEngine::new(rx_pool, tx_pool_bg, thread::current().id()) {
                         Ok(engine) => {
                             let _ = tx.send(Ok(Arc::clone(&engine)));
                             while !engine.closed.load(Ordering::Acquire) {
@@ -233,6 +234,7 @@ impl IoContext for LinuxIoContext {
                     .recv()
                     .map_err(|e| DriverError::from_source(io::Error::other(e)))?
                     .map_err(DriverError::from_source)?;
+                self.tx_pool = Some(tx_pool);
                 self.engine = Some(Arc::clone(&engine));
                 Ok(LinuxDriver {
                     engine: Some(engine),

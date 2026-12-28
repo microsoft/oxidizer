@@ -17,7 +17,7 @@ use arty::runtime::Runtime;
 use arty_io::config::{FileBackend, IoConfig, NetBackend, configure};
 use arty_io::fs::{DirectIo, File, OpenOptions};
 use arty_io::net::{TcpListener, TcpStream, UdpSocket};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use arty_io::pool::PinnedSlabPool;
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::dynamic::{DynReadWrite, DynStream};
@@ -467,6 +467,43 @@ fn generic_protocol_handler_full_duplex_split_and_readiness_config() {
             assert_eq!(generic_protocol_echo(&mut dyn_slot, b"dyn-slot-generic").await, b"dyn-slot-generic");
             drop(dyn_slot);
             server.await.unwrap();
+        })
+        .unwrap();
+}
+
+#[test]
+fn readiness_and_blocking_pool_work_without_io_uring_slabs() {
+    let runtime = Runtime::builder().build().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("readiness_fallback.bin");
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            configure(&cx, IoConfig::new().net(NetBackend::Readiness).file(FileBackend::BlockingPool)).unwrap();
+            #[cfg(target_os = "linux")]
+            assert!(
+                PinnedSlabPool::for_worker(&cx).unwrap().is_none(),
+                "Readiness + BlockingPool must not allocate or retain io_uring worker slabs"
+            );
+
+            let mut listener = TcpListener::bind(&cx, localhost_any()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = cx.scheduler().spawn(move |_| async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let req = s.read_exactly(12).await.unwrap();
+                s.write(req).await.unwrap();
+            });
+            let mut client = TcpStream::connect(&cx, addr).await.unwrap();
+            assert!(client.tx_allocator().is_global());
+            client.write(BytesView::from_static(b"no-slab-need")).await.unwrap();
+            let reply = client.read_exactly(12).await.unwrap();
+            assert_eq!(reply, b"no-slab-need");
+            server.await.unwrap();
+
+            let file = File::open(&cx, &path, OpenOptions::new().read(true).write(true).create(true).truncate(true)).unwrap();
+            assert!(file.tx_allocator().is_global());
+            file.write_at(0, BytesView::from_static(b"blocking-ok")).await.unwrap();
+            assert_eq!(file.read_at(0, 11).await.unwrap(), b"blocking-ok");
         })
         .unwrap();
 }
