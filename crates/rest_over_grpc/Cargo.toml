@@ -176,6 +176,10 @@ required-features = ["axum", "tower"]
 
 [[test]]
 name = "build_api"
+required-features = ["build"]
+
+[[test]]
+name = "build_api_openapi"
 required-features = ["build", "build-openapi"]
 
 [[test]]

@@ -6483,6 +6483,21 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[test]
+    fn capture_worker_output_preserves_an_existing_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("worker.log");
+        let sentinel = b"sentinel-existing-log";
+        fs::write(&path, sentinel).unwrap();
+
+        assert!(matches!(
+            capture_worker_output(&mut Command::new("unused"), &path, false),
+            Err(Error::ArtifactIo { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(fs::read(&path).unwrap(), sentinel);
+    }
+
     #[test]
     fn empty_native_backend_cannot_promote_nonempty_probe_results() {
         let base = Path::new("memory/report");
