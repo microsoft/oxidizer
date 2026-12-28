@@ -964,6 +964,12 @@ impl<T: ?Sized + fmt::Display, S: Strategy<T>> fmt::Display for Arc<T, S> {
     }
 }
 
+impl<T: ?Sized + std::error::Error, S: Strategy<T>> std::error::Error for Arc<T, S> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        (**self).source()
+    }
+}
+
 impl<T: ?Sized + PartialEq, S: Strategy<T>> PartialEq for Arc<T, S> {
     fn eq(&self, other: &Self) -> bool {
         **self == **other

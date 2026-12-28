@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0] - 2026-12-09
+
+- Breaking: Public APIs expose types from `performables`, which moves to `0.6.0`.
+- Update test coverage and inherited `futures-util` dependency requirement.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+
 ## [0.10.0] - 2026-11-24
 
 - Breaking: Use Performables 0.5 strategy types in the public merger API. Remove the forwarding `seismograph` feature.

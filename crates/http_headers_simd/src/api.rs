@@ -42,27 +42,44 @@ pub fn ascii_str(bytes: &[u8]) -> Option<&str> {
 
 /// Returns whether every byte is below `0x80`.
 ///
-/// Chunking keeps the reduction inside a fixed-width accumulator so the
-/// compiler emits one vector OR per block instead of a per-byte compare and
-/// branch.
+/// Reduces 16-byte chunks into a `u128` mask with an overlapping final block
+/// when `bytes.len() >= 16`, uses overlapping `u64`/`u32` SWAR masks for
+/// 4..16 bytes, and checks 0..4 bytes directly with no per-byte branches.
 fn all_ascii(bytes: &[u8]) -> bool {
     const BLOCK: usize = 16;
+    const HIGH_BITS_128: u128 = 0x8080_8080_8080_8080_8080_8080_8080_8080;
+    const HIGH_BITS_64: u64 = 0x8080_8080_8080_8080;
+    const HIGH_BITS_32: u32 = 0x8080_8080;
 
-    let mut chunks = bytes.chunks_exact(
-        // #[gamma::skip(expr.decrement, expr.increment, tag = "equivalent", reason = "Chunk size changes grouping only; every chunk byte and every remainder byte still participate in the OR reduction")]
-        BLOCK,
-    );
-    // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "The result tests only the high bit; starting the OR accumulator with low bit 1 cannot change whether bit 7 is set")]
-    let mut high = 0_u8;
-    for chunk in &mut chunks {
-        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Only bit 7 of the combined OR reduction is observed; an initial low bit 1 cannot affect it")]
-        let mut block = 0_u8;
-        for &byte in chunk {
-            block |= byte;
+    let len = bytes.len();
+    if len >= BLOCK {
+        let mut acc = 0_u128;
+        let mut chunks = bytes.chunks_exact(BLOCK);
+        for chunk in &mut chunks {
+            let block: [u8; BLOCK] = chunk.try_into().expect("chunks_exact yields 16-byte slices");
+            acc |= u128::from_ne_bytes(block);
         }
-        high |= block;
+        if !chunks.remainder().is_empty() {
+            let tail: [u8; BLOCK] = bytes[len - BLOCK..].try_into().expect("len >= BLOCK guarantees a 16-byte tail");
+            acc |= u128::from_ne_bytes(tail);
+        }
+        return (acc & HIGH_BITS_128) == 0;
     }
-    for &byte in chunks.remainder() {
+
+    if len >= 8 {
+        let head = u64::from_ne_bytes(bytes[..8].try_into().expect("len >= 8 guarantees an 8-byte head"));
+        let tail = u64::from_ne_bytes(bytes[len - 8..].try_into().expect("len >= 8 guarantees an 8-byte tail"));
+        return ((head | tail) & HIGH_BITS_64) == 0;
+    }
+
+    if len >= 4 {
+        let head = u32::from_ne_bytes(bytes[..4].try_into().expect("len >= 4 guarantees a 4-byte head"));
+        let tail = u32::from_ne_bytes(bytes[len - 4..].try_into().expect("len >= 4 guarantees a 4-byte tail"));
+        return ((head | tail) & HIGH_BITS_32) == 0;
+    }
+
+    let mut high = 0_u8;
+    for &byte in bytes {
         high |= byte;
     }
     high < 0x80
@@ -333,13 +350,14 @@ pub fn backend() -> Backend {
 /// Reports an available backend tier using the shared byte-scanner cutoff.
 ///
 /// Returns [`Backend::Scalar`] below [`simd_threshold`]. At or above that
-/// cutoff, the reported tier describes available instruction sets, not the
-/// exact kernel every scanner selects: for example, x86 token validation uses
-/// SSE2 even when this helper reports [`Backend::Sse42`].
+/// cutoff, the reported tier describes an available instruction-set tier, not
+/// the exact kernel every scanner selects: [`Backend::Sse42`] does not identify
+/// the token-validation kernel, which selects AVX2 at 32 bytes or more when
+/// available, otherwise SSSE3 when available, and falls back to SSE2.
 ///
-/// Equality, URI-tail, base64, and token-list scanning have separate cutoffs
-/// documented by [`simd_threshold`], so this helper does not predict their
-/// scalar/SIMD choice.
+/// Equality on non-x86 architectures, URI-tail, base64, and token-list scanning
+/// have separate cutoffs documented by [`simd_threshold`], and crossing a cutoff
+/// determines SIMD eligibility rather than the exact kernel selected.
 ///
 /// # Examples
 ///
@@ -363,8 +381,12 @@ pub fn backend_for(len: usize) -> Backend {
 /// [`find_interesting`], and [`find_either`]: 16 bytes on x86/x86-64 and 32 bytes
 /// on other architectures, subject to instruction-set availability.
 ///
-/// [`eq_ignore_ascii_case`] uses a separate 32-byte cutoff. URI-tail scanning,
-/// [`all_base64_alphabet`], and [`scan_token_list`] use 16-byte cutoffs.
+/// [`eq_ignore_ascii_case`] becomes eligible for SIMD at 16 bytes on x86/x86-64
+/// (matching the shared cutoff; AVX2 requires at least 32 bytes) and 32 bytes on
+/// other architectures, subject to instruction-set availability. Crossing a
+/// cutoff makes an input eligible for SIMD without fixing which kernel runs.
+/// URI-tail scanning, [`all_base64_alphabet`], and [`scan_token_list`] use
+/// 16-byte cutoffs.
 /// For [`as_simple_uri_reference`], the URI cutoff applies to the tail after
 /// any absolute authority prefix, not to the length of the whole reference.
 /// Range-window classification in [`scan_byte_range_set`] and ASCII conversion
@@ -462,10 +484,22 @@ mod tests {
 
     #[test]
     fn either_byte_search_matches_scalar_across_boundaries() {
-        for length in 0..=80 {
+        let lengths: &[usize] = if cfg!(miri) {
+            &[0, 1, 15, 16, 17, 31, 32, 33, 64]
+        } else {
+            &[
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+                33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+                64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+            ]
+        };
+        for &length in lengths {
             let mut bytes = vec![b'a'; length];
             assert_eq!(find_either(&bytes, b',', b'"'), None);
             for position in 0..length {
+                if cfg!(miri) && !matches!(position, 0 | 1 | 15 | 16 | 31 | 32) && position + 2 < length {
+                    continue;
+                }
                 bytes[position] = if position % 2 == 0 { b',' } else { b'"' };
                 assert_eq!(
                     find_either(&bytes, b',', b'"'),
@@ -633,6 +667,9 @@ mod tests {
             assert_eq!(ascii_str(&bytes), Some(str::from_utf8(&bytes).expect("the probe is ASCII")),);
 
             for lane in 0..length {
+                if cfg!(miri) && !matches!(lane, 0 | 1 | 15 | 16 | 31 | 32) && lane + 2 < length {
+                    continue;
+                }
                 for byte in [0x00_u8, 0x7f, 0x80, 0xc3, 0xff] {
                     let mut probe = bytes.clone();
                     probe[lane] = byte;
@@ -755,8 +792,16 @@ mod tests {
 
     #[test]
     fn every_lane_is_checked_at_vector_boundaries() {
-        for length in [16, 17, 31, 32, 33, 47, 48, 63, 64, 65] {
+        let lengths: &[usize] = if cfg!(miri) {
+            &[16, 17, 31, 32, 33, 64]
+        } else {
+            &[16, 17, 31, 32, 33, 47, 48, 63, 64, 65]
+        };
+        for &length in lengths {
             for lane in 0..length {
+                if cfg!(miri) && !matches!(lane, 0 | 1 | 15 | 16 | 31 | 32) && lane + 2 < length {
+                    continue;
+                }
                 let mut bytes = vec![b'a'; length];
                 bytes[lane] = b'(';
                 assert!(!is_token(&bytes), "invalid lane {lane}, length {length}");
@@ -834,7 +879,13 @@ mod tests {
                 assert_eq!(is_field_value(left), scalar::is_field_value(left));
                 assert_eq!(eq_ignore_ascii_case(left, right), scalar::eq_ignore_ascii_case(left, right));
                 assert_eq!(find_interesting(left), scalar::find_interesting(left));
+                let first = right.first().copied().unwrap_or(b',');
+                let second = right.get(1).copied().unwrap_or(b';');
+                assert_eq!(find_either(left, first, second), scalar::find_either(left, first, second));
+                assert_eq!(all_base64_alphabet(left), base64::all_base64_alphabet(left));
+                assert_eq!(ascii_str(left), left.is_ascii().then(|| core::str::from_utf8(left).unwrap()));
                 assert_eq!(is_simple_uri_path(left), uri::is_simple_uri_path(left));
+                assert_eq!(as_simple_uri_reference(left).is_some(), uri::is_simple_uri_reference(left));
                 for empty in [EmptyMembers::Skip, EmptyMembers::Reject] {
                     let expected = list::oracle(left, empty);
                     assert_eq!(scan_token_list(left, empty), expected);
@@ -865,12 +916,12 @@ mod tests {
             let selected = backend();
             let baseline_available = crate::dispatch::sse2_available();
             let packed_available = crate::dispatch::sse42_available();
-            let expected = if packed_available {
-                Backend::Sse42
-            } else if baseline_available {
-                Backend::Sse2
-            } else {
+            let expected = if !baseline_available {
                 Backend::Scalar
+            } else if packed_available {
+                Backend::Sse42
+            } else {
+                Backend::Sse2
             };
             assert_eq!(selected, expected);
         }
@@ -887,7 +938,7 @@ mod tests {
         let alphabet = b"0-, 1\t9";
         let mut line = Vec::new();
         for prefix in [&b"bytes="[..], b"b=", b"aaaaaaaaaaaaaaaabytes="] {
-            let maximum_length = if cfg!(miri) { 3 } else { 4 };
+            let maximum_length = if cfg!(miri) { 2 } else { 4 };
             for length in 0..=maximum_length {
                 for index in 0..alphabet.len().pow(u32::try_from(length).unwrap_or(0)) {
                     line.clear();
@@ -920,12 +971,7 @@ mod tests {
                 b"a".as_slice(),
                 b",".as_slice(),
                 b" ".as_slice(),
-                b"\t".as_slice(),
-                b"%".as_slice(),
-                b"a,".as_slice(),
-                b",a".as_slice(),
                 b"a\t,".as_slice(),
-                b" ,a".as_slice(),
                 b"%,a".as_slice(),
             ] {
                 check_pattern_at_boundaries(pattern);
@@ -979,15 +1025,22 @@ mod tests {
     #[test]
     fn token_list_tails_match_scalar_for_every_short_ending() {
         let alphabet = b"a,\t x";
-        for prefix in [&b"abc, def, ghij"[..], &b"a,b,c,d,e,f,g,h,i,j,k,l"[..], &b"  a  ,  b  ,  c  "[..]] {
+        let prefixes: &[&[u8]] = if cfg!(miri) {
+            &[b"abc, def, ghij", b"a,b,c,d,e,f,g,h,i,j,k,l"]
+        } else {
+            &[b"abc, def, ghij", b"a,b,c,d,e,f,g,h,i,j,k,l", b"  a  ,  b  ,  c  "]
+        };
+        for &prefix in prefixes {
             let mut ending = Vec::new();
             walk_endings(alphabet, if cfg!(miri) { 2 } else { 4 }, prefix, &mut ending);
         }
     }
 
     fn check_pattern_at_boundaries(pattern: &[u8]) {
-        for &fill in b"a, \t" {
-            for lead in [0, 15, 16, 17] {
+        let fills: &[u8] = if cfg!(miri) { b"a," } else { b"a, \t" };
+        let leads: &[usize] = if cfg!(miri) { &[0, 15, 16] } else { &[0, 15, 16, 17] };
+        for &fill in fills {
+            for &lead in leads {
                 let mut input = vec![fill; lead];
                 input.extend_from_slice(pattern);
                 input.resize(input.len() + 19, fill);

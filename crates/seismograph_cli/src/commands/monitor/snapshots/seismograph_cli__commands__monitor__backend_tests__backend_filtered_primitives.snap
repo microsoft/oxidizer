@@ -4,7 +4,7 @@ expression: "render(&app, 180, 60)"
 ---
 180x60
 ┌ filtered.seismograph · offline · read-only ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Primitive Types · 1-1 of 1 · 1 retained primitive · 9 source accepted · 6 overwritten ───────────────────────────────────────────────────────────────────────────────────────────┐
 │Type                        Events        Objects   Contentions▼                                                                                                                  │

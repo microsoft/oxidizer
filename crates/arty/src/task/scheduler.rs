@@ -111,7 +111,7 @@ impl Scheduler {
                 return Err(future_factory);
             }
             let options = crate::task::preparation::SpawnOptions::new(self.dispatcher.monitoring(), identity, || {
-                crate::task::preparation::SpawnOptions::context(std::mem::size_of::<F>(), current.tasks().current())
+                crate::task::preparation::SpawnOptions::future_context(&future_factory, current.tasks().current())
             });
             let handle = current.spawn(future_factory, options);
             if !current.tasks().is_executing() {

@@ -265,10 +265,11 @@ impl Future for BarrierWait<'_> {
 }
 
 impl BarrierWait<'_> {
+    // Out of line, so a leader's or a released waiter's poll stays small.
+    #[inline(never)]
     fn poll_registered(&mut self, cx: &Context<'_>, generation: u32) -> Poll<BarrierWaitOutcome> {
         let barrier = self.barrier;
-        let waiter = Arc::clone(self.waiter.get_or_insert_with(|| Arc::new(Waiter::new())));
-        waiter.register(cx.waker());
+        let waiter = Waiter::registered(&mut self.waiter, cx.waker());
         if barrier
             .raw
             .waiters

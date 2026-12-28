@@ -128,6 +128,7 @@ impl Filters {
         let worker_spec = spec.clone();
         let (sender, receiver) = unbounded();
         // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "native-adapter", reason = "A failed OS thread creation cannot be provoked deterministically; the failure is still returned to the caller.")]
         thread::Builder::new()
             .name("seismograph-filter".into())
             .spawn(move || {
@@ -339,15 +340,7 @@ impl App {
         let Some(popup) = &self.filters.popup else {
             return;
         };
-        let area = frame.area();
-        let width = area.width.min(100);
-        let height = area.height.min(17);
-        let area = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.y + (area.height - height) / 2,
-            width,
-            height,
-        );
+        let area = super::table_ui::centered_rect(frame.area(), 100, 17);
         let block = Block::default()
             .title(" Stack filters - whole records ")
             .title_bottom(" F1 help | Tab/up/down fields | Enter apply | Esc cancel ")
@@ -422,17 +415,15 @@ fn visible_tail(value: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::time::{Duration, SystemTime};
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
     use seismograph::recorder::thread::ThreadId;
-    use seismograph::snapshot::DecodedSnapshot;
+    use seismograph::snapshot::{DecodedSnapshot, Symbol};
     use seismograph_protocol::message::RecordingConfiguration;
     use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor};
-    use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
 
     use super::super::app::MonitorTab;
     use super::super::test_ui::buffer_text;
@@ -507,35 +498,26 @@ mod tests {
                 .call_stack(vec![Address::new(id)])
             })
             .collect();
-        let addresses = [(1, "app::work"), (2, "noise::work")]
+        let symbols = [(1, "app::work"), (2, "noise::work")]
             .into_iter()
             .map(|(address, symbol)| {
-                AddressLookup::from_fields(AddressLookupFields {
-                    address,
-                    symbol: Some(symbol.into()),
-                    filename: None,
-                    line: None,
-                    column: None,
-                })
+                let mut value = Symbol::new(Address::new(address));
+                value.name = Some(symbol.into());
+                value
             })
             .collect();
-        let index = Arc::new(FilterIndex::new(
-            {
-                let mut updated = DecodedSnapshot::default();
-                updated.events = {
-                    let mut updated = Events::default();
-                    updated.total_events = 2;
-                    updated.events = events;
-                    updated
-                };
+        let mut capture = super::super::snapshot::prepare({
+            let mut updated = DecodedSnapshot::default();
+            updated.events = {
+                let mut updated = Events::default();
+                updated.total_events = 2;
+                updated.events = events;
                 updated
-            },
-            None,
-            None,
-            addresses,
-            HashSet::new(),
-        ));
-        let mut capture = index.render(&FilterSpec::default());
+            };
+            updated.symbols = symbols;
+            updated
+        })
+        .unwrap();
         capture.captured_at = Some(SystemTime::UNIX_EPOCH);
         capture.captured_instant = Some(Instant::now());
         capture
@@ -545,6 +527,24 @@ mod tests {
         let mut app = App::offline("example.seismograph".into());
         app.finish_offline_load(capture());
         app
+    }
+
+    fn connect_with_capture(app: &mut App) {
+        let owner = seismograph_protocol::monitor::MonitorOwner::current().unwrap();
+        let instance_id = InstanceId::from_bytes([1; 16]);
+        app.screen = Screen::Connected {
+            descriptor: MonitorDescriptor {
+                name: "test".into(),
+                instance: None,
+                process_id: 1,
+                instance_id,
+                endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(&std::env::temp_dir(), &owner, 1, instance_id),
+                owner,
+            },
+            recording: RecordingConfiguration::default(),
+            tab: MonitorTab::Threads,
+            snapshot: Some(capture()),
+        };
     }
 
     fn wait_for_filter(app: &mut App) {
@@ -903,26 +903,7 @@ mod tests {
             &replacement
         ));
         assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
-        app.screen = Screen::Connected {
-            descriptor: MonitorDescriptor {
-                name: "test".into(),
-                instance: None,
-                process_id: 1,
-                instance_id: InstanceId::from_bytes([1; 16]),
-
-                owner: seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-
-                endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-                    &std::env::temp_dir(),
-                    &seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-                    1,
-                    InstanceId::from_bytes([1; 16]),
-                ),
-            },
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Threads,
-            snapshot: Some(capture()),
-        };
+        connect_with_capture(&mut app);
         app.filter_snapshot_arrived();
         wait_for_filter(&mut app);
         assert_eq!(app.filters.applied, include_app());
@@ -937,6 +918,7 @@ mod tests {
         app.start_filter(FilterSpec::default()).unwrap();
         app.finish_offline_load(capture());
         assert!(!app.filters.applied.is_active());
+        assert!(app.filters.pending.is_none());
         wait_for_filter(&mut app);
         assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
     }
@@ -989,8 +971,10 @@ mod tests {
         app.start_filter(include_app()).unwrap();
         app.finish_offline_load(capture());
         assert!(app.filters.queued);
-        app.filters.invalidate();
-        app.screen = Screen::Browse;
+        connect_with_capture(&mut app);
+        (app.io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
+        assert!(!app.handle_key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
         assert!(app.filters.receiver.is_some());
         assert!(!app.filters.queued);
         assert!(app.filters.pending.is_none());

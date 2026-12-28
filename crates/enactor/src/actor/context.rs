@@ -1,15 +1,16 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Context passed to [`Actor::handle`](crate::Actor::handle).
+//! Context passed to [`Actor::handle`](crate::Actor::handle) and
+//! [`Actor::on_start`](crate::Actor::on_start).
 
 use std::fmt;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use super::{ActorId, ActorRef};
-use crate::inbox::{Control, Signal};
-use crate::timer::{TimerHandle, TimerStarter};
-use crate::{ActorSystem, Inbox, Message};
+use crate::inbox::{Inbox, Signal};
+use crate::timer::TimerStarter;
+use crate::{ActorId, ActorRef, ActorSystem, Message, TimerHandle};
 
 /// The shortest delay of a timer. A shorter delay or period counts as this one.
 ///
@@ -21,7 +22,8 @@ const MIN_DELAY: Duration = Duration::from_millis(1);
 /// Gives a handler access to its own actor.
 ///
 /// Enactor passes a `Context` to every call of
-/// [`Actor::handle`](crate::Actor::handle). Use it to get a handle to this
+/// [`Actor::handle`](crate::Actor::handle), and to
+/// [`Actor::on_start`](crate::Actor::on_start). Use it to get a handle to this
 /// actor, to spawn child actors on the same worker, to start timers, or to
 /// stop or drain this actor after the current message.
 ///
@@ -56,8 +58,8 @@ const MIN_DELAY: Duration = Duration::from_millis(1);
 pub struct Context<M: Message> {
     actor_ref: ActorRef<M>,
     system: ActorSystem,
-    timers: TimerStarter<M>,
-    control: Option<Control>,
+    timers: OnceLock<TimerStarter<M>>,
+    control: Option<Signal>,
 }
 
 /// Prints the id of the actor, so the message type needs no `Debug` impl.
@@ -69,11 +71,11 @@ impl<M: Message> fmt::Debug for Context<M> {
 
 impl<M: Message> Context<M> {
     /// Initializes the context for a running actor.
-    pub(crate) const fn new(actor_ref: ActorRef<M>, system: ActorSystem, timers: TimerStarter<M>) -> Self {
+    pub(crate) const fn new(actor_ref: ActorRef<M>, system: ActorSystem) -> Self {
         Self {
             actor_ref,
             system,
-            timers,
+            timers: OnceLock::new(),
             control: None,
         }
     }
@@ -83,9 +85,12 @@ impl<M: Message> Context<M> {
     /// Clone the handle to give it to another actor or task, for example so
     /// that another actor can send messages back to this actor.
     ///
-    /// Do not ask this actor through the handle from its own handler, and do
-    /// not wait to tell it. The handler then waits for itself and never ends.
-    /// The [crate docs](crate#waits-that-never-end) explain why.
+    /// Do not ask this actor through the handle from its own handler. The
+    /// handler then waits for an answer that only it can give, and never ends.
+    /// If the mailbox is full, an awaited tell to this actor also never ends,
+    /// because the actor frees mailbox space only after this handler returns.
+    /// To send without waiting for mailbox space, use [`ActorRef::try_tell`].
+    /// See [Avoid deadlocks](crate#avoid-deadlocks).
     ///
     /// # Examples
     ///
@@ -105,9 +110,11 @@ impl<M: Message> Context<M> {
     ///
     ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
     ///         match message {
-    ///             // Send a handle to this actor back to the new peer.
+    ///             // Send a handle to this actor back to the new peer. Two peers
+    ///             // that join each other at once can both have full mailboxes,
+    ///             // so use `try_tell` to avoid waiting for mailbox space.
     ///             Message::Join(peer) => {
-    ///                 let _ = peer.tell(Message::Welcome(ctx.actor_ref().clone())).await;
+    ///                 let _ = peer.try_tell(Message::Welcome(ctx.actor_ref().clone()));
     ///                 self.peers.push(peer);
     ///             }
     ///             Message::Welcome(peer) => self.peers.push(peer),
@@ -123,6 +130,22 @@ impl<M: Message> Context<M> {
     /// Returns the id of this actor.
     ///
     /// The id is the same as [`ActorRef::id`] for every handle to this actor.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, Context};
+    ///
+    /// struct Worker;
+    ///
+    /// impl Actor for Worker {
+    ///     type Message = u32;
+    ///
+    ///     async fn handle(&mut self, job: u32, ctx: &mut Context<u32>) {
+    ///         println!("actor {} handles job {job}", ctx.id());
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub const fn id(&self) -> ActorId {
         self.actor_ref.id()
@@ -164,10 +187,10 @@ impl<M: Message> Context<M> {
 
     /// Sends `message` to this actor once, after `delay`.
     ///
-    /// The delay starts when the actor next waits for a message. For an
-    /// [`Actor`](crate::Actor), that is when the current handler returns. The
-    /// clock of the Arty runtime measures the delay. A delay of less than 1
-    /// millisecond counts as 1 millisecond.
+    /// The delay starts when the actor next waits for a message, after the
+    /// current handler or [`Actor::on_start`](crate::Actor::on_start) returns.
+    /// The clock of the Arty runtime measures the delay. A delay of less than
+    /// 1 millisecond counts as 1 millisecond.
     ///
     /// A timer message does not use mailbox space. The actor gets it before
     /// any message in the mailbox, but after a stop or drain request. After a
@@ -198,8 +221,12 @@ impl<M: Message> Context<M> {
     ///
     ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
     ///         match message {
-    ///             // Give the job 30 seconds to finish.
+    ///             // Give the job 30 seconds to finish. A dropped handle does
+    ///             // not stop its timer, so cancel the old deadline first.
     ///             Message::Start => {
+    ///                 if let Some(deadline) = self.deadline.take() {
+    ///                     deadline.cancel();
+    ///                 }
     ///                 self.deadline =
     ///                     Some(ctx.start_timer(Duration::from_secs(30), Message::TimedOut));
     ///             }
@@ -214,7 +241,7 @@ impl<M: Message> Context<M> {
     /// }
     /// ```
     pub fn start_timer(&self, delay: Duration, message: M) -> TimerHandle {
-        self.timers.start_once(delay.max(MIN_DELAY), message)
+        self.timers.get_or_init(TimerStarter::new).start_once(delay.max(MIN_DELAY), message)
     }
 
     /// Sends this actor a message from `make_message` every `period`.
@@ -267,34 +294,92 @@ impl<M: Message> Context<M> {
     where
         F: FnMut() -> M + Send + 'static,
     {
-        self.timers.start_every(period.max(MIN_DELAY), make_message)
+        self.timers
+            .get_or_init(TimerStarter::new)
+            .start_every(period.max(MIN_DELAY), make_message)
     }
 
     /// Stops this actor after the current message.
     ///
     /// This works like [`ActorRef::stop`]. Messages that are still in the
     /// mailbox are dropped. A stop wins over an earlier [`drain`](Self::drain)
-    /// in the same handler call.
+    /// in the same handler call. From [`Actor::on_start`](crate::Actor::on_start),
+    /// the actor stops before its first message.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, Context};
+    ///
+    /// /// Handles a fixed number of jobs, then stops.
+    /// struct Limited {
+    ///     left: u32,
+    /// }
+    ///
+    /// impl Actor for Limited {
+    ///     type Message = String;
+    ///
+    ///     async fn handle(&mut self, job: String, ctx: &mut Context<String>) {
+    ///         println!("job {job}");
+    ///         self.left -= 1;
+    ///         if self.left == 0 {
+    ///             ctx.stop();
+    ///         }
+    ///     }
+    /// }
+    /// ```
     pub const fn stop(&mut self) {
-        self.control = Some(Control::Signal(Signal::Stop));
+        self.control = Some(Signal::Stop);
     }
 
     /// Handles every message already in the mailbox, then stops this actor.
     ///
     /// This works like [`ActorRef::drain`]. The mailbox closes after the
     /// current message, so new sends fail. A drain does not replace a
-    /// [`stop`](Self::stop) that the handler already requested.
+    /// [`stop`](Self::stop) that the handler already requested. From
+    /// [`Actor::on_start`](crate::Actor::on_start), the mailbox closes before
+    /// the first message.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, Context};
+    ///
+    /// enum Message {
+    ///     Job(u32),
+    ///     Shutdown,
+    /// }
+    ///
+    /// struct Worker;
+    ///
+    /// impl Actor for Worker {
+    ///     type Message = Message;
+    ///
+    ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
+    ///         match message {
+    ///             Message::Job(job) => println!("job {job}"),
+    ///             // Finish the jobs that are already queued, then stop.
+    ///             Message::Shutdown => ctx.drain(),
+    ///         }
+    ///     }
+    /// }
+    /// ```
     pub fn drain(&mut self) {
-        if self.control != Some(Control::Signal(Signal::Stop)) {
-            self.control = Some(Control::Signal(Signal::Drain));
+        if self.control != Some(Signal::Stop) {
+            self.control = Some(Signal::Drain);
         }
     }
 
-    /// Applies any pending lifecycle request to `inbox`.
+    /// Gives the inbox its timer queues on first use and applies any lifecycle request.
     ///
-    /// After a stop, the next receive from `inbox` fails, so the actor loop ends.
-    pub(crate) fn apply(&mut self, inbox: &Inbox<M>) {
-        if let Some(Control::Signal(signal)) = self.control.take() {
+    /// After a stop, the next receive from `inbox` returns `None`, so the actor loop ends.
+    pub(crate) fn apply(&mut self, inbox: &mut Inbox<M>) {
+        if let Some(starter) = self.timers.get_mut()
+            && let Some(timers) = starter.take_timers(self.system.clock())
+        {
+            inbox.set_timers(timers);
+        }
+        if let Some(signal) = self.control.take() {
             inbox.request(signal);
         }
     }

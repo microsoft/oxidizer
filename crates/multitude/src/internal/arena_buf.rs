@@ -284,8 +284,11 @@ impl<'a, T> ArenaBuf<'a, T> {
     /// reservation of at least `new_cap >= self.len` uninitialized `T`
     /// slots whose backing storage outlives `'a`. If
     /// `buffer_freezable::<T>()` is true, the reservation must carry the
-    /// shared-owner freeze prefix; otherwise it must come from the ordinary
-    /// local-slice path.
+    /// freeze prefix for the same owner family that created this `ArenaBuf`.
+    /// In the shared family, that prefix uses `AtomicStrong`; in the local
+    /// family, it uses `LocalStrong`. The alignment and count-write policy of
+    /// those prefixes are not interchangeable. Otherwise the reservation must
+    /// come from the ordinary local-slice path.
     #[inline]
     pub(crate) unsafe fn replace_buffer_raw(&mut self, new_ptr: NonNull<T>, new_cap: usize) {
         debug_assert!(new_cap >= self.len, "replace_buffer_raw: new capacity below live length");

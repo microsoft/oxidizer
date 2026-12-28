@@ -80,6 +80,14 @@
 //!   - `resilience.strategy.name`: Injection identifier from [`Injection::layer`]
 //!   - `resilience.event.name`: `chaos_injection`
 //!
+//! ## Logs
+//!
+//! - Log: `seatbelt.chaos.injection` (warning)
+//! - Emission: When the middleware injects output
+//! - Attributes:
+//!   - `resilience.pipeline.name`: Pipeline identifier from [`ResilienceContext::name`][crate::ResilienceContext::name]
+//!   - `resilience.strategy.name`: Injection identifier from [`Injection::layer`]
+//!
 //! # Examples
 //!
 //! ## Basic use
@@ -160,7 +168,6 @@ mod config;
 mod layer;
 mod service;
 
-#[cfg(any(feature = "metrics", test))]
 mod telemetry;
 
 pub use args::{InjectionOutputArgs, InjectionRateArgs};

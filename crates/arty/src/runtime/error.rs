@@ -7,15 +7,20 @@ use std::fmt::{self, Display};
 use arty_executor::{ShutdownCause, ShutdownError};
 use arty_io_core::DriverError;
 use performables::arc::Arc;
+use thread_aware::{Thread, ThreadAware};
 
 use crate::runtime::shutdown::Shutdown;
 
-/// An error while creating, running, or stopping a runtime.
+/// Describes a failure reported while creating, running, or stopping Arty.
 ///
-/// Use [`Display`] and [`source`](StdError::source) for failure details. When
-/// [`RuntimeScheduler`](crate::task::RuntimeScheduler) fails in
-/// [`block_on`](crate::task::RuntimeScheduler::block_on) because a task panicked or was cancelled,
-/// the source is a [`JoinError`](crate::task::JoinError).
+/// Use [`Display`] and [`source`](StdError::source) to inspect the failure. If
+/// [`RuntimeScheduler`](crate::task::RuntimeScheduler) reports a task panic or
+/// cancellation from
+/// [`block_on`](crate::task::RuntimeScheduler::block_on), the source is a
+/// [`JoinError`](crate::task::JoinError).
+///
+/// The error is thread-neutral. Relocation keeps its boxed source,
+/// including an error returned by an I/O options provider.
 #[derive(Debug)]
 pub struct Error {
     source: Box<dyn StdError + Send + Sync>,
@@ -40,6 +45,10 @@ impl Error {
 
     pub(crate) fn io_outside_worker() -> Self {
         Self::new(IoOutsideWorkerError::new())
+    }
+
+    pub(crate) fn io_context_unavailable() -> Self {
+        Self::new(IoContextUnavailableError::new())
     }
 
     pub(crate) fn runtime_shutting_down() -> Self {
@@ -86,6 +95,10 @@ impl StdError for Error {
     }
 }
 
+impl ThreadAware for Error {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuntimeValidation {
     InvalidName,
@@ -112,6 +125,10 @@ struct IoOutsideWorkerError;
 #[ohno::error]
 #[display("the runtime is shutting down")]
 struct RuntimeShuttingDownError;
+
+#[ohno::error]
+#[display("I/O context is unavailable because initialization failed")]
+struct IoContextUnavailableError;
 
 #[ohno::error]
 struct IoFailure;
@@ -143,6 +160,9 @@ impl StdError for SharedDriverError {
 // Public errors cannot construct or downcast the private source-wrapper types checked here.
 mod tests {
     use std::io;
+    use std::thread::current;
+
+    use thread_aware::ThreadBuilder;
 
     use super::*;
 
@@ -158,6 +178,19 @@ mod tests {
         assert_eq!(
             error.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
             io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn relocation_preserves_typed_source() {
+        let mut error = Error::new(io::Error::other("options failed"));
+        let destination = ThreadBuilder::default().build(current().id());
+
+        error.relocate(None, &destination);
+
+        assert_eq!(
+            error.source().unwrap().downcast_ref::<io::Error>().unwrap().to_string(),
+            "options failed"
         );
     }
 
@@ -224,6 +257,7 @@ mod tests {
     fn io_validation_failures_preserve_private_leaf_identity_and_display_context() {
         let outside_worker = Error::io_outside_worker();
         let shutting_down = Error::runtime_shutting_down();
+        let unavailable = Error::io_context_unavailable();
 
         assert_eq!(
             outside_worker.to_string(),
@@ -232,5 +266,6 @@ mod tests {
         assert!(outside_worker.source().unwrap().downcast_ref::<IoOutsideWorkerError>().is_some());
         assert_eq!(shutting_down.to_string(), "the runtime is shutting down");
         assert!(shutting_down.source().unwrap().downcast_ref::<RuntimeShuttingDownError>().is_some());
+        assert_eq!(unavailable.to_string(), "I/O context is unavailable because initialization failed");
     }
 }

@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.23.0] - 2026-12-09
+
+- Breaking: Move HTTP client telemetry into `http_telemetry`, replacing `LoggingLayer`, `MetricsLayer`, `meter_provider`, and `redaction_engine` with `observed::Sink`, `telemetry_layer`, and `attempt_telemetry`.
+- Breaking: Emit Seatbelt resilience telemetry through `observed::Sink` instead of `seatbelt`'s removed `logs` (`tracing`) feature.
+- Breaking: Require caller-owned memory providers and `observed::Sink` in client builders.
+- Breaking: Public APIs expose types from `bytesbuf`, `http_extensions`, `http_telemetry`, `seismograph`, and `templated_uri`, which release incompatible versions.
+- Update the local requirement for `anyspawn` from `^0.12.0` to `^0.13.0`.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `compressors` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `fetch_hyper` from `^0.13.0` to `^0.14.0`.
+- Update the local requirement for `fetch_options` from `^0.2.6` to `^0.2.7`.
+- Update the local requirement for `fetch_tls` from `^0.5.2` to `^0.5.3`.
+- Update the local requirement for `fundle` from `^0.4.2` to `^0.4.3`.
+- Update the local requirement for `http_compression` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `http_extensions` from `^0.16.0` to `^0.17.0`.
+- Update the local requirement for `http_telemetry` from `^0.2.0` to `^0.3.0`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+- Update the local requirement for `observed` from `^0.31.0` to `^0.32.0`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `seatbelt` from `^0.13.0` to `^0.14.0`.
+- Update the local requirement for `seatbelt_http` from `^0.14.0` to `^0.15.0`.
+- Update the local requirement for `templated_uri` from `^0.7.2` to `^0.8.0`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.11.0`.
+
 ## [0.22.0] - 2026-11-24
 
 - Breaking: Update body construction, compression, resilience, and timing integrations to the new contracts.

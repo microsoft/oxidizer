@@ -194,11 +194,12 @@ pub(super) fn draw(
         }
     };
     let model = snapshot.model().cache();
+    let sort = tier_sort(view.tier_sort);
     let tiers = queries.tiers.load(
         // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "This immutable snapshot has one tier table source; any fixed source key identifies the same cached rows.")]
         Source::single(0),
-        // #[gamma::skip(expr.increment, tag = "equivalent", reason = "Adding a constant to every distinct sort-cache key preserves cache invalidation and does not change the comparator or displayed sort column.")]
-        tier_sort(view.tier_sort),
+        // #[gamma::skip(expr.increment, tag = "equivalent", reason = "Adding one to every cache sort key preserves equality. The displayed sort uses the original index.")]
+        sort,
         view.tier_descending,
         || {
             model
@@ -237,7 +238,7 @@ pub(super) fn draw(
             detail: None,
             empty: "No instrumented cache activity was retained in this capture.",
             columns: TIER_COLUMNS,
-            sort: tier_sort(view.tier_sort),
+            sort,
             descending: view.tier_descending,
             selected: view.tier_selected,
             focused: view.focus == CacheFocus::Tiers,
@@ -530,7 +531,7 @@ mod tests {
     fn cache_rendering_exposes_tier_metrics_and_outcomes() {
         let snapshot = populated_snapshot();
         let areas = cache_areas();
-        let output = rendered(
+        let terminal = draw_terminal(
             areas,
             Some(&snapshot),
             None,
@@ -539,7 +540,8 @@ mod tests {
                 ..view(CacheTierSort::Events, CacheOperationSort::Events)
             },
         );
-        insta::assert_snapshot!("cache_metrics_and_outcomes", output);
+        insta::assert_snapshot!("cache_metrics_and_outcomes", super::super::test_ui::buffer_text(&terminal));
+        assert_eq!(terminal.backend().buffer()[(0, 6)].fg, Color::DarkGray);
         assert_eq!(total(&snapshot, CacheFocus::Tiers), 2);
         assert_eq!(total(&snapshot, CacheFocus::Operations), 3);
     }

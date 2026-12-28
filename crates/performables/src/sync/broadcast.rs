@@ -8,6 +8,7 @@ use std::task::Waker;
 use crate::sync::effects::fence;
 use crate::sync::raw_mutex::RawMutex;
 use crate::sync::slot_list::{Key, SlotList};
+use crate::sync::wait_queue::WakeList;
 
 // Watch wakes every subscriber, so it does not need a globally ordered FIFO.
 // Eight cache-line-separated shards avoid one registration/cancellation lock;
@@ -107,16 +108,14 @@ impl Broadcast {
             }
             let wakers = {
                 let mut waiters = shard.waiters.lock();
-                let mut wakers = Vec::with_capacity(waiters.len());
+                let mut wakers = WakeList::new();
                 while let Some(waker) = waiters.pop_front() {
-                    wakers.push(waker);
+                    wakers.push(waker, waiters.len());
                 }
                 shard.pending.store(false, Ordering::Release);
                 wakers
             };
-            for waker in wakers {
-                waker.wake();
-            }
+            wakers.wake();
         }
     }
 

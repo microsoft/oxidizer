@@ -1,0 +1,23 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_group_ui.rs
+expression: buffer_text(&terminal)
+---
+54x18
+┌ Workers ───────────────────────────────────────────┐
+│Worker 1 : ready                                    │
+│Worker 2 : ready                                    │
+│Worker 3 : ready                                    │
+│Worker 4 : ready                                    │
+│Worker 5 : ready                                    │
+│Worker 6 : ready                                    │
+│Worker 7 : ready                                    │
+│Worker 8 : ready                                    │
+│Worker 9 : ready                                    │
+│Worker 10: ready                                    │
+│Worker 11: ready                                    │
+└ line 1/16 ─────────────────────────────────────────┘
+┌ Run ────────────────────┐┌ Wait ───────────────────┐
+│█████ █████              ││█████                    │
+│██2██ ██2██              ││██3██ ▅▅1▅▅              │
+│ 1ns   7ns               ││20ns  25ns               │
+└ n4 1ns/6ns/12ns ────────┘└ n4 20ns/23ns/30ns ──────┘

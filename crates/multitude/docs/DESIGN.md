@@ -58,7 +58,7 @@ ownership, escape capability, and what bookkeeping they pay:
 
 | Handle | Ownership | Can outlive arena | Shared strong count | Cross-thread |
 |---|---|---|---|---|
-| `Alloc<'a, T>` | unique, `&mut` | no (bound to `&arena`) | none | move only |
+| `Alloc<'a, T>` | unique, `&mut` | no (bound to `&arena`) | none | shared borrow when `T: Sync` |
 | `Box<T>` | unique, `&mut` | yes | none | move only |
 | `Rc<T>` | shared (`Clone`) | yes | non-atomic `u32` | no (`!Send`) |
 | `Arc<T>` | shared (`Clone`) | yes | atomic `u32` | yes (`T: Send+Sync`) |
@@ -66,10 +66,12 @@ ownership, escape capability, and what bookkeeping they pay:
 The key distinction that drives the whole chunk-lifecycle design is
 **whether an owner family retains its chunk independently**:
 
-- `Arc`/`Rc`/`Box` each take exactly **one** refcount on their hosting
-  chunk at allocation. Because the chunk is kept alive by that count, the
-  handle may escape the arena, and the chunk may reclaim early once its
-  last handle drops.
+- Each independent `Arc`/`Rc` allocation takes exactly **one** refcount on
+  its hosting chunk. Cloning an `Arc` or `Rc` increments only that value's
+  strong count; it does not acquire another chunk reference. Each `Box`
+  allocation takes its own chunk reference. Because the chunk is kept alive
+  by the outstanding allocation references, the handles may escape the arena,
+  and the chunk may reclaim early once its last owner drops.
 - `Alloc<T>` carries **no** refcount. Its lifetime is tied to `&Arena` by
   the borrow checker, and the arena is responsible for keeping the
   backing storage alive for that borrow. This is the cheapest style —
@@ -80,6 +82,37 @@ This split is why there is **no deferred-drop list**: because every
 handle finalizes its own value when it drops, a chunk never has to
 remember which slots still need a destructor at reset. Reset becomes a
 pure cursor rewind.
+
+## The single-threaded local family
+
+`LocalArena` applies the same allocation model without thread-synchronization
+machinery. `LocalBox` provides unique escaping ownership and `LocalRc` provides
+shared escaping ownership with a direct, unaligned non-atomic `u32` value
+strong count. The hosting `LocalChunk` independently tracks chunk owners in its
+`Cell<usize>` chunk reference count.
+`LocalVec`, `LocalString`, `LocalUtf16String`, and `LocalCow` provide the
+growable and borrowed-or-owned collection forms for local storage. All of these
+types are `!Send` and `!Sync`, regardless of the values they contain or the
+backing allocator they use.
+
+`Alloc` remains shared by both arena families. It borrows the arena and runs no
+independent chunk reference count, so it needs no atomic or local
+synchronization object. The arena family selected by its lifetime still owns
+the chunk.
+
+`LocalDeserializeIn` can return local growable values that retain their arena
+borrow. It accepts custom allocators with the same capability boundary as
+`LocalArena`; a single-threaded allocator does not need to implement `Send` or
+`Sync`. The local derive also supports internally tagged, adjacently tagged,
+and untagged enums. The `DeserializeIn` derive currently rejects those
+representations.
+
+The local family deliberately has no `Arc` owner. An atomic value reference
+count would not make the arena's chunk provider, intrusive cache links, and
+chunk reference count safe to move between threads. The `bytes` and `bytesbuf`
+integrations also remain `Arena`-only because those adapters expose
+cross-thread ownership. Callers that require either capability select the
+multithreaded family.
 
 ## Rust pinning model
 
@@ -116,10 +149,13 @@ such a surface could allow an ordinary shared owner to escape before the
 initialized `T` became pinned. Callers instead construct the complete
 value through a fresh pinned constructor.
 
-Closure-based constructors do not provide emplacement. The closure
+Value-returning closure constructors do not provide emplacement. The closure
 produces an ordinary value, which is then moved into its final allocation
-before the owner is pinned. It therefore cannot create references to the
-eventual allocation while the closure is running.
+before the owner is pinned. The pointer-initializing DST constructors instead
+write directly into final allocation storage. If such an initializer unwinds,
+its caller remains responsible for cleaning up any contents it initialized
+before the panic. Neither form lets a value-returning closure create
+references to the eventual allocation while that closure is running.
 
 This use of Rust `Pin` is separate from the document's term **pinned
 chunk**. A pinned chunk is one retained by the arena until reset because
@@ -298,9 +334,9 @@ reclaims with its handle.
 
 ## Reference counting without hot-path atomics
 
-Naively, every smart-pointer allocation would bump the chunk's atomic
-refcount — an atomic on the hot path. `multitude` avoids this with a
-**pre-credited surplus** scheme:
+For the thread-shareable `Arena`, naively, every smart-pointer allocation would
+bump the chunk's atomic refcount — an atomic on the hot path. `multitude`
+avoids this with a **pre-credited surplus** scheme:
 
 1. When a chunk becomes current, its atomic count is pre-credited with a
    large surplus (2³⁰).
@@ -316,10 +352,11 @@ reconciliation.
 
 There are then **two** independent counts in play:
 
-- **The chunk refcount** (atomic) tracks how many *families* of handles
-  keep the chunk alive. The entire `Arc`/`Rc`/`Box` family for one value
-  takes exactly **one** chunk refcount at allocation and releases it when
-  the last member drops.
+- **The `Arena` chunk refcount** (atomic) tracks how many *families* of handles
+  keep the chunk alive. One independent `Arc` or `Rc` allocation and one
+  `Box` allocation each take one chunk refcount. Every clone within an
+  `Arc` or `Rc` family shares that allocation's single chunk refcount and
+  releases it only when the value's last strong owner drops.
 - **The shared strong count** tracks clones of a single shared value.
   `Arc::clone`/`Rc::clone` bump *only* this count (a relaxed atomic
   increment for `Arc`, a plain non-atomic increment for `Rc`); they never
@@ -433,17 +470,25 @@ The headline feature is **zero-copy freeze**. Every freezable buffer
 reserves the full shared-slice freeze prefix (`[strong][pad][len]`) in front
 of its payload at allocation time. The bit pattern is suitable for
 `Arc<[T]>` and `Rc<[T]>`; `Box<[T]>` uses the length and ignores the
-strong field. Freezing into any of those owners then:
+strong field. `Arena` freezing into any of those owners then:
 
 1. recovers the hosting chunk by the 64 KiB mask;
-2. adopts the family's chunk refcount (from the pre-credited surplus if
-   the buffer is still in the current chunk, otherwise a plain atomic bump);
+2. adopts the shared family's chunk refcount, using the pre-credited surplus
+   if the buffer is still in the current chunk and otherwise a plain atomic
+   bump;
 3. writes the final length into the reserved slot; and
 4. `mem::forget`s the builder, transferring element ownership to the smart
    pointer.
 
-No allocation, no element copy. The freeze also returns unused tail
-capacity to the arena when it can.
+For `LocalVec`, the first step uses the same mask. `freeze_acquire_chunk_ref`
+then performs a checked increment of the hosting chunk's local refcount. The
+increment works for both the current chunk and a chunk retained for an escaped
+owner. Local freeze then writes the length and transfers the buffer without
+an atomic operation.
+
+No allocation, no element copy. Unused tail capacity is reclaimed only by
+`leak` when the buffer is still at the arena tip; in-place smart-pointer
+freeze keeps the buffer layout unchanged.
 
 **When zero-copy doesn't apply**, freeze falls back to an O(*n*) element move:
 
@@ -451,6 +496,9 @@ capacity to the arena when it can.
   their elements into an owning allocation.
 - A zero-copy `split_off` tail whose base points mid-chunk has no prefix
   and moves its elements.
+- The local `drain_freeze` path drains the builder into a fresh allocation
+  and then drops the builder. Its old capacity can be reclaimed only when
+  the arena can still rewind that allocation.
 - Any other buffer without a freeze prefix uses the same move fallback.
 - An over-aligned smart-pointer destination (`T` alignment ≥ 32 KiB) is
   unsupported: a fallible freeze reports `AllocError`, and an infallible
@@ -517,12 +565,16 @@ from the mere presence of an arena at the root.
 
 ### Derived, custom, and dynamic data
 
-The derive supports the structural forms that can be decoded directly through
-Serde's visitor model, including structs and externally tagged enums, while
-honoring the corresponding naming, defaulting, unknown-field, and custom-field
-rules. Representations that require hidden buffering or replay, such as
-untagged or internally tagged enums and flattened fields, are rejected rather
-than weakening the caller's input-borrowing contract.
+`DeserializeIn` supports the structural forms that can be decoded directly
+through Serde's visitor model, including structs and externally tagged enums,
+while honoring the corresponding naming, defaulting, unknown-field, and
+custom-field rules. It rejects internally tagged, adjacently tagged, and
+untagged enums, plus flattened fields, because `DeserializeIn` remains
+buffer-free and has no replay support. `LocalDeserializeIn` supports
+internally tagged, adjacently tagged, and untagged enums by buffering payloads
+in `LocalTaggedContent<'de>`. This capture uses global-heap `alloc`
+containers, bypassing the local arena's custom allocator and `byte_budget`.
+The local arena and the deserializer still preserve the target lifetime.
 
 Custom implementations use the same arena-carrying seed model, allowing
 arena-aware values to participate inside larger Serde visitors without

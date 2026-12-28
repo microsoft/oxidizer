@@ -11,7 +11,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use layered::Service;
+use observed::emit;
 
+use super::telemetry::LatencyEvent;
 use crate::ResilienceContext;
 use crate::chaos::latency::*;
 use crate::rnd::Rnd;
@@ -46,7 +48,6 @@ pub(crate) struct LatencyShared<In, Out> {
     pub(crate) enable_if: EnableIf<In>,
     pub(crate) latency_duration: LatencyDuration<In>,
     pub(crate) rnd: Rnd,
-    #[cfg(any(feature = "logs", feature = "metrics", test))]
     pub(crate) telemetry: crate::utils::TelemetryHelper,
     _out: std::marker::PhantomData<fn() -> Out>,
 }
@@ -203,30 +204,7 @@ impl<In: Send + 'static, Out: Send + 'static> LatencyShared<In, Out> {
     }
 
     fn handle_latency(&self, duration: Duration) {
-        #[cfg(any(feature = "metrics", test))]
-        if self.telemetry.metrics_enabled() {
-            use crate::utils::{EVENT_NAME, PIPELINE_NAME, STRATEGY_NAME};
-
-            self.telemetry.report_metrics(&[
-                opentelemetry::KeyValue::new(PIPELINE_NAME, self.telemetry.pipeline_name.clone()),
-                opentelemetry::KeyValue::new(STRATEGY_NAME, self.telemetry.strategy_name.clone()),
-                opentelemetry::KeyValue::new(EVENT_NAME, super::telemetry::LATENCY_EVENT_NAME),
-            ]);
-        }
-
-        #[cfg(any(feature = "logs", test))]
-        if self.telemetry.logs_enabled {
-            tracing::event!(
-                name: "seatbelt.chaos.latency",
-                tracing::Level::WARN,
-                pipeline.name = %self.telemetry.pipeline_name,
-                strategy.name = %self.telemetry.strategy_name,
-                latency.ms = duration.as_millis(),
-            );
-        }
-
-        // Suppress unused variable warning when neither logs nor metrics are enabled.
-        let _ = duration;
+        emit!(self.telemetry.sink, LatencyEvent::new(&self.telemetry, duration));
     }
 }
 
@@ -238,7 +216,7 @@ impl<In, Out> LatencyShared<In, Out> {
         enable_if: EnableIf<In>,
         latency_duration: LatencyDuration<In>,
         rnd: Rnd,
-        #[cfg(any(feature = "logs", feature = "metrics", test))] telemetry: crate::utils::TelemetryHelper,
+        telemetry: crate::utils::TelemetryHelper,
     ) -> Self {
         Self {
             clock,
@@ -246,7 +224,6 @@ impl<In, Out> LatencyShared<In, Out> {
             enable_if,
             latency_duration,
             rnd,
-            #[cfg(any(feature = "logs", feature = "metrics", test))]
             telemetry,
             _out: std::marker::PhantomData,
         }
@@ -259,9 +236,11 @@ mod tests {
     use std::future::poll_fn;
 
     use layered::{Execute, Layer, Stack};
+    use observed::Severity;
+    use observed_testing::{TEST_ID, test_emitter};
 
     use super::*;
-    use crate::testing::FailReadyService;
+    use crate::testing::{FailReadyService, expected_event};
 
     #[test]
     fn latency_zero_random_boundary_does_not_inject_zero_rate() {
@@ -283,18 +262,13 @@ mod tests {
     // feature unification (tokio `net`), which is unsupported under Miri.
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn latency_emits_log() {
-        use testing_aids::tracing_logs::Capture;
-        use tracing_subscriber::util::SubscriberInitExt;
-
-        let log_capture = Capture::new();
-        let _guard = log_capture.subscriber().set_default();
-
+    async fn latency_emits_event() {
+        let (sink, processor) = test_emitter(TEST_ID);
         let clock = tick::ClockControl::default().auto_advance(Duration::from_millis(200)).to_clock();
-        let context = ResilienceContext::new(&clock).use_logs().name("log_test_pipeline");
+        let context = ResilienceContext::new(&clock).sink(sink).name("test_pipeline");
 
         let stack = (
-            Latency::layer("log_test_latency", &context)
+            Latency::layer("test_latency", &context)
                 .rate(1.0)
                 .latency(Duration::from_millis(100)),
             Execute::new(|input: String| async move { input }),
@@ -303,43 +277,17 @@ mod tests {
         let service = stack.into_service();
         let _ = service.execute("test".to_string()).await;
 
-        log_capture.assert_contains("seatbelt::chaos::latency");
-        log_capture.assert_contains("log_test_pipeline");
-        log_capture.assert_contains("log_test_latency");
-        log_capture.assert_contains("latency.ms=100");
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn latency_emits_metrics() {
-        use opentelemetry::KeyValue;
-
-        use crate::testing::MetricTester;
-        use crate::utils::{EVENT_NAME, PIPELINE_NAME, STRATEGY_NAME};
-
-        let metrics = MetricTester::new();
-        let clock = tick::ClockControl::default().auto_advance(Duration::from_millis(200)).to_clock();
-        let context = ResilienceContext::new(&clock)
-            .use_metrics(metrics.meter_provider())
-            .name("metrics_pipeline");
-
-        let stack = (
-            Latency::layer("metrics_latency", &context)
-                .rate(1.0)
-                .latency(Duration::from_millis(50)),
-            Execute::new(|input: String| async move { input }),
-        );
-
-        let service = stack.into_service();
-        let _ = service.execute("test".to_string()).await;
-
-        metrics.assert_attributes(
-            &[
-                KeyValue::new(PIPELINE_NAME, "metrics_pipeline"),
-                KeyValue::new(STRATEGY_NAME, "metrics_latency"),
-                KeyValue::new(EVENT_NAME, "chaos_latency"),
-            ],
-            Some(3),
+        assert_eq!(
+            processor.events(),
+            [expected_event(
+                "seatbelt.chaos.latency",
+                Severity::Warn,
+                "chaos latency delays the call",
+                "test_pipeline",
+                "test_latency",
+                "chaos_latency"
+            )
+            .dimension("resilience.latency.ms", 100_u64)]
         );
     }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.5] - 2026-12-09
+
+- Clarify `NumaNode` documentation and declare required features on integration test targets.
+
 ## [0.1.4] - 2026-11-24
 
 - Clarify coordinate, relocation, reference, and no_std support boundaries.

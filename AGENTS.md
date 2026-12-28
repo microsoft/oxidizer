@@ -2,11 +2,6 @@
 
 Code in this repository should follow the guidelines specified in the [Microsoft Rust Guidelines](https://microsoft.github.io/rust-guidelines/agents/all.txt).
 
-## Documentation language
-
-Use the project `simple-english` skill for crate documentation and other
-human-facing documentation.
-
 ## README Files
 
 Crate README files are auto-generated via `just anvil-readme --fix`. Do not manually update them. Because they are generated, do not edit them by hand and do not raise their formatting, wording, or casing (for example the title-cased crate name) as issues in code review - such content is not authored here and is regenerated from the crate's doc comments.
@@ -59,6 +54,25 @@ packaged contents.
 ## Pull Requests
 
 Pull request titles must follow [Conventional Commits](https://www.conventionalcommits.org/) naming, e.g. `feat(bytesbuf): add new metric` or `fix(cachet): correct eviction logic`.
+
+This repository squash-merges pull requests and uses the pull request title as
+the commit subject. The release script generates changelog entries from commit
+subjects for each package directory with `git log --pretty=format:%s`.
+
+For a commit-derived changelog entry, mark a breaking change with `!` before
+the `:` in the pull request title, for example `feat(api)!: ...`. A
+`BREAKING CHANGE:` footer in the pull request or commit body does not mark the
+generated entry as breaking.
+
+For eligible commit types, the optional `(scope)` in the title does not limit
+which packages receive the breaking entry. The entry appears in a package's
+changelog if the commit changes that package's directory and falls within its
+release range. The script still omits ignored commit types such as `test`,
+even when the title includes `!`.
+
+These rules apply only to commit-derived changelog entries. The release planner
+handles version increments and dependency cascades separately. See
+[docs/releasing.md](docs/releasing.md).
 
 ## Convenience constructors and default values
 
@@ -141,7 +155,7 @@ to maintain a separate pinning policy.
 
 Follow the upgrade procedure in [docs/design/README.md](docs/design/README.md#upgrading-anvil).
 Run generation after installing the selected release. A newer `tool_version` in
-`.anvil.lock` does not prove that every generated file matches that release.
+`.anvil/manifest.toml` does not prove that every generated file matches that release.
 
 Review every preserved customization and proposed file against the new template.
 Do not silently retain old action pins or carry an entire workflow override

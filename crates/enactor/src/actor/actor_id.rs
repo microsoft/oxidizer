@@ -40,6 +40,10 @@ pub struct ActorId(NonZeroU64);
 impl ActorId {
     /// Allocates an id that no other actor in the process has.
     pub(crate) fn next() -> Self {
+        // `Relaxed` is enough, because the counter only has to give each spawn
+        // its own value. It does not order or publish any actor state: the
+        // spawn passes the channels of the actor to `ActorRef::new` on its own.
+        // Do not use the counter to tell another thread that an actor is ready.
         // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Any step above zero keeps ids unique and increasing.")]
         let id = NEXT_ACTOR_ID.fetch_add(1, Ordering::Relaxed);
         Self(NonZeroU64::new(id).expect("ids start at 1, and the counter reaches 0 again only after 2^64 spawns"))

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0] - 2026-12-09
+
+- Breaking: Harden core configuration, snapshot, and event types with private fields and builder methods.
+- Breaking: Use compact Postcard + zlib snapshot encoding.
+- Add `Location` source-location tracking across recorded events, add `Semaphore`, `AtomicWaker`, and worker executor-cycle event kinds (`WorkerCycleStarted`, `WorkerCycleFinished`), and expand monitoring documentation.
+- Update the local requirement for `seismograph_protocol` from `^0.4.0` to `^0.4.1`.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Use snapshot container format 10 and reject earlier formats.

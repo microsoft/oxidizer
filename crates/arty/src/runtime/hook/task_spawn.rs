@@ -415,6 +415,25 @@ mod tests {
     }
 
     #[test]
+    fn observe_with_transfers_pending_slot_across_threads_before_activation() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut event = TaskSpawn::new(None, TaskIdentity::from_location(std::panic::Location::caller()));
+        event.observe_with(LocalPollData(Arc::clone(&calls)), LocalPoll::create);
+        let observers = event.into_observers().unwrap();
+
+        std::thread::spawn(move || {
+            let target = ThreadBuilder::default().build(std::thread::current().id());
+            let mut observer = observers.relocate_to(&target).into_single().unwrap();
+            arty_executor::TaskObserver::poll_start(&mut observer);
+            arty_executor::TaskObserver::poll_end(&mut observer, Poll::Ready(()));
+        })
+        .join()
+        .unwrap();
+
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn observer_slots_reject_invalid_lifecycle_order() {
         let target = ThreadBuilder::default().build(std::thread::current().id());
 

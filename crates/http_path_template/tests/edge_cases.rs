@@ -171,7 +171,14 @@ fn invalid_templates_report_the_expected_error() {
         ("/{}", ParseError::is_empty_field_path, "empty braces"),
         ("/{=x}", ParseError::is_empty_field_path, "empty field before ="),
         ("/{a=}", ParseError::is_empty_segment, "empty sub-template"),
+        ("/{id=/a}", ParseError::is_empty_segment, "empty first sub-segment"),
+        ("/{id=a/}", ParseError::is_empty_segment, "empty final sub-segment"),
         ("/{a=b//c}", ParseError::is_empty_segment, "empty sub-segment"),
+        (
+            "/{a=**/b}/{}",
+            ParseError::is_empty_field_path,
+            "field validation precedes rest placement",
+        ),
         ("/{a.}", ParseError::is_invalid_field_name, "trailing dot"),
         ("/{.a}", ParseError::is_invalid_field_name, "leading dot"),
         ("/{a..b}", ParseError::is_invalid_field_name, "double dot"),
@@ -229,7 +236,7 @@ fn extended_affix_variants() {
 fn extended_affix_rejections() {
     type Pred = fn(&ParseError) -> bool;
     let cases: &[(&str, Pred)] = &[
-        ("/a{x}b{y}c", ParseError::is_unbalanced_braces),
+        ("/a{x}b{y}c", ParseError::is_multiple_affix_bindings),
         ("/a{}b", ParseError::is_empty_field_path),
         ("/a{1bad}b", ParseError::is_invalid_field_name),
         ("/a*{x}", ParseError::is_invalid_literal),
@@ -294,6 +301,12 @@ const VALID_STRICT: &[&str] = &[
     "/{name=books/*}",
     "/{name=books/**}",
     "/{name=a/b/c/**}",
+    "/v1/shelves/*/**",
+    "/v1/shelves/{shelf.id}",
+    "/v1/{name=*}",
+    "/v1/{name=books/*}",
+    "/v1/{name=books/**}",
+    "/shelves/{shelf}/books/{book=**}:archive",
     "/v1/shelves/{shelf}/books/{book=**}",
     "/v1/shelves/{shelf}/books/{book}:archive",
     "/a/{b=c:d}",

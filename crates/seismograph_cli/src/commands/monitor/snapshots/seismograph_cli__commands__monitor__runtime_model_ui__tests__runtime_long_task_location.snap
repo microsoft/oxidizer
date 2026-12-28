@@ -5,9 +5,9 @@ expression: buffer_text(&terminal)
 120x20
 Runtime: runtime #1 (#1) | Async workers | Blocking workers
 ┌ Async Worker Activity ───────────────────────────────────────────────────────────────────────────────────────────────┐
-│Thread       : -                                                                                                      │
-│Current task : -                                                                                                      │
-│Park events  : 0                                                                                                      │
+│Thread         : -                                                                                                    │
+│Current task   : -                                                                                                    │
+│Park events    : 0                                                                                                    │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Async Task Types · #1 · 1-1 of 1 · 1 spawned ────────────────────────────────────────────────────────────────────────┐
 │Location                                     Future B    Total     Live     Polls▼     Max poll                       │

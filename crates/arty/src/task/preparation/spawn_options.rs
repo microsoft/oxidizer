@@ -5,8 +5,10 @@ use arty_executor::{TaskCompletion, TaskObserver, TaskSet};
 use seismograph_runtime::asynchronous::Task;
 use seismograph_runtime::{TaskIdentity, TaskProperties};
 
+use super::deferred_task::DeferredTask;
 use crate::core::Thread;
 use crate::runtime::hook::TaskObservers;
+use crate::task::Context;
 /// Captures submission metadata before a task crosses threads.
 pub(crate) struct SpawnOptions {
     identity: TaskIdentity,
@@ -21,6 +23,14 @@ impl SpawnOptions {
             context = context.parent(parent.id());
         }
         context
+    }
+
+    pub(crate) fn future_context<FF, F>(_: &FF, parent: Option<TaskIdentity>) -> TaskProperties
+    where
+        FF: FnOnce(Context) -> F,
+        F: Future,
+    {
+        Self::context(size_of::<DeferredTask<FF, F>>(), parent)
     }
 
     pub(crate) fn new(runtime: &seismograph_runtime::Runtime, identity: TaskIdentity, context: impl FnOnce() -> TaskProperties) -> Self {

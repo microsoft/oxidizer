@@ -1,10 +1,10 @@
 ---
 source: crates/seismograph_cli/src/commands/monitor/backend_tests.rs
-expression: first
+expression: "render(&app, 180, 60)"
 ---
 180x60
 ┌ lazy.seismograph · offline · read-only ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Runtime ─────────────────────────────────────────────────────────────────────────────────────────────────┐┌ Runtime ─────────────────────────────────────────────────────────────┐
 │No runtimes are retained in this capture.                                                                 ││No runtimes are retained in this capture.                             │
@@ -37,8 +37,8 @@ expression: first
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-┌ Runtime ────────────────────────────────────────────────────────────────────────────────────────┐┌ Selection Details ────────────────────────────────────────────────────────────┐
-│No runtimes are retained in this capture.                                                        ││Select a task type or task. this capture.                                      │
+┌ Runtime ────────────────────────────────────────────────────────────────────────────────────────┐┌ Runtime ──────────────────────────────────────────────────────────────────────┐
+│No runtimes are retained in this capture.                                                        ││No runtimes are retained in this capture.                                      │
 │                                                                                                 ││                                                                               │
 │                                                                                                 ││                                                                               │
 │                                                                                                 ││                                                                               │

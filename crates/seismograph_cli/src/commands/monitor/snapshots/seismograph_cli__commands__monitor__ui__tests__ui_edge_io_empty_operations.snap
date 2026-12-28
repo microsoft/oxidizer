@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui_tests.rs
+expression: "render_sized(&app, 120, 20)"
+---
+120x20
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ I/O Resources · 1-2 of 2 · 2 retained I/O events · capture: 0 accepted, 0 overwritten (0.0%) ────────────────────────┐
+│Resource              Kind             Reads    Writes            Requested           Completed▼    Errors            │
+│#2                    File                 0         0                  0 B                 10 B         0            │
+│#1                    File                 1         0                 10 B                  0 B         0            │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Operations · 0 of 0 ─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│No retained I/O operations match this resource.                                                                       │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help │ A/E/X/R/I/C: ------ [c configure] [F filters] │ Record and continue [s] [d mode] [C clear] │ Tab tabs │ drag

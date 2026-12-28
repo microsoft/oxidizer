@@ -38,6 +38,8 @@ the crate-private constructor.
 | Target | Scope |
 |---|---|
 | `pool` | Construction and builder validation, introspection, growth, power-of-two rounding, slot reuse, bounded exhaustion and recovery, panicking closures and destructors, allocator failure, chunk release at teardown, handles outliving the pool, moving a pool across threads, concurrent frees and compare-exchange contention. |
+| `plurality_local` | Static `!Send + !Sync` properties, `!Send` allocators and payloads, `LocalPool` and `LocalMultiPool` handle families, borrowed-handle occupancy, detached handles outliving the pool, slot reuse, local reentrancy, panic reclamation, sizing, builders, and custom allocator teardown. |
+| `local_slot_reuse` | `MultiPool` debug formatting and chunk-local slot reuse through borrowed `Pool` handles. |
 | `multi_pool` | Heterogeneous mixes, two types sharing one layout, zero-sized and over-aligned values, coercion from a multi pool, handles outliving the pool, per-layout capacity exhaustion, the layout cap, the sizing clamps at both ends, allocator failure on both the chunk and metadata paths, and panic safety in construction closures. |
 | `box`, `arc`, `rc`, `alloc` | Per-handle behaviour and the uninitialized placement tier. The `rc` target additionally covers the non-atomic-to-atomic handover when a freed slot is reused by an `Arc`. |
 | `smart_ptr` | The shared macro-generated surface: pointer accessors, identity, uniqueness queries, construction-time pinning, `Unpin`, the auto-trait assertions and every forwarding impl. |
@@ -49,6 +51,13 @@ the crate-private constructor.
 | `bolero_multi_pool` | Randomised operation streams over a spread of layouts. |
 | `loom_pool` | Interleaving models, compiled only with the `loom` marker feature and `--cfg loom`. |
 | `alloc_tracking` | Steady-state allocation behaviour under a tracking global allocator. |
+
+`tests/plurality_local.rs` is the parity contract for the `LocalPool` and
+`LocalMultiPool` public surface. It must cover every atomic/local parity row
+that applies, then exclude only `Arc` and cross-thread reclamation.
+`tests/local_slot_reuse.rs` instead checks ordinary `Pool` borrowed-handle
+reuse across chunks and ordinary `MultiPool` debug formatting; it does not
+exercise `LocalPool` or `LocalMultiPool`.
 
 Two obligations in this table are specific to the multi pool and are easy to
 satisfy vacuously, so they are called out.
@@ -141,8 +150,10 @@ Auto-trait and variance behaviour is not observable at run time, so it is
 asserted at compile time: the negative assertions that pin `Rc` and `Alloc` as
 neither `Send` nor `Sync`, the positive ones for `Box` and `Arc` under their
 respective bounds, and the multi pool's own `Send`-ness depending on its
-allocator alone. These assertions are what catch a marker field that silently
-stops denying a trait.
+allocator alone. The local target asserts the uniform rule that every local
+pool, builder, and handle remains `!Send + !Sync`. The
+[local assertions](../../tests/plurality_local.rs) provide the concrete inventory.
+These assertions catch marker fields that silently stop denying a trait.
 
 The `send_bound_probe` target adds representative compile-time and Miri runtime
 evidence for the `Pool: Send` proof. Its scenarios are finite, and its

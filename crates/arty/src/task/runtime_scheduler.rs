@@ -120,7 +120,7 @@ impl RuntimeScheduler {
         let options = crate::task::preparation::SpawnOptions::new(
             self.dispatcher.monitoring(),
             TaskIdentity::from_location(Location::caller()),
-            || crate::task::preparation::SpawnOptions::context(size_of::<F>(), None),
+            || crate::task::preparation::SpawnOptions::future_context(&factory, None),
         );
         let task = self.dispatcher.place(factory, options);
         futures::executor::block_on(task).map_err(Error::new)
@@ -149,19 +149,17 @@ impl RuntimeScheduler {
         F: Future<Output = R> + 'static,
         R: Send + 'static,
     {
+        let future_factory = move |cx: Context| {
+            let mut data = data;
+            data.relocate(None, cx.thread());
+            future_factory(cx, data)
+        };
         let options = crate::task::preparation::SpawnOptions::new(
             self.dispatcher.monitoring(),
             TaskIdentity::from_location(Location::caller()),
-            || crate::task::preparation::SpawnOptions::context(size_of::<F>(), LocalWorker::current_task()),
+            || crate::task::preparation::SpawnOptions::future_context(&future_factory, LocalWorker::current_task()),
         );
-        self.dispatcher.place(
-            move |cx| {
-                let mut data = data;
-                data.relocate(None, cx.thread());
-                future_factory(cx, data)
-            },
-            options,
-        )
+        self.dispatcher.place(future_factory, options)
     }
 
     /// Runs a blocking function on the runtime's blocking pool.

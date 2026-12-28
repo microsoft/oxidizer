@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui_tests.rs
+expression: "render_sized(&app, 100, 12)"
+---
+100x12
+┌ Seismograph applications ────────────────────────────────────────────────────────────────────────┐
+│> worker  owner=1001  pid=42  off                                                                 │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help    ↑/↓ select  Enter connect  r refresh  q quit

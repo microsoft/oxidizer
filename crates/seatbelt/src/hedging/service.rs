@@ -49,7 +49,6 @@ pub(crate) struct HedgingShared<In, Out> {
     pub(crate) on_execute: Option<OnExecute<In>>,
     pub(crate) handle_unavailable: bool,
     pub(crate) enable_if: EnableIf<In>,
-    #[cfg(any(feature = "logs", feature = "metrics", test))]
     pub(crate) telemetry: crate::utils::TelemetryHelper,
 }
 
@@ -108,7 +107,7 @@ use super::telemetry::TelemetryGuard;
 ///
 /// A completed future returns the guard with its output.
 /// If the future is dropped, the guard reports the attempt as `"abandoned"`.
-async fn guarded<F: Future>(inner: F, guard: TelemetryGuard) -> (F::Output, TelemetryGuard) {
+async fn guarded<F: Future>(inner: F, guard: TelemetryGuard<'_>) -> (F::Output, TelemetryGuard<'_>) {
     let out = inner.await;
     (out, guard)
 }
@@ -165,16 +164,16 @@ impl<In, Out> HedgingShared<In, Out> {
         }
     }
 
-    async fn run_delay_loop<G>(
-        &self,
+    async fn run_delay_loop<'a, G>(
+        &'a self,
         futs: &mut FuturesUnordered<G>,
         input: &mut In,
         mut attempt: Attempt,
         total_attempts: u32,
-        mut guarded_launch: impl FnMut(In, TelemetryGuard) -> G,
+        mut guarded_launch: impl FnMut(In, TelemetryGuard<'a>) -> G,
     ) -> Out
     where
-        G: Future<Output = (Out, TelemetryGuard)>,
+        G: Future<Output = (Out, TelemetryGuard<'a>)>,
     {
         let mut last_result: Option<Out> = None;
 
@@ -233,13 +232,13 @@ impl<In, Out> HedgingShared<In, Out> {
         }
     }
 
-    fn launch_hedging_attempt<G>(
-        &self,
+    fn launch_hedging_attempt<'a, G>(
+        &'a self,
         futs: &FuturesUnordered<G>,
         input: &mut In,
         attempt: Attempt,
         hedging_delay: Duration,
-        guarded_launch: &mut impl FnMut(In, TelemetryGuard) -> G,
+        guarded_launch: &mut impl FnMut(In, TelemetryGuard<'a>) -> G,
     ) {
         let args = CloneArgs { attempt };
 
@@ -256,20 +255,8 @@ impl<In, Out> HedgingShared<In, Out> {
         }
     }
 
-    #[cfg_attr(
-        not(any(feature = "metrics", feature = "logs", test)),
-        expect(
-            clippy::unused_self,
-            reason = "the guard only carries telemetry state, which compiles away when neither `metrics` nor `logs` is enabled"
-        )
-    )]
-    fn create_guard(&self, attempt: Attempt, hedging_delay: Duration) -> TelemetryGuard {
-        TelemetryGuard::new(
-            attempt,
-            hedging_delay,
-            #[cfg(any(feature = "logs", feature = "metrics", test))]
-            self.telemetry.clone(),
-        )
+    fn create_guard(&self, attempt: Attempt, hedging_delay: Duration) -> TelemetryGuard<'_> {
+        TelemetryGuard::new(attempt, hedging_delay, &self.telemetry)
     }
 }
 
@@ -342,35 +329,35 @@ mod tests {
     use std::future::poll_fn;
 
     use layered::{Execute, Layer};
-    use opentelemetry::KeyValue;
+    use observed::Severity;
+    use observed_testing::{ExpectedEvent, TEST_ID, test_emitter};
     use tick::ClockControl;
 
     use super::*;
     use crate::hedging::HedgingLayer;
-    use crate::testing::{FailReadyService, MetricTester};
+    use crate::testing::{FailReadyService, expected_event};
     use crate::{RecoveryInfo, ResilienceContext};
 
     #[test]
-    #[cfg_attr(miri, ignore = "native tests cover SDK metrics initialization and accepted-attempt telemetry")]
     fn delay_loop_disarms_an_accepted_completed_attempt_while_another_is_pending() {
         use futures_util::FutureExt;
 
-        type Guarded = Pin<Box<dyn Future<Output = (String, TelemetryGuard)>>>;
+        type Guarded<'a> = Pin<Box<dyn Future<Output = (String, TelemetryGuard<'a>)> + 'a>>;
 
-        let metrics = MetricTester::new();
+        let (sink, processor) = test_emitter(TEST_ID);
         let context = ResilienceContext::<String, String>::new(Clock::new_frozen())
             .name("round2-accept")
-            .use_metrics(metrics.meter_provider());
+            .sink(sink);
         let service = Hedging::layer("hedging", &context)
             .clone_input()
             .recovery_with(|_, _| RecoveryInfo::never())
             .hedging_delay(Duration::from_secs(47))
             .layer(Execute::new(|value: String| async move { value }));
-        let mut futures = FuturesUnordered::<Guarded>::new();
+        let mut futures = FuturesUnordered::<Guarded<'_>>::new();
         futures.push(Box::pin(std::future::pending()));
         futures.push(Box::pin(std::future::ready((
             "accepted".to_owned(),
-            TelemetryGuard::new(Attempt::new(0, false), Duration::ZERO, service.shared.telemetry.clone()),
+            TelemetryGuard::new(Attempt::new(0, false), Duration::ZERO, &service.shared.telemetry),
         ))));
         let output = service
             .shared
@@ -380,19 +367,18 @@ mod tests {
             .now_or_never()
             .unwrap();
         assert_eq!(output, "accepted");
-        assert!(metrics.collect_attributes().is_empty());
+        assert_eq!(processor.events(), Vec::<ExpectedEvent>::new());
         assert_eq!(futures.len(), 1);
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native tests cover SDK metrics initialization and exhausted-attempt telemetry")]
     fn exhausted_delay_loop_retains_the_original_attempt_and_reports_retry_not_abandonment() {
         use futures_util::FutureExt;
 
-        let metrics = MetricTester::new();
+        let (sink, processor) = test_emitter(TEST_ID);
         let context = ResilienceContext::<String, String>::new(Clock::new_frozen())
             .name("round2-drain")
-            .use_metrics(metrics.meter_provider());
+            .sink(sink);
         let service = Hedging::layer("hedging", &context)
             .clone_input()
             .recovery_with(|_, _| RecoveryInfo::retry())
@@ -402,7 +388,7 @@ mod tests {
         let mut futures = FuturesUnordered::new();
         futures.push(std::future::ready((
             "retry-result".to_owned(),
-            TelemetryGuard::new(attempt, Duration::ZERO, service.shared.telemetry.clone()),
+            TelemetryGuard::new(attempt, Duration::ZERO, &service.shared.telemetry),
         )));
         let output = service
             .shared
@@ -412,14 +398,7 @@ mod tests {
             .now_or_never()
             .unwrap();
         assert_eq!(output, "retry-result");
-        metrics.assert_attributes(
-            &[
-                KeyValue::new("resilience.attempt.index", 1i64),
-                KeyValue::new("resilience.attempt.is_last", true),
-                KeyValue::new("resilience.attempt.recovery.kind", "retry"),
-            ],
-            Some(6),
-        );
+        assert_eq!(processor.events(), [hedging_event("round2-drain", "hedging", 1, true, "retry")]);
     }
 
     #[test]
@@ -439,13 +418,15 @@ mod tests {
         assert!(hedging.shared.enable_if.call(&"str".to_string()));
     }
 
+    // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
+    // feature unification (tokio `net`), which is unsupported under Miri.
     #[tokio::test]
     #[cfg_attr(miri, ignore)]
-    async fn hedging_emits_metrics() {
-        let tester = MetricTester::new();
+    async fn hedging_emits_events() {
+        let (sink, processor) = test_emitter(TEST_ID);
         let context = ResilienceContext::<String, String>::new(ClockControl::default().auto_advance_timers(true).to_clock())
             .name("test_pipeline")
-            .use_metrics(tester.meter_provider());
+            .sink(sink);
 
         let service = Hedging::layer("test_hedging", &context)
             .clone_input()
@@ -456,50 +437,13 @@ mod tests {
 
         let _result = service.execute("test".to_string()).await;
 
-        tester.assert_attributes(
-            &[
-                KeyValue::new("resilience.pipeline.name", "test_pipeline"),
-                KeyValue::new("resilience.strategy.name", "test_hedging"),
-                KeyValue::new("resilience.event.name", "hedging"),
-                KeyValue::new("resilience.attempt.index", 1i64),
-                KeyValue::new("resilience.attempt.is_last", true),
-                KeyValue::new("resilience.attempt.recovery.kind", "retry"),
-            ],
-            // Two events: attempt 0 (recoverable) + attempt 1 (recoverable), 6 attrs each
-            Some(12),
+        assert_eq!(
+            processor.events(),
+            [
+                hedging_event("test_pipeline", "test_hedging", 0, false, "retry"),
+                hedging_event("test_pipeline", "test_hedging", 1, true, "retry"),
+            ]
         );
-    }
-
-    // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
-    // feature unification (tokio `net`), which is unsupported under Miri.
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn hedging_emits_log() {
-        use testing_aids::tracing_logs::Capture;
-        use tracing_subscriber::util::SubscriberInitExt;
-
-        let log_capture = Capture::new();
-        let _guard = log_capture.subscriber().set_default();
-
-        let clock = ClockControl::default().auto_advance_timers(true).to_clock();
-        let context = ResilienceContext::<String, String>::new(clock).name("log_test_pipeline").use_logs();
-
-        let service = Hedging::layer("log_test_hedging", &context)
-            .clone_input()
-            .recovery_with(|_, _| RecoveryInfo::retry())
-            .max_hedged_attempts(1)
-            .hedging_delay(Duration::ZERO)
-            .layer(Execute::new(|v: String| async move { v }));
-
-        let _ = service.execute("test".to_string()).await;
-
-        log_capture.assert_contains("seatbelt::hedging");
-        log_capture.assert_contains("log_test_pipeline");
-        log_capture.assert_contains("log_test_hedging");
-        log_capture.assert_contains("resilience.attempt.index");
-        log_capture.assert_contains("resilience.attempt.is_last");
-        log_capture.assert_contains("resilience.attempt.recovery.kind");
-        log_capture.assert_contains("resilience.hedging.delay");
     }
 
     #[test]
@@ -562,11 +506,11 @@ mod tests {
 
         use tokio::sync::Notify;
 
-        let tester = MetricTester::new();
+        let (sink, processor) = test_emitter(TEST_ID);
         let clock = ClockControl::default().auto_advance_timers(true).to_clock();
         let context = ResilienceContext::<String, Result<String, String>>::new(clock)
             .name("test_pipeline")
-            .use_metrics(tester.meter_provider());
+            .sink(sink);
 
         let counter = Arc::new(AtomicU32::new(0));
         let counter_clone = Arc::clone(&counter);
@@ -604,36 +548,35 @@ mod tests {
         let result = service.execute("input".to_string()).await;
         assert_eq!(result, Ok("success".to_string()));
 
-        let attributes = tester.collect_attributes();
-
-        // Expect exactly 2 metric events (6 attrs each = 12 total):
-        //   1. Attempt 1: recoverable with recovery kind "retry"
-        //   2. Attempt 0: abandoned with recovery kind "abandoned"
-        // Attempt 2 (success) must NOT produce telemetry.
+        // Attempt 1 is recoverable. Attempt 0 is abandoned when the success of attempt 2 ends hedging.
+        // Attempt 2 is accepted and emits nothing.
         assert_eq!(
-            attributes.len(),
-            12,
-            "expected 12 attributes (2 events × 6 attrs), got {}: {attributes:?}",
-            attributes.len()
+            processor.events(),
+            [
+                hedging_event("test_pipeline", "test_hedging", 1, false, "retry"),
+                hedging_event("test_pipeline", "test_hedging", 0, false, "abandoned"),
+            ]
         );
+    }
 
-        // Verify the recoverable attempt is reported
-        assert!(
-            attributes.contains(&KeyValue::new("resilience.attempt.recovery.kind", "retry")),
-            "expected 'retry' recovery kind in attributes: {attributes:?}"
-        );
-
-        // Verify the abandoned attempt is reported
-        assert!(
-            attributes.contains(&KeyValue::new("resilience.attempt.recovery.kind", "abandoned")),
-            "expected 'abandoned' recovery kind in attributes: {attributes:?}"
-        );
-
-        // Verify that the successful attempt index (2) is NOT in the attributes,
-        // confirming no telemetry was emitted for the accepted result.
-        assert!(
-            !attributes.contains(&KeyValue::new("resilience.attempt.index", 2i64)),
-            "attempt index 2 (success) should not appear in telemetry: {attributes:?}"
-        );
+    fn hedging_event(
+        pipeline_name: &'static str,
+        strategy_name: &'static str,
+        index: u32,
+        is_last: bool,
+        recovery_kind: &'static str,
+    ) -> ExpectedEvent {
+        expected_event(
+            "seatbelt.hedging",
+            Severity::Info,
+            "attempt failed or was abandoned",
+            pipeline_name,
+            strategy_name,
+            "hedging",
+        )
+        .dimension("resilience.attempt.index", index)
+        .dimension("resilience.attempt.is_last", is_last)
+        .dimension("resilience.attempt.recovery.kind", recovery_kind)
+        .dimension("resilience.hedging.delay", 0.0_f64)
     }
 }

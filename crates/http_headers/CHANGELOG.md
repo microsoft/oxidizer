@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.4] - 2026-12-09
+
+- Declare required features on integration test targets and update inherited workspace dependency requirements.
+- Update the local requirement for `http_headers_simd` from `=0.1.3` to `=0.1.4`.
+
 ## [0.1.3] - 2026-11-24
 
 - Update the SIMD scanner and benchmark requirements to their resolved releases.

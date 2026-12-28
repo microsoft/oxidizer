@@ -276,7 +276,6 @@ impl<In, Out, S> Layer<S> for HedgingLayer<In, Out, Set, Set> {
             on_execute: self.on_execute.clone(),
             handle_unavailable: self.handle_unavailable,
             enable_if: self.enable_if.clone(),
-            #[cfg(any(feature = "logs", feature = "metrics", test))]
             telemetry: self.telemetry.clone(),
         };
 
@@ -309,7 +308,7 @@ mod tests {
         assert!(layer.clone_input.is_none());
         assert!(layer.should_recover.is_none());
         assert!(layer.on_execute.is_none());
-        assert_eq!(layer.telemetry.strategy_name.as_ref(), "test_hedging");
+        assert_eq!(layer.telemetry.strategy_name.as_str(), "test_hedging");
         assert!(layer.enable_if.call(&"test_input".to_string()));
         // The default delay is 500 milliseconds.
         let args = HedgingDelayArgs {

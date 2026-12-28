@@ -27,16 +27,11 @@
 //! use std::task::Waker;
 //!
 //! use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
-//! use thread_aware_core::{Thread, ThreadAware};
 //!
 //! #[derive(Clone)]
 //! struct Context;
 //!
 //! struct ExampleDriver;
-//!
-//! impl ThreadAware for Context {
-//!     fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-//! }
 //!
 //! impl IoContext for Context {
 //!     type ContextOptions = ();
@@ -84,16 +79,13 @@
 //! # Runtime responsibilities
 //!
 //! The runtime registers each concrete context type once. When a worker first retrieves a context,
-//! the runtime clones it. The runtime then calls
-//! [`ThreadAware::relocate`](thread_aware_core::ThreadAware::relocate) and
-//! [`IoContext::driver`]. The relocation destination and [`DriverOptions::thread`] identify the
-//! same worker. [`DriverOptions`] also contains the assigned role.
+//! the runtime clones it and calls [`IoContext::driver`]. [`DriverOptions::thread`] identifies
+//! that worker. [`DriverOptions`] also contains the assigned role.
 //!
 //! The runtime calls `driver` at most once per registration and async worker, not once per clone.
 //! Application operations require successful initialization. Implementations can reject duplicate
 //! driver creation. They can also reject operations on uninitialized contexts. Clones of
-//! initialized contexts remain usable without another driver call. Later relocation is optional
-//! under [`ThreadAware`](thread_aware_core::ThreadAware).
+//! initialized contexts remain usable without another driver call.
 //!
 //! The runtime invokes secondaries before the primary. If there is no primary, the runtime waits
 //! for work itself. The owner waker in [`DriverOptions`] wakes the async worker.
@@ -108,8 +100,8 @@
 //!
 //! When an async worker shuts down, the runtime stops calling `execute_cycle`. It synchronously
 //! calls [`Driver::shutdown`] for every driver that the worker owns. Each driver rejects new
-//! operations and uses a finite shutdown limit. A returned [`DriverError`] does not stop the
-//! runtime from attempting to shut down the remaining drivers.
+//! operations. A returned [`DriverError`] does not stop the runtime from attempting to shut down
+//! the remaining drivers.
 pub use cycle::Cycle;
 pub use driver::Driver;
 pub use driver_error::DriverError;

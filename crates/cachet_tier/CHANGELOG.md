@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.3] - 2026-12-09
+
+- Declare required features on integration test targets and update inherited dependency requirements.
+- Update the local requirement for `recoverable` from `^0.3.1` to `^0.3.2`.
+
 ## [0.6.2] - 2026-11-24
 
 - Expand dynamic-cache, error, and mock-cache regression coverage.

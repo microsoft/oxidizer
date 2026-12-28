@@ -15,9 +15,7 @@
             feature = "fallback",
             feature = "hedging",
             feature = "chaos-injection",
-            feature = "chaos-latency",
-            feature = "metrics",
-            feature = "logs"
+            feature = "chaos-latency"
         )
     )),
     expect(
@@ -78,7 +76,7 @@
 //! Network operations can fail for a short time.
 //! A server can restart, a connection can close, or a response can take too long.
 //! Seatbelt provides middleware that handles these failures in a consistent way.
-//! It also provides metrics and structured logs for resilience events.
+//! It also emits [telemetry](#telemetry) events for logs and metrics.
 //! The middleware does not depend on a specific async runtime.
 //!
 //! # Overview
@@ -168,6 +166,15 @@
 //! # }
 //! ```
 //!
+//! # Telemetry
+//!
+//! The middleware emits its events through the `observed` [`Sink`][observed::Sink] that
+//! [`ResilienceContext::sink`] sets. Each event is a log record and adds 1 to the
+//! `resilience.event` counter. The processors of the sink export the logs and the metrics.
+//! The default sink drops all events.
+//!
+//! The telemetry section of each middleware module lists its events and their fields.
+//!
 //! # Examples
 //!
 //! - [`timeout`](https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/timeout.rs) limits the duration of an operation.
@@ -178,7 +185,7 @@
 //! - [`breaker`](https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/breaker.rs) opens a circuit after repeated failures.
 //! - [`hedging`](https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/hedging.rs) starts parallel attempts for slow operations.
 //! - [`fallback`](https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/fallback.rs) replaces invalid output.
-//! - [`resilience_pipeline`](https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/resilience_pipeline.rs) combines retry, timeout, and metrics.
+//! - [`resilience_pipeline`](https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/resilience_pipeline.rs) combines retry, timeout, and telemetry.
 //! - [`tower`](https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/tower.rs) uses Tower `ServiceBuilder`.
 //! - [`config`](https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/config.rs) loads a [JSON file](https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/config.json).
 //! - [`chaos_injection`](https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/chaos_injection.rs) replaces output at a configured rate.
@@ -196,8 +203,6 @@
 //! - `fallback` enables [`fallback`].
 //! - `chaos-injection` enables [`chaos::injection`].
 //! - `chaos-latency` enables [`chaos::latency`].
-//! - `metrics` enables the OpenTelemetry metrics API.
-//! - `logs` enables structured logs through `tracing`.
 //! - `serde` adds serialization for configuration types.
 //! - `tower-service` adds [`tower_service::Service`] implementations.
 
@@ -251,18 +256,6 @@ mod rnd;
 ))]
 pub(crate) mod utils;
 
-#[cfg(any(feature = "metrics", test))]
-mod metrics;
-
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) mod testing;
-
-pub(crate) type TelemetryString = std::borrow::Cow<'static, str>;
-
-// Installs a silent, always-interested global `tracing` subscriber before any
-// unit test in this crate runs. This keeps `tracing` emission paths executing
-// deterministically (never poisoned into the "disabled" state) and lets per-test
-// thread-local subscribers compose safely. See `docs/tracing-tests.md`.
-#[cfg(test)]
-testing_aids::init_tracing!();

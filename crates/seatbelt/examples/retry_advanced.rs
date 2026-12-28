@@ -11,22 +11,18 @@ use std::time::Duration;
 
 use http::{Request, Response};
 use layered::{Execute, Service, Stack};
-use observed_destination_core::MeterProviderBuilderExt;
-use observed_destination_stdout::stdout_metrics;
 use ohno::AppError;
-use opentelemetry_sdk::metrics::SdkMeterProvider;
 use seatbelt::retry::Retry;
 use seatbelt::{Attempt, RecoveryInfo, ResilienceContext};
 use tick::Clock;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
+
+#[path = "support/print.rs"]
+mod print;
 
 #[tokio::main]
 async fn main() -> Result<(), AppError> {
-    let meter_provider = configure_telemetry();
-
     let clock = Clock::new_tokio();
-    let context = ResilienceContext::new(&clock).name("retry_advanced").use_metrics(&meter_provider);
+    let context = ResilienceContext::new(&clock).name("retry_advanced").sink(print::print_sink());
 
     // Define a stack with a retry layer.
     let stack = (
@@ -69,9 +65,6 @@ async fn main() -> Result<(), AppError> {
         Err(e) => println!("execution failed, error: {e}"),
     }
 
-    // Flush metrics to standard output before the program exits.
-    meter_provider.force_flush()?;
-
     Ok(())
 }
 
@@ -89,14 +82,4 @@ async fn send_request(input: Request<String>) -> Result<Response<String>, Error>
             .body("success".to_string())
             .map_err(Error::other)
     }
-}
-
-fn configure_telemetry() -> SdkMeterProvider {
-    // Send tracing logs to the console.
-    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer()).init();
-
-    SdkMeterProvider::builder()
-        .register(stdout_metrics())
-        .expect("the stdout metric destination has no fallible configuration")
-        .build()
 }

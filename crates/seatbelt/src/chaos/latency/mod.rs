@@ -79,6 +79,15 @@
 //!   - `resilience.strategy.name`: Latency identifier from [`Latency::layer`]
 //!   - `resilience.event.name`: `chaos_latency`
 //!
+//! ## Logs
+//!
+//! - Log: `seatbelt.chaos.latency` (warning)
+//! - Emission: When the middleware adds latency
+//! - Attributes:
+//!   - `resilience.pipeline.name`: Pipeline identifier from [`ResilienceContext::name`][crate::ResilienceContext::name]
+//!   - `resilience.strategy.name`: Latency identifier from [`Latency::layer`]
+//!   - `resilience.latency.ms`: The added delay, in milliseconds
+//!
 //! # Examples
 //!
 //! ## Basic use
@@ -185,7 +194,6 @@ mod config;
 mod layer;
 mod service;
 
-#[cfg(any(feature = "metrics", test))]
 mod telemetry;
 
 pub use args::{LatencyDurationArgs, LatencyRateArgs};

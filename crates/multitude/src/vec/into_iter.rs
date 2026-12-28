@@ -3,22 +3,28 @@
 
 //! Owning iterator returned by [`Vec::into_iter`].
 
+use core::any::type_name;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::{fmt, iter};
 
 use allocator_api2::alloc::Allocator;
 
-use super::Vec;
 use crate::Arena;
 use crate::internal::arena_buf::DrainAll;
+use crate::vec::Vec;
 
 /// Owning iterator over the elements of an arena-backed [`Vec`].
 ///
 /// The iterator extracts the underlying buffer from the consumed `Vec`,
-/// then yields ownership of each element via an internal drain. The
-/// buffer's backing storage is reclaimed by the arena when the arena
-/// itself is torn down.
+/// then yields ownership of each element via an internal drain. Dropping the
+/// iterator drops any elements that it has not yielded. Backing storage follows
+/// the arena's normal reset and teardown lifecycle.
+///
+/// By-value ownership is not [`UnwindSafe`](core::panic::UnwindSafe) because
+/// the internal drain carries an exclusive-borrow marker. Shared references
+/// are [`RefUnwindSafe`](core::panic::RefUnwindSafe) when the element and
+/// allocator types provide that guarantee.
 /// ```
 /// use multitude::Arena;
 /// use multitude::vec::IntoIter;
@@ -39,8 +45,8 @@ impl<'a, T, A: Allocator + Clone> IntoIter<'a, T, A> {
     /// Consume `vec` to construct the owning iterator.
     #[inline]
     pub(super) fn new(vec: Vec<'a, T, A>) -> Self {
-        let mut me = ManuallyDrop::new(vec);
-        let inner = me.buf.drain_all();
+        let mut vec = ManuallyDrop::new(vec);
+        let inner = vec.buf.drain_all();
         Self {
             inner,
             _arena: PhantomData,
@@ -72,6 +78,8 @@ impl<T, A: Allocator + Clone> iter::FusedIterator for IntoIter<'_, T, A> {}
 
 impl<T: fmt::Debug, A: Allocator + Clone> fmt::Debug for IntoIter<'_, T, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IntoIter").field("remaining", &self.inner.size_hint().0).finish()
+        f.debug_struct(type_name::<Self>())
+            .field("remaining", &self.inner.size_hint().0)
+            .finish()
     }
 }

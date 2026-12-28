@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.0] - 2026-12-09
+
+- Breaking: Require an explicit `compressors::Resources` parameter in `Compression::client` and `Compression::server`.
+- Breaking: Public APIs expose types from `bytesbuf`, `compressors`, `http_extensions`, `seismograph`, and `templated_uri`, which release incompatible versions.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `compressors` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `http_extensions` from `^0.16.0` to `^0.17.0`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+- Update the local requirement for `seatbelt` from `^0.13.0` to `^0.14.0`.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Remove the body-builder argument from client and server compression constructors.

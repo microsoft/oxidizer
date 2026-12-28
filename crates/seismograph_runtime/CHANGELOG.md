@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0] - 2026-12-09
+
+- Breaking: Reorganize asynchronous and blocking task and runtime recording APIs (`asynchronous::Task`, `blocking::Task`, `TaskIdentity`, event source locations, consistent stored future sizes on poll completion, and worker cycle recording).
+- Breaking: Public APIs expose types from `seismograph`, which moves to `0.7.0`.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Read only wire version 1 and runtime source schema 9.

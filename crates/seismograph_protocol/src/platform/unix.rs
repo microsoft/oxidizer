@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub(crate) use discovery::{current_directory, registry_directories};
+pub(crate) use discovery::{current_directory, fallback_directory, registry_directories};
 
 use crate::monitor::{MonitorDescriptor, MonitorEndpoint, MonitorOwner};
 

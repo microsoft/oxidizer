@@ -260,17 +260,34 @@ runtime_test!(builder_returns_initial_bind_failure, {
     let io = ScriptedIo::new([BindStep::Error(io::ErrorKind::PermissionDenied)], std::iter::empty::<AcceptStep>());
     let (_component, monitor, _publisher) = healthy_fixture().await;
 
-    let error = ReadinessBuilder::new(monitor, ADDRESS, Clock::new_frozen())
-        .serve_with_io(io)
-        .await
-        .unwrap_err();
+    let mut serve = std::pin::pin!(ReadinessBuilder::new(monitor, ADDRESS, Clock::new_frozen()).serve_with_io(io));
+    let Poll::Ready(Err(error)) = futures::poll!(serve.as_mut()) else {
+        panic!("initial bind failure must return without waiting to retry");
+    };
 
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 });
 
-runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
-    assert!(!is_peer_accept_error(&io::Error::from(io::ErrorKind::Other)));
+#[test]
+fn peer_accept_errors_exclude_listener_failures() {
+    for kind in [
+        io::ErrorKind::ConnectionAborted,
+        io::ErrorKind::ConnectionRefused,
+        io::ErrorKind::ConnectionReset,
+    ] {
+        assert!(is_peer_accept_error(&io::Error::from(kind)));
+    }
+    for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+        assert!(!is_peer_accept_error(&io::Error::from(kind)));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        assert!(is_peer_accept_error(&io::Error::from_raw_os_error(libc::ENETDOWN)));
+        assert!(!is_peer_accept_error(&io::Error::from_raw_os_error(libc::EINVAL)));
+    }
+}
 
+runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
     let mut accepts = vec![
         AcceptStep::Error(io::ErrorKind::ConnectionAborted),
         AcceptStep::Error(io::ErrorKind::ConnectionReset),
@@ -313,7 +330,10 @@ runtime_test!(initial_bind_failure_is_returned, {
     let mut monitor = ScriptedMonitor::healthy();
     let clock = ClockControl::new().auto_advance_timers(true).to_clock();
 
-    let error = serve_with(io.clone(), &mut monitor, ADDRESS, &clock).await.unwrap_err();
+    let mut serve = std::pin::pin!(serve_with(io.clone(), &mut monitor, ADDRESS, &clock));
+    let Poll::Ready(Err(error)) = futures::poll!(serve.as_mut()) else {
+        panic!("initial bind failure must return without waiting to retry");
+    };
 
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     assert_eq!(io.inner.bind_calls.load(Ordering::SeqCst), 1);

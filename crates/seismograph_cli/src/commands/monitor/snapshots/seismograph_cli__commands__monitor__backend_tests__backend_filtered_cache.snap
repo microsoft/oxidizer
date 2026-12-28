@@ -4,7 +4,7 @@ expression: "render(&app, 180, 60)"
 ---
 180x60
 ┌ filtered.seismograph · offline · read-only ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Cache Tiers · 1-1 of 1 · 1 retained cache events · capture: 9 accepted, 6 overwritten (66.6%) ───────────────────────────────────────────────────────────────────────────────────┐
 │Tier identity       Role         Events▼      Hits    Misses    Errors  Hit rate                                                                                                  │

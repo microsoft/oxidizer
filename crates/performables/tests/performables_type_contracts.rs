@@ -8,6 +8,7 @@ use std::panic::{RefUnwindSafe, UnwindSafe};
 
 use performables::arc::{Arc, PerNuma, PerProcess, PerThread};
 use performables::sync::barrier::Barrier;
+use performables::sync::channel::{OneshotReceiver, OneshotSender};
 use performables::sync::condition::Condvar;
 use performables::sync::lock::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use performables::sync::mutex::{Mutex, MutexGuard};
@@ -29,6 +30,8 @@ assert_not_impl_any!(Arc<Cell<u64>, PerNuma>: ThreadAware);
 assert_impl_all!(Notify<Sync>: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Notify<Async>: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(NotifyWait<'static>: UnwindSafe, RefUnwindSafe);
+assert_impl_all!(OneshotSender<Cell<u64>>: UnwindSafe, RefUnwindSafe);
+assert_impl_all!(OneshotReceiver<Cell<u64>>: UnwindSafe, RefUnwindSafe);
 
 struct MissingAsyncMethod;
 

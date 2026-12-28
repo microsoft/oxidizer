@@ -10,9 +10,12 @@ BreakerLayer {
             alive: true,
             ..
         },
-        name: "test_pipeline",
-        meter: None,
-        logs_enabled: false,
+        name: Static(
+            "test_pipeline",
+        ),
+        sink: observed::sink::core::Sink {
+            variant: "Noop",
+        },
         _in: PhantomData<fn() -> alloc::string::String>,
         _out: PhantomData<fn() -> alloc::string::String>,
     },
@@ -28,10 +31,15 @@ BreakerLayer {
     breaker_id: None,
     enable_if: Enabled,
     telemetry: TelemetryHelper {
-        pipeline_name: "test_pipeline",
-        strategy_name: "test_breaker",
-        event_reporter: None,
-        logs_enabled: false,
+        sink: observed::sink::core::Sink {
+            variant: "Noop",
+        },
+        pipeline_name: Static(
+            "test_pipeline",
+        ),
+        strategy_name: Static(
+            "test_breaker",
+        ),
     },
     failure_threshold: 0.1,
     min_throughput: 100,

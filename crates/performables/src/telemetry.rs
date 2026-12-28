@@ -1,6 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Seismograph events for the synchronization primitives.
+//!
+//! The events compile with the `seismograph` feature, and in every test build
+//! of this crate, so that the library tests can count them without the
+//! feature. Other builds get no-op functions.
+
 #[cfg(any(test, feature = "seismograph"))]
 use seismograph::recorder::event::{EventClass, EventKind as SeismographEventKind, ObjectId, Record};
 
@@ -28,6 +34,11 @@ pub(crate) enum EventKind {
     NotifyAccess,
     NotifyContention,
     NotifySignal,
+    SemaphoreAccess,
+    SemaphoreContention,
+    WakerRegister,
+    WakerWake,
+    WakerTake,
     OnceAccess,
     OnceContention,
     OnceInitialize,
@@ -102,6 +113,11 @@ impl EventKind {
             Self::NotifyAccess => SeismographEventKind::NotifyAccess,
             Self::NotifyContention => SeismographEventKind::NotifyContention,
             Self::NotifySignal => SeismographEventKind::NotifySignal,
+            Self::SemaphoreAccess => SeismographEventKind::SemaphoreAccess,
+            Self::SemaphoreContention => SeismographEventKind::SemaphoreContention,
+            Self::WakerRegister => SeismographEventKind::WakerRegister,
+            Self::WakerWake => SeismographEventKind::WakerWake,
+            Self::WakerTake => SeismographEventKind::WakerTake,
             Self::OnceAccess => SeismographEventKind::OnceAccess,
             Self::OnceContention => SeismographEventKind::OnceContention,
             Self::OnceInitialize => SeismographEventKind::OnceInitialize,
@@ -148,6 +164,31 @@ pub(crate) fn record_channel_high_watermark_at(object: *const (), high_watermark
     let _ = (object, high_watermark, location);
 }
 
+/// Records permits that went back to a semaphore, with their number as the measurement.
+///
+/// A caller that adds permits passes its location. A permit that goes back
+/// when it drops passes `None`, because the drop cannot capture the code
+/// that released it.
+#[inline]
+pub(crate) fn record_semaphore_release(object: *const (), permits: usize, location: Option<&'static std::panic::Location<'static>>) {
+    #[cfg(any(test, feature = "seismograph"))]
+    seismograph::record(EventClass::General, || {
+        let record = Record::object_measurement(
+            SeismographEventKind::SemaphoreRelease,
+            ObjectId::from_ptr(object),
+            // #[gamma::skip(expr.decrement, reason = "Supported targets have at most 64-bit usize, so converting a permit count to u64 cannot fail.")]
+            u64::try_from(permits).unwrap_or(u64::MAX),
+        );
+        Some(match location {
+            Some(location) => record.location(location),
+            None => record,
+        })
+    });
+
+    #[cfg(not(any(test, feature = "seismograph")))]
+    let _ = (object, permits, location);
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -165,10 +206,7 @@ mod tests {
                 Some(ptr::null())
             });
         };
-        #[cfg(any(test, feature = "seismograph"))]
         seismograph::recorder::without_recording(record);
-        #[cfg(not(any(test, feature = "seismograph")))]
-        record();
 
         assert!(!resolved.get());
     }

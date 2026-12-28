@@ -1,11 +1,15 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
-//! Freeze a transient vector into arena-owned `Box`, `Rc`, or `Arc` slices.
+//! Freeze a transient vector into detached handles over arena-backed slices.
 //!
 //! Infallible freezes are [`Vec::into_boxed_slice`], [`Vec::into_rc_slice`],
 //! and [`Vec::into_arc_slice`] (also available through the corresponding
 //! `From<Vec<…>>` implementations), plus [`Vec::leak`]. Each owning freeze
 //! also has a fallible `try_*` variant.
+//!
+//! Immediately freezing a nonempty tail returned by [`Vec::split_off`] is an
+//! O(n) allocation case for non-zero-sized elements because that tail lacks
+//! the reusable prefix retained by the head.
 
 use core::mem::{self, ManuallyDrop};
 use core::ptr::{self, NonNull};
@@ -13,28 +17,25 @@ use core::slice;
 
 use allocator_api2::alloc::Allocator;
 
-use super::Vec;
-use crate::arc::Arc;
-use crate::r#box::Box;
 use crate::internal::arena_buf::DrainAll;
 use crate::internal::constants::buffer_freezable;
-use crate::rc::Rc;
-use crate::{AllocError, Arena};
+use crate::vec::Vec;
+use crate::{AllocError, Arc, Arena, Box, Rc};
 
 impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
-    /// Shared body of the `Box`/`Rc`/`Arc` freeze paths: drain every element
-    /// into a fresh allocation built by `build`, then release this
-    /// `Vec`'s now-empty backing buffer. The old buffer is dropped only
-    /// *after* `build` consumes the drain iterator, so the moved-out
-    /// elements stay readable for the duration of the freeze.
+    /// Drains elements into a fresh allocation built by `build`.
+    ///
+    /// The old vector is dropped after `build` consumes the drain. Its capacity
+    /// is reclaimed only if the arena can rewind that allocation; otherwise it
+    /// remains arena storage.
     #[inline]
     fn drain_freeze<R>(self, build: impl FnOnce(&'a Arena<A>, DrainAll<'a, T>) -> R) -> R {
         let arena = self.arena;
         let mut me = ManuallyDrop::new(self);
         let iter = me.buf.drain_all();
         let result = build(arena, iter);
-        // `drain_all` set `buf.len = 0`, so this only releases the (unused)
-        // backing buffer, never the moved-out elements.
+        // `drain_all` sets `buf.len = 0`. Dropping the old vector can reclaim
+        // the unused capacity only if the arena cursor still reaches it.
         drop(ManuallyDrop::into_inner(me));
         result
     }
@@ -186,7 +187,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     ///
     /// let arena = Arena::new();
     /// let mut values = arena.alloc_vec();
-    /// values.push(1);
+    /// values.try_push(1)?;
     /// let frozen = values.try_into_boxed_slice()?;
     /// assert_eq!(&*frozen, &[1]);
     /// # Ok(())
@@ -217,7 +218,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     ///
     /// let arena = Arena::new();
     /// let mut values = arena.alloc_vec();
-    /// values.push(1);
+    /// values.try_push(1)?;
     /// let frozen = values.try_into_arc_slice()?;
     /// assert_eq!(&*frozen, &[1]);
     /// # Ok(())
@@ -249,7 +250,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     ///
     /// let arena = Arena::new();
     /// let mut values = arena.alloc_vec();
-    /// values.push(1);
+    /// values.try_push(1)?;
     /// let frozen = values.try_into_rc_slice()?;
     /// assert_eq!(&*frozen, &[1]);
     /// # Ok(())
@@ -262,7 +263,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
         }
     }
 
-    /// Consume the vector into an arena-lifetime mutable slice.
+    /// Consume the vector into an exclusive slice reference for the arena lifetime.
     ///
     /// This mirrors [`std::vec::Vec::leak`].
     ///
@@ -296,10 +297,11 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
         let mut me = ManuallyDrop::new(self);
         let ptr = me.buf.as_mut_ptr();
         let len = me.buf.len();
-        // SAFETY: `ptr` addresses `len` initialized `T`s in an arena chunk
-        // that outlives `'a`. `ManuallyDrop` prevents dropping the buffer or
-        // elements here; the const assertion that `T` needs no drop lets arena
-        // teardown reclaim the raw chunk storage directly.
+        // SAFETY: zero-byte storage uses a properly aligned dangling pointer.
+        // Otherwise `ptr` addresses `len` initialized `T`s in the arena chunk.
+        // Consuming this owner and reclaiming only its uninitialized tail gives
+        // the returned slice exclusive access to that initialized range for
+        // `'a`. A split sibling can retain a disjoint range in the same chunk.
         unsafe { slice::from_raw_parts_mut(ptr, len) }
     }
 

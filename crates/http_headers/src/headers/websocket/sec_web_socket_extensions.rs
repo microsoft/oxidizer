@@ -5,8 +5,9 @@ use std::ops::Range;
 use std::{fmt, str};
 
 use super::super::shared::FieldLinesIter;
-use super::super::{ExtensionValue, invalid_syntax, trim_ows, value_from_bytes};
-use super::shared::{CommaItems, validate_header_value_list, validate_list};
+use super::super::{ExtensionValue, invalid_syntax, trim_ows};
+use super::shared::{CommaItems, validate_header_value_list, validate_list_after_budget};
+use crate::headers::shared::WireBuf;
 use crate::sink::{FieldSink, InsertError};
 use crate::source::{FieldLines, FieldSource};
 use crate::{DecodeError, DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef, validate};
@@ -111,7 +112,7 @@ pub struct SecWebSocketExtensionsView<'a> {
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 pub struct SecWebSocketExtensionsBuilder {
-    wire: Vec<u8>,
+    wire: WireBuf,
     extension_count: usize,
     pending_error: Option<DecodeErrorKind>,
 }
@@ -235,7 +236,7 @@ impl SecWebSocketExtensionsOwned {
     /// ```
     pub const fn builder() -> SecWebSocketExtensionsBuilder {
         SecWebSocketExtensionsBuilder {
-            wire: Vec::new(),
+            wire: WireBuf::new(),
             extension_count: 0,
             pending_error: None,
         }
@@ -335,9 +336,9 @@ impl SecWebSocketExtensionsBuilder {
             self.record_error(DecodeErrorKind::InvalidToken);
         }
         if self.extension_count != 0 {
-            self.wire.extend_from_slice(b", ");
+            self.wire.push_bytes(b", ");
         }
-        self.wire.extend_from_slice(name.as_bytes());
+        self.wire.push_str(name);
         if let Some(count) = self.extension_count.checked_add(
             // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Only zero versus nonzero is observed; the Vec needs at least two separator bytes per later extension, so even doubled counts cannot overflow before Vec length becomes unrepresentable")]
             1,
@@ -413,8 +414,8 @@ impl SecWebSocketExtensionsBuilder {
         if self.extension_count == 0 || !validate::token(name.as_bytes()) {
             self.record_error(DecodeErrorKind::InvalidToken);
         }
-        self.wire.extend_from_slice(b"; ");
-        self.wire.extend_from_slice(name.as_bytes());
+        self.wire.push_bytes(b"; ");
+        self.wire.push_str(name);
         match value {
             ExtensionValue::Flag => {}
             ExtensionValue::Value(value) => {
@@ -422,16 +423,32 @@ impl SecWebSocketExtensionsBuilder {
                     self.record_error(DecodeErrorKind::InvalidToken);
                 }
                 self.wire.push(b'=');
-                self.wire.extend_from_slice(value.as_bytes());
+                self.wire.push_str(value);
             }
         }
         self
     }
 
     /// Adds a token-valued parameter to the most recently added extension.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use http_headers::headers::SecWebSocketExtensionsOwned;
+    ///
+    /// let value = SecWebSocketExtensionsOwned::builder()
+    ///     .extension("permessage-deflate")
+    ///     .parameter_value("server_max_window_bits", "15")
+    ///     .build()?;
+    /// assert_eq!(
+    ///     value.to_string(),
+    ///     "permessage-deflate; server_max_window_bits=15"
+    /// );
+    /// # Ok::<(), http_headers::DecodeError>(())
+    /// ```
     #[must_use]
-    pub fn parameter_value(self, name: &str, value: &str) -> Self {
-        self.parameter(name, ExtensionValue::Value(value))
+    pub fn parameter_value(self, name: impl AsRef<str>, value: impl AsRef<str>) -> Self {
+        self.parameter(name, ExtensionValue::Value(value.as_ref()))
     }
 
     /// Adds a quoted parameter for validation by [`Self::build`].
@@ -463,14 +480,18 @@ impl SecWebSocketExtensionsBuilder {
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     #[must_use]
-    pub fn quoted_parameter(mut self, name: &str, value: &str) -> Self {
+    pub fn quoted_parameter(self, name: impl AsRef<str>, value: impl AsRef<str>) -> Self {
+        self.quoted_parameter_str(name.as_ref(), value.as_ref())
+    }
+
+    fn quoted_parameter_str(mut self, name: &str, value: &str) -> Self {
         if self.extension_count == 0 || !validate::token(name.as_bytes()) || !validate::token(value.as_bytes()) {
             self.record_error(DecodeErrorKind::InvalidToken);
         }
-        self.wire.extend_from_slice(b"; ");
-        self.wire.extend_from_slice(name.as_bytes());
-        self.wire.extend_from_slice(b"=\"");
-        self.wire.extend_from_slice(value.as_bytes());
+        self.wire.push_bytes(b"; ");
+        self.wire.push_str(name);
+        self.wire.push_bytes(b"=\"");
+        self.wire.push_str(value);
         self.wire.push(b'"');
         self
     }
@@ -504,12 +525,14 @@ impl SecWebSocketExtensionsBuilder {
         if let Some(kind) = self.pending_error {
             return Err(DecodeError::new(&FieldName::SecWebSocketExtensions, kind));
         }
-        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "With no extension and no pending error the wire is empty; SecWebSocketExtensionsOwned::try_from rejects it with the identical InvalidSyntax error")]
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "With no extension and no pending error the wire is empty")]
         if self.extension_count == 0 {
             return Err(invalid_syntax(&FieldName::SecWebSocketExtensions));
         }
-        let value = value_from_bytes(&FieldName::SecWebSocketExtensions, self.wire)?;
-        SecWebSocketExtensionsOwned::try_from(value)
+        let value = self.wire.into_field_value(&FieldName::SecWebSocketExtensions, false)?;
+        Ok(SecWebSocketExtensionsOwned {
+            values: FieldLinesIter::one(value),
+        })
     }
 
     fn record_error(&mut self, kind: DecodeErrorKind) {
@@ -757,6 +780,13 @@ impl<'a> Iterator for WebSocketExtensionParameters<'a> {
             }
         }
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        // Each valid parameter starts with `;` plus at least one token byte
+        // (>= 2 bytes), and `div_ceil(2)` reserves one slot for a final
+        // malformed-suffix error item on an odd trailing byte.
+        (0, Some(self.bytes.len().saturating_sub(self.position).div_ceil(2)))
+    }
 }
 
 impl Field for SecWebSocketExtensions {
@@ -805,7 +835,7 @@ impl Field for SecWebSocketExtensions {
             copied.push(owned);
         }
         if !present {
-            return Err(invalid_syntax(&FieldName::SecWebSocketExtensions));
+            return Err(DecodeError::new(&FieldName::SecWebSocketExtensions, DecodeErrorKind::MissingValue));
         }
         Ok(Some(SecWebSocketExtensionsOwned { values: copied }))
     }
@@ -830,7 +860,7 @@ impl TryFrom<FieldValue> for SecWebSocketExtensionsOwned {
 
     fn try_from(value: FieldValue) -> Result<Self, Self::Error> {
         if !validate_extension_header_value(value.as_field_value_ref())? {
-            return Err(invalid_syntax(&FieldName::SecWebSocketExtensions));
+            return Err(DecodeError::new(&FieldName::SecWebSocketExtensions, DecodeErrorKind::MissingValue));
         }
         Ok(Self {
             values: FieldLinesIter::one(value),
@@ -844,7 +874,7 @@ fn validate_extensions(values: &FieldLines<'_>) -> Result<(), DecodeError> {
     let mut present = false;
     for value in values.repeated() {
         let Some(line_present) = validate_plain_extension_line(value.as_bytes())? else {
-            return validate_list(values, &mut validate_extension);
+            return validate_list_after_budget(values, &mut validate_extension);
         };
         present |= line_present;
     }
@@ -1141,7 +1171,7 @@ mod tests {
     };
     use crate::sink::{EncodedValues, FieldSink};
     use crate::source::FieldSource;
-    use crate::{DecodeErrorKind, Field, FieldValue, TestSink};
+    use crate::{DecodeErrorKind, FieldValue, TestSink};
 
     #[test]
     #[cfg_attr(
@@ -1263,7 +1293,7 @@ mod tests {
         );
 
         let overflow = super::SecWebSocketExtensionsBuilder {
-            wire: Vec::new(),
+            wire: super::WireBuf::new(),
             extension_count: usize::MAX,
             pending_error: None,
         };
@@ -1272,8 +1302,10 @@ mod tests {
             DecodeErrorKind::InvalidNumber
         );
 
+        let mut bad_wire = super::WireBuf::new();
+        bad_wire.push(b'\n');
         let invalid_wire = super::SecWebSocketExtensionsBuilder {
-            wire: vec![b'\n'],
+            wire: bad_wire,
             extension_count: 1,
             pending_error: None,
         };
@@ -1323,7 +1355,7 @@ mod tests {
             SecWebSocketExtensionsOwned::try_from(FieldValue::from_static(",,,"))
                 .expect_err("empty stored list")
                 .kind(),
-            DecodeErrorKind::InvalidSyntax
+            DecodeErrorKind::MissingValue
         );
 
         let mut table = TestSink::new();

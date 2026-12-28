@@ -732,6 +732,32 @@ fn ignores_unknown_fields_by_default() {
 }
 
 #[test]
+fn serde_deny_unknown_fields_rejects_unknown_query_parameters() {
+    #[derive(Debug, PartialEq, Eq, FromQuery, ToQuery)]
+    #[serde(deny_unknown_fields)]
+    struct SerdeStrict {
+        page: u32,
+    }
+
+    #[derive(Debug, PartialEq, Eq, FromQuery)]
+    #[query(deny_unknown_fields)]
+    #[serde(deny_unknown_fields)]
+    struct BothStrict {
+        page: u32,
+    }
+
+    assert_eq!(SerdeStrict::from_query("page=2").unwrap(), SerdeStrict { page: 2 });
+    assert_eq!(SerdeStrict { page: 2 }.to_query_string().unwrap(), "page=2");
+
+    let error = SerdeStrict::from_query("page=2&extra=1").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::UnknownParameter);
+    assert_eq!(error.pair_offset(), Some(7));
+
+    let both_error = BothStrict::from_query("page=2&extra=1").unwrap_err();
+    assert_eq!(both_error.kind(), ErrorKind::UnknownParameter);
+}
+
+#[test]
 fn wide_queries_decode_escapes_and_round_trip_canonically() {
     #[derive(Debug, PartialEq, Eq, routerama::query::FromQuery, routerama::query::ToQuery)]
     struct Wide<'q> {
@@ -791,8 +817,10 @@ fn custom_display_values_escape_and_propagate_failures() {
 
     let mut rejecting = RejectingWriter;
     let output_error = escaped.write_query(&mut rejecting).expect_err("writer error propagates");
-    assert_eq!(output_error.parameter(), Some("value"));
-    assert_eq!(output_error.kind(), ErrorKind::Output);
+    assert_eq!(
+        (output_error.kind(), output_error.parameter(), output_error.pair_offset()),
+        (ErrorKind::Output, Some("value"), None)
+    );
 
     let mut output = String::new();
     let limit_error = escaped
@@ -832,4 +860,29 @@ fn owned_strings_and_error_messages_cover_public_diagnostics() {
         Owned::from_query("&&value=x&&").expect("empty pairs are ignored"),
         Owned { value: "x".to_owned() }
     );
+}
+
+#[test]
+#[expect(
+    non_camel_case_types,
+    clippy::builtin_type_shadow,
+    reason = "regression test intentionally shadows primitive type names"
+)]
+fn query_derives_survive_primitive_named_generic_parameters() {
+    #[derive(Debug, PartialEq, Eq, FromQuery, ToQuery)]
+    struct Params<bool, str, usize> {
+        value: u32,
+        #[query(skip)]
+        marker: core::marker::PhantomData<(bool, str, usize)>,
+    }
+
+    let parsed = Params::<(), (), ()>::from_query("value=42").unwrap();
+    assert_eq!(
+        parsed,
+        Params {
+            value: 42,
+            marker: core::marker::PhantomData,
+        }
+    );
+    assert_eq!(parsed.to_query_string().unwrap(), "value=42");
 }

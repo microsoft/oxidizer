@@ -4,7 +4,7 @@ expression: render(&app)
 ---
 120x28
 ┌ capture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Retained allocation/resize/free records · e hotspots · 1-4 of 4 · source 0 accepted / 0 overwritten ─────────────────┐
 │Record                                                                                                                │

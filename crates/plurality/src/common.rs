@@ -148,9 +148,9 @@ pub(crate) use impl_handle_common;
 pub(crate) use impl_handle_mut;
 
 /// Like [`impl_handle_common`] but for the `T: ?Sized` handles ([`Box`](crate::Box),
-/// [`Arc`](crate::Arc), [`Rc`](crate::Rc)) whose `slot` field is a `NonNull<T>`
-/// (a fat pointer for unsized `T`). Emits the same read-only forwarding surface
-/// with `T: ?Sized` bounds.
+/// [`Arc`](crate::Arc), [`Rc`](crate::Rc)) whose `slot` stores a core-typed
+/// erased value pointer. Emits the same read-only forwarding surface with
+/// `T: ?Sized` bounds.
 macro_rules! impl_handle_common_unsized {
     ($Ty:ident) => {
         impl<T: ?Sized, A: allocator_api2::alloc::Allocator> $Ty<T, A> {

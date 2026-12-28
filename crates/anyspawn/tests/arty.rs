@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#![cfg(not(miri))]
+// pure safe anyspawn-to-arty adapter integration is covered natively and under cargo careful; anyspawn's handle and spawner_selection integration suites and arty's unit and core integration suites cover Miri.
 #![allow(missing_docs, reason = "test code")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
@@ -72,7 +74,7 @@ fn arty_spawn_methods_preserve_the_callers_source_location() {
     let spawners = [
         plain,
         Spawner::builder_arty(scheduler)
-            .observed(observed::Sink::builder("caller_tracking").build())
+            .sink(observed::Sink::builder("caller_tracking").build())
             .build(),
     ];
 

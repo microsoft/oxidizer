@@ -29,6 +29,10 @@ pub enum Family {
     Condvar,
     /// Permit notifications.
     Notify,
+    /// Counting semaphores.
+    Semaphore,
+    /// Single-waker slots.
+    AtomicWaker,
     /// Once-initialized values.
     Once,
     /// Channels.
@@ -38,14 +42,18 @@ pub enum Family {
 }
 
 impl Family {
+    pub(crate) const COUNT: usize = Self::UnknownLock as usize + 1;
+
     /// Primitive families in stable analysis order.
-    pub const PRIMITIVES: [Self; 8] = [
+    pub const PRIMITIVES: [Self; 10] = [
         Self::Arc,
         Self::Mutex,
         Self::RwLock,
         Self::Barrier,
         Self::Condvar,
         Self::Notify,
+        Self::Semaphore,
+        Self::AtomicWaker,
         Self::Once,
         Self::Channel,
     ];
@@ -82,6 +90,8 @@ impl Family {
             Self::Barrier => &[O::BarrierAccess, O::BarrierContention, O::BarrierRelease],
             Self::Condvar => &[O::CondvarAccess, O::CondvarContention, O::CondvarNotify],
             Self::Notify => &[O::NotifyAccess, O::NotifyContention, O::NotifySignal],
+            Self::Semaphore => &[O::SemaphoreAccess, O::SemaphoreContention, O::SemaphoreRelease],
+            Self::AtomicWaker => &[O::WakerRegister, O::WakerWake, O::WakerTake],
             Self::Once => &[O::OnceAccess, O::OnceContention, O::OnceInitialize],
             Self::Channel => &[
                 O::ChannelSend,
@@ -160,6 +170,18 @@ pub enum Operation {
     NotifyContention,
     /// Notify notification.
     NotifySignal,
+    /// Semaphore permit acquisition.
+    SemaphoreAccess,
+    /// Semaphore acquisition without a free permit.
+    SemaphoreContention,
+    /// Semaphore permit release.
+    SemaphoreRelease,
+    /// `AtomicWaker` registration.
+    WakerRegister,
+    /// `AtomicWaker` wake.
+    WakerWake,
+    /// `AtomicWaker` take without a wake.
+    WakerTake,
     /// Once value access.
     OnceAccess,
     /// Once initialization contention.
@@ -190,7 +212,7 @@ macro_rules! operation_catalog {
     ($($kind:ident => $family:ident,)+) => {
         impl Operation {
             /// Supported operations in stable analysis order.
-            pub const ALL: [Self; 38] = [$(Self::$kind,)+];
+            pub const ALL: [Self; 44] = [$(Self::$kind,)+];
 
             /// Returns this operation's object family.
             #[must_use]
@@ -243,6 +265,12 @@ operation_catalog!(
     NotifyAccess => Notify,
     NotifyContention => Notify,
     NotifySignal => Notify,
+    SemaphoreAccess => Semaphore,
+    SemaphoreContention => Semaphore,
+    SemaphoreRelease => Semaphore,
+    WakerRegister => AtomicWaker,
+    WakerWake => AtomicWaker,
+    WakerTake => AtomicWaker,
     OnceAccess => Once,
     OnceContention => Once,
     OnceInitialize => Once,
@@ -277,6 +305,7 @@ impl Operation {
                 | Self::BarrierContention
                 | Self::CondvarContention
                 | Self::NotifyContention
+                | Self::SemaphoreContention
                 | Self::OnceContention
                 | Self::ChannelSendContention
         )
@@ -320,43 +349,5 @@ impl TryFrom<EventKind> for Operation {
 impl From<Operation> for EventKind {
     fn from(operation: Operation) -> Self {
         operation.event_kind()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use seismograph::recorder::event::EventKind;
-
-    use super::{Family, Operation};
-
-    #[test]
-    fn family_identification_rejects_poison_and_unrelated_events() {
-        for family in Family::PRIMITIVES {
-            for operation in Operation::ALL {
-                let expected = !operation.is_lock_poison() && operation.family() == family;
-                assert_eq!(family.identifies(operation.event_kind()), expected, "{family:?} and {operation:?}");
-            }
-            assert!(!family.identifies(EventKind::CacheHit));
-        }
-        assert!(!Family::UnknownLock.identifies(EventKind::LockPoisoned));
-    }
-
-    #[test]
-    fn related_operations_follow_lifetime_and_lock_poison_rules() {
-        for left in Operation::ALL {
-            for right in Operation::ALL {
-                let expected = match left {
-                    Operation::Allocation => matches!(right, Operation::Reallocation | Operation::Deallocation),
-                    Operation::Deallocation => matches!(right, Operation::Allocation | Operation::Reallocation),
-                    _ => {
-                        left.family() == right.family()
-                            || (left.is_lock_poison() && matches!(right.family(), Family::Mutex | Family::RwLock))
-                            || (right.is_lock_poison() && matches!(left.family(), Family::Mutex | Family::RwLock))
-                    }
-                };
-                assert_eq!(left.is_related(right.event_kind()), expected, "{left:?} and {right:?}");
-            }
-            assert!(!left.is_related(EventKind::CacheHit));
-        }
     }
 }

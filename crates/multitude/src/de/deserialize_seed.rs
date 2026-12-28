@@ -3,6 +3,7 @@
 
 use core::marker::PhantomData;
 
+use serde::Deserialize;
 use serde::de::Deserializer;
 
 /// A seed used by the derive macro for fields explicitly delegated to Serde.
@@ -40,7 +41,7 @@ impl<T> Default for DeserializeSeed<T> {
     }
 }
 
-impl<'de, T: serde::Deserialize<'de>> serde::de::DeserializeSeed<'de> for DeserializeSeed<T> {
+impl<'de, T: Deserialize<'de>> serde::de::DeserializeSeed<'de> for DeserializeSeed<T> {
     type Value = T;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>

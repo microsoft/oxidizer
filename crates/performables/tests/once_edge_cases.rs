@@ -36,7 +36,7 @@ impl Drop for Payload {
 
 #[test]
 fn get_and_clone_do_not_wait_for_an_initialization_in_progress() {
-    let cell = Arc::new(OnceLock::new());
+    let cell = Arc::new(OnceLock::<_>::new());
     let (entered, initialization) = mpsc::channel();
     let (resume, gate) = mpsc::channel();
     let worker = std::thread::spawn({
@@ -61,7 +61,7 @@ fn get_and_clone_do_not_wait_for_an_initialization_in_progress() {
 
 #[test]
 fn set_waits_for_an_active_initializer_then_returns_its_unconsumed_value() {
-    let cell = Arc::new(OnceLock::new());
+    let cell = Arc::new(OnceLock::<_>::new());
     let (entered, initialization) = mpsc::channel();
     let (resume, gate) = mpsc::channel();
     let initializer = std::thread::spawn({
@@ -123,7 +123,7 @@ fn a_waiter_survives_an_initializer_panic_and_observes_a_later_success() {
 #[test]
 fn many_contenders_execute_one_once_lock_initializer() {
     let workers = if cfg!(miri) { 3 } else { 8 };
-    let cell = Arc::new(OnceLock::new());
+    let cell = Arc::new(OnceLock::<_>::new());
     let calls = Arc::new(AtomicUsize::new(0));
     let start = Arc::new(Barrier::new(workers));
     let (finished, outcomes) = mpsc::channel();
@@ -156,7 +156,7 @@ fn many_contenders_execute_one_once_lock_initializer() {
 #[test]
 fn rejected_set_and_taken_values_keep_ownership_until_the_caller_drops_them() {
     let drops = Arc::new(AtomicUsize::new(0));
-    let mut cell = OnceLock::new();
+    let mut cell = OnceLock::<_>::new();
     cell.set(Payload(Arc::clone(&drops))).unwrap();
     let rejected = cell.set(Payload(Arc::clone(&drops))).unwrap_err();
     assert_eq!(drops.load(Ordering::Relaxed), 0);
@@ -174,7 +174,7 @@ fn rejected_set_and_taken_values_keep_ownership_until_the_caller_drops_them() {
 #[test]
 fn initialized_once_lock_drops_its_value_once() {
     let drops = Arc::new(AtomicUsize::new(0));
-    let cell = OnceLock::from(Payload(Arc::clone(&drops)));
+    let cell = OnceLock::<_>::from(Payload(Arc::clone(&drops)));
     assert_eq!(drops.load(Ordering::Relaxed), 0);
     drop(cell);
     assert_eq!(drops.load(Ordering::Relaxed), 1);
@@ -189,7 +189,7 @@ fn a_panicking_value_clone_does_not_damage_the_original_once_lock() {
             panic!("test a stored value's clone failing");
         }
     }
-    let cell = OnceLock::from(CannotClone);
+    let cell = OnceLock::<_>::from(CannotClone);
     catch_unwind(|| drop(cell.clone())).unwrap_err();
     assert!(cell.get().is_some());
     assert!(cell.into_inner().is_some());
@@ -198,7 +198,7 @@ fn a_panicking_value_clone_does_not_damage_the_original_once_lock() {
 #[test]
 fn a_partial_initializer_value_is_dropped_before_retrying() {
     let drops = Arc::new(AtomicUsize::new(0));
-    let cell = OnceLock::new();
+    let cell = OnceLock::<_>::new();
     catch_unwind(AssertUnwindSafe(|| {
         cell.get_or_init(|| {
             let _partial = Payload(Arc::clone(&drops));

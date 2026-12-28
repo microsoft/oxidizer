@@ -14,6 +14,16 @@
 
 mod common;
 
+fn panic_message(f: impl FnOnce()) -> std::string::String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("operation must panic");
+
+    payload
+        .downcast_ref::<std::string::String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|&message| message.into()))
+        .expect("panic payload must be a string")
+}
+
 mod utf16_smoke {
 
     use multitude::Arena;
@@ -56,12 +66,14 @@ mod utf16_smoke {
     fn arc_into_arc_slice() {
         let arena = Arena::new();
         let a = arena.alloc_utf16_str_arc(utf16str!("abc"));
-        let bytes: multitude::Arc<[u16]> = a.into();
-        assert_eq!(&*bytes, &[u16::from(b'a'), u16::from(b'b'), u16::from(b'c')][..]);
+        let a: multitude::Arc<[u16]> = a.into();
+        assert_eq!(&*a, &[u16::from(b'a'), u16::from(b'b'), u16::from(b'c')][..]);
     }
 }
 
 mod utf16_string_builder {
+
+    use core::ops::Bound;
 
     use multitude::{Arena, FromIn as _};
     use widestring::utf16str;
@@ -90,6 +102,48 @@ mod utf16_string_builder {
         s.push_from_str("hello, 💖");
         assert_eq!(s.as_utf16_str(), utf16str!("hello, 💖"));
         assert_eq!(s.len(), 9); // 7 ascii + 2 surrogate
+    }
+
+    #[test]
+    fn try_push_from_str_uses_exact_utf16_spare_capacity() {
+        // One normal chunk is exactly exhausted, so unnecessary UTF-8-sized
+        // growth cannot fit within the byte budget.
+        let arena = Arena::builder().byte_budget(512).build();
+        let mut text = arena.alloc_utf16_string_with_capacity(128);
+        let capacity = text.capacity();
+
+        text.try_push_from_str("💖".repeat(64)).unwrap();
+
+        assert_eq!(text.len(), 128);
+        assert_eq!(text.to_string(), "💖".repeat(64));
+        assert_eq!(text.capacity(), capacity);
+    }
+
+    #[test]
+    fn try_push_from_str_accepts_utf8_length_equal_to_spare_capacity() {
+        let arena = Arena::builder().byte_budget(512).build();
+        let mut text = arena.alloc_utf16_string_with_capacity(128);
+        let capacity = text.capacity();
+
+        text.try_push_from_str("💖".repeat(32)).unwrap();
+
+        assert_eq!(text.len(), 64);
+        assert_eq!(text.capacity(), capacity);
+    }
+
+    #[test]
+    fn try_push_from_str_growth_failure_leaves_text_unchanged() {
+        let arena = Arena::builder().byte_budget(512).build();
+        let mut text = arena.alloc_utf16_string_with_capacity(128);
+        let prefix = "A".repeat(64);
+        text.try_push_from_str(&prefix).unwrap();
+        let capacity = text.capacity();
+
+        assert!(text.try_push_from_str("💖".repeat(33)).is_err());
+
+        assert_eq!(text.len(), 64);
+        assert_eq!(text.to_string(), prefix);
+        assert_eq!(text.capacity(), capacity);
     }
 
     #[test]
@@ -231,6 +285,30 @@ mod utf16_string_builder {
         out.try_push_from_str(&owned).unwrap();
         out.try_push_from_str("!").unwrap();
         assert_eq!(out.as_utf16_str(), utf16str!("hello, 💖!"));
+    }
+
+    #[test]
+    fn extend_from_within_reports_overflowing_start_bound() {
+        let arena = Arena::new();
+        let mut value = arena.alloc_utf16_string();
+
+        let message = crate::panic_message(|| {
+            value.extend_from_within((Bound::Excluded(usize::MAX), Bound::Unbounded));
+        });
+
+        assert_eq!(message, "extend_from_within: start bound overflows usize");
+    }
+
+    #[test]
+    fn drain_reports_overflowing_start_bound() {
+        let arena = Arena::new();
+        let mut value = arena.alloc_utf16_string();
+
+        let message = crate::panic_message(|| {
+            _ = value.drain((Bound::Excluded(usize::MAX), Bound::Unbounded));
+        });
+
+        assert_eq!(message, "drain: start bound overflows usize");
     }
 
     #[test]
@@ -421,6 +499,19 @@ mod utf16_format {
         let f = Fragmented(&pieces);
         let s = format_utf16!(in &arena, "{f}");
         assert_eq!(s.as_utf16_str(), utf16str!("hello, 💖 bye"));
+    }
+
+    #[test]
+    fn write_str_returns_error_without_changing_text_when_growth_fails() {
+        let arena = Arena::builder().byte_budget(512).build();
+        let mut text = arena.alloc_utf16_string_with_capacity(128);
+        let prefix = "A".repeat(64);
+        text.push_from_str(&prefix);
+
+        let result = fmt::Write::write_str(&mut text, &"💖".repeat(33));
+
+        assert_eq!(result, Err(fmt::Error));
+        assert_eq!(text.to_string(), prefix);
     }
 }
 
@@ -841,9 +932,9 @@ mod utf16_coverage {
         assert_eq!(a.cmp(&a2), core::cmp::Ordering::Equal);
         assert_eq!(a.partial_cmp(&a2), Some(core::cmp::Ordering::Equal));
 
-        let bytes: multitude::Arc<[u16]> = a.into();
+        let a: multitude::Arc<[u16]> = a.into();
         assert_eq!(
-            &*bytes,
+            &*a,
             &[u16::from(b'h'), u16::from(b'e'), u16::from(b'l'), u16::from(b'l'), u16::from(b'o')][..]
         );
     }
@@ -2905,7 +2996,7 @@ mod allocation_and_conversion {
     use crate::common::{self, FailingAllocator};
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "the backing allocator failed to provide memory")]
     fn utf16_string_push_panics_on_allocator_error() {
         let arena = Arena::builder_in(FailingAllocator::new(0)).build();
         let mut s = arena.alloc_utf16_string();
@@ -2913,7 +3004,7 @@ mod allocation_and_conversion {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "allocation failed:")]
     fn utf16_string_insert_panics_from_grow_to_at_least() {
         let arena = Arena::builder_in(FailingAllocator::new(1)).build();
         let mut s = Utf16String::from_in("a", &arena);
@@ -2992,11 +3083,13 @@ mod allocation_and_conversion {
         let len = if cfg!(miri) { 2049 } else { 4096 };
         let src = "a".repeat(len);
 
-        let arena = Arena::new();
-        let arc = arena.alloc_utf16_str_arc_from_str(&src);
-        assert_eq!(arc.len(), len);
+        if !cfg!(miri) {
+            let arena = Arena::new();
+            let arc = arena.alloc_utf16_str_arc_from_str(&src);
+            assert_eq!(arc.len(), len);
+        }
 
-        // The 8 KiB UTF-16 payload exceeds the configured 4 KiB threshold.
+        // The UTF-16 payload exceeds the configured 4 KiB threshold.
         let arena = Arena::builder().max_normal_alloc(4096).build();
         let arc = arena.alloc_utf16_str_arc_from_str(&src);
         assert_eq!(arc.len(), len);
@@ -3009,11 +3102,13 @@ mod allocation_and_conversion {
         let len = if cfg!(miri) { 2049 } else { 4096 };
         let src = "a".repeat(len);
 
-        let arena = Arena::new();
-        let b = arena.alloc_utf16_str_box_from_str(&src);
-        assert_eq!(b.len(), len);
+        if !cfg!(miri) {
+            let arena = Arena::new();
+            let b = arena.alloc_utf16_str_box_from_str(&src);
+            assert_eq!(b.len(), len);
+        }
 
-        // The 8 KiB UTF-16 payload exceeds the configured 4 KiB threshold.
+        // The UTF-16 payload exceeds the configured 4 KiB threshold.
         let arena = Arena::builder().max_normal_alloc(4096).build();
         let b = arena.alloc_utf16_str_box_from_str(&src);
         assert_eq!(b.len(), len);
@@ -3169,11 +3264,16 @@ mod allocation_and_editing {
     fn prefixed_shared_alloc_boundary_terminates_for_mixed_u8_u16() {
         // Sweep around even and odd routing boundaries; sentinel checks keep
         // the Miri workload bounded.
-        let boundaries: &[usize] = if cfg!(miri) { &[4096, 4097] } else { &[4096, 4097, 6144] };
+        let boundaries: &[usize] = if cfg!(miri) { &[4097] } else { &[4096, 4097, 6144] };
         for &mna in boundaries {
             let arena = Arena::builder().max_normal_alloc(mna).build();
             let center = mna / 2;
-            for chars in center.saturating_sub(1)..=(center + 1).min(mna) {
+            let char_counts: Vec<usize> = if cfg!(miri) {
+                vec![center.saturating_sub(1), (center + 1).min(mna)]
+            } else {
+                (center.saturating_sub(1)..=(center + 1).min(mna)).collect()
+            };
+            for chars in char_counts {
                 // Odd-length u8 (str) alloc to misalign the shared cursor.
                 let narrow = "x".repeat(2 * (chars % 50) + 1);
                 let narrow_arc = arena.alloc_str_arc(&narrow);

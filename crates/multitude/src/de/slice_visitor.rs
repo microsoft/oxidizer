@@ -6,9 +6,10 @@ use core::marker::PhantomData;
 use allocator_api2::alloc::Allocator;
 use serde::de::{Error as _, SeqAccess};
 
-use super::{DeserializeIn, DeserializeInSeed};
 use crate::Arena;
+use crate::de::{DeserializeIn, DeserializeInSeed};
 
+/// Builds the arena vector shared by boxed and reference-counted slice visitors.
 pub(super) struct SliceVisitor<'a, T, A: Allocator + Clone> {
     arena: &'a Arena<A>,
     marker: PhantomData<fn() -> T>,

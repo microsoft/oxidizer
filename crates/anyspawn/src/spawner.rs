@@ -138,7 +138,7 @@ impl SpawnerBuilder {
     /// Calling this method again replaces the sink.
     /// See the [enrichment example](crate#observed-enrichment).
     #[cfg(any(test, feature = "observed"))]
-    pub fn observed(mut self, sink: Sink) -> Self {
+    pub fn sink(mut self, sink: Sink) -> Self {
         self.spawner.sink = Some(sink);
         self
     }

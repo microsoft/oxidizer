@@ -4,6 +4,17 @@
 //! The allocation event format shared by the backends.
 //!
 //! [`crate::Rallocator`] rejects failed operations before calling these helpers.
+//!
+//! [`crate::Rallocator`] calls these helpers synchronously from its
+//! [`GlobalAlloc`](std::alloc::GlobalAlloc) methods: `alloc`, `alloc_zeroed`,
+//! `dealloc`, and `realloc`.
+//! Code reached from this allocator recording path must not unwind out of the
+//! allocator. Unwinding across a `GlobalAlloc` method is undefined behavior.
+//!
+//! `seismograph::recorder::try_record` lets event-builder panics propagate for
+//! ordinary callers. That behavior does not allow a panic to leave the
+//! allocator recording path. It does not promise that arbitrary Seismograph
+//! event builders cannot panic.
 
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 use seismograph::recorder::event::{Address, EventClass, Record};

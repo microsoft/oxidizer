@@ -1,76 +1,82 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Wall-clock benchmarks for [`PathTemplate::parse`].
-//!
-//! Parsing a `google.api.http` path template is this crate's entire value
-//! proposition: a REST-over-gRPC build step parses every annotated method's
-//! template once, and a router may re-parse templates when (re)building its
-//! route table. Each parse walks the string, splits it into segments, and
-//! allocates the resulting [`Segment`](http_path_template::Segment) AST.
-//!
-//! These benchmarks isolate a single `parse` call across the grammar's
-//! branching shapes — literal-only paths, `{variable}` bindings, a `**` rest
-//! wildcard, a trailing `:verb`, an extended-grammar intra-segment affix, and
-//! the error path — so a change in per-shape parse cost is visible.
-//!
-//! Paired with `hpt_parse_cg.rs`, which measures the same operations under
-//! Callgrind. Wall-clock cannot reliably resolve a single eliminated
-//! allocation or branch; the Callgrind instruction counts are the authoritative
-//! signal for those.
+//! Per-annotation cost of [`PathTemplate::parse`] when building a route table.
+//! Run `cargo bench --bench hpt_parse` for timing, allocations and, on Linux,
+//! Callgrind instruction and branch counts.
 
-#![allow(missing_docs, reason = "no need for API documentation on benchmark code")]
-
+use std::fmt::Write;
 use std::hint::black_box;
+use std::sync::LazyLock;
 
-use criterion::{Criterion, criterion_group, criterion_main};
-use http_path_template::{Grammar, PathTemplate};
+use criterion::{BenchmarkId, Criterion};
+#[cfg(target_os = "linux")]
+use gungraun::{Callgrind, LibraryBenchmarkConfig};
+use http_path_template::{Grammar, ParseError, PathTemplate};
 
-// A path made only of literal segments — no variables, no wildcards.
-const LITERAL_ONLY: &str = "/v1/shelves/books/list";
+const STRICT: Grammar = Grammar::new();
+const EXTENDED: Grammar = STRICT.with_segment_affixes();
 
-// A typical CRUD annotation with two `{variable}` bindings.
-const VARIABLES: &str = "/v1/shelves/{shelf}/books/{book}";
+static MANY_SEGMENTS: LazyLock<String> = LazyLock::new(|| {
+    let mut path = String::new();
+    for i in 0..200 {
+        write!(path, "/seg{i}").expect("writing to a String cannot fail");
+    }
+    path
+});
 
-// A variable whose sub-template ends in a `**` rest wildcard.
-const REST_WILDCARD: &str = "/v1/{name=books/**}";
+macro_rules! parse_cases {
+    ($(($case:ident, $template:expr, $grammar:ident)),+ $(,)?) => {
+        #[metabench::benchmark(PARSE, "hpt_parse", "parse")]
+        $(#[bench::$case($template, $grammar)])+
+        fn parse(template: &'static str, grammar: Grammar) -> Result<PathTemplate<'static>, ParseError> {
+            PathTemplate::parse(black_box(template), black_box(grammar))
+        }
 
-// A path with two variables and a trailing custom `:verb`.
-const VERB: &str = "/v1/shelves/{shelf}/books/{book}:archive";
-
-// An extended-grammar intra-segment affix (`{name}` wrapped in `files/` … `.json`).
-const AFFIX: &str = "/v1/files/{name}.json";
-
-// An invalid template (`**` is not the final segment) — exercises the error path.
-const INVALID: &str = "/a/**/b";
-
-fn parse(c: &mut Criterion) {
-    let mut group = c.benchmark_group("hpt_parse/parse");
-
-    let strict = Grammar::default();
-    let extended = Grammar::default().with_segment_affixes();
-
-    group.bench_function("literal_only", |b| {
-        b.iter(|| black_box(PathTemplate::parse(black_box(LITERAL_ONLY), strict)));
-    });
-    group.bench_function("variables", |b| {
-        b.iter(|| black_box(PathTemplate::parse(black_box(VARIABLES), strict)));
-    });
-    group.bench_function("rest_wildcard", |b| {
-        b.iter(|| black_box(PathTemplate::parse(black_box(REST_WILDCARD), strict)));
-    });
-    group.bench_function("verb", |b| {
-        b.iter(|| black_box(PathTemplate::parse(black_box(VERB), strict)));
-    });
-    group.bench_function("affix", |b| {
-        b.iter(|| black_box(PathTemplate::parse(black_box(AFFIX), extended)));
-    });
-    group.bench_function("invalid", |b| {
-        b.iter(|| black_box(PathTemplate::parse(black_box(INVALID), strict)));
-    });
-
-    group.finish();
+        fn criterion_benchmarks(criterion: &mut Criterion) {
+            let mut group = criterion.benchmark_group(PARSE.group_name());
+            $(
+                group.bench_function(BenchmarkId::new(PARSE.benchmark_name(), stringify!($case)), |b| {
+                    let template = $template;
+                    b.iter(|| parse(template, $grammar));
+                });
+            )+
+            group.finish();
+        }
+    };
 }
 
-criterion_group!(benches, parse);
-criterion_main!(benches);
+parse_cases!(
+    (root, "/", STRICT),
+    (single_literal, "/a", STRICT),
+    (literal_only, "/v1/shelves/books/list", STRICT),
+    (many_segments, MANY_SEGMENTS.as_str(), STRICT),
+    (variables, "/v1/shelves/{shelf}/books/{book}", STRICT),
+    (rest_wildcard, "/v1/{name=books/**}", STRICT),
+    (misplaced_rest, "/v1/{name=books/**/cover}", STRICT),
+    (
+        deep_rest,
+        "/v1/{name=projects/*/locations/*/publishers/*/shelves/*/books/**}",
+        STRICT
+    ),
+    (
+        deep_misplaced_rest,
+        "/v1/{name=projects/*/locations/*/publishers/*/shelves/*/books/**/cover}",
+        STRICT
+    ),
+    (verb, "/v1/shelves/{shelf}/books/{book}:archive", STRICT),
+    (affix, "/v1/files/{name}.json", EXTENDED),
+    (invalid, "/a/**/b", STRICT),
+);
+
+#[cfg(target_os = "linux")]
+metabench::main!(
+    criterion = criterion_benchmarks,
+    gungraun = {
+        config = LibraryBenchmarkConfig::default().tool(Callgrind::with_args(["--branch-sim=yes"]));
+    },
+    benchmarks = [PARSE],
+);
+
+#[cfg(not(target_os = "linux"))]
+metabench::main!(criterion = criterion_benchmarks, benchmarks = [PARSE]);

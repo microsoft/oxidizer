@@ -1,6 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Multithreaded arena-backed unique owner. See [`LocalBox`](crate::LocalBox)
+//! for the local parallel family and `docs/IMPLEMENTATION.md` for parity work.
+
 use core::borrow::BorrowMut;
 use core::iter::FusedIterator;
 use core::marker::PhantomData;
@@ -11,6 +14,7 @@ use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::{Allocator, Global};
 
+use crate::internal::chunk::Chunk;
 use crate::internal::chunk_ref::ChunkRef;
 use crate::thin_smart_ptr_common::impl_thin_smart_ptr_common;
 use crate::vec::Vec;
@@ -131,7 +135,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Box<T, A> {
     /// - `thin` must lie within the first `CHUNK_ALIGN` bytes of the
     ///   chunk's allocation so the header-from-mask helper recovers
     ///   the chunk address correctly.
-    #[inline]
     pub(crate) unsafe fn from_raw(thin: NonNull<u8>) -> Self {
         Self {
             ptr: thin,
@@ -146,7 +149,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Box<T, A> {
     ///
     /// `thin` and `metadata` must describe the same initialized `T`, and the
     /// allocation must carry the chunk reference required by [`Self::from_raw`].
-    #[inline]
     pub(crate) unsafe fn from_raw_with_metadata(thin: NonNull<u8>, metadata: T::Metadata) -> Self {
         Self {
             ptr: thin,
@@ -156,7 +158,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Box<T, A> {
     }
 
     /// Returns the thin chunk pointer (see [`crate::Arc::thin_ptr`]).
-    #[inline]
     pub(crate) fn thin_ptr(&self) -> NonNull<u8> {
         self.ptr
     }
@@ -199,9 +200,14 @@ impl<T, A: Allocator + Clone> Box<T, A> {
     ///
     /// The value is neither moved nor reallocated. See [`coerce!`](crate::coerce!)
     /// for the supported trait-object targets.
-    ///
-    /// Custom trait objects must implement [`ptr_meta::Pointee`], normally via
-    /// `#[multitude::dst::pointee]` with the `dst` feature enabled.
+    #[cfg_attr(
+        any(test, feature = "dst"),
+        doc = "Custom trait objects must implement [`ptr_meta::Pointee`], normally via [`#[multitude::dst::pointee]`](crate::dst::pointee)."
+    )]
+    #[cfg_attr(
+        not(any(test, feature = "dst")),
+        doc = "Custom trait objects must implement [`ptr_meta::Pointee`], normally via `#[multitude::dst::pointee]` with the `dst` feature enabled."
+    )]
     #[must_use]
     pub fn unsize<U, F>(this: Self, coercion: Coercion<T, U, F>) -> Box<U, A>
     where
@@ -240,7 +246,7 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
         // releases it on drop. `T::drop` then runs in place (elided when
         // `needs_drop::<T>()` is false).
         unsafe {
-            let _ref: ChunkRef<A> = ChunkRef::from_value_ptr(self.ptr);
+            let _ref: ChunkRef<A, Chunk<A>> = ChunkRef::from_value_ptr(self.ptr);
             let fat = self.as_fat_ptr();
             ptr::drop_in_place(fat.as_ptr());
         }
@@ -312,8 +318,8 @@ impl<T, A: Allocator + Clone> Box<MaybeUninit<T>, A> {
         // cast (nothing moves). The caller's `assume_init` contract (the
         // `MaybeUninit<T>` holds a valid `T`) is forwarded unchanged.
         unsafe {
-            let inner: Self = Pin::into_inner_unchecked(this);
-            Box::into_pin(inner.assume_init())
+            let this: Self = Pin::into_inner_unchecked(this);
+            Box::into_pin(this.assume_init())
         }
     }
 }
@@ -380,8 +386,8 @@ impl<T, A: Allocator + Clone> Box<[MaybeUninit<T>], A> {
         // the cast (nothing moves). The caller's slice `assume_init` contract
         // (every element is a valid `T`) is forwarded unchanged.
         unsafe {
-            let inner: Self = Pin::into_inner_unchecked(this);
-            Box::into_pin(inner.assume_init())
+            let this: Self = Pin::into_inner_unchecked(this);
+            Box::into_pin(this.assume_init())
         }
     }
 }
@@ -451,8 +457,7 @@ impl<I: ExactSizeIterator + ?Sized + SmartPointerPointee, A: Allocator + Clone> 
 impl<I: FusedIterator + ?Sized + SmartPointerPointee, A: Allocator + Clone> FusedIterator for Box<I, A> {}
 
 impl<'a, T, A: Allocator + Clone> From<Vec<'a, T, A>> for Box<[T], A> {
-    /// Freeze a [`Vec`](crate::vec::Vec) into an immutable
-    /// [`Box<[T], A>`](crate::Box). Mirrors `std`'s `From<Vec<T>> for Box<[T]>`.
+    /// Freezes the vector into a fixed-length owned boxed slice.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
     /// rare edge cases where it falls back to an **O(n)** element move.

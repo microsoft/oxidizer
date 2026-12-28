@@ -9,8 +9,6 @@
 //! - `actor` uses [`ActorRef::ask_with`](enactor::ActorRef::ask_with).
 //! - `bounded_ask_timeout` uses [`ActorRef::ask_with_timeout`](enactor::ActorRef::ask_with_timeout)
 //!   with a deadline that never passes, so it shows the cost of the deadline.
-//! - `bounded_ask_receive_loop` uses `ActorRef::ask_with` on an actor written
-//!   as a receive loop with [`ActorBuilder::spawn_with`](enactor::ActorBuilder::spawn_with).
 //! - `plain_task` uses a task that reads a bounded `performables` channel with
 //!   `poll_recv` and replies through a `oneshot` channel. These are the same
 //!   channels that the actor uses, and the task keeps one receive registration
@@ -20,7 +18,10 @@
 //! Every mailbox holds 10 messages, as in the kameo benchmark. Each sample
 //! spawns its receiver and sends one request before measurement starts.
 
-#![allow(clippy::unwrap_used, reason = "benchmark code")]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failure of the actor runtime, a request, or a reply makes the measurement invalid, so the benchmark must stop instead of recovering"
+)]
 
 use std::future::poll_fn;
 use std::num::NonZeroUsize;
@@ -30,7 +31,7 @@ use arty::runtime::Runtime;
 use arty::task::RuntimeScheduler;
 use benchmarking::time_sample_async;
 use criterion::{Criterion, criterion_group, criterion_main};
-use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox, Reply};
+use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
 use performables::sync::channel;
 
 const CAPACITY: usize = 10;
@@ -52,7 +53,7 @@ impl Actor for EchoActor {
 
     async fn handle(&mut self, msg: Echo, _ctx: &mut Context<Echo>) {
         let Echo::Ask(value, reply) = msg;
-        let _ = reply.send(value);
+        _ = reply.send(value);
     }
 }
 
@@ -84,28 +85,6 @@ fn sample_actor_timeout(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
         .unwrap()
 }
 
-fn sample_receive_loop(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
-    scheduler
-        .block_on(async move |cx| {
-            let actor: ActorRef<Echo> = ActorSystem::new(&cx)
-                .builder()
-                .capacity(INBOX_CAPACITY)
-                .spawn_with(async |inbox: &mut Inbox<Echo>, _ctx: &Context<Echo>| {
-                    while let Ok(Echo::Ask(value, reply)) = inbox.recv().await {
-                        let _ = reply.send(value);
-                    }
-                })
-                .into();
-            actor.ask_with(0, Echo::Ask).await.unwrap();
-
-            let elapsed = time_sample_async(iters, |_| actor.ask_with(0, Echo::Ask)).await;
-
-            actor.stop().await.unwrap();
-            elapsed
-        })
-        .unwrap()
-}
-
 fn sample_plain_task(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
     scheduler
         .block_on(async move |cx| {
@@ -114,7 +93,7 @@ fn sample_plain_task(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
                 let mut inbox = inbox;
                 // Keep one receive registration between requests, as the actor inbox does.
                 while let Ok((value, reply)) = poll_fn(|task_cx| inbox.poll_recv(task_cx)).await {
-                    let _ = reply.send(value);
+                    _ = reply.send(value);
                 }
             });
             let ask = async |value: u32| {
@@ -137,9 +116,6 @@ fn overhead(c: &mut Criterion) {
     group.bench_function("actor", |b| b.iter_custom(|iters| sample_actor(scheduler, iters)));
     group.bench_function("bounded_ask_timeout", |b| {
         b.iter_custom(|iters| sample_actor_timeout(scheduler, iters));
-    });
-    group.bench_function("bounded_ask_receive_loop", |b| {
-        b.iter_custom(|iters| sample_receive_loop(scheduler, iters));
     });
     group.bench_function("plain_task", |b| b.iter_custom(|iters| sample_plain_task(scheduler, iters)));
     group.finish();

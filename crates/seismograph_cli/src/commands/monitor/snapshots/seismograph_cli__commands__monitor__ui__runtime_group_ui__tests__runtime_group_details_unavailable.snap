@@ -1,0 +1,10 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_group_ui.rs
+expression: buffer_text(&terminal)
+---
+88x5
+┌ Async Task Type ─────────────────────────┐┌ Blocking Task Type ──────────────────────┐
+│Task type data is unavailable.            ││Task type data is unavailable.            │
+│                                          ││                                          │
+│                                          ││                                          │
+└──────────────────────────────────────────┘└──────────────────────────────────────────┘

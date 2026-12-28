@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.2] - 2026-12-09
+
+- Update development dependency declaration for `ohno`.
+
 ## [0.3.1] - 2026-11-02
 
 - Simplify recovery documentation. Error classifications, recovery signatures, and behavior do not

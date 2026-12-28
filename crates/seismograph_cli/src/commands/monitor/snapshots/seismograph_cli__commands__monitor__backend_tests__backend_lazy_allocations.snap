@@ -1,10 +1,10 @@
 ---
 source: crates/seismograph_cli/src/commands/monitor/backend_tests.rs
-expression: first
+expression: "render(&app, 180, 60)"
 ---
 180x60
 ┌ lazy.seismograph · offline · read-only ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Hotspots · 0 of 0 · source 9 accepted / 6 overwritten ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │No allocation stacks captured. Enable recording and backtraces, then take a new snapshot.                                                                                         │

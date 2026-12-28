@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.8.0] - 2026-12-09
+
+- Replace `trybuild` tests with direct contract checks, update inherited procedural-macro dependencies, and align with the `templated_uri` version group at `0.8.0`.
+
 ## [0.7.2] - 2026-11-24
 
 - Update Chumsky and expand template, optional-field, and URI parameter regression coverage.

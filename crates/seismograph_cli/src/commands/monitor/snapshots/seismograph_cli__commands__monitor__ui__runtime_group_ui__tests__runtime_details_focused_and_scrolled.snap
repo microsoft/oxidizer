@@ -1,0 +1,10 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_group_ui.rs
+expression: buffer_text(&terminal)
+---
+32x5
+┌ Details ─────────────────────┐
+│Row 3: 3                      │
+│Row 4: 4                      │
+│Row 5: 5                      │
+└ line 3/6 ────────────────────┘

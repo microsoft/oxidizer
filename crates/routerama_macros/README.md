@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Routerama Macros Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/routerama_macros/logo.png" alt="Routerama Macros Logo" width="96">
 
 # Routerama Macros
 
@@ -15,6 +15,15 @@
 
 Procedural macros for [`routerama`][__link0].
 
+Import these macros through the [`routerama`][__link1]
+facade crate rather than depending on `routerama_macros` directly:
+
+* `routerama::resolver` — generates route resolvers for path enums
+  ([checked examples][__link2]).
+* `routerama::query::FromQuery` and `routerama::query::ToQuery` — derive
+  query-string decoding and encoding when the `query` feature is enabled
+  ([checked examples][__link3]).
+
 
 <hr/>
 <sub>
@@ -22,3 +31,6 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
 </sub>
 
  [__link0]: https://docs.rs/routerama
+ [__link1]: https://docs.rs/routerama
+ [__link2]: https://docs.rs/routerama/latest/routerama/attr.resolver.html
+ [__link3]: https://docs.rs/routerama/latest/routerama/query/index.html

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.0] - 2026-12-09
+
+- Breaking: Emit `ThreadPool`-based builder calls targeting `arty` `0.8.0`.
+- Support argumentless async entry points for `#[arty::main]` and `#[arty::test]`.
+- Update inherited procedural-macro dependency requirements.
+
 ## [0.7.0] - 2026-11-24
 
 - Generate new runtime policy and hook calls for Arty entry points.

@@ -5,15 +5,6 @@
 
 use std::fmt::Display;
 
-/// Attribute key for the attempt index.
-pub(crate) const ATTEMPT_INDEX: &str = "resilience.attempt.index";
-
-/// Attribute key for whether this is the last attempt.
-pub(crate) const ATTEMPT_IS_LAST: &str = "resilience.attempt.is_last";
-
-/// Attribute key for the recovery kind that triggered the attempt.
-pub(crate) const ATTEMPT_RECOVERY_KIND: &str = "resilience.attempt.recovery.kind";
-
 /// Identifies one attempt in a resilience operation.
 ///
 /// Middleware creates an `Attempt` for each call to the inner service.
@@ -166,13 +157,6 @@ impl Display for Attempt {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_attributes() {
-        assert_eq!(ATTEMPT_INDEX, "resilience.attempt.index");
-        assert_eq!(ATTEMPT_IS_LAST, "resilience.attempt.is_last");
-        assert_eq!(ATTEMPT_RECOVERY_KIND, "resilience.attempt.recovery.kind");
-    }
 
     #[test]
     fn increment_correct_behavior() {

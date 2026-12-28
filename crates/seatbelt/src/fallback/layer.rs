@@ -1,15 +1,16 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use layered::Layer;
 
+use crate::ResilienceContext;
 use crate::fallback::*;
 use crate::typestates::{NotSet, Set};
 use crate::utils::{EnableIf, TelemetryHelper};
-use crate::{ResilienceContext, TelemetryString};
 
 /// Configures fallback middleware.
 ///
@@ -37,7 +38,7 @@ pub struct FallbackLayer<In, Out, S1 = Set, S2 = Set> {
 
 impl<In, Out> FallbackLayer<In, Out, NotSet, NotSet> {
     #[must_use]
-    pub(crate) fn new(name: TelemetryString, context: &ResilienceContext<In, Out>) -> Self {
+    pub(crate) fn new(name: Cow<'static, str>, context: &ResilienceContext<In, Out>) -> Self {
         Self {
             should_fallback: None,
             fallback_action: None,
@@ -150,7 +151,6 @@ impl<In, Out, S> Layer<S> for FallbackLayer<In, Out, Set, Set> {
             enable_if: self.enable_if.clone(),
             should_fallback: self.should_fallback.clone().expect("enforced by the type state pattern"),
             fallback_action: self.fallback_action.clone().expect("enforced by the type state pattern"),
-            #[cfg(any(feature = "logs", feature = "metrics", test))]
             telemetry: self.telemetry.clone(),
         };
 
@@ -190,7 +190,7 @@ mod tests {
 
         assert!(layer.should_fallback.is_none());
         assert!(layer.fallback_action.is_none());
-        assert_eq!(layer.telemetry.strategy_name.as_ref(), "test_fallback");
+        assert_eq!(layer.telemetry.strategy_name.as_str(), "test_fallback");
         assert!(layer.enable_if.call(&"test_input".to_string()));
     }
 

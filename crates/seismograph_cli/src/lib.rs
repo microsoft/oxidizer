@@ -29,6 +29,16 @@
 //! seismograph hotspot capture.seismograph        # write a Markdown hotspot report
 //! ```
 //!
+//! # Finding live monitors on Unix
+//!
+//! `seismograph list` and `seismograph monitor` search both the runtime
+//! directory and `/tmp`. If a monitor cannot write to `$XDG_RUNTIME_DIR/seismograph`,
+//! it tries a private directory under `/tmp` and prints the path to standard error.
+//!
+//! The CLI must see the same `/tmp` as the application to find that monitor.
+//! Containers and services with `PrivateTmp=true` can have a separate `/tmp`.
+//! In that case, run the CLI in the same environment as the application.
+//!
 //! # Human vs AI Analysis
 //!
 //! The interactive `monitor` and `view` commands are for human inspection of
@@ -38,19 +48,9 @@
 //! to analyze recordings from code. You can also run `seismograph hotspot`
 //! to produce a Markdown summary without an interactive terminal.
 
-#[cfg(test)]
-mod allocation_identities;
-#[cfg(test)]
-mod allocator_sources;
-#[cfg(test)]
-mod allocator_topology;
-#[cfg(test)]
-mod allocator_view;
 mod commands;
 #[cfg(any(test, feature = "monitor"))]
 mod mimalloc_view;
-#[cfg(test)]
-mod snapshot_error;
 #[cfg(any(test, feature = "monitor"))]
 mod snapshot_symbols;
 
@@ -99,6 +99,7 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
         Err(error) => {
             let code = error.exit_code();
             let _ = error.print();
+            // #[gamma::skip(fallback.unwrap_or_to_default, literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "Clap returns only exit codes zero and two, so conversion to u8 always succeeds.")]
             return ExitCode::from(u8::try_from(code).unwrap_or(1));
         }
     };
@@ -139,6 +140,12 @@ mod tests {
     use clap::Parser as _;
 
     use super::Cli;
+
+    #[test]
+    fn successful_and_failed_commands_return_distinct_exit_codes() {
+        assert_eq!(super::exit_code(Ok(()), "seismograph"), 0);
+        assert_eq!(super::exit_code(Err("command failed".into()), "seismograph"), 2);
+    }
 
     #[test]
     fn diagnostics_use_the_executable_stem_not_a_command_argument() {

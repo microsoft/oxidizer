@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.3] - 2026-12-09
+
+- Update test contracts and inherited procedural-macro dependency requirements.
+
 ## [0.4.2] - 2026-11-24
 
 - Expand bundle builder type-state and input-validation regression coverage.

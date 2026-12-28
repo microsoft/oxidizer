@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.7] - 2026-12-09
+
+- Update integration test naming.
+
 ## [0.2.6] - 2026-11-24
 
 - Clarify backend support for keep-alive, pool limits, idle timeouts, and connection lifetimes.

@@ -4,51 +4,103 @@
 set windows-shell := ["pwsh.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
 set shell := ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
 set script-interpreter := ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive"]
+set unstable
 
 _default:
     @just --list
 
 # >>> anvil-managed: anvil-imports
-import 'justfiles/anvil/mod.just'
+import '.anvil/anvil.just'
 # <<< anvil-managed: anvil-imports
 
 # Repository-specific utilities outside Cargo Anvil.
 
 # Test feature combinations excluded by all-features and no-default-features runs.
-[arg("package", long, pattern='(?:compressors|fetch)')]
+[arg("package", long, pattern='(?:compressors|fetch|http_headers|http_headers_simd)')]
 [script("pwsh", "-NoProfile")]
 test-feature-regressions package: anvil-tool-rustc-validate-prereqs
+    #Requires -Version 7.4
+    Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
-    $testArgs = @('--locked', '--package', '{{ package }}', '--no-default-features')
-    switch ('{{ package }}') {
+    $PSNativeCommandUseErrorActionPreference = $true
+    $runs = switch ('{{ package }}') {
         'compressors' {
-            $testArgs += @('--features', 'deflate', '--test', 'public_api')
-            $requiredTests = @(
-                'raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
+            @(
+                @{
+                    ExtraArgs = @('--features', 'deflate', '--test', 'public_api')
+                    RequiredTests = @(
+                        'raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
+                    )
+                }
             )
         }
         'fetch' {
-            $testArgs += @('--features', 'tokio,native-tls', '--test', 'native_backend_selection', '--test', 'native_tls_options')
-            $requiredTests = @(
-                'native_only_client_has_a_selected_backend: test',
-                'native_only_unpinned_tls_builds_with_explicit_transport_options_and_alpn: test'
+            @(
+                @{
+                    ExtraArgs = @('--features', 'tokio,native-tls', '--test', 'native_backend_selection', '--test', 'native_tls_options')
+                    RequiredTests = @(
+                        'native_only_client_has_a_selected_backend: test',
+                        'native_only_unpinned_tls_builds_with_explicit_transport_options_and_alpn: test'
+                    )
+                },
+                @{
+                    ExtraArgs = @('--features', 'arty,native-tls', '--test', 'fetch_arty_native_tls')
+                    RequiredTests = @(
+                        'arty_native_tls_automatic_backend_builds: test'
+                    )
+                }
+            )
+        }
+        'http_headers' {
+            @(
+                @{
+                    ExtraArgs = @('--features', 'serde', '--test', 'feature_boundaries')
+                    RequiredTests = @(
+                        'core_types_round_trip_through_serde_without_http: test'
+                    )
+                },
+                @{
+                    ExtraArgs = @('--features', 'serde,headers-range', '--test', 'feature_boundaries', '--test', 'field_lines_iteration', '--test', 'range_invariants')
+                    RequiredTests = @(
+                        'core_types_work_without_any_header_family_features: test',
+                        'core_types_round_trip_through_serde_without_http: test',
+                        'range_family_round_trips_at_runtime: test'
+                    )
+                }
+            )
+        }
+        'http_headers_simd' {
+            @(
+                @{
+                    ExtraArgs = @('--features', 'test-util', '--test', 'http_headers_simd_test_util', '--test', 'scanner_boundaries', '--test', 'vector_lane_boundaries')
+                    RequiredTests = @(
+                        'test_util_exports_backend_queries_and_thresholds: test'
+                    )
+                }
             )
         }
     }
-    $tests = & cargo {{ _anvil_stable_toolchain_args }} test @testArgs -- --list
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    $tests | Write-Output
-    foreach ($required in $requiredTests) {
-        if ($tests -notcontains $required) {
-            throw "required feature regression test is missing: $required"
+    foreach ($run in $runs) {
+        $testArgs = @('--locked', '--package', '{{ package }}', '--no-default-features') + $run.ExtraArgs
+        $tests = & cargo {{ anvil_stable_toolchain_arg }} test @testArgs -- --list
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $tests | Write-Output
+        foreach ($required in $run.RequiredTests) {
+            if ($tests -notcontains $required) {
+                throw "required feature regression test is missing: $required"
+            }
         }
+        & cargo {{ anvil_stable_toolchain_arg }} test @testArgs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
-    & cargo {{ _anvil_stable_toolchain_args }} test @testArgs
-    exit $LASTEXITCODE
+    exit 0
 
 # Apply license boilerplate headers.
 license: anvil-license-headers-validate-prereqs
     cargo heather --fix
+
+# Install the API compatibility tool used by the release planner.
+setup-release-tools installer="install": (_install-tool "cargo-semver-checks" "0.51.0" installer)
 
 # Run the Pester suite for the release-related PowerShell scripts.
 [arg("scope", long, pattern='(?:unit|integration|scenarios)?')]
@@ -63,9 +115,9 @@ test-http-headers-simd-no-std-arm: (_test-http-headers-simd-no-std "aarch64-unkn
 # Install the selected Rust target for baseline x86-family no_std tests.
 [arg("target", long, pattern='(?:i586|i686|x86_64)-unknown-linux-gnu')]
 [script("pwsh", "-NoProfile")]
-setup-http-headers-simd-no-std-x86 target: anvil-toolchain-stable-install
+setup-http-headers-simd-no-std-x86 target: anvil-build-setup
     $ErrorActionPreference = 'Stop'
-    $toolchainArgs = {{_anvil_stable_toolchain_args}}
+    $toolchainArgs = @({{anvil_stable_toolchain_arg}})
     if ($toolchainArgs.Count -gt 0) {
         $env:RUSTUP_TOOLCHAIN = $toolchainArgs[0].Substring(1)
     }
@@ -110,7 +162,7 @@ _test-http-headers-simd-no-std target: anvil-tool-rustc-validate-prereqs
     }
     # Selecting the facade alongside this package would re-enable std.
     $testArgs = @('--locked', '--package', 'http_headers_simd', '--no-default-features', '--target', $target, '--tests')
-    $tests = & cargo {{_anvil_stable_toolchain_args}} test @testArgs -- --list
+    $tests = & cargo {{anvil_stable_toolchain_arg}} test @testArgs -- --list
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $tests | Write-Output
     # Fail if feature unification or target selection hides either path.
@@ -119,7 +171,7 @@ _test-http-headers-simd-no-std target: anvil-tool-rustc-validate-prereqs
             throw "required no_std test for $target is missing: $required"
         }
     }
-    & cargo {{_anvil_stable_toolchain_args}} test @testArgs
+    & cargo {{anvil_stable_toolchain_arg}} test @testArgs
     exit $LASTEXITCODE
 
 # Install the Linux-only Callgrind benchmark runner.

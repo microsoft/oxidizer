@@ -9,7 +9,9 @@ use core::ptr::NonNull;
 use std::thread;
 
 use allocator_api2::alloc::{Allocator, Global};
-use multitude::{Alloc, Arc, Arena, Box, Rc};
+use multitude::strings::{LocalDrain, LocalString};
+use multitude::vec::{LocalDrain as LocalVecDrain, LocalIntoIter, LocalSplice, LocalVec};
+use multitude::{Alloc, Arc, Arena, Box, LocalArena, LocalBox, LocalCow, LocalRc, Rc};
 
 fn assert_send<T: Send>() {}
 fn assert_sync<T: Sync>() {}
@@ -21,8 +23,10 @@ trait AmbiguousIfSend<A> {
 }
 impl<T: ?Sized> AmbiguousIfSend<()> for T {}
 impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
-fn assert_not_send<T: ?Sized>() {
-    let _ = <T as AmbiguousIfSend<_>>::probe;
+macro_rules! assert_not_send {
+    ($ty:ty) => {
+        let _ = <$ty as AmbiguousIfSend<_>>::probe;
+    };
 }
 
 trait AmbiguousIfSync<A> {
@@ -30,8 +34,10 @@ trait AmbiguousIfSync<A> {
 }
 impl<T: ?Sized> AmbiguousIfSync<()> for T {}
 impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
-fn assert_not_sync<T: ?Sized>() {
-    let _ = <T as AmbiguousIfSync<_>>::probe;
+macro_rules! assert_not_sync {
+    ($ty:ty) => {
+        let _ = <$ty as AmbiguousIfSync<_>>::probe;
+    };
 }
 
 trait ThreadAffineMetadataTarget {}
@@ -74,9 +80,9 @@ fn arena_is_send() {
 
 #[test]
 fn arena_is_not_send_when_allocator_is_not_sync() {
-    assert_not_send::<Arena<SendOnlyAllocator>>();
-    assert_not_send::<Arc<u64, SendOnlyAllocator>>();
-    assert_not_send::<Box<u64, SendOnlyAllocator>>();
+    assert_not_send!(Arena<SendOnlyAllocator>);
+    assert_not_send!(Arc<u64, SendOnlyAllocator>);
+    assert_not_send!(Box<u64, SendOnlyAllocator>);
 }
 
 #[test]
@@ -135,8 +141,8 @@ fn arc_str_is_send_sync() {
 
 #[test]
 fn dyn_metadata_is_send_sync_independently_of_the_target() {
-    assert_not_send::<dyn ThreadAffineMetadataTarget>();
-    assert_not_sync::<dyn ThreadAffineMetadataTarget>();
+    assert_not_send!(dyn ThreadAffineMetadataTarget);
+    assert_not_sync!(dyn ThreadAffineMetadataTarget);
     assert_send::<ptr_meta::DynMetadata<dyn ThreadAffineMetadataTarget>>();
     assert_sync::<ptr_meta::DynMetadata<dyn ThreadAffineMetadataTarget>>();
 }
@@ -156,7 +162,7 @@ fn alloc_send_sync_follow_t() {
     // `Cell<T>` is `Send` but `!Sync`, so `Alloc<Cell<_>>` must follow suit —
     // proving `Sync` genuinely tracks `T: Sync` rather than being unconditional.
     assert_send::<Alloc<'static, Cell<u64>>>();
-    assert_not_sync::<Alloc<'static, Cell<u64>>>();
+    assert_not_sync!(Alloc<'static, Cell<u64>>);
 }
 
 #[test]
@@ -168,12 +174,12 @@ fn rc_is_not_send_or_sync() {
     // `!Sync` automatically for every `T`/`A`. This test fails to compile if a
     // future refactor accidentally makes `Rc` `Send` or `Sync` — which would
     // be unsound, since two threads could then race the non-atomic count.
-    assert_not_send::<Rc<u64>>();
-    assert_not_sync::<Rc<u64>>();
-    assert_not_send::<Rc<[u8]>>();
-    assert_not_sync::<Rc<[u8]>>();
-    assert_not_send::<Rc<str>>();
-    assert_not_sync::<Rc<str>>();
+    assert_not_send!(Rc<u64>);
+    assert_not_sync!(Rc<u64>);
+    assert_not_send!(Rc<[u8]>);
+    assert_not_sync!(Rc<[u8]>);
+    assert_not_send!(Rc<str>);
+    assert_not_sync!(Rc<str>);
 }
 
 #[test]
@@ -188,8 +194,102 @@ fn drain_and_splice_are_not_send_or_sync() {
     use allocator_api2::alloc::Global;
     use multitude::vec::{Drain, Splice};
 
-    assert_not_send::<Drain<'static, 'static, u64, Global>>();
-    assert_not_sync::<Drain<'static, 'static, u64, Global>>();
-    assert_not_send::<Splice<'static, 'static, core::iter::Empty<u64>, Global>>();
-    assert_not_sync::<Splice<'static, 'static, core::iter::Empty<u64>, Global>>();
+    assert_not_send!(Drain<'static, 'static, u64, Global>);
+    assert_not_sync!(Drain<'static, 'static, u64, Global>);
+    assert_not_send!(Splice<'static, 'static, core::iter::Empty<u64>, Global>);
+    assert_not_sync!(Splice<'static, 'static, core::iter::Empty<u64>, Global>);
+}
+
+#[test]
+fn string_drains_are_not_send_or_sync() {
+    use allocator_api2::alloc::Global;
+    use multitude::strings::{Drain, String};
+
+    assert_not_send!(Drain<'static, 'static, Global>);
+    assert_not_sync!(Drain<'static, 'static, Global>);
+    assert_not_send!(String<'static, Global>);
+    assert_not_sync!(String<'static, Global>);
+
+    #[cfg(feature = "utf16")]
+    {
+        use multitude::strings::{Utf16Drain, Utf16String};
+
+        assert_not_send!(Utf16Drain<'static, 'static, Global>);
+        assert_not_sync!(Utf16Drain<'static, 'static, Global>);
+        assert_not_send!(Utf16String<'static, Global>);
+        assert_not_sync!(Utf16String<'static, Global>);
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn deserialize_in_seed_is_not_send_or_sync() {
+    use allocator_api2::alloc::Global;
+    use multitude::de::{DeserializeInSeed, LocalDeserializeInSeed};
+
+    assert_not_send!(DeserializeInSeed<'static, u64, Global>);
+    assert_not_sync!(DeserializeInSeed<'static, u64, Global>);
+
+    assert_not_send!(LocalDeserializeInSeed<'static, u64, Global>);
+    assert_not_sync!(LocalDeserializeInSeed<'static, u64, Global>);
+}
+
+#[test]
+fn local_arena_family_is_thread_confined() {
+    use core::iter::Empty;
+
+    use allocator_api2::alloc::Global;
+
+    assert_not_send!(LocalArena);
+    assert_not_sync!(LocalArena);
+    assert_not_send!(multitude::LocalArenaBuilder<Global>);
+    assert_not_sync!(multitude::LocalArenaBuilder<Global>);
+    assert_not_send!(LocalBox<u64>);
+    assert_not_sync!(LocalBox<u64>);
+    assert_not_send!(LocalRc<u64>);
+    assert_not_sync!(LocalRc<u64>);
+    assert_not_send!(LocalVec<'static, u64>);
+    assert_not_sync!(LocalVec<'static, u64>);
+    assert_not_send!(LocalCow<'static, str>);
+    assert_not_sync!(LocalCow<'static, str>);
+    assert_not_send!(LocalIntoIter<'static, u64, Global>);
+    assert_not_sync!(LocalIntoIter<'static, u64, Global>);
+    assert_not_send!(LocalVecDrain<'static, 'static, u64, Global>);
+    assert_not_sync!(LocalVecDrain<'static, 'static, u64, Global>);
+    assert_not_send!(LocalSplice<'static, 'static, Empty<u64>, Global>);
+    assert_not_sync!(LocalSplice<'static, 'static, Empty<u64>, Global>);
+    assert_not_send!(LocalString<'static>);
+    assert_not_sync!(LocalString<'static>);
+    assert_not_send!(LocalDrain<'static, 'static, Global>);
+    assert_not_sync!(LocalDrain<'static, 'static, Global>);
+}
+
+#[cfg(feature = "utf16")]
+#[test]
+fn local_utf16_containers_are_thread_confined() {
+    use allocator_api2::alloc::Global;
+    use multitude::strings::{LocalUtf16Drain, LocalUtf16String};
+
+    assert_not_send!(LocalUtf16String<'static>);
+    assert_not_sync!(LocalUtf16String<'static>);
+    assert_not_send!(LocalUtf16Drain<'static, 'static, Global>);
+    assert_not_sync!(LocalUtf16Drain<'static, 'static, Global>);
+}
+
+#[cfg(feature = "bytemuck")]
+#[test]
+fn local_bytemuck_view_is_thread_confined() {
+    use multitude::bytemuck::LocalBytemuckView;
+
+    assert_not_send!(LocalBytemuckView<'static>);
+    assert_not_sync!(LocalBytemuckView<'static>);
+}
+
+#[cfg(feature = "zerocopy")]
+#[test]
+fn local_zerocopy_view_is_thread_confined() {
+    use multitude::zerocopy::LocalZerocopyView;
+
+    assert_not_send!(LocalZerocopyView<'static>);
+    assert_not_sync!(LocalZerocopyView<'static>);
 }

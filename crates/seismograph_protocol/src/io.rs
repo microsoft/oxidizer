@@ -387,18 +387,17 @@ impl MonitorIo {
     }
 
     pub(crate) fn current_directory(&self, owner: &MonitorOwner) -> std_io::Result<(PathBuf, DirectoryGuard)> {
+        self.create_registry(owner, native_registry_directory)
+    }
+
+    pub(crate) fn create_registry(
+        &self,
+        owner: &MonitorOwner,
+        native: impl FnOnce(&MonitorOwner) -> std_io::Result<platform::RegistryDirectory>,
+    ) -> std_io::Result<(PathBuf, DirectoryGuard)> {
         self.checkpoint(IoOperation::CreateDirectory)?;
         match &self.core {
-            Core::Native => {
-                let directory = native_registry_directory(owner)?;
-                Ok((
-                    directory.path,
-                    DirectoryGuard::Native {
-                        _file: directory.file,
-                        _temporary: TemporaryDirectory(directory.temporary),
-                    },
-                ))
-            }
+            Core::Native => native(owner).map(DirectoryGuard::current),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.current_directory(owner).map(|path| (path, DirectoryGuard::Mocked)),
         }
@@ -479,6 +478,27 @@ pub(crate) enum DirectoryGuard {
     },
     #[cfg(any(test, feature = "test-util"))]
     Mocked,
+}
+
+impl DirectoryGuard {
+    pub(crate) fn current(directory: platform::RegistryDirectory) -> (PathBuf, Self) {
+        let guard = Self::Native {
+            _file: directory.file,
+            _temporary: TemporaryDirectory(directory.temporary),
+        };
+        (directory.path, guard)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn is_native_persistent(&self) -> bool {
+        matches!(
+            self,
+            Self::Native {
+                _temporary: TemporaryDirectory(None),
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Debug)]

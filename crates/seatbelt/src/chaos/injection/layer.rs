@@ -1,16 +1,17 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use layered::Layer;
 
+use crate::ResilienceContext;
 use crate::chaos::injection::*;
 use crate::rnd::Rnd;
 use crate::typestates::{NotSet, Set};
 use crate::utils::{EnableIf, TelemetryHelper};
-use crate::{ResilienceContext, TelemetryString};
 
 /// Configures output injection middleware.
 ///
@@ -42,7 +43,7 @@ pub struct InjectionLayer<In, Out, S1 = Set, S2 = Set> {
 
 impl<In, Out> InjectionLayer<In, Out, NotSet, NotSet> {
     #[must_use]
-    pub(crate) fn new(name: TelemetryString, context: &ResilienceContext<In, Out>) -> Self {
+    pub(crate) fn new(name: Cow<'static, str>, context: &ResilienceContext<In, Out>) -> Self {
         Self {
             rate: None,
             injection_output: None,
@@ -207,7 +208,6 @@ impl<In, Out, S> Layer<S> for InjectionLayer<In, Out, Set, Set> {
             enable_if: self.enable_if.clone(),
             injection_output: self.injection_output.clone().expect("enforced by the type state pattern"),
             rnd: self.rnd.clone(),
-            #[cfg(any(feature = "logs", feature = "metrics", test))]
             telemetry: self.telemetry.clone(),
         };
 

@@ -11,7 +11,9 @@ use tick::Clock;
 use crate::custom::Transport;
 use crate::error_labels::collect_error_labels;
 use crate::resilience::HttpResilienceContext;
-use crate::telemetry::{Client, FETCH_RUNTIME_ATTRIBUTE, FETCH_TRANSPORT_ATTRIBUTE, HTTP_CLIENT_NAME_ATTRIBUTE, Telemetry, TelemetryLayer};
+use crate::telemetry::{
+    Client, FETCH_IO_ATTRIBUTE, FETCH_RUNTIME_ATTRIBUTE, FETCH_TRANSPORT_ATTRIBUTE, HTTP_CLIENT_NAME_ATTRIBUTE, Telemetry, TelemetryLayer,
+};
 
 /// Shared dependencies for a custom or standard request pipeline.
 ///
@@ -25,6 +27,7 @@ pub struct PipelineContext {
     resilience_context: HttpResilienceContext,
     runtime_name: Cow<'static, str>,
     transport_name: Cow<'static, str>,
+    io_name: Cow<'static, str>,
     client_name: Cow<'static, str>,
     clock: Clock,
     sink: Sink,
@@ -44,6 +47,7 @@ impl PipelineContext {
             resilience_context,
             runtime_name: transport.runtime().clone(),
             transport_name: transport.name().clone(),
+            io_name: transport.io().clone(),
             client_name,
             clock: transport.clock().clone(),
             sink: transport.sink().clone(),
@@ -72,7 +76,7 @@ impl PipelineContext {
 
     /// Returns a telemetry layer that emits the request events of this client.
     ///
-    /// Each event has the fields `http.client.name`, `fetch.runtime` and `fetch.transport`.
+    /// Each event has the fields `http.client.name`, `fetch.runtime`, `fetch.transport` and `fetch.io`.
     ///
     /// # Examples
     ///
@@ -90,6 +94,7 @@ impl PipelineContext {
             .error_labels_with(collect_error_labels)
             .dimension(FETCH_RUNTIME_ATTRIBUTE, self.runtime_name.clone())
             .dimension(FETCH_TRANSPORT_ATTRIBUTE, self.transport_name.clone())
+            .dimension(FETCH_IO_ATTRIBUTE, self.io_name.clone())
             .dimension(HTTP_CLIENT_NAME_ATTRIBUTE, self.client_name.clone())
     }
 
@@ -112,6 +117,7 @@ impl PipelineContext {
             resilience_context: HttpResilienceContext::new(&clock),
             runtime_name: crate::constants::FAKE_RUNTIME_NAME.into(),
             transport_name: crate::constants::FAKE_TRANSPORT_NAME.into(),
+            io_name: crate::constants::FAKE_IO_NAME.into(),
             client_name: crate::constants::DEFAULT_HTTP_CLIENT_NAME.into(),
             clock,
             sink: Sink::noop(),

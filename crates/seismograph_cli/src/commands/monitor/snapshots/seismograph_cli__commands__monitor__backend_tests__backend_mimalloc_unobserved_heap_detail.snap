@@ -4,7 +4,7 @@ expression: "render(&app, 180, 60)"
 ---
 180x60
 ┌ backend-fixture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Mimalloc state · b switches backend when both exist ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │Mimalloc · session 7 · round 5 · capture 100 ns · publication enabled                                                                                                             │

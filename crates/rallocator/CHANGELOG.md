@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0] - 2026-12-09
+
+- Breaking: Require `seismograph` `0.7` and `seismograph_rallocator` `0.7`. Applications must configure the same recorder version as their allocator.
+- Update abort test detection and inherited platform dependency requirements.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `seismograph_rallocator` from `^0.6.0` to `^0.7.0`.
+
 ## [0.5.0] - 2026-11-24
 
 - Breaking: Use backend-backed Rallocator construction and the system-default installation macro.

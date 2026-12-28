@@ -4,7 +4,7 @@ expression: buffer_text(&terminal)
 ---
 180x60
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Hotspots · 1-2 of 2 · source 10 accepted / 1 overwritten ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ Allocations▼    Allocated      Average      Maximum     Unmatched  Unmatched B Location                                                                                          │

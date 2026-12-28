@@ -5,6 +5,12 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.0] - 2026-12-09
+
+- Support `boundaries = <expr>` on `#[histogram(...)]` attributes via `observed_macros_impl`.
+- Align with the `observed` version group at `0.32.0`.
+- Update the local requirement for `observed_macros_impl` from `=0.31.0` to `=0.32.0`.
+
 ## [0.31.0] - 2026-11-24
 
 - Generate VisitFields and Event implementations for the Observed event facade.

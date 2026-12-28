@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0] - 2026-12-09
+
+- Breaking: Replace `PollObserver`, `TaskInstrumentation`, and legacy inspection types with `TaskObserver`, runtime monitoring hooks, and `TaskIdentity`-based task creation.
+- Breaking: Public APIs expose types from `seismograph` and `seismograph_runtime`, which move to `0.7.0`.
+- Emit `WorkerCycleStarted` and `WorkerCycleFinished` events with accepted and awakened task counts from `Executor::execute_cycle`, and keep the `arty` version group aligned at `0.8.0`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `seismograph_runtime` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `thread_aware_core` from `^0.1.4` to `^0.1.5`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.11.0`.
+
 ## [0.7.0] - 2026-11-24
 
 - Update private task building, instrumentation, cancellation, and panic handoff for Arty runtime hooks.

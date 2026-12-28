@@ -3,6 +3,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::error::Error;
 use core::fmt;
 
 use crate::build_error_entry::BuildErrorEntry;
@@ -57,7 +58,29 @@ impl ConfigurationError {
     ///
     /// Resolver construction may aggregate multiple failures, so this supplements
     /// [`core::error::Error::source`], which returns only the first cause.
-    pub fn causes(&self) -> impl Iterator<Item = &(dyn core::error::Error + 'static)> {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use routerama::{HttpMethod, resolver};
+    ///
+    /// fn record_cause(_cause: &(dyn core::error::Error + Send + Sync + 'static)) {}
+    ///
+    /// #[resolver]
+    /// enum Api {
+    ///     Book { book: String },
+    /// }
+    ///
+    /// let error = Api::builder()
+    ///     .add_book(HttpMethod::GET, "/books/{")
+    ///     .build()
+    ///     .expect_err("invalid path template");
+    ///
+    /// for cause in error.causes() {
+    ///     record_cause(cause);
+    /// }
+    /// ```
+    pub fn causes(&self) -> impl Iterator<Item = &(dyn Error + Send + Sync + 'static)> {
         let entries = match &self.kind {
             ConfigurationErrorKind::InvalidHttpMethod(_) => &[][..],
             ConfigurationErrorKind::Resolver(entries) => entries.as_slice(),
@@ -83,8 +106,9 @@ impl fmt::Display for ConfigurationError {
     }
 }
 
-impl core::error::Error for ConfigurationError {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        self.causes().next()
+impl Error for ConfigurationError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        let cause: &(dyn Error + 'static) = self.causes().next()?;
+        Some(cause)
     }
 }

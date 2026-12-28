@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.0] - 2026-12-09
+
+- Breaking: Public APIs expose types from `seismograph` and `seismograph_io`, which move to `0.7.0`.
+- Update memory-provider ownership documentation, test suites, and inherited workspace dependencies.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `seismograph_io` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+
 ## [0.15.0] - 2026-11-24
 
 - Breaking: Update buffer recording to the new Seismograph contracts.

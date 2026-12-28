@@ -4,7 +4,7 @@ expression: "render(&app, 120, 25)"
 ---
 120x25
 ┌ help-test.seismograph · offline · read-only ─────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Hotspots · 0 of 0 · source 0 accepted / 0 overwritten ───────────────────────────────────────────────────────────────┐
 │No alloca┌ Stack filters - whole records ───────────────────────────────────────────────────────────────────┐         │

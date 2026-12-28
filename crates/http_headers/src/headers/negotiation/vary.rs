@@ -3,6 +3,7 @@
 
 use super::shared::{ListValues, check_token_value, check_token_values, invalid};
 use super::{FieldNameView, VaryEntryView};
+use crate::headers::shared::WireBuf;
 use crate::sink::{FieldSink, InsertError};
 use crate::source::{FieldLines, FieldSource};
 use crate::{DecodeError, DecodeErrorKind, Field, FieldName, FieldValue, FieldValueRef, validate};
@@ -119,15 +120,15 @@ impl VaryOwned {
     /// Mixed wildcard/name lists are retained without sorting or deduplication.
     #[must_use]
     pub fn from_entries<'a>(entries: impl IntoIterator<Item = VaryEntryView<'a>>) -> Self {
-        let mut wire = String::new();
+        let mut wire = WireBuf::new();
         for entry in entries {
             if !wire.is_empty() {
-                wire.push_str(", ");
+                wire.push_bytes(b", ");
             }
             wire.push_str(entry.as_str());
         }
         Self {
-            values: ListValues::One(FieldValue::from_validated_owned_bytes(wire.into_bytes(), false)),
+            values: ListValues::One(wire.into_validated_field_value(false)),
         }
     }
 }

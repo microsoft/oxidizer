@@ -425,7 +425,7 @@ impl DispatcherCore {
             return join_handle;
         }
         let options = SpawnOptions::new(self.monitoring(), identity, || {
-            SpawnOptions::context(size_of::<F>(), LocalWorker::current_task())
+            SpawnOptions::future_context(&future_factory, LocalWorker::current_task())
         });
         let observers = match self.submission_observers(identity) {
             Ok(observers) => observers,
@@ -460,7 +460,7 @@ impl DispatcherCore {
             return join_handle;
         }
         let options = SpawnOptions::new(self.monitoring(), identity, || {
-            SpawnOptions::context(size_of::<F>(), LocalWorker::current_task())
+            SpawnOptions::future_context(&future_factory, LocalWorker::current_task())
         });
         let observers = match self.submission_observers(identity) {
             Ok(observers) => observers,
@@ -601,7 +601,7 @@ impl DispatcherCore {
         F::Output: Send + 'static,
     {
         let options = SpawnOptions::new(self.monitoring(), identity, || {
-            SpawnOptions::context(size_of::<F>(), LocalWorker::current_task())
+            SpawnOptions::future_context(&future_factory, LocalWorker::current_task())
         });
         self.enqueue(worker, future_factory, options)
     }

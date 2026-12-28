@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.5] - 2026-12-09
+
+- Update test coverage and inherited `cc` and `ohno` dependency requirements.
+
 ## [0.1.4] - 2026-11-24
 
 - Expand Cargo environment, override, linker-flag, and compiler lookup regression coverage.

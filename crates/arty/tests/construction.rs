@@ -4,7 +4,7 @@
 //! Runtime configuration and construction errors.
 
 #![cfg(feature = "rt")]
-// Under Miri, `test-util` supplies a processor model for the same selection logic.
+#![cfg(not(miri))] // runtime builder and thread-naming tests are pure safe code covered natively and under cargo careful; other arty tests cover Miri.
 
 use std::collections::HashSet;
 use std::error::Error as StdError;

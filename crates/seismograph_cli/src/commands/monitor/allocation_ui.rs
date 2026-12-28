@@ -153,10 +153,6 @@ impl HotspotRow {
     }
 }
 
-fn directed(ordering: Ordering, descending: bool) -> Ordering {
-    table_ui::directed(ordering, descending)
-}
-
 fn compare_hotspots(left: &HotspotRow, right: &HotspotRow, view: AllocationViewState) -> Ordering {
     let primary = match view.sort {
         AllocationSort::Allocations => left.allocations.cmp(&right.allocations),
@@ -166,9 +162,9 @@ fn compare_hotspots(left: &HotspotRow, right: &HotspotRow, view: AllocationViewS
         AllocationSort::LiveAllocations => left.unmatched.cmp(&right.unmatched),
         AllocationSort::LiveBytes => left.unmatched_bytes.cmp(&right.unmatched_bytes),
     };
-    directed(primary, view.descending)
-        .then_with(|| directed(left.allocated.cmp(&right.allocated), view.descending))
-        .then_with(|| directed(left.allocations.cmp(&right.allocations), view.descending))
+    table_ui::directed(primary, view.descending)
+        .then_with(|| table_ui::directed(left.allocated.cmp(&right.allocated), view.descending))
+        .then_with(|| table_ui::directed(left.allocations.cmp(&right.allocations), view.descending))
         .then_with(|| left.call_site.cmp(&right.call_site))
 }
 
@@ -199,8 +195,10 @@ fn hotspot_columns(width: u16) -> Vec<Column<HotspotRow>> {
             allocations as fn(&HotspotRow) -> String,
         ),
         ("Allocated", 12, AllocationSort::AllocatedBytes, allocated),
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "The extra cell overcommits the grid, and Ratatui shortens this column back to its original width.")]
         ("Average", 12, AllocationSort::AverageBytes, average),
         ("Maximum", 12, AllocationSort::MaximumBytes, maximum),
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "The extra cell overcommits the grid, and Ratatui shortens this column back to its original width.")]
         ("Unmatched", 13, AllocationSort::LiveAllocations, unmatched),
         ("Unmatched B", 12, AllocationSort::LiveBytes, unmatched_bytes),
     ]
@@ -396,18 +394,6 @@ fn presentation<'a, T>(snapshot: &CapturedSnapshot, columns: &'a [Column<T>], vi
     }
 }
 
-fn detail<'a>(
-    snapshot: &CapturedSnapshot,
-    cached: &'a mut Option<(Option<StackId>, StackDetail)>,
-    stack_id: Option<&StackId>,
-    allocation: bool,
-) -> Result<&'a StackDetail, String> {
-    if cached.as_ref().is_none_or(|(key, _)| key.as_ref() != stack_id) {
-        *cached = Some((stack_id.cloned(), primitive_ui::selected_frames(snapshot, stack_id, allocation)?));
-    }
-    Ok(&cached.as_ref().expect("selected rows initialize stack detail").1)
-}
-
 fn draw_record_detail(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -426,7 +412,7 @@ fn draw_record_detail(
         );
         return Ok(());
     };
-    let frames = detail(snapshot, cached, row.call_site.stack_id().as_ref(), true)?.frames(view.stack_filter);
+    let frames = primitive_ui::load_cached_stack(snapshot, cached, row.call_site.stack_id().as_ref(), true)?.frames(view.stack_filter);
     let mut lines = row.details();
     lines.push("Captured operation stack:".into());
     lines.extend(frames.iter().cloned());
@@ -457,19 +443,11 @@ fn draw_hotspot_detail(
         grid::draw_message(frame, area, " Stack Trace ".into(), "Select an allocation hotspot.", true);
         return Ok(());
     };
-    let frames = detail(snapshot, cached, row.call_site.stack_id().as_ref(), true)?.frames(view.stack_filter);
+    let frames = primitive_ui::load_cached_stack(snapshot, cached, row.call_site.stack_id().as_ref(), true)?.frames(view.stack_filter);
     primitive_ui::draw_stack_trace(
         frame,
         area,
-        format!(
-            " Stack Trace · {} · {} ",
-            if view.stack_filter == AllocationStackFilter::Application {
-                "application frames"
-            } else {
-                "all frames"
-            },
-            row.location
-        ),
+        format!(" Stack Trace · {} · {} ", view.stack_filter.label(), row.location),
         row.call_site.location(),
         frames,
         "Backtraces were not captured for this hotspot.",
@@ -897,6 +875,29 @@ mod tests {
     }
 
     #[test]
+    fn hotspot_header_edges_target_the_displayed_metric() {
+        let snapshot = snapshot();
+        let mouse = MouseRows::default();
+        let bounds = Rect::new(0, 0, 110, 8);
+        let mut terminal = Terminal::new(TestBackend::new(bounds.width, bounds.height)).unwrap();
+        terminal
+            .draw(|frame| {
+                mouse.begin(frame.area());
+                draw(frame, &mouse, [bounds, Rect::ZERO], Some(&snapshot), None, view(false));
+            })
+            .unwrap();
+
+        for (x, sort) in [
+            (13, AllocationSort::Allocations),
+            (52, AllocationSort::MaximumBytes),
+            (66, AllocationSort::LiveAllocations),
+        ] {
+            assert_eq!(mouse.at(bounds, x, 1), Some((ListTarget::AllocationHeader(sort), 0)));
+            assert_eq!(mouse.at(bounds, x + 1, 1), None);
+        }
+    }
+
+    #[test]
     fn allocation_messages_use_focused_borders() {
         let empty = prepared_snapshot(Vec::new(), Vec::new());
         for (capture, unavailable, events) in [
@@ -984,13 +985,13 @@ mod tests {
         let mut cached = None;
 
         assert_eq!(
-            detail(&snapshot, &mut cached, Some(&stack_ids[0]), true)
+            primitive_ui::load_cached_stack(&snapshot, &mut cached, Some(&stack_ids[0]), true)
                 .unwrap()
                 .frames(AllocationStackFilter::Application),
             ["app::frame_100 (frame_100.rs:256)"]
         );
         assert_eq!(
-            detail(&snapshot, &mut cached, Some(&stack_ids[1]), true)
+            primitive_ui::load_cached_stack(&snapshot, &mut cached, Some(&stack_ids[1]), true)
                 .unwrap()
                 .frames(AllocationStackFilter::Application),
             ["app::frame_200 (frame_200.rs:512)"]
@@ -998,7 +999,7 @@ mod tests {
 
         snapshot.filter_index = None;
         assert_eq!(
-            detail(&snapshot, &mut cached, Some(&stack_ids[1]), true)
+            primitive_ui::load_cached_stack(&snapshot, &mut cached, Some(&stack_ids[1]), true)
                 .unwrap()
                 .frames(AllocationStackFilter::Application),
             ["app::frame_200 (frame_200.rs:512)"]

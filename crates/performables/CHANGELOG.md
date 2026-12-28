@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.0] - 2026-12-09
+
+- Breaking: Require `seismograph` `0.7` for the optional `seismograph` feature. Applications must configure the same recorder version as their instrumented dependencies.
+- Breaking: Add a mode type parameter to `OnceLock<T, M>` (with `Async` mode supporting `get_or_init_async` and `get_or_try_init_async`) and align its `Debug` output with `std::sync::OnceLock`.
+- Add `Semaphore<M>` (with `Sync` and `Async` modes and owned permits), `AtomicWaker`, and optional `futures-sink` and `futures-stream` features implementing `Sink` and `Stream` for queue endpoints.
+- Move queue channel waits to slot lists without per-wait allocation and use a lock-free atomic state word for oneshot channels.
+- Record caller source locations (`#[track_caller]`) on synchronization, channel, semaphore, `AtomicWaker`, and async `OnceLock` operations, and add `bounded_lazy` and `Receiver::poll_recv`.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `thread_aware_core` from `^0.1.4` to `^0.1.5`.
+
 ## [0.5.0] - 2026-11-24
 
 - Breaking: Require Seismograph 0.6 for the optional `seismograph` feature. Applications must configure the same recorder version as their instrumented dependencies.

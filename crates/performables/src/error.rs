@@ -151,9 +151,29 @@ impl<T> fmt::Display for Error<T> {
     }
 }
 
+impl ErrorKind {
+    /// Names the failure as the public predicates classify it.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::ForeignOwner => "ForeignOwner",
+            Self::Duplicate => "Duplicate",
+            Self::MissingCurrent => "MissingCurrent",
+            Self::Poisoned => "Poisoned",
+            Self::Full => "Full",
+            Self::Empty => "Empty",
+            Self::Closed | Self::SendClosed => "Closed",
+            Self::Timeout => "Timeout",
+        }
+    }
+}
+
 impl<T> fmt::Debug for Error<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Error").finish_non_exhaustive()
+        // The recovery value is omitted: it need not implement Debug, and it
+        // can be a lock guard or a payload that callers do not want logged.
+        f.debug_struct("Error")
+            .field("kind", &format_args!("{}", self.kind.name()))
+            .finish_non_exhaustive()
     }
 }
 
@@ -215,6 +235,20 @@ mod tests {
             assert!(messages.insert(message), "{kind:?} must have a distinct diagnostic");
         }
 
+        for (kind, message) in [
+            (ErrorKind::ForeignOwner, "a supplied thread belongs to a different runtime owner"),
+            (
+                ErrorKind::Duplicate,
+                "multiple values were supplied for the same affinity partition",
+            ),
+            (
+                ErrorKind::MissingCurrent,
+                "no value was supplied for the current affinity partition",
+            ),
+        ] {
+            assert_eq!(Error::without_value(kind).to_string(), message);
+        }
+
         assert_eq!(
             Error::without_value(ErrorKind::Closed).to_string(),
             Error::with_value(ErrorKind::Closed, ()).to_string()
@@ -238,11 +272,25 @@ mod tests {
     }
 
     #[test]
-    fn debug_does_not_disclose_the_recovery_value() {
+    fn debug_names_the_kind_without_disclosing_the_recovery_value() {
         struct NotDebug;
         let error = Error::with_value(ErrorKind::Full, NotDebug);
-        assert_eq!(format!("{error:?}"), "Error { .. }");
+        assert_eq!(format!("{error:?}"), "Error { kind: Full, .. }");
         let error: &dyn std::error::Error = &error;
         assert!(error.source().is_none());
+
+        let kinds = [
+            (ErrorKind::ForeignOwner, "ForeignOwner"),
+            (ErrorKind::Duplicate, "Duplicate"),
+            (ErrorKind::MissingCurrent, "MissingCurrent"),
+            (ErrorKind::Poisoned, "Poisoned"),
+            (ErrorKind::Empty, "Empty"),
+            (ErrorKind::Closed, "Closed"),
+            (ErrorKind::SendClosed, "Closed"),
+            (ErrorKind::Timeout, "Timeout"),
+        ];
+        for (kind, name) in kinds {
+            assert_eq!(format!("{:?}", Error::without_value(kind)), format!("Error {{ kind: {name}, .. }}"));
+        }
     }
 }

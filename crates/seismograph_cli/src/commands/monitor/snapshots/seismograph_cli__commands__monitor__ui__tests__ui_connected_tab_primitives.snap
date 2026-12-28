@@ -4,7 +4,7 @@ expression: buffer_text(&terminal)
 ---
 180x60
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Primitive Types · 1-2 of 2 · 5 retained primitive · 10 source accepted · 1 overwritten ──────────────────────────────────────────────────────────────────────────────────────────┐
 │Type                        Events        Objects   Contentions▼                                                                                                                  │

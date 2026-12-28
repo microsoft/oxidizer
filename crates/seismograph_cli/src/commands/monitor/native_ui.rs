@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
 use seismograph_model::heaps::{NativeHeapModel, NativeObservation, NativeOwner};
 use seismograph_rallocator::native::{CLASS_COUNT, Freshness, ObservationSource, Ranges};
 
@@ -257,10 +257,7 @@ fn owner_label(snapshot: &NativeHeapModel, index: usize) -> String {
 }
 
 pub(super) fn frame(title: String, focused: bool) -> Block<'static> {
-    Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(if focused { Color::Cyan } else { Color::DarkGray }))
+    super::table_ui::focused_block(title, focused)
 }
 
 pub(super) fn list<'a>(
@@ -861,7 +858,7 @@ mod tests {
                     }),
                     1000,
                     ListTarget::HeapBuckets,
-                    Block::default().borders(Borders::ALL),
+                    Block::default().borders(ratatui::widgets::Borders::ALL),
                 );
             })
             .unwrap();

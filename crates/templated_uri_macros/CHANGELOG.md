@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.0] - 2026-12-09
+
+- Update exact dependency pin for `templated_uri_macros_impl` and align with the `templated_uri` version group at `0.8.0`.
+- Update the local requirement for `templated_uri_macros_impl` from `=0.7.2` to `=0.8.0`.
+
 ## [0.7.2] - 2026-11-24
 
 - Update the private URI macro shim and implementation requirement.

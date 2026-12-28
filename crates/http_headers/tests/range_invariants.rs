@@ -28,7 +28,8 @@ impl FieldSource for Source<'_> {
 }
 
 fn assert_forbidden_field_bytes_are_rejected(wire: &[u8]) {
-    assert_eq!(FieldValue::from_bytes(wire).unwrap_err(), InvalidFieldValue);
+    let error: InvalidFieldValue = FieldValue::from_bytes(wire).unwrap_err();
+    assert_eq!(error.to_string(), "invalid HTTP field value");
     let strict = <ContentRange as SingleValueField>::decode_view(FieldValueRef::new(wire)).unwrap_err();
     assert_eq!(strict.header(), &FieldName::ContentRange);
     for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
@@ -121,6 +122,10 @@ fn control_bytes_at_every_content_range_position_are_rejected_by_all_entry_point
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe Content-Range delimiter matrix is covered natively; other Miri tests in this target exercise range parsing"
+)]
 fn relaxed_content_range_delimiters_accept_only_sp_and_htab_without_changing_wire() {
     let known = ByteContentRange::Satisfied {
         first: 0,
@@ -226,6 +231,10 @@ fn assert_content_range_round_trip(value: &ContentRangeOwned) {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe 32-case reserved-unit bitmask sweep is covered natively; other Miri tests in this target exercise range constructors"
+)]
 fn extension_constructors_reject_every_case_of_the_reserved_bytes_unit() {
     for mask in 0..32 {
         let unit: String = b"bytes"

@@ -3,6 +3,8 @@
 
 //! Native codec bounds, provenance and publication-control regressions.
 
+#![cfg(not(miri))]
+// pure safe native codec bounds and provenance tests are covered natively and under cargo careful; seismograph_rallocator::lib covers Miri.
 #![expect(clippy::unwrap_used, reason = "Fixture construction must fail immediately")]
 
 use seismograph_rallocator::native::{

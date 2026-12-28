@@ -8,7 +8,6 @@ use crate::breaker::{ExecutionResult, HealthInfo, HealthMetricsBuilder};
 
 pub(super) mod probing;
 
-#[cfg(any(feature = "metrics", feature = "logs", test))]
 #[derive(Debug, Copy, Clone)]
 pub(crate) enum CircuitState {
     Closed,
@@ -16,7 +15,6 @@ pub(crate) enum CircuitState {
     HalfOpen,
 }
 
-#[cfg(any(feature = "metrics", feature = "logs", test))]
 impl CircuitState {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -51,7 +49,11 @@ pub(crate) enum ExitCircuitResult {
     Reopened,
 
     /// The circuit changed back to closed.
-    Closed(Stats),
+    Closed {
+        stats: Stats,
+        /// The time from the opening of the circuit to this change.
+        open_duration: Duration,
+    },
 }
 
 /// Configures the circuit breaker engine.

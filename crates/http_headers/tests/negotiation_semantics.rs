@@ -147,6 +147,10 @@ fn typed_encoding_entries_serialize_zero_one_and_fractional_weights() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe decimal equality/ordering/hashing matrix is covered natively; other Miri tests exercise Quality parsing"
+)]
 fn decimal_equality_ordering_and_hashing_are_exact() {
     let equal = [
         quality(b"0.5"),
@@ -566,10 +570,10 @@ fn rejects_in_all_positions<F: Field>(valid: &'static [u8], invalid: &'static [u
             let source = Source::new(F::name(), lines);
             let owned = F::owned_with(&source, mode).err().unwrap();
             let view = F::view_with(&source, mode).err().unwrap();
+            let expected_multi_index = (kind == DecodeErrorKind::UnterminatedQuote).then_some(position);
+            assert_eq!(owned, view);
             assert_eq!(owned.kind(), kind);
-            assert_eq!(view.kind(), kind);
-            assert_eq!(owned.value_index(), None);
-            assert_eq!(view.value_index(), None);
+            assert_eq!(owned.value_index(), expected_multi_index);
             let joined = lines.join(&b',');
             let source = SingleSource {
                 name: F::name(),
@@ -577,10 +581,10 @@ fn rejects_in_all_positions<F: Field>(valid: &'static [u8], invalid: &'static [u
             };
             let owned = F::owned_with(&source, mode).err().unwrap();
             let view = F::view_with(&source, mode).err().unwrap();
+            let expected_single_index = (kind == DecodeErrorKind::UnterminatedQuote).then_some(0);
+            assert_eq!(owned, view);
             assert_eq!(owned.kind(), kind);
-            assert_eq!(view.kind(), kind);
-            assert_eq!(owned.value_index(), None);
-            assert_eq!(view.value_index(), None);
+            assert_eq!(owned.value_index(), expected_single_index);
         }
     }
 }
@@ -610,6 +614,10 @@ fn streaming_projection_handles_many_members_and_late_quoted_parameters() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe multi-position invalid-member rejection matrix is covered natively; other Miri tests exercise negotiation list decoding"
+)]
 fn invalid_members_and_source_budgets_never_become_partial_typed_lists() {
     rejects_in_all_positions::<Accept>(b"text/html", b"*/plain", DecodeErrorKind::InvalidSyntax);
     rejects_in_all_positions::<Accept>(b"text/html", b"text/html;q=0.5;Q=0.4", DecodeErrorKind::InvalidSyntax);
@@ -689,8 +697,7 @@ fn http_sources_have_the_same_semantics_and_preserve_wire_forwarding() {
     invalid.append(header::ACCEPT, HeaderValue::from_static("text/html;p=\"unterminated"));
     let view_error = Accept::view(&invalid).unwrap_err();
     let owned_error = Accept::owned(&invalid).unwrap_err();
+    assert_eq!(view_error, owned_error);
     assert_eq!(view_error.kind(), DecodeErrorKind::UnterminatedQuote);
-    assert_eq!(owned_error.kind(), DecodeErrorKind::UnterminatedQuote);
-    assert_eq!(view_error.value_index(), None);
-    assert_eq!(owned_error.value_index(), Some(1));
+    assert_eq!(view_error.value_index(), Some(1));
 }

@@ -463,8 +463,7 @@ impl<'a, T: ?Sized> MutexLockFuture<'a, T> {
 
     fn poll_registered(&mut self, cx: &Context<'_>) -> Poll<Result<MutexGuard<'a, T, Async>, Error<MutexGuard<'a, T, Async>>>> {
         let mutex = self.mutex;
-        let waiter = Arc::clone(self.waiter.get_or_insert_with(|| Arc::new(Waiter::new())));
-        waiter.register(cx.waker());
+        let waiter = Waiter::registered(&mut self.waiter, cx.waker());
         if mutex.raw.waiters.enqueue_if_needed_marked(
             &waiter,
             || {

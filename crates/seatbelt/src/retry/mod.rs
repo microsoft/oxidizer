@@ -97,6 +97,20 @@
 //!   - `resilience.attempt.recovery.kind`: The [`RecoveryKind`][crate::RecoveryKind] that triggered
 //!     the retry, such as `retry` or `unavailable`
 //!
+//! ## Logs
+//!
+//! - Log: `seatbelt.retry` (warning)
+//! - Emission: Once for each recoverable output, including the final attempt
+//! - Attributes:
+//!   - `resilience.pipeline.name`: Pipeline identifier from [`ResilienceContext::name`][crate::ResilienceContext::name]
+//!   - `resilience.strategy.name`: Retry identifier from [`Retry::layer`]
+//!   - `resilience.attempt.index`: Attempt index (0-based)
+//!   - `resilience.attempt.is_last`: Whether this is the last attempt
+//!   - `resilience.attempt.recovery.kind`: The [`RecoveryKind`][crate::RecoveryKind] that triggered
+//!     the retry, such as `retry` or `unavailable`
+//!   - `resilience.retry.delay`: Delay before the next attempt, in seconds. It is 0 after the
+//!     final attempt.
+//!
 //! # Examples
 //!
 //! ## Basic use
@@ -193,7 +207,6 @@ mod config;
 mod constants;
 mod layer;
 mod service;
-#[cfg(any(feature = "metrics", test))]
 mod telemetry;
 
 pub use args::{CloneArgs, OnRetryArgs, RecoveryArgs, RestoreInputArgs};

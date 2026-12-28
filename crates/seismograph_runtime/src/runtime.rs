@@ -59,6 +59,41 @@ impl TaskProperties {
     }
 }
 
+/// Task activation counts attached to an executor cycle finish event.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CycleProperties {
+    pub(crate) new_tasks: usize,
+    pub(crate) woken_tasks: usize,
+}
+
+impl CycleProperties {
+    /// Creates empty cycle properties.
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            new_tasks: 0,
+            woken_tasks: 0,
+        }
+    }
+
+    /// Sets the number of newly accepted tasks in the cycle.
+    #[inline]
+    #[must_use]
+    pub const fn new_tasks(mut self, new_tasks: usize) -> Self {
+        self.new_tasks = new_tasks;
+        self
+    }
+
+    /// Sets the number of awakened tasks in the cycle.
+    #[inline]
+    #[must_use]
+    pub const fn woken_tasks(mut self, woken_tasks: usize) -> Self {
+        self.woken_tasks = woken_tasks;
+        self
+    }
+}
+
 /// Builds one runtime diagnostics registration.
 #[derive(Clone, Debug)]
 pub struct RuntimeBuilder {
@@ -191,6 +226,32 @@ impl Runtime {
     #[track_caller]
     pub fn thread_unparked(&self) {
         self.owner.handle.thread_event(EventKind::WorkerUnparked);
+    }
+
+    /// Records that the current runtime thread started an executor cycle.
+    ///
+    /// The properties are reserved for future use and are not recorded.
+    #[inline]
+    #[track_caller]
+    pub fn cycle_started(&self, _: CycleProperties) {
+        self.owner.handle.thread_event(EventKind::WorkerCycleStarted);
+    }
+
+    /// Records that the current runtime thread finished an executor cycle.
+    #[inline]
+    #[track_caller]
+    pub fn cycle_finished(&self, properties: CycleProperties) {
+        record_with(
+            &self.owner.handle.control,
+            EventTimestamp::now,
+            EventKind::WorkerCycleFinished,
+            0,
+            0,
+            encode_usize(properties.new_tasks),
+            encode_usize(properties.woken_tasks),
+            BacktraceCapture::Never,
+            Some(std::panic::Location::caller()),
+        );
     }
 
     /// Marks the runtime as stopping.
@@ -435,6 +496,11 @@ fn transition_to_stopping(state: &AtomicU8) -> bool {
 
 pub(crate) fn duration_nanos(end: EventTimestamp, start: EventTimestamp) -> u64 {
     end.ticks().saturating_sub(start.ticks())
+}
+
+fn encode_usize(value: usize) -> u64 {
+    // #[gamma::skip(expr.decrement, reason = "usize always fits u64 on supported targets, so the u64::MAX fallback is unreachable")]
+    u64::try_from(value).unwrap_or(u64::MAX)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

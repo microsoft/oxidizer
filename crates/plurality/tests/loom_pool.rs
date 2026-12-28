@@ -29,7 +29,7 @@ use allocator_api2::alloc::{AllocError, Allocator, Global};
 use loom::sync::Arc as LoomArc;
 use loom::sync::atomic::{AtomicUsize, Ordering};
 use loom::thread;
-use plurality::Pool;
+use plurality::{MultiPool, Pool};
 
 /// Records destruction in loom state.
 struct Tracked(LoomArc<AtomicUsize>);
@@ -61,6 +61,23 @@ unsafe impl Allocator for GrowthRaceAllocator {
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
         // SAFETY: `ptr` was returned by `Global::allocate` above with `layout`.
+        unsafe { Global.deallocate(ptr, layout) };
+    }
+}
+
+/// Counts routed chunk teardown while forwarding allocation to `Global`.
+#[derive(Clone)]
+struct TeardownAllocator(LoomArc<AtomicUsize>);
+
+// SAFETY: allocation and deallocation forward unchanged to `Global`.
+unsafe impl Allocator for TeardownAllocator {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        Global.allocate(layout)
+    }
+
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        self.0.fetch_add(1, Ordering::Release);
+        // SAFETY: `ptr` came from `Global::allocate` with this unchanged layout.
         unsafe { Global.deallocate(ptr, layout) };
     }
 }
@@ -173,5 +190,32 @@ fn value_dropped_exactly_once() {
 
         assert_eq!(drops.load(Ordering::Acquire), 1, "value must drop exactly once");
         drop(pool);
+    });
+}
+
+/// The router and final routed handle may race to release pool ownership.
+#[test]
+fn multi_pool_router_and_last_arc_teardown_race() {
+    loom::model(|| {
+        let deallocations = LoomArc::new(AtomicUsize::new(0));
+        let drops = LoomArc::new(AtomicUsize::new(0));
+        let pool = MultiPool::builder()
+            .chunk_size(1)
+            .max_chunks(1)
+            .allocator(TeardownAllocator(deallocations.clone()))
+            .build();
+        let held = pool.alloc_arc(Tracked(drops.clone()));
+
+        let router = thread::spawn(move || drop(pool));
+        let handle = thread::spawn(move || drop(held));
+        router.join().unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(drops.load(Ordering::Acquire), 1, "value must drop exactly once");
+        assert_eq!(
+            deallocations.load(Ordering::Acquire),
+            1,
+            "backing chunk must deallocate exactly once"
+        );
     });
 }

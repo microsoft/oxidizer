@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.12.4] - 2026-12-09
+
+- Update integration test targets and inherited `futures` dependency requirement.
+- Update the local requirement for `thread_aware_core` from `^0.1.4` to `^0.1.5`.
+- Update the local requirement for `thread_aware_macros` from `=0.12.3` to `=0.12.4`.
+
 ## [0.12.3] - 2026-11-24
 
 - Expand closure relocation and thread-coordinate regression coverage.

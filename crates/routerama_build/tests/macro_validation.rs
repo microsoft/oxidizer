@@ -92,6 +92,10 @@ fn check_query_field_attributes() {
             "rename_all and deny_unknown_fields are container attributes",
         ),
         (
+            "struct Q { #[serde(deny_unknown_fields)] x: u32 }",
+            "rename_all and deny_unknown_fields are container attributes",
+        ),
+        (
             "struct Q { #[query(rename=\"x\",rename=\"x\")] x: u32 }",
             "duplicate `rename` attribute",
         ),
@@ -207,8 +211,9 @@ fn query_rename_words_and_serde_merge() {
     assert!(decoded.contains("\"é +/\" | \"old\" | \"older\""), "{decoded}");
     assert!(decoded.contains("fallback : self . fallback . unwrap_or_default"), "{decoded}");
     let encoded = derive_to_query(input).to_string();
-    assert!(encoded.contains("\"%C3%A9+%2B%2F\""), "{encoded}");
-    assert!(!encoded.contains("\"older\""), "{encoded}");
+    let encode_fields = encoded.split_once("fn encode_fields").unwrap().1;
+    assert!(encode_fields.contains("\"%C3%A9+%2B%2F\""), "{encode_fields}");
+    assert!(!encode_fields.contains("\"older\""), "{encode_fields}");
 }
 
 #[test]
@@ -293,12 +298,16 @@ fn resolver_diagnostic_matrix() {
     ] {
         assert_eq!(diagnostic(resolver(attrs, quote! { enum Q { A } })), expected);
     }
+    assert_eq!(
+        diagnostic(resolver(quote! { name = Api }, quote! { enum ApiBuilder { Dynamic } })),
+        "the generated builder type `ApiBuilder` collides with the route enum name; choose a different resolver name"
+    );
 }
 
 #[test]
 fn codegen_generics_and_type_classification() {
     let input = quote! {
-        struct Q<'a, T = u32, const N: usize = 3> where T: Trait<Self> {
+        struct Q<'a, T: InlineTrait<Self> = u32, const N: usize = 3> where T: Trait<Self> {
             raw: &'a str,
             owned: std::string::String,
             cow: alloc::borrow::Cow<'a, str>,
@@ -328,8 +337,9 @@ fn codegen_generics_and_type_classification() {
                 "Repeated",
                 "DecodeFields",
                 "Wrapper < 'a , T , N > : :: core :: default :: Default",
+                "InlineTrait < Q < 'a , T , N > >",
                 "Trait < Q < 'a , T , N > >",
-                "struct __RouteramaQueryState < 'a , T , const N : usize , __RouteramaFlattenDecoder0 >",
+                "struct __RouteramaQueryState < 'a , T : InlineTrait < Q < 'a , T , N > > , const N : usize , __RouteramaFlattenDecoder0 >",
                 "for __RouteramaQueryState < 'a , T , N , __RouteramaFlattenDecoder0 >",
                 "__RouteramaFlattenDecoder0 : :: routerama :: query :: QueryDecoder < 'a , Output = Nested < T > >",
                 "Nested < T > : :: routerama :: query :: DecodeFields < 'a >",
@@ -410,11 +420,6 @@ fn query_syntax_and_helper_identifier_collision_boundaries() {
     }
     let encoded = derive_to_query(input).to_string();
     assert!(encoded.contains("encode_fields < __RouteramaQueryWriter_"), "{encoded}");
-    let harmless = derive_from_query(quote! {
-        #[serde(deny_unknown_fields, unknown(=))] struct Q { value: u32 }
-    })
-    .to_string();
-    assert!(harmless.contains("const DENY_UNKNOWN_FIELDS : bool = false"), "{harmless}");
     let borrowed_after_scalar = derive_from_query(quote! {
         struct Q<'q> { first: u32, raw: &'q str }
     })
@@ -426,6 +431,26 @@ fn query_syntax_and_helper_identifier_collision_boundaries() {
     })
     .to_string();
     assert!(safe_name.contains("\"A_z-.*09\" , \"A_z-.*09\""), "{safe_name}");
+}
+
+#[test]
+fn serde_unknown_container_attributes_preserve_deny_unknown_fields() {
+    let serde_strict = derive_from_query(quote! {
+        #[serde(deny_unknown_fields, unknown(=))] struct Q { value: u32 }
+    })
+    .to_string();
+    assert!(
+        serde_strict.contains("const DENY_UNKNOWN_FIELDS : :: core :: primitive :: bool = true"),
+        "{serde_strict}"
+    );
+    let serde_lenient = derive_from_query(quote! {
+        #[serde(unknown(=))] struct Q { value: u32 }
+    })
+    .to_string();
+    assert!(
+        serde_lenient.contains("const DENY_UNKNOWN_FIELDS : :: core :: primitive :: bool = false"),
+        "{serde_lenient}"
+    );
 }
 
 #[test]
@@ -454,6 +479,9 @@ fn resolver_parser_and_shadowed_borrow_lifetimes() {
     let output = resolver(quote! {}, quote! { enum Q { Dynamic { r#type: String }, Unit } }).to_string();
     assert!(output.contains("type : String"), "{output}");
     assert!(output.contains("add_unit"), "{output}");
+    let path_collision = resolver(quote! {}, quote! { enum __Path { #[route(GET, "/")] Home } });
+    syn::parse2::<syn::File>(path_collision.clone()).unwrap();
+    assert!(path_collision.to_string().contains("__RouteramaPath"), "{path_collision}");
     for ty in ["&'p [u8]", "String::Nested", "Option::Nested<String>", "Wrapper<'p,str>"] {
         let source = format!("enum Q<'p> {{ #[route(GET,\"/{{x}}\")] A {{ x: {ty} }} }}");
         let output = resolver(quote! {}, source.parse().unwrap()).to_string();

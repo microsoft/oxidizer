@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.0] - 2026-12-09
+
+- Breaking: Return a `TokioCompat` future from `TokioCompatExt::tokio_compat` and `tokio_compat_with` instead of `()`.
+- Breaking: Public APIs expose types from `arty`, which moves to `0.8.0`.
+- Wait for all live Arty workers to install the Tokio context before `TokioCompat` completes, and migrate from `WorkerSpawn` to `WorkerRun`.
+- Update the local requirement for `arty` from `^0.7.0` to `^0.8.0`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+
 ## [0.3.0] - 2026-11-24
 
 - Breaking: Replace async init with Tokio compatibility configuration on runtime builders or controls.
