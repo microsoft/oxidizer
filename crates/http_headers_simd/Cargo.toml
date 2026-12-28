@@ -46,8 +46,12 @@ harness = false
 required-features = ["private-test-util"]
 
 [[test]]
-name = "vector_lane_boundaries"
+name = "uri_backend_boundaries"
 required-features = ["private-test-util"]
+
+[[test]]
+name = "vector_lane_boundaries"
+required-features = []
 
 [[test]]
 name = "scanner_boundaries"

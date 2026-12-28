@@ -72,7 +72,7 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
         'http_headers_simd' {
             @(
                 @{
-                    ExtraArgs = @('--features', 'private-test-util', '--test', 'http_headers_simd_test_util', '--test', 'scanner_boundaries', '--test', 'vector_lane_boundaries')
+                    ExtraArgs = @('--features', 'private-test-util', '--test', 'http_headers_simd_test_util', '--test', 'scanner_boundaries', '--test', 'uri_backend_boundaries')
                     RequiredTests = @(
                         'test_util_exports_backend_queries_and_thresholds: test'
                     )
