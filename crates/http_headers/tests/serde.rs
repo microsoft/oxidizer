@@ -3,8 +3,6 @@
 
 //! Serde round-trip and validation coverage for owned header data.
 
-#![cfg(feature = "headers-all")]
-#![cfg(feature = "serde")]
 #![expect(clippy::assertions_on_result_states, reason = "rejection is the complete contract under test")]
 #![expect(
     clippy::string_lit_as_bytes,
@@ -123,7 +121,6 @@ fn core_types_preserve_names_bytes_sensitivity_and_line_boundaries() {
     assert!(decoded_values[1].is_sensitive());
 }
 
-#[cfg(feature = "http")]
 #[test]
 fn http_field_names_round_trip_through_serde() {
     let name = FieldName::from(http::HeaderName::from_lowercase(b"x\"y").unwrap());

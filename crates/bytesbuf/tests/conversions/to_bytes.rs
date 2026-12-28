@@ -6,7 +6,7 @@
 use bytes::{Buf, Bytes};
 use bytesbuf::BytesView;
 
-use crate::test_memory::TestMemory;
+use crate::conversions::test_memory::TestMemory;
 
 #[test]
 fn view_to_bytes() {

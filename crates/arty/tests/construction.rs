@@ -14,7 +14,7 @@ use std::thread;
 use arty::core::Thread;
 use arty::runtime::hook::TaskPanic;
 use arty::runtime::{Runtime, RuntimeBuilder, ThreadPool};
-use testing_aids::{TEST_TIMEOUT, is_mutation_testing};
+use testing::{TEST_TIMEOUT, is_mutation_testing};
 
 #[cfg(test)]
 fn indexed_worker_names(builder: RuntimeBuilder) -> (String, Vec<String>) {

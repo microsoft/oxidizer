@@ -187,7 +187,7 @@ fn same_length_ordered(window: &[u8; WINDOW], dash: u32, len: u32) -> bool {
 ///
 /// The dispatcher reaches the scalar classifier directly, so this entry only
 /// serves the differential tests and the benchmark harness.
-#[cfg(any(test, feature = "benchmarking"))]
+#[cfg(any(test, feature = "private-test-util"))]
 pub(super) fn scan_byte_range_set(bytes: &[u8], start: usize) -> bool {
     with_window(bytes, start, |window, len| accepts(window, &RangeMasks::scalar(window), len))
 }
@@ -197,7 +197,7 @@ pub(super) fn scan_byte_range_set(bytes: &[u8], start: usize) -> bool {
 /// A line at least [`WINDOW`] bytes long lends its own tail, and a shorter one
 /// is copied into a padded window whose leading lanes fall outside the
 /// payload; either way the payload occupies the final `len` lanes.
-#[cfg(any(test, feature = "benchmarking"))]
+#[cfg(any(test, feature = "private-test-util"))]
 #[inline]
 pub(super) fn with_window(bytes: &[u8], start: usize, scan: fn(&[u8; WINDOW], usize) -> bool) -> bool {
     let Some(len) = bytes.len().checked_sub(start) else {

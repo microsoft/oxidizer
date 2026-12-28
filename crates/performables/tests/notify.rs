@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use performables::sync::notify::Notify;
 use performables::sync::{Async, Sync};
-use testing_aids::is_mutation_testing;
+use performables_testing::waker::clone_hook_waker;
+use testing::is_mutation_testing;
 
 const DEADLINE: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 5 });
 
@@ -94,7 +95,7 @@ fn cancelling_a_received_or_selected_notification_retains_one_permit() {
 #[test]
 fn notification_during_waker_registration_is_not_lost() {
     let notify = Arc::new(Notify::<Async>::new());
-    let waker = waker_support::clone_hook_waker({
+    let waker = clone_hook_waker({
         let notify = Arc::clone(&notify);
         move || notify.notify_one()
     });
@@ -250,5 +251,3 @@ fn notification_types_and_future_are_send_and_sync() {
     send(notify.wait_async());
     assert!(format!("{notify:?}").contains("Notify"));
 }
-#[path = "support/waker.rs"]
-mod waker_support;

@@ -312,7 +312,7 @@ mod tests {
     use futures::FutureExt;
     use futures::executor::block_on;
     use observed_testing::{TEST_ID, test_emitter};
-    use testing_aids::execute_or_terminate_process;
+    use testing::execute_or_terminate_process;
 
     use super::*;
 

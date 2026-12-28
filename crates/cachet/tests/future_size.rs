@@ -76,4 +76,4 @@ fn loading_methods_future_size() {
     );
 }
 
-testing_aids::init_tracing!();
+testing::init_tracing!();

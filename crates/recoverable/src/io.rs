@@ -86,7 +86,7 @@ impl From<ErrorKind> for RecoveryInfo {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use testing_aids::ALL_ERROR_KINDS;
+    use testing::ALL_ERROR_KINDS;
 
     use super::*;
 

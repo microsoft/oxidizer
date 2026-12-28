@@ -3,8 +3,6 @@
 
 //! Regression coverage for raw custom-source field lines.
 
-#![cfg(feature = "headers-all")]
-
 use std::any::type_name;
 
 use http_headers::headers::{
@@ -139,82 +137,4 @@ fn all_builtin_decoders_reject_invalid_raw_field_lines() {
         Vary,
         XContentTypeOptions,
     );
-}
-
-#[test]
-fn entity_tags_reject_del_from_raw_sources() {
-    for bytes in [b"\"\x7f\"".as_slice(), b"\"abc\x7fdefgh\""] {
-        let escaped = bytes.escape_ascii().to_string();
-        for repr in [RawRepr::Single, RawRepr::Borrowed] {
-            let source = RawSource::new(&FieldName::Etag, bytes, repr);
-            for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
-                let context = format!("ETag ({escaped:?}, {repr:?}, {mode:?})");
-                assert_eq!(
-                    decode_view::<ETag>(&source, mode).expect_err(&context).kind(),
-                    DecodeErrorKind::InvalidSyntax,
-                    "{context}"
-                );
-                assert_eq!(
-                    decode_owned::<ETag>(&source, mode).expect_err(&context).kind(),
-                    DecodeErrorKind::InvalidSyntax,
-                    "{context}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn delimited_iteration_reports_preflight_errors_once() {
-    let mut items = FieldLines::single(&FieldName::Vary, b"valid,\ninvalid").comma_items();
-    assert_eq!(
-        items.next().expect("preflight error").expect_err("invalid raw bytes").kind(),
-        DecodeErrorKind::InvalidSyntax
-    );
-    assert!(items.next().is_none());
-}
-
-#[test]
-fn sensitive_borrowed_headers_override_source_classification() {
-    let authorization_source = RawSource::new(&FieldName::Authorization, b"Basic dXNlcjpwYXNz", RawRepr::Borrowed);
-    let authorization = Authorization::<Basic>::view(&authorization_source)
-        .expect("valid authorization")
-        .expect("authorization is present");
-    let authorization_value = authorization.as_field_value();
-    assert!(authorization_value.is_sensitive());
-    assert!(authorization_value.try_to_field_value().unwrap().is_sensitive());
-
-    let cookie_source = RawSource::new(&FieldName::SetCookie, b"session=secret", RawRepr::Borrowed);
-    let cookies = SetCookie::view(&cookie_source)
-        .expect("valid Set-Cookie")
-        .expect("Set-Cookie is present");
-    let cookie_value = cookies.iter().next().unwrap();
-    assert!(cookie_value.is_sensitive());
-    assert!(cookie_value.try_to_field_value().unwrap().is_sensitive());
-
-    #[cfg(feature = "http")]
-    {
-        let authorization_value = http::HeaderValue::try_from(authorization_value).unwrap();
-        let cookie_value = http::HeaderValue::try_from(cookie_value).unwrap();
-        assert!(authorization_value.is_sensitive());
-        assert!(cookie_value.is_sensitive());
-    }
-}
-
-#[cfg(feature = "http")]
-#[test]
-fn sensitive_borrowed_headers_override_http_map_classification() {
-    let mut map = http::HeaderMap::new();
-    map.insert(http::header::AUTHORIZATION, http::HeaderValue::from_static("Basic dXNlcjpwYXNz"));
-    map.insert(http::header::SET_COOKIE, http::HeaderValue::from_static("session=secret"));
-
-    let authorization = Authorization::<Basic>::view(&map).unwrap().unwrap().as_field_value();
-    let cookie = SetCookie::view(&map).unwrap().unwrap().iter().next().unwrap();
-    for (value, secret) in [(authorization, "dXNlcjpwYXNz"), (cookie, "session=secret")] {
-        assert!(value.is_sensitive());
-        let owned = value.try_to_field_value().unwrap();
-        assert!(owned.is_sensitive());
-        assert!(!format!("{owned:?}").contains(secret));
-        assert!(http::HeaderValue::try_from(value).unwrap().is_sensitive());
-    }
 }

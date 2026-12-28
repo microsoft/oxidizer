@@ -5,7 +5,7 @@
 
 #![cfg(test)]
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 mod builder_cache {
 
@@ -35,7 +35,7 @@ mod builder_cache {
     #[cfg(feature = "logs")]
     #[test]
     fn builder_enable_logs() {
-        use testing_aids::tracing_logs::Capture;
+        use testing::tracing_logs::Capture;
 
         let capture = Capture::new();
         let _guard = tracing::subscriber::set_default(capture.subscriber());

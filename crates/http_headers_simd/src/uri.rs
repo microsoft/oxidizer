@@ -113,7 +113,7 @@ pub(super) fn simple_authority_end(bytes: &[u8]) -> Option<usize> {
 }
 
 /// Runs the whole check without any architecture-specific acceleration.
-#[cfg(any(feature = "benchmarking", test))]
+#[cfg(any(feature = "private-test-util", test))]
 pub(super) fn is_simple_uri_path(bytes: &[u8]) -> bool {
     has_origin_relative_prefix(bytes) && simple_uri_tail(bytes, 0)
 }

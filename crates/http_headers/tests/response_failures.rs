@@ -3,8 +3,6 @@
 
 //! Downstream checks for response method success and storage-error propagation.
 
-#![cfg(feature = "headers-all")]
-
 use std::time::Duration;
 
 use http_headers::headers::{CacheControl, SetCookieOwned, UserAgentOwned};

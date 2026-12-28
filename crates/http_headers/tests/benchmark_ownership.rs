@@ -3,8 +3,6 @@
 
 //! Ownership regressions for the storage and name-recognition benchmark fixtures.
 
-#![cfg(all(feature = "http", feature = "headers-content-length", feature = "headers-content-type"))]
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::{iter, ptr};

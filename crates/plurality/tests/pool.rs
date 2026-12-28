@@ -19,8 +19,6 @@
 //! growth, slot reuse, bounded-pool exhaustion, allocator failure, teardown,
 //! and concurrent frees.
 
-mod common;
-
 use core::alloc::Layout;
 use core::ptr::{NonNull, from_ref};
 use std::cell::{Cell, RefCell};
@@ -32,8 +30,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use allocator_api2::alloc::{AllocError as BackingAllocError, Allocator, Global};
-use common::DropCounter;
 use plurality::{AllocError, Arc, Box as PoolBox, Pool, Rc};
+use plurality_testing::DropCounter;
 
 /// A full, single-slot bounded pool plus the handle keeping it full.
 fn full_pool() -> (Pool<u32>, PoolBox<u32>) {

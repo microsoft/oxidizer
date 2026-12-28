@@ -511,7 +511,7 @@ mod tests {
     fn disabled_error_logging_does_not_format_or_emit_a_trace() {
         use tracing_subscriber::util::SubscriberInitExt;
 
-        let capture = testing_aids::tracing_logs::Capture::new();
+        let capture = ::testing::tracing_logs::Capture::new();
         let _guard = capture.subscriber().set_default();
         super::CacheTelemetry::new().record_error_with_duration("round2", "round2.error", std::time::Duration::from_nanos(7));
         assert_eq!(capture.output(), "");
@@ -543,7 +543,7 @@ mod tests {
 
     use std::sync::Mutex;
 
-    use testing_aids::tracing_logs::Capture;
+    use ::testing::tracing_logs::Capture;
 
     use super::*;
 

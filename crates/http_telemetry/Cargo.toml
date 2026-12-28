@@ -82,6 +82,10 @@ harness = false
 name = "http_telemetry_server"
 harness = false
 
+[[test]]
+name = "http_telemetry_integration"
+path = "tests/integration/main.rs"
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

@@ -3,8 +3,6 @@
 
 //! Public memory provider conversions.
 
-#![cfg(feature = "std")]
-
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 
 #[test]

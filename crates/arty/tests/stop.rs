@@ -3,14 +3,12 @@
 
 //! Shutdown cancels pending work and releases its captured resources.
 
-#![cfg(feature = "rt")]
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use arty::runtime::{Runtime, ThreadPool};
 use events_once::{BoxedReceiver, Event};
-use testing_aids::{TEST_TIMEOUT, execute_or_abandon, is_mutation_testing};
+use testing::{TEST_TIMEOUT, execute_or_abandon, is_mutation_testing};
 use thread_aware::Unaware;
 
 fn canary() -> (impl Future<Output = ()>, BoxedReceiver<()>, std::sync::Weak<()>) {

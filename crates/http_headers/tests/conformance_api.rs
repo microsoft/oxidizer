@@ -3,8 +3,6 @@
 
 //! Coverage for public API conformance guarantees.
 
-#![cfg(feature = "headers-all")]
-
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::{self, Write as _};
 use std::hash::{Hash, Hasher};
@@ -186,7 +184,6 @@ macro_rules! assert_inherent_operations {
             assert!(custom_sink.lines(name).is_none(), "remove failed for {name}");
 
             // Verify insert and remove on http::HeaderMap sink.
-            #[cfg(feature = "http")]
             {
                 let mut header_map = http::HeaderMap::new();
                 <$header>::insert(&mut header_map, owned).unwrap();
@@ -673,7 +670,6 @@ fn insert_error_converts_from_expected_error_types() {
     let reserve_err = bytes.try_reserve(usize::MAX).unwrap_err();
     assert_eq!(InsertError::from(reserve_err).kind(), InsertErrorKind::AllocationFailed);
 
-    #[cfg(feature = "http")]
     {
         let invalid_header_value = http::HeaderValue::from_bytes(b"bad\r\nvalue").unwrap_err();
         assert_eq!(InsertError::from(invalid_header_value).kind(), InsertErrorKind::InvalidValue);
@@ -732,7 +728,6 @@ fn field_lines_into_iterator_and_iterator_size_hints_are_sound() {
         DecodeErrorKind::SourceLimitExceeded
     );
 
-    #[cfg(feature = "http")]
     {
         let mut header_map = http::HeaderMap::new();
         header_map.append(http::header::VARY, http::HeaderValue::from_static("a, b"));

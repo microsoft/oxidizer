@@ -12,7 +12,7 @@
 
 #![cfg(feature = "utf16")]
 
-mod common;
+use multitude_testing as common;
 
 fn panic_message(f: impl FnOnce()) -> std::string::String {
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("operation must panic");

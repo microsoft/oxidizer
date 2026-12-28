@@ -137,4 +137,4 @@ async fn send_request() {
     );
 }
 
-testing_aids::init_tracing!();
+testing::init_tracing!();

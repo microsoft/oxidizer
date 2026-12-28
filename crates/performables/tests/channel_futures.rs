@@ -14,11 +14,8 @@ use futures_core::Stream;
 use futures_sink::Sink;
 use performables::Error;
 use performables::sync::channel::{Receiver, Sender, bounded, unbounded};
-use support::{DEADLINE, Task, join};
-use testing_aids::is_mutation_testing;
-
-#[path = "support/edge_cases.rs"]
-mod support;
+use performables_testing::edge_cases::{DEADLINE, Task, join};
+use testing::is_mutation_testing;
 
 fn next<T>(receiver: &mut Receiver<T>, task: &Task) -> Poll<Option<T>> {
     task.poll(pin!(poll_fn(|cx| Pin::new(&mut *receiver).poll_next(cx))))

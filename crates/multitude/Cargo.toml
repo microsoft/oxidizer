@@ -99,6 +99,9 @@ hashbrown = { workspace = true, features = ["allocator-api2", "default-hasher"] 
 metabench = { path = "../metabench" }
 mimalloc = { workspace = true }
 multitude_macros = { path = "../multitude_macros" }
+# This unpublished workspace helper is available only while testing the
+# workspace; see docs/packaging-guidelines.md.
+multitude_testing = { workspace = true }
 ptr_meta = { workspace = true, features = ["derive"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde_json = { workspace = true, features = ["alloc", "raw_value"] }
@@ -260,6 +263,82 @@ required-features = ["serde_json"]
 name = "multitude_serialization"
 path = "tests/multitude_serialization.rs"
 required-features = ["serde_json"]
+
+[[test]]
+name = "local_provider_mutants"
+required-features = ["stats"]
+
+[[test]]
+name = "local_serde_coverage"
+required-features = ["serde"]
+
+[[test]]
+name = "features_stats"
+required-features = ["stats"]
+
+[[test]]
+name = "features_utf16"
+required-features = ["utf16"]
+
+[[test]]
+name = "features_dst"
+required-features = ["dst"]
+
+[[test]]
+name = "features_bytesbuf"
+required-features = ["bytesbuf"]
+
+[[test]]
+name = "features_hashbrown"
+required-features = ["hashbrown"]
+
+[[test]]
+name = "features_serde"
+required-features = ["serde"]
+
+[[test]]
+name = "features_bytemuck"
+required-features = ["bytemuck"]
+
+[[test]]
+name = "features_zerocopy"
+required-features = ["zerocopy"]
+
+[[test]]
+name = "features_std"
+required-features = ["std"]
+
+[[test]]
+name = "features_dst_stats"
+required-features = ["dst", "stats"]
+
+[[test]]
+name = "features_stats_utf16"
+required-features = ["stats", "utf16"]
+
+[[test]]
+name = "features_stats_std"
+required-features = ["stats", "std"]
+
+[[test]]
+name = "features_serde_json"
+required-features = ["serde_json"]
+
+[[test]]
+name = "features_serde_json_std"
+required-features = ["serde_json", "std"]
+
+[[test]]
+name = "features_serde_json_utf16"
+required-features = ["serde_json", "utf16"]
+
+[[test]]
+name = "features_serde_utf16"
+required-features = ["serde", "utf16"]
+
+[[test]]
+name = "features_dst_stats_utf16"
+required-features = ["dst", "stats", "utf16"]
 
 [[test]]
 name = "std_alignment"

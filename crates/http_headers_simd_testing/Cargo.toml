@@ -1,0 +1,26 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "http_headers_simd_testing"
+description = "Testing utilities for the HTTP header crates."
+version = "0.0.0"
+publish = false
+
+edition = { workspace = true }
+rust-version = { workspace = true }
+authors = { workspace = true }
+license = { workspace = true }
+homepage = { workspace = true }
+include = { workspace = true }
+
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = ["*"]
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints

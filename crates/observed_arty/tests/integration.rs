@@ -44,7 +44,7 @@ fn active_keys(sink: &Sink) -> Vec<String> {
 fn stop_bounded(runtime: Runtime) {
     // Ordinary tests use the shared shutdown deadline. Mutation runs leave
     // timeout reporting to Gamma.
-    testing_aids::execute_or_abandon(move || runtime.stop()).unwrap().unwrap();
+    testing::execute_or_abandon(move || runtime.stop()).unwrap().unwrap();
 }
 
 #[derive(Debug, Eq, PartialEq)]

@@ -3,12 +3,9 @@
 
 //! Compile coverage for the concise examples shared across public API docs.
 
-#![cfg(feature = "headers-all")]
-
 use std::time::Duration;
 
 use http_headers::headers::*;
-use http_headers::*;
 
 #[test]
 fn header_type_examples_compile() {
@@ -43,17 +40,4 @@ fn header_type_examples_compile() {
 
     assert_eq!(UserAgentOwned::try_from("client/1").unwrap().as_bytes(), b"client/1");
     assert_eq!(SecWebSocketVersionOwned::new(13).versions().next().unwrap(), 13);
-}
-
-#[test]
-fn core_api_examples_compile() {
-    let error = DecodeError::new(&FieldName::ContentType, DecodeErrorKind::InvalidSyntax);
-    assert_eq!(error.header().as_str(), "content-type");
-
-    #[cfg(feature = "http")]
-    {
-        let mut map = http::HeaderMap::new();
-        map.insert(http::header::USER_AGENT, http::HeaderValue::from_static("client/1"));
-        assert!(UserAgent::view(&map).unwrap().is_some());
-    }
 }

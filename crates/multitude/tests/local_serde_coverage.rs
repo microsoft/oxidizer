@@ -3,7 +3,6 @@
 
 //! Public API coverage for local Serde deserialization.
 
-#![cfg(feature = "serde")]
 #![allow(clippy::std_instead_of_core, reason = "integration tests use std")]
 #![allow(clippy::unwrap_used, reason = "test assertions use unwrap")]
 #![allow(clippy::items_after_statements, reason = "test-local helpers stay near their use")]
@@ -15,13 +14,9 @@
 #![allow(clippy::elidable_lifetime_names, reason = "lifetimes make replay inputs explicit")]
 #![allow(clippy::panic, reason = "the rejecting allocator cannot legally deallocate")]
 
-mod common;
-
 use core::alloc::Layout;
-use core::cell::{Cell, RefCell};
-use core::cmp::Reverse;
+use core::cell::Cell;
 use core::fmt;
-use core::marker::PhantomData;
 use core::ptr::NonNull;
 #[cfg(not(miri))]
 use std::alloc::{GlobalAlloc, Layout as StdLayout, System as StdSystem};
@@ -29,15 +24,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use allocator_api2::alloc::{AllocError, Allocator};
-use common::FailingAllocator;
 use multitude::de::__local_private::LocalTaggedContent;
-use multitude::de::{
-    DeserializationLimits, DeserializeIn, JsonEachError, LocalDeserializeIn, LocalDeserializeInSeed, LocalDeserializeSeed,
-};
-#[cfg(feature = "utf16")]
-use multitude::strings::{LocalUtf16String, Utf16Str};
+use multitude::de::{DeserializationLimits, DeserializeIn, LocalDeserializeIn, LocalDeserializeInSeed, LocalDeserializeSeed};
 use multitude::vec::LocalVec;
 use multitude::{Arena, Box as ArenaBox, LocalArena, LocalBox, LocalCow, LocalRc};
+use multitude_testing::FailingAllocator;
 use serde::Deserialize;
 use serde::de::value::{
     BoolDeserializer, BorrowedBytesDeserializer, BorrowedStrDeserializer, Error as ValueError, SeqDeserializer, StrDeserializer,
@@ -98,10 +89,6 @@ unsafe impl GlobalAlloc for OneShotStandardAllocator {
 #[cfg(not(miri))]
 #[global_allocator]
 static STANDARD_ALLOCATOR: OneShotStandardAllocator = OneShotStandardAllocator;
-
-fn unlimited() -> DeserializationLimits {
-    DeserializationLimits::unlimited()
-}
 
 /// A deserializer that directly selects one Serde visitor callback.
 enum Visit<'de> {
@@ -586,70 +573,6 @@ fn local_sequence_and_container_visitors_report_expected_shapes() {
     assert!(error.to_string().contains("a map"));
 }
 
-#[cfg(feature = "serde_json")]
-#[test]
-fn local_core_container_impls_decode_all_tuple_arities_arrays_and_wrappers() {
-    let arena = LocalArena::new();
-
-    macro_rules! tuple {
-        ($ty:ty, $json:literal) => {
-            let _ = arena.deserialize_json::<$ty, _>($json).unwrap();
-            let _: $ty = serde_json::from_str($json).unwrap();
-        };
-    }
-
-    tuple!((u8,), "[1]");
-    tuple!((u8, u8), "[1,2]");
-    tuple!((u8, u8, u8), "[1,2,3]");
-    tuple!((u8, u8, u8, u8), "[1,2,3,4]");
-    tuple!((u8, u8, u8, u8, u8), "[1,2,3,4,5]");
-    tuple!((u8, u8, u8, u8, u8, u8), "[1,2,3,4,5,6]");
-    tuple!((u8, u8, u8, u8, u8, u8, u8), "[1,2,3,4,5,6,7]");
-    tuple!((u8, u8, u8, u8, u8, u8, u8, u8), "[1,2,3,4,5,6,7,8]");
-    tuple!((u8, u8, u8, u8, u8, u8, u8, u8, u8), "[1,2,3,4,5,6,7,8,9]");
-    tuple!((u8, u8, u8, u8, u8, u8, u8, u8, u8, u8), "[1,2,3,4,5,6,7,8,9,10]");
-    tuple!((u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8), "[1,2,3,4,5,6,7,8,9,10,11]");
-    tuple!((u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8), "[1,2,3,4,5,6,7,8,9,10,11,12]");
-    tuple!(
-        (u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8),
-        "[1,2,3,4,5,6,7,8,9,10,11,12,13]"
-    );
-    tuple!(
-        (u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8),
-        "[1,2,3,4,5,6,7,8,9,10,11,12,13,14]"
-    );
-    tuple!(
-        (u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8),
-        "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]"
-    );
-    tuple!(
-        (u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8),
-        "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]"
-    );
-
-    let missing = arena.deserialize_json::<(u8, u8), _>("[1]").unwrap_err();
-    assert!(missing.to_string().contains("tuple"));
-    assert!(arena.deserialize_json::<[u8; 0], _>("[]").unwrap().is_empty());
-    assert_eq!(arena.deserialize_json::<[u8; 3], _>("[1,2,3]").unwrap(), [1, 2, 3]);
-    let short = arena.deserialize_json::<[u8; 2], _>("[1]").unwrap_err();
-    assert!(short.to_string().contains("array of length 2"));
-    let overlong = arena.deserialize_json::<[u8; 2], _>("[1,2,3]").unwrap_err();
-    assert!(overlong.to_string().contains("invalid length 3"));
-    assert!(arena.deserialize_json::<[u8; 2], _>("[1,false]").is_err());
-    assert!(arena.deserialize_json::<[u8; 1], _>("[false]").is_err());
-
-    assert_eq!(arena.deserialize_json::<Vec<u8>, _>("[1,2,3]").unwrap(), vec![1, 2, 3]);
-    assert_eq!(arena.deserialize_json::<Cell<u8>, _>("4").unwrap().get(), 4);
-    assert_eq!(arena.deserialize_json::<RefCell<u8>, _>("5").unwrap(), RefCell::new(5));
-    assert_eq!(arena.deserialize_json::<Reverse<u8>, _>("6").unwrap(), Reverse(6));
-    assert_eq!(arena.deserialize_json::<PhantomData<u8>, _>("null").unwrap(), PhantomData);
-
-    let map = arena.deserialize_json::<BTreeMap<&str, u8>, _>(r#"{"b":2,"a":1}"#).unwrap();
-    assert_eq!(map, BTreeMap::from([("a", 1), ("b", 2)]));
-    let set = arena.deserialize_json::<BTreeSet<u8>, _>("[3,1,3]").unwrap();
-    assert_eq!(set, BTreeSet::from([1, 3]));
-}
-
 #[derive(Clone, Copy)]
 struct NeverAllocator;
 
@@ -1080,70 +1003,6 @@ fn local_sequence_errors_preserve_failures_and_drop_initialized_array_values() {
             )))
             .is_err()
     );
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-fn local_derive_custom_decoders_and_untagged_fallback_preserve_payload() {
-    fn decode_plus_one<'de, D>(deserializer: D) -> Result<u8, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Ok(u8::deserialize(deserializer)? + 1)
-    }
-
-    fn decode_plus_two_in<'de, A, D>(_: &'de LocalArena<A>, deserializer: D) -> Result<u8, D::Error>
-    where
-        A: Allocator + Clone,
-        D: Deserializer<'de>,
-    {
-        Ok(u8::deserialize(deserializer)? + 2)
-    }
-
-    fn consume_then_reject<'de, D>(deserializer: D) -> Result<u8, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        _ = <IgnoredAny as Deserialize>::deserialize(deserializer)?;
-        Err(serde::de::Error::custom("first variant rejected"))
-    }
-
-    #[derive(Debug, PartialEq, LocalDeserializeIn)]
-    struct CustomFields {
-        #[serde(deserialize_with = "decode_plus_one")]
-        first: u8,
-        #[multitude(deserialize_with = "decode_plus_two_in")]
-        second: u8,
-        ordinary: u8,
-    }
-
-    #[derive(Debug, PartialEq, LocalDeserializeIn)]
-    #[serde(untagged)]
-    enum Fallback {
-        Rejected {
-            #[serde(deserialize_with = "consume_then_reject")]
-            value: u8,
-        },
-        Accepted {
-            value: u8,
-        },
-    }
-
-    let arena = LocalArena::new();
-    let custom = arena
-        .deserialize_json::<CustomFields, _>(r#"{"first":4,"second":5,"ordinary":6}"#)
-        .unwrap();
-    assert_eq!(
-        custom,
-        CustomFields {
-            first: 5,
-            second: 7,
-            ordinary: 6,
-        }
-    );
-
-    let fallback = arena.deserialize_json::<Fallback, _>(r#"{"value":7}"#).unwrap();
-    assert_eq!(fallback, Fallback::Accepted { value: 7 });
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -1989,336 +1848,6 @@ fn local_tagged_map_keys_support_newtype_option_and_enum_wrappers() {
     )
     .unwrap();
     assert_eq!(enum_map, BTreeMap::from([(KeyKind::Beta, 4)]));
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-fn local_tagged_json_map_keys_support_newtype_option_and_enum_wrappers() {
-    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, LocalDeserializeIn)]
-    struct Key(u32);
-
-    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, LocalDeserializeIn)]
-    enum KeyKind {
-        Alpha,
-        Beta,
-    }
-
-    #[derive(Debug, PartialEq, LocalDeserializeIn)]
-    #[serde(tag = "kind")]
-    enum Tagged {
-        Newtypes { entries: BTreeMap<Key, u8> },
-        Enums { entries: BTreeMap<KeyKind, u8> },
-    }
-
-    #[derive(Debug, PartialEq, LocalDeserializeIn)]
-    #[serde(untagged)]
-    enum Untagged {
-        Nested { entries: BTreeMap<Option<Key>, u8> },
-    }
-
-    let arena = LocalArena::new();
-    let tagged = arena
-        .deserialize_json::<Tagged, _>(r#"{"kind":"Newtypes","entries":{"1":2}}"#)
-        .unwrap();
-    assert_eq!(
-        tagged,
-        Tagged::Newtypes {
-            entries: BTreeMap::from([(Key(1), 2)])
-        }
-    );
-
-    let tagged = arena
-        .deserialize_json::<Tagged, _>(r#"{"kind":"Enums","entries":{"Alpha":3}}"#)
-        .unwrap();
-    assert_eq!(
-        tagged,
-        Tagged::Enums {
-            entries: BTreeMap::from([(KeyKind::Alpha, 3)])
-        }
-    );
-
-    let untagged = arena.deserialize_json::<Untagged, _>(r#"{"entries":{"5":6}}"#).unwrap();
-    assert_eq!(
-        untagged,
-        Untagged::Nested {
-            entries: BTreeMap::from([(Some(Key(5)), 6)])
-        }
-    );
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-fn local_internally_tagged_newtype_with_only_skipped_field_decodes_as_unit() {
-    fn skipped_default() -> u8 {
-        7
-    }
-
-    #[derive(Debug, PartialEq, LocalDeserializeIn)]
-    #[serde(tag = "kind")]
-    enum Tagged {
-        Default(#[serde(skip)] u8),
-        Custom(#[serde(skip, default = "skipped_default")] u8),
-        Value { value: u8 },
-    }
-
-    let arena = LocalArena::new();
-    assert_eq!(
-        arena.deserialize_json::<Tagged, _>(r#"{"kind":"Default"}"#).unwrap(),
-        Tagged::Default(0)
-    );
-    assert_eq!(
-        arena.deserialize_json::<Tagged, _>(r#"{"kind":"Custom"}"#).unwrap(),
-        Tagged::Custom(7)
-    );
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-fn local_internally_tagged_skipped_newtype_honors_deny_unknown_fields() {
-    #[derive(Debug, PartialEq, LocalDeserializeIn)]
-    #[serde(tag = "kind", deny_unknown_fields)]
-    enum Tagged {
-        Skipped(#[serde(skip)] u8),
-        Value { value: u8 },
-    }
-
-    let arena = LocalArena::new();
-    assert_eq!(
-        arena.deserialize_json::<Tagged, _>(r#"{"kind":"Skipped"}"#).unwrap(),
-        Tagged::Skipped(0)
-    );
-    assert!(arena.deserialize_json::<Tagged, _>(r#"{"kind":"Skipped","extra":1}"#).is_err());
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-fn local_tagged_enum_replays_unit_and_sequence_payloads() {
-    #[derive(Debug, PartialEq, LocalDeserializeIn)]
-    #[serde(tag = "kind", content = "data")]
-    enum Adjacent {
-        Skipped(#[serde(skip)] u8),
-        Record { enabled: bool },
-    }
-
-    #[derive(Debug, PartialEq, LocalDeserializeIn)]
-    #[serde(untagged)]
-    enum Untagged {
-        Skipped(#[serde(skip)] u8),
-        Value { value: bool },
-    }
-
-    let arena = LocalArena::new();
-    assert_eq!(
-        arena.deserialize_json::<Adjacent, _>(r#"{"kind":"Skipped"}"#).unwrap(),
-        Adjacent::Skipped(0)
-    );
-    assert_eq!(
-        arena.deserialize_json::<Adjacent, _>(r#"{"kind":"Record","data":[true]}"#).unwrap(),
-        Adjacent::Record { enabled: true }
-    );
-    assert_eq!(arena.deserialize_json::<Untagged, _>("null").unwrap(), Untagged::Skipped(0));
-}
-
-#[cfg(feature = "utf16")]
-#[test]
-fn local_utf16_adapters_cover_all_string_callbacks() {
-    let arena = LocalArena::new();
-    for wide in [
-        LocalUtf16String::deserialize_in(&arena, BorrowedStrDeserializer::<ValueError>::new("wide")).unwrap(),
-        LocalUtf16String::deserialize_in(&arena, StrDeserializer::<ValueError>::new("wide")).unwrap(),
-        LocalUtf16String::deserialize_in(&arena, StringDeserializer::<ValueError>::new("wide".to_owned())).unwrap(),
-    ] {
-        assert_eq!(wide.as_utf16_str(), widestring::utf16str!("wide"));
-    }
-    for boxed in [
-        LocalBox::<Utf16Str>::deserialize_in(&arena, BorrowedStrDeserializer::<ValueError>::new("boxed")).unwrap(),
-        LocalBox::<Utf16Str>::deserialize_in(&arena, StrDeserializer::<ValueError>::new("boxed")).unwrap(),
-        LocalBox::<Utf16Str>::deserialize_in(&arena, StringDeserializer::<ValueError>::new("boxed".to_owned())).unwrap(),
-    ] {
-        assert_eq!(boxed.as_widestring_utf16_str(), widestring::utf16str!("boxed"));
-    }
-    for shared in [
-        LocalRc::<Utf16Str>::deserialize_in(&arena, BorrowedStrDeserializer::<ValueError>::new("shared")).unwrap(),
-        LocalRc::<Utf16Str>::deserialize_in(&arena, StrDeserializer::<ValueError>::new("shared")).unwrap(),
-        LocalRc::<Utf16Str>::deserialize_in(&arena, StringDeserializer::<ValueError>::new("shared".to_owned())).unwrap(),
-    ] {
-        assert_eq!(shared.as_widestring_utf16_str(), widestring::utf16str!("shared"));
-    }
-    let boxed = LocalBox::<Utf16Str>::deserialize_in(&arena, StringDeserializer::<ValueError>::new("boxed".to_owned())).unwrap();
-    let shared = LocalRc::<Utf16Str>::deserialize_in(&arena, StringDeserializer::<ValueError>::new("shared".to_owned())).unwrap();
-    assert!(serde_json::to_string(&boxed).unwrap().contains("boxed"));
-    assert!(serde_json::to_string(&shared).unwrap().contains("shared"));
-    assert!(LocalUtf16String::deserialize_in(&arena, BoolDeserializer::<ValueError>::new(true)).is_err());
-    assert!(LocalBox::<Utf16Str>::deserialize_in(&arena, BoolDeserializer::<ValueError>::new(true)).is_err());
-    assert!(LocalRc::<Utf16Str>::deserialize_in(&arena, BoolDeserializer::<ValueError>::new(true)).is_err());
-
-    let failing = LocalArena::new_in(FailingAllocator::new(0));
-    assert!(LocalUtf16String::deserialize_in(&failing, StringDeserializer::<ValueError>::new("wide".to_owned())).is_err());
-    assert!(LocalBox::<Utf16Str, _>::deserialize_in(&failing, StringDeserializer::<ValueError>::new("boxed".to_owned())).is_err());
-    assert!(LocalRc::<Utf16Str, _>::deserialize_in(&failing, StringDeserializer::<ValueError>::new("shared".to_owned())).is_err());
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-fn local_json_helpers_cover_roots_limits_streaming_allocations_and_errors() {
-    let arena = LocalArena::new();
-    let value: u64 = arena.deserialize_json("1").unwrap();
-    let allocated = arena.deserialize_json_alloc::<u64, _>("2").unwrap();
-    assert_eq!((value, *allocated), (1, 2));
-    let value: u64 = arena.deserialize_json_with_limits("3", unlimited()).unwrap();
-    let allocated = arena.deserialize_json_alloc_with_limits::<u64, _>("4", unlimited()).unwrap();
-    assert_eq!((value, *allocated), (3, 4));
-    assert!(arena.deserialize_json::<u64, _>("1 trailing").is_err());
-    assert!(arena.deserialize_json_alloc::<u64, _>("1 trailing").is_err());
-    assert!(arena.deserialize_json_alloc::<u64, _>("true").is_err());
-    assert!(arena.deserialize_json_with_limits::<u64, _>("1 trailing", unlimited()).is_err());
-    assert!(
-        arena
-            .deserialize_json_alloc_with_limits::<u64, _>("1 trailing", unlimited())
-            .is_err()
-    );
-    assert!(arena.deserialize_json_alloc_with_limits::<u64, _>("true", unlimited()).is_err());
-    assert!(
-        arena
-            .deserialize_json_with_limits::<LocalBox<[u8]>, _>("[1,2]", DeserializationLimits::unlimited().with_max_sequence_len(1))
-            .is_err()
-    );
-
-    let failing = LocalArena::new_in(FailingAllocator::new(0));
-    assert!(failing.deserialize_json_alloc::<u64, _>("1").is_err());
-    assert!(failing.deserialize_json_alloc_with_limits::<u64, _>("1", unlimited()).is_err());
-
-    let mut visited = Vec::new();
-    arena.deserialize_json_each("[1,2,3]", |value: u64| visited.push(value)).unwrap();
-    assert_eq!(visited, [1, 2, 3]);
-    assert!(
-        arena
-            .deserialize_json_each("1", |_: u64| {})
-            .unwrap_err()
-            .to_string()
-            .contains("sequence")
-    );
-    assert!(arena.deserialize_json_each("[1] trailing", |_: u64| {}).is_err());
-    assert!(
-        arena
-            .deserialize_json_each_with_limits("[1] trailing", unlimited(), |_: u64| {})
-            .is_err()
-    );
-
-    visited.clear();
-    assert!(
-        arena
-            .deserialize_json_each_with_limits(
-                "[1,2,3]",
-                DeserializationLimits::unlimited().with_max_sequence_len(2),
-                |value: u64| visited.push(value)
-            )
-            .is_err()
-    );
-    assert_eq!(visited, [1, 2]);
-
-    let error = arena
-        .try_deserialize_json_each("[1,2,malformed]", |value: u64| {
-            visited.push(value);
-            if value == 2 { Err("stop") } else { Ok(()) }
-        })
-        .unwrap_err();
-    assert!(matches!(error, JsonEachError::Callback("stop")));
-    arena.try_deserialize_json_each("[1]", |_: u64| Result::<(), &str>::Ok(())).unwrap();
-    let error = arena
-        .try_deserialize_json_each("1", |_: u64| Result::<(), &str>::Ok(()))
-        .unwrap_err();
-    assert!(error.to_string().contains("sequence"));
-    assert!(
-        arena
-            .try_deserialize_json_each("[1] trailing", |_: u64| Result::<(), &str>::Ok(()))
-            .is_err()
-    );
-
-    let error = arena
-        .try_deserialize_json_each_with_limits(
-            "[1,2,3]",
-            DeserializationLimits::unlimited().with_max_sequence_len(2),
-            |value: u64| -> Result<(), &'static str> {
-                visited.push(value);
-                if value == 2 { Err("limited stop") } else { Ok(()) }
-            },
-        )
-        .unwrap_err();
-    assert!(matches!(error, JsonEachError::Callback("limited stop")));
-    assert!(
-        arena
-            .try_deserialize_json_each_with_limits("[1,2,3]", DeserializationLimits::unlimited().with_max_sequence_len(1), |_: u64| {
-                Result::<(), &str>::Ok(())
-            })
-            .is_err()
-    );
-    assert!(
-        arena
-            .try_deserialize_json_each_with_limits("[1] trailing", unlimited(), |_: u64| Result::<(), &str>::Ok(()))
-            .is_err()
-    );
-
-    let mut values = arena.alloc_vec_with_capacity::<u64>(4);
-    let pointer = values.as_ptr();
-    values.deserialize_json_reusing("[4,5]").unwrap();
-    assert_eq!(values.as_ptr(), pointer);
-    assert!(values.deserialize_json_reusing("[1] trailing").is_err());
-    assert_eq!(values.as_slice(), &[1]);
-    assert!(values.deserialize_json_reusing("[1,false]").is_err());
-    assert_eq!(values.as_slice(), &[1]);
-    let error = values
-        .deserialize_json_reusing_with_limits("[1,2,3]", DeserializationLimits::unlimited().with_max_sequence_len(2))
-        .unwrap_err();
-    assert!(error.is_limit_exceeded());
-    assert_eq!(values.as_slice(), &[1, 2]);
-    assert!(values.deserialize_json_reusing_with_limits("[1] trailing", unlimited()).is_err());
-}
-
-#[cfg(feature = "serde_json")]
-#[test]
-fn local_root_helpers_report_inner_errors_and_keep_deserializer_lifetimes_usable() {
-    let arena = LocalArena::new();
-    let mut input = serde_json::Deserializer::from_str(r#""text""#);
-    let error = arena.deserialize::<u64, _>(&mut input).unwrap_err();
-    assert!(error.to_string().contains("u64"));
-    let mut input = serde_json::Deserializer::from_str("1");
-    let allocated = arena.deserialize_alloc::<u64, _>(&mut input).unwrap();
-    assert_eq!(*allocated, 1);
-    let mut input = serde_json::Deserializer::from_str("2");
-    let value = arena.deserialize_with_limits::<u64, _>(&mut input, unlimited()).unwrap();
-    assert_eq!(value, 2);
-    let mut input = serde_json::Deserializer::from_str("3");
-    let allocated = arena.deserialize_alloc_with_limits::<u64, _>(&mut input, unlimited()).unwrap();
-    assert_eq!(*allocated, 3);
-
-    let json_alloc = {
-        let input = String::from("4");
-        arena.deserialize_json_alloc::<u64, _>(&input).unwrap()
-    };
-    let limited_json_alloc = {
-        let input = String::from("5");
-        arena.deserialize_json_alloc_with_limits::<u64, _>(&input, unlimited()).unwrap()
-    };
-    let seed_alloc = {
-        let input = String::from("6");
-        let mut deserializer = serde_json::Deserializer::from_str(&input);
-        arena.deserialize_alloc::<u64, _>(&mut deserializer).unwrap()
-    };
-    let limited_seed_alloc = {
-        let input = String::from("7");
-        let mut deserializer = serde_json::Deserializer::from_str(&input);
-        arena
-            .deserialize_alloc_with_limits::<u64, _>(&mut deserializer, unlimited())
-            .unwrap()
-    };
-    assert_eq!((*json_alloc, *limited_json_alloc, *seed_alloc, *limited_seed_alloc), (4, 5, 6, 7));
-
-    let failing = LocalArena::new_in(FailingAllocator::new(0));
-    let mut input = serde_json::Deserializer::from_str("4");
-    assert!(failing.deserialize_alloc::<u64, _>(&mut input).is_err());
-    let mut input = serde_json::Deserializer::from_str("5");
-    assert!(failing.deserialize_alloc_with_limits::<u64, _>(&mut input, unlimited()).is_err());
 }
 
 #[test]

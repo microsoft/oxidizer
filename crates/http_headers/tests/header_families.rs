@@ -3,12 +3,9 @@
 
 //! Public header-family behavior moved out of source modules.
 
-#![cfg(feature = "headers-all")]
 //!
 //! These tests cover the `http` adapter, so the file is compiled only when the
 //! `http` feature is enabled.
-
-#![cfg(feature = "http")]
 
 use std::time::Duration;
 

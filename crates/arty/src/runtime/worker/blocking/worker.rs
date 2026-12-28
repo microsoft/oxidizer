@@ -453,11 +453,11 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::thread;
 
+    use ::testing::{TEST_TIMEOUT, execute_or_abandon};
     use arty_executor::ShutdownCause;
     use events_once::Event;
     use performables::arc::Arc;
     use performables::sync::mutex::Mutex;
-    use testing_aids::{TEST_TIMEOUT, execute_or_abandon};
 
     use super::{JoinableThreadPool, LocalWorker, Pool, Worker};
     use crate::runtime::ThreadPool;

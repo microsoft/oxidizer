@@ -18,14 +18,12 @@
 //! Tests for the `Alloc` handle: the lifetime-bound, unique owner that borrows
 //! the pool and skips the pool reference count.
 
-mod common;
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use common::DropCounter;
 use plurality::Pool;
+use plurality_testing::DropCounter;
 
 #[test]
 fn alloc_deref_mutate_and_reuse() {

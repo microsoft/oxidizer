@@ -43,7 +43,6 @@ Declared in `crates/http_headers/Cargo.toml`:
 | `headers-all` | on | Enables all built-in header families listed below, including their optional dependencies. |
 | `http` | off | Adds an optional `http::HeaderMap` adapter and conversions to and from the `http` crate's name, value, and method types. The adapter may retain `HeaderValue` storage internally; typed-header semantics do not change. |
 | `serde` | off | Enables serialization and deserialization for `FieldName`, `FieldValue`, `EncodedValues`, and owned headers from enabled families (`dep:serde`). Does not enable header families itself. |
-| `benchmarking` | off | Exposes private-backend instrumentation (`http_headers_simd/benchmarking`) needed by the workspace benchmarks. Not for downstream use; the surface it exposes is not covered by the semver policy above. |
 
 To select individual families, disable default features and enable the required
 `headers-*` features. Each family below is enabled by `headers-all`.
@@ -74,10 +73,6 @@ http_headers = { version = "0.1", default-features = false, features = ["headers
 
 Cargo features are additive: another dependency enabling a family or
 `headers-all` can enable it for the same package in the resolved build.
-
-Enabling `benchmarking` is not a supported way to depend on this crate; the
-items it exposes can change or disappear in a patch release. Ordinary header
-decoding, encoding, and map operations never require it.
 
 `http_headers_simd`, the sibling crate holding the SIMD scanning kernels, is
 published only so Cargo can resolve `http_headers`. Its rustdoc API is hidden,

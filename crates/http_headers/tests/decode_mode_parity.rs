@@ -3,7 +3,6 @@
 
 //! Strict/relaxed parity checks across every documented interoperability class.
 
-#![cfg(feature = "headers-all")]
 #![expect(
     clippy::too_many_lines,
     reason = "one exhaustive matrix keeps every relaxed-decoding class together"
@@ -17,9 +16,7 @@ use http_headers::headers::{
 use http_headers::source::{FieldLines, FieldSource};
 use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName};
 
-use self::common::TestMap;
-
-mod common;
+http_headers_simd_testing::define_test_map!();
 
 fn sink_wire(name: &FieldName, sink: &TestMap) -> Vec<Vec<u8>> {
     sink.get_all(name).iter().map(|value| value.as_bytes().to_vec()).collect()

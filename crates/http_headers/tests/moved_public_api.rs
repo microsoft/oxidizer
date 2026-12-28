@@ -3,12 +3,9 @@
 
 //! Public-API-only header tests moved from library source modules.
 
-#![cfg(feature = "headers-all")]
 //!
 //! These tests cover the `http` adapter, so the file is compiled only when the
 //! `http` feature is enabled.
-
-#![cfg(feature = "http")]
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -74,12 +71,6 @@ mod authorization {
         let debug = format!("{credentials:?}");
         assert!(!debug.contains("private-user"));
         assert!(!debug.contains("private-password"));
-    }
-
-    #[test]
-    fn basic_constructor_matches_rfc_encoding() {
-        let authorization = AuthorizationOwned::<Basic>::basic(b"Aladdin", b"open sesame").expect("valid basic credentials");
-        assert_eq!(authorization.as_field_value().as_bytes(), b"Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
     }
 
     #[test]

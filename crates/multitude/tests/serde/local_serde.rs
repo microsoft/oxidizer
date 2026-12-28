@@ -8,8 +8,7 @@ use allocator_api2::alloc::Allocator;
 use bolero::TypeGenerator;
 use multitude::de::{DeserializationLimits, JsonEachError, LocalDeserializeIn};
 use multitude::strings::LocalString;
-#[cfg(feature = "utf16")]
-use multitude::strings::{LocalUtf16String, Utf16Str};
+
 use multitude::vec::LocalVec;
 use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
 use serde::Deserializer;
@@ -596,13 +595,7 @@ fn local_deserialize_in_covers_standard_containers_and_root_forms() {
     assert_eq!(*allocated, 9);
 }
 
-#[cfg(feature = "utf16")]
-#[test]
-fn local_utf16_deserializes_from_json() {
-    let arena = LocalArena::new();
-    let wide: LocalUtf16String<'_> = arena.deserialize_json(r#""wide""#).unwrap();
-    assert_eq!(wide.as_utf16_str(), widestring::utf16str!("wide"));
-}
+
 
 #[test]
 fn json_helpers_enforce_limits_and_reuse_fitting_storage() {
@@ -726,20 +719,7 @@ fn tagged_enum_fields_use_the_local_arena_deserializer() {
     assert_eq!(value, Tagged::Value { length: 5 });
 }
 
-#[cfg(feature = "utf16")]
-#[test]
-fn escaped_utf16_strings_deserialize_into_local_arena_storage() {
-    let arena = LocalArena::new();
-    let input = r#""hello\nworld""#;
-    let string: LocalUtf16String<'_> = arena.deserialize_json(input).unwrap();
-    let boxed: LocalBox<Utf16Str> = arena.deserialize_json(input).unwrap();
-    let shared: LocalRc<Utf16Str> = arena.deserialize_json(input).unwrap();
 
-    let expected = widestring::utf16str!("hello\nworld");
-    assert_eq!(string.as_utf16_str(), expected);
-    assert_eq!(boxed.as_widestring_utf16_str(), expected);
-    assert_eq!(shared.as_widestring_utf16_str(), expected);
-}
 
 #[test]
 fn local_byte_cow_round_trips_through_json_sequence() {

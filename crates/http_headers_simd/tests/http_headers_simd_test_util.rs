@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Integration coverage for the `test-util` public exports of `http_headers_simd`.
+//! Integration coverage for the private test utility exports of `http_headers_simd`.
 
 use http_headers_simd::{Backend, backend, backend_for, simd_threshold};
 

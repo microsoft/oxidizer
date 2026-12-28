@@ -21,7 +21,6 @@ fn to_str_borrows_utf8_in_each_owned_representation() {
     assert_borrows_utf8(FieldValue::try_from(String::from("owned")).unwrap(), b"owned");
     assert_borrows_utf8(FieldValue::from_shared(Bytes::from_static(b"shared")).unwrap(), b"shared");
 
-    #[cfg(feature = "http")]
     {
         let retained_source = "münich-".repeat(16);
         let header = http::HeaderValue::from_bytes(retained_source.as_bytes()).unwrap();

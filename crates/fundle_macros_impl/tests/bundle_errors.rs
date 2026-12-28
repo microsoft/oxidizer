@@ -6,10 +6,9 @@
 use std::ops::Range;
 
 use fundle_macros_impl::bundle;
+use fundle_macros_impl_testing::expand_fundle_bundle;
 use proc_macro2::TokenStream;
 use syn::{ItemMacro, ItemStruct, LitStr, parse_quote, parse2};
-
-mod util;
 
 /// A macro-owned diagnostic and the source range that it marks.
 #[derive(Debug, Eq, PartialEq)]

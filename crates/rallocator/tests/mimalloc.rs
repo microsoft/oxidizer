@@ -9,8 +9,7 @@ rallocator::rallocator!(backend = mimalloc);
 
 const _: &rallocator::Rallocator<rallocator::backend::Mimalloc> = &GLOBAL;
 
-#[path = "common/allocator.rs"]
-mod contracts;
+mod common;
 
 #[test]
 fn unsupported_native_alignment_fails_without_losing_existing_allocations() {

@@ -201,7 +201,7 @@ mod tests {
     #[cfg_attr(panic = "abort", ignore = "requires worker unwinding")]
     fn worker_exit_releases_slots_queued_before_and_after_failure() {
         fn receive<T>(rx: &Receiver<T>) -> Result<T, mpsc::RecvTimeoutError> {
-            if testing_aids::is_mutation_testing() {
+            if testing::is_mutation_testing() {
                 rx.recv().map_err(Into::into)
             } else {
                 rx.recv_timeout(Duration::from_secs(5))

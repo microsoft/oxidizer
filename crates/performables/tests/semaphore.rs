@@ -17,10 +17,10 @@ use std::{ptr, thread};
 use performables::arc::Arc;
 use performables::sync::semaphore::{OwnedSemaphorePermit, Semaphore, SemaphoreAcquire, SemaphoreAcquireOwned, SemaphorePermit};
 use performables::sync::{Async, Mode};
+use performables_testing::edge_cases::{DEADLINE, Task, join};
+use performables_testing::waker::clone_hook_waker;
 use static_assertions::assert_impl_all;
-use support::{DEADLINE, Task, join};
-use testing_aids::is_mutation_testing;
-use waker_support::clone_hook_waker;
+use testing::is_mutation_testing;
 
 assert_impl_all!(Semaphore: Send, Sync, UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Semaphore<Async>: Send, Sync, UnwindSafe, RefUnwindSafe);
@@ -41,7 +41,6 @@ fn queued<'a>(semaphore: &'a Semaphore<Async>, task: &Task) -> SemaphoreAcquire<
     assert!(task.poll(Pin::new(&mut acquisition)).is_pending());
     acquisition
 }
-
 fn wakes<const N: usize>(tasks: &[Task; N]) -> [usize; N] {
     tasks.each_ref().map(Task::wakes)
 }
@@ -685,8 +684,3 @@ fn a_blocking_semaphore_gives_a_returned_permit_to_a_waiting_thread() {
     // The waiting thread took the returned permit.
     assert_eq!(semaphore.available_permits(), 0);
 }
-
-#[path = "support/edge_cases.rs"]
-mod support;
-#[path = "support/waker.rs"]
-mod waker_support;

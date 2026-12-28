@@ -523,8 +523,8 @@ A rejection is snapshotted like a success, in the file of the behavior it belong
 to. A macro emits diagnostics *instead of* items whenever a fault was recorded,
 so "what the macro wrote" is the whole answer either way.
 
-`insta` and `testing_aids` are dev dependencies of `ohno_macros_impl`.
-`testing_aids::render_expansion` does the pretty-printing; the source side goes
+`insta` and `testing` are dev dependencies of `ohno_macros_impl`.
+`testing::render_expansion` does the pretty-printing; the source side goes
 through `render_tokens_lossy`, because several cases feed a macro something that
 is not an item at all.
 
