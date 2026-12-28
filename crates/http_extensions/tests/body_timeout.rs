@@ -27,6 +27,14 @@ use tick::ClockControl;
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 #[test]
+fn body_size_fits_the_storage_and_policy_budget() {
+    // This intentionally depends on HttpBody's internal layout as an exceptional
+    // performance and memory-footprint regression guard.
+    let budget = size_of::<Option<BytesView>>() + size_of::<HttpBodyOptions>();
+    assert!(size_of::<http_extensions::HttpBody>() <= budget);
+}
+
+#[test]
 fn body_debug_hides_payload_and_stream_implementation() {
     let builder = HttpBodyBuilder::new(MEMORY.clone(), &tick::Clock::new_frozen());
     let bytes = BytesView::copied_from_slice(b"sensitive payload", &builder);

@@ -1617,6 +1617,42 @@ mod tests {
     }
 
     #[test]
+    fn fetch_future_sizes() {
+        let client = FakeHandler::default();
+
+        let fetch = client.request_builder().get("https://example.com").fetch();
+        let buffered = client.request_builder().get("https://example.com").fetch_buffered();
+        let text = client.request_builder().get("https://example.com").fetch_text();
+        let bytes = client.request_builder().get("https://example.com").fetch_bytes();
+        let json = client.request_builder().get("https://example.com").fetch_json::<JsonData>();
+        let json_ref = client.request_builder().get("https://example.com").fetch_json_ref::<JsonData>();
+        let text_body = client.request_builder().get("https://example.com").fetch_text_body();
+        let bytes_body = client.request_builder().get("https://example.com").fetch_bytes_body();
+        let json_body = client.request_builder().get("https://example.com").fetch_json_body::<JsonData>();
+
+        let sizes = [
+            ("fetch", size_of_val(&fetch)),
+            ("fetch_buffered", size_of_val(&buffered)),
+            ("fetch_text", size_of_val(&text)),
+            ("fetch_bytes", size_of_val(&bytes)),
+            ("fetch_json", size_of_val(&json)),
+            ("fetch_json_ref", size_of_val(&json_ref)),
+            ("fetch_text_body", size_of_val(&text_body)),
+            ("fetch_bytes_body", size_of_val(&bytes_body)),
+            ("fetch_json_body", size_of_val(&json_body)),
+        ];
+
+        for (name, size) in sizes {
+            println!("{name} future size: {size} bytes");
+
+            // This intentionally depends on the combinator-based future layout as an
+            // exceptional performance and stack-usage regression guard against
+            // accidentally reintroducing large generated futures.
+            assert!(size <= 1024, "{name} future grew to {size} bytes");
+        }
+    }
+
+    #[test]
     fn fetch_json_ok() {
         let client = FakeHandler::from_fn(|_request| {
             HttpResponseBuilder::new_fake()

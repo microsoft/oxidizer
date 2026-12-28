@@ -140,11 +140,20 @@ mod private {
 
 #[cfg(test)]
 mod tests {
+    use std::alloc::System;
+    use std::hint::black_box;
+
+    use alloc_tracker::{Allocator, Session};
     use observed::enrichment::{EnrichFnExt, Enrichment, EnrichmentEntry};
 
     use super::*;
 
+    #[global_allocator]
+    #[cfg(not(miri))]
+    static ALLOCATOR: Allocator<System> = Allocator::system();
+
     // Native coverage retains enough repetitions to detect poll-context drift.
+    const MEASURED_POLLS: usize = 1_000;
     const POLL_REPETITIONS: usize = 1_000;
 
     struct Layer(&'static str);
@@ -157,6 +166,39 @@ mod tests {
 
     fn active_keys(sink: &Sink) -> Vec<String> {
         sink.current_enrichments().iter().map(|entry| entry.key().to_string()).collect()
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "allocation tracking replaces the global allocator, which Miri cannot interpose; native and cargo careful cover the measurement"
+    )]
+    fn repeated_single_sink_poll_scopes_do_not_allocate() {
+        let sink = Sink::builder("allocation_test").build();
+        let mut observer = ObservedTask::new(sink.transfer_context());
+        observer.poll_start();
+        observer.poll_end(Poll::Pending);
+
+        let session = Session::new().no_stdout().no_file();
+        let operation = session.operation("poll_scope");
+        {
+            let _span = operation.measure_thread().iterations(MEASURED_POLLS as u64);
+            for _ in 0..MEASURED_POLLS {
+                observer.poll_start();
+                black_box(());
+                observer.poll_end(Poll::Pending);
+            }
+        }
+
+        let allocations = session
+            .to_report()
+            .operations()
+            .find_map(|(name, operation)| (name == "poll_scope").then(|| operation.total_allocations_count()))
+            .unwrap();
+
+        // This zero-allocation check intentionally depends on implementation details
+        // as an exceptional hot-path performance regression guard.
+        assert_eq!(allocations, 0);
     }
 
     #[test]

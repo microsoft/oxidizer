@@ -394,6 +394,23 @@ mod tests {
     }
 
     #[test]
+    fn assert_fetch_future_not_large() {
+        futures::executor::block_on(async {
+            let client = HttpClient::new_fake(StatusCode::OK);
+
+            let future = client.get("http://example.com").fetch();
+            let size = size_of_val(&future);
+
+            // This assertion intentionally depends on implementation details as an
+            // exceptional performance and stack-usage regression guard against
+            // accidental future growth.
+            assert!(size < 2000, "future size is too large, size: {size}");
+
+            println!("size of future: {size}");
+        });
+    }
+
+    #[test]
     fn http_not_allowed_ensure_rejected() {
         futures::executor::block_on(async {
             let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default()).build();
