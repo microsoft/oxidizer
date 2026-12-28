@@ -80,7 +80,7 @@ impl HttpClient {
                 let stream = stream.clone().map(|chunk| {
                     chunk
                         .map(BytesView::from)
-                        .map_err(|error| fetch::HttpError::unavailable(format!("failed to read the Azure request body: {error}")))
+                        .map_err(|error| fetch::HttpError::other(error, fetch::RecoveryInfo::unavailable(), "unavailable"))
                 });
                 builder.stream(stream)
             }

@@ -213,11 +213,11 @@ fn execute_request_maps_seekable_stream_read_error() {
 
         assert_eq!(error.kind(), &ErrorKind::Io);
 
-        // Intentional implementation-detail check: verify the injected request-body stream read failure is preserved as a source cause.
-        let source = std::error::Error::source(&error).unwrap();
+        // Intentional implementation-detail check: verify the injected request-body stream read failure is preserved in the source chain.
+        let mut sources = std::iter::successors(std::error::Error::source(&error), |cause| (*cause).source());
         assert!(
-            source.to_string().contains("stream"),
-            "the injected stream read failure must remain in the source chain: {source}"
+            sources.any(|cause| cause.to_string().contains("boom")),
+            "the injected stream read failure must remain in the source chain"
         );
     });
 }

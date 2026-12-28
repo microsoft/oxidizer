@@ -353,6 +353,13 @@ mod tests {
     fn errors_expose_categories_and_io_sources() {
         let io = Error::Io(io::Error::other("transport failed"));
         assert!(matches!(&io, Error::Io(source) if source.kind() == io::ErrorKind::Other));
+        // Intentional implementation-detail check: verify the injected I/O failure is preserved in the source chain.
+        let mut sources = std::iter::successors(std::error::Error::source(&io), |cause| (*cause).source());
+        assert!(sources.any(|cause| {
+            cause
+                .downcast_ref::<io::Error>()
+                .is_some_and(|cause| cause.kind() == io::ErrorKind::Other && cause.to_string().contains("transport failed"))
+        }));
         assert!(!io.to_string().is_empty());
         assert!(!format!("{io:?}").is_empty());
 
