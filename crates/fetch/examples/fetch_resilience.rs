@@ -14,7 +14,7 @@ use seatbelt::retry::Backoff;
 #[path = "util/utils.rs"]
 mod utils;
 
-#[tokio::main]
+#[arty::main]
 async fn main() -> Result<(), ohno::AppError> {
     let fake_handler =
         FakeHandler::from_status_codes([StatusCode::INTERNAL_SERVER_ERROR, StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK]);

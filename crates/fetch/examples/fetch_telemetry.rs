@@ -40,7 +40,7 @@ struct Extra {
     extra: &'static str,
 }
 
-#[tokio::main]
+#[arty::main]
 async fn main() -> Result<(), ohno::AppError> {
     // Create an `observed` sink that prints each event to stdout.
     let sink = utils::print_sink();

@@ -14,7 +14,7 @@ use http::StatusCode;
 #[path = "util/utils.rs"]
 mod utils;
 
-#[tokio::main]
+#[arty::main]
 async fn main() -> Result<(), ohno::AppError> {
     // Use a fake handler to simulate request failures.
     let fake_handler = FakeHandler::from_fn(|req| {

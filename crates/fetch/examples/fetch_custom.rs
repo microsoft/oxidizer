@@ -4,6 +4,7 @@
 //! Adds `EchoHandler` as a custom transport through [`fetch::custom::create_builder`]. The response
 //! contains the request body without changes.
 
+use arty::task::Context;
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch::custom::{CustomDeps, Isolation, TelemetryLabels, create_builder};
 use fetch::{HttpRequest, HttpResponse, HttpResponseBuilder};
@@ -11,19 +12,18 @@ use http::StatusCode;
 use http_extensions::HttpBodyBuilder;
 use layered::Service;
 use observed::Sink;
-use tick::Clock;
 
-#[tokio::main]
-async fn main() -> Result<(), ohno::AppError> {
+#[arty::main]
+async fn main(cx: Context) -> Result<(), ohno::AppError> {
     let deps = CustomDeps {
-        clock: Clock::new_tokio(),
+        clock: cx.clock().clone(),
         memory: OpaqueMemory::new(GlobalPool::new()),
         // An application passes its own sink. `Sink::noop()` drops every event.
         sink: Sink::noop(),
         extras: (),
     };
 
-    let runtime_name = "tokio";
+    let runtime_name = "arty";
     // The transport and I/O labels describe independent telemetry dimensions.
     let transport_name = "echo";
     let io_name = "echo";

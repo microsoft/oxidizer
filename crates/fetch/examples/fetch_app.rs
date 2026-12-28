@@ -6,21 +6,21 @@
 
 use std::sync::Arc;
 
+use arty::task::Context;
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch::HttpClient;
+use fetch::arty::ArtyDeps;
 use fetch::tls::TlsOptions;
 use observed::Sink;
 use ohno::ErrorExt;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::CryptoProvider;
-use tick::Clock;
 
 #[path = "util/utils.rs"]
 mod utils;
 
 #[fundle::bundle]
 struct App {
-    clock: Clock,
     memory: OpaqueMemory,
     sink: Sink,
     client: HttpClient,
@@ -37,16 +37,17 @@ fn custom_verifier(provider: Arc<CryptoProvider>) -> Arc<dyn ServerCertVerifier>
     )
 }
 
-#[tokio::main]
-async fn main() -> Result<(), ohno::AppError> {
+#[arty::main]
+async fn main(cx: Context) -> Result<(), ohno::AppError> {
     // Use fundle to construct App.
     let app = App::builder()
-        .clock(|_| Clock::new_tokio())
         .memory(|_| OpaqueMemory::new(GlobalPool::new()))
         // The sink prints the request events and the connection events.
         .sink(|_| utils::print_sink())
         .client(|x| {
-            HttpClient::builder_tokio(x)
+            // The Arty task context supplies the clock, the scheduler, and the I/O service.
+            let deps = ArtyDeps::from_context(&cx, x.memory().clone(), x.sink().clone());
+            HttpClient::builder_arty(deps)
                 .tls_options(TlsOptions::builder_rustls().server_certificate_verifier(custom_verifier).build())
                 .build()
         })

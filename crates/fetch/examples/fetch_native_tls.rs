@@ -3,20 +3,19 @@
 
 //! Enables native TLS for the HTTP client.
 
+use arty::task::Context;
+use bytesbuf::mem::GlobalPool;
 use fetch::HttpClient;
+use fetch::arty::ArtyDeps;
 use fetch::tls::TlsOptions;
 use observed::Sink;
 
-#[tokio::main]
-async fn main() -> Result<(), ohno::AppError> {
+#[arty::main]
+async fn main(cx: Context) -> Result<(), ohno::AppError> {
     // An application passes its own sink. `Sink::noop()` drops every event.
-    let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::new(
-        &tick::Clock::new_tokio(),
-        bytesbuf::mem::GlobalPool::new(),
-        Sink::noop(),
-    ))
-    .tls_options(TlsOptions::new_native_tls())
-    .build();
+    let client = HttpClient::builder_arty(ArtyDeps::from_context(&cx, GlobalPool::new(), Sink::noop()))
+        .tls_options(TlsOptions::new_native_tls())
+        .build();
 
     let response = client.get("https://example.com").fetch().await?;
 

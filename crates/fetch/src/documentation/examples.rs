@@ -8,12 +8,16 @@
 //! folder. Each example is a standalone binary. Use `--all-features` to make every example
 //! available.
 //!
+//! The examples use the bundled Arty integration. [`fetch_tokio`] shows the Tokio integration.
+//!
 //! For example:
 //!
 //! ```sh
-//! cargo run -p fetch --all-features --example fetch_tokio
 //! cargo run -p fetch --features arty,rustls --example fetch_arty
+//! cargo run -p fetch --all-features --example fetch_tokio
 //! ```
+//!
+//! [`fetch_tokio`]: https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_tokio.rs
 //!
 //! # Getting started
 //!

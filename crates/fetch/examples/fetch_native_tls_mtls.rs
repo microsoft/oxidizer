@@ -10,7 +10,7 @@
 //! # Usage
 //!
 //! ```sh
-//! cargo run -p fetch --example fetch_native_tls_mtls --features fetch/native-tls,fetch/tokio -- --cert client.pem --key client-key.pem --url https://example.com/api
+//! cargo run -p fetch --example fetch_native_tls_mtls --features fetch/native-tls,fetch/arty -- --cert client.pem --key client-key.pem --url https://example.com/api
 //! ```
 //!
 //! For testing, generate a self-signed certificate and `PKCS#8` key:
@@ -21,9 +21,11 @@
 use std::process;
 
 use argh::FromArgs;
+use arty::task::Context;
+use bytesbuf::mem::GlobalPool;
 use fetch::HttpClient;
+use fetch::arty::ArtyDeps;
 use fetch::tls::{ClientIdentity, TlsOptions};
-use fetch::tokio::TokioDeps;
 use serde_json::Value;
 use tracing::info;
 
@@ -46,8 +48,8 @@ struct Args {
     url: String,
 }
 
-#[tokio::main]
-async fn main() -> Result<(), ohno::AppError> {
+#[arty::main]
+async fn main(cx: Context) -> Result<(), ohno::AppError> {
     utils::init_tracing();
 
     // The CI example runner supplies no arguments. Exit before argh reports missing arguments.
@@ -77,13 +79,9 @@ async fn main() -> Result<(), ohno::AppError> {
 
     // Build a native TLS client with the client identity.
     // The sink prints the request events and the connection events.
-    let client = HttpClient::builder_tokio(TokioDeps::new(
-        &tick::Clock::new_tokio(),
-        bytesbuf::mem::GlobalPool::new(),
-        utils::print_sink(),
-    ))
-    .tls_options(TlsOptions::builder().client_identity(identity).build())
-    .build();
+    let client = HttpClient::builder_arty(ArtyDeps::from_context(&cx, GlobalPool::new(), utils::print_sink()))
+        .tls_options(TlsOptions::builder().client_identity(identity).build())
+        .build();
 
     info!("Sending a GET request to {}", args.url);
 

@@ -20,7 +20,7 @@ use ohno::ErrorExt;
 const FAILING_HOST: &str = "https://failing.example.com";
 const HEALTHY_HOST: &str = "https://healthy.example.com";
 
-#[tokio::main]
+#[arty::main]
 async fn main() -> Result<(), ohno::AppError> {
     // Return 500 for the failing host and 200 for other hosts.
     let fake_handler = FakeHandler::from_fn(|req| {

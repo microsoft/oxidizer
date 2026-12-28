@@ -14,7 +14,7 @@ use http::StatusCode;
 #[path = "util/utils.rs"]
 mod utils;
 
-#[tokio::main]
+#[arty::main]
 async fn main() -> Result<(), ohno::AppError> {
     let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
         .minimal_pipeline()
