@@ -660,7 +660,7 @@ mod tests {
             let (driver_host, _driver_waker) = RuntimeDriverHost::new(&io_runtime, dispatcher, &thread, Waker::noop().clone());
             LocalWorker::install(
                 monitoring_worker(),
-                context,
+                context.clone(),
                 executor.tasks(),
                 executor.shutdown(),
                 driver_host,
@@ -690,6 +690,16 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+            let worker = context.scheduler().worker();
+            drop(
+                LocalWorker::try_spawn(
+                    worker,
+                    |_| std::future::ready(()),
+                    TaskIdentity::from_location(std::panic::Location::caller()),
+                )
+                .ok()
+                .unwrap(),
+            );
 
             LocalWorker::clear_scheduler();
             (
@@ -701,7 +711,7 @@ mod tests {
         .unwrap();
 
         assert!(relocation_saw_no_observers);
-        assert_eq!(callbacks, 1);
+        assert_eq!(callbacks, 2);
     }
 
     #[test]
