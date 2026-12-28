@@ -56,10 +56,20 @@ compiler versions and sometimes across machines.
 
 ## Errors
 
-Assert the error properties guaranteed by the contract. Use `.unwrap_err()` or `.expect_err()` and assert the typed cause and its fields when the contract guarantees them. When the contract guarantees only failure, asserting failure is sufficient. Test exact error wording only when the wording itself is contractual.
+Treat the top-level error object as the primary contractual surface. Assert the error
+properties guaranteed by the contract. Use `.unwrap_err()` or `.expect_err()` and assert
+the typed cause and its fields when the contract guarantees them. When the contract
+guarantees only failure, asserting failure is sufficient. Test exact error wording only
+when the wording itself is contractual.
 
-Do not inspect the error source chain to look for specific underlying errors - the error chain
-is never a contractually guaranteed element. Only the top-level error object is contractual.
+The exact error chain structure and its intermediate layers are normally not contractual.
+Verify that the API preserves important source errors and root causes so refactoring does
+not silently discard them, even when the API does not guarantee their specific types or
+messages. For example, verify that a shutdown error preserves an underlying panic or I/O
+driver error, or that a wrapper retains its source error. Some APIs explicitly promise to
+preserve the root cause; when an assertion inspects non-contractual chain details instead,
+it is an intentional implementation-detail dependency and must be justified with an inline
+comment in the test.
 
 ## Static content in static data sets is not a test
 
