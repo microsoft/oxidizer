@@ -33,7 +33,9 @@ impl FieldSink for TestMap {
     }
 
     fn append_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
-        self.0.entry(name.clone()).or_default().extend(values);
+        if !values.is_empty() {
+            self.0.entry(name.clone()).or_default().extend(values);
+        }
         Ok(())
     }
 

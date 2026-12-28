@@ -13,16 +13,16 @@ use std::sync::OnceLock;
 
 use criterion::{BatchSize, Criterion};
 use http::{HeaderMap, HeaderValue};
+use http_headers::DecodeMode;
 use http_headers::headers::{
     Authorization, AuthorizationOwned, Basic, BasicCredentials, CacheControl, ContentSecurityPolicy, Location, ReferrerPolicy, SetCookie,
     StrictTransportSecurity,
 };
-use http_headers::{DecodeMode, Field};
 
 fn map(name: &'static str, values: &[&'static str]) -> HeaderMap {
-    let mut map = HeaderMap::with_capacity(1);
+    let mut map = HeaderMap::with_capacity(values.len());
     for value in values {
-        map.append(name, HeaderValue::from_static(value));
+        map.append(name, HeaderValue::from_bytes(value.as_bytes()).unwrap());
     }
     map
 }
@@ -105,8 +105,17 @@ fn authorization_map() -> &'static HeaderMap {
     MAP.get_or_init(|| map("authorization", &["Basic YmVuY2htYXJrLXVzZXI6YmVuY2htYXJrLXBhc3N3b3Jk"]))
 }
 
-fn basic_and_credentials() -> (AuthorizationOwned<Basic>, BasicCredentials) {
+fn basic_and_cold_credentials() -> (AuthorizationOwned<Basic>, BasicCredentials) {
     (basic(), BasicCredentials::new())
+}
+
+fn basic_and_prefilled_credentials() -> (AuthorizationOwned<Basic>, BasicCredentials) {
+    let value = basic();
+    let mut credentials = BasicCredentials::new();
+    // Intentionally leave the buffer populated so the measured extraction exercises
+    // both retained-capacity reuse and wiping the previous credentials before decoding.
+    value.extract(&mut credentials).unwrap();
+    (value, credentials)
 }
 
 fn drop_it<T>(value: T) {
@@ -124,7 +133,7 @@ fn referrer_preferred_8(map: &'static HeaderMap) -> usize {
     let value = ReferrerPolicy::view(black_box(map)).unwrap().unwrap();
     let mut result = 0;
     for _ in 0..8 {
-        result ^= value.preferred().unwrap() as usize;
+        result += black_box(black_box(&value).preferred().unwrap() as usize);
     }
     black_box(result)
 }
@@ -140,7 +149,7 @@ fn cache_max_age_8(map: &'static HeaderMap) -> u64 {
     let value = CacheControl::view(black_box(map)).unwrap().unwrap();
     let mut result = 0;
     for _ in 0..8 {
-        result ^= value.max_age().unwrap().as_secs();
+        result += black_box(black_box(&value).max_age().unwrap().as_secs());
     }
     black_box(result)
 }
@@ -161,7 +170,7 @@ fn hsts_directives(map: &'static HeaderMap) -> usize {
 fn auth_access_8(value: AuthorizationOwned<Basic>) -> (usize, AuthorizationOwned<Basic>) {
     let mut result = 0;
     for _ in 0..8 {
-        result ^= value.encoded_credentials().unwrap().len();
+        result += black_box(black_box(&value).encoded_credentials().unwrap().len());
     }
     (black_box(result), value)
 }
@@ -173,16 +182,28 @@ fn auth_decode(map: &'static HeaderMap) -> usize {
 }
 
 #[metabench::benchmark(
-    AUTH_EXTRACT_WARM,
+    AUTH_EXTRACT_COLD,
     "policy",
-    "auth_extract_warm",
-    gungraun_setup = basic_and_credentials,
+    "auth_extract_cold",
+    gungraun_setup = basic_and_cold_credentials,
     gungraun_teardown = drop_it,
 )]
-fn auth_extract_warm(state: (AuthorizationOwned<Basic>, BasicCredentials)) -> (usize, (AuthorizationOwned<Basic>, BasicCredentials)) {
+fn auth_extract_cold(state: (AuthorizationOwned<Basic>, BasicCredentials)) -> (usize, (AuthorizationOwned<Basic>, BasicCredentials)) {
     let (value, mut credentials) = state;
-    value.extract(&mut credentials).unwrap();
-    let result = value.extract(&mut credentials).unwrap().username().len();
+    let result = black_box(&value).extract(&mut credentials).unwrap().username().len();
+    (black_box(result), (value, credentials))
+}
+
+#[metabench::benchmark(
+    AUTH_EXTRACT_PREFILLED,
+    "policy",
+    "auth_extract_prefilled",
+    gungraun_setup = basic_and_prefilled_credentials,
+    gungraun_teardown = drop_it,
+)]
+fn auth_extract_prefilled(state: (AuthorizationOwned<Basic>, BasicCredentials)) -> (usize, (AuthorizationOwned<Basic>, BasicCredentials)) {
+    let (value, mut credentials) = state;
+    let result = black_box(&value).extract(&mut credentials).unwrap().username().len();
     (black_box(result), (value, credentials))
 }
 
@@ -229,7 +250,8 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     with_setup!(HSTS_DIRECTIVES, hsts_map, hsts_directives);
     with_setup!(AUTH_ACCESS_8, basic, auth_access_8);
     with_setup!(AUTH_DECODE, authorization_map, auth_decode);
-    with_setup!(AUTH_EXTRACT_WARM, basic_and_credentials, auth_extract_warm);
+    with_setup!(AUTH_EXTRACT_COLD, basic_and_cold_credentials, auth_extract_cold);
+    with_setup!(AUTH_EXTRACT_PREFILLED, basic_and_prefilled_credentials, auth_extract_prefilled);
     group.bench_function(CSP_FROM_BYTES.benchmark_name(), |b| b.iter(csp_from_bytes));
     with_setup!(CSP_OWNED_16, repeated_csp_map, csp_owned_16);
     with_setup!(SET_COOKIE_OWNED_16, repeated_cookie_map, set_cookie_owned_16);
@@ -248,7 +270,8 @@ metabench::main!(
         HSTS_DIRECTIVES,
         AUTH_ACCESS_8,
         AUTH_DECODE,
-        AUTH_EXTRACT_WARM,
+        AUTH_EXTRACT_COLD,
+        AUTH_EXTRACT_PREFILLED,
         CSP_FROM_BYTES,
         CSP_OWNED_16,
         SET_COOKIE_OWNED_16,

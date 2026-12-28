@@ -154,4 +154,22 @@ mod tests {
         assert!(is_simple_uri_path(b"/docs/index.html?x=1#top"));
         assert!(!is_simple_uri_path(b"/docs#one#two"));
     }
+
+    #[test]
+    fn host_bitmap_matches_independent_rfc3986_reg_name_subset() {
+        // RFC 3986 section 2.2 / 2.3: unreserved / sub-delims (excluding '%' escapes).
+        for byte in 0_u8..=255 {
+            let expected = byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'-' | b'.' | b'_' | b'~' | b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'='
+                );
+            assert_eq!(is_host_byte(byte), expected, "byte {byte:#04x}");
+        }
+        assert_eq!(simple_authority_end(b"https://example.com#frag"), Some(19));
+        assert_eq!(simple_authority_end(b"https://example.com:8443#frag"), Some(24));
+        assert_eq!(simple_authority_end(b"https://example.com?q=1"), Some(19));
+        assert_eq!(simple_authority_end(b"https://example.com/path"), Some(19));
+        assert_eq!(simple_authority_end(b"https://example.com"), Some(19));
+    }
 }

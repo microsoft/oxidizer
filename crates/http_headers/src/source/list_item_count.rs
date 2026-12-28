@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use http_headers_simd::find_either;
+
 use super::MAX_CUSTOM_LIST_ITEMS;
 use crate::{DecodeError, DecodeErrorKind, FieldName};
 
@@ -14,29 +16,44 @@ pub(crate) fn update_list_item_count(
 ) -> Result<(), DecodeError> {
     let limit = || DecodeError::new(name, DecodeErrorKind::SourceLimitExceeded);
     let mut start = 0_usize;
+    let mut position = 0_usize;
     let mut quoted = false;
-    let mut escaped = false;
-    for (position, byte) in bytes.iter().copied().enumerate() {
-        // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "When backslash escapes are disabled, the escaped state is never consumed because its only reader is separately gated by backslash_escapes")]
-        let allow_quoted_escape = backslash_escapes && quoted;
-        if
-        // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "escaped is set only when backslash_escapes is true, so escaped already implies the removed flag")]
-        backslash_escapes && escaped {
-            // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "false is exactly bool::default(); the assignment still executes")]
-            escaped = false;
-        } else if allow_quoted_escape && byte == b'\\' {
-            escaped = true;
-        } else if byte == b'"' {
-            quoted = !quoted;
-        } else if !quoted && byte == delimiter {
-            let item = crate::validate::trim_ows(&bytes[start..position]);
-            if !skip_empty || !item.is_empty() {
-                *item_count = item_count.checked_add(1).ok_or_else(limit)?;
-                if *item_count > MAX_CUSTOM_LIST_ITEMS {
-                    return Err(limit());
+    while position < bytes.len() {
+        if !quoted {
+            let Some(skip) = find_either(&bytes[position..], delimiter, b'"') else {
+                break;
+            };
+            position += skip;
+            if bytes[position] == b'"' {
+                quoted = true;
+            } else {
+                let item = crate::validate::trim_ows(&bytes[start..position]);
+                if !skip_empty || !item.is_empty() {
+                    *item_count = item_count.checked_add(1).ok_or_else(limit)?;
+                    if *item_count > MAX_CUSTOM_LIST_ITEMS {
+                        return Err(limit());
+                    }
                 }
+                start = position + 1;
             }
-            start = position + 1;
+            position += 1;
+        } else if backslash_escapes {
+            let Some(skip) = find_either(&bytes[position..], b'"', b'\\') else {
+                break;
+            };
+            position += skip;
+            if bytes[position] == b'\\' {
+                position = position.saturating_add(2);
+            } else {
+                quoted = false;
+                position += 1;
+            }
+        } else {
+            let Some(skip) = find_either(&bytes[position..], b'"', b'"') else {
+                break;
+            };
+            position += skip + 1;
+            quoted = false;
         }
     }
     let item = crate::validate::trim_ows(&bytes[start..]);
