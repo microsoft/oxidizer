@@ -301,7 +301,7 @@ mod descriptor {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "proto compilation requires temporary filesystem access unavailable under Miri; native and cargo careful retain descriptor decoding"
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain descriptor decoding"
     )]
     fn from_fds_decodes_annotated_services() {
         let descriptor = descriptor_set(PROTO);
