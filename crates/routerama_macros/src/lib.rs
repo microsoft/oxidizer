@@ -62,7 +62,7 @@ use proc_macro::TokenStream;
 ///
 /// # Example
 ///
-/// See the [`routerama` query parsing example](https://docs.rs/routerama/latest/routerama/query/).
+/// See the [`FromQuery` trait](https://docs.rs/routerama/latest/routerama/query/trait.FromQuery.html).
 ///
 /// [`Default::default`]: core::default::Default::default
 /// [`Option`]: core::option::Option
@@ -117,7 +117,7 @@ pub fn derive_from_query(input: TokenStream) -> TokenStream {
 ///
 /// # Example
 ///
-/// See the [`routerama` query encoding example](https://docs.rs/routerama/latest/routerama/query/).
+/// See the [`ToQuery` trait](https://docs.rs/routerama/latest/routerama/query/trait.ToQuery.html).
 ///
 /// [`Option::None`]: core::option::Option::None
 /// [`Vec`]: std::vec::Vec

@@ -214,15 +214,15 @@ pub mod core {
 ///
 /// ```test_harness
 /// # #[cfg(all(feature = "macros", feature = "rt", feature = "test-util"))]
-/// #[arty::test]
-/// async fn delay(cx: arty::task::Context, control: arty::time::ClockControl) {
-///     use std::time::Duration;
+/// # #[arty::test]
+/// # async fn delay(cx: arty::task::Context, control: arty::time::ClockControl) {
+/// use std::time::Duration;
 ///
-///     let control = control.auto_advance_timers(true);
-///     cx.clock().delay(Duration::from_millis(1)).await;
-///     assert_eq!(cx.clock().system_time(), std::time::UNIX_EPOCH + Duration::from_millis(1));
-/// #   let _ = control;
-/// }
+/// # let control = control.auto_advance_timers(true);
+/// cx.clock().delay(Duration::from_millis(1)).await;
+/// # assert_eq!(cx.clock().system_time(), std::time::UNIX_EPOCH + Duration::from_millis(1));
+/// # let _ = control;
+/// # }
 /// ```
 ///
 /// # Simulated time

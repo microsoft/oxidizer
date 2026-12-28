@@ -246,8 +246,46 @@
 #[doc(hidden)]
 pub mod exports;
 
-// Re-export proc macros from fundle_macros
-pub use fundle_macros::{bundle, deps, newtype};
+/// Define a bundle with a type-safe dependency-injection builder.
+///
+/// ```
+/// #[derive(Clone)]
+/// pub struct Value(u8);
+///
+/// #[fundle::bundle]
+/// pub struct Services {
+///     value: Value,
+/// }
+///
+/// # fn main() {
+/// let services = Services::builder().value(|_| Value(7)).build();
+/// let value: &Value = services.as_ref();
+/// assert_eq!(value.0, 7);
+/// # }
+/// ```
+pub use fundle_macros::bundle;
+/// Define a dependency object built from a source that provides each dependency.
+///
+/// ```
+/// #[fundle::deps]
+/// struct Dependencies {
+///     value: String,
+/// }
+///
+/// let dependencies = Dependencies::from(Box::new(String::from("ready")));
+/// assert_eq!(dependencies.value, "ready");
+/// ```
+pub use fundle_macros::deps;
+/// Wrap one dependency value in a distinct newtype.
+///
+/// ```
+/// #[fundle::newtype]
+/// struct Name(String);
+///
+/// let name = Name::from(Box::new(String::from("fundle")));
+/// assert_eq!(&*name, "fundle");
+/// ```
+pub use fundle_macros::newtype;
 
 // Internal helpers. These are used for type state pattern used by the `bundle` macro.
 // Specifically, if you do
