@@ -131,7 +131,7 @@ impl Scaling {
         let since = self.queued_since_ms.load(Ordering::Relaxed);
         // The length includes the task that the caller has just queued, unless a worker took it.
         if self.group.queue_len() < 2 {
-            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Storing zero over zero changes nothing; the check only avoids writing the cache line.")]
+            // #[gamma::skip(cond.always_true, tag = "unobservable", reason = "The check only avoids writing the cache line. An unconditional store can also clear an interval that another submitter started after the load, which a test cannot order and which delays growth by about one interval.")]
             if since != 0 {
                 self.queued_since_ms.store(0, Ordering::Relaxed);
             }
@@ -164,8 +164,10 @@ impl Scaling {
         }
         let worker = self.group.add_worker();
         let thread = spawn_thread(&self.name.blocking_worker(threads.len()), self.stack_size, move || {
+            // On Linux, a new thread copies the affinity of the thread that starts it, which is often
+            // a pinned async worker. The blocking thread can run on every processor instead.
             #[cfg(all(target_os = "linux", not(miri)))]
-            reset_affinity();
+            SystemHardware::current().all_processors().pin_current_thread_to();
             BlockingTask::enter_blocking_thread();
             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without worker.run(), the blocking thread exits immediately and blocking tasks never run, so tests hang.")]
             worker.run();
@@ -184,17 +186,6 @@ impl Drop for Scaling {
             _ = thread.join();
         }
     }
-}
-
-/// Lets a new blocking thread run on every processor that the process can use.
-///
-/// On Linux, a new thread copies the affinity mask of the thread that creates it. Blocking pools
-/// often grow on a pinned async worker, so without this reset every new blocking thread would
-/// share that worker's processor.
-#[cfg(all(target_os = "linux", not(miri)))]
-#[cold]
-fn reset_affinity() {
-    many_cpus::SystemHardware::current().all_processors().pin_current_thread_to();
 }
 
 #[cfg(test)]

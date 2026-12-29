@@ -128,7 +128,7 @@ where
 /// [`Runtime`](crate::runtime::Runtime), the drop stops the runtime as a running function does.
 pub struct BlockingTask {
     /// The function, monitoring handle, and result channel. Dropping without `run` cancels it.
-    body: Option<PoolBox<dyn BlockingBody>>,
+    body: PoolBox<dyn BlockingBody>,
     /// The async worker whose scheduler submitted the task.
     worker: Option<Thread>,
 }
@@ -145,7 +145,7 @@ impl BlockingTask {
         let mut body = BLOCKING_BODIES.try_with(allocate).unwrap_or_else(|_| allocate(&MultiPool::new()));
         body.pending = job.pending.take();
         Self {
-            body: Some(PoolBox::unsize(body, coerce!(dyn BlockingBody))),
+            body: PoolBox::unsize(body, coerce!(dyn BlockingBody)),
             worker: worker.cloned(),
         }
     }
@@ -165,8 +165,7 @@ impl BlockingTask {
     /// Arty catches panics from the function and sends the outcome to its `JoinHandle`. If runtime
     /// shutdown started, this method drops the function without running it.
     pub fn run(mut self) {
-        let Some(mut body) = self.body.take() else { return };
-        as_blocking_task(|| body.run());
+        as_blocking_task(|| self.body.run());
     }
 
     /// Marks the calling dedicated blocking OS thread for its entire lifetime, including
@@ -182,11 +181,9 @@ impl BlockingTask {
     }
 }
 
+#[expect(clippy::empty_drop, reason = "Keeps the public Drop impl. Dropping `body` cancels a function that did not run.")]
 impl Drop for BlockingTask {
-    // #[gamma::skip(fn_value.unit, tag = "equivalent", reason = "This Drop impl preserves the public trait contract; Rust still drops self.body immediately afterward.")]
-    fn drop(&mut self) {
-        drop(self.body.take());
-    }
+    fn drop(&mut self) {}
 }
 
 /// Runs `f` on the calling thread as if a blocking task ran there.
