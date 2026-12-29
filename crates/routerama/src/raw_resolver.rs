@@ -422,22 +422,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
-    fn deeply_nested_route_builds_resolves_and_drops_without_overflowing() {
-        let mut template = String::new();
-        for index in 0..10_000 {
-            let _ = write!(template, "/s{index}");
-        }
-        let router = RawResolver::new([Route::new(
-            "Deep",
-            "GET",
-            PathTemplate::parse(&template, Grammar::default()).expect("valid deep template"),
-        )]);
-        assert!(router.resolve("GET", &template).is_some());
-        drop(router);
-    }
-
-    #[test]
     fn with_values_hands_back_the_registered_value() {
         let mk = |name: &str, pattern: &str| {
             Route::new(

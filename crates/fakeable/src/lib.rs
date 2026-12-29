@@ -32,7 +32,7 @@ use proc_macro::TokenStream;
 /// This is particularly useful for dependency injection, testing, and creating mockable
 /// services.
 ///
-/// ```rust
+/// ```rust,test_harness
 /// // Define the struct with fake implementation
 /// #[fakeable::fakeable(fake_impl = fakes::FakeUserService)]
 /// #[derive(Clone)]
@@ -73,23 +73,27 @@ use proc_macro::TokenStream;
 ///         }
 ///     }
 /// }
+///
+/// #[test]
+/// fn constructs_fake_service() {
+///     let service = UserService::fake(fakes::FakeUserService);
+///     assert_eq!(service.get_user(1), Some("Fake User".to_string()));
+/// }
 /// ```
 ///
-/// Fake constructors are enabled by a feature of the consuming crate, not a
-/// feature inherited from `fakeable`. A consumer using the default name
-/// declares and enables `test-util` for the test build:
+/// In-crate unit tests have `cfg(test)` enabled automatically, while external
+/// consumers enable the fake constructor through the consuming crate's feature.
+/// Fake constructors are enabled by a feature of the consuming crate, not a feature
+/// inherited from `fakeable`. A consumer using the default name declares and
+/// enables `test-util` for the test build:
 ///
 /// ```toml
 /// [features]
 /// test-util = []
 /// ```
 ///
-/// With that consumer feature enabled, tests can construct the configured fake:
-///
-/// ```rust,ignore
-/// let service = UserService::fake(fakes::FakeUserService);
-/// assert_eq!(service.get_user(1), Some("Fake User".to_string()));
-/// ```
+/// With that consumer feature enabled, tests can construct the configured fake
+/// and invoke its methods.
 ///
 /// # Configuration Options
 ///

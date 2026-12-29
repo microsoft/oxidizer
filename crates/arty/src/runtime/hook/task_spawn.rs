@@ -262,7 +262,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[cfg(not(miri))]
-    use alloc_tracker::{Allocator, Session};
+    use alloc_tracker::Allocator;
+    use alloc_tracker::Session;
     use static_assertions::{assert_impl_all, assert_not_impl_any};
     use thread_aware::ThreadBuilder;
 
@@ -276,7 +277,6 @@ mod tests {
     #[global_allocator]
     static ALLOCATOR: Allocator<System> = Allocator::system();
 
-    #[cfg(not(miri))]
     const MEASURED_OPERATIONS: usize = 1_000;
 
     struct OneBytePoll(u8);
@@ -348,19 +348,28 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(miri))]
+    #[cfg_attr(
+        miri,
+        ignore = "native global allocation counting is not supported by Miri; native and cargo careful measure observer allocations"
+    )]
     fn one_observer_uses_one_allocation() {
         assert_eq!(observer_allocations(1), MEASURED_OPERATIONS as u64);
     }
 
     #[test]
-    #[cfg(not(miri))]
+    #[cfg_attr(
+        miri,
+        ignore = "native global allocation counting is not supported by Miri; native and cargo careful measure observer allocations"
+    )]
     fn two_observers_use_two_allocations() {
         assert_eq!(observer_allocations(2), (MEASURED_OPERATIONS * 2) as u64);
     }
 
     #[test]
-    #[cfg(not(miri))]
+    #[cfg_attr(
+        miri,
+        ignore = "native global allocation counting is not supported by Miri; native and cargo careful measure observer allocations"
+    )]
     fn third_observer_allocates_collection_buffer() {
         assert_eq!(observer_allocations(3), (MEASURED_OPERATIONS * 4) as u64);
     }
@@ -465,7 +474,6 @@ mod tests {
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(action)).is_err());
     }
 
-    #[cfg(not(miri))]
     fn observer_allocations(observer_count: usize) -> u64 {
         let worker = ThreadBuilder::default().build(std::thread::current().id());
         let session = Session::new().no_stdout().no_file();

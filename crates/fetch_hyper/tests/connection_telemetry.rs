@@ -108,7 +108,7 @@ fn transport(control: &ClockControl, sink: Sink) -> HyperTransport {
         options,
         sink,
     )
-    .client_attributes("tokio", "hyper", "books")
+    .client_attributes("tokio", "hyper", "test-io", "books")
     .build(native_tls::TlsConnector::new().unwrap().into())
 }
 
@@ -121,6 +121,7 @@ fn start() -> ExpectedEvent {
         .body("connecting to a remote endpoint")
         .dimension("fetch.runtime", "tokio")
         .dimension("fetch.transport", "hyper")
+        .dimension("fetch.io", "test-io")
         .dimension("http.client.name", "books")
         .dimension("server.address", "example.com")
         .dimension("server.port", 80_u16)
@@ -134,6 +135,7 @@ fn abandoned(setup_duration_secs: f64) -> ExpectedEvent {
         .dimension("error.type", "abandoned")
         .dimension("fetch.runtime", "tokio")
         .dimension("fetch.transport", "hyper")
+        .dimension("fetch.io", "test-io")
         .dimension("http.client.connection.setup.duration", setup_duration_secs)
         .dimension("http.client.name", "books")
         .dimension("server.address", "example.com")

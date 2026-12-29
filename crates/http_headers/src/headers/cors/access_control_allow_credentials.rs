@@ -43,8 +43,9 @@ pub struct AccessControlAllowCredentials {
 /// Owned value for the `Access-Control-Allow-Credentials` header.
 ///
 /// The grammar admits a single field value, so the type carries no storage and
-/// always encodes the canonical `true`; whitespace framing a decoded value is
-/// not preserved.
+/// always encodes the canonical `true`; whitespace framing and any caller
+/// sensitivity marker on a decoded value are not preserved across forwarding
+/// or Serde serialization.
 ///
 /// # Specification
 ///
@@ -194,6 +195,13 @@ impl<'a> AccessControlAllowCredentialsView<'a> {
     )]
     pub fn as_field_value(self) -> FieldValueRef<'a> {
         ALLOW_CREDENTIALS_VALUE.as_field_value_ref()
+    }
+}
+
+impl AsRef<str> for AccessControlAllowCredentialsView<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        ALLOW_CREDENTIALS_TRUE
     }
 }
 

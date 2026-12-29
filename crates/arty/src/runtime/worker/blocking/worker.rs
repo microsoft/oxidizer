@@ -20,7 +20,7 @@ use crate::runtime::thread::{BlockingTask, SharedPool};
 use crate::runtime::worker::blocking::queue::{Queue, QueuedJob};
 use crate::runtime::worker::blocking::{LocalWorker, PoolIdentity};
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{BlockingJob, SpawnOptions, prepare_blocking};
+use crate::task::preparation::{BlockingJob, prepare_blocking, task_properties};
 
 const ERR_POISONED_LOCK: &str = "poisoned lock - cannot continue execution because security and privacy guarantees can no longer be upheld";
 
@@ -272,7 +272,7 @@ impl Worker {
         // Both pools share one `prepare_blocking` call, so that the compiler inlines it here.
         let mut monitoring = self.monitoring.blocking_task(identity);
         if let Some(task) = &mut monitoring {
-            task.spawned(|| SpawnOptions::context(size_of::<F>(), crate::runtime::worker::asynchronous::LocalWorker::current_task()));
+            task.spawned(|| task_properties(size_of::<F>(), crate::runtime::worker::asynchronous::LocalWorker::current_task()));
         }
         let (task, join_handle) = prepare_blocking(&self.remote_results, body, monitoring);
         if matches!(runtime_shutdown.state(), ShutdownState::Started) {
@@ -453,11 +453,11 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::thread;
 
+    use ::testing::{execute_or_abandon, recv_with_watchdog};
     use arty_executor::ShutdownCause;
     use events_once::Event;
     use performables::arc::Arc;
     use performables::sync::mutex::Mutex;
-    use testing_aids::{TEST_TIMEOUT, execute_or_abandon};
 
     use super::{JoinableThreadPool, LocalWorker, Pool, Worker};
     use crate::runtime::ThreadPool;
@@ -778,7 +778,6 @@ mod tests {
         assert!(!is_overloaded(&pool));
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn runtime_releases_pool_even_when_a_scheduler_is_retained() {
         execute_or_abandon(|| {
@@ -856,7 +855,7 @@ mod tests {
                 .unwrap();
         }));
 
-        assert_eq!(received.recv_timeout(TEST_TIMEOUT).unwrap(), (true, false));
+        assert_eq!(recv_with_watchdog(&received).unwrap(), (true, false));
         drop(pool);
     }
 
@@ -869,7 +868,7 @@ mod tests {
             started.send(()).unwrap();
             released.recv().unwrap();
         }));
-        ready.recv_timeout(TEST_TIMEOUT).unwrap();
+        recv_with_watchdog(&ready).unwrap();
 
         assert_eq!(pool.active_count(), 1);
         release.send(()).unwrap();
@@ -911,11 +910,11 @@ mod tests {
         std::collections::BTreeSet<seismograph::recorder::thread::ThreadId>,
         std::collections::BTreeSet<seismograph::recorder::thread::ThreadId>,
     ) {
-        let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
-        let decoded = seismograph::snapshot::decode(bytes.as_bytes()).unwrap();
         let mut started = std::collections::BTreeSet::new();
         let mut stopped = std::collections::BTreeSet::new();
-        for event in decoded.events.events {
+        let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
+        let events = seismograph::snapshot::decode(bytes.as_bytes()).unwrap().events.events;
+        for event in events {
             if event.runtime().is_none_or(|payload| payload.runtime_id != runtime_id) {
                 continue;
             }
@@ -998,7 +997,7 @@ mod tests {
             let id = LocalWorker::with_monitoring(|rt| rt.map(seismograph_runtime::Runtime::id));
             installed_tx.send(id).unwrap();
         }));
-        assert_eq!(installed_rx.recv_timeout(TEST_TIMEOUT).unwrap(), Some(runtime.id()));
+        assert_eq!(recv_with_watchdog(&installed_rx).unwrap(), Some(runtime.id()));
         pool.join();
 
         let (started, stopped) = worker_lifecycle_threads(runtime.id());
@@ -1009,12 +1008,13 @@ mod tests {
 
     #[test]
     fn joinable_pool_contains_job_panics() {
-        let pool = joinable_pool(1);
+        let mut pool = joinable_pool(1);
         assert!(pool.execute(|| panic!("direct pool job panic")));
         let (completed, received) = channel();
         assert!(pool.execute(move || completed.send(()).unwrap()));
 
-        received.recv_timeout(TEST_TIMEOUT).unwrap();
+        recv_with_watchdog(&received).unwrap();
+        pool.shutdown_and_join();
         drop(pool);
     }
 

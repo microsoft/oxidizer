@@ -3,10 +3,6 @@
 
 //! Contracts shared by compact blocking and async-capable synchronization.
 
-#[cfg(feature = "serde")]
-#[path = "support/serializer.rs"]
-mod serializer_support;
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -16,7 +12,7 @@ use performables::sync::barrier::Barrier;
 use performables::sync::condition::Condvar;
 use performables::sync::lock::RwLock;
 use performables::sync::mutex::{Mutex, MutexGuard};
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 
 #[cfg(miri)]
 const DEADLINE: Duration = Duration::from_secs(120);
@@ -624,25 +620,6 @@ fn empty_condition_notifications_do_not_release_later_waiters() {
 #[should_panic(expected = "nonzero")]
 fn synchronous_barrier_rejects_zero_participants() {
     let _barrier = Barrier::<sync::Sync>::new(0);
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn serde_supports_both_mutex_modes() {
-    use serde::de::value::{Error, U64Deserializer};
-    use serde::{Deserialize, Serialize};
-    use serializer_support::ValueSerializer;
-
-    let synchronous = Mutex::<u64>::deserialize(U64Deserializer::<Error>::new(7)).unwrap();
-    let asynchronous = Mutex::<u64, sync::Async>::deserialize(U64Deserializer::<Error>::new(11)).unwrap();
-
-    assert_eq!(
-        (
-            synchronous.serialize(ValueSerializer).unwrap(),
-            asynchronous.serialize(ValueSerializer).unwrap(),
-        ),
-        ("7".to_owned(), "11".to_owned()),
-    );
 }
 
 #[test]

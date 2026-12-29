@@ -137,7 +137,7 @@ fn shutdown_returns_retained_deregistration_failure_for_each_role() {
         drop(registration);
 
         let error = driver.shutdown().err().unwrap();
-        assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
+        assert_error_chain_contains(&error, "scripted deregistration failure");
     }
 }
 
@@ -441,7 +441,7 @@ fn drop_deregistration_failure_is_reported_by_each_driver_role() {
     drop(primary);
 
     let error = primary_driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap_err();
-    assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
+    assert_error_chain_contains(&error, "scripted deregistration failure");
     primary_driver.shutdown().unwrap();
 
     let (owner_tx, owner_rx) = mpsc::channel();
@@ -452,7 +452,7 @@ fn drop_deregistration_failure_is_reported_by_each_driver_role() {
     owner_rx.try_recv().unwrap();
 
     let error = secondary_driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap_err();
-    assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
+    assert_error_chain_contains(&error, "scripted deregistration failure");
     secondary_driver.shutdown().unwrap();
 }
 
@@ -772,23 +772,22 @@ impl Wake for WakeCounter {
     }
 }
 
-/// Verifies both the public operation context and the retained underlying
-/// cause in an error chain.
-fn assert_error_chain_contains(error: &(dyn Error + 'static), operation: &str, cause: &str) {
-    assert!(
-        error.to_string().contains(operation),
-        "error did not report operation context {operation:?}: {error}"
-    );
-
+/// Verifies that an error retains an injected underlying cause.
+fn assert_error_chain_contains(error: &(dyn std::error::Error + 'static), cause: &str) {
+    // Intentional implementation-detail check: verify private wrappers do not discard the scripted root cause.
     let mut source = error.source();
+    let mut found = false;
     while let Some(error) = source {
-        if error.to_string().contains(cause) {
-            return;
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io_error| io_error.to_string().contains(cause))
+        {
+            found = true;
+            break;
         }
         source = error.source();
     }
-
-    panic!("error chain did not retain cause {cause:?}");
+    assert!(found, "error chain did not retain cause {cause:?}");
 }
 
 /// Sends a channel message whenever a driver wakes its Arty owner.

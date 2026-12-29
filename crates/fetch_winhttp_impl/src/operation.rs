@@ -42,6 +42,8 @@ use crate::context::{ColdConnectState, CompletionResult, OperationBuffer, Operat
 use crate::convert::context_bytes;
 use crate::error::Result as WinHttpResult;
 use crate::handle::{ConnectHandle, RawHandle, RequestHandle};
+#[cfg(test)]
+use crate::mocks::ContextRegistry;
 use crate::session::WinHttpSession;
 
 #[cfg(test)]
@@ -75,24 +77,44 @@ pub(crate) type ContextPool = Mutex<Pool<RequestContext>>;
 pub(crate) struct ContextInstallation {
     request: RequestHandle,
     context: plurality::Box<RequestContext>,
+    #[cfg(test)]
+    context_registry: Option<ContextRegistry>,
 }
 
 impl ContextInstallation {
     pub(crate) fn new(request: RequestHandle, connect: ConnectHandle, session: Arc<WinHttpSession>, contexts: &ContextPool) -> Self {
+        #[cfg(test)]
+        let context_registry = request.bindings().test_context_registry();
         let context = contexts
             .lock()
             .expect("the request-context pool lock cannot be poisoned because no user code runs while it is held")
             .alloc_box(RequestContext::new(connect, session));
 
-        Self { request, context }
+        Self {
+            request,
+            context,
+            #[cfg(test)]
+            context_registry,
+        }
     }
 
     pub(crate) fn install(self) -> WinHttpResult<RequestGuard> {
-        let Self { request, context } = self;
+        let Self {
+            request,
+            context,
+            #[cfg(test)]
+            context_registry,
+        } = self;
         let context = plurality::Box::into_raw(context);
-        let mut raw_owner = RawContextOwner::new(context);
+        let mut raw_owner = RawContextOwner::new(
+            context,
+            #[cfg(test)]
+            context_registry,
+        );
         #[cfg(test)]
-        crate::mocks::record_context(context.as_ptr());
+        if let Some(registry) = &raw_owner.context_registry {
+            registry.record_context(context.as_ptr());
+        }
         let context_value = context.as_ptr().expose_provenance();
         let option_value = context_bytes(context_value);
 
@@ -134,7 +156,7 @@ impl fmt::Debug for ContextInstallation {
         f.debug_struct("ContextInstallation")
             .field("request", &self.request)
             .field("context", &self.context)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -145,11 +167,17 @@ impl fmt::Debug for ContextInstallation {
 /// is explicitly released only after WinHTTP accepts the context value.
 struct RawContextOwner {
     context: Option<NonNull<RequestContext>>,
+    #[cfg(test)]
+    context_registry: Option<ContextRegistry>,
 }
 
 impl RawContextOwner {
-    const fn new(context: NonNull<RequestContext>) -> Self {
-        Self { context: Some(context) }
+    const fn new(context: NonNull<RequestContext>, #[cfg(test)] context_registry: Option<ContextRegistry>) -> Self {
+        Self {
+            context: Some(context),
+            #[cfg(test)]
+            context_registry,
+        }
     }
 
     fn release(&mut self) {
@@ -164,7 +192,9 @@ impl Drop for RawContextOwner {
         };
 
         #[cfg(test)]
-        crate::mocks::forget_context(context.as_ptr());
+        if let Some(registry) = &self.context_registry {
+            registry.forget_context(context.as_ptr());
+        }
 
         // SAFETY: plurality::Box::from_raw requires the exact pointer returned
         // by into_raw, the same allocator type, and exactly one reconstruction.
@@ -467,15 +497,17 @@ mod tests {
     use crate::error::{WinHttpError, WinHttpOperation};
     use crate::handle::{ConnectHandle, RequestHandle};
     use crate::mocks::{
-        CONNECT, REQUEST, bindings, closing, complete, context_pointer, drive, finish, installed, installed_context, raw_handle, session,
-        status_info_len,
+        CONNECT, ContextRegistry, REQUEST, bindings, closing, complete, drive, finish, installed, raw_handle, session, status_info_len,
     };
 
     #[test]
     fn completion_and_cancellation_destroy_the_receiver_exactly_once() {
         for completed in [false, true] {
             let attempts = super::receiver_drop_calls::observe(|| {
-                let (mut guard, context, contexts, session, closes) = installed();
+                let mut fixture = installed();
+                let guard = &mut fixture.guard;
+                let context = fixture.context;
+                let registry = &fixture.registry;
                 let mut future = Box::pin(guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(())));
                 let mut cx = Context::from_waker(Waker::noop());
                 assert!(future.as_mut().poll(&mut cx).is_pending());
@@ -483,7 +515,13 @@ mod tests {
                     // SAFETY: installed keeps this pinned context live; this operation
                     // takes no payload, and the final callback follows destruction.
                     unsafe {
-                        complete(context, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, std::ptr::null_mut(), 0);
+                        complete(
+                            registry,
+                            context,
+                            WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+                            std::ptr::null_mut(),
+                            0,
+                        );
                     }
                     assert!(matches!(
                         future.as_mut().poll(&mut cx),
@@ -496,7 +534,7 @@ mod tests {
                 // SAFETY: the receiver is destroyed and this is the only final callback,
                 // with no outstanding operation future or overlapping context borrow.
                 unsafe {
-                    finish(guard, context, &contexts, session, &closes);
+                    finish(fixture);
                 }
             });
             assert_eq!(attempts, 1, "completion and cancellation each destroy exactly one receiver");
@@ -505,7 +543,10 @@ mod tests {
 
     #[test]
     fn completed_operation_marks_receiver_dead_and_restores_handle() {
-        let (mut guard, context, contexts, session, closes) = installed();
+        let mut fixture = installed();
+        let guard = &mut fixture.guard;
+        let context = fixture.context;
+        let registry = &fixture.registry;
         let mut future = Box::pin(guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(())));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(future.as_mut().poll(&mut cx).is_pending());
@@ -513,7 +554,13 @@ mod tests {
         // SAFETY: installed keeps this context live; send completion has no payload,
         // and finish owns the final, non-overlapping reclaiming notification.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, std::ptr::null_mut(), 0);
+            complete(
+                registry,
+                context,
+                WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+                std::ptr::null_mut(),
+                0,
+            );
         }
         assert!(matches!(
             future.as_mut().poll(&mut cx),
@@ -525,7 +572,7 @@ mod tests {
         assert!(guard.request.is_some());
         // SAFETY: the receiver is destroyed and this is the sole terminal cleanup.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(fixture);
         }
     }
 
@@ -660,7 +707,7 @@ mod tests {
     /// The caller must supply the pointer returned by `installed`, keep its
     /// context live, and prevent overlapping callbacks, exclusive context
     /// borrows, and final reclamation until this delivery returns.
-    unsafe fn complete_tracked_operation(context: *mut RequestContext, kind: OperationKind, address: usize) {
+    unsafe fn complete_tracked_operation(registry: &ContextRegistry, context: *mut RequestContext, kind: OperationKind, address: usize) {
         let mut written = 8_u32;
         let (info, len) = match kind {
             // READ_COMPLETE compares the address without dereferencing it.
@@ -673,13 +720,14 @@ mod tests {
         // is not dereferenced; the write payload is an initialized local that
         // remains valid and unmodified throughout this synchronous call.
         unsafe {
-            complete(context, kind.callback_status(), info, len);
+            complete(registry, context, kind.callback_status(), info, len);
         }
     }
 
     #[test]
     fn context_option_failure_returns_context_and_closes_each_handle_once() {
-        let (facade, closes) = bindings(true);
+        let registry = ContextRegistry::new();
+        let (facade, closes) = bindings(registry.clone(), true);
         let contexts = ContextPool::new(Pool::new());
         let session = session(facade.clone());
         let installation = ContextInstallation::new(
@@ -698,7 +746,7 @@ mod tests {
         assert_eq!(closes.connect.load(Ordering::SeqCst), 1);
         assert_eq!(closes.session.load(Ordering::SeqCst), 0);
         assert!(
-            std::panic::catch_unwind(|| context_pointer(closes.context.load(Ordering::SeqCst))).is_err(),
+            std::panic::catch_unwind(|| registry.context_pointer(closes.context.load(Ordering::SeqCst))).is_err(),
             "failed installation must not retain a reclaimed context pointer"
         );
 
@@ -708,7 +756,8 @@ mod tests {
 
     #[test]
     fn installed_context_is_reclaimed_only_by_handle_closing() {
-        let (facade, closes) = bindings(false);
+        let registry = ContextRegistry::new();
+        let (facade, closes) = bindings(registry.clone(), false);
         let contexts = ContextPool::new(Pool::new());
         let session = session(facade.clone());
         let guard = ContextInstallation::new(
@@ -719,7 +768,7 @@ mod tests {
         )
         .install()
         .unwrap();
-        let context = installed_context(&guard);
+        let context = registry.installed_context(&guard);
 
         drop(session);
         drop(guard);
@@ -738,14 +787,14 @@ mod tests {
         // the guard is dropped above, so neither it nor the pointer is used
         // again.
         unsafe {
-            closing(context);
+            closing(&registry, context);
         }
 
         assert_eq!(contexts.lock().unwrap().len(), 0);
         assert_eq!(closes.connect.load(Ordering::SeqCst), 1);
         assert_eq!(closes.session.load(Ordering::SeqCst), 1);
         assert!(
-            std::panic::catch_unwind(|| context_pointer(closes.context.load(Ordering::SeqCst))).is_err(),
+            std::panic::catch_unwind(|| registry.context_pointer(closes.context.load(Ordering::SeqCst))).is_err(),
             "HANDLE_CLOSING must remove the retained context pointer"
         );
     }
@@ -754,7 +803,10 @@ mod tests {
     #[cfg(not(miri_strict_provenance))]
     #[test]
     fn callback_uses_captured_installed_context_value() {
-        let (guard, context, contexts, session, closes) = installed();
+        let fixture = installed();
+        let guard = &fixture.guard;
+        let context = fixture.context;
+        let closes = &fixture.closes;
         let installed_value = closes.context.load(Ordering::SeqCst);
         assert_eq!(installed_value, context.addr());
         assert_eq!(guard.cold_connect_state(), ColdConnectState::Unobserved);
@@ -780,19 +832,29 @@ mod tests {
         // No notification or exclusive borrow is outstanding, and consuming the
         // guard prevents access after this final reclamation.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(fixture);
         }
     }
 
     #[test]
     fn pending_future_observes_context_and_cancels_on_another_thread() {
-        let (mut guard, context, contexts, session, closes) = installed();
+        let mut fixture = installed();
+        let guard = &mut fixture.guard;
+        let context = fixture.context;
+        let closes = &fixture.closes;
+        let registry = &fixture.registry;
         // SAFETY: installed returned the recorded, live context, and finish
         // below is its only reclamation. This notification carries no payload,
         // runs on this thread before submission, and overlaps no notification
         // or exclusive borrow of the context.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER, std::ptr::null_mut(), 0);
+            complete(
+                registry,
+                context,
+                WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER,
+                std::ptr::null_mut(),
+                0,
+            );
         }
         let future = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(()));
 
@@ -812,13 +874,17 @@ mod tests {
         // thread above leaves no notification or exclusive borrow outstanding.
         // Consuming the guard prevents any use after this final reclamation.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(fixture);
         }
     }
 
     #[test]
     fn inline_completion_before_submit_returns_is_observed() {
-        let (mut guard, context, contexts, session, closes) = installed();
+        let mut fixture = installed();
+        let guard = &mut fixture.guard;
+        let context = fixture.context;
+        let closes = &fixture.closes;
+        let registry = &fixture.registry;
         let future = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, context_value| {
             assert_eq!(context_value, context.addr());
             assert_eq!(context_value, closes.context.load(Ordering::SeqCst));
@@ -832,7 +898,13 @@ mod tests {
             // closure runs with no exclusive borrow of the context
             // outstanding, which is what admits inline completion at all.
             unsafe {
-                complete(context, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, std::ptr::null_mut(), 0);
+                complete(
+                    registry,
+                    context,
+                    WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+                    std::ptr::null_mut(),
+                    0,
+                );
             }
             Ok(())
         });
@@ -844,19 +916,28 @@ mod tests {
         // consuming the guard discharges the obligation forbidding later use of
         // it.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(fixture);
         }
     }
 
     #[test]
     fn inline_completion_wins_over_a_later_submission_error() {
-        let (mut guard, context, contexts, session, closes) = installed();
+        let mut fixture = installed();
+        let guard = &mut fixture.guard;
+        let context = fixture.context;
+        let registry = &fixture.registry;
         let future = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| {
             // SAFETY: The context remains installed, this status has no
             // payload, and submission holds no exclusive context borrow.
             // The notification runs synchronously and overlaps no other.
             unsafe {
-                complete(context, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, std::ptr::null_mut(), 0);
+                complete(
+                    registry,
+                    context,
+                    WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+                    std::ptr::null_mut(),
+                    0,
+                );
             }
             Err(WinHttpError::new(12004, WinHttpOperation::SendRequest))
         });
@@ -866,7 +947,7 @@ mod tests {
         // SAFETY: The notification has returned, the context is still
         // installed, and consuming the guard prevents later access.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(fixture);
         }
     }
 
@@ -881,7 +962,9 @@ mod tests {
             }
         }
 
-        let (mut guard, context, contexts, session, closes) = installed();
+        let mut fixture = installed();
+        let guard = &mut fixture.guard;
+        let registry = &fixture.registry;
         let completer = Arc::new(Mutex::new(None));
         let spawner = Arc::clone(&completer);
         // Gates the foreign delivery behind the test's first poll. Without the
@@ -889,25 +972,37 @@ mod tests {
         // the first poll would return the result directly and the wake this
         // test exists to observe would never occur.
         let (release, released) = mpsc::channel::<()>();
-        let future = guard.submit(OperationKind::HeadersAvailable, OperationBuffer::none(), move |_, context_value| {
-            *spawner.lock().unwrap() = Some(thread::spawn(move || {
-                let context = context_pointer(context_value);
-                released.recv().unwrap();
-                // SAFETY: complete requires an installed, not-yet-reclaimed
-                // context, a payload matching the notification, no overlapping
-                // notification, no outstanding exclusive borrow, and no use of
-                // the context after the reclaiming notification. The harness
-                // retained the installed context pointer, which only
-                // `finish` below reclaims, and the test joins this thread
-                // before that; a headers-available completion carries no
-                // payload; this is the only notification in flight; and a
-                // submission runs with no exclusive borrow of the context
-                // outstanding.
-                unsafe {
-                    complete(context, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, std::ptr::null_mut(), 0);
-                }
-            }));
-            Ok(())
+        let future = guard.submit(OperationKind::HeadersAvailable, OperationBuffer::none(), {
+            let registry = registry.clone();
+            move |_, context_value| {
+                *spawner.lock().unwrap() = Some(thread::spawn({
+                    let registry = registry.clone();
+                    move || {
+                        let context = registry.context_pointer(context_value);
+                        released.recv().unwrap();
+                        // SAFETY: complete requires an installed, not-yet-reclaimed
+                        // context, a payload matching the notification, no overlapping
+                        // notification, no outstanding exclusive borrow, and no use of
+                        // the context after the reclaiming notification. The harness
+                        // retained the installed context pointer, which only
+                        // `finish` below reclaims, and the test joins this thread
+                        // before that; a headers-available completion carries no
+                        // payload; this is the only notification in flight; and a
+                        // submission runs with no exclusive borrow of the context
+                        // outstanding.
+                        unsafe {
+                            complete(
+                                &registry,
+                                context,
+                                WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+                                std::ptr::null_mut(),
+                                0,
+                            );
+                        }
+                    }
+                }));
+                Ok(())
+            }
         });
 
         // The future borrows the guard, so it is confined to a scope that ends
@@ -953,13 +1048,16 @@ mod tests {
         // notification overlaps none; consuming the guard discharges the
         // obligation forbidding later use of it.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(fixture);
         }
     }
 
     #[test]
     fn synchronous_submit_failure_completes_once() {
-        let (mut guard, context, contexts, session, closes) = installed();
+        let mut fixture = installed();
+        let guard = &mut fixture.guard;
+        let context = fixture.context;
+        let registry = &fixture.registry;
         let future = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| {
             Err(WinHttpError::new(12029, WinHttpOperation::SendRequest))
         });
@@ -978,20 +1076,29 @@ mod tests {
         // delivers from its own thread; and the guard borrows the context only
         // sharedly.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, std::ptr::null_mut(), 0);
+            complete(
+                registry,
+                context,
+                WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+                std::ptr::null_mut(),
+                0,
+            );
         }
         // SAFETY: finish requires an installed, not-yet-reclaimed context and
         // no overlapping notification. The delivery above left the context
         // installed and has returned; consuming the guard discharges the
         // obligation forbidding later use of it.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(fixture);
         }
     }
 
     #[test]
     fn sequential_success_statuses_decode_and_return_buffers() {
-        let (mut guard, context, contexts, session, closes) = installed();
+        let mut fixture = installed();
+        let guard = &mut fixture.guard;
+        let context = fixture.context;
+        let registry = &fixture.registry;
 
         let send = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| {
             // SAFETY: complete requires an installed, not-yet-reclaimed
@@ -1004,7 +1111,13 @@ mod tests {
             // notifications overlap; and a submission runs with no exclusive
             // borrow of the context outstanding.
             unsafe {
-                complete(context, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, std::ptr::null_mut(), 0);
+                complete(
+                    registry,
+                    context,
+                    WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+                    std::ptr::null_mut(),
+                    0,
+                );
             }
             Ok(())
         });
@@ -1014,7 +1127,13 @@ mod tests {
             // SAFETY: as for the send completion above; a headers-available
             // completion likewise carries no payload.
             unsafe {
-                complete(context, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, std::ptr::null_mut(), 0);
+                complete(
+                    registry,
+                    context,
+                    WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+                    std::ptr::null_mut(),
+                    0,
+                );
             }
             Ok(())
         });
@@ -1032,7 +1151,13 @@ mod tests {
                 // the read buffer and which is initialized and readable for its
                 // whole length.
                 unsafe {
-                    complete(context, WINHTTP_CALLBACK_STATUS_READ_COMPLETE, read_memory.as_mut_ptr().cast(), 5);
+                    complete(
+                        registry,
+                        context,
+                        WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+                        read_memory.as_mut_ptr().cast(),
+                        5,
+                    );
                 }
                 Ok(())
             },
@@ -1050,6 +1175,7 @@ mod tests {
                 // reach while the closure borrows it.
                 unsafe {
                     complete(
+                        registry,
                         context,
                         WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE,
                         (&raw mut written).cast(),
@@ -1066,21 +1192,26 @@ mod tests {
         // that has since been awaited; consuming the guard discharges the
         // obligation forbidding later use of it.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(fixture);
         }
     }
 
     #[test]
     fn dropping_an_unpolled_completed_future_releases_read_and_write_buffers() {
         for kind in [OperationKind::Read, OperationKind::Write] {
-            let (mut guard, context, contexts, session, closes) = installed();
+            let mut fixture = installed();
+            let guard = &mut fixture.guard;
+            let context = fixture.context;
+            let contexts = &fixture.contexts;
+            let closes = &fixture.closes;
+            let registry = &fixture.registry;
             let (buffer, releases, address) = tracked_operation_buffer(kind);
             let future = guard.submit(kind, buffer, |_, _| Ok(()));
             // SAFETY: installed supplied the live context pointer. The future
             // keeps the request open, and this synchronous delivery overlaps
             // no callback, exclusive context borrow, or final reclamation.
             unsafe {
-                complete_tracked_operation(context, kind, address);
+                complete_tracked_operation(registry, context, kind, address);
             }
             assert_eq!(releases.load(Ordering::SeqCst), 0, "{kind:?}");
             assert_eq!(contexts.lock().unwrap().len(), 1);
@@ -1096,7 +1227,7 @@ mod tests {
             // installed with no exclusive borrow, and consuming the guard
             // prevents access after this sole final reclamation.
             unsafe {
-                finish(guard, context, &contexts, session, &closes);
+                finish(fixture);
             }
             assert_eq!(releases.load(Ordering::SeqCst), 1, "{kind:?}");
         }
@@ -1105,7 +1236,12 @@ mod tests {
     #[test]
     fn a_cancelled_future_retains_read_and_write_buffers_until_completion() {
         for kind in [OperationKind::Read, OperationKind::Write] {
-            let (mut guard, context, contexts, session, closes) = installed();
+            let mut fixture = installed();
+            let guard = &mut fixture.guard;
+            let context = fixture.context;
+            let contexts = &fixture.contexts;
+            let closes = &fixture.closes;
+            let registry = &fixture.registry;
             let (buffer, releases, address) = tracked_operation_buffer(kind);
             let future = guard.submit(kind, buffer, |_, _| Ok(()));
             drop(future);
@@ -1119,7 +1255,7 @@ mod tests {
             // its context live until finish below. This synchronous delivery
             // overlaps no callback, exclusive context borrow, or reclamation.
             unsafe {
-                complete_tracked_operation(context, kind, address);
+                complete_tracked_operation(registry, context, kind, address);
             }
             assert_eq!(releases.load(Ordering::SeqCst), 1, "{kind:?}");
 
@@ -1131,7 +1267,7 @@ mod tests {
             // installed with no exclusive borrow, and consuming the guard
             // prevents access after this sole final reclamation.
             unsafe {
-                finish(guard, context, &contexts, session, &closes);
+                finish(fixture);
             }
             assert_eq!(releases.load(Ordering::SeqCst), 1, "{kind:?}");
         }
@@ -1147,7 +1283,12 @@ mod tests {
             ),
             OperationBuffer::write(BytesView::copied_from_slice(b"outstanding", &crate::testing::MEMORY.clone()), 11),
         ] {
-            let (mut guard, context, contexts, session, closes) = installed();
+            let mut fixture = installed();
+            let guard = &mut fixture.guard;
+            let context = fixture.context;
+            let contexts = &fixture.contexts;
+            let closes = &fixture.closes;
+            let registry = &fixture.registry;
             let kind = match buffer {
                 OperationBuffer::Read { .. } => OperationKind::Read,
                 OperationBuffer::Write { .. } => OperationKind::Write,
@@ -1163,8 +1304,8 @@ mod tests {
                 drop(guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(())));
             }));
             assert!(rejected.is_err());
-            drop(session);
-            drop(guard);
+            drop(fixture.session);
+            drop(fixture.guard);
 
             assert_eq!(closes.request.load(Ordering::SeqCst), 1);
             assert_eq!(closes.connect.load(Ordering::SeqCst), 0);
@@ -1180,7 +1321,7 @@ mod tests {
             // guard borrows the context only sharedly; and the guard is dropped
             // above, so neither it nor the pointer is used again.
             unsafe {
-                closing(context);
+                closing(registry, context);
             }
 
             assert_eq!(contexts.lock().unwrap().len(), 0);
@@ -1191,7 +1332,8 @@ mod tests {
 
     #[test]
     fn installed_context_outlives_its_pool_handle() {
-        let (facade, closes) = bindings(false);
+        let registry = ContextRegistry::new();
+        let (facade, closes) = bindings(registry.clone(), false);
         let contexts = ContextPool::new(Pool::new());
         let session = session(facade.clone());
         let guard = ContextInstallation::new(
@@ -1202,7 +1344,7 @@ mod tests {
         )
         .install()
         .unwrap();
-        let context = installed_context(&guard);
+        let context = registry.installed_context(&guard);
 
         drop(contexts);
 
@@ -1218,7 +1360,7 @@ mod tests {
         // the pool first does not invalidate the context, whose allocation the
         // installation keeps alive until this notification reclaims it.
         unsafe {
-            closing(context);
+            closing(&registry, context);
         }
         assert_eq!(closes.request.load(Ordering::SeqCst), 1);
         assert_eq!(closes.connect.load(Ordering::SeqCst), 1);

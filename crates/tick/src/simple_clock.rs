@@ -77,9 +77,8 @@ impl SimpleClock {
     /// # Examples
     ///
     /// ```
-    /// use std::thread::sleep;
-    /// use std::time::Duration;
-    ///
+    /// # fn main() {
+    /// # #[cfg(feature = "test-util")] {
     /// use tick::SimpleClock;
     ///
     /// let clock = SimpleClock::new_frozen();
@@ -88,10 +87,10 @@ impl SimpleClock {
     /// let system_time = clock.system_time();
     /// let instant = clock.instant();
     ///
-    /// sleep(Duration::from_micros(1));
-    ///
     /// assert_eq!(system_time, clock.system_time());
     /// assert_eq!(instant, clock.instant());
+    /// # }
+    /// # }
     /// ```
     #[cfg(any(feature = "test-util", test))]
     #[must_use]

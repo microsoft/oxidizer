@@ -1,4 +1,5 @@
 +
+futex
 doctests
 executables
 subprocesses
@@ -392,6 +393,7 @@ dedup
 deduplicated
 deduplicating
 deduplication
+deinitialize
 deps
 deque
 deref
@@ -718,6 +720,7 @@ value_offset
 vec
 veneer
 verifier
+verifiers
 versa
 versioning
 vtable
@@ -1158,3 +1161,6 @@ datagram
 datagrams
 reacquisition
 LocalBox
+multiplatform
+ractor
+compio

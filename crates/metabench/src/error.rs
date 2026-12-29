@@ -216,7 +216,6 @@ mod tests {
 
     #[test]
     fn error_messages_and_json_causes() {
-        use std::error::Error as _;
         for (error, expected) in [
             (
                 Error::ConflictingOutputOptions,
@@ -248,7 +247,6 @@ mod tests {
         }
         for report in [false, true] {
             let source = serde_json::from_str::<serde_json::Value>("!").unwrap_err();
-            let expected = source.to_string();
             let error = if report {
                 Error::ReportJson {
                     path: "report.json".into(),
@@ -260,7 +258,19 @@ mod tests {
                     source,
                 }
             };
-            assert_eq!(error.source().unwrap().to_string(), expected);
+            assert!(!error.to_string().is_empty());
+
+            // Intentional implementation-detail check: verify JSON wrappers retain their parser error.
+            let mut current = std::error::Error::source(&error);
+            let mut preserved = false;
+            while let Some(source) = current {
+                if source.is::<serde_json::Error>() {
+                    preserved = true;
+                    break;
+                }
+                current = source.source();
+            }
+            assert!(preserved, "the JSON parser error must remain in the source chain");
         }
     }
 

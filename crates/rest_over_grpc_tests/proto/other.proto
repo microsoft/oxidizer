@@ -5,6 +5,12 @@ syntax = "proto3";
 
 package other;
 
+enum State {
+  UNSPECIFIED = 0;
+  ACTIVE = 1;
+}
+
 message Thing {
   string value = 1;
+  State state = 2;
 }

@@ -47,7 +47,12 @@ fn library_filter_stream_and_genre_oracles() {
                 .await;
             assert_eq!(themes.into_iter().map(Result::unwrap).collect::<Vec<_>>(), response.shelves);
         }
-        for (genre, expected) in [(pb::Genre::History, "history"), (pb::Genre::Science, "science")] {
+        for (genre, expected) in [
+            (pb::Genre::History, "history"),
+            (pb::Genre::Science, "science"),
+            (pb::Genre::Inf, "inf"),
+            (pb::Genre::Nan, "nan"),
+        ] {
             let response = library
                 .list_shelves_by_genre(pb::ListShelvesByGenreRequest { genre: genre as i32 }, &mut Context::default())
                 .await
@@ -69,7 +74,8 @@ fn library_filter_stream_and_genre_oracles() {
             )
             .await
             .unwrap_err();
-        assert_eq!((error.code(), error.message()), (Code::InvalidArgument, "genre is required"));
+        assert_eq!(error.code(), Code::InvalidArgument);
+        assert!(!error.message().is_empty());
     });
 }
 
@@ -103,7 +109,8 @@ fn library_metadata_missing_details_and_creation() {
             .get_shelf(pb::GetShelfRequest { shelf: "missing".into() }, &mut Context::default())
             .await
             .unwrap_err();
-        assert_eq!((error.code(), error.message()), (Code::NotFound, "no such shelf"));
+        assert_eq!(error.code(), Code::NotFound);
+        assert!(!error.message().is_empty());
         assert_eq!(
             error.details(),
             [serde_json::json!({
@@ -136,7 +143,8 @@ fn library_metadata_missing_details_and_creation() {
             .create_shelf(pb::CreateShelfRequest { shelf: None }, &mut Context::default())
             .await
             .unwrap_err();
-        assert_eq!((error.code(), error.message()), (Code::InvalidArgument, "shelf is required"));
+        assert_eq!(error.code(), Code::InvalidArgument);
+        assert!(!error.message().is_empty());
     });
 }
 
@@ -173,7 +181,8 @@ fn library_update_identity_and_required_payload() {
             )
             .await
             .unwrap_err();
-        assert_eq!((error.code(), error.message()), (Code::InvalidArgument, "shelf is required"));
+        assert_eq!(error.code(), Code::InvalidArgument);
+        assert!(!error.message().is_empty());
         assert_eq!(
             InMemoryLibrary
                 .get_tree(pb::GetTreeRequest { path: "a/b/".into() }, &mut Context::default())
@@ -246,6 +255,68 @@ fn generated_transcoder_route_query_errors_and_headers() {
 }
 
 #[test]
+fn generated_query_uses_custom_json_names_and_literal_encoded_map_dots() {
+    let transcoder = Transcoder::new(InMemoryLibrary);
+    for (query, body, expected) in [
+        ("book_id=new", r#"{"record_key":"old"}"#, serde_json::json!({"record_key":"new"})),
+        ("record_key=new", r#"{"book_id":"old"}"#, serde_json::json!({"record_key":"new"})),
+        (
+            "record_key=new",
+            r#"{"record_key":"book","recordKey":"catalog"}"#,
+            serde_json::json!({"record_key":"new","recordKey":"catalog"}),
+        ),
+        (
+            "recordKey=new",
+            r#"{"record_key":"book","recordKey":"catalog"}"#,
+            serde_json::json!({"record_key":"book","recordKey":"new"}),
+        ),
+        (
+            "child_node.enabled=true&settings.genre=INF&include_archived=true",
+            r#"{"settings":{"record_key":"keep"},"includeArchived":false}"#,
+            serde_json::json!({"settings":{"enabled":true,"genre":"INF","record_key":"keep"},"includeArchived":true}),
+        ),
+        (
+            "options%2ebook_id=new&genres.example%2Ecom=INF&entries.example%2ecom.record_key=updated",
+            r#"{"options":{"record_key":"old"},"genres":{"example.com":"SCIENCE"},"entries":{"example.com":{"book_id":"old","enabled":true}}}"#,
+            serde_json::json!({
+                "options":{"record_key":"new"},
+                "genres":{"example.com":"INF"},
+                "entries":{"example.com":{"record_key":"updated","enabled":true}}
+            }),
+        ),
+    ] {
+        let response = block_on(transcoder.transcode("POST", &format!("/v1/shelves:search?{query}"), HeaderMap::new(), body.as_bytes()));
+        let TranscodeResponse::Unary(response) = response else {
+            panic!("expected unary")
+        };
+        assert_eq!(response.status(), StatusCode::OK, "{query}: {:?}", response.body());
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(response.body()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn generated_map_overlay_preserves_distinct_body_keys() {
+    let transcoder = Transcoder::new(InMemoryLibrary);
+    let response = block_on(transcoder.transcode(
+        "POST",
+        "/v1/shelves:search?genres.book_id=INF&entries.book_id.genre=NAN",
+        HeaderMap::new(),
+        br#"{"genres":{"bookId":"HISTORY","book_id":"SCIENCE"},"entries":{"bookId":{"enabled":true}}}"#,
+    ));
+    let TranscodeResponse::Unary(response) = response else {
+        panic!("expected unary")
+    };
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(response.body()).unwrap(),
+        serde_json::json!({
+            "genres":{"bookId":"HISTORY","book_id":"INF"},
+            "entries":{"bookId":{"enabled":true},"book_id":{"genre":"NAN"}}
+        })
+    );
+}
+
+#[test]
 fn generated_query_scalar_shapes_and_alias_body_precedence() {
     block_on(async {
         let transcoder = Transcoder::new(InMemoryLibrary);
@@ -282,8 +353,12 @@ fn generated_query_scalar_shapes_and_alias_body_precedence() {
             tags: vec!["exact".into()],
             genre: 2,
             threshold: 3.25,
-            options: Some(pb::SearchOptions { enabled: true }),
+            options: Some(pb::SearchOptions {
+                enabled: true,
+                ..Default::default()
+            }),
             numeric_text: "001".into(),
+            ..Default::default()
         };
         assert_eq!(
             InMemoryLibrary

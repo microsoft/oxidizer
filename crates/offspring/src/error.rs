@@ -100,6 +100,12 @@ mod tests {
     fn io_error_keeps_source() {
         let error = Error::io(ErrorKind::Spawn, "spawn failed".to_owned(), io::Error::other("denied"));
         assert_eq!(error.kind(), ErrorKind::Spawn);
-        assert_eq!(error.source().unwrap().to_string(), "denied");
+        // Intentional implementation-detail check: spawn wrapping must not discard the I/O cause.
+        assert!(
+            std::iter::successors(Some(&error as &(dyn std::error::Error + 'static)), |error| {
+                std::error::Error::source(*error)
+            })
+            .any(|error| error.downcast_ref::<io::Error>().is_some_and(|error| error.to_string() == "denied"))
+        );
     }
 }

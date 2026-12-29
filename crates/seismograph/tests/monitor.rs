@@ -3,7 +3,7 @@
 
 //! Public native monitor handshake, capture, and shutdown behavior.
 
-#![cfg(all(feature = "test-util", not(miri)))]
+#![cfg(feature = "test-util")]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
 
@@ -21,9 +21,29 @@ use seismograph_protocol::transport::Connection;
 use seismograph_protocol::{read_response, write_request};
 
 #[test]
-fn ordinary_native_startup_initializes_and_discovers_its_own_registry() {
-    let io = seismograph_protocol::io::MonitorIo::new_native();
-    let monitor = Monitor::builder().io(io.clone()).name("zero-setup-native").start().unwrap();
+#[cfg_attr(
+    miri,
+    ignore = "native filesystem registry discovery and local IPC require kernel resources; native and cargo careful retain monitor transport coverage"
+)]
+fn native_startup_publishes_a_discoverable_monitor_in_a_supplied_root() {
+    #[cfg(unix)]
+    let temporary = {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let permissions = std::fs::Permissions::from_mode(0o700);
+        // /tmp leaves enough pathname headroom for Unix sockets. Reapplying the
+        // mode normalizes mode bits filtered by the process umask.
+        let directory = tempfile::Builder::new()
+            .permissions(permissions.clone())
+            .tempdir_in("/tmp")
+            .unwrap();
+        std::fs::set_permissions(directory.path(), permissions).unwrap();
+        directory
+    };
+    #[cfg(windows)]
+    let temporary = tempfile::tempdir().unwrap();
+    let io = seismograph_protocol::io::MonitorIo::new_native_in(temporary.path().to_owned());
+    let monitor = Monitor::builder().io(io.clone()).name("scoped-native").start().unwrap();
     let descriptor = monitor.descriptor().clone();
     let mut own_directory = None;
     for directory in seismograph_protocol::discovery::directories(&io).unwrap() {
@@ -54,29 +74,20 @@ fn ordinary_native_startup_initializes_and_discovers_its_own_registry() {
     assert!(matches!(read_response(&mut connection).unwrap(), (1, Response::Hello { .. })));
     drop(directory);
     let path = descriptor.endpoint.path().to_owned();
-    #[cfg(unix)]
-    let temporary_parent = path
-        .parent()
-        .filter(|parent| {
-            parent
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("seismograph-"))
-        })
-        .map(std::path::Path::to_owned);
     drop(monitor);
     assert!(!descriptor_path.exists());
     #[cfg(unix)]
-    {
-        assert!(!path.exists());
-        if let Some(temporary) = temporary_parent {
-            assert!(!temporary.exists());
-        }
-    }
+    assert!(!path.exists());
     #[cfg(windows)]
     assert!(!path.as_os_str().is_empty());
+    drop(temporary);
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "native endpoint publication and local IPC require kernel filesystem and pipe/socket resources; native and cargo careful retain monitor transport coverage"
+)]
 fn monitor_publishes_a_native_endpoint_and_returns_unchanged_snapshot_data() {
     let monitor = Monitor::builder().isolated().name("worker").instance("one").start().unwrap();
     let descriptor = monitor.descriptor();
@@ -130,6 +141,10 @@ fn monitor_publishes_a_native_endpoint_and_returns_unchanged_snapshot_data() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the stalled native handshake requires kernel socket or pipe cancellation; native and cargo careful retain monitor shutdown coverage"
+)]
 fn dropping_a_monitor_cancels_a_client_stalled_mid_handshake() {
     let monitor = Monitor::builder().isolated().name("worker").start().unwrap();
     let mut connection = Connection::connect(
@@ -139,7 +154,7 @@ fn dropping_a_monitor_cancels_a_client_stalled_mid_handshake() {
     )
     .unwrap();
     connection.write_all(b"SGMP").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = (!testing::watchdogs_disabled()).then(|| Instant::now() + testing::TEST_TIMEOUT);
     let server = loop {
         if let Some(server) = monitor.client_connections().unwrap().pop()
             && seismograph_protocol::testing::bytes_read(&server) == 4
@@ -147,7 +162,12 @@ fn dropping_a_monitor_cancels_a_client_stalled_mid_handshake() {
         {
             break server;
         }
-        assert!(Instant::now() < deadline, "server did not block after reading the partial header");
+        if let Some(deadline) = deadline {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the pending native read after 4 bytes"
+            );
+        }
         std::thread::yield_now();
     };
     assert_eq!(seismograph_protocol::testing::close_calls(&server), 0);
@@ -156,7 +176,7 @@ fn dropping_a_monitor_cancels_a_client_stalled_mid_handshake() {
         drop(monitor);
         completed.send(()).unwrap();
     });
-    completion.recv_timeout(Duration::from_secs(30)).unwrap();
+    testing::recv_with_watchdog(&completion).unwrap();
     worker.join().unwrap();
     assert_eq!(seismograph_protocol::testing::close_calls(&server), 1);
     connection.set_read_timeout(Some(Duration::from_secs(30))).unwrap();

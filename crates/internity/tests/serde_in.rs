@@ -12,8 +12,8 @@ use internity::ThreadedLexicon;
 use internity::de::{DeserializeIn, DeserializeSeed};
 use internity::{Lexicon, LocalLexicon, Reader, Sym};
 use serde::Deserialize;
+use serde::de::Visitor;
 use serde::de::value::StringDeserializer;
-use serde::de::{Error as _, Unexpected, Visitor};
 
 #[derive(Deserialize)]
 struct Plain {
@@ -76,22 +76,6 @@ impl<'de> serde::Deserializer<'de> for VisitUnit {
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_unit()
-    }
-
-    serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct
-        map struct enum identifier ignored_any
-    }
-}
-
-struct Reject;
-
-impl<'de> serde::Deserializer<'de> for Reject {
-    type Error = serde::de::value::Error;
-
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        Err(Self::Error::invalid_type(Unexpected::Bool(true), &visitor))
     }
 
     serde::forward_to_deserialize_any! {
@@ -168,7 +152,9 @@ fn named_struct_seq_form() {
 fn missing_field_is_an_error() {
     let mut lexicon = LocalLexicon::new();
     let result: Result<Record, _> = lexicon.deserialize_in(&mut json(r#"{"name": "x"}"#));
-    assert!(result.is_err());
+    let Err(_) = result else {
+        panic!("missing field must be rejected");
+    };
     assert!(lexicon.get("x").is_some(), "deserialization is explicitly non-transactional");
 }
 
@@ -176,21 +162,22 @@ fn missing_field_is_an_error() {
 fn trailing_sequence_fields_are_rejected() {
     let mut lexicon = LocalLexicon::new();
     let named: Result<Record, _> = lexicon.deserialize_in(&mut json(r#"["root", [], null, 1, {"label": "y", "weight": 0}, "extra"]"#));
-    assert!(named.is_err());
+    let Err(_) = named else {
+        panic!("extra named fields must be rejected");
+    };
 
     let tuple: Result<Pair, _> = lexicon.deserialize_in(&mut json(r#"["key", 1, "extra"]"#));
-    assert!(tuple.is_err());
+    let Err(_) = tuple else {
+        panic!("extra tuple fields must be rejected");
+    };
 }
 
 #[test]
 fn incomplete_tuples_are_rejected() {
     let mut lexicon = LocalLexicon::new();
-    for (input, expected) in [
-        ("[]", "invalid length 0, expected a tuple of size 2 at line 1 column 2"),
-        ("[1]", "invalid length 1, expected a tuple of size 2 at line 1 column 3"),
-    ] {
+    for input in ["[]", "[1]"] {
         let result: Result<(u32, u32), _> = lexicon.deserialize_in(&mut json(input));
-        assert_eq!(result.unwrap_err().to_string(), expected, "{input}");
+        assert!(result.unwrap_err().is_data(), "{input}");
     }
 }
 
@@ -290,46 +277,53 @@ fn option_accepts_none_and_unit() {
 }
 
 #[test]
-fn visitors_describe_expected_input() {
+fn deserialize_in_rejects_boolean_input() {
     let mut lexicon = LocalLexicon::new();
+    // The value deserializer sends the bool directly to OptionVisitor, while
+    // the JSON cases below send non-null input through visit_some into Sym.
+    let option_error = Option::<Sym>::deserialize_in(
+        &mut lexicon,
+        serde::de::IntoDeserializer::<serde::de::value::Error>::into_deserializer(true),
+    )
+    .unwrap_err();
+    assert!(!option_error.to_string().is_empty());
+
     let cases = [
-        Sym::deserialize_in(&mut lexicon, Reject).unwrap_err().to_string(),
-        Option::<Sym>::deserialize_in(&mut lexicon, Reject).unwrap_err().to_string(),
-        Vec::<Sym>::deserialize_in(&mut lexicon, Reject).unwrap_err().to_string(),
-        BTreeMap::<String, Sym>::deserialize_in(&mut lexicon, Reject)
-            .unwrap_err()
-            .to_string(),
-        BTreeSet::<String>::deserialize_in(&mut lexicon, Reject).unwrap_err().to_string(),
-        <(u32, u32, u32, u32, u32, u32, u32, u32)>::deserialize_in(&mut lexicon, Reject)
-            .unwrap_err()
-            .to_string(),
+        ("Sym", Sym::deserialize_in(&mut lexicon, &mut json("true")).is_err()),
+        (
+            "Option<Sym>",
+            Option::<Sym>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
+        ),
+        ("Vec<Sym>", Vec::<Sym>::deserialize_in(&mut lexicon, &mut json("true")).is_err()),
+        (
+            "BTreeMap<String, Sym>",
+            BTreeMap::<String, Sym>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
+        ),
+        (
+            "BTreeSet<String>",
+            BTreeSet::<String>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
+        ),
+        (
+            "tuple",
+            <(u32, u32, u32, u32, u32, u32, u32, u32)>::deserialize_in(&mut lexicon, &mut json("true")).is_err(),
+        ),
     ];
 
-    for (actual, expected) in cases.iter().zip([
-        "a string to intern",
-        "an optional value",
-        "a sequence",
-        "a map",
-        "a sequence",
-        "a tuple of size 8",
-    ]) {
-        assert!(actual.contains(expected), "{actual:?} does not contain {expected:?}");
+    for (label, rejected) in cases {
+        assert!(rejected, "{label} should reject boolean input");
     }
 }
 
 #[cfg(feature = "std")]
 #[test]
-fn hash_visitors_describe_expected_input() {
+fn hash_collections_reject_boolean_input() {
     use std::collections::{HashMap, HashSet};
 
     let mut lexicon = LocalLexicon::new();
-    let map_err = HashMap::<String, Sym>::deserialize_in(&mut lexicon, Reject)
-        .unwrap_err()
-        .to_string();
-    let set_err = HashSet::<String>::deserialize_in(&mut lexicon, Reject).unwrap_err().to_string();
-
-    assert!(map_err.contains("a map"), "{map_err:?}");
-    assert!(set_err.contains("a sequence"), "{set_err:?}");
+    let map_rejected = HashMap::<String, Sym>::deserialize_in(&mut lexicon, &mut json("true")).is_err();
+    let set_rejected = HashSet::<String>::deserialize_in(&mut lexicon, &mut json("true")).is_err();
+    assert!(map_rejected);
+    assert!(set_rejected);
 }
 
 #[test]
@@ -425,7 +419,9 @@ fn trailing_elements_rejected_by_generated_guard_not_the_format() {
             ],
         },
     );
-    assert!(named.is_err(), "generated named-struct guard must reject the trailing element");
+    let Err(_) = named else {
+        panic!("generated named-struct guard must reject the trailing element");
+    };
 
     // Tuple struct: two fields, three values supplied.
     let mut lexicon = LocalLexicon::new();
@@ -439,7 +435,9 @@ fn trailing_elements_rejected_by_generated_guard_not_the_format() {
             ],
         },
     );
-    assert!(tuple.is_err(), "generated tuple-struct guard must reject the trailing element");
+    let Err(_) = tuple else {
+        panic!("generated tuple-struct guard must reject the trailing element");
+    };
 
     // Sanity: the exact-arity inputs still deserialize through the same permissive path.
     let mut lexicon = LocalLexicon::new();

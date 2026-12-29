@@ -3,11 +3,9 @@
 
 //! Credentials decoding preserves singleton and whitespace semantics.
 
-#![cfg(all(feature = "http", feature = "headers-cors"))]
-
 use http::{HeaderMap, HeaderValue};
 use http_headers::headers::{AccessControlAllowCredentials, AccessControlAllowCredentialsOwned};
-use http_headers::{DecodeErrorKind, DecodeMode, Field};
+use http_headers::{DecodeErrorKind, DecodeMode};
 
 #[test]
 fn owned_and_borrowed_accept_only_true_with_optional_whitespace() {

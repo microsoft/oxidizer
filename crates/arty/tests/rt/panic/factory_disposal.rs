@@ -1,0 +1,79 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Accepted factories remain task-owned until invocation or shutdown disposal.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use thread_aware::Unaware;
+
+use crate::runtime_support::runtime;
+use crate::support::JoinHandleExt as _;
+
+struct CaptureDropPanic(Arc<AtomicUsize>);
+
+impl Drop for CaptureDropPanic {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        assert!(!std::thread::panicking());
+        panic!("factory capture destructor");
+    }
+}
+
+#[test]
+fn queued_remote_factory_drop_panic_does_not_interrupt_shutdown() {
+    let runtime = runtime();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let invoked = Arc::new(AtomicUsize::new(0));
+    let capture = CaptureDropPanic(Arc::clone(&drops));
+    let captured_invoked = Arc::clone(&invoked);
+    #[expect(
+        clippy::async_yields_async,
+        reason = "the join must be observed after root destruction and shutdown, not awaited inside the root"
+    )]
+    let queued = runtime
+        .scheduler()
+        .block_on(async move |cx| {
+            let queued = cx
+                .scheduler()
+                .spawn_anywhere(Unaware((capture, captured_invoked)), |Unaware((capture, captured_invoked))| {
+                    captured_invoked.fetch_add(1, Ordering::SeqCst);
+                    drop(capture);
+                    std::future::ready(())
+                });
+            cx.control().shutdown();
+            queued
+        })
+        .unwrap();
+    runtime.stop().unwrap();
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(invoked.load(Ordering::SeqCst), 0);
+    assert!(queued.join().unwrap_err().is_shutdown());
+}
+
+#[test]
+fn local_and_queued_factory_capture_drop_panics_are_join_errors() {
+    let runtime = runtime();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let local_capture = CaptureDropPanic(Arc::clone(&drops));
+    let queued_capture = CaptureDropPanic(Arc::clone(&drops));
+    runtime
+        .scheduler()
+        .block_on(async move |cx| {
+            let local = cx.scheduler().spawn(move |_| {
+                drop(local_capture);
+                std::future::ready(())
+            });
+            let queued = cx.scheduler().spawn_anywhere(Unaware(queued_capture), |Unaware(capture)| {
+                drop(capture);
+                std::future::ready(())
+            });
+            assert!(local.await.unwrap_err().is_panic());
+            assert!(queued.await.unwrap_err().is_panic());
+            assert_eq!(cx.scheduler().spawn(async |_| 7).await.unwrap(), 7);
+        })
+        .unwrap();
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
+    runtime.stop().unwrap();
+}

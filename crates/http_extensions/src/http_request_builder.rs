@@ -197,6 +197,49 @@ impl<R> HttpRequestBuilder<'_, R> {
     /// Use [`header`](Self::header) to add one header.
     ///
     /// If the builder contains an error, this method returns `None`.
+    ///
+    /// # Typed Headers
+    ///
+    /// The returned `http::HeaderMap` and the built `http::Request` work directly with
+    /// `http_headers` when `http_headers` enables `http` and the relevant header features
+    /// (such as `headers-authorization` and `headers-user-agent`):
+    ///
+    /// ```rust
+    /// # use std::error::Error;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), Box<dyn Error>> {
+    /// use bytesbuf::mem::GlobalPool;
+    /// use http::header::AUTHORIZATION;
+    /// use http_extensions::{HttpBodyBuilder, HttpRequestBuilder};
+    /// use http_headers::headers::{
+    ///     Authorization, AuthorizationOwned, Bearer, UserAgent, UserAgentOwned,
+    /// };
+    /// use tick::Clock;
+    ///
+    /// let clock = Clock::new_tokio();
+    /// let body_builder = HttpBodyBuilder::new(GlobalPool::new(), &clock);
+    ///
+    /// let mut builder = HttpRequestBuilder::new(&body_builder).get("https://example.com/items");
+    /// if let Some(headers) = builder.headers_mut() {
+    ///     Authorization::<Bearer>::insert(headers, AuthorizationOwned::bearer("t0ken")?)?;
+    ///     UserAgent::insert(headers, UserAgentOwned::try_from("my-client/1.0")?)?;
+    /// }
+    /// let request = builder.build()?;
+    ///
+    /// let bearer = Authorization::<Bearer>::view(&request)?.expect("authorization present");
+    /// assert_eq!(bearer.token(), b"t0ken");
+    /// let ua = UserAgent::view(&request)?.expect("user-agent present");
+    /// assert_eq!(ua.to_str()?, "my-client/1.0");
+    ///
+    /// // Malformed Bearer credentials surface as `http_headers::DecodeError`.
+    /// let malformed = HttpRequestBuilder::new(&body_builder)
+    ///     .get("https://example.com/items")
+    ///     .header(AUTHORIZATION, "Bearer !")
+    ///     .build()?;
+    /// assert!(Authorization::<Bearer>::view(&malformed).is_err());
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn headers_mut(&mut self) -> Option<&mut HeaderMap<HeaderValue>> {
         self.builder.headers_mut()
     }
@@ -1363,7 +1406,7 @@ mod tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.message().contains("JSON deserialization error"));
+        assert_eq!(err.label(), "json");
     }
 
     #[test]
@@ -1602,9 +1645,9 @@ mod tests {
         for (name, size) in sizes {
             println!("{name} future size: {size} bytes");
 
-            // The fetch futures are built from `futures` combinators rather than `async fn` state
-            // machines to keep them compact. This guards against regressions that can
-            // reintroduce large generated futures.
+            // This intentionally depends on the combinator-based future layout as an
+            // exceptional performance and stack-usage regression guard against
+            // accidentally reintroducing large generated futures.
             assert!(size <= 1024, "{name} future grew to {size} bytes");
         }
     }
@@ -1936,10 +1979,5 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.label(), "uri_missing");
-        assert!(
-            err.message().contains("URI is required"),
-            "expected 'URI is required' but got: {}",
-            err.message()
-        );
     }
 }

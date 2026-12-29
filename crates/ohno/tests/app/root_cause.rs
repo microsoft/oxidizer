@@ -3,13 +3,13 @@
 
 //! Tests for `AppError::root_cause`.
 
-use ohno::{AppError, assert_error_message};
+use ohno::AppError;
 
 #[test]
 fn root_cause_simple() {
     let err = AppError::new("simple error");
     let root = err.root_cause();
-    assert_error_message!(root.to_string(), "simple error");
+    testing::assert_error_message!(root.to_string(), "simple error");
     // String errors type is private, so we can't downcast to it
 }
 
@@ -23,7 +23,7 @@ fn root_cause_with_chain() {
     let err = AppError::new(middle_err);
 
     let root = err.root_cause();
-    assert_error_message!(root.to_string(), "disk full");
+    testing::assert_error_message!(root.to_string(), "disk full");
     let _ = root.downcast_ref::<std::io::Error>().unwrap();
 }
 
@@ -44,6 +44,6 @@ fn root_cause_with_deep_chain() {
     let err = AppError::new(layer1);
 
     let root = err.root_cause();
-    assert_error_message!(root.to_string(), "network unreachable");
+    testing::assert_error_message!(root.to_string(), "network unreachable");
     let _ = root.downcast_ref::<Layer3Error>().unwrap();
 }

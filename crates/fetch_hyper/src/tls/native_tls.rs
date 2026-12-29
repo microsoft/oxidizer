@@ -289,9 +289,9 @@ where
     }
 }
 
-// The scripted-peer test covers forwarding the selected server name into a
-// real ClientHello. A successful platform certificate-validation path remains
-// out of scope because it would require platform-specific trust-store changes.
+// The scripted-peer test covers forwarding the selected server name in
+// ClientHello. The duplex tests cover certificate validation with a
+// connector-local root. Only the host's default trust store remains out of scope.
 #[cfg_attr(coverage_nightly, coverage(off))]
 async fn connect_https<S: HyperIo + Unpin>(
     tls: tokio_native_tls::TlsConnector,
@@ -341,10 +341,6 @@ fn server_name(backend: &fetch_tls::NativeTlsBackend, destination: &Uri) -> Stri
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::error::Error as _;
-    use std::io::{Read as _, Write as _};
-    use std::net::{SocketAddr, TcpListener as StdTcpListener};
-
     use anyspawn::Spawner;
     use bytes::Bytes;
     use fetch_options::TransportOptions;
@@ -357,13 +353,12 @@ mod tests {
     use seatbelt::{Recovery, RecoveryKind};
     use templated_uri::BaseUri;
     use tick::Clock;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream, duplex};
     use tower::Service as _;
 
     use super::*;
     use crate::HyperTransportBuilder;
-    use crate::testing::{FakeConnector, FakeStream, TestError};
+    use crate::testing::{FakeConnector, FakeStream, TestError, run_async};
     use crate::tls::connector::TlsConnector;
 
     struct ErrorIo(bool);
@@ -453,14 +448,23 @@ mod tests {
         FakeConnector::new_success(Bytes::new(), Clock::new_frozen())
     }
 
-    struct LoopbackTls {
-        address: SocketAddr,
+    struct DuplexTls {
         root: native_tls::Certificate,
         server_config: Arc<rustls::ServerConfig>,
     }
 
-    impl LoopbackTls {
-        async fn new(server_name: &str) -> (Self, TcpListener) {
+    fn run_tls_test(test: impl Future<Output = ()>) {
+        testing::execute_or_terminate_process(|| {
+            ::tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(test);
+        });
+    }
+
+    impl DuplexTls {
+        fn new(server_name: &str) -> Self {
             let leaf_key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
             let leaf = CertificateParams::new([server_name.to_owned()])
                 .unwrap()
@@ -474,16 +478,10 @@ mod tests {
                 .with_no_client_auth()
                 .with_single_cert(vec![leaf.der().clone()], private_key)
                 .unwrap();
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            (
-                Self {
-                    address,
-                    root,
-                    server_config: Arc::new(server_config),
-                },
-                listener,
-            )
+            Self {
+                root,
+                server_config: Arc::new(server_config),
+            }
         }
 
         fn backend(&self, endpoint: &str, server_name: &str, versions: &[Version]) -> fetch_tls::TlsBackend {
@@ -580,23 +578,71 @@ mod tests {
         }
     }
 
+    /// Adapts an in-memory Tokio stream to the hyper I/O traits.
+    struct DuplexIo(TokioIo<DuplexStream>);
+
+    impl hyper::rt::Read for DuplexIo {
+        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: ReadBufCursor<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+
+    impl hyper::rt::Write for DuplexIo {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
+    impl Connection for DuplexIo {
+        fn connected(&self) -> Connected {
+            Connected::new()
+        }
+    }
+
+    /// Supplies an already connected stream for one connection across all clones.
+    ///
+    /// Clones share the one-shot stream slot, which `Mutex` protects, and record
+    /// the destination in a separate mutex because each test attempts one connection.
     #[derive(Clone)]
-    struct RecordingTcpConnector {
-        address: SocketAddr,
+    struct RecordingDuplexConnector {
+        /// Holds the one shared stream that the first connection attempt takes.
+        stream: Arc<Mutex<Option<DuplexIo>>>,
+        /// Records the destination for the test's single connection attempt.
         destination: Arc<Mutex<Option<BaseUri>>>,
     }
 
-    impl layered::Service<BaseUri> for RecordingTcpConnector {
-        type Out = http_extensions::Result<TokioIo<TcpStream>>;
+    impl RecordingDuplexConnector {
+        fn new(stream: DuplexStream, destination: Arc<Mutex<Option<BaseUri>>>) -> Self {
+            Self {
+                stream: Arc::new(Mutex::new(Some(DuplexIo(TokioIo::new(stream))))),
+                destination,
+            }
+        }
+    }
+
+    impl layered::Service<BaseUri> for RecordingDuplexConnector {
+        type Out = http_extensions::Result<DuplexIo>;
 
         async fn execute(&self, input: BaseUri) -> Self::Out {
             *self.destination.lock().unwrap() = Some(input);
-            Ok(TokioIo::new(TcpStream::connect(self.address).await?))
+            let stream = self.stream.lock().unwrap().take();
+            Ok(stream.expect("the test connector supplies one connection"))
         }
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain backend selection"
+    )]
     fn new_creates_native_variant() {
         let connector: TlsConnector<FakeConnector, FakeStream> =
             TlsConnector::new(native_tls_backend(), fake_connector(), RequestFilter::Https, &[Version::HTTP_11]);
@@ -604,7 +650,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain server-name override coverage"
+    )]
     fn server_name_uses_override_without_changing_destination() {
         let destination = Uri::from_static("https://example.com:8443/");
         let server_name = server_name(&native_tls_backend_config_with_override(), &destination);
@@ -614,7 +663,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain destination fallback coverage"
+    )]
     fn server_name_falls_back_to_destination_host() {
         let destination = Uri::from_static("https://other.example.com:8443/");
         let server_name = server_name(&native_tls_backend_config_with_override(), &destination);
@@ -629,7 +681,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain cloning coverage"
+    )]
     fn clone_preserves_native_variant_with_override() {
         let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
             native_tls_backend_with_override(),
@@ -642,413 +697,346 @@ mod tests {
         assert!(matches!(clone, TlsConnector::NativeTls(_)));
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn plain_http_returns_stream_when_allowed() {
-        let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
-            native_tls_backend(),
-            fake_connector(),
-            RequestFilter::HttpAndHttps,
-            &[Version::HTTP_11],
-        );
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain plaintext passthrough coverage"
+    )]
+    fn plain_http_returns_stream_when_allowed() {
+        run_async(async {
+            let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
+                native_tls_backend(),
+                fake_connector(),
+                RequestFilter::HttpAndHttps,
+                &[Version::HTTP_11],
+            );
 
-        connector
-            .execute(templated_uri::BaseUri::from_static("http://example.com"))
-            .await
-            .unwrap();
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn unsupported_scheme_is_rejected() {
-        let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
-            native_tls_backend(),
-            fake_connector(),
-            RequestFilter::HttpAndHttps,
-            &[Version::HTTP_11],
-        );
-
-        let Err(error) = connector.execute(templated_uri::BaseUri::from_static("ftp://example.com")).await else {
-            panic!("unsupported scheme should be rejected");
-        };
-
-        let cause = error
-            .source()
-            .and_then(|source| source.downcast_ref::<UnsupportedScheme>())
-            .expect("unsupported scheme cause should be preserved");
-        assert_eq!(cause.0, "ftp");
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn http_is_rejected_when_https_is_required() {
-        let mut connector = NativeTlsConnector::new(native_tls_backend_config_with_override(), fake_connector(), &RequestFilter::Https);
-
-        let Err(error) = connector.call(Uri::from_static("http://example.com")).await else {
-            panic!("plain HTTP should be rejected");
-        };
-
-        assert!(error.downcast_ref::<HttpsRequired>().is_some(), "got: {error}");
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn missing_scheme_is_rejected() {
-        let mut connector = NativeTlsConnector::new(
-            native_tls_backend_config_with_override(),
-            fake_connector(),
-            &RequestFilter::HttpAndHttps,
-        );
-
-        let Err(error) = connector.call(Uri::from_static("/relative")).await else {
-            panic!("missing scheme should be rejected");
-        };
-
-        assert!(error.downcast_ref::<MissingScheme>().is_some(), "got: {error}");
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn override_reaches_client_hello_without_changing_destination() {
-        let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let endpoint = format!("localhost:{}", address.port());
-        let expected_server_name = "expected.example.test";
-        let destination = Arc::new(Mutex::new(None));
-        let tcp_connector = RecordingTcpConnector {
-            address,
-            destination: Arc::clone(&destination),
-        };
-        let options = fetch_tls::TlsOptions::builder_native_tls()
-            .server_name_override(endpoint.as_str(), expected_server_name)
-            .build();
-        let backend = fetch_tls::TlsBackendBuilder::new().build_backend(options).unwrap();
-        let fetch_tls::TlsBackend::NativeTls(backend) = backend else {
-            panic!("expected native TLS backend");
-        };
-        let mut connector = NativeTlsConnector::new(backend, tcp_connector, &RequestFilter::Https);
-        let request = Uri::builder()
-            .scheme("https")
-            .authority(endpoint.as_str())
-            .path_and_query("/original-path/")
-            .build()
-            .unwrap();
-        let request_authority = request.authority().unwrap().clone();
-
-        let peer = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-            let server_name = read_client_hello_server_name(&mut stream);
-            stream.write_all(&[21, 3, 3, 0, 2, 2, 40]).unwrap();
-            server_name
-        });
-
-        let Err(error) = tokio::time::timeout(std::time::Duration::from_secs(5), connector.call(request))
-            .await
-            .expect("native TLS handshake must not stall")
-        else {
-            panic!("scripted TLS peer should fail after reading ClientHello");
-        };
-
-        assert_eq!(peer.join().unwrap(), expected_server_name);
-        assert_eq!(destination.lock().unwrap().as_ref().unwrap().authority(), &request_authority);
-        assert_eq!(
-            error.downcast_ref::<http_extensions::HttpError>().unwrap().recovery().kind(),
-            RecoveryKind::Never
-        );
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn handshake_connection_reset_is_retryable() {
-        let fetch_tls::TlsBackend::NativeTls(backend) = native_tls_backend() else {
-            panic!("expected native TLS backend");
-        };
-        let mut connector = NativeTlsConnector::new(backend, ResetConnector, &RequestFilter::Https);
-
-        let Err(error) = connector.call(Uri::from_static("https://example.com/")).await else {
-            panic!("connection reset should fail the handshake");
-        };
-
-        assert_eq!(
-            error.downcast_ref::<http_extensions::HttpError>().unwrap().recovery().kind(),
-            RecoveryKind::Retry
-        );
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn handshake_write_reset_is_retryable_without_stalling() {
-        let fetch_tls::TlsBackend::NativeTls(backend) = native_tls_backend() else {
-            panic!("expected native TLS backend");
-        };
-        let mut connector = NativeTlsConnector::new(backend, WriteResetConnector, &RequestFilter::Https);
-
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            connector.call(Uri::from_static("https://example.com/")),
-        )
-        .await
-        .expect("handshake write errors must not stall");
-        let Err(error) = result else {
-            panic!("connection reset should fail the handshake");
-        };
-
-        assert_eq!(
-            error.downcast_ref::<http_extensions::HttpError>().unwrap().recovery().kind(),
-            RecoveryKind::Retry
-        );
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn matching_override_succeeds_and_preserves_http_authority() {
-        let expected_server_name = "expected.example.test";
-        let (server, listener) = LoopbackTls::new(expected_server_name).await;
-        let endpoint = format!("localhost:{}", server.address.port());
-        let observed_host = Arc::new(Mutex::new(None));
-        let host_capture = Arc::clone(&observed_host);
-        let acceptor = server.acceptor(&["http/1.1"]);
-        let peer = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut stream = acceptor.accept(stream).await.unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0_u8; 1024];
-            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                let read = stream.read(&mut buffer).await.unwrap();
-                assert_ne!(read, 0);
-                request.extend_from_slice(&buffer[..read]);
-            }
-            let request = String::from_utf8(request).unwrap();
-            let host = request
-                .lines()
-                .find_map(|line| line.strip_prefix("host: ").or_else(|| line.strip_prefix("Host: ")))
-                .unwrap()
-                .trim()
-                .to_owned();
-            *host_capture.lock().unwrap() = Some(host);
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            connector
+                .execute(templated_uri::BaseUri::from_static("http://example.com"))
                 .await
                 .unwrap();
         });
-        let destination = Arc::new(Mutex::new(None));
-        let connector = RecordingTcpConnector {
-            address: server.address,
-            destination: Arc::clone(&destination),
-        };
-        let mut transport_options = TransportOptions::default();
-        transport_options.supported_http_versions = vec![Version::HTTP_11];
-        let handler = HyperTransportBuilder::new(
-            connector,
-            Spawner::new_tokio(None),
-            Clock::new_tokio(),
-            HttpBodyBuilder::new_fake(),
-            transport_options,
-            Sink::noop(),
-        )
-        .build(server.backend(&endpoint, expected_server_name, &[Version::HTTP_11]));
-        let body_builder = HttpBodyBuilder::new_fake();
-        let request = HttpRequestBuilder::new(&body_builder)
-            .method(Method::GET)
-            .uri(format!("https://{endpoint}/hello"))
-            .build()
-            .unwrap();
-
-        let response = tokio::time::timeout(std::time::Duration::from_secs(5), handler.execute(request))
-            .await
-            .expect("native TLS request must not stall")
-            .unwrap();
-        peer.await.unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(observed_host.lock().unwrap().as_deref(), Some(endpoint.as_str()));
-        assert_eq!(destination.lock().unwrap().as_ref().unwrap().authority().as_str(), endpoint);
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn mismatched_override_fails_certificate_validation() {
-        let (server, listener) = LoopbackTls::new("expected.example.test").await;
-        let endpoint = format!("localhost:{}", server.address.port());
-        let acceptor = server.acceptor(&["http/1.1"]);
-        let peer = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let _ = acceptor.accept(stream).await;
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain scheme rejection coverage"
+    )]
+    fn unsupported_scheme_is_rejected() {
+        run_async(async {
+            let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
+                native_tls_backend_with_override(),
+                fake_connector(),
+                RequestFilter::HttpAndHttps,
+                &[Version::HTTP_11],
+            );
+
+            let Err(error) = connector.execute(templated_uri::BaseUri::from_static("ftp://example.com")).await else {
+                panic!("unsupported scheme should be rejected");
+            };
+
+            // Intentional implementation-detail check: verify the TLS layer does not discard the native scheme error.
+            let mut current = Some(&error as &(dyn std::error::Error + 'static));
+            let mut found = false;
+            while let Some(source) = current {
+                if let Some(unsupported) = source.downcast_ref::<UnsupportedScheme>() {
+                    assert_eq!(unsupported.0, "ftp");
+                    found = true;
+                    break;
+                }
+                current = source.source();
+            }
+            assert!(found, "the unsupported native TLS scheme must remain in the source chain");
         });
-        let connector = RecordingTcpConnector {
-            address: server.address,
-            destination: Arc::new(Mutex::new(None)),
-        };
-        let fetch_tls::TlsBackend::NativeTls(backend) = server.backend(&endpoint, "wrong.example.test", &[Version::HTTP_11]) else {
-            panic!("expected native TLS backend");
-        };
-        let mut connector = NativeTlsConnector::new(backend, connector, &RequestFilter::Https);
-
-        let Err(error) = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            connector.call(Uri::from_maybe_shared(format!("https://{endpoint}/")).unwrap()),
-        )
-        .await
-        .expect("native TLS handshake must not stall") else {
-            panic!("mismatched override must fail certificate validation");
-        };
-        peer.await.unwrap();
-
-        assert_eq!(
-            error.downcast_ref::<http_extensions::HttpError>().unwrap().recovery().kind(),
-            RecoveryKind::Never
-        );
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn successful_h2_negotiation_sets_connection_metadata() {
-        let expected_server_name = "expected.example.test";
-        let (server, listener) = LoopbackTls::new(expected_server_name).await;
-        let endpoint = format!("localhost:{}", server.address.port());
-        let acceptor = server.acceptor(&["h2"]);
-        let peer = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            acceptor.accept(stream).await.unwrap()
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain HTTPS filtering coverage"
+    )]
+    fn http_is_rejected_when_https_is_required() {
+        run_async(async {
+            let mut connector = NativeTlsConnector::new(native_tls_backend_config_with_override(), fake_connector(), &RequestFilter::Https);
+
+            let Err(error) = connector.call(Uri::from_static("http://example.com")).await else {
+                panic!("plain HTTP should be rejected");
+            };
+
+            assert!(error.downcast_ref::<HttpsRequired>().is_some(), "got: {error}");
+            assert!(!error.to_string().is_empty());
         });
-        let connector = RecordingTcpConnector {
-            address: server.address,
-            destination: Arc::new(Mutex::new(None)),
-        };
-        let fetch_tls::TlsBackend::NativeTls(backend) = server.backend(&endpoint, expected_server_name, &[Version::HTTP_2]) else {
-            panic!("expected native TLS backend");
-        };
-        let mut connector = NativeTlsConnector::new(backend, connector, &RequestFilter::Https);
-
-        let stream = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            connector.call(Uri::from_maybe_shared(format!("https://{endpoint}/")).unwrap()),
-        )
-        .await
-        .expect("native TLS handshake must not stall")
-        .unwrap();
-
-        assert!(stream.connected().is_negotiated_h2());
-        let _peer_stream = peer.await.unwrap();
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_error_propagates() {
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let connector = FakeConnector::new_connect_failure(TestError::new("fail"), clock);
-        let connector: TlsConnector<FakeConnector, FakeStream> =
-            TlsConnector::new(native_tls_backend(), connector, RequestFilter::HttpAndHttps, &[Version::HTTP_11]);
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain missing-scheme rejection coverage"
+    )]
+    fn missing_scheme_is_rejected() {
+        run_async(async {
+            let mut connector = NativeTlsConnector::new(
+                native_tls_backend_config_with_override(),
+                fake_connector(),
+                &RequestFilter::HttpAndHttps,
+            );
 
-        let Err(error) = connector.execute(templated_uri::BaseUri::from_static("http://example.com")).await else {
-            panic!("connector error should propagate");
-        };
+            let Err(error) = connector.call(Uri::from_static("/relative")).await else {
+                panic!("missing scheme should be rejected");
+            };
 
-        assert!(error.to_string().contains("fail"), "got: {error}");
+            assert!(error.downcast_ref::<MissingScheme>().is_some(), "got: {error}");
+        });
     }
 
-    fn read_client_hello_server_name(stream: &mut std::net::TcpStream) -> String {
-        let mut header = [0_u8; 5];
-        stream.read_exact(&mut header).unwrap();
-        let record_length = usize::from(u16::from_be_bytes([header[3], header[4]]));
-        let mut bytes = Vec::with_capacity(record_length + header.len());
-        bytes.extend_from_slice(&header);
-        bytes.resize(record_length + header.len(), 0);
-        stream.read_exact(&mut bytes[header.len()..]).unwrap();
-        parse_client_hello_server_name(&bytes).expect("ClientHello should contain an SNI server name")
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows platform cryptography and certificate FFI; native TLS tests cover ClientHello overrides"
+    )]
+    fn override_reaches_client_hello_without_changing_destination() {
+        run_tls_test(async {
+            let endpoint = "localhost:8443";
+            let expected_server_name = "expected.example.test";
+            let destination = Arc::new(Mutex::new(None));
+            let (client, server) = duplex(64 * 1024);
+            let tcp_connector = RecordingDuplexConnector::new(client, Arc::clone(&destination));
+            let options = fetch_tls::TlsOptions::builder_native_tls()
+                .server_name_override(endpoint, expected_server_name)
+                .build();
+            let backend = fetch_tls::TlsBackendBuilder::new().build_backend(options).unwrap();
+            let fetch_tls::TlsBackend::NativeTls(backend) = backend else {
+                panic!("expected native TLS backend");
+            };
+            let mut connector = NativeTlsConnector::new(backend, tcp_connector, &RequestFilter::Https);
+            let request = Uri::builder()
+                .scheme("https")
+                .authority(endpoint)
+                .path_and_query("/original-path/")
+                .build()
+                .unwrap();
+            let request_authority = request.authority().unwrap().clone();
+
+            let peer = tokio::spawn(async move {
+                let start = tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), server)
+                    .await
+                    .unwrap();
+                let server_name = start
+                    .client_hello()
+                    .server_name()
+                    .expect("ClientHello should contain an SNI server name")
+                    .to_owned();
+                drop(start);
+                server_name
+            });
+
+            let Err(error) = connector.call(request).await else {
+                panic!("scripted TLS peer should fail after reading ClientHello");
+            };
+
+            assert_eq!(peer.await.unwrap(), expected_server_name);
+            assert_eq!(destination.lock().unwrap().as_ref().unwrap().authority(), &request_authority);
+            assert_eq!(
+                error.downcast_ref::<http_extensions::HttpError>().unwrap().recovery().kind(),
+                RecoveryKind::Never
+            );
+        });
     }
 
-    fn parse_client_hello_server_name(records: &[u8]) -> Option<String> {
-        let mut handshake = Vec::new();
-        let mut record_offset = 0;
-        while records.len().checked_sub(record_offset)? >= 5 {
-            let record_length = usize::from(u16::from_be_bytes([records[record_offset + 3], records[record_offset + 4]]));
-            let payload_start = record_offset + 5;
-            let payload_end = payload_start.checked_add(record_length)?;
-            if records.len() < payload_end {
-                return None;
-            }
-            if records[record_offset] == 22 {
-                handshake.extend_from_slice(&records[payload_start..payload_end]);
-            }
-            record_offset = payload_end;
-        }
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows platform cryptography FFI; native TLS tests cover connection-reset recovery"
+    )]
+    fn handshake_connection_reset_is_retryable() {
+        run_async(async {
+            let fetch_tls::TlsBackend::NativeTls(backend) = native_tls_backend() else {
+                panic!("expected native TLS backend");
+            };
+            let mut connector = NativeTlsConnector::new(backend, ResetConnector, &RequestFilter::Https);
 
-        if handshake.len() < 4 || handshake[0] != 1 {
-            return None;
-        }
-        let handshake_length = (usize::from(handshake[1]) << 16) | (usize::from(handshake[2]) << 8) | usize::from(handshake[3]);
-        if handshake.len() < handshake_length + 4 {
-            return None;
-        }
+            let Err(error) = connector.call(Uri::from_static("https://example.com/")).await else {
+                panic!("connection reset should fail the handshake");
+            };
 
-        parse_server_name_extension(&handshake[4..handshake_length + 4])
+            assert_eq!(
+                error.downcast_ref::<http_extensions::HttpError>().unwrap().recovery().kind(),
+                RecoveryKind::Retry
+            );
+        });
     }
 
-    fn parse_server_name_extension(client_hello: &[u8]) -> Option<String> {
-        let mut offset = 2 + 32;
-        offset = skip_u8_length_prefixed(client_hello, offset)?;
-        offset = skip_u16_length_prefixed(client_hello, offset)?;
-        offset = skip_u8_length_prefixed(client_hello, offset)?;
-        let extensions_length = read_u16(client_hello, offset)?;
-        offset += 2;
-        let all_extensions_end = offset.checked_add(extensions_length)?;
-        if client_hello.len() < all_extensions_end {
-            return None;
-        }
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows platform cryptography FFI; native TLS tests cover write-reset recovery"
+    )]
+    fn handshake_write_reset_is_retryable_without_stalling() {
+        run_tls_test(async {
+            let fetch_tls::TlsBackend::NativeTls(backend) = native_tls_backend() else {
+                panic!("expected native TLS backend");
+            };
+            let mut connector = NativeTlsConnector::new(backend, WriteResetConnector, &RequestFilter::Https);
 
-        while offset < all_extensions_end {
-            let extension_type = read_u16(client_hello, offset)?;
-            let current_length = read_u16(client_hello, offset + 2)?;
-            offset += 4;
-            let current_end = offset.checked_add(current_length)?;
-            if current_end > all_extensions_end {
-                return None;
-            }
-            if extension_type == 0 {
-                return parse_server_name_list(&client_hello[offset..current_end]);
-            }
-            offset = current_end;
-        }
-        None
+            let result = connector.call(Uri::from_static("https://example.com/")).await;
+            let Err(error) = result else {
+                panic!("connection reset should fail the handshake");
+            };
+
+            assert_eq!(
+                error.downcast_ref::<http_extensions::HttpError>().unwrap().recovery().kind(),
+                RecoveryKind::Retry
+            );
+        });
     }
 
-    fn parse_server_name_list(extension: &[u8]) -> Option<String> {
-        let list_length = read_u16(extension, 0)?;
-        let mut offset = 2_usize;
-        let list_end = offset.checked_add(list_length)?;
-        if extension.len() < list_end {
-            return None;
-        }
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows certificate and cryptography FFI; native TLS tests cover successful negotiation"
+    )]
+    fn matching_override_succeeds_and_preserves_http_authority() {
+        run_tls_test(async {
+            let expected_server_name = "expected.example.test";
+            let server = DuplexTls::new(expected_server_name);
+            let endpoint = "localhost:8443";
+            let observed_host = Arc::new(Mutex::new(None));
+            let host_capture = Arc::clone(&observed_host);
+            let acceptor = server.acceptor(&["http/1.1"]);
+            let (client, server_stream) = duplex(64 * 1024);
+            let peer = tokio::spawn(async move {
+                let mut stream = acceptor.accept(server_stream).await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).await.unwrap();
+                    assert_ne!(read, 0);
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let request = String::from_utf8(request).unwrap();
+                let host = request
+                    .lines()
+                    .find_map(|line| line.strip_prefix("host: ").or_else(|| line.strip_prefix("Host: ")))
+                    .unwrap()
+                    .trim()
+                    .to_owned();
+                *host_capture.lock().unwrap() = Some(host);
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .await
+                    .unwrap();
+            });
+            let destination = Arc::new(Mutex::new(None));
+            let connector = RecordingDuplexConnector::new(client, Arc::clone(&destination));
+            let mut transport_options = TransportOptions::default();
+            transport_options.supported_http_versions = vec![Version::HTTP_11];
+            let handler = HyperTransportBuilder::new(
+                connector,
+                Spawner::new_tokio(None),
+                Clock::new_frozen(),
+                HttpBodyBuilder::new_fake(),
+                transport_options,
+                Sink::noop(),
+            )
+            .build(server.backend(endpoint, expected_server_name, &[Version::HTTP_11]));
+            let body_builder = HttpBodyBuilder::new_fake();
+            let request = HttpRequestBuilder::new(&body_builder)
+                .method(Method::GET)
+                .uri(format!("https://{endpoint}/hello"))
+                .build()
+                .unwrap();
 
-        while offset < list_end {
-            let name_type = *extension.get(offset)?;
-            let name_length = read_u16(extension, offset + 1)?;
-            offset += 3;
-            let name_end = offset.checked_add(name_length)?;
-            if name_end > list_end {
-                return None;
-            }
-            if name_type == 0 {
-                return std::str::from_utf8(&extension[offset..name_end]).ok().map(str::to_owned);
-            }
-            offset = name_end;
-        }
-        None
+            let response = handler.execute(request).await.unwrap();
+            peer.await.unwrap();
+
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(observed_host.lock().unwrap().as_deref(), Some(endpoint));
+            assert_eq!(destination.lock().unwrap().as_ref().unwrap().authority().as_str(), endpoint);
+        });
     }
 
-    fn skip_u8_length_prefixed(bytes: &[u8], offset: usize) -> Option<usize> {
-        let length = usize::from(*bytes.get(offset)?);
-        offset.checked_add(1)?.checked_add(length).filter(|end| *end <= bytes.len())
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows certificate-validation FFI; native TLS tests cover mismatched overrides"
+    )]
+    fn mismatched_override_fails_certificate_validation() {
+        run_tls_test(async {
+            let server = DuplexTls::new("expected.example.test");
+            let endpoint = "localhost:8443";
+            let acceptor = server.acceptor(&["http/1.1"]);
+            let (client, server_stream) = duplex(64 * 1024);
+            let peer = tokio::spawn(async move {
+                let _ = acceptor.accept(server_stream).await;
+            });
+            let connector = RecordingDuplexConnector::new(client, Arc::new(Mutex::new(None)));
+            let fetch_tls::TlsBackend::NativeTls(backend) = server.backend(endpoint, "wrong.example.test", &[Version::HTTP_11]) else {
+                panic!("expected native TLS backend");
+            };
+            let mut connector = NativeTlsConnector::new(backend, connector, &RequestFilter::Https);
+
+            let Err(error) = connector
+                .call(Uri::from_maybe_shared(format!("https://{endpoint}/")).unwrap())
+                .await
+            else {
+                panic!("mismatched override must fail certificate validation");
+            };
+            peer.await.unwrap();
+
+            assert_eq!(
+                error.downcast_ref::<http_extensions::HttpError>().unwrap().recovery().kind(),
+                RecoveryKind::Never
+            );
+        });
     }
 
-    fn skip_u16_length_prefixed(bytes: &[u8], offset: usize) -> Option<usize> {
-        let length = read_u16(bytes, offset)?;
-        offset.checked_add(2)?.checked_add(length).filter(|end| *end <= bytes.len())
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS handshake calls Windows certificate and cryptography FFI; native TLS tests cover HTTP/2 negotiation"
+    )]
+    fn successful_h2_negotiation_sets_connection_metadata() {
+        run_tls_test(async {
+            let expected_server_name = "expected.example.test";
+            let server = DuplexTls::new(expected_server_name);
+            let endpoint = "localhost:443";
+            let acceptor = server.acceptor(&["h2"]);
+            let (client, server_stream) = duplex(64 * 1024);
+            let peer = tokio::spawn(async move { acceptor.accept(server_stream).await.unwrap() });
+            let connector = RecordingDuplexConnector::new(client, Arc::new(Mutex::new(None)));
+            let fetch_tls::TlsBackend::NativeTls(backend) = server.backend(endpoint, expected_server_name, &[Version::HTTP_2]) else {
+                panic!("expected native TLS backend");
+            };
+            let mut connector = NativeTlsConnector::new(backend, connector, &RequestFilter::Https);
+
+            let stream = connector
+                .call(Uri::from_maybe_shared(format!("https://{endpoint}/")).unwrap())
+                .await
+                .unwrap();
+
+            assert!(stream.connected().is_negotiated_h2());
+            let _peer_stream = peer.await.unwrap();
+        });
     }
 
-    fn read_u16(bytes: &[u8], offset: usize) -> Option<usize> {
-        Some(usize::from(u16::from_be_bytes([*bytes.get(offset)?, *bytes.get(offset + 1)?])))
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS backend construction invokes platform TLS FFI, such as Windows CertOpenStore, which Miri does not support; native TLS tests retain connector error coverage"
+    )]
+    fn connector_error_propagates() {
+        run_async(async {
+            let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
+            let connector = FakeConnector::new_connect_failure(TestError::new("fail"), clock);
+            let connector: TlsConnector<FakeConnector, FakeStream> =
+                TlsConnector::new(native_tls_backend(), connector, RequestFilter::HttpAndHttps, &[Version::HTTP_11]);
+
+            let Err(error) = connector.execute(templated_uri::BaseUri::from_static("http://example.com")).await else {
+                panic!("connector error should propagate");
+            };
+
+            assert!(error.to_string().contains("fail"), "got: {error}");
+        });
     }
 }

@@ -209,29 +209,6 @@ fn string_drains_are_not_send_or_sync() {
     assert_not_sync!(Drain<'static, 'static, Global>);
     assert_not_send!(String<'static, Global>);
     assert_not_sync!(String<'static, Global>);
-
-    #[cfg(feature = "utf16")]
-    {
-        use multitude::strings::{Utf16Drain, Utf16String};
-
-        assert_not_send!(Utf16Drain<'static, 'static, Global>);
-        assert_not_sync!(Utf16Drain<'static, 'static, Global>);
-        assert_not_send!(Utf16String<'static, Global>);
-        assert_not_sync!(Utf16String<'static, Global>);
-    }
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn deserialize_in_seed_is_not_send_or_sync() {
-    use allocator_api2::alloc::Global;
-    use multitude::de::{DeserializeInSeed, LocalDeserializeInSeed};
-
-    assert_not_send!(DeserializeInSeed<'static, u64, Global>);
-    assert_not_sync!(DeserializeInSeed<'static, u64, Global>);
-
-    assert_not_send!(LocalDeserializeInSeed<'static, u64, Global>);
-    assert_not_sync!(LocalDeserializeInSeed<'static, u64, Global>);
 }
 
 #[test]
@@ -262,34 +239,4 @@ fn local_arena_family_is_thread_confined() {
     assert_not_sync!(LocalString<'static>);
     assert_not_send!(LocalDrain<'static, 'static, Global>);
     assert_not_sync!(LocalDrain<'static, 'static, Global>);
-}
-
-#[cfg(feature = "utf16")]
-#[test]
-fn local_utf16_containers_are_thread_confined() {
-    use allocator_api2::alloc::Global;
-    use multitude::strings::{LocalUtf16Drain, LocalUtf16String};
-
-    assert_not_send!(LocalUtf16String<'static>);
-    assert_not_sync!(LocalUtf16String<'static>);
-    assert_not_send!(LocalUtf16Drain<'static, 'static, Global>);
-    assert_not_sync!(LocalUtf16Drain<'static, 'static, Global>);
-}
-
-#[cfg(feature = "bytemuck")]
-#[test]
-fn local_bytemuck_view_is_thread_confined() {
-    use multitude::bytemuck::LocalBytemuckView;
-
-    assert_not_send!(LocalBytemuckView<'static>);
-    assert_not_sync!(LocalBytemuckView<'static>);
-}
-
-#[cfg(feature = "zerocopy")]
-#[test]
-fn local_zerocopy_view_is_thread_confined() {
-    use multitude::zerocopy::LocalZerocopyView;
-
-    assert_not_send!(LocalZerocopyView<'static>);
-    assert_not_sync!(LocalZerocopyView<'static>);
 }

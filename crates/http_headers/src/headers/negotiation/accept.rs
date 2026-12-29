@@ -91,18 +91,23 @@ impl AcceptOwned {
     ///
     /// ```
     /// # #[cfg(feature = "headers-negotiation")]
-    /// # fn main() -> Result<(), http_headers::DecodeError> {
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use http_headers::headers::{AcceptOwned, MediaRangeKind};
     ///
     /// let accept = AcceptOwned::try_from("text/html, text/*;q=0.5")?;
     /// let mut preferences = accept.entries();
     /// assert_eq!(
-    ///     preferences.next().unwrap().range().subtype().as_str(),
-    ///     "html"
+    ///     preferences
+    ///         .next()
+    ///         .map(|entry| entry.range().subtype().as_str()),
+    ///     Some("html")
     /// );
-    /// let wildcard = preferences.next().unwrap();
-    /// assert_eq!(wildcard.range().kind(), MediaRangeKind::TypeWildcard);
-    /// assert_eq!(wildcard.quality().to_quality().unwrap().thousandths(), 500);
+    /// if let Some(wildcard) = preferences.next() {
+    ///     assert_eq!(wildcard.range().kind(), MediaRangeKind::TypeWildcard);
+    ///     assert_eq!(wildcard.quality().to_quality()?.thousandths(), 500);
+    /// } else {
+    ///     panic!("expected wildcard entry");
+    /// }
     /// # Ok(())
     /// # }
     /// # #[cfg(not(feature = "headers-negotiation"))]

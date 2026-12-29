@@ -573,10 +573,10 @@ mod tests {
     fn blocking_async_mutex_pre_records_contention_once_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::telemetry_test_util::enable_recording();
+        let capture = crate::telemetry_test_util::EventCapture::new();
         let mutex = super::Mutex::<_, crate::sync::Async>::new(7);
         let held = mutex.lock();
-        let before = crate::telemetry_test_util::recorded_test_events(RecordedKind::MutexContention);
+        let before = capture.count(RecordedKind::MutexContention);
         let guard = mutex.lock_result_with(|mut future| {
             assert!(future.contention_recorded);
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -589,10 +589,7 @@ mod tests {
             result
         });
         assert_eq!(*guard.unwrap(), 7);
-        assert_eq!(
-            crate::telemetry_test_util::recorded_test_events(RecordedKind::MutexContention),
-            before + 1
-        );
+        assert_eq!(capture.count(RecordedKind::MutexContention), before + 1);
     }
 
     use std::sync::Arc as StdArc;

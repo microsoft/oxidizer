@@ -13,7 +13,6 @@ use seismograph_runtime::TaskIdentity;
 use crate::core::ThreadAware;
 use crate::runtime::Error;
 use crate::runtime::dispatch::DispatcherClient;
-use crate::runtime::worker::asynchronous::LocalWorker;
 use crate::task::{Context, JoinHandle};
 
 type BoxedFutureFactory<'a, R> = Box<dyn (FnOnce(Context) -> LocalBoxFuture<'a, R>) + 'a + Send>;
@@ -35,16 +34,16 @@ struct ScopedStorage<T> {
 }
 
 impl<FF> ScopedStorage<FF> {
-    fn into_future<F>(self, cx: Context) -> ScopedStorage<impl Future<Output = F::Output>>
+    fn into_future<F>(self, cx: Context) -> ScopedStorage<F>
     where
         FF: FnOnce(Context) -> F,
         F: Future,
     {
-        let Self { inner, completion } = self;
-        ScopedStorage {
-            inner: async move { inner(cx).await },
-            completion,
-        }
+        // Keep `completion` alive until `(self.inner)(cx)` finishes or unwinds, so
+        // caller-borrowing factory captures always drop before `ScopedJoin` unblocks.
+        let completion = self.completion;
+        let inner = (self.inner)(cx);
+        ScopedStorage { inner, completion }
     }
 }
 
@@ -117,12 +116,10 @@ impl RuntimeScheduler {
         // is destroyed. The final sender is dropped after those fields, including on
         // cancellation or panic. Receiving the result alone is not a destruction guarantee.
         let factory = unsafe { std::mem::transmute::<BoxedFutureFactory<'a, R>, BoxedFutureFactory<'static, R>>(factory) };
-        let options = crate::task::preparation::SpawnOptions::new(
-            self.dispatcher.monitoring(),
-            TaskIdentity::from_location(Location::caller()),
-            || crate::task::preparation::SpawnOptions::future_context(&factory, None),
-        );
-        let task = self.dispatcher.place(factory, options);
+        let task = self
+            .dispatcher
+            .core()
+            .spawn_remote(None, factory, TaskIdentity::from_location(Location::caller()));
         futures::executor::block_on(task).map_err(Error::new)
     }
 
@@ -154,12 +151,9 @@ impl RuntimeScheduler {
             data.relocate(None, cx.thread());
             future_factory(cx, data)
         };
-        let options = crate::task::preparation::SpawnOptions::new(
-            self.dispatcher.monitoring(),
-            TaskIdentity::from_location(Location::caller()),
-            || crate::task::preparation::SpawnOptions::future_context(&future_factory, LocalWorker::current_task()),
-        );
-        self.dispatcher.place(future_factory, options)
+        self.dispatcher
+            .core()
+            .spawn_remote(None, future_factory, TaskIdentity::from_location(Location::caller()))
     }
 
     /// Runs a blocking function on the runtime's blocking pool.
@@ -194,11 +188,11 @@ mod tests {
     use std::future::ready;
     use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::task::Waker;
     use std::thread::{self, ThreadId};
 
-    use testing_aids::TEST_TIMEOUT;
+    use testing::recv_with_watchdog;
 
     use super::*;
     use crate::runtime::Runtime;
@@ -344,30 +338,30 @@ mod tests {
         let payload = Arc::new(());
         let expected = Arc::clone(&payload);
         thread::scope(|scope| {
-            let (unwinding, unwind_started) = channel::unbounded();
+            let (unwinding, unwind_started) = mpsc::channel();
             let storage = ScopedStorage {
                 inner: DropAction(|| *record.lock().unwrap() = Some(thread::current().id())),
                 completion,
             };
             let worker = scope.spawn(move || {
-                unwind_started.recv_timeout(TEST_TIMEOUT).unwrap();
+                recv_with_watchdog(&unwind_started).unwrap();
                 drop(storage);
             });
             let worker_id = worker.thread().id();
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 let _join = ScopedJoin(destroyed);
-                let _unwind = DropAction(|| unwinding.send(()).unwrap());
+                let _unwind = DropAction(move || _ = unwinding.send(()));
                 panic_any(payload);
             }));
-            let actual = outcome.unwrap_err().downcast::<Arc<()>>().unwrap();
-            assert_eq!((Arc::ptr_eq(&actual, &expected), *record.lock().unwrap()), (true, Some(worker_id)));
+            let dropped_on = *record.lock().unwrap();
             worker.join().unwrap();
+            let actual = outcome.unwrap_err().downcast::<Arc<()>>().unwrap();
+            assert_eq!((Arc::ptr_eq(&actual, &expected), dropped_on), (true, Some(worker_id)));
         });
     }
 
     // Error::into_source is private. Public block_on errors cannot return ownership
     // of the panic payload for the pointer-identity assertion.
-    #[cfg(not(miri))]
     #[test]
     fn scoped_poll_panic_is_joined_after_borrowed_future_destruction() {
         let runtime = Runtime::builder()

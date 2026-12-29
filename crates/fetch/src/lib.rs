@@ -37,8 +37,10 @@
 //! performs I/O at the end of the request pipeline. Resilience, telemetry, routing, logging, and
 //! retries run above that handler.
 //!
-//! - Tokio works with the bundled transport. A custom transport can use another runtime and I/O
-//!   implementation.
+//! - Tokio and Arty each have a bundled transport. The Arty integration does not require
+//!   `fetch`'s `tokio` feature or a running Tokio compatibility runtime. Shared transport or TLS
+//!   dependencies can still include Tokio crates. A custom transport can support another async
+//!   runtime and I/O implementation.
 //! - A transport implements [`RequestHandler`]. It can use the bundled hyper transport, a custom
 //!   client, or another client such as [`reqwest`](https://docs.rs/reqwest/).
 //!
@@ -54,7 +56,7 @@
 //!
 //! | Feature | `fetch` | `reqwest` |
 //! | ------- | -------------- | --------- |
-//! | Runtime support | Tokio and custom runtimes | Tokio on native targets; browser implementation on `wasm32` |
+//! | Runtime support | Tokio, Arty, and custom runtimes | Tokio on native targets; browser implementation on `wasm32` |
 //! | Custom transport or I/O | Built in | Not supported |
 //! | TLS/HTTPS | rustls or native-tls | rustls or native-tls |
 //! | Resilience | Retries and circuit breaking are enabled by default; hedging is built in and optional | Built-in retries; circuit breaking and hedging require external middleware |
@@ -75,14 +77,17 @@
 //!
 //! # Getting Started
 //!
-//! The bundled transport runs on Tokio. Use a custom transport for another runtime. See the
-//! [`custom`] module.
+//! `fetch` ships bundled integrations for Tokio and Arty. Other runtimes can use a custom transport
+//! through the [`custom`] module.
+//!
+//! ## Tokio
 //!
 //! ```rust,no_run
-//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
-//! # {
 //! use fetch::{HttpClient, HttpError};
 //!
+//! # #[cfg(not(all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
+//! # fn main() {}
+//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 //! #[tokio::main]
 //! async fn main() -> Result<(), HttpError> {
 //!     // Create a client with the bundled Tokio transport.
@@ -95,11 +100,70 @@
 //!
 //!     Ok(())
 //! }
+//! ```
+//!
+//! `HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool
+//! and disables telemetry. Production services should create application-owned dependencies with
+//! `TokioDeps::new` and pass them to `HttpClient::builder_tokio`.
+//!
+//! ## Arty
+//!
+//! The bundled Arty transport does not require `fetch`'s `tokio` feature, a running Tokio
+//! runtime, or Arty's Tokio compatibility runtime. Shared transport or TLS dependencies can
+//! still resolve Tokio crates, including the `native-tls` adapter. Enable the `arty` feature and
+//! a TLS backend described in [TLS Support](#tls-support).
+//!
+//! Add Arty as a direct application dependency, for example with `cargo add arty`. If the
+//! application disables Arty's default features, it must enable Arty's `macros` feature for the
+//! `#[arty::main]` attribute below. Then create a client from the task context:
+//!
+//! ```rust,no_run
+//! # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
+//! # {
+//! use arty::task::Context;
+//! use fetch::HttpClient;
+//! use ohno::AppError;
+//!
+//! #[arty::main]
+//! async fn main(cx: Context) -> Result<(), AppError> {
+//!     let client = HttpClient::new_arty(&cx);
+//!     let response = client.get("https://example.com").fetch().await?;
+//!     println!("status: {}", response.status());
+//!     Ok(())
+//! }
 //! # }
 //! ```
 //!
-//! > **Note**: Use [`HttpClient::builder_tokio`] to add handlers or change timeouts and other
-//! > configuration.
+//! The getting-started program uses `ohno::AppError` as its application-level error. Enable
+//! `ohno`'s `app-err` feature in the application dependency.
+//!
+//! `HttpClient::new_arty(&context)` is for examples and demos. It creates an instance-local memory
+//! pool and disables this client's Fetch and Hyper telemetry. Its sink is also offered when the
+//! client first initializes Mio. The first successful initialization selects the Mio driver sink
+//! for the whole Arty runtime. Applications that need driver diagnostics should initialize Mio
+//! with their application sink before creating a demo client.
+//!
+//! Production services should provide application-owned memory and telemetry through
+//! `ArtyDeps::from_context`, then call `HttpClient::builder_arty`:
+//!
+//! ```rust,no_run
+//! # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
+//! # {
+//! use arty::task::Context;
+//! use bytesbuf::mem::OpaqueMemory;
+//! use fetch::HttpClient;
+//! use fetch::arty::ArtyDeps;
+//! use observed::Sink;
+//!
+//! fn build_client(context: &Context, memory: impl Into<OpaqueMemory>, sink: Sink) -> HttpClient {
+//!     let deps = ArtyDeps::from_context(context, memory, sink);
+//!     HttpClient::builder_arty(deps).build()
+//! }
+//! # }
+//! ```
+//! A client built on an Arty worker uses that worker's connection-pool slots. Relocation to
+//! another active worker in the same Arty runtime uses the destination worker's slots. Cloning a
+//! client does not move it to another worker.
 //!
 //! # Making Requests
 //!
@@ -295,9 +359,105 @@
 //! # }
 //! ```
 //!
+//! # Typed HTTP Headers
+//!
+//! [`HttpRequestBuilder::headers_mut`], [`HttpRequest`], and [`HttpResponse`] expose standard
+//! `http` header maps, so they integrate directly with `http_headers` when `http_headers` enables
+//! `http` and the required header features (for example `headers-authorization`,
+//! `headers-user-agent`, `headers-location`, `headers-etag`, and `headers-set-cookie`).
+//!
+//! The round-trip example below uses `FakeHandler` and `HttpClient::new_fake`, which require
+//! enabling the `test-util` feature on `fetch` (`fetch/test-util`). That feature is needed only
+//! for the fake transport setup, not for typed-header support itself.
+//!
+//! ```rust
+//! # #[cfg(feature = "test-util")]
+//! # #[tokio::main]
+//! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use fetch::fake::FakeHandler;
+//! use fetch::{HttpClient, HttpResponseBuilder};
+//! use http::StatusCode;
+//! use http_headers::headers::{
+//!     Authorization, AuthorizationOwned, Bearer, ETag, ETagOwned, Location, LocationOwned,
+//!     SetCookie, SetCookieOwned, UserAgent, UserAgentOwned,
+//! };
+//! use http_headers::sink::FieldSinkExt;
+//!
+//! let handler = FakeHandler::from_fn(|request| {
+//!     // Decode typed headers from the incoming request, distinguishing malformed
+//!     // headers from absent ones.
+//!     let bearer = Authorization::<Bearer>::view(&request)
+//!         .expect("decode Authorization header")
+//!         .expect("missing Authorization header");
+//!     let ua = UserAgent::view(&request)
+//!         .expect("decode User-Agent header")
+//!         .expect("missing User-Agent header");
+//!     assert_eq!(bearer.token(), b"t0ken");
+//!     assert_eq!(
+//!         ua.to_str().expect("decode User-Agent text"),
+//!         "fetch-demo/1.0"
+//!     );
+//!
+//!     let mut response = HttpResponseBuilder::new_fake().status(StatusCode::CREATED);
+//!     if let Some(headers) = response.headers_mut() {
+//!         let mut first = SetCookieOwned::new();
+//!         first
+//!             .push_str("session=abc; Path=/; HttpOnly; Secure")
+//!             .expect("valid cookie");
+//!         let mut second = SetCookieOwned::new();
+//!         second.push_str("theme=dark; Path=/").expect("valid cookie");
+//!
+//!         headers
+//!             .set_location(LocationOwned::try_from("/items/7").expect("valid location"))
+//!             .expect("set location")
+//!             .set_etag(ETagOwned::strong("v1").expect("valid etag"))
+//!             .expect("set etag")
+//!             .append_set_cookie(first)
+//!             .expect("append first cookie")
+//!             .append_set_cookie(second)
+//!             .expect("append second cookie");
+//!     }
+//!     response.build()
+//! });
+//!
+//! let client = HttpClient::new_fake(handler);
+//! let mut req = client.post("https://api.example.com/items");
+//! if let Some(headers) = req.headers_mut() {
+//!     Authorization::<Bearer>::insert(headers, AuthorizationOwned::bearer("t0ken")?)?;
+//!     UserAgent::insert(headers, UserAgentOwned::try_from("fetch-demo/1.0")?)?;
+//! }
+//!
+//! let response = req.fetch().await?;
+//! assert_eq!(
+//!     Location::view(&response)?.expect("location").to_str()?,
+//!     "/items/7"
+//! );
+//! assert_eq!(ETag::view(&response)?.expect("etag").opaque_tag(), b"v1");
+//! assert_eq!(
+//!     SetCookie::view(&response)?.expect("cookies").iter().count(),
+//!     2
+//! );
+//! # Ok(())
+//! # }
+//! # #[cfg(not(feature = "test-util"))]
+//! # fn main() {}
+//! ```
+//!
+//! Malformed header values return `http_headers::DecodeError`:
+//!
+//! ```rust
+//! use http::header::ETAG;
+//! use http::{HeaderMap, HeaderValue};
+//! use http_headers::headers::ETag;
+//!
+//! let mut invalid = HeaderMap::new();
+//! invalid.insert(ETAG, HeaderValue::from_static("unquoted"));
+//! assert!(ETag::view(&invalid).is_err());
+//! ```
+//!
 //! # URL Handling
 //!
-//! The HTTP client uses [`templated_uri`] for URLs. [`Uri`] supports dynamic path segments and
+//! The HTTP client uses [`templated_uri`](https://docs.rs/templated_uri/latest/templated_uri/) for URLs. [`Uri`] supports dynamic path segments and
 //! query parameters through templates.
 //!
 //! Templates follow [RFC 6570](https://datatracker.ietf.org/doc/html/rfc6570) level 3. [`Uri`] and
@@ -339,7 +499,7 @@
 //! ## Classification in URLs
 //!
 //! `templated_uri` uses `data_privacy` to classify URL paths and queries. The `classified` attribute
-//! lets a [`PathAndQueryTemplate`](templated_uri::PathAndQueryTemplate) use classified
+//! lets a [`PathAndQueryTemplate`](https://docs.rs/templated_uri/latest/templated_uri/trait.PathAndQueryTemplate.html) use classified
 //! `data_privacy` types.
 //!
 //! ```
@@ -609,8 +769,8 @@
 //!
 //! This representation reduces memory use and copies for large bodies.
 //!
-//! [`BytesView`]: bytesbuf::BytesView
-//! [`BytesBuf`]: bytesbuf::BytesBuf
+//! [`BytesView`]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
+//! [`BytesBuf`]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesBuf.html
 //! [`Buf`]: https://docs.rs/bytes/latest/bytes/trait.Buf.html
 //! [`BufMut`]: https://docs.rs/bytes/latest/bytes/trait.BufMut.html
 //! [`bytes`]: https://docs.rs/bytes
@@ -619,12 +779,20 @@
 //!
 //! Reuse clients, parse repeated URIs once, and keep binary data in [`BytesView`]:
 //!
-//! ```rust,no_run
-//! # use fetch::{HttpClient, Uri};
-//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
-//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! // Create one client and reuse it.
-//! let client = HttpClient::new_tokio();
+//! ```
+//! # #[cfg(not(feature = "test-util"))] fn main() {}
+//! # #[cfg(feature = "test-util")]
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # use fetch::{HttpClient, HttpResponseBuilder, Uri};
+//! // Reuse the shared client configured once as in Getting Started.
+//! # let response = HttpResponseBuilder::new_fake()
+//! #     .bytes(bytesbuf::BytesView::copied_from_slice(
+//! #         b"binary data",
+//! #         &fetch::HttpBodyBuilder::new_fake(),
+//! #     ))
+//! #     .build()?;
+//! # let client = HttpClient::new_fake(response);
 //!
 //! // Parse repeated URIs once.
 //! let users_uri: Uri = "https://api.example.com/users".parse()?;
@@ -635,7 +803,7 @@
 //! process_binary_data(bytes);
 //! # Ok(())
 //! # }
-//! # fn process_binary_data(bytes: bytesbuf::BytesView) {}
+//! # fn process_binary_data(bytes: bytesbuf::BytesView) { assert_eq!(bytes, &b"binary data"[..]); }
 //! ```
 //!
 //! Creating an [`HttpClient`] sets up connection pools and security configuration. Create one client
@@ -644,14 +812,14 @@
 //!
 //! # Integration with the HTTP Ecosystem
 //!
-//! `fetch` uses types from [`http`] and extensions from [`http_extensions`]. It re-exports common
+//! `fetch` uses types from [`http`] and extensions from [`http_extensions`](https://docs.rs/http_extensions/latest/http_extensions/). It re-exports common
 //! types from both crates.
 //!
 //! # Resilience
 //!
-//! The [`seatbelt`] crate provides the built-in resilience layers.
+//! The [`seatbelt`](https://docs.rs/seatbelt/latest/seatbelt/) crate provides the built-in resilience layers.
 //!
-//! Client handlers and seatbelt middleware implement [`Service`][`layered::Service`], so the
+//! Client handlers and seatbelt middleware implement [`Service`](https://docs.rs/layered/latest/layered/trait.Service.html), so the
 //! pipeline can combine them without an adapter.
 //!
 //! The available patterns include:
@@ -679,13 +847,14 @@
 //! - Validates host names and certificate expiration.
 //! - Applies TLS security policies.
 //!
-//! The default client applies the selected TLS backend:
+//! Both bundled runtime integrations support each TLS backend:
 //!
 //! ```rust,no_run
-//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
-//! # {
 //! use fetch::HttpClient;
 //!
+//! # #[cfg(not(all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
+//! # fn main() {}
+//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     let client = HttpClient::new_tokio();
@@ -695,24 +864,48 @@
 //!
 //!     Ok(())
 //! }
-//! # }
 //! ```
 //!
-//! Enable `tls` and `tokio` to use the default rustls transport:
+//! Enable `tls` to use rustls with Tokio:
 //!
 //! ```toml
 //! fetch = { version = "*", features = ["tls", "tokio"] }
 //! ```
 //!
-//! Enable `native-tls` and `tokio` to use native TLS:
+//! Or use rustls with Arty:
+//!
+//! ```toml
+//! fetch = { version = "*", features = ["tls", "arty"] }
+//! ```
+//! This Arty configuration still resolves a direct Arty application dependency but requires
+//! neither a running Tokio runtime nor Arty's Tokio compatibility runtime. Shared dependencies
+//! can still include Tokio crates.
+//!
+//! Enable `native-tls` to use native TLS with Tokio:
 //!
 //! ```toml
 //! fetch = { version = "*", features = ["native-tls", "tokio"] }
 //! ```
 //!
-//! If both backends are enabled, use
-//! [`TlsOptions::builder_rustls()`](tls::TlsOptions::builder_rustls) or
-//! `TlsOptions::builder_native_tls()` to select a backend for each client.
+//! Or use native TLS with Arty:
+//!
+//! ```toml
+//! fetch = { version = "*", features = ["native-tls", "arty"] }
+//! ```
+//! The native-TLS adapter can resolve Tokio crates without requiring a running Tokio runtime or
+//! Arty's Tokio compatibility runtime.
+//!
+//! If both TLS backends are enabled, rustls is the default. To select a backend for one client, use
+//! `TlsOptions::builder_rustls()` when the `rustls` feature is enabled or
+//! `TlsOptions::builder_native_tls()` when the `native-tls` feature is enabled.
+#![cfg_attr(
+    feature = "rustls",
+    doc = "[`TlsOptions::builder_rustls`](tls::TlsOptions::builder_rustls) selects rustls explicitly."
+)]
+#![cfg_attr(
+    feature = "native-tls",
+    doc = "[`TlsOptions::builder_native_tls`](tls::TlsOptions::builder_native_tls) selects native TLS explicitly."
+)]
 //!
 //! # Automatic Response Decompression
 //!
@@ -771,6 +964,12 @@
 //!   `HttpClient::builder_tokio_with_options`, and related APIs. The bundled transport requires a
 //!   TLS feature even when the client permits HTTP.
 //!
+//! - `arty` enables the Arty runtime integration. It requires no running Tokio runtime or Arty
+//!   Tokio compatibility runtime, but shared transport or TLS dependencies can still include
+//!   Tokio crates. Combining `arty` with a TLS backend exposes `HttpClient::builder_arty`,
+//!   `HttpClient::new_arty`, and the `arty` module. The bundled transport requires a TLS backend
+//!   even when the client permits plain HTTP.
+//!
 //! - `json` enables JSON serialization and deserialization. It provides methods such as
 //!   `HttpRequestBuilder::json` and `HttpRequestBuilder::fetch_json`.
 //!
@@ -810,7 +1009,7 @@
 //! - `compression-all` enables all four compression features. Use
 //!   [`DecompressionFormat::ALL`](options::DecompressionFormat::ALL) to request decompression with all of them.
 //!
-//! > **Note**: Enable `tokio` and `tls` for HTTPS with the bundled transport. Enable `json` for JSON APIs.
+//! > **Note**: Enable `tokio` or `arty` together with `tls` (or `native-tls`) for HTTPS with a bundled transport. Enable `json` for JSON APIs.
 pub use ::http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version};
 pub use http_extensions::routing;
 pub use seatbelt::{Recovery, RecoveryInfo};
@@ -846,8 +1045,10 @@ pub use client::HttpClient;
 #[cfg(any(feature = "test-util", test))]
 pub mod fake;
 
-/// Custom runtime and transport integration.
 pub mod custom;
+
+#[cfg(any(test, all(feature = "arty", any(feature = "rustls", feature = "native-tls"))))]
+pub mod arty;
 
 #[cfg(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
 /// Tokio transport integration.
@@ -884,4 +1085,4 @@ pub mod documentation;
 // deterministically (never poisoned into the "disabled" state) and lets per-test
 // thread-local subscribers compose safely. See `docs/tracing-tests.md`.
 #[cfg(test)]
-testing_aids::init_tracing!();
+::testing::init_tracing!();

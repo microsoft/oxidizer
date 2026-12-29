@@ -384,7 +384,6 @@ pub(crate) fn query_error(error: QueryError) -> HttpError {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::error::Error as _;
     use std::panic::{RefUnwindSafe, UnwindSafe};
 
     use ohno::Labeled as _;
@@ -437,11 +436,19 @@ mod tests {
 
             assert_eq!(error.label(), mapping.class.label().as_str(), "code {}", mapping.code);
             assert_eq!(error.recovery(), mapping.class.recovery(), "code {}", mapping.code);
-            assert!(
-                error.source().is_some_and(|source| source.downcast_ref::<WinHttpError>().is_some()),
-                "code {}",
-                mapping.code
-            );
+
+            // Intentional implementation-detail check: verify every mapping preserves the native WinHTTP cause.
+            let mut current = Some(&error as &(dyn std::error::Error + 'static));
+            let mut preserved = false;
+            while let Some(source) = current {
+                if let Some(source) = source.downcast_ref::<WinHttpError>() {
+                    assert_eq!(source.code(), mapping.code, "code {}", mapping.code);
+                    preserved = true;
+                    break;
+                }
+                current = source.source();
+            }
+            assert!(preserved, "code {}", mapping.code);
         }
 
         let unknown = WinHttpError::new(ERROR_WINHTTP_INTERNAL_ERROR, WinHttpOperation::SendRequest).into_http_error();

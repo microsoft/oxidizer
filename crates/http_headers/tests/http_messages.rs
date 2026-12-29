@@ -3,8 +3,6 @@
 
 //! Direct `http::Request` and `http::Response` field-adapter contracts.
 
-#![cfg(feature = "headers-all")]
-#![cfg(feature = "http")]
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 
 use http_headers::headers::{UserAgent, UserAgentOwned};
@@ -74,6 +72,25 @@ fn exercise(message: &mut impl FieldSink) {
             .collect::<Vec<_>>(),
         [b"replacement".as_slice(), b"additional".as_slice()]
     );
+
+    message
+        .append_encoded(
+            &FieldName::UserAgent,
+            FieldValueRef::new(b"appended-sensitive").with_sensitivity(FieldSensitivity::Sensitive),
+        )
+        .unwrap();
+    let ua_lines: Vec<_> = message.lines(&FieldName::UserAgent).unwrap().repeated().collect();
+    assert_eq!(
+        ua_lines.iter().map(|v| v.as_bytes()).collect::<Vec<_>>(),
+        [
+            b"replacement".as_slice(),
+            b"additional".as_slice(),
+            b"appended-sensitive".as_slice(),
+        ]
+    );
+    assert!(!ua_lines[0].is_sensitive());
+    assert!(!ua_lines[1].is_sensitive());
+    assert!(ua_lines[2].is_sensitive());
 
     message.remove_values(&FieldName::UserAgent);
     message.remove_values(&FieldName::Authorization);

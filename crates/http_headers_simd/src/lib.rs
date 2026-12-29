@@ -15,18 +15,25 @@
 //!
 //! **Do not depend on this crate directly.** Use `http_headers` instead.
 //!
-//! The default `std` feature enables runtime CPU-feature detection.
-//! With default features disabled, x86 and x86-64 use compile-time features
-//! plus cached runtime `CPUID` detection for SSSE3 and SSE4.2 when those features
-//! are not enabled at compile time. SSE2 is guaranteed on x86-64 and requires
-//! compile-time support on x86. `AArch64` NEON availability follows compile-time
-//! target features. Unavailable accelerated paths fall back to scalar code.
+//! The default `std` feature enables runtime CPU-feature detection, including
+//! AVX2, SSSE3, and SSE4.2 on x86/x86-64. With default features disabled, x86
+//! and x86-64 use compile-time features plus cached runtime `CPUID` detection
+//! for SSSE3 and SSE4.2 when those features are not enabled at compile time,
+//! while AVX2 requires compile-time target support (`target_feature = "avx2"`).
+//! SSE2 is guaranteed on x86-64 and requires compile-time support on x86.
+//! `AArch64` NEON availability follows compile-time target features. When a
+//! wider instruction set is unavailable, operations may fall back to another
+//! available SIMD tier (such as SSE4.2, SSSE3, or SSE2) before falling back to
+//! scalar code.
 //!
-//! The `benchmarking` and `test-util` features expose unstable repository
-//! instrumentation only.
+//! The `private-test-util` feature exposes unstable repository benchmark
+//! helpers and backend reporting. Allocation tracking additionally requires
+//! `std` outside this crate's own unit tests.
 
 #[cfg(test)]
 extern crate std;
+#[cfg(test)]
+use http_headers_simd_testing as test_support;
 
 mod api;
 mod base64;
@@ -34,12 +41,6 @@ mod dispatch;
 mod list;
 mod range;
 mod scalar;
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
-mod test_support;
-// Keep policy tests library-only: integration targets include test_support.rs directly.
-#[cfg(test)]
-mod test_support_tests;
 mod uri;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -48,14 +49,14 @@ mod x86;
 #[cfg(target_arch = "aarch64")]
 mod arm;
 
-#[cfg(any(test, all(feature = "benchmarking", feature = "std")))]
+#[cfg(any(test, all(feature = "private-test-util", feature = "std")))]
 pub mod tracking;
 
 /// Direct reference-backend access for differential benchmarks.
-#[cfg(any(test, feature = "benchmarking"))]
+#[cfg(any(test, feature = "private-test-util"))]
 pub mod benchmarking;
 
-#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "private-test-util"))]
 #[doc(inline)]
 pub use api::{Backend, backend, backend_for, simd_threshold};
 #[doc(inline)]

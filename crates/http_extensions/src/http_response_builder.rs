@@ -348,6 +348,62 @@ impl HttpResponseBuilder<'_> {
     /// # }
     /// # }
     /// ```
+    ///
+    /// With `http_headers` (`http`, `headers-location`, `headers-etag`, `headers-set-cookie`),
+    /// encode typed response fields into `headers_mut()` and decode them from the built response:
+    ///
+    /// ```rust
+    /// # use std::error::Error;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), Box<dyn Error>> {
+    /// use bytesbuf::mem::GlobalPool;
+    /// use http::header::ETAG;
+    /// use http_extensions::{HttpBodyBuilder, HttpResponseBuilder};
+    /// use http_headers::headers::{
+    ///     ETag, ETagOwned, Location, LocationOwned, SetCookie, SetCookieOwned,
+    /// };
+    /// use http_headers::sink::FieldSinkExt;
+    /// use tick::Clock;
+    ///
+    /// let clock = Clock::new_tokio();
+    /// let body_builder = HttpBodyBuilder::new(GlobalPool::new(), &clock);
+    ///
+    /// let mut builder = HttpResponseBuilder::new(&body_builder).status(201);
+    /// if let Some(headers) = builder.headers_mut() {
+    ///     let mut session = SetCookieOwned::new();
+    ///     session.push_str("session=abc; Path=/; HttpOnly; Secure")?;
+    ///     let mut prefs = SetCookieOwned::new();
+    ///     prefs.push_str("theme=dark; Path=/")?;
+    ///
+    ///     headers
+    ///         .set_location(LocationOwned::try_from("/v1/items/7")?)?
+    ///         .set_etag(ETagOwned::strong("v1")?)?
+    ///         .append_set_cookie(session)?
+    ///         .append_set_cookie(prefs)?;
+    /// }
+    /// let response = builder.build()?;
+    ///
+    /// assert_eq!(
+    ///     Location::view(&response)?.expect("location").to_str()?,
+    ///     "/v1/items/7"
+    /// );
+    /// assert_eq!(ETag::view(&response)?.expect("etag").opaque_tag(), b"v1");
+    /// assert_eq!(
+    ///     SetCookie::view(&response)?
+    ///         .expect("set-cookie")
+    ///         .iter()
+    ///         .count(),
+    ///     2
+    /// );
+    ///
+    /// // Malformed input surfaces as `http_headers::DecodeError`.
+    /// let bad_etag = HttpResponseBuilder::new(&body_builder)
+    ///     .header(ETAG, "missing-quotes")
+    ///     .build()?;
+    /// assert!(ETag::view(&bad_etag).is_err());
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn headers_mut(&mut self) -> Option<&mut http::HeaderMap<HeaderValue>> {
         self.builder.headers_mut()
     }

@@ -47,7 +47,8 @@ syn = { workspace = true, features = [
 criterion = { workspace = true }
 insta = { workspace = true }
 metabench = { path = "../metabench" }
-testing_aids = { path = "../testing_aids" }
+syn = { workspace = true, features = ["visit"] }
+testing = { path = "../testing" }
 
 [[bench]]
 name = "observed_event"
