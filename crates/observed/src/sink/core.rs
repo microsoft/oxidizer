@@ -15,7 +15,6 @@ use crate::enrichment::{EnrichmentEntry, EnrichmentTransfer, Guard, PushState, S
 use crate::interop::DynEvent;
 use crate::metadata::{EventDescription, SourceLocation};
 use crate::processing::{EventProcessor, EventView, IntermediateEvent};
-use crate::sampling::{EventSampler, EventSamplingContext, EventSamplingDecision};
 use crate::{Event, FlushError, SinkBuilder, SinkFlushError, SinkId};
 
 /// The no-op sink's id returned by [`Sink::noop`]'s `id()` accessor
@@ -101,13 +100,7 @@ impl Sink {
     /// # Panics
     ///
     /// Panics if `processors` holds more than 64 processors.
-    pub(crate) fn new(
-        id: SinkId,
-        processors: Vec<Arc<dyn EventProcessor>>,
-        clock: SimpleClock,
-        isolated_enrichment: bool,
-        sampler: Option<PerformableArc<dyn EventSampler>>,
-    ) -> Self {
+    pub(crate) fn new(id: SinkId, processors: Vec<Arc<dyn EventProcessor>>, clock: SimpleClock, isolated_enrichment: bool) -> Self {
         assert_within_processor_limit(processors.len());
         Self {
             inner: PerformableArc::from_unaware(SinkInner::Single(SingleSinkState {
@@ -116,7 +109,6 @@ impl Sink {
                 isolated_enrichment,
                 enrichment: Slot::new(),
                 clock,
-                sampler,
             })),
         }
     }
@@ -240,12 +232,12 @@ impl Sink {
     ///
     /// Calls [`EventProcessor::is_interested`] until a processor accepts,
     /// including across composite children. No-op and empty sinks return `false`.
-    /// The query does not construct or dispatch events, flush processors,
-    /// invoke samplers, or read timestamps or enrichments.
+    /// The query does not construct or dispatch events, flush processors, or
+    /// read timestamps or enrichments.
     ///
     /// Use this before collecting fields from an external event source.
     /// This is an independent probe, not a delivery guarantee or a recipient
-    /// reservation. Emission performs its own sampling and interest checks.
+    /// reservation. Emission performs its own interest checks.
     /// Query each candidate event rather than caching an answer for the sink's
     /// lifetime; processor answers may change between the query and emission.
     ///
@@ -356,8 +348,7 @@ impl Sink {
     }
 
     /// Dispatches the event that `build` returns to the processors that want
-    /// it, unless an attached [`EventSampler`] drops it. `build` runs only if
-    /// at least one processor receives the event.
+    /// it. `build` runs only if at least one processor wants the event.
     ///
     /// Called by the [`emit!`](crate::emit!) macro with the captured
     /// [`SourceLocation`]; prefer that macro over calling this directly.
@@ -391,7 +382,7 @@ impl Sink {
                 if sink.processors.is_empty() {
                     continue;
                 }
-                bitmask |= sink.sample_and_ask_processors(&description) << shift;
+                bitmask |= sink.interested_processors(&description) << shift;
                 shift += sink.processors.len();
             }
             bitmask
@@ -507,18 +498,17 @@ struct SingleSinkState {
     isolated_enrichment: bool,
     enrichment: Slot,
     clock: SimpleClock,
-    sampler: Option<PerformableArc<dyn EventSampler>>,
 }
 
 impl SingleSinkState {
-    fn sample_and_ask_processors(&self, description: &EventDescription) -> u64 {
-        let context = EventSamplingContext::new(description, &self.processors);
-        if let Some(sampler) = &self.sampler
-            && sampler.sample(&context) == EventSamplingDecision::Drop
-        {
-            return 0;
-        }
-        context.ask_all_processors()
+    /// Asks each processor once whether it wants the event, and returns a
+    /// bitmask with bit `i` set when processor `i` wants it.
+    fn interested_processors(&self, description: &EventDescription) -> u64 {
+        self.processors
+            .iter()
+            .enumerate()
+            .filter(|(_, processor)| processor.is_interested(description))
+            .fold(0, |bitmask, (index, _)| bitmask | 1 << index)
     }
 
     fn dispatch(&self, event: &dyn DynEvent, bitmask: u64) {
@@ -853,14 +843,6 @@ mod tests {
         }
     }
 
-    struct AlwaysOffSampler;
-
-    impl EventSampler for AlwaysOffSampler {
-        fn sample(&self, _context: &EventSamplingContext<'_>) -> EventSamplingDecision {
-            EventSamplingDecision::Drop
-        }
-    }
-
     /// A processor that never wants anything, used to pin per-processor routing.
     #[derive(Default)]
     struct NeverInterestedProcessor {
@@ -879,20 +861,6 @@ mod tests {
         fn flush(&self) -> Result<(), FlushError> {
             Ok(())
         }
-    }
-
-    #[test]
-    fn always_off_sampler_always_drops() {
-        let processor = Arc::new(AlwaysInterestedProcessor::default());
-        let sink = Sink::builder("sampled")
-            .clock(SimpleClock::new_frozen())
-            .processors(vec![Arc::clone(&processor) as Arc<dyn EventProcessor>])
-            .event_sampler(AlwaysOffSampler)
-            .build();
-
-        crate::interop::emit_dyn_event(&sink, &DummyDyn);
-
-        assert_eq!(processor.processed.load(Ordering::Relaxed), 0);
     }
 
     /// `is_interested` is the per-processor routing decision, not merely a
@@ -957,28 +925,6 @@ mod tests {
         }
     }
 
-    /// Returns a fixed decision without asking the processors.
-    struct FixedSampler {
-        decision: EventSamplingDecision,
-        calls: Arc<AtomicUsize>,
-    }
-
-    fn fixed_sampler(decision: EventSamplingDecision) -> (FixedSampler, Arc<AtomicUsize>) {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let sampler = FixedSampler {
-            decision,
-            calls: Arc::clone(&calls),
-        };
-        (sampler, calls)
-    }
-
-    impl EventSampler for FixedSampler {
-        fn sample(&self, _context: &EventSamplingContext<'_>) -> EventSamplingDecision {
-            self.calls.fetch_add(1, Ordering::Relaxed);
-            self.decision
-        }
-    }
-
     fn counting_leaf(id: &'static str, processors: &[&Arc<CountingProcessor>]) -> SinkBuilder<Set, Set> {
         Sink::builder(id).clock(SimpleClock::new_frozen()).processors(
             processors
@@ -989,86 +935,22 @@ mod tests {
     }
 
     #[test]
-    fn leaf_samplers_in_composite_decide_for_their_own_leaf() {
-        let dropped = CountingProcessor::new(true);
-        let kept = CountingProcessor::new(true);
-        let (drop_sampler, drop_calls) = fixed_sampler(EventSamplingDecision::Drop);
-        let (keep_sampler, keep_calls) = fixed_sampler(EventSamplingDecision::Continue);
-        let sink = Sink::composite([
-            counting_leaf("dropped", &[&dropped]).event_sampler(drop_sampler).build(),
-            counting_leaf("kept", &[&kept]).event_sampler(keep_sampler).build(),
-        ]);
-
-        crate::interop::emit_dyn_event(&sink, &DummyDyn);
-
-        assert_eq!(drop_calls.load(Ordering::Relaxed), 1);
-        assert_eq!(keep_calls.load(Ordering::Relaxed), 1);
-        assert_eq!(dropped.processed(), 0);
-        assert_eq!(kept.processed(), 1);
-    }
-
-    #[test]
-    fn leaf_sampler_delivers_beside_processorless_leaf() {
+    fn composite_delivers_past_processorless_leaf() {
         let processor = CountingProcessor::new(true);
-        let (sampler, calls) = fixed_sampler(EventSamplingDecision::Continue);
         let sink = Sink::composite([
             Sink::builder("processorless").clock(SimpleClock::new_frozen()).build(),
-            counting_leaf("full", &[&processor]).event_sampler(sampler).build(),
-        ]);
-
-        crate::interop::emit_dyn_event(&sink, &DummyDyn);
-
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert_eq!(processor.processed(), 1);
-    }
-
-    #[test]
-    fn processorless_leaf_in_composite_never_calls_its_sampler() {
-        let processor = CountingProcessor::new(true);
-        let (sampler, calls) = fixed_sampler(EventSamplingDecision::Continue);
-        let sink = Sink::composite([
-            Sink::builder("processorless")
-                .clock(SimpleClock::new_frozen())
-                .event_sampler(sampler)
-                .build(),
             counting_leaf("full", &[&processor]).build(),
         ]);
 
         crate::interop::emit_dyn_event(&sink, &DummyDyn);
 
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
         assert_eq!(processor.processed(), 1);
     }
 
     #[test]
-    fn continue_without_asking_asks_each_processor_once() {
+    fn emission_asks_each_processor_once() {
         let processors = [false, true, false, true].map(CountingProcessor::new);
-        let (sampler, calls) = fixed_sampler(EventSamplingDecision::Continue);
-        let sink = counting_leaf("mixed", &processors.each_ref()).event_sampler(sampler).build();
-
-        crate::interop::emit_dyn_event(&sink, &DummyDyn);
-
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert_eq!(processors.each_ref().map(|processor| processor.asked()), [1, 1, 1, 1]);
-        assert_eq!(processors.each_ref().map(|processor| processor.processed()), [0, 1, 0, 1]);
-    }
-
-    #[test]
-    fn sampler_asking_twice_asks_each_processor_once() {
-        struct AskTwiceSampler;
-
-        impl EventSampler for AskTwiceSampler {
-            fn sample(&self, context: &EventSamplingContext<'_>) -> EventSamplingDecision {
-                assert!(context.processors_interested());
-                assert!(context.processors_interested());
-                EventSamplingDecision::Continue
-            }
-        }
-
-        let processors = [false, true, false, true].map(CountingProcessor::new);
-        let sink = counting_leaf("mixed", &processors.each_ref())
-            .event_sampler(AskTwiceSampler)
-            .build();
+        let sink = counting_leaf("mixed", &processors.each_ref()).build();
 
         crate::interop::emit_dyn_event(&sink, &DummyDyn);
 
@@ -1077,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn continued_event_no_processor_wants_is_never_built() {
+    fn event_no_processor_wants_is_never_built() {
         struct ProbeEvent;
 
         impl crate::VisitFields for ProbeEvent {
@@ -1093,8 +975,7 @@ mod tests {
         }
 
         let uninterested = CountingProcessor::new(false);
-        let (sampler, calls) = fixed_sampler(EventSamplingDecision::Continue);
-        let sink = counting_leaf("uninterested", &[&uninterested]).event_sampler(sampler).build();
+        let sink = counting_leaf("uninterested", &[&uninterested]).build();
         let built = Cell::new(false);
 
         sink.emit(
@@ -1105,7 +986,6 @@ mod tests {
             SourceLocation::new("observed", file!(), line!()),
         );
 
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert!(!built.get());
         assert_eq!(uninterested.processed(), 0);
     }

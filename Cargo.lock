@@ -4063,8 +4063,12 @@ dependencies = [
 name = "observed_otel"
 version = "0.1.2"
 dependencies = [
+ "alloc_tracker",
+ "criterion",
  "data_privacy",
+ "fastrand",
  "log",
+ "metabench",
  "observed",
  "observed_destination_core",
  "observed_destination_file",
@@ -4077,7 +4081,6 @@ dependencies = [
  "rustc-hash",
  "smallvec",
  "tempfile",
- "testing_aids",
  "thread_local",
  "tick",
 ]

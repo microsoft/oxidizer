@@ -27,20 +27,20 @@
 
 ## Sink Lifecycle
 
-- **Builder construction** - `Sink::builder(ID).build()` constructs a sink. Optional settings: `processors(...)`, `clock(...)`, and `event_sampler(...)`, each callable once, and `isolated_enrichment()`. The clock stamps every event's timestamp; it accepts a `tick::SimpleClock`, or a `tick::Clock` by value or by reference, and defaults to `SimpleClock::new_system()`
+- **Builder construction** - `Sink::builder(ID).build()` constructs a sink. Optional settings: `processors(...)` and `clock(...)`, each callable once, and `isolated_enrichment()`. The clock stamps every event's timestamp; it accepts a `tick::SimpleClock`, or a `tick::Clock` by value or by reference, and defaults to `SimpleClock::new_system()`
 - **O(1) clone** - `Sink` cloning is cheap
 - **Composite sinks** - `Sink::composite([a, b, …])` returns a sink that dispatches every event through each child in turn; each leaf must appear exactly once, and a duplicate - listed twice or reached through overlapping nested composites - panics
 - **Noop sink** - `Sink::noop()` creates a sink with no processors for testing
 
 ## Emission & Routing
 
-- **Independent interest query** - `Sink::is_interested` checks processor interest from an event description without sampling or constructing an event; emission makes its own decisions
+- **Independent interest query** - `Sink::is_interested` checks processor interest from an event description without constructing an event; emission makes its own decisions
 
 - **Processor-based dispatch** - `emit!(sink, ...)` sends to the sink's interested processors via `EventProcessor::process`
-- **Per-Sink event sampling** - `SinkBuilder::event_sampler` attaches a synchronous keep-or-drop decision that runs before that Sink's processors are asked; the sampler is fixed once the sink is built, and each sink in a composite decides with its own sampler; see `EventSampler::sample` for the invocation contract
+- **Sampling by wrapping** - a sampler is a processor that wraps the processors it samples; the other processors of the sink are not affected. It decides in `is_interested`, before the event is constructed, or in `process`, where it can read field values
 - **Lazy event views** - each processor receives an `EventView` and pulls only the fields it needs; skipped getters do not evaluate, convert, or redact their values, but field enumeration and visitor work still occur. Laziness past construction is per field, not per signal - see `emit!`'s "What emitting costs"
 - **Allocation-free static keys** - all field, enrichment, and interop keys are `&'static str`, so `Key`/`FieldDescriptor`/`LogFieldEntry`/`MetricFieldEntry` are `Copy` and snapshotting consumers (e.g. snapshotting/replay processors) retain keys with zero allocation. The `tracing` bridge forwards `tracing`'s `&'static` field/target/file names directly instead of cloning them.
-- **Interest-based lazy construction** - processors implement the required `is_interested(&EventDescription)`, asked at most once per emission for each Sink; if every processor returns `false`, the event closure is never called
+- **Interest-based lazy construction** - processors implement the required `is_interested(&EventDescription)`, which a Sink asks at most once per emission; if every processor returns `false`, the event closure is never called
 - **Per-processor filtering** - a processor that answers `false` from `is_interested` never receives the event, even when a peer accepted it
 - **OpenTelemetry integration** - built on `opentelemetry_sdk` log and metric providers (value-layer only; no OTel Context dependency)
 - **Foreign event interoperability** - the `interop` module exposes the type-erased `DynEvent` trait and `emit_dyn_event` entry point for bridging events from other telemetry crates (e.g. `tracing`, `log`) that cannot implement the typed `Event` trait. These adapted events flow through the sink's normal pipeline (enrichment, interest checks, processors). `interop` types are **not** re-exported at the crate root; reach them via `observed::interop::{DynEvent, emit_dyn_event}`.
@@ -60,9 +60,6 @@ emit!(sink, MyEvent { a: expensive() })
   │
   ├── noop check: if sink.is_noop() -> early exit (no processors)
   │
-  ├── sampler check: an attached EventSampler returns Continue or Drop
-  │     -> if Drop, early exit (event closure NOT called)
-  │
   ├── interest check: any processor interested in MyEvent::DESCRIPTION?
   │     -> if none interested, early exit (event closure NOT called)
   │
@@ -74,6 +71,9 @@ emit!(sink, MyEvent { a: expensive() })
   │
   └── for each interested processor:
         └── processor.process(&event_view)
+              │
+              ├─ sampler (a processor that wraps other processors)
+              │    passes the event to the wrapped processors only when it keeps it
               │
               ├─ LogEventProcessor (destination crate)
               │    event_view.visit_fields(|desc, getter| {

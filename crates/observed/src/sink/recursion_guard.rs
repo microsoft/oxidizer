@@ -1,9 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Thread-local reentrancy guard that stops telemetry emitted *while an event
-//! sampler or processor runs* from re-entering the pipeline on the current
-//! thread.
+//! Thread-local reentrancy guard that stops telemetry emitted *while a
+//! processor runs* from re-entering the pipeline on the current thread.
 //!
 //! Building an event value is ordinary user code - a field initializer may
 //! call a helper that emits telemetry of its own - so the guard is released
@@ -24,8 +23,8 @@
 //!
 //! The consequence is that such nested events are dropped silently - there is
 //! no warning, log, or error return, because reporting the drop would itself
-//! require an emission. Samplers and processors must therefore not rely on
-//! emitting telemetry.
+//! require an emission. Processors must therefore not rely on emitting
+//! telemetry.
 
 /// RAII guard that releases the current thread's reentrancy slot on drop.
 struct ReentrancyGuard;

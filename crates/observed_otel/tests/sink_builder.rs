@@ -18,7 +18,7 @@ use std::fmt::{self, Display};
 
 use data_privacy::DataClass;
 use observed::enrichment::EnrichFnExt;
-use observed::{Enrichment, EventSampler, EventSamplingContext, EventSamplingDecision, Sink, SinkId, emit, event};
+use observed::{Enrichment, Sink, SinkId, emit, event};
 use observed_destination_core::{DestinationResult, LogDestination};
 use observed_destination_memory::memory_logs;
 use observed_otel::{
@@ -764,53 +764,6 @@ fn read_metric_secret(exporter: &InMemoryMetricExporter) -> Value {
 #[event("health.check")]
 #[info("Health check")]
 struct HealthCheck;
-
-/// Drops events with this name and continues all other events.
-struct DropEvent(&'static str);
-
-impl EventSampler for DropEvent {
-    fn sample(&self, context: &EventSamplingContext<'_>) -> EventSamplingDecision {
-        if context.description().name() == self.0 {
-            EventSamplingDecision::Drop
-        } else {
-            EventSamplingDecision::Continue
-        }
-    }
-}
-
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-)]
-fn second_builder_event_sampler_replaces_first() {
-    let logs = InMemoryLogExporter::default();
-    let sink = observed_otel::builder()
-        .event_sampler(DropEvent("test.request"))
-        .event_sampler(DropEvent("health.check"))
-        .log(memory_logs(logs.clone()))
-        .clock(tick::SimpleClock::new_frozen())
-        .build()
-        .unwrap();
-
-    emit!(sink, HealthCheck);
-    emit!(
-        sink,
-        TestRequest {
-            duration_ms: 1.0,
-            status: 200,
-            request_id: 1
-        }
-    );
-
-    let log_names: Vec<_> = logs
-        .get_emitted_logs()
-        .unwrap()
-        .iter()
-        .map(|log| log.record.event_name().unwrap())
-        .collect();
-    assert_eq!(log_names, ["test.request"]);
-}
 
 #[test]
 fn log_processors_are_queried_with_log_name_and_empty_target() {

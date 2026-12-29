@@ -1,13 +1,16 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Log sampling after enrichment and redaction.
+//! Event sampling.
 //!
-//! Attach a [`LogSampler`] through [`crate::LogDestinationExt::with_sampler`].
-//! A returned [`SamplingBatch`] is sent to that sampler's destination.
+//! An [`EventSampler`] decides which events to send to the destinations
+//! and processors that it is added with. Add it with
+//! [`crate::Builder::sampled`].
 
 mod batch;
-mod log;
+mod captured_event;
+mod event_sampler;
 
 pub use batch::SamplingBatch;
-pub use log::{LogSampler, LogSamplingContext};
+pub(crate) use event_sampler::{BuiltProcessor, SamplingProcessor};
+pub use event_sampler::{EventSampler, EventSamplingContext};

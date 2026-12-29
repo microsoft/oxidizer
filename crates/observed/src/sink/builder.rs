@@ -8,11 +8,9 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use performables::arc::Arc as PerformableArc;
 use tick::SimpleClock;
 
 use crate::processing::EventProcessor;
-use crate::sampling::EventSampler;
 use crate::typestates::{NotSet, Set};
 use crate::{Sink, SinkId};
 
@@ -26,7 +24,6 @@ use crate::{Sink, SinkId};
 /// | [`processors`](Self::processors) | None. The sink drops every event. |
 /// | [`clock`](Self::clock) | `SimpleClock::new_system()`. Timestamps come from the operating system. |
 /// | [`isolated_enrichment`](Self::isolated_enrichment) | Off. The sink sees entries added with [`enrich`] and entries that [`enrich_for`] addresses to its id. |
-/// | [`event_sampler`](Self::event_sampler) | None. Every event reaches the sink's interested processors. |
 ///
 /// # Examples
 ///
@@ -57,17 +54,15 @@ use crate::{Sink, SinkId};
 ///
 /// - `P`: Tracks whether [`processors`](Self::processors) has been called
 /// - `C`: Tracks whether [`clock`](Self::clock) has been called
-/// - `S`: Tracks whether [`event_sampler`](Self::event_sampler) has been called
 ///
 /// [`enrich`]: crate::enrichment::EnrichFutureExt::enrich
 /// [`enrich_for`]: crate::enrichment::EnrichFutureExt::enrich_for
-pub struct SinkBuilder<P = NotSet, C = NotSet, S = NotSet> {
+pub struct SinkBuilder<P = NotSet, C = NotSet> {
     id: SinkId,
     clock: SimpleClock,
     processors: Vec<Arc<dyn EventProcessor>>,
     isolated_enrichment: bool,
-    sampler: Option<PerformableArc<dyn EventSampler>>,
-    _state: PhantomData<(P, C, S)>,
+    _state: PhantomData<(P, C)>,
 }
 
 impl SinkBuilder {
@@ -77,24 +72,23 @@ impl SinkBuilder {
             clock: SimpleClock::new_system(),
             processors: Vec::new(),
             isolated_enrichment: false,
-            sampler: None,
             _state: PhantomData,
         }
     }
 }
 
-impl<C, S> SinkBuilder<NotSet, C, S> {
+impl<C> SinkBuilder<NotSet, C> {
     /// Sets the [`EventProcessor`]s the sink fans each event out to.
     ///
     /// Can be called only once. Without processors the sink drops every event.
     #[must_use]
-    pub fn processors(mut self, processors: Vec<Arc<dyn EventProcessor>>) -> SinkBuilder<Set, C, S> {
+    pub fn processors(mut self, processors: Vec<Arc<dyn EventProcessor>>) -> SinkBuilder<Set, C> {
         self.processors = processors;
         self.into_state()
     }
 }
 
-impl<P, S> SinkBuilder<P, NotSet, S> {
+impl<P> SinkBuilder<P, NotSet> {
     /// Sets the clock that stamps the timestamp on every event the sink
     /// dispatches, replacing the default system clock.
     ///
@@ -103,65 +97,13 @@ impl<P, S> SinkBuilder<P, NotSet, S> {
     /// if it has one. In tests pass a frozen clock
     /// (`SimpleClock::new_frozen()`) for deterministic, Miri-safe timestamps.
     #[must_use]
-    pub fn clock(mut self, clock: impl Into<SimpleClock>) -> SinkBuilder<P, Set, S> {
+    pub fn clock(mut self, clock: impl Into<SimpleClock>) -> SinkBuilder<P, Set> {
         self.clock = clock.into();
         self.into_state()
     }
 }
 
-impl<P, C> SinkBuilder<P, C, NotSet> {
-    /// Attaches one [`EventSampler`] to the sink.
-    ///
-    /// Can be called only once. Takes the sampler itself or a
-    /// `Box<dyn EventSampler>`, for example a sampler chosen at runtime. A
-    /// boxed sampler must already have the type `Box<dyn EventSampler>`; a
-    /// `Box<MySampler>` is not accepted, so pass `MySampler` itself instead.
-    ///
-    /// A sink with processors calls the sampler once per event, before asking
-    /// its processors. See [`EventSampler::sample`] for the invocation and
-    /// decision contract.
-    ///
-    /// The sampler is fixed once the sink is built. A
-    /// [`composite`](Sink::composite) has no sampler of its own: each sink in
-    /// it decides with the sampler it was built with. To share sampling state
-    /// between sinks, see [`EventSampler`].
-    ///
-    /// # Examples
-    ///
-    /// A sampler chosen at runtime:
-    ///
-    /// ```
-    /// # use observed::{EventSamplingContext, EventSamplingDecision};
-    /// use observed::{EventSampler, Sink};
-    /// # struct DropAll;
-    /// # impl EventSampler for DropAll {
-    /// #     fn sample(&self, _context: &EventSamplingContext<'_>) -> EventSamplingDecision {
-    /// #         EventSamplingDecision::Drop
-    /// #     }
-    /// # }
-    /// # struct KeepAll;
-    /// # impl EventSampler for KeepAll {
-    /// #     fn sample(&self, _context: &EventSamplingContext<'_>) -> EventSamplingDecision {
-    /// #         EventSamplingDecision::Continue
-    /// #     }
-    /// # }
-    ///
-    /// let drop_all = false; // for example, read from configuration
-    /// let sampler: Box<dyn EventSampler> = if drop_all {
-    ///     Box::new(DropAll)
-    /// } else {
-    ///     Box::new(KeepAll)
-    /// };
-    /// let sink = Sink::builder("service").event_sampler(sampler).build();
-    /// ```
-    #[must_use]
-    pub fn event_sampler(mut self, sampler: impl Into<Box<dyn EventSampler>>) -> SinkBuilder<P, C, Set> {
-        self.sampler = Some(PerformableArc::from(sampler.into()));
-        self.into_state()
-    }
-}
-
-impl<P, C, S> SinkBuilder<P, C, S> {
+impl<P, C> SinkBuilder<P, C> {
     /// Makes the sink ignore entries added with
     /// [`enrich`](crate::enrichment::EnrichFutureExt::enrich): it sees only
     /// entries that [`enrich_for`](crate::enrichment::EnrichFutureExt::enrich_for)
@@ -182,29 +124,27 @@ impl<P, C, S> SinkBuilder<P, C, S> {
     /// Panics if more than 64 processors were set.
     #[must_use]
     pub fn build(self) -> Sink {
-        Sink::new(self.id, self.processors, self.clock, self.isolated_enrichment, self.sampler)
+        Sink::new(self.id, self.processors, self.clock, self.isolated_enrichment)
     }
 
-    fn into_state<P2, C2, S2>(self) -> SinkBuilder<P2, C2, S2> {
+    fn into_state<P2, C2>(self) -> SinkBuilder<P2, C2> {
         SinkBuilder {
             id: self.id,
             clock: self.clock,
             processors: self.processors,
             isolated_enrichment: self.isolated_enrichment,
-            sampler: self.sampler,
             _state: PhantomData,
         }
     }
 }
 
-impl<P, C, S> fmt::Debug for SinkBuilder<P, C, S> {
+impl<P, C> fmt::Debug for SinkBuilder<P, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
             .field("id", &self.id)
             .field("clock", &self.clock)
             .field("processors", &self.processors.len())
             .field("isolated_enrichment", &self.isolated_enrichment)
-            .field("event_sampler", &self.sampler.is_some())
             .finish()
     }
 }
@@ -216,7 +156,6 @@ mod tests {
     use crate::FlushError;
     use crate::metadata::EventDescription;
     use crate::processing::EventView;
-    use crate::sampling::{EventSamplingContext, EventSamplingDecision};
 
     struct NoopProcessor;
 
@@ -232,14 +171,6 @@ mod tests {
         }
     }
 
-    struct KeepAll;
-
-    impl EventSampler for KeepAll {
-        fn sample(&self, _context: &EventSamplingContext<'_>) -> EventSamplingDecision {
-            EventSamplingDecision::Continue
-        }
-    }
-
     #[test]
     fn default_builder_debug_reports_defaults() {
         let debug = format!("{:?}", Sink::builder("plain"));
@@ -249,7 +180,6 @@ mod tests {
         assert!(debug.contains("SimpleClock(System)"), "{debug}");
         assert!(debug.contains("processors: 0"), "{debug}");
         assert!(debug.contains("isolated_enrichment: false"), "{debug}");
-        assert!(debug.contains("event_sampler: false"), "{debug}");
     }
 
     #[test]
@@ -257,15 +187,13 @@ mod tests {
         let builder = Sink::builder("configured")
             .processors(vec![Arc::new(NoopProcessor)])
             .clock(SimpleClock::new_frozen())
-            .isolated_enrichment()
-            .event_sampler(KeepAll);
+            .isolated_enrichment();
 
         let debug = format!("{builder:?}");
 
         assert!(debug.contains("processors: 1"), "{debug}");
         assert!(debug.contains("SimpleClock(Controlled"), "{debug}");
         assert!(debug.contains("isolated_enrichment: true"), "{debug}");
-        assert!(debug.contains("event_sampler: true"), "{debug}");
     }
 
     #[test]
@@ -288,7 +216,6 @@ mod tests {
         let builder = Sink::builder("ordered")
             .clock(SimpleClock::new_frozen())
             .isolated_enrichment()
-            .event_sampler(KeepAll)
             .processors(vec![Arc::new(NoopProcessor)]);
 
         let debug = format!("{builder:?}");
@@ -297,6 +224,5 @@ mod tests {
         assert!(debug.contains("SimpleClock(Controlled"), "{debug}");
         assert!(debug.contains("processors: 1"), "{debug}");
         assert!(debug.contains("isolated_enrichment: true"), "{debug}");
-        assert!(debug.contains("event_sampler: true"), "{debug}");
     }
 }

@@ -22,7 +22,7 @@ use data_privacy::RedactionEngine;
 use log::LevelFilter;
 use observed::metadata::EventDescription;
 use observed::processing::{EventProcessor, EventView};
-use observed::{EventSampler, EventSamplingContext, EventSamplingDecision, FlushError, Severity, Sink, SinkId};
+use observed::{FlushError, Severity, Sink, SinkId};
 use observed_delayed::DelayedEventProcessor;
 use observed_destination_memory::memory_logs;
 use observed_otel::{MetricEventProcessor, RedactionPolicy, processor_builder};
@@ -255,16 +255,25 @@ fn custom_predicate_rejection_does_not_query_sink_interest() {
 }
 
 /// Confirms that bridge admission leaves sampling to the normal emission.
-struct SkipFirstEvent(Arc<AtomicUsize>);
+struct SkipFirstEvent {
+    processor: ProbeProcessor,
+    sampled: Arc<AtomicUsize>,
+}
 
-impl EventSampler for SkipFirstEvent {
-    fn sample(&self, _context: &EventSamplingContext<'_>) -> EventSamplingDecision {
+impl EventProcessor for SkipFirstEvent {
+    fn is_interested(&self, description: &EventDescription) -> bool {
+        self.processor.is_interested(description)
+    }
+
+    fn process(&self, event: &EventView<'_>) {
         // Same-thread call count; no data is published through this atomic.
-        if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
-            EventSamplingDecision::Drop
-        } else {
-            EventSamplingDecision::Continue
+        if self.sampled.fetch_add(1, Ordering::Relaxed) > 0 {
+            self.processor.process(event);
         }
+    }
+
+    fn flush(&self) -> Result<(), FlushError> {
+        self.processor.flush()
     }
 }
 
@@ -274,12 +283,14 @@ fn interest_admission_does_not_sample_or_bypass_emission_sampling() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sampled = Arc::new(AtomicUsize::new(0));
         let sink = Sink::builder("sampled-bridge")
-            .processors(vec![Arc::new(ProbeProcessor {
-                interest: Box::new(|description| description.log().unwrap().severity() >= Severity::Info),
-                events: Arc::clone(&events),
+            .processors(vec![Arc::new(SkipFirstEvent {
+                processor: ProbeProcessor {
+                    interest: Box::new(|description| description.log().unwrap().severity() >= Severity::Info),
+                    events: Arc::clone(&events),
+                },
+                sampled: Arc::clone(&sampled),
             })])
             .clock(SimpleClock::new_frozen())
-            .event_sampler(SkipFirstEvent(Arc::clone(&sampled)))
             .build();
         let dispatch = bridge_dispatch(EnrichedTracingBridge::new(&sink), complete);
         let work = WorkProbe::default();
