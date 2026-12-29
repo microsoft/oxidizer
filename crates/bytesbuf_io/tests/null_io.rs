@@ -9,7 +9,7 @@
 mod testing_null {
     use bytesbuf::{BytesBuf, BytesView};
     use bytesbuf_io::testing::Null;
-    use testing_aids::execute_or_terminate_process;
+    use testing::execute_or_terminate_process;
 
     #[test]
     fn smoke_test() {

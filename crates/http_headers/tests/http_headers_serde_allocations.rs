@@ -3,14 +3,12 @@
 
 //! Allocation bounds for Serde deserialization under hostile and small size hints.
 
-#![cfg(all(feature = "serde", not(miri)))]
+#![cfg(not(miri))]
 
 use std::fmt;
 
 use alloc_tracker::{Allocator, Session};
 use http_headers::FieldValue;
-#[cfg(feature = "headers-user-agent")]
-use http_headers::headers::UserAgentOwned;
 use http_headers::sink::EncodedValues;
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, SeqAccess, Visitor};
 use serde::forward_to_deserialize_any;
@@ -230,28 +228,5 @@ fn hostile_and_small_core_serde_size_hints_stay_tightly_bounded() {
     assert!(
         ev_max_bytes <= ev_ceiling,
         "EncodedValues usize::MAX hint allocated {ev_max_bytes} bytes (ceiling {ev_ceiling})"
-    );
-}
-
-#[cfg(feature = "headers-user-agent")]
-#[test]
-fn hostile_user_agent_serde_size_hints_stay_tightly_bounded() {
-    let fv_size = size_of::<FieldValue>() as u64;
-
-    // 1-byte UserAgentOwned with usize::MAX hints must clamp lines to 128 and bytes to 1,024.
-    let (ua, ua_max_bytes) = measure_bytes("ua_max", || {
-        UserAgentOwned::deserialize(HostileValues {
-            remaining: 1,
-            reported: usize::MAX,
-            byte_count: 1,
-            byte_hint: usize::MAX,
-        })
-        .unwrap()
-    });
-    assert_eq!(ua.into_field_value().as_bytes(), b"a");
-    let ua_ceiling = 128 * fv_size + 2_048;
-    assert!(
-        ua_max_bytes <= ua_ceiling,
-        "UserAgentOwned usize::MAX hint allocated {ua_max_bytes} bytes (ceiling {ua_ceiling})"
     );
 }

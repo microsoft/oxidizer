@@ -12,7 +12,7 @@
 use internity::de::DeserializeIn;
 use internity::{LocalLexicon, Sym};
 use serde::Deserialize;
-use serde::de::{MapAccess, Visitor, value};
+use serde::de::{MapAccess, Visitor};
 
 fn de_in<T: for<'de> DeserializeIn<'de, LocalLexicon>>(lex: &mut LocalLexicon, json: &str) -> Result<T, serde_json::Error> {
     T::deserialize_in(lex, &mut serde_json::Deserializer::from_str(json))
@@ -52,9 +52,13 @@ fn rename_and_rename_all_match_serde() {
     assert_eq!(plain.identifier, lex.resolve(interned.identifier));
     assert_eq!(plain.long_name, lex.resolve(interned.long_name));
 
-    assert!(de::<RenamePlain>(bad).is_err());
+    let Err(_) = de::<RenamePlain>(bad) else {
+        panic!("plain serde must reject an invalid rename input");
+    };
     let mut lex = LocalLexicon::new();
-    assert!(de_in::<RenameIn>(&mut lex, bad).is_err());
+    let Err(_) = de_in::<RenameIn>(&mut lex, bad) else {
+        panic!("DeserializeIn must reject an invalid rename input");
+    };
 }
 
 // ----- alias ----------------------------------------------------------------
@@ -84,15 +88,15 @@ fn aliases_match_serde() {
 #[test]
 fn duplicate_fields_and_aliases_match_serde() {
     for json in [r#"{"last":"a","last":"b"}"#, r#"{"last":"a","surname":"b"}"#] {
-        let plain_error = de::<AliasPlain>(json).err().unwrap().to_string();
+        let plain_error = de::<AliasPlain>(json).err().unwrap();
         let mut lex = LocalLexicon::new();
-        let interned_error = de_in::<AliasIn>(&mut lex, json).err().unwrap().to_string();
-        assert!(plain_error.contains("duplicate field `last`"), "{plain_error}");
-        assert!(interned_error.contains("duplicate field `last`"), "{interned_error}");
+        let interned_error = de_in::<AliasIn>(&mut lex, json).err().unwrap();
+        assert!(plain_error.is_data());
+        assert!(interned_error.is_data());
     }
 }
 
-#[derive(DeserializeIn)]
+#[derive(Debug, DeserializeIn)]
 #[serde(deny_unknown_fields)]
 struct NonStringFields {
     #[serde(default)]
@@ -108,8 +112,44 @@ enum FieldIdentifier {
     Index(u64),
 }
 
+#[derive(Debug, PartialEq)]
+enum NonStringError {
+    UnknownField(String),
+    InvalidUnsigned(u64),
+    Other(String),
+}
+
+impl std::fmt::Display for NonStringError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownField(field) => write!(f, "unknown field {field}"),
+            Self::InvalidUnsigned(value) => write!(f, "invalid unsigned value {value}"),
+            Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for NonStringError {}
+
+impl serde::de::Error for NonStringError {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
+        Self::Other(msg.to_string())
+    }
+
+    fn unknown_field(field: &str, _expected: &'static [&'static str]) -> Self {
+        Self::UnknownField(field.to_owned())
+    }
+
+    fn invalid_value(unexp: serde::de::Unexpected<'_>, _expected: &dyn serde::de::Expected) -> Self {
+        match unexp {
+            serde::de::Unexpected::Unsigned(value) => Self::InvalidUnsigned(value),
+            _ => Self::Other(unexp.to_string()),
+        }
+    }
+}
+
 impl<'de> serde::Deserializer<'de> for FieldIdentifier {
-    type Error = value::Error;
+    type Error = NonStringError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         self.deserialize_identifier(visitor)
@@ -135,7 +175,7 @@ struct FieldMap {
 }
 
 impl<'de> MapAccess<'de> for FieldMap {
-    type Error = value::Error;
+    type Error = NonStringError;
 
     fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error> {
         match self.fields.next() {
@@ -160,7 +200,7 @@ impl<'de> MapAccess<'de> for FieldMap {
 struct NonStringMap(Vec<(FieldIdentifier, &'static str)>);
 
 impl<'de> serde::Deserializer<'de> for NonStringMap {
-    type Error = value::Error;
+    type Error = NonStringError;
 
     fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
         Err(serde::de::Error::custom("only struct maps are supported"))
@@ -200,16 +240,16 @@ fn byte_alias_and_numeric_field_identifiers_decode_independently() {
     assert_eq!(decoded.second.map(|sym| lex.resolve(sym)), Some("given"));
     assert_eq!(decoded.last.map(|sym| lex.resolve(sym)), Some("family"));
 
-    for (identifier, message) in [
-        (FieldIdentifier::Bytes(b"unknown"), "unknown field `unknown`"),
-        (FieldIdentifier::Index(3), "a valid field index"),
-    ] {
-        let error = NonStringFields::deserialize_in(&mut LocalLexicon::new(), NonStringMap(vec![(identifier, "value")]))
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(error.contains(message), "{error}");
-    }
+    let error = NonStringFields::deserialize_in(
+        &mut LocalLexicon::new(),
+        NonStringMap(vec![(FieldIdentifier::Bytes(b"unknown"), "value")]),
+    )
+    .unwrap_err();
+    assert_eq!(error, NonStringError::UnknownField("unknown".into()));
+
+    let error =
+        NonStringFields::deserialize_in(&mut LocalLexicon::new(), NonStringMap(vec![(FieldIdentifier::Index(3), "value")])).unwrap_err();
+    assert_eq!(error, NonStringError::InvalidUnsigned(3));
 }
 
 #[derive(DeserializeIn)]
@@ -225,14 +265,13 @@ fn invalid_utf8_field_identifiers_respect_unknown_field_policy() {
     let decoded = LenientByteFields::deserialize_in(&mut lex, NonStringMap(vec![(FieldIdentifier::Bytes(invalid), "value")])).unwrap();
     assert!(decoded.last.is_none());
 
-    let error = NonStringFields::deserialize_in(
+    let result = NonStringFields::deserialize_in(
         &mut LocalLexicon::new(),
         NonStringMap(vec![(FieldIdentifier::Bytes(invalid), "value")]),
-    )
-    .err()
-    .unwrap()
-    .to_string();
-    assert!(error.contains("unknown field"), "{error}");
+    );
+    let Err(_) = result else {
+        panic!("invalid UTF-8 field identifier must be rejected");
+    };
 }
 
 // ----- skip + field default -------------------------------------------------
@@ -357,13 +396,17 @@ fn deny_unknown_fields_matches_serde() {
 
     let plain: DenyPlain = de(ok).unwrap();
     assert_eq!(plain.a, "x");
-    assert!(de::<DenyPlain>(bad).is_err());
+    let Err(_) = de::<DenyPlain>(bad) else {
+        panic!("plain serde must reject unknown fields");
+    };
 
     let mut lex = LocalLexicon::new();
     let interned: DenyIn = de_in(&mut lex, ok).unwrap();
     assert_eq!(lex.resolve(interned.a), "x");
     let mut lex = LocalLexicon::new();
-    assert!(de_in::<DenyIn>(&mut lex, bad).is_err());
+    let Err(_) = de_in::<DenyIn>(&mut lex, bad) else {
+        panic!("DeserializeIn must reject unknown fields");
+    };
 }
 
 // ----- transparent ----------------------------------------------------------

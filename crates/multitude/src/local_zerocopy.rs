@@ -76,6 +76,7 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of
     /// 32 KiB or greater.
+    #[must_use]
     pub fn alloc<T: FromZeros>(&self) -> Alloc<'a, T> {
         self.arena
             .try_alloc_with::<T, _>(T::new_zeroed)
@@ -165,6 +166,7 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater (smart-pointer paths cap alignment at half the chunk alignment).
+    #[must_use]
     pub fn alloc_box<T: FromZeros>(&self) -> LocalBox<T, A> {
         self.arena
             .try_alloc_box_with::<T, _>(T::new_zeroed)
@@ -209,6 +211,7 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater.
+    #[must_use]
     pub fn alloc_rc<T: FromZeros>(&self) -> LocalRc<T, A> {
         self.arena
             .try_alloc_rc_with::<T, _>(T::new_zeroed)

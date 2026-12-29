@@ -5,7 +5,7 @@
 
 #![cfg(test)]
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 #[cfg(feature = "serialize")]
 mod serialization {

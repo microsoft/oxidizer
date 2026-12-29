@@ -6,7 +6,11 @@
 use data_privacy_macros_impl::derive::{redacted_debug, redacted_display};
 use insta::assert_snapshot;
 use quote::quote;
-use testing_aids::render_expansion;
+use testing::render_expansion;
+
+// Expansion snapshots intentionally depend on generated implementation details to provide
+// broad coverage at a practical test cost. Generated identifiers and formatting are not
+// public API guarantees.
 
 macro_rules! test_derive {
     ($input:expr, $derive_fn:path) => {{
@@ -17,7 +21,10 @@ macro_rules! test_derive {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn redacted_debug_single() {
     let input = quote! {
         struct EmailAddress(String);
@@ -27,7 +34,10 @@ fn redacted_debug_single() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn redacted_debug_multiple() {
     let input = quote! {
         struct EmailAddress(String, #[unredacted] String);
@@ -37,7 +47,10 @@ fn redacted_debug_multiple() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn redacted_debug_multiple_named() {
     let input = quote! {
         struct EmailAddress {
@@ -51,7 +64,10 @@ fn redacted_debug_multiple_named() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn redacted_debug_unit() {
     let input = quote! {
         struct EmailAddress;
@@ -61,7 +77,10 @@ fn redacted_debug_unit() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn redacted_debug_enum() {
     let input = quote! {
         enum EmailAddress {
@@ -73,7 +92,10 @@ fn redacted_debug_enum() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn redacted_display_single() {
     let input = quote! {
         struct EmailAddress(String);
@@ -83,7 +105,10 @@ fn redacted_display_single() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn redacted_display_multiple() {
     let input = quote! {
         struct EmailAddress(String, #[unredacted] String);
@@ -93,7 +118,10 @@ fn redacted_display_multiple() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn redacted_display_multiple_named() {
     let input = quote! {
         struct EmailAddress {
@@ -107,7 +135,10 @@ fn redacted_display_multiple_named() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn redacted_display_unit() {
     let input = quote! {
         struct EmailAddress;
@@ -117,7 +148,10 @@ fn redacted_display_unit() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn redacted_display_enum() {
     let input = quote! {
         enum EmailAddress {

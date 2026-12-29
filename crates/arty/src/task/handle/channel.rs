@@ -165,11 +165,24 @@ fn discard_unwind(action: impl FnOnce()) {
 #[cfg_attr(coverage_nightly, coverage(off))]
 // Public joins cannot independently disconnect senders or delay shutdown-cause publication.
 mod tests {
-    use std::error::Error as _;
     use std::pin::Pin;
     use std::task::{Context, Poll, Waker};
 
     use super::*;
+
+    fn assert_shutdown_source(error: &JoinError, expected: &arty_executor::ShutdownError) {
+        let mut source = Some(error as &dyn std::error::Error);
+        let mut found = false;
+        while let Some(current) = source {
+            if let Some(shutdown) = current.downcast_ref::<arty_executor::ShutdownError>() {
+                assert!(std::ptr::addr_eq(shutdown.inner(), expected.inner()));
+                found = true;
+                break;
+            }
+            source = current.source();
+        }
+        assert!(found, "shutdown error is missing from the error chain");
+    }
 
     #[test]
     fn private_sender_disposal_contains_a_panicking_panic_payload() {
@@ -278,8 +291,8 @@ mod tests {
         let error = handle.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        let source = error.source().unwrap().downcast_ref::<arty_executor::ShutdownError>().unwrap();
-        assert!(std::ptr::addr_eq(source.inner(), expected.inner()));
+        // Intentional implementation-detail check: verify cancellation retains the original shutdown cause.
+        assert_shutdown_source(&error, &expected);
     }
 
     #[test]
@@ -295,8 +308,22 @@ mod tests {
         let error = handle.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        let source = error.source().unwrap().downcast_ref::<arty_executor::ShutdownError>().unwrap();
-        assert!(std::ptr::addr_eq(source.inner(), expected.inner()));
+        // Intentional implementation-detail check: verify the first panic remains authoritative.
+        assert_shutdown_source(&error, &expected);
+    }
+
+    #[test]
+    fn requested_shutdown_remains_authoritative_over_a_later_panic() {
+        let shutdown = Shutdown::default();
+        let pool = JoinHandlePool::new(shutdown.clone());
+        let (handle, sender) = pool.handle::<u32>();
+        shutdown.begin(ShutdownCause::default());
+
+        sender.cancelled(ShutdownCause::panic(&"later task panic"));
+        let error = handle.join().unwrap_err();
+
+        assert!(error.is_shutdown());
+        assert!(matches!(error.shutdown_cause(), Some(crate::runtime::ShutdownCause::Requested)));
     }
 
     #[test]
@@ -312,8 +339,8 @@ mod tests {
         let error = handle.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        let source = error.source().unwrap().downcast_ref::<arty_executor::ShutdownError>().unwrap();
-        assert!(std::ptr::addr_eq(source.inner(), expected.inner()));
+        // Intentional implementation-detail check: verify disconnection retains the runtime shutdown cause.
+        assert_shutdown_source(&error, &expected);
     }
 
     #[test]

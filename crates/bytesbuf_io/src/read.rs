@@ -57,7 +57,7 @@ pub trait Read {
     /// ```
     /// # fn main() {
     /// # #[cfg(feature = "test-util")] {
-    /// # testing_aids::execute_or_terminate_process(|| futures::executor::block_on(async {
+    /// # ::testing::execute_or_terminate_process(|| futures::executor::block_on(async {
     /// use bytesbuf::BytesBuf;
     /// use bytesbuf_io::Read;
     /// use bytesbuf_io::testing::Null;

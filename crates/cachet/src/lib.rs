@@ -162,30 +162,38 @@
 //!
 //! ## Basic In-Memory Cache
 //!
-//! ```no_run
+//! ```
 //! use cachet::{Cache, CacheEntry};
 //! use tick::Clock;
-//! # async {
 //!
+//! # #[cfg(not(feature = "memory"))]
+//! # fn main() {}
+//! # #[cfg(feature = "memory")]
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> Result<(), cachet::Error> {
 //! let clock = Clock::new_tokio();
 //! let cache: Cache<String, i32> = Cache::builder(clock).memory().build();
 //!
 //! cache.insert("key".to_string(), CacheEntry::new(42)).await?;
 //! let value = cache.get("key").await?;
-//! assert_eq!(*value.unwrap().value(), 42);
-//! # Ok::<(), cachet::Error>(())
-//! # };
+//! assert_eq!(value.as_ref().map(|entry| *entry.value()), Some(42));
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! ## Multi-Tier Cache with Fallback
 //!
-//! ```no_run
+//! ```
 //! use std::time::Duration;
 //!
 //! use cachet::Cache;
 //! use tick::Clock;
-//! # async {
 //!
+//! # #[cfg(not(feature = "memory"))]
+//! # fn main() {}
+//! # #[cfg(feature = "memory")]
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() {
 //! let clock = Clock::new_tokio();
 //! let l2 = Cache::builder::<String, String>(clock.clone()).memory();
 //!
@@ -194,7 +202,7 @@
 //!     .ttl(Duration::from_secs(60))
 //!     .fallback(l2)
 //!     .build();
-//! # };
+//! # }
 //! ```
 //!
 //! ## Serialization Boundary
@@ -202,13 +210,17 @@
 //! When a fallback tier operates on serialized bytes (e.g., Redis), use `.serialize()`
 //! to add a postcard serialization boundary. Keys and values are automatically serialized
 //! to [`BytesView`](bytesbuf::BytesView) before reaching the fallback tier, and
-//! deserialized on the way back. Pass the memory provider that serialized bytes must use.
+//! deserialized on the way back.
 //!
-//! ```ignore
-//! use cachet::{Cache, FallbackPromotionPolicy};
+//! ```
+//! use cachet::Cache;
 //! use tick::Clock;
-//! # async {
 //!
+//! # #[cfg(not(all(feature = "memory", feature = "serialize")))]
+//! # fn main() {}
+//! # #[cfg(all(feature = "memory", feature = "serialize"))]
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> Result<(), cachet::Error> {
 //! let clock = Clock::new_tokio();
 //! let remote = Cache::builder::<bytesbuf::BytesView, bytesbuf::BytesView>(clock.clone()).memory();
 //!
@@ -216,13 +228,12 @@
 //!     .memory()
 //!     .serialize()
 //!     .fallback(remote)
-//!     .promotion_policy(FallbackPromotionPolicy::always())
 //!     .build();
 //!
 //! // Keys and values are String on the outside, BytesView in the fallback tier.
 //! cache.insert("key".to_string(), "value".to_string()).await?;
-//! # Ok::<(), cachet::Error>(())
-//! # };
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! # Telemetry
@@ -241,7 +252,9 @@
 //! Use [`telemetry::attributes`] constants to filter and match events in a
 //! custom `tracing_subscriber::Layer`:
 //!
-//! ```ignore
+//! ```
+//! # fn main() {
+//! # #[cfg(feature = "logs")] {
 //! use cachet::telemetry::attributes;
 //!
 //! // Filter by tracing target prefix
@@ -249,7 +262,17 @@
 //!     .with_target(attributes::TARGET, tracing::Level::DEBUG);
 //!
 //! // Match specific events in a Visit impl
-//! if event_value == attributes::EVENT_HIT { /* cache hit */ }
+//! fn is_cache_hit(field: &str, value: &str) -> bool {
+//!     field == attributes::FIELD_EVENT && value == attributes::EVENT_HIT
+//! }
+//!
+//! assert!(is_cache_hit(attributes::FIELD_EVENT, attributes::EVENT_HIT));
+//! assert!(!is_cache_hit(
+//!     attributes::FIELD_EVENT,
+//!     attributes::EVENT_MISS
+//! ));
+//! # }
+//! # }
 //! ```
 //!
 //! See the `telemetry_subscriber` example for a complete demonstration.
@@ -317,4 +340,4 @@ pub use transform::{Codec, DecodeOutcome, Encoder, TransformCodec, TransformEnco
 // deterministically (never poisoned into the "disabled" state) and lets per-test
 // thread-local subscribers compose safely. See `docs/tracing-tests.md`.
 #[cfg(test)]
-testing_aids::init_tracing!();
+::testing::init_tracing!();

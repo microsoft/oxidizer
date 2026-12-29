@@ -18,7 +18,11 @@ mod windows;
 mod x86_64;
 
 pub(super) mod bitmap;
+#[cfg(test)]
+use std::sync::Arc;
 use std::sync::OnceLock;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
 use aarch64 as architecture;
@@ -38,6 +42,13 @@ pub(super) struct Reservation {
     size: usize,
     base: *mut u8,
     reserved_size: usize,
+    /// Raw ownership of test-local release-count storage.
+    ///
+    /// `ArenaPages` can store this reservation inside the reservation's own
+    /// mapping, so this field must not add drop glue after the mapping is
+    /// released.
+    #[cfg(test)]
+    release_count: Option<*const AtomicUsize>,
 }
 
 // SAFETY: Reservations own disjoint OS address ranges, contain no thread-local
@@ -142,7 +153,23 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        #[cfg(test)]
+        if let Some(release_count) = self.release_count.take() {
+            // SAFETY: `VirtualMemory::reserve` created this pointer from a
+            // cloned `Arc`, and this non-cloneable reservation consumes it
+            // exactly once. Reconstruct and drop the `Arc` before releasing
+            // the mapping because `ArenaPages` can store this `Reservation`
+            // inside that same mapping. The raw pointer field itself has no
+            // drop glue that would access unmapped memory afterward.
+            let release_count = unsafe { Arc::from_raw(release_count) };
+            // This test-only total has no cross-state synchronization requirement.
+            release_count.fetch_add(1, Ordering::Relaxed);
+            drop(release_count);
+        }
+
         // SAFETY: This non-cloneable owner releases exactly its original mapping.
+        // This must remain the final operation in this destructor because the
+        // reservation may itself be stored inside the mapping being released.
         unsafe { platform::release(self.base, self.reserved_size) };
     }
 }

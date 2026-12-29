@@ -43,7 +43,7 @@ allowed_external_types = [
 [package.metadata.docs.rs]
 all-features = true
 
-# `testing_aids::init_tracing!` expands to `#[::ctor::ctor]`, and doctests use
+# `testing::init_tracing!` expands to `#[::ctor::ctor]`, and doctests use
 # `http_headers`. cargo-machete does not scan macro expansions or doctests.
 [package.metadata.cargo-machete]
 ignored = ["ctor", "http_headers"]
@@ -186,7 +186,6 @@ http_headers = { path = "../http_headers", default-features = false, features = 
     "headers-user-agent",
 ] }
 hyper-util = { workspace = true, features = ["tokio", "http1", "http2", "client-legacy"] }
-insta = { workspace = true }
 native-tls = { workspace = true, features = ["alpn"] }
 observed_testing = { path = "../observed_testing" }
 ohno = { workspace = true, features = ["test-util", "app-err"] }
@@ -201,7 +200,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["std"] }
 static_assertions = { workspace = true }
 tempfile = { workspace = true, features = ["getrandom"] }
-testing_aids = { path = "../testing_aids" }
+testing = { path = "../testing" }
 thread_aware = { path = "../thread_aware", default-features = false, features = ["test-utils"] }
 tick = { path = "../tick", features = [
     "test-util",
@@ -332,6 +331,10 @@ required-features = ["arty", "native-tls"]
 [[test]]
 name = "connection_telemetry"
 required-features = ["tokio", "rustls", "test-util"]
+
+[[test]]
+name = "memory_fake"
+required-features = ["test-util"]
 
 [[test]]
 name = "uri_handling"

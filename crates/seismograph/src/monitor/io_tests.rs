@@ -405,12 +405,16 @@ fn a_failed_fallback_reports_both_errors_without_retrying_again() {
         .unwrap_err();
         let message = error.to_string();
         assert!(message.contains(&io::Error::from_raw_os_error(libc::EROFS).to_string()));
-        let cause = std::error::Error::source(&error).unwrap().to_string();
-        assert!(message.contains(&cause));
+        // Intentional implementation-detail check: verify the temporary-registry cause is retained.
+        let fallback_cause = std::iter::successors(std::error::Error::source(&error), |source| std::error::Error::source(*source))
+            .find_map(|source| source.downcast_ref::<io::Error>())
+            .expect("fallback failure must retain its I/O cause");
         if fail_setup {
-            assert!(cause.contains("temporary directory refused"));
+            assert_eq!(fallback_cause.to_string(), "temporary directory refused");
+            assert!(message.contains("temporary directory refused"));
         } else {
-            assert!(cause.contains(&io::Error::from_raw_os_error(libc::EACCES).to_string()));
+            assert_eq!(fallback_cause.raw_os_error(), Some(libc::EACCES));
+            assert!(message.contains(&io::Error::from_raw_os_error(libc::EACCES).to_string()));
         }
     }
 }
@@ -553,10 +557,15 @@ fn monitor_reader_propagates_mock_deadline_configuration_error() {
     assert_eq!(error.to_string(), "gamma timeout refused");
 }
 
-fn wait_for_blocked(control: &MonitorIoControl) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+fn wait_for_blocked(control: &MonitorIoControl, is_finished: impl Fn() -> bool) {
     while !control.operations().contains(&IoOperation::Wait) {
-        assert!(Instant::now() < deadline, "mock transport did not block");
+        if is_finished() {
+            // The worker can finish immediately after recording the operation.
+            if control.operations().contains(&IoOperation::Wait) {
+                break;
+            }
+            panic!("worker exited before recording expected wait");
+        }
         thread::yield_now();
     }
 }
@@ -569,7 +578,7 @@ fn request_deadlines_use_the_injected_clock_for_handshake_and_idle_timeouts() {
         let worker = thread::spawn(move || {
             read_request_with_timeout(&io, &mut server, &AtomicBool::new(false), Duration::from_secs(5), timeout_kind)
         });
-        wait_for_blocked(&control);
+        wait_for_blocked(&control, || worker.is_finished());
         control.advance_time(Duration::from_secs(5));
         let error = worker.join().unwrap().unwrap_err();
         assert!(matches!(
@@ -627,7 +636,9 @@ fn listener_reports_fatal_accept_errors_without_using_native_io() {
         );
         completed.send(()).unwrap();
     });
-    let result = completion.recv_timeout(Duration::from_secs(5));
+    let result = testing::recv_with_watchdog(&completion);
+    // The watchdog receive can time out while the listener remains alive, so
+    // request shutdown before propagating that failure.
     stop.store(true, Ordering::Release);
     result.unwrap();
     worker.join().unwrap();
@@ -730,13 +741,18 @@ fn listener_reports_registration_and_rejection_close_failures() {
             run_listener(&io, &listener, &descriptor, &worker_stop, &worker_clients, &worker_error);
             completed.send(()).unwrap();
         });
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while error.lock().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "listener did not report {operation:?}");
-            thread::yield_now();
-        }
+        wait_until_test("listener injected error", || {
+            error.lock().unwrap().is_some()
+                || worker.is_finished()
+                || control
+                    .operations()
+                    .iter()
+                    .filter(|operation| **operation == IoOperation::Accept)
+                    .count()
+                    >= 2
+        });
         stop.store(true, Ordering::Release);
-        completion.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&completion).unwrap();
         worker.join().unwrap();
         assert_eq!(error.lock().unwrap().as_deref(), Some("client tracking failed"));
         clients.shutdown_all();

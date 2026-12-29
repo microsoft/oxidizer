@@ -14,7 +14,7 @@ use layered::{Layer as _, Service as _};
 use observed::Sink;
 use tick::Clock;
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 #[test]
 fn buffering_preserves_stream_error() {

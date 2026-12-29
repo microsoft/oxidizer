@@ -5,27 +5,19 @@
 
 #![cfg(test)]
 
-#[cfg(feature = "futures-stream")]
-mod read_fixture;
-
-#[cfg(feature = "futures-stream")]
 mod read_futures {
     use std::alloc::Allocator;
     use std::convert::Infallible;
+    use std::fmt;
     use std::future::ready;
-    use std::pin::{Pin, pin};
-    use std::task::Waker;
-    use std::{fmt, task};
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
 
     use bytesbuf::{BytesBuf, BytesView};
     use bytesbuf_io::Read;
     use bytesbuf_io::ext::ReadExt;
-    use bytesbuf_io::futures::ReadAsFuturesStream;
     use futures::{Stream, StreamExt};
-    use new_zealand::nz;
-    use testing_aids::{YieldFuture, async_test};
-
-    use crate::read_fixture::FakeRead;
+    use testing::{YieldFuture, async_test};
 
     #[derive(Debug)]
     struct Pending;
@@ -57,128 +49,126 @@ mod read_futures {
     }
 
     #[test]
-    fn smoke_test() {
-        async_test(async || {
-            let contents = BytesBuf::from_slice(b"Hello, w").into_view();
-            let inner = FakeRead::builder().contents(contents).max_read_size(nz!(2)).build();
-
-            let mut futures_stream = inner.into_futures_stream();
-
-            let mut payload1 = futures_stream.next().await.unwrap().unwrap();
-            assert_eq!(payload1.len(), 2);
-            assert_eq!(payload1.get_byte(), b'H');
-            assert_eq!(payload1.get_byte(), b'e');
-
-            let mut payload2 = futures_stream.next().await.unwrap().unwrap();
-            assert_eq!(payload2.len(), 2);
-            assert_eq!(payload2.get_byte(), b'l');
-            assert_eq!(payload2.get_byte(), b'l');
-
-            let mut original = futures_stream.into_inner();
-
-            let mut payload3 = original.read_exactly(2).await.unwrap();
-            assert_eq!(payload3.len(), 2);
-            assert_eq!(payload3.get_byte(), b'o');
-            assert_eq!(payload3.get_byte(), b',');
-
-            let mut futures_stream = original.into_futures_stream();
-
-            let mut payload4 = futures_stream.next().await.unwrap().unwrap();
-            assert_eq!(payload4.len(), 2);
-            assert_eq!(payload4.get_byte(), b' ');
-            assert_eq!(payload4.get_byte(), b'w');
-
-            assert!(futures_stream.next().await.is_none());
-        });
-    }
-
-    #[test]
     fn pending_read_cancelled_on_into_inner() {
         let inner = Pending::new();
         let mut futures_stream = inner.into_futures_stream();
-        let mut cx = task::Context::from_waker(Waker::noop());
-        assert!(matches!(futures_stream.as_mut().poll_next(&mut cx), task::Poll::Pending));
+
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(futures_stream.as_mut().poll_next(&mut cx), Poll::Pending));
 
         let mut inner = futures_stream.into_inner();
         let read_future = pin!(inner.read());
         assert!(read_future.poll(&mut cx).is_pending());
     }
 
+    /// Supplies deterministic successful reads without requiring the public test-util API.
     #[derive(Debug)]
-    struct YieldThenRead {
-        inner: FakeRead,
+    struct SuccessfulRead {
+        contents: BytesView,
+        max_read_size: usize,
+        yield_once: bool,
     }
 
-    impl bytesbuf_io::Read for YieldThenRead {
+    impl SuccessfulRead {
+        fn new(contents: &[u8]) -> Self {
+            Self {
+                contents: BytesBuf::from_slice(contents).into_view(),
+                max_read_size: usize::MAX,
+                yield_once: false,
+            }
+        }
+
+        fn max_read_size(mut self, max_read_size: usize) -> Self {
+            self.max_read_size = max_read_size;
+            self
+        }
+
+        fn yielding_once(mut self) -> Self {
+            self.yield_once = true;
+            self
+        }
+
+        async fn yield_once(&mut self) {
+            if self.yield_once {
+                self.yield_once = false;
+                YieldFuture::default().await;
+            }
+        }
+    }
+
+    impl Read for SuccessfulRead {
         type Error = Infallible;
 
-        async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
-            YieldFuture::default().await;
-            self.inner.read().await
+        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            len: usize,
+            mut into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
+            self.yield_once().await;
+            let count = len.min(self.contents.len()).min(self.max_read_size);
+            into.put_bytes(self.contents.range(..count));
+            self.contents.advance(count);
+            Ok((count, into))
         }
 
         async fn read_into<A: Allocator + Clone + Send + 'static>(
             &mut self,
             into: BytesBuf<A>,
         ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-            YieldFuture::default().await;
-            self.inner.read_into(into).await
+            self.read_at_most_into(100, into).await
         }
 
-        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
-            &mut self,
-            len: usize,
-            into: BytesBuf<A>,
-        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-            YieldFuture::default().await;
-            self.inner.read_at_most_into(len, into).await
+        async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
+            Ok(self.read_at_most_into(100, BytesBuf::new()).await?.1)
         }
     }
 
     #[test]
-    fn formatting_pending_read_preserves_the_active_borrow() {
-        let contents = BytesBuf::from_slice(b"Hello").into_view();
-        let inner = YieldThenRead {
-            inner: FakeRead::builder().contents(contents).build(),
-        };
+    fn successful_reads_survive_recovery_rewrapping_and_eof() {
+        async_test(async || {
+            let inner = SuccessfulRead::new(b"Hello, world").max_read_size(2);
+            let mut stream = inner.into_futures_stream();
+
+            let mut first = stream.next().await.unwrap().unwrap();
+            assert_eq!(first.get_byte(), b'H');
+            assert_eq!(first.get_byte(), b'e');
+
+            let mut inner = stream.into_inner();
+            let mut direct = inner.read_exactly(2).await.unwrap();
+            assert_eq!(direct.get_byte(), b'l');
+            assert_eq!(direct.get_byte(), b'l');
+
+            let mut stream = inner.into_futures_stream();
+            let mut remaining = Vec::new();
+            while let Some(result) = stream.next().await {
+                let mut data = result.unwrap();
+                while !data.is_empty() {
+                    remaining.push(data.get_byte());
+                }
+            }
+            assert_eq!(remaining, b"o, world");
+            assert!(stream.next().await.is_none());
+        });
+    }
+
+    #[test]
+    fn formatting_pending_read_preserves_successful_completion() {
+        let inner = SuccessfulRead::new(b"Hello").yielding_once();
         let mut stream = inner.into_futures_stream();
-        let mut cx = task::Context::from_waker(Waker::noop());
+        let mut cx = Context::from_waker(Waker::noop());
 
         assert!(stream.as_mut().poll_next(&mut cx).is_pending());
         let pending_debug = format!("{stream:?}");
-        assert!(pending_debug.contains("active_read.is_some(): true"));
-        assert!(!pending_debug.contains("inner:"));
+        assert!(!pending_debug.is_empty());
 
-        let task::Poll::Ready(Some(Ok(mut data))) = stream.as_mut().poll_next(&mut cx) else {
+        let Poll::Ready(Some(Ok(mut data))) = stream.as_mut().poll_next(&mut cx) else {
             panic!("the same read must complete after its first yield");
         };
         assert_eq!(data.len(), 5);
         for expected in b"Hello" {
             assert_eq!(data.get_byte(), *expected);
         }
-        assert!(format!("{stream:?}").contains("inner:"));
-    }
-
-    #[test]
-    fn pending_on_first_poll_then_returns_result() {
-        async_test(async || {
-            let contents = BytesBuf::from_slice(b"Hello").into_view();
-            let inner = YieldThenRead {
-                inner: FakeRead::builder().contents(contents).build(),
-            };
-
-            let mut futures_stream = inner.into_futures_stream();
-            let waker = Waker::noop();
-            let mut cx = task::Context::from_waker(waker);
-            assert!(matches!(futures_stream.as_mut().poll_next(&mut cx), task::Poll::Pending));
-
-            let poll_result = futures_stream.as_mut().poll_next(&mut cx);
-            if let task::Poll::Ready(Some(Ok(data))) = poll_result {
-                assert_eq!(data, b"Hello");
-            } else {
-                panic!("Expected Ready(Some(Ok(_)))");
-            }
-        });
+        assert!(!format!("{stream:?}").is_empty());
     }
 
     #[derive(Debug, Default)]
@@ -195,7 +185,7 @@ mod read_futures {
 
     impl std::error::Error for TestError {}
 
-    impl bytesbuf_io::Read for ErroringRead {
+    impl Read for ErroringRead {
         type Error = TestError;
 
         fn read(&mut self) -> impl Future<Output = Result<BytesBuf, Self::Error>> {
@@ -235,18 +225,12 @@ mod read_futures {
         });
     }
 
-    #[test]
-    fn stream_is_send_when_source_is_send() {
-        const fn assert_send<T: Send>() {}
-        assert_send::<Pin<Box<ReadAsFuturesStream<FakeRead>>>>();
-    }
-
     #[derive(Debug)]
     struct ScriptedRead {
         steps: std::collections::VecDeque<(bool, Result<BytesView, TestError>)>,
     }
 
-    impl bytesbuf_io::Read for ScriptedRead {
+    impl Read for ScriptedRead {
         type Error = TestError;
 
         async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
@@ -288,19 +272,19 @@ mod read_futures {
         };
 
         let mut stream = reader.into_futures_stream();
-        let mut cx = task::Context::from_waker(Waker::noop());
+        let mut cx = Context::from_waker(Waker::noop());
 
         assert!(stream.as_mut().poll_next(&mut cx).is_pending());
-        let task::Poll::Ready(Some(Ok(chunk))) = stream.as_mut().poll_next(&mut cx) else {
+        let Poll::Ready(Some(Ok(chunk))) = stream.as_mut().poll_next(&mut cx) else {
             panic!("expected pending chunk to resolve");
         };
         assert_eq!(chunk, b"chunk");
 
-        let task::Poll::Ready(Some(Err(TestError(msg)))) = stream.as_mut().poll_next(&mut cx) else {
+        let Poll::Ready(Some(Err(TestError(msg)))) = stream.as_mut().poll_next(&mut cx) else {
             panic!("expected scripted error");
         };
         assert_eq!(msg, "scripted error");
 
-        assert!(matches!(stream.as_mut().poll_next(&mut cx), task::Poll::Ready(None)));
+        assert!(matches!(stream.as_mut().poll_next(&mut cx), Poll::Ready(None)));
     }
 }

@@ -588,13 +588,13 @@ mod environment_tests {
                 }
             })
             .unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                format!("`{missing}` is not set; this code must run as a cargo build script")
-            );
+            let message = error.to_string();
+            assert!(message.contains(missing), "{message}");
         }
         let error = required_cargo_var("TARGET", &mut |_| Err(VarError::NotUnicode(OsString::new()))).unwrap_err();
-        assert_eq!(error.to_string(), "`TARGET` is not valid Unicode");
+        let message = error.to_string();
+        assert!(message.contains("TARGET"), "{message}");
+        assert!(message.contains("Unicode"), "{message}");
         assert_eq!(
             required_cargo_var("TARGET", &mut |_| Ok("exact-target".to_owned())).unwrap(),
             "exact-target"

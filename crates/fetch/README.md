@@ -678,8 +678,7 @@ This representation reduces memory use and copies for large bodies.
 Reuse clients, parse repeated URIs once, and keep binary data in [`BytesView`][__link68]:
 
 ```rust
-// Create one client and reuse it.
-let client = HttpClient::new_tokio();
+// Reuse the shared client configured once as in Getting Started.
 
 // Parse repeated URIs once.
 let users_uri: Uri = "https://api.example.com/users".parse()?;
@@ -885,7 +884,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb-86QpE5_klYb6wrPnmg-xCwbg0XrXjFoFqkbHaDW_GvhfohhZIOCZWZldGNoZjAuMjMuMoJvaHR0cF9leHRlbnNpb25zZjAuMTcuMoJtdGVtcGxhdGVkX3VyaWUwLjguMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbpvcMCH8EiFwbTrG_DsKEcPMbqB6ojcNoqLYbO0KhyNPsB3lhZIOCZWZldGNoZjAuMjMuMoJvaHR0cF9leHRlbnNpb25zZjAuMTcuMoJtdGVtcGxhdGVkX3VyaWUwLjguMQ
  [__link0]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::put

@@ -5,7 +5,7 @@
 
 #![cfg(all(feature = "tokio", feature = "native-tls", not(feature = "rustls")))]
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 #[test]
 #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and ALPN configuration")]

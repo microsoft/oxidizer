@@ -157,8 +157,11 @@ mod tests {
         assert_eq!(label, LABEL_TLS);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native-tls certificate parsing calls Windows PFXImportCertStore; native TLS tests cover the error label"
+    )]
     fn detects_native_tls_error_as_tls_label() {
         // Trigger a native_tls::Error via a failed pkcs12 parse.
         let Err(native_err) = native_tls::Identity::from_pkcs12(&[], "") else {

@@ -11,7 +11,7 @@ mod read_ext {
     use bytesbuf::BytesBuf;
     use bytesbuf_io::ext::ReadExt;
     use new_zealand::nz;
-    use testing_aids::async_test;
+    use testing::async_test;
 
     use crate::read_fixture::FakeRead;
 

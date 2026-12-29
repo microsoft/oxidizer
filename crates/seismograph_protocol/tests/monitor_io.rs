@@ -1,7 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Instance-isolated monitor I/O without host files or endpoints.
+//! Instance-isolated mocked monitor I/O without host files or endpoints.
+//!
+//! One native test reads the host clock and uses scoped paths in a temporary
+//! directory to verify the host-backed implementation.
 
 #![cfg(feature = "test-util")]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
@@ -13,8 +16,8 @@ mod tests {
     use std::io::{self, Read as _, Write as _};
     use std::path::Path;
     use std::sync::mpsc;
-    use std::thread;
-    use std::time::{Duration, Instant, UNIX_EPOCH};
+    use std::time::{Duration, UNIX_EPOCH};
+    use std::{fs, thread};
 
     use seismograph_protocol::discovery::{self, Directory};
     use seismograph_protocol::io::{IoOperation, MonitorIo, MonitorIoControl};
@@ -59,12 +62,20 @@ mod tests {
         }
     }
 
-    fn wait_for_blocked(control: &MonitorIoControl) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !control.operations().contains(&IoOperation::Wait) {
-            assert!(Instant::now() < deadline, "mock transport did not block");
-            thread::yield_now();
+    fn wait_for_blocked<T>(control: &MonitorIoControl, worker: thread::JoinHandle<T>) -> thread::JoinHandle<T> {
+        testing::execute_or_terminate_process(|| {
+            while !control.operations().contains(&IoOperation::Wait) {
+                if worker.is_finished() {
+                    return;
+                }
+                thread::yield_now();
+            }
+        });
+        if worker.is_finished() {
+            worker.join().unwrap();
+            panic!("worker exited before blocking on I/O");
         }
+        worker
     }
 
     #[test]
@@ -95,6 +106,58 @@ mod tests {
         control.advance_time(Duration::from_secs(7));
         assert_eq!(io.instant().duration_since(start), Duration::from_secs(7));
         assert_eq!(io.system_time().duration_since(UNIX_EPOCH).unwrap(), Duration::from_secs(7));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "native filesystem tempdir and I/O are unsupported under Miri")]
+    fn native_io_reads_host_clock_and_uses_scoped_temp_directory_paths() {
+        #[cfg(unix)]
+        let temporary = {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let permissions = fs::Permissions::from_mode(0o700);
+            let temporary = tempfile::Builder::new()
+                .permissions(permissions.clone())
+                .tempdir_in("/tmp")
+                .unwrap();
+            fs::set_permissions(temporary.path(), permissions).unwrap();
+            temporary
+        };
+        #[cfg(not(unix))]
+        let temporary = tempfile::tempdir().unwrap();
+        let io = MonitorIo::new_native_in(temporary.path().to_owned());
+
+        assert_eq!(io.current_exe().unwrap(), std::env::current_exe().unwrap());
+        assert!(io.system_time() >= UNIX_EPOCH);
+        let snapshot = temporary.path().join("snapshot.bin");
+        io.write_snapshot(&snapshot, b"snapshot").unwrap();
+        assert_eq!(fs::read(&snapshot).unwrap(), b"snapshot");
+
+        let (directory, descriptor) = descriptor(&io);
+        let direct_path = directory.path().join(descriptor.file_name());
+        descriptor.write_file(&io, &direct_path).unwrap();
+        assert_eq!(MonitorDescriptor::read_file(&io, &direct_path).unwrap(), descriptor);
+        let mut collision = descriptor.clone();
+        collision.name = "collision".into();
+        let Err(Error::Registry { path, source }) = collision.write_file(&io, &direct_path) else {
+            panic!("a second descriptor write must fail");
+        };
+        assert_eq!(path, direct_path);
+        assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(MonitorDescriptor::read_file(&io, &direct_path).unwrap(), descriptor);
+        io.remove_descriptor(&direct_path).unwrap();
+
+        let path = io.publish_descriptor(&directory, &descriptor).unwrap();
+        assert_eq!(MonitorDescriptor::read_file(&io, &path).unwrap(), descriptor);
+    }
+
+    #[test]
+    fn wait_records_the_mocked_operation() {
+        let (io, control) = MonitorIo::new_mocked();
+
+        io.wait(Duration::ZERO);
+
+        assert_eq!(control.operations(), [IoOperation::Wait]);
     }
 
     #[test]
@@ -433,9 +496,9 @@ mod tests {
         let mut clone = server.try_clone().unwrap();
         let (sender, receiver) = mpsc::channel();
         let worker = thread::spawn(move || sender.send(clone.read(&mut [0]).unwrap_err().kind()).unwrap());
-        wait_for_blocked(&control);
+        let worker = wait_for_blocked(&control, worker);
         control.advance_time(Duration::from_secs(10));
-        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), io::ErrorKind::TimedOut);
+        assert_eq!(testing::recv_with_watchdog(&receiver).unwrap(), io::ErrorKind::TimedOut);
         worker.join().unwrap();
     }
 
@@ -447,9 +510,9 @@ mod tests {
         client.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
         let (sender, receiver) = mpsc::channel();
         let worker = thread::spawn(move || sender.send(client.write(&[1]).unwrap_err().kind()).unwrap());
-        wait_for_blocked(&control);
+        let worker = wait_for_blocked(&control, worker);
         control.advance_time(Duration::from_secs(3));
-        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), io::ErrorKind::TimedOut);
+        assert_eq!(testing::recv_with_watchdog(&receiver).unwrap(), io::ErrorKind::TimedOut);
         worker.join().unwrap();
     }
 
@@ -460,13 +523,10 @@ mod tests {
         let cancellation = server.try_clone().unwrap();
         let (sender, receiver) = mpsc::channel();
         let worker = thread::spawn(move || sender.send(server.read(&mut [0]).unwrap_err().kind()).unwrap());
-        wait_for_blocked(&control);
+        let worker = wait_for_blocked(&control, worker);
         control.fail_next(IoOperation::Close, io::Error::other("injected close failure"));
         assert_eq!(cancellation.close().unwrap_err().kind(), io::ErrorKind::Other);
-        assert_eq!(
-            receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
-            io::ErrorKind::ConnectionAborted
-        );
+        assert_eq!(testing::recv_with_watchdog(&receiver).unwrap(), io::ErrorKind::ConnectionAborted);
         worker.join().unwrap();
     }
 
@@ -500,10 +560,10 @@ mod tests {
         peer.write_all(b"SGMP").unwrap();
         let (sender, receiver) = mpsc::channel();
         let worker = thread::spawn(move || sender.send(read_request(&mut connection)).unwrap());
-        wait_for_blocked(&control);
+        let worker = wait_for_blocked(&control, worker);
         control.fail_next(IoOperation::Read, io::ErrorKind::PermissionDenied.into());
         peer.write_all(&[8]).unwrap();
-        let error = receiver.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err();
+        let error = testing::recv_with_watchdog(&receiver).unwrap().unwrap_err();
         assert_eq!(error_kind(&error), io::ErrorKind::PermissionDenied);
         worker.join().unwrap();
     }

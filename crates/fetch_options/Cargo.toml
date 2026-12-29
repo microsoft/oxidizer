@@ -28,7 +28,6 @@ all-features = true
 http = { workspace = true }
 
 [dev-dependencies]
-insta = { workspace = true }
 static_assertions = { workspace = true }
 
 # >>> anvil-managed: anvil-lints

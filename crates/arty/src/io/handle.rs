@@ -380,21 +380,28 @@ mod tests {
 
             let error = receive_context(&receiver, &dispatcher).err().unwrap();
 
-            if stopped {
-                let shutdown = error
-                    .source()
-                    .unwrap()
-                    .source()
-                    .unwrap()
-                    .downcast_ref::<arty_executor::ShutdownError>()
-                    .unwrap();
-                assert!(std::ptr::eq(
-                    shutdown.inner().downcast_ref::<std::io::Error>().unwrap(),
-                    cause.inner().downcast_ref::<std::io::Error>().unwrap(),
-                ));
-            } else {
-                assert!(error.source().unwrap().downcast_ref::<performables::Error>().unwrap().is_closed());
+            // Intentional implementation-detail check: verify abandoned access retains the actual
+            // shutdown or channel failure instead of replacing it with only a category.
+            let mut source = Some(&error as &dyn StdError);
+            let mut preserved_shutdown = false;
+            let mut preserved_channel_close = false;
+            while let Some(current) = source {
+                if let Some(shutdown) = current.downcast_ref::<arty_executor::ShutdownError>() {
+                    preserved_shutdown = std::ptr::eq(
+                        shutdown.inner().downcast_ref::<std::io::Error>().unwrap(),
+                        cause.inner().downcast_ref::<std::io::Error>().unwrap(),
+                    );
+                }
+                if current
+                    .downcast_ref::<performables::Error>()
+                    .is_some_and(performables::Error::is_closed)
+                {
+                    preserved_channel_close = true;
+                }
+                source = current.source();
             }
+            assert_eq!(preserved_shutdown, stopped);
+            assert_eq!(preserved_channel_close, !stopped);
         }
     }
 
@@ -406,18 +413,19 @@ mod tests {
         let io = context.io().clone();
         let (completed, observed) = mpsc::channel();
 
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             IO_ON_DROP.with(|owner| {
                 assert!(owner.replace(Some(IoOnDrop { io, completed })).is_none());
             });
             WorkerMarker::attach();
             scheduler.spawn(async |_| {}).join().unwrap();
-        })
-        .join()
-        .unwrap();
+        });
 
-        observed.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
-        runtime.stop().unwrap();
+        testing::execute_or_terminate_process(move || {
+            worker.join().unwrap();
+            testing::recv_with_watchdog(&observed).unwrap();
+            runtime.stop().unwrap();
+        });
     }
 
     #[test]

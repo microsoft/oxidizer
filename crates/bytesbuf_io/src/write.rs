@@ -38,7 +38,7 @@ pub trait Write {
     /// ```
     /// # fn main() {
     /// # #[cfg(feature = "test-util")] {
-    /// # testing_aids::execute_or_terminate_process(|| futures::executor::block_on(async {
+    /// # ::testing::execute_or_terminate_process(|| futures::executor::block_on(async {
     /// use bytesbuf::BytesView;
     /// use bytesbuf_io::Write;
     /// use bytesbuf_io::testing::Null;

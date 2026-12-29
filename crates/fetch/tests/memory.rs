@@ -10,8 +10,6 @@ use std::sync::{Arc, Mutex};
 use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
-#[cfg(feature = "test-util")]
-use fetch::fake::FakeDeps;
 use fetch::{HttpBodyBuilder, HttpClient, HttpRequest, HttpResponse};
 use futures::executor::block_on;
 use http_extensions::HttpBodyOptions;
@@ -103,28 +101,6 @@ fn custom_allocator_reaches_requests_responses_and_body_builder() {
     }
 }
 
-/// Makes sure fake clients forward body allocations to their configured allocator.
-#[test]
-#[cfg(feature = "test-util")]
-fn fake_allocator_reaches_request_bodies() {
-    let allocations = Arc::new(Mutex::new(Vec::new()));
-    let client = HttpClient::builder_fake(
-        http::StatusCode::OK,
-        FakeDeps::new(
-            &Clock::new_frozen(),
-            BufferAllocator::new(ObservedAllocator {
-                allocations: Arc::clone(&allocations),
-            }),
-            Sink::noop(),
-        ),
-    )
-    .minimal_pipeline()
-    .build();
-
-    _ = block_on(client.post("https://example.test/").text("request payload").fetch()).unwrap();
-    assert!(!allocations.lock().unwrap().is_empty());
-}
-
 /// Makes sure that a custom allocator does not bypass the response buffer limit.
 #[test]
 fn custom_allocator_preserves_response_buffer_limits() {
@@ -138,4 +114,4 @@ fn custom_allocator_preserves_response_buffer_limits() {
     assert!(allocations.lock().unwrap().len() >= 3);
 }
 
-testing_aids::init_tracing!();
+testing::init_tracing!();

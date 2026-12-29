@@ -8,16 +8,18 @@
 
 #![cfg(windows)]
 
-use std::error::Error;
-
 use bytes::Bytes;
 use bytesbuf::BytesBuf;
 use fetch_winhttp::WinHttpTlsConfig;
 use fetch_winhttp_impl::testing::{Http3Server, ResponsePlan, TestServer, client, collect_frames};
 use http::{HeaderMap, HeaderValue, Version};
+use ohno::Labeled as _;
 use tick::Clock;
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn unknown_length_upload_is_streamed_before_the_response() {
     let server = TestServer::http([ResponsePlan::ok("stream received")]);
@@ -47,7 +49,10 @@ fn unknown_length_upload_is_streamed_before_the_response() {
     assert!(snapshot.requests[0].trailers.is_none());
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn http1_is_negotiated_and_reported() {
     // A negotiated-protocol value of `0` makes `parse_protocol_used` query
@@ -69,7 +74,10 @@ fn http1_is_negotiated_and_reported() {
     assert_eq!(snapshot.requests[0].version, Version::HTTP_11);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn http2_is_negotiated_and_reported() {
     let server = TestServer::https([ResponsePlan::ok("http2")], &["localhost"]);
@@ -88,7 +96,10 @@ fn http2_is_negotiated_and_reported() {
     assert_eq!(snapshot.requests[0].version, Version::HTTP_2);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn http2_streams_unknown_length_uploads_and_preserves_response_trailers() {
     let server = TestServer::https(
@@ -121,7 +132,10 @@ fn http2_streams_unknown_length_uploads_and_preserves_response_trailers() {
     assert_eq!(snapshot.requests[0].version, Version::HTTP_2);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn http3_streams_an_unknown_length_request_and_reports_the_protocol() {
     let server = Http3Server::start([
@@ -152,7 +166,10 @@ fn http3_streams_an_unknown_length_request_and_reports_the_protocol() {
     assert_eq!(snapshot.requests[0].version, Version::HTTP_3);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn required_http3_does_not_fall_back_when_quic_is_unavailable() {
     let tcp_only_server = TestServer::https([ResponsePlan::ok("must not fall back")], &["localhost"]);
@@ -163,26 +180,13 @@ fn required_http3_does_not_fall_back_when_quic_is_unavailable() {
     );
 
     let error = futures::executor::block_on(test_client.client.get(tcp_only_server.url("/http3-required")).fetch()).unwrap_err();
+    assert!(matches!(error.label().as_str(), "connect" | "request_winhttp"));
+
+    // Intentional implementation-detail check: verify the unavailable QUIC transport cause is not dropped.
     assert!(
-        error_chain_contains_win32_code(&error, &[12029, 12030]),
-        "required HTTP/3 failed with an unexpected error: {error:?}"
+        std::error::Error::source(&error).is_some(),
+        "required HTTP/3 should retain its native transport failure"
     );
 
     assert!(tcp_only_server.finish().requests.is_empty());
-}
-
-fn error_chain_contains_win32_code(error: &(dyn Error + 'static), expected_codes: &[u32]) -> bool {
-    let mut current = Some(error);
-
-    while let Some(error) = current {
-        if expected_codes
-            .iter()
-            .any(|code| error.to_string().contains(&format!("Win32 error {code}")))
-        {
-            return true;
-        }
-        current = error.source();
-    }
-
-    false
 }

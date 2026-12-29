@@ -103,6 +103,11 @@ impl SpanBuilder {
     /// `len <= self.remaining_capacity()` and those `len` bytes must have been initialized.
     #[inline]
     pub(crate) unsafe fn advance(&mut self, len: usize) {
+        debug_assert!(
+            len <= self.remaining_capacity(),
+            "cannot advance SpanBuilder past remaining capacity"
+        );
+
         #[expect(clippy::cast_possible_truncation, reason = "guaranteed by safety requirements")]
         let count = len as BlockSize;
         self.available_bytes = self.available_bytes.wrapping_sub(count);

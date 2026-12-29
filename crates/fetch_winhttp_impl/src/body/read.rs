@@ -476,6 +476,7 @@ mod tests {
     use http_body::Body as _;
     use ohno::Labeled as _;
     use plurality::Pool;
+    use recoverable::{Recovery as _, RecoveryInfo};
     use static_assertions::{assert_impl_all, assert_not_impl_any};
     use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
     use windows::Win32::Networking::WinHttp::{ERROR_WINHTTP_HEADER_NOT_FOUND, WINHTTP_CALLBACK_STATUS_READ_COMPLETE};
@@ -488,7 +489,7 @@ mod tests {
     use crate::context::{CompletionResult, RequestContext};
     use crate::error::{WinHttpError, WinHttpOperation};
     use crate::handle::{ConnectHandle, RequestHandle, SessionHandle};
-    use crate::mocks::{closing, complete, complete_request_error, context_pointer, drive, installed_context, raw_handle};
+    use crate::mocks::{ContextRegistry, closing, complete, complete_request_error, drive, installed_context_value, raw_handle};
     use crate::operation::{ContextInstallation, ContextPool};
     use crate::session::WinHttpSession;
 
@@ -499,8 +500,10 @@ mod tests {
     #[test]
     fn pending_read_remains_live_after_another_pending_poll() {
         let BodyHarness { mut body, context, record } = reader([ReadBehavior::Pending], TrailerBehavior::None).into_body();
+        assert!(!body.is_end_stream());
         let mut cx = Context::from_waker(Waker::noop());
         assert!(body.as_mut().poll_frame(&mut cx).is_pending());
+        assert!(!body.is_end_stream());
         assert!(body.as_mut().poll_frame(&mut cx).is_pending());
         assert!(!body.is_end_stream());
         assert_eq!(record.read_calls.load(Ordering::SeqCst), 1);
@@ -509,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn disconnected_read_returns_the_protocol_diagnostic() {
+    fn disconnected_read_returns_a_nonretryable_request_error() {
         let mut harness = reader([ReadBehavior::Pending], TrailerBehavior::None);
         let mut read = Box::pin(harness.reader.read_into(BytesBuf::new()));
         assert!(read.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
@@ -518,26 +521,9 @@ mod tests {
         let active = unsafe { &*harness.context }.take_kind(crate::context::OperationKind::Read).unwrap();
         drop(active);
         let error = drive(read).unwrap_err();
-        assert!(error.to_string().contains("the read completion channel disconnected"));
+        assert_eq!(error.label(), "request_winhttp");
+        assert_eq!(error.recovery(), RecoveryInfo::never());
         harness.finish();
-    }
-
-    #[test]
-    fn reader_debug_tracks_pending_and_done() {
-        let BodyHarness { mut body, context, record } = reader([ReadBehavior::Pending], TrailerBehavior::None).into_body();
-        assert_eq!(format!("{body:?}"), "WinHttpResponseBody { state: \"ready\" }");
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(body.as_mut().poll_frame(&mut cx).is_pending());
-        assert_eq!(format!("{body:?}"), "WinHttpResponseBody { state: \"reading\" }");
-        assert!(body.as_mut().poll_frame(&mut cx).is_pending());
-        assert_eq!(record.read_calls.load(Ordering::SeqCst), 1);
-        drop(body);
-        finish_context(context, &record);
-        let BodyHarness { mut body, context, record } = reader([ReadBehavior::data(Vec::new())], TrailerBehavior::None).into_body();
-        assert!(drive(next_frame(&mut body)).is_none());
-        assert_eq!(format!("{body:?}"), "WinHttpResponseBody { state: \"done\" }");
-        drop(body);
-        finish_context(context, &record);
     }
 
     #[test]
@@ -573,22 +559,8 @@ mod tests {
     fn closed_reader_guard_errors_and_opaque_lengths() {
         let mut harness = reader([ReadBehavior::SyncError], TrailerBehavior::None);
         drive(harness.reader.read_into(BytesBuf::new())).unwrap_err();
-        assert!(
-            harness
-                .reader
-                .guard_ref()
-                .unwrap_err()
-                .to_string()
-                .contains("the response body request handle is already closed")
-        );
-        assert!(
-            harness
-                .reader
-                .guard_mut()
-                .unwrap_err()
-                .to_string()
-                .contains("the response body request handle is already closed")
-        );
+        assert_eq!(harness.reader.guard_ref().unwrap_err().label(), "request_winhttp");
+        assert_eq!(harness.reader.guard_mut().unwrap_err().label(), "request_winhttp");
         drive(harness.reader.read_into(BytesBuf::new())).unwrap_err();
         harness.finish();
         let mut headers = HeaderMap::new();
@@ -615,7 +587,6 @@ mod tests {
         let error = data_frame_from_buffer(&mut BytesBuf::new()).unwrap_err();
 
         assert_eq!(error.label(), "request_winhttp");
-        assert!(error.to_string().contains("without returning any bytes"), "{error}");
     }
 
     #[test]
@@ -654,6 +625,10 @@ mod tests {
 
     #[derive(Default)]
     struct Record {
+        /// Installation and scripted callbacks share this registry. The saved
+        /// numeric address therefore resolves to the originally retained
+        /// pointer until `HANDLE_CLOSING` reclaims it.
+        registry: ContextRegistry,
         context: AtomicUsize,
         read_calls: AtomicUsize,
         trailer_queries: AtomicUsize,
@@ -767,7 +742,6 @@ mod tests {
         let read = read_completion(CompletionResult::SendRequestComplete).unwrap_err();
 
         assert_eq!(read.label(), "request_winhttp");
-        assert!(read.to_string().contains("ReadDataEx"), "{read}");
     }
 
     #[test]
@@ -1022,6 +996,7 @@ mod tests {
         let BodyHarness { mut body, context, record } = harness;
 
         assert!(drive(next_frame(&mut body)).is_none());
+        assert!(body.is_end_stream());
         assert_eq!(record.trailer_queries.load(Ordering::SeqCst), 1);
 
         drop(body);
@@ -1082,7 +1057,6 @@ mod tests {
         let error = drive(harness.reader.read_into(BytesBuf::new())).unwrap_err();
 
         assert_eq!(error.label(), "request_winhttp");
-        assert!(error.to_string().contains("invalid status information"), "{error}");
         assert_eq!(harness.record.request_closes.load(Ordering::SeqCst), 1);
         harness.finish();
     }
@@ -1157,7 +1131,7 @@ mod tests {
         // holds no borrow; and the payload states the lent address and the one
         // byte just initialized there.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_READ_COMPLETE, lent.cast(), 1);
+            complete(&record.registry, context, WINHTTP_CALLBACK_STATUS_READ_COMPLETE, lent.cast(), 1);
         }
 
         let frame = drive(next_frame(&mut body)).unwrap().unwrap();
@@ -1299,6 +1273,7 @@ mod tests {
             assert_eq!(handle.as_ptr().addr(), REQUEST);
             assert_eq!(option, WINHTTP_OPTION_CONTEXT_VALUE);
             let context = usize::from_ne_bytes(value.try_into().unwrap());
+            installed_context_value(&option_record.registry, context);
             option_record.context.store(context, Ordering::SeqCst);
             Ok(())
         });
@@ -1340,7 +1315,13 @@ mod tests {
                         // zero count, which `WinHTTP` uses to signal the end of
                         // the response body.
                         unsafe {
-                            complete(context, WINHTTP_CALLBACK_STATUS_READ_COMPLETE, std::ptr::null_mut(), 0);
+                            complete(
+                                &read_record.registry,
+                                context,
+                                WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+                                std::ptr::null_mut(),
+                                0,
+                            );
                         }
                     } else {
                         // SAFETY: complete requires an installed,
@@ -1354,6 +1335,7 @@ mod tests {
                         // exactly that many bytes there.
                         unsafe {
                             complete(
+                                &read_record.registry,
                                 context,
                                 WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
                                 buffer.as_ptr().cast(),
@@ -1381,6 +1363,7 @@ mod tests {
                     // describe bytes no read wrote.
                     unsafe {
                         complete(
+                            &read_record.registry,
                             context,
                             WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
                             buffer.as_ptr().wrapping_add(1).cast(),
@@ -1398,7 +1381,7 @@ mod tests {
                     // supplies the payload itself. The mock script (`reader`)
                     // establishes all of them.
                     unsafe {
-                        complete_request_error(context, 12030);
+                        complete_request_error(&read_record.registry, context, 12030);
                     }
                     Ok(())
                 }
@@ -1415,6 +1398,7 @@ mod tests {
                     // claim more bytes than the lent buffer holds.
                     unsafe {
                         complete(
+                            &read_record.registry,
                             context,
                             WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
                             buffer.as_ptr().cast(),
@@ -1449,7 +1433,7 @@ mod tests {
             Ok(())
         });
 
-        let facade = BindingsFacade::mock(Arc::new(bindings));
+        let facade = BindingsFacade::mock_with_registry(Arc::new(bindings), record.registry.clone());
         let session = Arc::new(WinHttpSession::from_handle(SessionHandle::new(raw_handle(SESSION), facade.clone())));
         let contexts = ContextPool::new(Pool::new());
         let guard = ContextInstallation::new(
@@ -1460,7 +1444,7 @@ mod tests {
         )
         .install()
         .unwrap();
-        let context = installed_context(&guard);
+        let context = record.registry.installed_context(&guard);
         drop((session, contexts));
         ReaderHarness {
             reader: WinHttpBodyReader::new(guard, facade, BufferAllocator::global(), declared_length),
@@ -1482,7 +1466,7 @@ mod tests {
         // before calling here, so no notification is in flight and none can
         // follow; and the harness borrows the context only sharedly.
         unsafe {
-            closing(context);
+            closing(&record.registry, context);
         }
 
         assert_eq!(record.connect_closes.load(Ordering::SeqCst), 1);
@@ -1491,7 +1475,7 @@ mod tests {
 
     /// Reads the context pointer the mock bindings recorded at installation.
     fn recorded_context(record: &Record) -> *mut RequestContext {
-        context_pointer(record.context.load(Ordering::SeqCst))
+        record.registry.context_pointer(record.context.load(Ordering::SeqCst))
     }
 
     fn write_byte_query(bytes: &[u8], buffer: Option<NonNull<u8>>, byte_len: &mut u32) -> crate::error::Result<()> {

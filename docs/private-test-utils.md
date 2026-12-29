@@ -58,6 +58,18 @@ dev-dependencies. A consumer that runs `cargo build` gets `fetch_winhttp_impl`
 without `private-test-util`. This workspace enables the feature for `cargo
 test`, `cargo bench`, and `cargo run --example`.
 
+## Small call-site fixtures
+
+A call-site fixture macro emits a small implementation directly into the test
+target that consumes it. `arty_testing::define_support!` uses this shape for
+Arty runtime helpers. This avoids a reverse dependency because the fixture
+package does not compile the emitted implementation.
+
+Every dependency referenced by the emitted code must be available in the
+consuming test target. Use this approach for small fixtures that do not need to
+compile as an independent library. Keep the facade and implementation split for
+substantial scaffolding that needs to compile against implementation types.
+
 ## Rules
 
 - **Name the feature `private-test-util`.** The `test-util` name is reserved for

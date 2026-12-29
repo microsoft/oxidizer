@@ -3,18 +3,10 @@
 
 //! Tests for the optional Serde serialization support.
 
-#![cfg(feature = "serde")]
 #![allow(clippy::std_instead_of_core, reason = "tests use std")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-mod common;
-
 /// Public behavior tests for local arena-aware Serde.
-#[cfg(feature = "serde_json")]
-mod local_serde {
-    include!("serde/local_serde.rs");
-}
-
 use multitude::Arena;
 
 #[test]
@@ -93,9 +85,6 @@ mod string_serialization {
     #![allow(clippy::assertions_on_result_states, reason = "tests assert error returns directly")]
     #![allow(clippy::empty_line_after_doc_comments, reason = "test documentation is adjacent to declarations")]
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn arena_box_str_serializes_to_string() {

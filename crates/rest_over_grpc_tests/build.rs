@@ -5,9 +5,10 @@
 
 //! Generates the static routers exercised by this crate's benchmark and tests.
 //!
-//! Both are produced from route tables with `rest_over_grpc::build::generate_router`
-//! (no `.proto`, no `prost`): a large GitHub-like table (`bench_routes.rs`) for
-//! the `grs_router_vs_matchit` benchmark and its smoke test, and a small table of
+//! Both are produced from route tables with `routerama_build`, targeting the
+//! runtime helpers re-exported by `rest_over_grpc` (no `.proto`, no `prost`):
+//! a large GitHub-like table (`bench_routes.rs`) for the
+//! `grs_router_vs_matchit` benchmark and its smoke test, and a small table of
 //! tricky routing cases for the correctness tests.
 
 use std::fmt::Write as _;
@@ -15,7 +16,8 @@ use std::path::PathBuf;
 use std::{env, fs, io};
 
 use http_path_template::{Grammar, PathTemplate};
-use rest_over_grpc::build::{DescriptorOptions, Generator, HttpRule, OpenApiInfo, ServiceDefinition, compile_fds, generate_router};
+use quote::quote;
+use rest_over_grpc::build::{DescriptorOptions, Generator, OpenApiInfo, ServiceDefinition, compile_fds};
 use routerama::HttpMethod;
 
 include!("bench_routes.rs");
@@ -24,14 +26,8 @@ fn main() -> io::Result<()> {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set for build scripts"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set for build scripts"));
 
-    let mut rules = Vec::new();
-    for (rpc, method, pattern) in ROUTES {
-        let http = http_method(method).expect("known HTTP method in the benchmark route table");
-        let template = PathTemplate::parse(pattern, Grammar::default()).expect("benchmark route templates parse cleanly");
-        rules.push(HttpRule::new(*rpc, http, template));
-    }
-    let bench_router = generate_router(rules);
-    fs::write(out_dir.join("bench_router.rs"), bench_router.to_string()).expect("writing the benchmark router succeeds");
+    let bench_router = generate_router(ROUTES);
+    fs::write(out_dir.join("bench_router.rs"), bench_router).expect("writing the benchmark router succeeds");
 
     let coverage_table: &[(&str, &str, &str)] = &[
         ("SystemConfig", "GET", "/v1/system/config"),
@@ -45,14 +41,8 @@ fn main() -> io::Result<()> {
         ("GetX", "GET", "/v1/x"),
         ("GetXY", "GET", "/v1/x/y"),
     ];
-    let mut coverage_rules = Vec::new();
-    for (rpc, method, pattern) in coverage_table {
-        let http = http_method(method).expect("known HTTP method in the coverage route table");
-        let template = PathTemplate::parse(pattern, Grammar::default()).expect("coverage route templates parse cleanly");
-        coverage_rules.push(HttpRule::new(*rpc, http, template));
-    }
-    let coverage_router = generate_router(coverage_rules);
-    fs::write(out_dir.join("coverage_router.rs"), coverage_router.to_string()).expect("writing the coverage router succeeds");
+    let coverage_router = generate_router(coverage_table);
+    fs::write(out_dir.join("coverage_router.rs"), coverage_router).expect("writing the coverage router succeeds");
 
     // Each pipeline emits `transcoder.rest.rs`, so their output directories must differ.
     let proto_dir = manifest.join("proto");
@@ -75,6 +65,22 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=proto/google/api/http.proto");
     println!("cargo:rerun-if-changed=build.rs");
     Ok(())
+}
+
+/// Generates a standalone router from validated route-table entries.
+fn generate_router(routes: &[(&str, &str, &str)]) -> String {
+    // Benchmark and integration-test targets import the generated `Route` enum.
+    let public = true;
+    let mut generator = routerama_build::Generator::new("Route", public);
+    generator.runtime_path(quote! { ::rest_over_grpc::codegen_helpers });
+
+    for &(rpc, method, pattern) in routes {
+        let http = http_method(method).expect("route tables contain only known HTTP methods");
+        let template = PathTemplate::parse(pattern, Grammar::default()).expect("route-table path templates parse cleanly");
+        generator.add(routerama_build::Route::new(rpc.to_owned(), http.as_str(), template));
+    }
+
+    generator.generate().to_string()
 }
 
 /// Compiles a generated bridge whose acronym-bearing service uses both a

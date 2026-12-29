@@ -6,10 +6,13 @@
 use std::ops::Range;
 
 use fundle_macros_impl::bundle;
+use fundle_macros_impl_testing::expand_fundle_bundle;
 use proc_macro2::TokenStream;
 use syn::{ItemMacro, ItemStruct, LitStr, parse_quote, parse2};
 
-mod util;
+// Expansion and diagnostic snapshots intentionally depend on generated implementation
+// details to provide broad coverage at a practical test cost. Generated identifiers and
+// formatting are not public API guarantees.
 
 /// A macro-owned diagnostic and the source range that it marks.
 #[derive(Debug, Eq, PartialEq)]
@@ -40,7 +43,10 @@ fn diagnostic(input: &str) -> Diagnostic {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn forward_empty() {
     let item: ItemStruct = parse_quote! {
         #[bundle]
@@ -54,7 +60,10 @@ fn forward_empty() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn forward_invalid_syntax() {
     let item: ItemStruct = parse_quote! {
         #[bundle]

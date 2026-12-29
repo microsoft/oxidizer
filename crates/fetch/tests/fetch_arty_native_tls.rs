@@ -11,7 +11,7 @@
     reason = "fixture setup and operations expected to succeed should fail the test on error"
 )]
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 mod arty_loopback;
 

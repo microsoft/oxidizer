@@ -53,6 +53,7 @@ tick = { workspace = true }
 fakeable = { path = "../fakeable" }
 flate2 = { workspace = true, features = ["rust_backend"] }
 tempfile = { workspace = true }
+testing = { path = "../testing" }
 tick = { path = "../tick", features = ["test-util"] }
 
 [[test]]

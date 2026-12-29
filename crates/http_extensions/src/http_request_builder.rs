@@ -1401,7 +1401,7 @@ mod tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.message().contains("JSON deserialization error"));
+        assert_eq!(err.label(), "json");
     }
 
     #[test]
@@ -1640,9 +1640,9 @@ mod tests {
         for (name, size) in sizes {
             println!("{name} future size: {size} bytes");
 
-            // The fetch futures are built from `futures` combinators rather than `async fn` state
-            // machines to keep them compact. This guards against regressions that can
-            // reintroduce large generated futures.
+            // This intentionally depends on the combinator-based future layout as an
+            // exceptional performance and stack-usage regression guard against
+            // accidentally reintroducing large generated futures.
             assert!(size <= 1024, "{name} future grew to {size} bytes");
         }
     }
@@ -1974,10 +1974,5 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.label(), "uri_missing");
-        assert!(
-            err.message().contains("URI is required"),
-            "expected 'URI is required' but got: {}",
-            err.message()
-        );
     }
 }

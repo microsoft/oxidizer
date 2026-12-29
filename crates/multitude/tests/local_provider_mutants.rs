@@ -3,7 +3,6 @@
 
 //! Contract tests for local chunk provider accounting and cache behavior.
 
-#![cfg(feature = "stats")]
 #![allow(clippy::unwrap_used, reason = "test setup must fail immediately")]
 
 use core::alloc::Layout;
