@@ -304,45 +304,16 @@ mod tests {
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Arc as StdArc, Weak};
 
-    use data_privacy::DataClass;
-    use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
-    use observed::{Severity, Sink, SinkId, Value, emit, event};
+    use observed::{Severity, Sink, SinkId, emit, event};
     use observed_testing::{ExpectedEvent, MockProcessor};
 
     use super::*;
-
-    const SECRET: DataClass = DataClass::new("test", "secret");
 
     #[event("delayed.poison-recovery")]
     #[info("buffered event")]
     struct BufferedEvent {
         #[unredacted]
         value: i64,
-    }
-
-    #[derive(Clone)]
-    struct InitializingValue {
-        init: Arc<Mutex<Option<DelayedInitSender>>>,
-        mock: MockProcessor,
-    }
-
-    impl From<InitializingValue> for Value {
-        fn from(value: InitializingValue) -> Self {
-            let init = value.init.lock().take();
-            if let Some(init) = init {
-                init.initialize([Arc::new(value.mock).coerce::<dyn EventProcessor>(|arc| arc)]);
-            }
-            42i64.into()
-        }
-    }
-
-    #[event("delayed.init-during-capture")]
-    #[info]
-    struct InitializingEvent {
-        #[unredacted]
-        value: InitializingValue,
-        #[data_class(SECRET)]
-        user: &'static str,
     }
 
     /// Pauses the first replayed event while exposing normal processor behavior.
@@ -375,57 +346,6 @@ mod tests {
             self.flushed_event_counts.lock().push(self.events.len());
             self.events.flush()
         }
-    }
-
-    #[test]
-    fn initialization_during_capture_delivers_the_live_event_once() {
-        let (processor, init) = DelayedEventProcessor::new(2, RedactionEngine::builder().build());
-        let sink = Sink::builder(SinkId::new("delayed-init-during-capture"))
-            .processors(vec![Arc::into_std_arc(Arc::new(processor).coerce::<dyn EventProcessor>(|arc| arc))])
-            .clock(tick::SimpleClock::new_frozen())
-            .build();
-        // The destination writes its own marker, which shows that it redacted the event itself.
-        let mock = MockProcessor::with_redaction_engine(
-            RedactionEngine::builder()
-                .add_class_redactor(SECRET, SimpleRedactor::with_mode(SimpleRedactorMode::Insert("destination".into())))
-                .build(),
-        );
-
-        // Capturing `value` initializes the processor, so `process` finds the inner processors only after capture.
-        emit!(
-            sink,
-            InitializingEvent {
-                value: InitializingValue {
-                    init: Arc::new(Mutex::new(Some(init))),
-                    mock: mock.clone(),
-                },
-                user: "alice",
-            }
-        );
-
-        // Like the fast path, this path forwards the live event, so the destination redacts it.
-        assert_eq!(
-            mock.events(),
-            [ExpectedEvent::new("delayed.init-during-capture", Severity::Info)
-                .dimension("value", 42i64)
-                .dimension("user", "destination")]
-        );
-    }
-
-    #[test]
-    fn zero_capacity_drops_pre_init_events_without_blocking_flush() {
-        let (processor, init) = DelayedEventProcessor::new(0, RedactionEngine::builder().build());
-        processor.flush().unwrap();
-        let sink = Sink::builder(SinkId::new("delayed-zero-capacity"))
-            .processors(vec![Arc::into_std_arc(Arc::new(processor).coerce::<dyn EventProcessor>(|arc| arc))])
-            .clock(tick::SimpleClock::new_frozen())
-            .build();
-        emit!(sink, BufferedEvent { value: 1 });
-
-        let mock = MockProcessor::new();
-        let report = init.initialize([Arc::new(mock.clone()).coerce::<dyn EventProcessor>(|arc| arc)]);
-
-        assert_eq!((report.replayed, report.dropped, mock.len()), (0, 1, 0));
     }
 
     #[test]

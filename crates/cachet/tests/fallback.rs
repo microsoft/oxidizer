@@ -3,9 +3,10 @@
 
 //! Integration tests for fallback cache behavior.
 //!
-//! Promotion and refresh contracts are also tested in `fallback_operations.rs`
-//! and `refresh.rs`. Unit tests in `src/fallback.rs` retain private construction
-//! and helper paths that the public API cannot expose.
+//! Promotion and refresh contracts are also tested in `fallback_operations.rs`,
+//! `fallback_refresh.rs`, and `refresh.rs`. Unit tests in `src/fallback.rs`
+//! retain private construction and helper paths that the public API cannot
+//! expose.
 
 #![cfg(feature = "memory")]
 
@@ -715,43 +716,6 @@ fn do_refresh_updates_primary_from_fallback() {
             assert_eq!(*refreshed.unwrap().value(), 99);
         });
     });
-}
-
-#[cfg_attr(
-    miri,
-    ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
-)]
-#[tokio::test]
-async fn do_refresh_deduplicates_in_flight() {
-    // Exercises do_refresh deduplication: second call with same key is a no-op
-    let control = tick::ClockControl::new();
-    let clock = control.to_clock();
-    let fallback_storage = cachet_memory::InMemoryCache::<String, i32>::new();
-    fallback_storage.insert("key".to_string(), CacheEntry::new(99)).await.unwrap();
-
-    let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
-    let ttr = TimeToRefresh::new(Duration::from_nanos(1), Spawner::new_tokio(None));
-
-    let cache = Cache::builder::<String, i32>(clock)
-        .memory()
-        .fallback(fallback)
-        .time_to_refresh(ttr)
-        .build();
-
-    // Insert a stale entry
-    let key = "key".to_string();
-    cache.insert(key.clone(), CacheEntry::new(42)).await.unwrap();
-
-    // Advance the clock so the ttr duration elapses
-    control.advance(Duration::from_millis(5));
-
-    // get triggers background refresh
-    let result = cache.get(&key).await.unwrap();
-    assert!(result.is_some());
-
-    // Second get also triggers do_refresh; duplicate is detected and skipped
-    let result2 = cache.get(&key).await.unwrap();
-    assert!(result2.is_some());
 }
 
 #[cfg_attr(

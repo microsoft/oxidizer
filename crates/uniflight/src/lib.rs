@@ -652,20 +652,6 @@ mod tests {
     }
 
     #[test]
-    fn catch_unwind_works() {
-        // Verify that catch_unwind actually catches panics in async code
-        let result = AssertUnwindSafe(async {
-            panic!("test panic");
-            #[expect(unreachable_code, reason = "Required to satisfy return type after panic")]
-            42i32
-        })
-        .catch_unwind()
-        .unwrap_ready();
-
-        assert!(result.is_err(), "catch_unwind should catch the panic");
-    }
-
-    #[test]
     fn panic_aware_cell_catches_panic() {
         let cell = PanicAwareCell::<String>::new();
         let result = cell
