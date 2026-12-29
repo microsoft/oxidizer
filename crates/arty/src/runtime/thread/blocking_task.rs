@@ -181,7 +181,7 @@ impl BlockingTask {
     }
 }
 
-#[expect(clippy::empty_drop, reason = "Keeps the public Drop impl. Dropping `body` cancels a function that did not run.")]
+#[expect(clippy::empty_drop, reason = "Drop stays in the public API. The body cancels itself on drop.")]
 impl Drop for BlockingTask {
     fn drop(&mut self) {}
 }
