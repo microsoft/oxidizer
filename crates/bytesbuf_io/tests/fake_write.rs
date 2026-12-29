@@ -14,7 +14,7 @@ mod testing_fake_write {
     use bytesbuf::mem::{CallbackMemory, Memory, OpaqueMemory};
     use bytesbuf_io::WriteExt;
     use bytesbuf_io::testing::FakeWrite;
-    use testing_aids::async_test;
+    use testing::async_test;
 
     #[test]
     fn smoke_test() {

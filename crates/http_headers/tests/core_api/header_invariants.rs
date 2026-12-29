@@ -21,7 +21,7 @@ use http_headers::sink::{EncodedValues, FieldSink};
 use http_headers::source::FieldSource;
 use http_headers::{Field, FieldName, FieldSensitivity, FieldValue};
 
-use super::common::TestMap;
+use crate::TestMap;
 
 fn hash_of<T: Hash>(value: &T) -> u64 {
     let mut hasher = DefaultHasher::new();

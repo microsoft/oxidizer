@@ -32,7 +32,8 @@ fn custom_methods_reject_invalid_tokens() {
     }
 
     let error = "BAD METHOD".parse::<HttpMethod>().expect_err("spaces are not allowed");
-    assert_eq!(error.to_string(), "`BAD METHOD` is not a valid RFC 9110 HTTP method token");
+    assert_eq!(error.invalid_http_method_value(), Some("BAD METHOD"));
+    assert!(!error.to_string().is_empty());
 }
 
 #[test]

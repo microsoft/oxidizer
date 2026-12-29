@@ -7,7 +7,7 @@
 //! `observed` allocates storage for that thread. The allocation count of `metabench` covers only
 //! the first call of a case, so without that request it also counts this storage.
 
-#[path = "../tests/common/mod.rs"]
+#[path = "../tests/integration/common/mod.rs"]
 mod common;
 
 use std::borrow::Borrow;

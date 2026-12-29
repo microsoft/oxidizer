@@ -27,7 +27,7 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
         'compressors' {
             @(
                 @{
-                    ExtraArgs = @('--features', 'deflate', '--test', 'public_api')
+                    ExtraArgs = @('--features', 'deflate', '--test', 'public_api_raw_deflate')
                     RequiredTests = @(
                         'raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
                     )
@@ -54,13 +54,13 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
         'http_headers' {
             @(
                 @{
-                    ExtraArgs = @('--features', 'serde', '--test', 'feature_boundaries')
+                    ExtraArgs = @('--features', 'serde', '--test', 'serde_core')
                     RequiredTests = @(
                         'core_types_round_trip_through_serde_without_http: test'
                     )
                 },
                 @{
-                    ExtraArgs = @('--features', 'serde,headers-range', '--test', 'feature_boundaries', '--test', 'field_lines_iteration', '--test', 'range_invariants')
+                    ExtraArgs = @('--features', 'serde,headers-range', '--test', 'foundational_api', '--test', 'serde_core', '--test', 'feature_boundaries_range', '--test', 'field_lines_iteration', '--test', 'range_invariants')
                     RequiredTests = @(
                         'core_types_work_without_any_header_family_features: test',
                         'core_types_round_trip_through_serde_without_http: test',
@@ -72,7 +72,7 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
         'http_headers_simd' {
             @(
                 @{
-                    ExtraArgs = @('--features', 'test-util', '--test', 'http_headers_simd_test_util', '--test', 'scanner_boundaries', '--test', 'vector_lane_boundaries')
+                    ExtraArgs = @('--features', 'private-test-util', '--test', 'http_headers_simd_test_util', '--test', 'scanner_boundaries', '--test', 'uri_backend_boundaries')
                     RequiredTests = @(
                         'test_util_exports_backend_queries_and_thresholds: test'
                     )

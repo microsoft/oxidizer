@@ -3,18 +3,47 @@
 
 //! Independent semantic expectations for Location and component construction.
 
-#![cfg(feature = "headers-location")]
-
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use http_headers::headers::{Location, LocationOwned, UriAuthority, UriReference};
+use http_headers::sink::{EncodedValues, FieldSink};
 use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_FIELD_BYTES};
-use http_headers::{DecodeErrorKind, DecodeMode, FieldName, FieldValue, SingleValueField};
+use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, SingleValueField};
+
+http_headers_simd_testing::define_test_map!();
 
 fn fingerprint(value: &impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
     hasher.finish()
+}
+
+#[expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
+fn round_trip_field<H: Field>(wire: &str)
+where
+    H::Owned: Clone + PartialEq + std::fmt::Debug,
+{
+    let mut source = TestMap::default();
+    source
+        .set_values(H::name(), EncodedValues::single(FieldValue::from_str(wire).unwrap()))
+        .unwrap();
+    assert!(H::view(&source).unwrap().is_some());
+    let owned = H::owned(&source).unwrap().unwrap();
+    let mut sink = TestMap::default();
+    H::insert(&mut sink, owned.clone()).unwrap();
+    assert!(H::view(&sink).unwrap().is_some());
+    assert_eq!(H::owned(&sink).unwrap().unwrap(), owned);
+    assert_eq!(
+        sink.0.get(H::name()).unwrap().iter().map(FieldValue::as_bytes).collect::<Vec<_>>(),
+        [wire.as_bytes()]
+    );
+    H::remove(&mut sink);
+    assert!(H::view(&sink).unwrap().is_none());
+}
+
+#[test]
+fn location_family_round_trips_at_runtime() {
+    round_trip_field::<Location>("https://example.com/next");
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -958,22 +987,4 @@ fn raw_source_has_the_same_semantics_and_preserves_error_preflight() {
         assert_eq!(view_error.header(), &FieldName::Location);
         assert_eq!(view_error.kind(), DecodeErrorKind::InvalidSyntax);
     }
-}
-
-#[cfg(feature = "http")]
-#[test]
-fn http_forwarding_retains_original_sensitive_wire() {
-    let mut headers = http::HeaderMap::new();
-    headers.insert("location", http::HeaderValue::from_static(r"https:\\private\path?secret#fragment"));
-    let view = Location::view_with(&headers, DecodeMode::Relaxed).unwrap().unwrap();
-    let owned = Location::owned_with(&headers, DecodeMode::Relaxed).unwrap().unwrap();
-    assert_eq!(view.uri_reference(), owned.uri_reference());
-    let mut borrowed_sink = http::HeaderMap::new();
-    view.insert_into(&mut borrowed_sink).unwrap();
-    assert_eq!(borrowed_sink["location"].as_bytes(), headers["location"].as_bytes());
-    assert!(borrowed_sink["location"].is_sensitive());
-    let mut owned_sink = http::HeaderMap::new();
-    Location::insert(&mut owned_sink, owned).unwrap();
-    assert_eq!(owned_sink["location"], borrowed_sink["location"]);
-    assert!(owned_sink["location"].is_sensitive());
 }

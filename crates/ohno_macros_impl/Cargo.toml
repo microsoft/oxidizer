@@ -36,7 +36,7 @@ syn = { workspace = true, features = ["full", "derive", "printing", "parsing", "
 
 [dev-dependencies]
 insta = { workspace = true }
-testing_aids = { path = "../testing_aids" }
+testing = { path = "../testing" }
 
 # >>> anvil-managed: anvil-lints
 [lints]

@@ -3,7 +3,7 @@
 
 //! Test-binary-local, one-shot failures of standard Vec's fallible growth.
 
-#![cfg(all(feature = "serde", not(miri)))]
+#![cfg(feature = "serde")]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -54,6 +54,7 @@ unsafe impl GlobalAlloc for OneShotAllocator {
 }
 
 #[global_allocator]
+#[cfg(not(miri))]
 static ALLOCATOR: OneShotAllocator = OneShotAllocator;
 
 struct FailGrowthSequence;
@@ -82,6 +83,10 @@ impl<'de> Deserializer<'de> for FailGrowthSequence {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "injects failure through a native global allocator; native and cargo careful runs cover allocation failure, while successful in-memory deserialization runs under Miri"
+)]
 fn standard_vec_growth_returns_allocator_error_not_abort() {
     let arena = Arena::new();
     let result = Vec::<u8>::deserialize_in(&arena, FailGrowthSequence);
@@ -91,4 +96,12 @@ fn standard_vec_growth_returns_allocator_error_not_abort() {
         error.to_string(),
         "memory allocation failed because the memory allocator returned an error"
     );
+}
+
+#[test]
+fn standard_vec_deserializes_size_hinted_values() {
+    let arena = Arena::new();
+    let sequence = serde::de::value::SeqDeserializer::<_, Error>::new([3_u8, 5, 8].into_iter());
+    let values = Vec::<u8>::deserialize_in(&arena, sequence).unwrap();
+    assert_eq!(&*values, &[3, 5, 8]);
 }

@@ -1,18 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(
-    dead_code,
-    unused_imports,
-    clippy::unnecessary_safety_comment,
-    reason = "shared test helpers cover feature-gated paths"
-)]
-
 //! DST ownership and panic-safety tests.
 
 #![cfg(feature = "dst")]
-
-mod common;
 
 mod dst {
     #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
@@ -22,13 +13,10 @@ mod dst {
     #![allow(clippy::cast_possible_truncation, reason = "test data is small")]
     #![allow(clippy::assertions_on_result_states, reason = "tests prefer assert!")]
     #![allow(clippy::undocumented_unsafe_blocks, reason = "test code")]
-    use core::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
+    use multitude_testing::DropCounter;
 
     #[test]
     fn alloc_dst_arc_byte_slice() {
@@ -143,27 +131,19 @@ mod dst {
     /// down).
     #[test]
     fn alloc_dst_arc_sized_drop_type_runs_drop_once() {
-        use std::sync::Arc as StdArc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        struct D(StdArc<AtomicUsize>);
-        impl Drop for D {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        let counter = StdArc::new(AtomicUsize::new(0));
-        let counter_for_init = StdArc::clone(&counter);
+        let counter = DropCounter::new();
+        let counter_for_init = counter.clone();
         let arena = Arena::new();
-        let layout = core::alloc::Layout::new::<D>();
-        // SAFETY: `init` writes a valid `D` through `ptr`.
-        let h: multitude::Arc<D> = unsafe {
-            arena.alloc_dst_arc::<D>(layout, (), move |p: *mut D| {
-                p.write(D(counter_for_init));
+        let layout = core::alloc::Layout::new::<DropCounter>();
+        // SAFETY: `init` writes a valid `DropCounter` through `ptr`.
+        let h: multitude::Arc<DropCounter> = unsafe {
+            arena.alloc_dst_arc::<DropCounter>(layout, (), move |p: *mut DropCounter| {
+                p.write(counter_for_init);
             })
         };
         drop(h);
         drop(arena);
-        assert_eq!(counter.load(Ordering::Relaxed), 1);
+        assert_eq!(counter.count(), 1);
     }
 }
 
@@ -176,9 +156,7 @@ mod dst_box {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
+    use multitude_testing::DropCounter;
 
     #[test]
     fn alloc_dst_box_byte_slice() {
@@ -514,23 +492,18 @@ mod dst_box {
     #[test]
     // Skipped under Miri: building + dropping ~65K elements exceeds
     // Miri's test budget; native + cargo-careful runs cover it.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter DST Box ownership tests run under Miri"
+    )]
     fn try_alloc_dst_box_accepts_drop_slice_with_overflowing_len() {
-        struct DropCounter(std::sync::Arc<AtomicUsize>);
-        impl Drop for DropCounter {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-
         let arena = Arena::new();
         let n: usize = (u16::MAX as usize) + 1;
         let Ok(layout) = core::alloc::Layout::array::<DropCounter>(n) else {
             // Allocator wouldn't even build the layout; the test isn't meaningful.
             return;
         };
-        let counter = std::sync::Arc::new(AtomicUsize::new(0));
-        let c = std::sync::Arc::clone(&counter);
+        let counter = DropCounter::new();
 
         // SAFETY: `layout` describes `[DropCounter; n]`; `init` writes a
         // valid `DropCounter` into every slot before the `Box` is
@@ -539,14 +512,14 @@ mod dst_box {
             arena.try_alloc_dst_box::<[DropCounter]>(layout, n, |fat: *mut [DropCounter]| {
                 let base = fat.cast::<DropCounter>();
                 for i in 0..n {
-                    base.add(i).write(DropCounter(std::sync::Arc::clone(&c)));
+                    base.add(i).write(counter.clone());
                 }
             })
         }
         .expect("DST slice with len > u16::MAX and T: Drop is accepted");
         assert_eq!(b.len(), n);
         drop(b);
-        assert_eq!(counter.load(Ordering::Relaxed), n, "every element's destructor must run");
+        assert_eq!(counter.count(), n, "every element's destructor must run");
     }
 }
 
@@ -558,9 +531,6 @@ mod dst_panic_safety {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn dst_arc_init_panic_then_evict_is_sound() {
@@ -603,7 +573,7 @@ mod allocation_layouts {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::panic::catch_unwind;
 
-    use crate::common::FailingAllocator as _FA;
+    use multitude_testing::FailingAllocator as _FA;
     fn fail_arena() -> Arena<_FA> {
         Arena::new_in(_FA::new(0))
     }
@@ -612,16 +582,13 @@ mod allocation_layouts {
         assert!(r.is_err(), "expected panic");
     }
 
-    use std::panic::AssertUnwindSafe;
-
-    use multitude::{Arena, ArenaBuilder, Box};
+    use multitude::{Arena, Box};
     #[expect(dead_code, reason = "helper is feature-dependent")]
     struct OneByteDrop(u8);
     impl Drop for OneByteDrop {
         fn drop(&mut self) {}
     }
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common::{self, FailingAllocator, SendFailingAllocator};
+    use multitude_testing::{FailingAllocator, SendFailingAllocator};
 
     #[test]
     fn alloc_box_oversized_drop_type_uses_has_drop_layout() {
@@ -720,7 +687,7 @@ mod allocation_layouts {
     fn try_alloc_dst_arc_refill_failure_propagates() {
         // Small chunk + failing allocator: first chunk acquire succeeds, the
         // refill needed for a second allocation that doesn't fit fails.
-        let alloc = common::SendFailingAllocator::new(1);
+        let alloc = SendFailingAllocator::new(1);
         let arena = Arena::builder_in(alloc).max_normal_alloc(4096).try_build().unwrap();
         let layout = core::alloc::Layout::array::<u8>(2048).unwrap();
         let mut errs = 0;
@@ -737,7 +704,7 @@ mod allocation_layouts {
     // Drop-needing DST shared path: refill failure inside `try_reserve_dst_shared_with_entry`.
     #[test]
     fn try_alloc_dst_arc_drop_refill_failure_propagates() {
-        let alloc = common::SendFailingAllocator::new(1);
+        let alloc = SendFailingAllocator::new(1);
         let arena = Arena::builder_in(alloc).max_normal_alloc(4096).try_build().unwrap();
         // String isn't Send via Arc, but `Vec<u8>` is.
         let layout = core::alloc::Layout::array::<Vec<u8>>(64).unwrap();
@@ -780,8 +747,6 @@ mod layout_and_ownership {
     impl Drop for OneByteDrop {
         fn drop(&mut self) {}
     }
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common::{self, FailingAllocator, SendFailingAllocator};
 
     #[test]
     fn allocate_shared_layout_high_align_offset_zero_preserved() {
@@ -925,8 +890,7 @@ mod alloc_unsized_extras {
     use core::alloc::Layout;
 
     use multitude::Arena;
-
-    use crate::common::SyncFailingAllocator;
+    use multitude_testing::SendFailingAllocator;
 
     #[derive(Default)]
     struct D(#[expect(dead_code, reason = "field gives the type a non-zero size")] u32);
@@ -939,7 +903,10 @@ mod alloc_unsized_extras {
     // (~65K) to exercise the slice-length boundary exceeds Miri's test
     // budget; the lifted restriction is a runtime property, not a
     // memory-safety one, so native + cargo-careful runs cover it.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter DST Box ownership tests run under Miri"
+    )]
     fn try_alloc_dst_box_slice_drop_metadata_too_large_succeeds() {
         // Like the `Arc` path, the `Box` path stores slice metadata
         // full-width in the chunk prefix and drops via
@@ -970,7 +937,10 @@ mod alloc_unsized_extras {
     // budget (~8 min observed). The lifted-restriction behavior is a
     // runtime property, not a memory-safety one; native + cargo-careful
     // runs verify it on every CI execution.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter DST Arc ownership tests run under Miri"
+    )]
     fn try_alloc_dst_arc_slice_drop_metadata_too_large_succeeds() {
         // Unlike the `Box` path, the `Arc` path stores slice metadata
         // verbatim (not in the `u16` drop-list slot), so a `T: Drop`
@@ -996,7 +966,7 @@ mod alloc_unsized_extras {
 
     #[test]
     fn try_alloc_dst_box_refill_failure_returns_err() {
-        let arena = Arena::new_in(SyncFailingAllocator::new(0));
+        let arena = Arena::new_in(SendFailingAllocator::new(0));
         let layout = Layout::new::<u32>();
         // SAFETY: refill failure fires before init.
         let r = unsafe {

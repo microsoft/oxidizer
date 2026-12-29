@@ -78,7 +78,8 @@ impl<A: Allocator + Clone> Arena<A> {
     where
         A: Send + Sync,
     {
-        self.try_alloc_arc_with::<T, _>(move || value).expect_alloc()
+        self.impl_alloc_smart_prefixed_with::<AtomicStrong, T, _>(move || value)
+            .expect_alloc()
     }
 
     /// Fallible variant of [`Self::alloc_arc`].
@@ -109,7 +110,7 @@ impl<A: Allocator + Clone> Arena<A> {
     where
         A: Send + Sync,
     {
-        self.try_alloc_arc_with::<T, _>(move || value)
+        self.impl_alloc_smart_prefixed_with::<AtomicStrong, T, _>(move || value)
     }
 
     /// Allocate the result of `f` in a chunk and return an [`Arc`].
@@ -188,7 +189,8 @@ impl<A: Allocator + Clone> Arena<A> {
     /// ```
     #[inline]
     pub fn alloc_rc<T>(&self, value: T) -> Rc<T, A> {
-        self.try_alloc_rc_with::<T, _>(move || value).expect_alloc()
+        self.impl_alloc_smart_prefixed_with::<LocalStrong, T, _>(move || value)
+            .expect_alloc()
     }
 
     /// Fallible variant of [`Self::alloc_rc`].
@@ -209,7 +211,7 @@ impl<A: Allocator + Clone> Arena<A> {
     /// ```
     #[inline]
     pub fn try_alloc_rc<T>(&self, value: T) -> Result<Rc<T, A>, AllocError> {
-        self.try_alloc_rc_with::<T, _>(move || value)
+        self.impl_alloc_smart_prefixed_with::<LocalStrong, T, _>(move || value)
     }
 
     /// Allocate the result of `f` in a chunk and return an [`Rc`].
@@ -403,7 +405,7 @@ impl<A: Allocator + Clone> Arena<A> {
     where
         A: 'static,
     {
-        self.try_alloc_box(value).map(Box::into_pin)
+        self.impl_alloc_box_with::<T, _>(move || value).map(Box::into_pin)
     }
 
     /// Moves a closure-produced value into arena storage before pinning it.
@@ -505,10 +507,11 @@ impl<A: Allocator + Clone> Arena<A> {
     where
         A: Send + Sync + 'static,
     {
-        self.try_alloc_arc(value).map(|owner| {
-            // SAFETY: the new owner has not been exposed or cloned.
-            unsafe { Arc::pin_fresh(owner) }
-        })
+        self.impl_alloc_smart_prefixed_with::<AtomicStrong, T, _>(move || value)
+            .map(|owner| {
+                // SAFETY: the new owner has not been exposed or cloned.
+                unsafe { Arc::pin_fresh(owner) }
+            })
     }
 
     /// Moves a closure-produced value into arena storage before pinning it.
@@ -612,10 +615,11 @@ impl<A: Allocator + Clone> Arena<A> {
     where
         A: 'static,
     {
-        self.try_alloc_rc(value).map(|owner| {
-            // SAFETY: the new owner has not been exposed or cloned.
-            unsafe { Rc::pin_fresh(owner) }
-        })
+        self.impl_alloc_smart_prefixed_with::<LocalStrong, T, _>(move || value)
+            .map(|owner| {
+                // SAFETY: the new owner has not been exposed or cloned.
+                unsafe { Rc::pin_fresh(owner) }
+            })
     }
 
     /// Moves a closure-produced value into arena storage before pinning it.
@@ -907,10 +911,8 @@ impl<A: Allocator + Clone> Arena<A> {
         if self.rejects_smart_ptr_align(mem::align_of::<T>()) {
             return Err(AllocError::ALIGNMENT_TOO_LARGE);
         }
-        let mut f = Some(f);
         loop {
             if let Some(reservation) = self.try_reserve_strong_prefixed_value::<S, T>() {
-                let f = f.take().expect("closure taken twice");
                 let ptr = initialize_smart_slot(reservation, f);
                 // The strong prefix was written (count = 1) and the chunk holds
                 // a fresh +1 for this smart-pointer family.
@@ -918,7 +920,6 @@ impl<A: Allocator + Clone> Arena<A> {
             }
             let wcp = worst_case_strong_payload::<S, T>();
             if self.is_oversized(wcp) {
-                let f = f.take().expect("closure taken twice");
                 return self.alloc_oversized_smart_prefixed_with::<S, T, F>(wcp, f);
             }
             self.refill(wcp)?;
@@ -1121,24 +1122,22 @@ mod allocation_tests {
     struct Align64([u8; 64]);
 
     #[test]
-    fn lowered_alignment_guards_with_nonzero_sized_values() {
+    fn allocation_entry_points_accept_nonzero_values_below_production_caps() {
         let arena = Arena::new();
-        arena.set_align_cap(64);
-        expect_error(arena.try_alloc(Align64([7; 64])));
-        expect_error(arena.try_alloc_box(Align32([9; 32])));
-        expect_error(arena.try_alloc_rc(Align32([9; 32])));
-        expect_error(arena.try_alloc_arc(Align32([9; 32])));
-        expect_error(arena.try_alloc_slice_copy([Align64([7; 64])]));
-        expect_error(arena.try_alloc_slice_clone([Align64([7; 64])]));
-        expect_error(arena.try_alloc_slice_fill_with(2, |_| Align64([7; 64])));
-        expect_error(arena.try_alloc_slice_fill_iter([Align64([7; 64])]));
-        expect_error(arena.try_alloc_slice_copy_box([Align32([9; 32])]));
-        expect_error(arena.try_alloc_slice_fill_with_box(2, |_| Align32([9; 32])));
-        expect_error(arena.try_alloc_slice_fill_with_rc(2, |_| Align32([9; 32])));
-        expect_error(arena.try_alloc_slice_fill_with_arc(2, |_| Align32([9; 32])));
-        let unrestricted = Arena::new();
-        assert_eq!(unrestricted.alloc(Align64([7; 64])).0, [7; 64]);
-        assert_eq!(unrestricted.alloc_box(Align32([9; 32])).0, [9; 32]);
+        assert_eq!(arena.try_alloc(Align64([7; 64])).unwrap().0, [7; 64]);
+        assert_eq!(arena.try_alloc_box(Align32([9; 32])).unwrap().0, [9; 32]);
+        assert_eq!(arena.try_alloc_rc(Align32([9; 32])).unwrap().0, [9; 32]);
+        assert_eq!(arena.try_alloc_arc(Align32([9; 32])).unwrap().0, [9; 32]);
+        assert_eq!(arena.try_alloc_slice_copy([Align64([7; 64])]).unwrap().len(), 1);
+        assert_eq!(arena.try_alloc_slice_clone([Align64([7; 64])]).unwrap().len(), 1);
+        assert_eq!(arena.try_alloc_slice_fill_with(2, |_| Align64([7; 64])).unwrap().len(), 2);
+        assert_eq!(arena.try_alloc_slice_fill_iter([Align64([7; 64])]).unwrap().len(), 1);
+        assert_eq!(arena.try_alloc_slice_copy_box([Align32([9; 32])]).unwrap().len(), 1);
+        assert_eq!(arena.try_alloc_slice_fill_with_box(2, |_| Align32([9; 32])).unwrap().len(), 2);
+        assert_eq!(arena.try_alloc_slice_fill_with_rc(2, |_| Align32([9; 32])).unwrap().len(), 2);
+        assert_eq!(arena.try_alloc_slice_fill_with_arc(2, |_| Align32([9; 32])).unwrap().len(), 2);
+        assert_eq!(arena.alloc(Align64([7; 64])).0, [7; 64]);
+        assert_eq!(arena.alloc_box(Align32([9; 32])).0, [9; 32]);
     }
 
     fn check<T>() {
@@ -1159,12 +1158,5 @@ mod allocation_tests {
         check::<u64>();
         check::<u128>();
         check::<[u8; 65]>();
-    }
-
-    fn expect_error<T, E>(result: Result<T, E>) {
-        let Err(_) = result else {
-            panic!("the lowered alignment cap must reject this nonzero-sized value");
-        };
-        drop(result);
     }
 }

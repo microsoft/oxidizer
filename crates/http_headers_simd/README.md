@@ -29,8 +29,9 @@ wider instruction set is unavailable, operations may fall back to another
 available SIMD tier (such as SSE4.2, SSSE3, or SSE2) before falling back to
 scalar code.
 
-The `benchmarking` and `test-util` features expose unstable repository
-instrumentation only.
+The `private-test-util` feature exposes unstable repository benchmark
+helpers and backend reporting. Allocation tracking additionally requires
+`std` outside this crate’s own unit tests.
 
 
 <hr/>

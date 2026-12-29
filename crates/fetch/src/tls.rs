@@ -154,7 +154,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and ALPN configuration")]
+    #[cfg_attr(
+        miri,
+        ignore = "rustls platform-verifier initialization calls Windows certificate FFI unsupported by Miri; native tests retain the ALPN preference check"
+    )]
     fn tls_backend_preserves_explicit_alpn_preference() {
         for versions in [vec![crate::Version::HTTP_2], vec![crate::Version::HTTP_11]] {
             let mut options = TransportOptions::default();

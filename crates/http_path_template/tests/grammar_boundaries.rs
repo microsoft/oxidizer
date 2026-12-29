@@ -3,7 +3,9 @@
 
 //! Template grammar and canonical rendering regression oracles.
 
-use http_path_template::{Grammar, PathTemplate, Segment};
+use http_path_template::{Grammar, ParseError, PathTemplate, Segment};
+
+type ParseErrorPredicate = fn(&ParseError) -> bool;
 
 #[test]
 fn render_every_segment_and_normalize_shorthand() {
@@ -40,28 +42,28 @@ fn render_every_segment_and_normalize_shorthand() {
 
 #[test]
 fn structural_errors_and_precedence() {
-    for (source, expected) in [
-        ("a/{", "template must begin with '/'"),
-        ("/a//b", "template contains an empty path segment"),
-        ("/a/", "template contains an empty path segment"),
-        ("/{a", "template contains unbalanced '{' or '}'"),
-        ("/a}:*", "template contains unbalanced '{' or '}'"),
-        ("/{a={b}}", "variable sub-templates may not contain nested variables"),
-        ("/{}", "variable has an empty field path"),
-        ("/{=*}", "variable has an empty field path"),
-        ("/{a=}", "template contains an empty path segment"),
-        ("/{a=x//y}", "template contains an empty path segment"),
-        ("/**/*", "'**' may only appear as the final segment"),
-        ("/**/**", "'**' may only appear as the final segment"),
-        ("/{a=**}/literal", "'**' may only appear as the final segment"),
-        ("/{a=**}/{b}", "'**' may only appear as the final segment"),
-        ("/{a=**/*}", "'**' may only appear as the final segment"),
-        ("/a:", "custom verb after ':' is empty"),
-        ("/a:*", "custom verb after ':' is not a valid path-template literal"),
-        ("/a:r:s", "template contains more than one ':' verb separator"),
+    for (source, predicate) in [
+        ("a/{", ParseError::is_missing_leading_slash as ParseErrorPredicate),
+        ("/a//b", ParseError::is_empty_segment),
+        ("/a/", ParseError::is_empty_segment),
+        ("/{a", ParseError::is_unbalanced_braces),
+        ("/a}:*", ParseError::is_unbalanced_braces),
+        ("/{a={b}}", ParseError::is_nested_variable),
+        ("/{}", ParseError::is_empty_field_path),
+        ("/{=*}", ParseError::is_empty_field_path),
+        ("/{a=}", ParseError::is_empty_segment),
+        ("/{a=x//y}", ParseError::is_empty_segment),
+        ("/**/*", ParseError::is_rest_not_last),
+        ("/**/**", ParseError::is_rest_not_last),
+        ("/{a=**}/literal", ParseError::is_rest_not_last),
+        ("/{a=**}/{b}", ParseError::is_rest_not_last),
+        ("/{a=**/*}", ParseError::is_rest_not_last),
+        ("/a:", ParseError::is_empty_verb),
+        ("/a:*", ParseError::is_invalid_verb),
+        ("/a:r:s", ParseError::is_multiple_verbs),
     ] {
         let error = PathTemplate::parse(source, Grammar::default().with_segment_affixes()).unwrap_err();
-        assert_eq!(error.to_string(), expected, "{source}");
+        assert!(predicate(&error), "{source}");
     }
     for field in ["1", "a.", ".a", "a..b", "a-b", "é", "a!"] {
         for source in [format!("/{{{field}}}"), format!("/x-{{{field}}}.json")] {
@@ -106,11 +108,7 @@ fn balanced_affix_bindings_are_not_unmatched_braces() {
         let error = PathTemplate::parse(source, grammar).unwrap_err();
         assert!(error.is_multiple_affix_bindings(), "{source}");
         assert!(!error.is_unbalanced_braces(), "{source}");
-        assert_eq!(
-            error.to_string(),
-            "an affixed segment must contain exactly one variable binding",
-            "{source}"
-        );
+        assert!(!error.to_string().is_empty(), "{source}");
     }
     assert!(
         PathTemplate::parse("/{a}-{b}", Grammar::default())

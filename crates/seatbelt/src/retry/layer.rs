@@ -726,7 +726,6 @@ mod tests {
         assert_eq!(restore.call(&mut Ok("success".into()), args()), None);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn config_applies_all_settings() {
         let config = RetryConfig {
@@ -741,7 +740,13 @@ mod tests {
 
         let layer = create_ready_layer().config(&config);
 
-        insta::assert_debug_snapshot!(layer);
+        assert!(!layer.enable_if.call(&"input".to_owned()));
+        assert_eq!(layer.backoff.backoff_type, config.backoff_type);
+        assert_eq!(layer.backoff.base_delay, config.base_delay);
+        assert_eq!(layer.backoff.max_delay, config.max_delay);
+        assert!(!layer.backoff.use_jitter);
+        assert_eq!(layer.max_attempts, config.max_retry_attempts.saturating_add(1));
+        assert!(layer.handle_unavailable);
     }
 
     #[test]

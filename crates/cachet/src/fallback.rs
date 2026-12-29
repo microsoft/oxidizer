@@ -42,12 +42,17 @@ pub(crate) struct FallbackCacheInner<K, V, P, F> {
 ///
 /// # Examples
 ///
-/// ```no_run
+/// ```
 /// use std::time::Duration;
 ///
 /// use cachet::Cache;
 /// use tick::Clock;
 ///
+/// # #[cfg(not(feature = "memory"))]
+/// # fn main() {}
+/// # #[cfg(feature = "memory")]
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
 /// let clock = Clock::new_tokio();
 /// let l2 = Cache::builder::<String, String>(clock.clone()).memory();
 ///
@@ -56,6 +61,7 @@ pub(crate) struct FallbackCacheInner<K, V, P, F> {
 ///     .ttl(Duration::from_secs(60))
 ///     .fallback(l2)
 ///     .build();
+/// # }
 /// ```
 #[derive(Debug)]
 pub(crate) struct FallbackCache<K, V, P, F> {

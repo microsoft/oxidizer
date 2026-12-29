@@ -3,10 +3,15 @@
 
 //! Build API regression oracles using descriptors assembled entirely in memory.
 
-#![cfg(all(feature = "build", not(miri)))] // safe build-time codegen is covered natively and under cargo careful; runtime transcoding tests remain under Miri.
+#![cfg(feature = "build")]
+
+#[cfg(feature = "build-openapi")]
+use std::io::ErrorKind;
 
 use http_path_template::{Grammar, PathTemplate};
-use rest_over_grpc::build::{Binding, DescriptorOptions, Generator, HttpRule, RequestBody, ResponseBody, ServiceDefinition};
+use rest_over_grpc::build::{
+    Binding, DescriptorError, DescriptorOptions, Generator, HttpRule, RequestBody, ResponseBody, ServiceDefinition,
+};
 use routerama::HttpMethod;
 
 #[cfg(test)]
@@ -91,15 +96,22 @@ fn descriptor_with_extension_shape(
     method_doc: Option<&str>,
     message_extension: bool,
 ) -> Vec<u8> {
-    let (descriptor_file, http_file) = http_descriptors(message_extension);
+    let nested = message(
+        "Nested",
+        vec![
+            field("leaf", 1, 9, "", false),
+            field("count", 2, 5, "", false),
+            field("self_ref", 3, 11, ".demo.api.Nested", false),
+        ],
+    );
     api_descriptor(
         annotation,
         client_streaming,
         server_streaming,
         service_doc,
         method_doc,
-        &descriptor_file,
-        &http_file,
+        message_extension,
+        &nested,
     )
 }
 
@@ -163,17 +175,10 @@ fn api_descriptor(
     server_streaming: bool,
     service_doc: Option<&str>,
     method_doc: Option<&str>,
-    descriptor_file: &[u8],
-    http_file: &[u8],
+    message_extension: bool,
+    nested: &[u8],
 ) -> Vec<u8> {
-    let nested = message(
-        "Nested",
-        vec![
-            field("leaf", 1, 9, "", false),
-            field("count", 2, 5, "", false),
-            field("self_ref", 3, 11, ".demo.api.Nested", false),
-        ],
-    );
+    let (descriptor_file, http_file) = http_descriptors(message_extension);
     let mut input = message(
         "Input",
         vec![
@@ -231,7 +236,7 @@ fn api_descriptor(
         text(3, "http.proto"),
         bytes(4, &input),
         bytes(4, &output),
-        bytes(4, &nested),
+        bytes(4, nested),
         bytes(5, &enumeration),
         bytes(6, &service),
         if source_info.is_empty() {
@@ -242,7 +247,43 @@ fn api_descriptor(
         text(12, "proto3"),
     ]
     .concat();
-    [bytes(1, descriptor_file), bytes(1, http_file), bytes(1, &api_file)].concat()
+    [bytes(1, &descriptor_file), bytes(1, &http_file), bytes(1, &api_file)].concat()
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
+fn request_field_conflicts_are_checked_per_message_for_both_spellings() {
+    let decode = |name: &str, json_name: &str| {
+        let mut book = field("book_id", 1, 9, "", false);
+        book.extend(text(10, "record_key"));
+        let mut other = field(name, 2, 9, "", false);
+        other.extend(text(10, json_name));
+        let nested = message("Nested", vec![book, other]);
+        let descriptor = api_descriptor(&annotation(2, "/books", "", ""), false, false, None, None, true, &nested);
+        ServiceDefinition::from_fds(descriptor, &DescriptorOptions::new())
+    };
+
+    // Only exact spellings conflict, and only within the same message.
+    decode("other", "bookid").unwrap();
+    decode("other", "book_Id").unwrap();
+    decode("record_Key", "other").unwrap();
+    decode("recordKey", "bookId").unwrap();
+    let error = decode("other", "options.genre").unwrap_err();
+    assert!(!error.is_malformed(), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "RPC `demo.api.BookService.GetBook` has conflicting request fields: JSON name `options.genre` of field `demo.api.Nested.other` contains the query path separator `.`"
+    );
+    for (name, json_name, key) in [("other", "book_id", "book_id"), ("record_key", "other", "record_key")] {
+        let error = decode(name, json_name).unwrap_err();
+        assert!(!error.is_malformed(), "{error}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "RPC `demo.api.BookService.GetBook` has conflicting request fields: fields `book_id` and `{name}` on request message `demo.api.Nested` both accept `{key}`"
+            )
+        );
+    }
 }
 
 #[cfg(test)]
@@ -302,23 +343,43 @@ fn descriptor_annotations_types_comments_and_prefixes() {
 #[test]
 #[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn descriptor_errors_and_body_defaults() {
-    for (rule, client, detail) in [
-        (annotation(2, "/v/{missing}", "", ""), false, "missing"),
-        (annotation(2, "/v/{book_id.leaf}", "", ""), false, "non-message"),
-        (annotation(2, "/v/{nested}", "", ""), false, "primitive or enum"),
-        (annotation(2, "/v/{values}", "", ""), false, "repeated or map"),
-        (annotation(2, "/v/{labels}", "", ""), false, "repeated or map"),
-        (annotation(2, "/v/{book_id}", "missing", ""), false, "body"),
-        (annotation(2, "/v/{book_id}", "", "missing"), false, "response_body"),
-        (annotation(2, "/v/{", "", ""), false, "path template"),
-        (annotation(2, "/v/{book_id}", "", ""), true, "streaming"),
-        (Vec::new(), false, "pattern"),
-        (bytes(8, &[text(1, ""), text(2, "/custom")].concat()), false, "kind"),
-        (bytes(8, &[text(1, "M-SEARCH"), text(2, "")].concat()), false, "path"),
+    for (rule, client, predicate) in [
+        (
+            annotation(2, "/v/{missing}", "", ""),
+            false,
+            DescriptorError::is_unknown_field as fn(&DescriptorError) -> bool,
+        ),
+        (annotation(2, "/v/{book_id.leaf}", "", ""), false, DescriptorError::is_malformed),
+        (annotation(2, "/v/{nested}", "", ""), false, DescriptorError::is_malformed),
+        (annotation(2, "/v/{values}", "", ""), false, DescriptorError::is_malformed),
+        (annotation(2, "/v/{labels}", "", ""), false, DescriptorError::is_malformed),
+        (
+            annotation(2, "/v/{book_id}", "missing", ""),
+            false,
+            DescriptorError::is_unknown_field,
+        ),
+        (
+            annotation(2, "/v/{book_id}", "", "missing"),
+            false,
+            DescriptorError::is_unknown_field,
+        ),
+        (annotation(2, "/v/{", "", ""), false, DescriptorError::is_invalid_template),
+        (annotation(2, "/v/{book_id}", "", ""), true, DescriptorError::is_streaming),
+        (Vec::new(), false, DescriptorError::is_missing_pattern),
+        (
+            bytes(8, &[text(1, ""), text(2, "/custom")].concat()),
+            false,
+            DescriptorError::is_malformed,
+        ),
+        (
+            bytes(8, &[text(1, "M-SEARCH"), text(2, "")].concat()),
+            false,
+            DescriptorError::is_malformed,
+        ),
         (
             bytes(8, &[text(1, "bad method"), text(2, "/custom")].concat()),
             false,
-            "HTTP method",
+            DescriptorError::is_malformed,
         ),
         (
             [
@@ -327,6 +388,7 @@ fn descriptor_errors_and_body_defaults() {
                     11,
                     &[
                         annotation(2, "/alias/{book_id}", "", ""),
+                        // `additional_bindings` are valid only on the top-level AIP-127 `HttpRule`; this fixture nests one.
                         bytes(11, &annotation(2, "/nested/{book_id}", "", "")),
                     ]
                     .concat(),
@@ -334,17 +396,17 @@ fn descriptor_errors_and_body_defaults() {
             ]
             .concat(),
             false,
-            "nested",
+            DescriptorError::is_malformed,
         ),
     ] {
         let error = ServiceDefinition::from_fds(descriptor(&rule, client, false), &DescriptorOptions::new()).unwrap_err();
-        assert!(error.to_string().contains(detail), "{detail}: {error}");
+        assert!(predicate(&error), "{error}");
     }
     let error = ServiceDefinition::from_fds(b"\xff", &DescriptorOptions::new()).unwrap_err();
-    assert!(error.to_string().contains("descriptor"));
+    assert!(error.is_decode());
     let non_message = descriptor_with_extension_shape(&annotation(2, "/v/{book_id}", "", ""), false, false, None, None, false);
     let error = ServiceDefinition::from_fds(&non_message, &DescriptorOptions::new()).unwrap_err();
-    assert!(error.to_string().contains("http annotation is not a message"), "{error}");
+    assert!(error.is_malformed());
     for (field, default) in [
         ("result_code", "\\\"0\\\""),
         ("enabled", "false"),
@@ -358,6 +420,41 @@ fn descriptor_errors_and_body_defaults() {
             &DescriptorOptions::new(),
         );
         assert!(transcoder.contains(&format!("default : \"{default}\"")), "{field}: {transcoder}");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
+fn descriptor_request_override_keeps_the_dispatcher_scope() {
+    for (streaming, path) in [(false, "self::SharedInput"), (true, " self :: SharedInput")] {
+        let options = DescriptorOptions::new().extern_path(".demo.api.Input", path);
+        let descriptor = descriptor(&annotation(2, "/v/{book_id}", "", ""), false, streaming);
+        let (dispatcher, service) = generated(&descriptor, &options);
+        assert!(
+            dispatcher.contains("decode_request_with_fields :: < self :: SharedInput >"),
+            "{dispatcher}"
+        );
+        assert!(service.contains("request : self :: SharedInput"), "{service}");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
+fn descriptor_enum_overrides_resolve_from_the_dispatcher() {
+    let descriptor = descriptor(&annotation(2, "/v/{state}", "", ""), false, false);
+    for (options, expected) in [
+        (DescriptorOptions::new(), "demo :: api :: State"),
+        (
+            DescriptorOptions::new().extern_path(".demo.api.State", "self::SharedState"),
+            "self :: SharedState",
+        ),
+        (
+            DescriptorOptions::new().extern_path(".demo.api.State", "super::SharedState"),
+            "super :: SharedState",
+        ),
+    ] {
+        let (transcoder, _) = generated(&descriptor, &options);
+        assert!(transcoder.contains(&format!(", {expected} :: from_str_name)")), "{transcoder}");
     }
 }
 
@@ -418,8 +515,8 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
     use rest_over_grpc::build::OpenApiInfo;
 
     let (descriptor_file, http_file) = http_descriptors(true);
-    let timestamp_file = [
-        text(1, "timestamp.proto"),
+    let well_known_file = [
+        text(1, "well_known.proto"),
         text(2, "google.protobuf"),
         bytes(
             4,
@@ -428,6 +525,8 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
                 vec![field("seconds", 1, 3, "", false), field("nanos", 2, 5, "", false)],
             ),
         ),
+        bytes(4, &message("FloatValue", vec![field("value", 1, 2, "", false)])),
+        bytes(4, &message("DoubleValue", vec![field("value", 1, 1, "", false)])),
         text(12, "proto3"),
     ]
     .concat();
@@ -437,6 +536,8 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
             field("instant", 1, 11, ".google.protobuf.Timestamp", false),
             field("instants", 2, 11, ".google.protobuf.Timestamp", true),
             field("messages", 3, 11, ".demo.api.Output", true),
+            field("ratio", 4, 11, ".google.protobuf.FloatValue", false),
+            field("scores", 5, 11, ".google.protobuf.DoubleValue", true),
         ],
     );
     let method = [
@@ -450,7 +551,7 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
         text(1, "api.proto"),
         text(2, "demo.api"),
         text(3, "http.proto"),
-        text(3, "timestamp.proto"),
+        text(3, "well_known.proto"),
         bytes(4, &input),
         bytes(4, &message("Output", Vec::new())),
         bytes(6, &[text(1, "BookService"), bytes(2, &method)].concat()),
@@ -460,20 +561,20 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
     let descriptors = [
         bytes(1, &descriptor_file),
         bytes(1, &http_file),
-        bytes(1, &timestamp_file),
+        bytes(1, &well_known_file),
         bytes(1, &api),
     ]
     .concat();
     let definitions = ServiceDefinition::from_fds(descriptors, &DescriptorOptions::new()).unwrap();
     let (_, output) = Generator::builder()
-        .emit_openapi_spec(Some(OpenApiInfo::new("In-memory timestamp query", "1")))
+        .emit_openapi_spec(Some(OpenApiInfo::new("Well-known query types", "1")))
         .build()
         .add_all(definitions)
         .generate()
         .unwrap();
     let spec: serde_json::Value = serde_json::from_str(output[0].openapi_spec().unwrap()).unwrap();
     let parameters = spec["paths"]["/probe"]["get"]["parameters"].as_array().unwrap();
-    assert_eq!(parameters.len(), 2);
+    assert_eq!(parameters.len(), 4);
     assert_eq!(parameters[0]["name"], "instant");
     assert_eq!(parameters[0]["in"], "query");
     assert_eq!(parameters[0]["schema"], serde_json::json!({"type":"string","format":"date-time"}));
@@ -481,6 +582,19 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
     assert_eq!(
         parameters[1]["schema"],
         serde_json::json!({"type":"array","items":{"type":"string","format":"date-time"}})
+    );
+    let float_schema = |format: &str| {
+        serde_json::json!({"anyOf": [
+            {"type": "number", "format": format},
+            {"type": "string", "enum": ["NaN", "Infinity", "-Infinity"]}
+        ]})
+    };
+    assert_eq!(parameters[2]["name"], "ratio");
+    assert_eq!(parameters[2]["schema"], float_schema("float"));
+    assert_eq!(parameters[3]["name"], "scores");
+    assert_eq!(
+        parameters[3]["schema"],
+        serde_json::json!({"type":"array","items":float_schema("double")})
     );
 }
 
@@ -583,7 +697,8 @@ fn openapi_paths_filters_recursive_schema_and_streaming() {
         .add_all(services)
         .generate()
         .unwrap_err();
-    assert!(error.to_string().contains("conflict"), "{error}");
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    assert!(!error.to_string().is_empty());
 }
 
 #[test]
@@ -609,7 +724,7 @@ fn service_paths_stream_docs_and_empty_generics() {
         (" super::super::Input", "demo :: Input", "super :: super :: super :: Input"),
         (" crate::Input", "crate :: Input", "crate :: Input"),
         ("::external::Input", ":: external :: Input", ":: external :: Input"),
-        ("self::Input", "self :: Input", "super :: Input"),
+        ("self::Input", "demo :: api :: inner :: Input", "super :: Input"),
         ("$crate::Input", "$ crate :: Input", "$ crate :: Input"),
     ] {
         let mut service = ServiceDefinition::new("BookService", Some("first\nsecond\n".into()));
@@ -622,7 +737,7 @@ fn service_paths_stream_docs_and_empty_generics() {
         service.add_server_streaming_method(rule, request, "Output", Some("stream first\nstream second".into()));
         service.add_method(
             HttpRule::new("Unary", HttpMethod::POST, PathTemplate::parse("/", Grammar::default()).unwrap()),
-            "Input",
+            "UnaryInput",
             "Output",
             None,
         );

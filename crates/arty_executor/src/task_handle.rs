@@ -215,11 +215,13 @@ mod tests {
     }
 
     #[test]
-    fn raw_ownership_and_diagnostics_preserve_identity() {
+    fn raw_ownership_preserves_identity_and_debug_formats() {
         let pool = MultiPool::new();
         let handle = crate::allocate_test_task_in(&pool);
         let pointer = handle.as_ptr();
         assert_eq!(format!("{handle:?}"), format!("TaskHandle({pointer:?})"));
+        let template = handle.inner.as_ref().get_ref().handle_slot().get().unwrap();
+        assert!(!format!("{:?}", **template).is_empty());
 
         let owned = handle.into_raw();
         assert_eq!(owned, pointer);

@@ -3,7 +3,7 @@
 
 //! Deterministic cache ordering, timestamps, errors, and telemetry.
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 use std::collections::HashMap;
 use std::future::ready;
@@ -373,7 +373,7 @@ fn refresh_at_exact_boundary_coalesces_and_reports_hit_miss_error() {
 #[cfg(feature = "logs")]
 #[test]
 fn disabled_logs_do_not_emit_any_tier_or_operation_events() {
-    let capture = testing_aids::tracing_logs::Capture::new();
+    let capture = testing::tracing_logs::Capture::new();
     let _guard = tracing::subscriber::set_default(capture.subscriber());
     block_on(async {
         let cache = Cache::builder(Clock::new_frozen()).storage(MockCache::<u32, u32>::new()).build();

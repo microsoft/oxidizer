@@ -83,10 +83,11 @@
 //! ## Tokio
 //!
 //! ```rust,no_run
-//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
-//! # {
 //! use fetch::{HttpClient, HttpError};
 //!
+//! # #[cfg(not(all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
+//! # fn main() {}
+//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 //! #[tokio::main]
 //! async fn main() -> Result<(), HttpError> {
 //!     // Create a client with the bundled Tokio transport.
@@ -99,7 +100,6 @@
 //!
 //!     Ok(())
 //! }
-//! # }
 //! ```
 //!
 //! `HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool
@@ -779,12 +779,20 @@
 //!
 //! Reuse clients, parse repeated URIs once, and keep binary data in [`BytesView`]:
 //!
-//! ```rust,no_run
-//! # use fetch::{HttpClient, Uri};
-//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
-//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! // Create one client and reuse it.
-//! let client = HttpClient::new_tokio();
+//! ```
+//! # #[cfg(not(feature = "test-util"))] fn main() {}
+//! # #[cfg(feature = "test-util")]
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # use fetch::{HttpClient, HttpResponseBuilder, Uri};
+//! // Reuse the shared client configured once as in Getting Started.
+//! # let response = HttpResponseBuilder::new_fake()
+//! #     .bytes(bytesbuf::BytesView::copied_from_slice(
+//! #         b"binary data",
+//! #         &fetch::HttpBodyBuilder::new_fake(),
+//! #     ))
+//! #     .build()?;
+//! # let client = HttpClient::new_fake(response);
 //!
 //! // Parse repeated URIs once.
 //! let users_uri: Uri = "https://api.example.com/users".parse()?;
@@ -795,7 +803,7 @@
 //! process_binary_data(bytes);
 //! # Ok(())
 //! # }
-//! # fn process_binary_data(bytes: bytesbuf::BytesView) {}
+//! # fn process_binary_data(bytes: bytesbuf::BytesView) { assert_eq!(bytes, &b"binary data"[..]); }
 //! ```
 //!
 //! Creating an [`HttpClient`] sets up connection pools and security configuration. Create one client
@@ -842,10 +850,11 @@
 //! Both bundled runtime integrations support each TLS backend:
 //!
 //! ```rust,no_run
-//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
-//! # {
 //! use fetch::HttpClient;
 //!
+//! # #[cfg(not(all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
+//! # fn main() {}
+//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     let client = HttpClient::new_tokio();
@@ -855,7 +864,6 @@
 //!
 //!     Ok(())
 //! }
-//! # }
 //! ```
 //!
 //! Enable `tls` to use rustls with Tokio:
@@ -1077,4 +1085,4 @@ pub mod documentation;
 // deterministically (never poisoned into the "disabled" state) and lets per-test
 // thread-local subscribers compose safely. See `docs/tracing-tests.md`.
 #[cfg(test)]
-testing_aids::init_tracing!();
+::testing::init_tracing!();

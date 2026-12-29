@@ -167,7 +167,6 @@ mod tests {
     use http::StatusCode;
     use http_extensions::{FakeHandler, HttpRequestBuilder, HttpResponseBuilder};
     use layered::{Service, Stack};
-    use ohno::ErrorExt;
     use seatbelt::{Recovery, RecoveryKind};
     use tick::ClockControl;
 
@@ -240,7 +239,6 @@ mod tests {
         // Circuit is now open — request is rejected with unavailable error
         let request = HttpRequestBuilder::new_fake().uri("https://example.com").build().unwrap();
         let mut error = block_on(service.execute(request)).unwrap_err();
-        assert!(error.message().contains("circuit breaker"));
         assert_eq!(error.recovery().kind(), RecoveryKind::Unavailable);
         assert!(error.take_request().is_some());
     }

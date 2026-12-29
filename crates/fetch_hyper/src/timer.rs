@@ -30,6 +30,10 @@ impl hyper::rt::Timer for ClockTimer {
         let duration = deadline.saturating_duration_since(now);
         self.sleep(duration)
     }
+
+    fn now(&self) -> Instant {
+        self.0.instant()
+    }
 }
 
 #[pin_project::pin_project]
@@ -52,38 +56,53 @@ mod tests {
     use tick::ClockControl;
 
     use super::*;
+    use crate::testing::run_async;
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn sleep_advances_by_duration() {
-        let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-        let timer = ClockTimer::new(clock.clone());
+    #[test]
+    fn sleep_advances_by_duration() {
+        run_async(async {
+            let clock = ClockControl::new().auto_advance_timers(true).to_clock();
+            let timer = ClockTimer::new(clock.clone());
 
-        let watch = clock.stopwatch();
-        timer.sleep(Duration::from_secs(1)).await;
-        assert_eq!(watch.elapsed(), Duration::from_secs(1));
+            let watch = clock.stopwatch();
+            timer.sleep(Duration::from_secs(1)).await;
+            assert_eq!(watch.elapsed(), Duration::from_secs(1));
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn sleep_until_advances_to_deadline() {
-        let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-        let timer = ClockTimer::new(clock.clone());
-        let now = clock.instant();
+    #[test]
+    fn sleep_until_advances_to_deadline() {
+        run_async(async {
+            let clock = ClockControl::new().auto_advance_timers(true).to_clock();
+            let timer = ClockTimer::new(clock.clone());
+            let now = clock.instant();
 
-        let watch = clock.stopwatch();
-        timer.sleep_until(now.checked_add(Duration::from_secs(2)).unwrap()).await;
-        assert_eq!(watch.elapsed(), Duration::from_secs(2));
+            let watch = clock.stopwatch();
+            timer.sleep_until(now.checked_add(Duration::from_secs(2)).unwrap()).await;
+            assert_eq!(watch.elapsed(), Duration::from_secs(2));
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn sleep_until_past_deadline_returns_immediately() {
-        let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-        let timer = ClockTimer::new(clock.clone());
+    #[test]
+    fn sleep_until_past_deadline_returns_immediately() {
+        run_async(async {
+            let clock = ClockControl::new().auto_advance_timers(true).to_clock();
+            let timer = ClockTimer::new(clock.clone());
 
-        let watch = clock.stopwatch();
-        timer.sleep_until(clock.instant()).await;
-        assert_eq!(watch.elapsed(), Duration::ZERO);
+            let watch = clock.stopwatch();
+            timer.sleep_until(clock.instant()).await;
+            assert_eq!(watch.elapsed(), Duration::ZERO);
+        });
+    }
+
+    #[test]
+    fn now_uses_wrapped_clock() {
+        let control = ClockControl::new();
+        let timer = ClockTimer::new(control.to_clock());
+
+        let initial = timer.now();
+        control.advance(Duration::from_secs(1));
+
+        assert_eq!(timer.now(), initial + Duration::from_secs(1));
     }
 }

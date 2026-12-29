@@ -588,13 +588,10 @@ mod tests {
         let failing = stream::iter(vec![Err(std::io::Error::other("transport died"))]);
 
         let error = drain(CompressionStream::compress(failing, gzip::Compressor::new(&RESOURCES))).unwrap_err();
+        let source = error.into_source().unwrap().downcast::<std::io::Error>().unwrap();
 
-        assert!(error.is_source(), "got {error}");
-        assert_eq!(
-            std::error::Error::source(&error).map(ToString::to_string),
-            Some("transport died".to_owned()),
-            "the original failure must remain reachable"
-        );
+        assert_eq!(source.kind(), std::io::ErrorKind::Other);
+        assert_eq!(source.to_string(), "transport died");
     }
 
     #[test]
@@ -602,12 +599,9 @@ mod tests {
         let failing = stream::iter(vec![Err("transport died".to_owned())]);
 
         let error = drain(CompressionStream::compress(failing, gzip::Compressor::new(&RESOURCES))).unwrap_err();
+        let source = error.into_source().unwrap();
 
-        assert!(error.is_source(), "got {error}");
-        assert_eq!(
-            std::error::Error::source(&error).map(ToString::to_string),
-            Some("transport died".to_owned())
-        );
+        assert_eq!(source.to_string(), "transport died");
     }
 
     #[test]

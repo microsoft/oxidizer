@@ -3,7 +3,6 @@
 
 //! Version 13 decoding retains complete version-set and source validation.
 
-#![cfg(all(feature = "http", feature = "headers-websocket"))]
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 
 use http::{HeaderMap, HeaderValue};

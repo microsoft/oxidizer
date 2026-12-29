@@ -613,6 +613,21 @@ mod tests {
     use super::RegisteredContext;
     use crate::{ContextError, IoRuntime};
 
+    fn assert_error_chain_contains_io(error: &(dyn StdError + 'static), expected: &str) {
+        // Intentional implementation-detail check: verify runtime wrappers do not drop the first I/O cause.
+        let mut source = error.source();
+        let mut found = false;
+        while let Some(error) = source {
+            if let Some(error) = error.downcast_ref::<StdIoError>() {
+                assert_eq!(error.to_string(), expected);
+                found = true;
+                break;
+            }
+            source = error.source();
+        }
+        assert!(found, "error chain did not retain the expected I/O error");
+    }
+
     #[derive(Clone)]
     struct TestContext;
 
@@ -887,16 +902,14 @@ mod tests {
         let runtime = IoRuntime::new(Sink::noop());
         let first = runtime.fail(DriverError::from_source(StdIoError::other("first failure")));
         assert_eq!(first.to_string(), "first failure");
+        assert_error_chain_contains_io(&first, "first failure");
         let second = runtime.fail(DriverError::from_message("second failure"));
         assert_eq!(second.to_string(), "second failure");
 
         let stored = runtime.check_failed().unwrap_err();
         assert_eq!(stored.to_string(), "first failure");
         assert!(format!("{stored:?}").contains("first failure"));
-        let driver_source = StdError::source(&stored).unwrap();
-        assert_eq!(driver_source.to_string(), "first failure");
-        let io_source = StdError::source(driver_source).unwrap();
-        assert_eq!(io_source.downcast_ref::<StdIoError>().unwrap().to_string(), "first failure");
+        assert_error_chain_contains_io(&stored, "first failure");
     }
 
     #[test]
@@ -1186,16 +1199,15 @@ mod tests {
         waiting_rx.recv().unwrap();
 
         _ = runtime.fail(DriverError::from_source(StdIoError::other("fatal runtime failure")));
+        let stored_error = runtime.check_failed().unwrap_err();
+        assert_error_chain_contains_io(&stored_error, "fatal runtime failure");
         let waiter_error = second.join().unwrap().err().unwrap();
         assert_eq!(waiter_error.to_string(), "fatal runtime failure");
-        let driver_source = StdError::source(StdError::source(&waiter_error).unwrap().downcast_ref::<DriverError>().unwrap()).unwrap();
-        assert_eq!(driver_source.to_string(), "fatal runtime failure");
-        let io_source = StdError::source(driver_source).unwrap();
-        assert_eq!(io_source.downcast_ref::<StdIoError>().unwrap().to_string(), "fatal runtime failure");
-
+        assert_error_chain_contains_io(&waiter_error, "fatal runtime failure");
         release_tx.send(()).unwrap();
         let initializer_error = first.join().unwrap().err().unwrap();
         assert_eq!(initializer_error.to_string(), "fatal runtime failure");
+        assert_error_chain_contains_io(&initializer_error, "fatal runtime failure");
     }
 
     #[test]
