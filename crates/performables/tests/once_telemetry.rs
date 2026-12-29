@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::future::{Ready, poll_fn, ready};
 use std::pin::pin;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
 use performables::sync::Async;
@@ -17,8 +17,35 @@ use seismograph::recorder::event::{EventClass, EventKind, ObjectId, Record};
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use seismograph::snapshot::{SnapshotOptions, decode};
 
-// Each test restarts the process-wide recorder session.
+/// Serializes recorder use within this integration-test executable.
 static RECORDING: Mutex<()> = Mutex::new(());
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// The mutex stays held through snapshot decoding and event assertions.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl RecordingGuard {
+    fn start() -> Self {
+        let guard = Self {
+            _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        };
+        seismograph::recorder(
+            Configuration::default()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
+        guard
+    }
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
+}
 
 struct RecordOnDrop(ObjectId);
 
@@ -30,21 +57,15 @@ impl Drop for RecordOnDrop {
 
 #[test]
 fn initialized_access_drops_the_unused_initializer_before_recording_access() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecordingGuard::start();
     let once = Box::new(OnceLock::<_>::from(7_u64));
     let id = ObjectId::from_ptr(std::ptr::from_ref(&*once).cast::<()>());
     let captured = RecordOnDrop(id);
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(64)),
-    );
     let value = *once.get_or_init(move || {
         drop(captured);
         panic!("an initialized cell must not invoke its initializer");
     });
     let encoded = seismograph::snapshot(SnapshotOptions::default()).unwrap();
-    seismograph::recorder(Configuration::default());
     let events = decode(encoded.as_bytes())
         .unwrap()
         .events
@@ -58,16 +79,11 @@ fn initialized_access_drops_the_unused_initializer_before_recording_access() {
 
 #[test]
 fn async_once_lock_records_one_contention_per_waiting_call_and_each_access() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecordingGuard::start();
     let cell = Box::new(OnceLock::<_, Async>::new());
     let stored = Box::new(OnceLock::<_, Async>::new());
     let cell_id = ObjectId::from_ptr(std::ptr::from_ref(&*cell).cast::<()>());
     let stored_id = ObjectId::from_ptr(std::ptr::from_ref(&*stored).cast::<()>());
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(64)),
-    );
     let gate = Cell::new(false);
     let mut context = Context::from_waker(Waker::noop());
     let mut first = pin!(cell.get_or_init_async(|| poll_fn(|_| if gate.get() { Poll::Ready(7_u64) } else { Poll::Pending })));
@@ -92,7 +108,6 @@ fn async_once_lock_records_one_contention_per_waiting_call_and_each_access() {
     stored.set(13_u64).unwrap();
     assert_eq!(stored.set(17), Err(17));
     let encoded = seismograph::snapshot(SnapshotOptions::default()).unwrap();
-    seismograph::recorder(Configuration::default());
     let events = decode(encoded.as_bytes()).unwrap().events.events;
     let kinds = |id: ObjectId| {
         events
@@ -118,14 +133,9 @@ fn async_once_lock_records_one_contention_per_waiting_call_and_each_access() {
 
 #[test]
 fn async_once_lock_records_one_initialization_when_set_wins_over_a_running_initializer() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecordingGuard::start();
     let cell = Box::new(OnceLock::<_, Async>::new());
     let id = ObjectId::from_ptr(std::ptr::from_ref(&*cell).cast::<()>());
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(64)),
-    );
     let gate = Cell::new(false);
     let mut context = Context::from_waker(Waker::noop());
     let mut running = pin!(cell.get_or_init_async(|| poll_fn(|_| if gate.get() { Poll::Ready(7_u64) } else { Poll::Pending })));
@@ -135,7 +145,6 @@ fn async_once_lock_records_one_initialization_when_set_wins_over_a_running_initi
     // The cell drops the initializer's value, so only `set` records an initialization.
     assert_eq!(running.as_mut().poll(&mut context), Poll::Ready(&9));
     let encoded = seismograph::snapshot(SnapshotOptions::default()).unwrap();
-    seismograph::recorder(Configuration::default());
     let events = decode(encoded.as_bytes())
         .unwrap()
         .events

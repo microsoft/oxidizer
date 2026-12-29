@@ -4,14 +4,38 @@
 //! I/O completion events across recording restarts.
 
 use std::cell::Cell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use seismograph::recorder::event::EventKind;
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use seismograph::snapshot::SnapshotOptions;
 use seismograph_io::{BufferState, IoOutcome, IoResourceKind, Operation, Resource};
 
+static RECORDING: Mutex<()> = Mutex::new(());
+
+struct Recording {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Recording {
+    fn acquire() -> Self {
+        // Intentional recorder restarts remain inside one exclusive test scope.
+        Self {
+            _lock: RECORDING.lock().unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        // Restore the recorder before releasing the lock after the final worker state.
+        seismograph::recorder(Configuration::default());
+    }
+}
+
 #[test]
 fn completion_after_restart_keeps_its_identity_without_a_retained_start() {
+    let _recording = Recording::acquire();
     let configuration = {
         Configuration::default()
             .io(Policy::enabled())
@@ -36,7 +60,6 @@ fn completion_after_restart_keeps_its_identity_without_a_retained_start() {
 
     let captured = seismograph::snapshot(SnapshotOptions::default()).unwrap();
     let decoded = seismograph::snapshot::decode(captured.as_bytes()).unwrap();
-    seismograph::recorder(Configuration::default());
     let current = decoded.events.events[1].io().unwrap();
     assert_ne!(current.operation_id, original.operation_id);
     assert_eq!(

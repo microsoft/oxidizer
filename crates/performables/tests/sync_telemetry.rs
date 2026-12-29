@@ -1,40 +1,150 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Integration tests for synchronization runtime telemetry.
+//! Runtime telemetry for ownership and synchronization primitives.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
-use std::task::Context;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc as StdArc, Mutex as StdMutex, MutexGuard, mpsc};
+use std::task::{Context, Wake, Waker};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use performables::arc::{Arc, PerThread};
 use performables::sync::once::OnceLock;
-use performables::sync::{self, barrier, condition, lock, mutex};
-use performables_testing::edge_cases::join;
+use performables::sync::{barrier, condition, lock, mutex};
 use seismograph::recorder::Configuration;
 use seismograph::recorder::event::{self as recorder, EventKind};
+use testing::is_mutation_testing;
 use thread_aware::Relocator;
 
-type Mutex<T> = mutex::Mutex<T, sync::Async>;
-type RwLock<T> = lock::RwLock<T, sync::Async>;
-type Barrier = barrier::Barrier<sync::Async>;
-type Condvar = condition::Condvar<sync::Async>;
+type Mutex<T> = mutex::Mutex<T, performables::sync::Async>;
+type RwLock<T> = lock::RwLock<T, performables::sync::Async>;
+type Barrier = barrier::Barrier<performables::sync::Async>;
+type Condvar = condition::Condvar<performables::sync::Async>;
+
+// This last-chance watchdog is deliberately generous so only a genuinely stuck scenario
+// aborts. Mutation testing disables it so a mutation that hangs is measured as a timeout.
+const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: StdMutex<()> = StdMutex::new(());
+
+/// Aborts a stuck scenario before any worker can survive recorder restoration.
+struct ScenarioWatchdog {
+    state: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
+}
+
+impl ScenarioWatchdog {
+    /// Starts the watchdog unless mutation testing needs hangs to remain observable.
+    fn start() -> Self {
+        if is_mutation_testing() {
+            return Self { state: None };
+        }
+
+        let (sender, receiver) = mpsc::channel::<()>();
+        let watchdog = std::thread::spawn(move || {
+            if receiver.recv_timeout(WATCHDOG_TIMEOUT) == Err(mpsc::RecvTimeoutError::Timeout) {
+                std::process::abort();
+            }
+        });
+
+        Self {
+            state: Some((sender, watchdog)),
+        }
+    }
+}
+
+impl Drop for ScenarioWatchdog {
+    fn drop(&mut self) {
+        if let Some((sender, watchdog)) = self.state.take() {
+            _ = sender.send(());
+            _ = watchdog.join();
+        }
+    }
+}
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// The mutex guard remains held through worker joins and snapshot assertions.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl RecordingGuard {
+    fn start() -> Self {
+        let guard = Self {
+            _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        };
+        seismograph::recorder(
+            Configuration::default()
+                .general_events(seismograph::recorder::Policy::enabled().capture_backtraces(true))
+                .arc_dereferences(seismograph::recorder::Policy::enabled().capture_backtraces(true))
+                // This conservative per-thread fixture capacity retains both early ownership
+                // events and later synchronization events through snapshot collection.
+                .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(4_096)),
+        );
+        guard
+    }
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
+}
+
+/// Joins a worker before the recorder guard drops, including during unwind.
+struct WorkerGuard<T>(Option<JoinHandle<T>>);
+
+impl<T> WorkerGuard<T> {
+    fn new(worker: JoinHandle<T>) -> Self {
+        Self(Some(worker))
+    }
+
+    fn join(&mut self) -> T {
+        self.0
+            .take()
+            .expect("worker is joined at most once")
+            .join()
+            .expect("worker panic should fail the test with its captured backtrace")
+    }
+}
+
+impl<T> Drop for WorkerGuard<T> {
+    fn drop(&mut self) {
+        if let Some(worker) = self.0.take() {
+            _ = worker.join();
+        }
+    }
+}
+
+/// Counts wakes used to create a controlled waker for the condition wait.
+#[derive(Default)]
+struct WakeCounter(AtomicUsize);
+
+impl Wake for WakeCounter {
+    fn wake(self: StdArc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn waker(counter: &StdArc<WakeCounter>) -> Waker {
+    Waker::from(StdArc::clone(counter))
+}
 
 #[test]
 #[cfg_attr(miri, ignore)]
 #[expect(clippy::too_many_lines, reason = "one scenario verifies all telemetry-enabled primitives")]
 fn ownership_and_lock_operations_emit_runtime_telemetry() {
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(seismograph::recorder::Policy::enabled().capture_backtraces(true))
-            .arc_dereferences(seismograph::recorder::Policy::enabled().capture_backtraces(true))
-            .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(4_096)),
-    );
-
+    let _watchdog = ScenarioWatchdog::start();
+    let _recording = RecordingGuard::start();
     let value = Arc::new(7_u64);
     let arc_id = recorder::ObjectId::from_ptr(Arc::as_ptr(&value).cast::<()>());
     let other_thread = Arc::clone(&value);
-    join(std::thread::spawn(move || std::hint::black_box(*other_thread)));
+    let mut worker = WorkerGuard::new(std::thread::spawn(move || std::hint::black_box(*other_thread)));
+    worker.join();
     std::hint::black_box(*value);
     let dropped = Arc::new(8_u64);
     let dropped_id = recorder::ObjectId::from_ptr(Arc::as_ptr(&dropped).cast::<()>());
@@ -69,16 +179,25 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
 
     let barrier = Arc::new(Barrier::new(2));
     let barrier_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&*barrier).cast::<()>());
-    let other_barrier = Arc::clone(&barrier);
-    let barrier_thread = std::thread::spawn(move || other_barrier.wait());
-    let barrier_result = barrier.wait();
-    let other_barrier_result = join(barrier_thread);
-    assert_ne!(barrier_result.is_leader(), other_barrier_result.is_leader());
+    let mut barrier_context = Context::from_waker(Waker::noop());
+    let mut first_barrier = pin!(barrier.wait_async());
+    assert!(first_barrier.as_mut().poll(&mut barrier_context).is_pending());
+    let mut second_barrier = pin!(barrier.wait_async());
+    let std::task::Poll::Ready(second_result) = second_barrier.as_mut().poll(&mut barrier_context) else {
+        panic!("the second barrier participant must complete the generation");
+    };
+    let std::task::Poll::Ready(first_result) = first_barrier.as_mut().poll(&mut barrier_context) else {
+        panic!("the completed generation must release its first participant");
+    };
+    assert!(second_result.is_leader());
+    assert!(!first_result.is_leader());
 
     let condition = Condvar::new();
     let condition_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&condition).cast::<()>());
     let condition_mutex = Mutex::new(());
-    let mut condition_context = Context::from_waker(std::task::Waker::noop());
+    let counter = StdArc::new(WakeCounter::default());
+    let condition_waker = waker(&counter);
+    let mut condition_context = Context::from_waker(&condition_waker);
     let mut condition_wait = pin!(condition.wait_async(condition_mutex.lock()));
     assert!(condition_wait.as_mut().poll(&mut condition_context).is_pending());
     condition.notify_one();
@@ -90,12 +209,12 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
     let waiting_once = Arc::new(OnceLock::<_>::new());
     let waiting_once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&*waiting_once).cast::<()>());
     let setter_once = Arc::clone(&waiting_once);
-    let once_setter = std::thread::spawn(move || {
+    let mut once_setter = WorkerGuard::new(std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(10));
         setter_once.set(19).unwrap();
-    });
+    }));
     assert_eq!(waiting_once.wait(), &19);
-    join(once_setter);
+    once_setter.join();
 
     let (channel_sender, channel_receiver) = performables::sync::channel::unbounded::<usize>();
     assert!(channel_receiver.try_recv().unwrap_err().is_empty());
@@ -255,6 +374,4 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
             .iter()
             .any(|event| event.kind == EventKind::ChannelReceiveContention)
     );
-
-    seismograph::recorder(Configuration::default());
 }

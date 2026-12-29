@@ -315,6 +315,11 @@ impl BarrierWaitOutcome {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::telemetry_test_util::EventCapture;
+
     #[test]
     fn native_barrier_last_arrival_notifies_the_waiting_participant() {
         let barrier = Barrier::<Sync>::new(2);
@@ -376,15 +381,15 @@ mod tests {
     fn native_barrier_tracks_each_phase_transition_and_completion_without_parking() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::telemetry_test_util::enable_recording();
+        let capture = EventCapture::new();
         for leader in [false, true] {
             let barrier = super::Barrier::<Sync>::new(2);
             if leader {
                 barrier.raw.phase.lock().unwrap().arrived = 1;
             }
-            let accesses = crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierAccess);
-            let releases = crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierRelease);
-            let contentions = crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierContention);
+            let accesses = capture.count(RecordedKind::BarrierAccess);
+            let releases = capture.count(RecordedKind::BarrierRelease);
+            let contentions = capture.count(RecordedKind::BarrierContention);
             let mut waits = 0;
             let outcome = barrier.wait_with(|mut phase| {
                 waits += 1;
@@ -398,18 +403,9 @@ mod tests {
             assert_eq!(phase.arrived, 0);
             assert_eq!(phase.generation, 1);
             drop(phase);
-            assert_eq!(
-                crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierAccess),
-                accesses + 1
-            );
-            assert_eq!(
-                crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierRelease),
-                releases + usize::from(leader)
-            );
-            assert_eq!(
-                crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierContention),
-                contentions + usize::from(!leader)
-            );
+            assert_eq!(capture.count(RecordedKind::BarrierAccess), accesses + 1);
+            assert_eq!(capture.count(RecordedKind::BarrierRelease), releases + usize::from(leader));
+            assert_eq!(capture.count(RecordedKind::BarrierContention), contentions + usize::from(!leader));
         }
     }
 
@@ -531,23 +527,29 @@ mod tests {
     #[test]
     fn blocking_waiter_retains_its_first_arrival() {
         let barrier = Arc::new(Barrier::<Async>::new(2));
-        let worker = std::thread::spawn({
-            let barrier = Arc::clone(&barrier);
-            move || barrier.wait()
-        });
-        let deadline =
-            (!testing::is_mutation_testing()).then(|| std::time::Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 2 }));
-        while Barrier::<Async>::count(barrier.raw.state.load(Ordering::Acquire)) == 0 {
-            if let Some(deadline) = deadline {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "blocking participant must arrive before the deadline"
-                );
-            }
-            std::thread::yield_now();
-        }
-        assert!(block_on(barrier.wait_async()).is_leader());
-        assert!(!worker.join().unwrap().is_leader());
+        let parks = Rc::new(Cell::new(0));
+        let mut outcome = None;
+        crate::sync::effects::with_park(
+            {
+                let barrier = Arc::clone(&barrier);
+                let parks = Rc::clone(&parks);
+                move || {
+                    parks.set(parks.get() + 1);
+                    assert_eq!(parks.get(), 1, "the completed waiter must not park again");
+                    assert_eq!(Barrier::<Async>::count(barrier.raw.state.load(Ordering::Acquire)), 1);
+                    let mut arrival = pin!(barrier.wait_async());
+                    assert!(matches!(
+                        arrival
+                            .as_mut()
+                            .poll(&mut Context::from_waker(Waker::noop())),
+                        Poll::Ready(outcome) if outcome.is_leader()
+                    ));
+                }
+            },
+            || outcome = Some(barrier.wait()),
+        );
+        assert_eq!(parks.get(), 1);
+        assert!(!outcome.unwrap().is_leader());
         assert_eq!(barrier.raw.state.load(Ordering::Relaxed), 1_u64 << 32);
     }
 

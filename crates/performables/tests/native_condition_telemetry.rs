@@ -3,7 +3,7 @@
 
 //! Native condition registration is ordered before releasing its owned mutex.
 
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
 use performables::sync::Sync;
 use performables::sync::condition::Condvar;
@@ -26,20 +26,37 @@ fn count(kind: EventKind) -> usize {
     .count()
 }
 
-fn enable_recording() {
-    static RECORDING: Once = Once::new();
-    RECORDING.call_once(|| {
-        seismograph::recorder(
-            seismograph::recorder::Configuration::default()
-                .general_events(seismograph::recorder::Policy::enabled())
-                .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(128)),
-        );
-    });
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: StdMutex<()> = StdMutex::new(());
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// The mutex guard remains held while worker threads run and snapshots complete.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+fn enable_recording() -> RecordingGuard {
+    let guard = RecordingGuard {
+        _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+    };
+    seismograph::recorder(
+        seismograph::recorder::Configuration::default()
+            .general_events(seismograph::recorder::Policy::enabled())
+            .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(128)),
+    );
+    guard
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(seismograph::recorder::Configuration::default());
+    }
 }
 
 #[test]
 fn native_condition_records_contention_before_release_and_access_after_notification() {
-    enable_recording();
+    let _recording = enable_recording();
     let mutex = Arc::new(Mutex::<u32, Sync>::new(0));
     let condition = Arc::new(Condvar::<Sync>::new());
     let (ready, started) = std::sync::mpsc::channel();
@@ -66,7 +83,7 @@ fn native_condition_records_contention_before_release_and_access_after_notificat
 
 #[test]
 fn wait_while_records_contention_when_the_predicate_requests_one_wait() {
-    enable_recording();
+    let _recording = enable_recording();
     let mutex = Mutex::<(), Sync>::new(());
     let condition = Condvar::<Sync>::new();
     let (ready, started) = std::sync::mpsc::channel();

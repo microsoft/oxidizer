@@ -3,7 +3,9 @@
 
 //! Conditional drop recording preserves logical Arc lifetimes.
 
-#![cfg(all(feature = "seismograph", not(miri)))]
+#![cfg(not(miri))]
+
+use std::sync::{Mutex, MutexGuard};
 
 use performables::arc::{Arc, PerThread};
 use seismograph::recorder::event::{EventKind, ObjectId};
@@ -11,8 +13,43 @@ use seismograph::recorder::{Configuration, Policy};
 use seismograph::snapshot::{SnapshotOptions, decode};
 use thread_aware::Relocator;
 
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: Mutex<()> = Mutex::new(());
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// `Drop` runs before `_lock` drops, after both snapshots and assertions finish.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl RecordingGuard {
+    fn disabled() -> Self {
+        let guard = Self {
+            _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        };
+        seismograph::recorder(Configuration::default());
+        guard
+    }
+
+    #[expect(
+        clippy::unused_self,
+        reason = "requires holding the recorder guard while mutating process-wide recording"
+    )]
+    fn enable(&self) {
+        seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
+    }
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
+}
+
 #[test]
 fn only_the_last_logical_reference_records_a_drop() {
+    let recording = RecordingGuard::disabled();
     let process = Arc::new(7_u64);
     let thread = Arc::<u64, PerThread>::new_with(|| 8);
     let (source, destination) = Relocator::between_threads().relocate(&mut ());
@@ -24,8 +61,7 @@ fn only_the_last_logical_reference_records_a_drop() {
         ObjectId::from_ptr(Arc::as_ptr(&thread).cast::<()>()),
         ObjectId::from_ptr(Arc::as_ptr(&aliased).cast::<()>()),
     ];
-    seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
-
+    recording.enable();
     drop(process.clone());
     drop(thread.clone());
     drop(aliased.clone());
@@ -35,8 +71,6 @@ fn only_the_last_logical_reference_records_a_drop() {
     drop(thread);
     drop(aliased);
     let after = seismograph::snapshot(SnapshotOptions::default()).unwrap();
-    seismograph::recorder(Configuration::default());
-
     let before = decode(before.as_bytes()).unwrap().events.events;
     let after = decode(after.as_bytes()).unwrap().events.events;
     assert_eq!(

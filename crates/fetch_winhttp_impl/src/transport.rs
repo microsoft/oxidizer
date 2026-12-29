@@ -197,7 +197,7 @@ mod tests {
     use crate::context::RequestContext;
     use crate::error::{WinHttpError, WinHttpOperation};
     use crate::handle::ConnectHandle;
-    use crate::mocks::{closing, complete, complete_request_error, context_pointer, drive, installed_context_value};
+    use crate::mocks::{ContextRegistry, closing, complete, complete_request_error, drive, installed_context_value};
     use crate::operation::ContextPool;
     use crate::session::SESSION_OPTIONS_WITHOUT_KEEP_ALIVE;
 
@@ -211,6 +211,42 @@ mod tests {
     assert_not_impl_any!(TransportInputs: UnwindSafe, RefUnwindSafe);
     assert_impl_all!(ContextPool: Send, Sync, std::fmt::Debug, UnwindSafe, RefUnwindSafe);
     assert_impl_all!(plurality::Box<RequestContext>: Send, Sync);
+
+    /// Owns one failed-request context, registry, counters, and transport.
+    ///
+    /// Keeping these values together prevents callback lookup and teardown
+    /// from accidentally pairing records from different mock life cycles.
+    struct FailedRequestFixture {
+        /// Captures the numeric address installed by the failed request.
+        context: Arc<AtomicUsize>,
+        /// Counts handle closures across request and final teardown.
+        closes: Arc<AtomicUsize>,
+        /// Resolves the captured address to the request's retained context.
+        registry: ContextRegistry,
+        /// Runs the failed request and owns its session until fixture teardown.
+        transport: WinHttpTransport,
+    }
+
+    impl FailedRequestFixture {
+        /// Builds a failed-request transport and all values that observe it.
+        fn new(
+            inputs: TransportInputs,
+            bindings: impl FnOnce(&Arc<AtomicUsize>, Arc<AtomicUsize>, &ContextRegistry) -> MockBindings,
+        ) -> Self {
+            let context = Arc::new(AtomicUsize::new(0));
+            let closes = Arc::new(AtomicUsize::new(0));
+            let registry = ContextRegistry::new();
+            let bindings = bindings(&context, Arc::clone(&closes), &registry);
+            let transport = WinHttpTransport::new(inputs, BindingsFacade::mock_with_registry(Arc::new(bindings), registry.clone()));
+
+            Self {
+                context,
+                closes,
+                registry,
+                transport,
+            }
+        }
+    }
 
     #[test]
     fn failed_transport_returns_fresh_never_recoverable_errors_with_requests() {
@@ -289,8 +325,12 @@ mod tests {
         let (sink, processor) = test_emitter(TEST_ID);
         let context = Arc::new(AtomicUsize::new(0));
         let closes = Arc::new(AtomicUsize::new(0));
-        let bindings = successful_request_bindings(Arc::clone(&context), Arc::clone(&closes));
-        let transport = WinHttpTransport::new(inputs(sink), BindingsFacade::mock(Arc::new(bindings)));
+        let registry = ContextRegistry::new();
+        let bindings = successful_request_bindings(Arc::clone(&context), Arc::clone(&closes), &registry);
+        let transport = WinHttpTransport::new(
+            inputs(sink),
+            BindingsFacade::mock_with_registry(Arc::new(bindings), registry.clone()),
+        );
 
         let response = drive(transport.execute(request("https://example.com/"))).unwrap();
 
@@ -324,7 +364,7 @@ mod tests {
         // context only through that guard, sharedly; and the pointer is not
         // used again.
         unsafe {
-            closing(context_pointer(context.load(Ordering::SeqCst)));
+            closing(&registry, registry.context_pointer(context.load(Ordering::SeqCst)));
         }
         drop(transport);
 
@@ -334,10 +374,9 @@ mod tests {
     #[test]
     fn polled_non_cloneable_body_error_omits_request_and_emits_telemetry_once() {
         let (sink, processor) = test_emitter(TEST_ID);
-        let context = Arc::new(AtomicUsize::new(0));
-        let closes = Arc::new(AtomicUsize::new(0));
-        let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Body, 0);
-        let transport = WinHttpTransport::new(inputs(sink), BindingsFacade::mock(Arc::new(bindings)));
+        let fixture = FailedRequestFixture::new(inputs(sink), |context, closes, registry| {
+            upload_failure_bindings(context, closes, UploadFailure::Body, 0, registry)
+        });
         let body_builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock());
         let body_error = HttpError::unavailable("upload stream failed").with_request(request("https://unrelated.example/attached-by-body"));
         let body = body_builder.stream(futures::stream::iter([Err::<BytesView, _>(body_error)]));
@@ -351,7 +390,7 @@ mod tests {
             .headers_mut()
             .insert("x-original", http::HeaderValue::from_static("preserved"));
 
-        let mut error = drive(transport.execute(input)).unwrap_err();
+        let mut error = drive(fixture.transport.execute(input)).unwrap_err();
 
         assert_eq!(error.label(), "unavailable");
         assert_eq!(error.recovery(), RecoveryInfo::unavailable());
@@ -365,16 +404,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["fetch.winhttp.request.accepted", "fetch.winhttp.request.error"]
         );
-        finish_failed_request(transport, &context, &closes);
+        finish_failed_request(fixture);
     }
 
     #[test]
     fn send_failure_attaches_untouched_non_cloneable_streaming_request() {
         let (sink, processor) = test_emitter(TEST_ID);
-        let context = Arc::new(AtomicUsize::new(0));
-        let closes = Arc::new(AtomicUsize::new(0));
-        let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Send, 0);
-        let transport = WinHttpTransport::new(inputs(sink), BindingsFacade::mock(Arc::new(bindings)));
+        let fixture = FailedRequestFixture::new(inputs(sink), |context, closes, registry| {
+            upload_failure_bindings(context, closes, UploadFailure::Send, 0, registry)
+        });
         let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
         let body_builder = HttpBodyBuilder::new(memory.clone(), &clock());
         let body = body_builder.stream(futures::stream::iter([Ok(BytesView::copied_from_slice(b"streaming", &memory))]));
@@ -389,7 +427,7 @@ mod tests {
             .insert("x-original", http::HeaderValue::from_static("preserved"));
         input.extensions_mut().insert(42_u32);
 
-        let mut error = drive(transport.execute(input)).unwrap_err();
+        let mut error = drive(fixture.transport.execute(input)).unwrap_err();
 
         assert_eq!(error.recovery(), RecoveryInfo::retry());
         let attached = error.take_request().unwrap();
@@ -411,16 +449,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["fetch.winhttp.request.accepted", "fetch.winhttp.request.error"]
         );
-        finish_failed_request(transport, &context, &closes);
+        finish_failed_request(fixture);
     }
 
     #[test]
     fn write_failure_attaches_replayable_body_from_original_clone() {
         let (sink, processor) = test_emitter(TEST_ID);
-        let context = Arc::new(AtomicUsize::new(0));
-        let closes = Arc::new(AtomicUsize::new(0));
-        let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Write, 10);
-        let transport = WinHttpTransport::new(inputs(sink), BindingsFacade::mock(Arc::new(bindings)));
+        let fixture = FailedRequestFixture::new(inputs(sink), |context, closes, registry| {
+            upload_failure_bindings(context, closes, UploadFailure::Write, 10, registry)
+        });
         let body_builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock());
         let mut input = http::Request::builder()
             .method(http::Method::POST)
@@ -433,7 +470,7 @@ mod tests {
             .insert("x-original", http::HeaderValue::from_static("preserved"));
         input.extensions_mut().insert(42_u32);
 
-        let mut error = drive(transport.execute(input)).unwrap_err();
+        let mut error = drive(fixture.transport.execute(input)).unwrap_err();
 
         assert_eq!(error.recovery(), RecoveryInfo::retry());
         let attached = error.take_request().unwrap();
@@ -455,22 +492,18 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["fetch.winhttp.request.accepted", "fetch.winhttp.request.error"]
         );
-        finish_failed_request(transport, &context, &closes);
+        finish_failed_request(fixture);
     }
 
     #[test]
     fn cold_connect_failure_emits_log_only_attribution() {
         let (sink, processor) = test_emitter(TEST_ID);
         let control = ClockControl::new();
-        let context = Arc::new(AtomicUsize::new(0));
-        let closes = Arc::new(AtomicUsize::new(0));
-        let bindings = cold_connect_failure_bindings(&context, Arc::clone(&closes), control.clone());
-        let transport = WinHttpTransport::new(
-            inputs_with_clock(sink, control.to_clock()),
-            BindingsFacade::mock(Arc::new(bindings)),
-        );
+        let fixture = FailedRequestFixture::new(inputs_with_clock(sink, control.to_clock()), |context, closes, registry| {
+            cold_connect_failure_bindings(context, closes, control.clone(), registry)
+        });
 
-        let mut error = drive(transport.execute(request("https://example.com/"))).unwrap_err();
+        let mut error = drive(fixture.transport.execute(request("https://example.com/"))).unwrap_err();
 
         assert_eq!(error.label(), "connect");
         assert!(error.take_request().is_some());
@@ -494,7 +527,7 @@ mod tests {
                     .metric(),
             ]
         );
-        finish_failed_request(transport, &context, &closes);
+        finish_failed_request(fixture);
     }
 
     /// Reclaims the context of a request that failed and asserts the teardown.
@@ -503,8 +536,8 @@ mod tests {
     /// handle; the connect handle and the session are released only when
     /// `HANDLE_CLOSING` reclaims the context, and the session's own handle
     /// closes when the last transport reference goes away.
-    fn finish_failed_request(transport: WinHttpTransport, context: &Arc<AtomicUsize>, closes: &Arc<AtomicUsize>) {
-        assert_eq!(closes.load(Ordering::SeqCst), 1);
+    fn finish_failed_request(fixture: FailedRequestFixture) {
+        assert_eq!(fixture.closes.load(Ordering::SeqCst), 1);
 
         // SAFETY: closing requires an installed, not-yet-reclaimed context, no
         // overlapping notification, no outstanding exclusive borrow, and no
@@ -515,11 +548,14 @@ mod tests {
         // raises none of its own; the transport reaches the context only
         // through that guard, sharedly; and the pointer is not used again.
         unsafe {
-            closing(context_pointer(context.load(Ordering::SeqCst)));
+            closing(
+                &fixture.registry,
+                fixture.registry.context_pointer(fixture.context.load(Ordering::SeqCst)),
+            );
         }
-        drop(transport);
+        drop(fixture.transport);
 
-        assert_eq!(closes.load(Ordering::SeqCst), 3);
+        assert_eq!(fixture.closes.load(Ordering::SeqCst), 3);
     }
 
     #[test]
@@ -624,54 +660,68 @@ mod tests {
     /// value is registered here, where the installation happens, which is what
     /// admits the context to the dispatch helpers; registering it at delivery
     /// would admit every address a script could name.
-    fn expect_context_option(bindings: &mut MockBindings, record: Arc<AtomicUsize>) {
+    fn expect_context_option(bindings: &mut MockBindings, record: Arc<AtomicUsize>, registry: ContextRegistry) {
         bindings.expect_set_option().returning(move |_, option, value| {
             if option == WINHTTP_OPTION_CONTEXT_VALUE {
-                let context = installed_context_value(usize::from_ne_bytes(value.try_into().unwrap()));
+                let context = installed_context_value(&registry, usize::from_ne_bytes(value.try_into().unwrap()));
                 record.store(context.addr(), Ordering::SeqCst);
             }
             Ok(())
         });
     }
 
-    fn cold_connect_failure_bindings(context: &Arc<AtomicUsize>, closes: Arc<AtomicUsize>, control: ClockControl) -> MockBindings {
+    fn cold_connect_failure_bindings(
+        context: &Arc<AtomicUsize>,
+        closes: Arc<AtomicUsize>,
+        control: ClockControl,
+        registry: &ContextRegistry,
+    ) -> MockBindings {
         let mut bindings = MockBindings::new();
         bindings.expect_open().once().returning(|_, _| Ok(raw_handle_value(1)));
         bindings.expect_set_timeouts().once().returning(|_, _, _, _, _| Ok(()));
 
-        expect_context_option(&mut bindings, Arc::clone(context));
+        expect_context_option(&mut bindings, Arc::clone(context), registry.clone());
         bindings.expect_set_status_callback().once().returning(|_, _, _| Ok(()));
         bindings.expect_connect().once().returning(|_, _, _| Ok(raw_handle_value(2)));
         bindings
             .expect_open_request()
             .once()
             .returning(|_, _, _, _| Ok(raw_handle_value(3)));
-        bindings.expect_send_request().once().returning(move |_, _, total_len, context| {
-            assert_eq!(total_len, 0);
-            let context = context_pointer(context);
-            // SAFETY: complete requires an installed, not-yet-reclaimed
-            // context, a payload matching the notification, no overlapping
-            // notification, no outstanding exclusive borrow, and no use of the
-            // context after the reclaiming notification. The context option
-            // above registered the value the transport installed and only
-            // `finish_failed_request` reclaims it; a connect-progress
-            // notification carries no payload; this runs inside the send the
-            // transport submitted, on the submitting thread, with nothing else
-            // dispatching, so it overlaps no other notification; and a
-            // submission runs with no exclusive borrow of the context
-            // outstanding.
-            unsafe {
-                complete(context, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER, std::ptr::null_mut(), 0);
+        bindings.expect_send_request().once().returning({
+            let registry = registry.clone();
+            move |_, _, total_len, context| {
+                assert_eq!(total_len, 0);
+                let context = registry.context_pointer(context);
+                // SAFETY: complete requires an installed, not-yet-reclaimed
+                // context, a payload matching the notification, no overlapping
+                // notification, no outstanding exclusive borrow, and no use of the
+                // context after the reclaiming notification. The context option
+                // above registered the value the transport installed and only
+                // `finish_failed_request` reclaims it; a connect-progress
+                // notification carries no payload; this runs inside the send the
+                // transport submitted, on the submitting thread, with nothing else
+                // dispatching, so it overlaps no other notification; and a
+                // submission runs with no exclusive borrow of the context
+                // outstanding.
+                unsafe {
+                    complete(
+                        &registry,
+                        context,
+                        WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER,
+                        std::ptr::null_mut(),
+                        0,
+                    );
+                }
+                control.advance(Duration::from_millis(250));
+                // SAFETY: complete_request_error carries the obligations of
+                // complete except the payload, which it supplies. They hold as for
+                // the connect-progress notification above, which returned before
+                // this one begins.
+                unsafe {
+                    complete_request_error(&registry, context, 12029);
+                }
+                Ok(())
             }
-            control.advance(Duration::from_millis(250));
-            // SAFETY: complete_request_error carries the obligations of
-            // complete except the payload, which it supplies. They hold as for
-            // the connect-progress notification above, which returned before
-            // this one begins.
-            unsafe {
-                complete_request_error(context, 12029);
-            }
-            Ok(())
         });
         bindings.expect_write_data().never();
         bindings.expect_receive_response().never();
@@ -685,12 +735,12 @@ mod tests {
         bindings
     }
 
-    fn successful_request_bindings(context: Arc<AtomicUsize>, closes: Arc<AtomicUsize>) -> MockBindings {
+    fn successful_request_bindings(context: Arc<AtomicUsize>, closes: Arc<AtomicUsize>, registry: &ContextRegistry) -> MockBindings {
         let mut bindings = MockBindings::new();
         bindings.expect_open().once().returning(|_, _| Ok(raw_handle_value(1)));
         bindings.expect_set_timeouts().once().returning(|_, _, _, _, _| Ok(()));
 
-        expect_context_option(&mut bindings, Arc::clone(&context));
+        expect_context_option(&mut bindings, Arc::clone(&context), registry.clone());
         bindings.expect_set_status_callback().once().returning(|_, _, _| Ok(()));
         bindings.expect_connect().once().returning(|_, _, _| Ok(raw_handle_value(2)));
         bindings
@@ -698,44 +748,52 @@ mod tests {
             .once()
             .returning(|_, _, _, _| Ok(raw_handle_value(3)));
 
-        bindings.expect_send_request().once().returning(|_, _, total_len, context| {
-            assert_eq!(total_len, 0);
-            // SAFETY: complete requires an installed, not-yet-reclaimed
-            // context, a payload matching the notification, no overlapping
-            // notification, no outstanding exclusive borrow, and no use of the
-            // context after the reclaiming notification. The context option
-            // above registered the value the transport installed and only the
-            // test's own `HANDLE_CLOSING` reclaims it; a send completion
-            // carries no payload; this runs inside the send the transport
-            // submitted, on the submitting thread, with nothing else
-            // dispatching, so it overlaps no other notification; and a
-            // submission runs with no exclusive borrow of the context
-            // outstanding.
-            unsafe {
-                complete(
-                    context_pointer(context),
-                    WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
-                    std::ptr::null_mut(),
-                    0,
-                );
+        bindings.expect_send_request().once().returning({
+            let registry = registry.clone();
+            move |_, _, total_len, context| {
+                assert_eq!(total_len, 0);
+                // SAFETY: complete requires an installed, not-yet-reclaimed
+                // context, a payload matching the notification, no overlapping
+                // notification, no outstanding exclusive borrow, and no use of the
+                // context after the reclaiming notification. The context option
+                // above registered the value the transport installed and only the
+                // test's own `HANDLE_CLOSING` reclaims it; a send completion
+                // carries no payload; this runs inside the send the transport
+                // submitted, on the submitting thread, with nothing else
+                // dispatching, so it overlaps no other notification; and a
+                // submission runs with no exclusive borrow of the context
+                // outstanding.
+                unsafe {
+                    complete(
+                        &registry,
+                        registry.context_pointer(context),
+                        WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+                        std::ptr::null_mut(),
+                        0,
+                    );
+                }
+                Ok(())
             }
-            Ok(())
         });
         let receive_context = Arc::clone(&context);
-        bindings.expect_receive_response().once().returning(move |_| {
-            // SAFETY: as for the send completion above, except that this runs
-            // inside the response reception the transport submitted after that
-            // send completed, so the two cannot overlap. A headers-available
-            // completion likewise carries no payload.
-            unsafe {
-                complete(
-                    context_pointer(receive_context.load(Ordering::SeqCst)),
-                    WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
-                    std::ptr::null_mut(),
-                    0,
-                );
+        bindings.expect_receive_response().once().returning({
+            let registry = registry.clone();
+            move |_| {
+                // SAFETY: as for the send completion above, except that this runs
+                // inside the response reception the transport submitted after that
+                // send completed, so the two cannot overlap. A headers-available
+                // completion likewise carries no payload.
+                unsafe {
+                    complete(
+                        &registry,
+                        registry.context_pointer(receive_context.load(Ordering::SeqCst)),
+                        WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+                        std::ptr::null_mut(),
+                        0,
+                    );
+                }
+                Ok(())
             }
-            Ok(())
         });
         bindings.expect_query_headers().returning(|_, info_level, buffer, byte_len| {
             if info_level == (WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER) {
@@ -790,42 +848,47 @@ mod tests {
         closes: Arc<AtomicUsize>,
         failure: UploadFailure,
         expected_total_len: u32,
+        registry: &ContextRegistry,
     ) -> MockBindings {
         let mut bindings = MockBindings::new();
         bindings.expect_open().once().returning(|_, _| Ok(raw_handle_value(1)));
         bindings.expect_set_timeouts().once().returning(|_, _, _, _, _| Ok(()));
 
-        expect_context_option(&mut bindings, Arc::clone(context));
+        expect_context_option(&mut bindings, Arc::clone(context), registry.clone());
         bindings.expect_set_status_callback().once().returning(|_, _, _| Ok(()));
         bindings.expect_connect().once().returning(|_, _, _| Ok(raw_handle_value(2)));
         bindings
             .expect_open_request()
             .once()
             .returning(|_, _, _, _| Ok(raw_handle_value(3)));
-        bindings.expect_send_request().once().returning(move |_, _, total_len, context| {
-            assert_eq!(total_len, expected_total_len);
-            if failure == UploadFailure::Send {
-                return Err(WinHttpError::new(12029, WinHttpOperation::SendRequest));
+        bindings.expect_send_request().once().returning({
+            let registry = registry.clone();
+            move |_, _, total_len, context| {
+                assert_eq!(total_len, expected_total_len);
+                if failure == UploadFailure::Send {
+                    return Err(WinHttpError::new(12029, WinHttpOperation::SendRequest));
+                }
+                // SAFETY: complete requires an installed, not-yet-reclaimed
+                // context, a payload matching the notification, no overlapping
+                // notification, no outstanding exclusive borrow, and no use of the
+                // context after the reclaiming notification. The context option
+                // above registered the value the transport installed and only
+                // `finish_failed_request` reclaims it; a send completion carries no
+                // payload; this runs inside the send the transport submitted, on
+                // the submitting thread, with nothing else dispatching, so it
+                // overlaps no other notification; and a submission runs with no
+                // exclusive borrow of the context outstanding.
+                unsafe {
+                    complete(
+                        &registry,
+                        registry.context_pointer(context),
+                        WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+                        std::ptr::null_mut(),
+                        0,
+                    );
+                }
+                Ok(())
             }
-            // SAFETY: complete requires an installed, not-yet-reclaimed
-            // context, a payload matching the notification, no overlapping
-            // notification, no outstanding exclusive borrow, and no use of the
-            // context after the reclaiming notification. The context option
-            // above registered the value the transport installed and only
-            // `finish_failed_request` reclaims it; a send completion carries no
-            // payload; this runs inside the send the transport submitted, on
-            // the submitting thread, with nothing else dispatching, so it
-            // overlaps no other notification; and a submission runs with no
-            // exclusive borrow of the context outstanding.
-            unsafe {
-                complete(
-                    context_pointer(context),
-                    WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
-                    std::ptr::null_mut(),
-                    0,
-                );
-            }
-            Ok(())
         });
         bindings
             .expect_write_data()

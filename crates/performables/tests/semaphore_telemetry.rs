@@ -6,7 +6,7 @@
 #![cfg(not(miri))]
 
 use std::pin::{Pin, pin};
-use std::sync::{Arc as StdArc, Mutex, Once};
+use std::sync::{Arc as StdArc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
 
 use performables::arc::Arc;
@@ -22,16 +22,32 @@ const fn release(permits: u64) -> (EventKind, Option<u64>) {
     (EventKind::SemaphoreRelease, Some(permits))
 }
 
-fn record() {
-    static CONFIGURE: Once = Once::new();
-    // A new configuration restarts the process-wide session, so configure it once.
-    CONFIGURE.call_once(|| {
-        seismograph::recorder(
-            Configuration::default()
-                .general_events(Policy::enabled())
-                .event_capacity_per_thread(EventBufferCapacity::new(1024)),
-        );
-    });
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: Mutex<()> = Mutex::new(());
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// `Drop` runs before `_lock` drops, after all event assertions complete.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+fn record() -> RecordingGuard {
+    let guard = RecordingGuard {
+        _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+    };
+    seismograph::recorder(
+        Configuration::default()
+            .general_events(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(1024)),
+    );
+    guard
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
 }
 
 // Each test runs on its own thread, so this thread's recorder holds only its
@@ -57,7 +73,7 @@ fn events<M: Mode>(semaphore: &Semaphore<M>) -> Vec<(EventKind, Option<u64>)> {
 // Both modes record the same events while no acquisition waits.
 #[expect(clippy::unwrap_used, reason = "the test arranges a free permit before it takes one")]
 fn acquisitions_record_access_or_contention_and_releases_count_permits<M: Mode>() {
-    record();
+    let _recording = record();
     let semaphore = Semaphore::<M>::new(1);
 
     let permit = semaphore.try_acquire().unwrap();
@@ -86,7 +102,7 @@ fn async_acquisitions_record_access_or_contention_and_releases_count_permits() {
 
 #[test]
 fn a_waiting_acquisition_records_contention_once_and_access_when_it_completes() {
-    record();
+    let _recording = record();
     let semaphore = Arc::new(Semaphore::<Async>::new(1));
     let mut context = Context::from_waker(Waker::noop());
 
@@ -107,7 +123,7 @@ fn a_waiting_acquisition_records_contention_once_and_access_when_it_completes() 
 
 #[test]
 fn a_dropped_future_passes_its_granted_permit_on_without_events() {
-    record();
+    let _recording = record();
     let semaphore = Semaphore::<Async>::new(1);
     let mut context = Context::from_waker(Waker::noop());
 
@@ -143,7 +159,7 @@ impl Wake for CompleteOnWake {
 
 #[test]
 fn a_release_is_recorded_before_the_acquisition_that_it_wakes() {
-    record();
+    let _recording = record();
     let semaphore = Arc::new(Semaphore::<Async>::new(0));
     let completion = StdArc::new(CompleteOnWake(Mutex::new(None)));
     let waker = Waker::from(StdArc::clone(&completion));

@@ -4,7 +4,7 @@
 //! Native end-to-end telemetry workload for the monitor TUI.
 
 // Native IPC runs here; portable primitive and recorder tests retain Miri coverage.
-#![cfg(all(feature = "seismograph", not(miri), not(loom)))]
+#![cfg(all(not(miri), not(loom)))]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
 
@@ -12,7 +12,7 @@
 mod tests {
     use std::io::{self, Write as _};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc;
+    use std::sync::{Mutex as StdMutex, MutexGuard, mpsc};
     use std::thread;
     use std::time::Duration;
 
@@ -31,26 +31,57 @@ mod tests {
     // Deliberately hold the mutex briefly so the TUI also shows contention.
     const HOLD_LOCK: Duration = Duration::from_millis(2);
     const PAUSE: Duration = Duration::from_millis(10);
-    // The recorder is process-global, including when ignored tests are selected.
-    static SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Serializes recorder use within this integration-test executable.
+    static RECORDING: StdMutex<()> = StdMutex::new(());
+
+    /// Restores recorder configuration before releasing exclusive test access.
+    ///
+    /// The guard stays alive until all workers and monitor snapshot requests end.
+    struct RecordingGuard {
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl RecordingGuard {
+        fn new() -> Self {
+            Self {
+                _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            }
+        }
+
+        #[expect(
+            clippy::unused_self,
+            reason = "requires holding the recorder guard while mutating process-wide recording"
+        )]
+        fn enable(&self) {
+            seismograph::recorder(
+                Configuration::default()
+                    .general_events(Policy::enabled().capture_backtraces(true))
+                    .arc_dereferences(Policy::enabled().capture_backtraces(true))
+                    .event_capacity_per_thread(EventBufferCapacity::new(4_096)),
+            );
+        }
+    }
+
+    impl Drop for RecordingGuard {
+        fn drop(&mut self) {
+            seismograph::recorder(Configuration::default());
+        }
+    }
 
     struct StopOnExit<'a>(&'a AtomicBool);
 
     impl Drop for StopOnExit<'_> {
         fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
+            // This only requests termination. The scoped joins complete worker activity
+            // before the recorder guard restores the global recorder configuration.
+            self.0.store(true, Ordering::Relaxed);
         }
     }
 
     fn with_workload(instance: &str, inspect: impl FnOnce(&Monitor)) {
-        let _session = SESSION.lock().unwrap();
+        let recording = RecordingGuard::new();
         let monitor = Monitor::builder().name(NAME).instance(instance).start().unwrap();
-        seismograph::recorder(
-            Configuration::default()
-                .general_events(Policy::enabled().capture_backtraces(true))
-                .arc_dereferences(Policy::enabled().capture_backtraces(true))
-                .event_capacity_per_thread(EventBufferCapacity::new(4_096)),
-        );
+        recording.enable();
         let stop = AtomicBool::new(false);
         let counter = Mutex::<u64>::new(0);
         let payload = Arc::new(vec![7_u8; 256]);
@@ -63,7 +94,7 @@ mod tests {
                 thread::Builder::new()
                     .name(format!("monitor-worker-{worker}"))
                     .spawn_scoped(scope, move || {
-                        while !stop.load(Ordering::Acquire) {
+                        while !stop.load(Ordering::Relaxed) {
                             let copy = Arc::clone(payload);
                             {
                                 let mut count = counter.lock();
@@ -88,7 +119,6 @@ mod tests {
         });
         drop(payload);
         drop(monitor);
-        seismograph::recorder(Configuration::default());
     }
 
     #[test]

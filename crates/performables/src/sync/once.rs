@@ -707,8 +707,8 @@ mod tests {
     fn initializing_private_flag_records_exactly_one_contention_event() {
         use seismograph::recorder::event::EventKind;
 
-        crate::telemetry_test_util::enable_recording();
-        let count = || crate::telemetry_test_util::recorded_test_events(EventKind::OnceContention);
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let count = || capture.count(EventKind::OnceContention);
         let before = count();
         let cell = OnceLock::<_>::new();
         cell.state.initializing.store(true, Ordering::Release);

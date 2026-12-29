@@ -622,7 +622,6 @@ mod tests {
 
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::time::Instant;
 
     use super::*;
     use crate::sync::effects::with_park;
@@ -650,9 +649,9 @@ mod tests {
     #[test]
     fn native_notification_uses_injected_park_and_disarms_consumed_registration() {
         #[cfg(any(test, feature = "seismograph"))]
-        crate::telemetry_test_util::enable_recording();
+        let capture = crate::telemetry_test_util::EventCapture::new();
         #[cfg(any(test, feature = "seismograph"))]
-        let count = crate::telemetry_test_util::recorded_test_events;
+        let count = |kind| capture.count(kind);
         #[cfg(any(test, feature = "seismograph"))]
         let before = (
             count(seismograph::recorder::event::EventKind::NotifyContention),
@@ -668,6 +667,14 @@ mod tests {
                 assert!(remaining.is_none());
                 parked += 1;
                 assert_eq!(parked, 1);
+                #[cfg(any(test, feature = "seismograph"))]
+                assert_eq!(
+                    (
+                        count(seismograph::recorder::event::EventKind::NotifyContention) - before.0,
+                        count(seismograph::recorder::event::EventKind::NotifyAccess) - before.1,
+                    ),
+                    (1, 0)
+                );
                 notify.notify_one();
             }
         ));
@@ -798,28 +805,6 @@ mod tests {
         state.notify_one();
         state.notify_from(EMPTY);
         assert!(state.try_take());
-    }
-
-    #[test]
-    fn blocking_registration_is_counted_before_notification_delivery() {
-        let notify = Arc::new(Notify::<Sync>::new());
-        let worker = std::thread::spawn({
-            let notify = Arc::clone(&notify);
-            move || {
-                notify.wait();
-                true
-            }
-        });
-        let deadline = (!testing::is_mutation_testing()).then(|| Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 5 }));
-        while notify.state().state.load(Ordering::Acquire) != WAITING {
-            if let Some(deadline) = deadline {
-                assert!(Instant::now() < deadline, "the blocking waiter must register");
-            }
-            std::thread::yield_now();
-        }
-        notify.notify_one();
-        assert!(worker.join().unwrap());
-        assert!(!notify.is_notified());
     }
 
     #[test]

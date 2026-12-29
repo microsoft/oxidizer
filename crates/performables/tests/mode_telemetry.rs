@@ -3,9 +3,9 @@
 
 //! Both synchronization backends use their public object's address as identity.
 
-#![cfg(all(feature = "seismograph", not(miri)))]
+#![cfg(not(miri))]
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
 
 use performables::sync;
@@ -15,6 +15,36 @@ use performables::sync::lock::RwLock;
 use performables::sync::mutex::Mutex;
 use seismograph::recorder::event::{EventKind, ObjectId};
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
+
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: StdMutex<()> = StdMutex::new(());
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// The guard remains held until all worker threads and snapshot assertions end.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl RecordingGuard {
+    fn start() -> Self {
+        let guard = Self {
+            _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        };
+        seismograph::recorder(
+            Configuration::default()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(4_096)),
+        );
+        guard
+    }
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
+}
 
 fn object_id<T>(object: &T) -> ObjectId {
     ObjectId::from_ptr(std::ptr::from_ref(object).cast::<()>())
@@ -26,11 +56,7 @@ fn object_id<T>(object: &T) -> ObjectId {
     reason = "one recording session covers both backends without global recorder interference"
 )]
 fn synchronization_modes_preserve_public_object_identity() {
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(4_096)),
-    );
+    let _recording = RecordingGuard::start();
 
     macro_rules! exercise {
         ($mode:ty) => {{

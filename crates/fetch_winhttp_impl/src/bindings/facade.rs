@@ -14,6 +14,8 @@ use super::real::RealBindings;
 use super::{Bindings, StatusCallback};
 use crate::error::Result;
 use crate::handle::RawHandle;
+#[cfg(test)]
+use crate::mocks::ContextRegistry;
 
 #[derive(Clone)]
 /// Dispatches every WinHTTP call to the production bindings or to a test double.
@@ -25,10 +27,13 @@ use crate::handle::RawHandle;
 ///
 /// Each RAII handle wrapper (`SessionHandle`, `ConnectHandle`, `RequestHandle`)
 /// embeds one by value so it can close its handle on drop, so a value is cloned
-/// for every handle a request constructs. Both variants stay cheap to clone for
-/// that reason: `Real` carries no state and `Mock` clones a single `Arc`. The
-/// `Mock` variant is compiled only under `cfg(test)`, so production builds
-/// dispatch through a single-variant enum.
+/// for every handle a request constructs. Both variants stay cheap to clone:
+/// `Real` carries no state, while `Mock` shares both its mock bindings and its
+/// context registry. `Self::mock` creates a fresh registry;
+/// `Self::mock_with_registry` preserves the supplied registry so installation
+/// and synthetic callbacks observe the same lifecycle. The `Mock` variant is
+/// compiled only under `cfg(test)`, so production builds dispatch through a
+/// single-variant enum.
 ///
 /// Dispatch forwards arguments, callback registration, and handle lifecycle
 /// unchanged, so the [`Bindings`] contract, including its safety requirements,
@@ -37,7 +42,10 @@ use crate::handle::RawHandle;
 pub(crate) enum BindingsFacade {
     Real,
     #[cfg(test)]
-    Mock(Arc<MockBindings>),
+    Mock {
+        bindings: Arc<MockBindings>,
+        registry: ContextRegistry,
+    },
 }
 
 impl BindingsFacade {
@@ -47,7 +55,20 @@ impl BindingsFacade {
 
     #[cfg(test)]
     pub(crate) fn mock(bindings: Arc<MockBindings>) -> Self {
-        Self::Mock(bindings)
+        Self::mock_with_registry(bindings, ContextRegistry::new())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mock_with_registry(bindings: Arc<MockBindings>, registry: ContextRegistry) -> Self {
+        Self::Mock { bindings, registry }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_context_registry(&self) -> Option<ContextRegistry> {
+        match self {
+            Self::Real => None,
+            Self::Mock { registry, .. } => Some(registry.clone()),
+        }
     }
 }
 
@@ -57,7 +78,7 @@ impl fmt::Debug for BindingsFacade {
         match self {
             Self::Real => f.write_str("BindingsFacade::Real"),
             #[cfg(test)]
-            Self::Mock(_) => f.write_str("BindingsFacade::Mock"),
+            Self::Mock { .. } => f.write_str("BindingsFacade::Mock"),
         }
     }
 }
@@ -77,7 +98,7 @@ macro_rules! forward_bindings {
                         unsafe { RealBindings.$name($($arg),*) }
                     }
                     #[cfg(test)]
-                    Self::Mock(bindings) => {
+                    Self::Mock { bindings, .. } => {
                         // SAFETY: the caller contract is forwarded unchanged.
                         unsafe { bindings.$name($($arg),*) }
                     }

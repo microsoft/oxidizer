@@ -5,7 +5,7 @@
 
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use seismograph::recorder::event::{Event, EventKind, EventTimestamp};
 use seismograph::recorder::{Configuration, Policy};
@@ -13,6 +13,26 @@ use seismograph::snapshot::{EventBufferDisposition, SnapshotOptions};
 use seismograph_runtime::{CycleProperties, Runtime, TaskIdentity, TaskOutcome, TaskProperties};
 
 static RECORDING: Mutex<()> = Mutex::new(());
+
+struct Recording {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Recording {
+    fn acquire() -> Self {
+        // Recorder transitions remain exclusive from setup through worker joins and cleanup.
+        Self {
+            _lock: RECORDING.lock().unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        // Reset the process-wide recorder before the mutex guard releases.
+        seismograph::recorder(Configuration::default());
+    }
+}
 
 #[track_caller]
 fn identity() -> TaskIdentity {
@@ -49,7 +69,7 @@ fn assert_task_event(event: &Event, identity: TaskIdentity, related_id: u64, val
 
 #[test]
 fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("async-lifecycle").build();
     let parent = identity();
@@ -79,8 +99,6 @@ fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
             )
         })
         .collect::<Vec<_>>();
-    seismograph::recorder(Configuration::default());
-
     assert_eq!(
         events.iter().map(|event| event.kind).collect::<Vec<_>>(),
         [
@@ -119,7 +137,7 @@ fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
 
 #[test]
 fn blocking_task_records_execution_and_terminal_outcome_on_the_current_thread() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording_with_backtraces();
     let runtime = Runtime::builder("blocking-lifecycle").build();
     let parent = identity();
@@ -145,8 +163,6 @@ fn blocking_task_records_execution_and_terminal_outcome_on_the_current_thread() 
                 .is_some_and(|payload| payload.subject_id == blocking_identity.id().get())
         })
         .collect::<Vec<_>>();
-    seismograph::recorder(Configuration::default());
-
     assert_eq!(
         events.iter().map(|event| event.kind).collect::<Vec<_>>(),
         [
@@ -186,7 +202,7 @@ fn blocking_task_records_execution_and_terminal_outcome_on_the_current_thread() 
 
 #[test]
 fn recording_policy_changes_preserve_partial_blocking_lifecycles() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("blocking-policy-changes").build();
     let take_event_kinds = |identity: TaskIdentity| {
@@ -255,7 +271,7 @@ fn recording_policy_changes_preserve_partial_blocking_lifecycles() {
 
 #[test]
 fn dropping_an_unfinished_spawned_task_records_one_cancellation() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("cancellation").build();
     let async_identity = identity();
@@ -272,8 +288,6 @@ fn dropping_an_unfinished_spawned_task_records_one_cancellation() {
         .iter()
         .filter(|event| matches!(event.kind, EventKind::TaskCanceled | EventKind::BlockingTaskCanceled))
         .collect::<Vec<_>>();
-    seismograph::recorder(Configuration::default());
-
     assert_eq!(cancellations.len(), 2);
     assert_task_event(cancellations[0], async_identity, 0, 0, 0);
     assert_task_event(cancellations[1], blocking_identity, 0, 0, 0);
@@ -294,7 +308,7 @@ fn dropping_an_unfinished_spawned_task_records_one_cancellation() {
 
 #[test]
 fn a_task_can_record_a_poll_without_a_spawn() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("late-recording").build();
     let identity = identity();
@@ -309,8 +323,6 @@ fn a_task_can_record_a_poll_without_a_spawn() {
         .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
         .collect::<Vec<_>>();
     let kinds = events.iter().map(|event| event.kind).collect::<Vec<_>>();
-    seismograph::recorder(Configuration::default());
-
     assert_eq!(
         kinds,
         [EventKind::TaskPollStarted, EventKind::TaskPollFinished, EventKind::TaskCompleted]
@@ -320,7 +332,7 @@ fn a_task_can_record_a_poll_without_a_spawn() {
 
 #[test]
 fn task_creation_returns_none_while_recording_is_off() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     seismograph::recorder(Configuration::default());
     let runtime = Runtime::builder("disabled-recording").build();
 
@@ -333,12 +345,11 @@ fn task_creation_returns_none_while_recording_is_off() {
     assert!(disabled.async_task(identity()).is_none());
     assert!(disabled.blocking_task(identity()).is_none());
     assert!(runtime_events(disabled.id()).is_empty());
-    seismograph::recorder(Configuration::default());
 }
 
 #[test]
 fn task_creation_keeps_identity_and_disabled_spawn_properties_stay_lazy() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("task-locations").build();
     let async_identity = identity();
@@ -400,14 +411,13 @@ fn task_creation_keeps_identity_and_disabled_spawn_properties_stay_lazy() {
                     .is_some_and(|payload| payload.subject_id == disabled_blocking_identity.id().get())
         })
         .unwrap();
-    seismograph::recorder(Configuration::default());
     assert_task_event(cancellation, async_identity, 0, 0, 0);
     assert_task_event(blocking_cancellation, disabled_blocking_identity, 0, 0, 0);
 }
 
 #[test]
 fn lifecycle_observations_accept_missing_and_repeated_boundaries() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("partial-observations").build();
     let identity = identity();
@@ -424,8 +434,6 @@ fn lifecycle_observations_accept_missing_and_repeated_boundaries() {
         .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
         .map(|event| event.kind)
         .collect::<Vec<_>>();
-    seismograph::recorder(Configuration::default());
-
     assert_eq!(
         kinds,
         [
@@ -440,7 +448,7 @@ fn lifecycle_observations_accept_missing_and_repeated_boundaries() {
 
 #[test]
 fn default_queue_and_ready_boundaries_preserve_zero_measurements() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("default-boundaries").build();
     let async_identity = identity();
@@ -457,7 +465,6 @@ fn default_queue_and_ready_boundaries_preserve_zero_measurements() {
     task.complete(TaskOutcome::Completed);
 
     let events = runtime_events(runtime.id());
-    seismograph::recorder(Configuration::default());
     let for_task = |identity: TaskIdentity| {
         events
             .iter()
@@ -494,7 +501,7 @@ fn default_queue_and_ready_boundaries_preserve_zero_measurements() {
 
 #[test]
 fn runtime_events_follow_the_recorder_backtrace_policy() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording_with_backtraces();
     let runtime = Runtime::builder("async-panic").build();
     let panicked_identity = identity();
@@ -523,7 +530,6 @@ fn runtime_events_follow_the_recorder_backtrace_policy() {
                     .is_some_and(|payload| payload.subject_id == completed_identity.id().get())
         })
         .unwrap();
-    seismograph::recorder(Configuration::default());
     assert_task_event(event, panicked_identity, 0, 0, 0);
     assert!(!event.call_stack.is_empty());
     assert!(completed.call_stack.is_empty());
@@ -531,7 +537,7 @@ fn runtime_events_follow_the_recorder_backtrace_policy() {
 
 #[test]
 fn runtime_thread_events_use_the_current_recorder_thread() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("thread-events").build();
 
@@ -549,8 +555,6 @@ fn runtime_thread_events_use_the_current_recorder_thread() {
             )
         })
         .collect::<Vec<_>>();
-    seismograph::recorder(Configuration::default());
-
     assert_eq!(
         events.iter().map(|event| event.kind).collect::<Vec<_>>(),
         [
@@ -570,7 +574,7 @@ fn runtime_thread_events_use_the_current_recorder_thread() {
 
 #[test]
 fn runtime_cycle_events_record_start_and_task_counts_on_finish() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("cycle-events").build();
     let disabled = Runtime::disabled("disabled-cycle-events");
@@ -585,8 +589,6 @@ fn runtime_cycle_events_record_start_and_task_counts_on_finish() {
         .filter(|event| matches!(event.kind, EventKind::WorkerCycleStarted | EventKind::WorkerCycleFinished))
         .collect::<Vec<_>>();
     let disabled_events = runtime_events(disabled.id());
-    seismograph::recorder(Configuration::default());
-
     assert!(disabled_events.is_empty());
     assert_eq!(
         events.iter().map(|event| event.kind).collect::<Vec<_>>(),
@@ -608,7 +610,7 @@ fn runtime_cycle_events_record_start_and_task_counts_on_finish() {
 
 #[test]
 fn runtime_stopping_and_stop_are_idempotent_and_record_exact_events() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("runtime-lifecycle").build();
 
@@ -632,8 +634,6 @@ fn runtime_stopping_and_stop_are_idempotent_and_record_exact_events() {
             )
         })
         .collect::<Vec<_>>();
-    seismograph::recorder(Configuration::default());
-
     assert_eq!(
         events.iter().map(|event| event.kind).collect::<Vec<_>>(),
         [EventKind::RuntimeCreated, EventKind::RuntimeStopping, EventKind::RuntimeStopped]
@@ -647,7 +647,7 @@ fn runtime_stopping_and_stop_are_idempotent_and_record_exact_events() {
 
 #[test]
 fn task_handles_skip_events_after_recording_turns_off() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("disabled-mid-task").build();
     let async_id = identity();
@@ -670,7 +670,7 @@ fn task_handles_skip_events_after_recording_turns_off() {
 
 #[test]
 fn disabled_transitions_do_not_retain_timestamps_after_recording_resumes() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("disabled-timestamp-guards").build();
     let blocking_id = identity();
@@ -694,8 +694,6 @@ fn disabled_transitions_do_not_retain_timestamps_after_recording_resumes() {
     async_task.complete(TaskOutcome::Completed);
 
     let events = runtime_events(runtime.id());
-    seismograph::recorder(Configuration::default());
-
     let blocking_completed = events
         .iter()
         .find(|event| {
@@ -716,7 +714,7 @@ fn disabled_transitions_do_not_retain_timestamps_after_recording_resumes() {
 
 #[test]
 fn unrecorded_poll_finish_clears_previous_poll_finish_timestamp() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let runtime = Runtime::builder("stale-poll-finish").build();
     let async_id = identity();
@@ -737,8 +735,6 @@ fn unrecorded_poll_finish_clears_previous_poll_finish_timestamp() {
     task.complete(TaskOutcome::Completed);
 
     let events = runtime_events(runtime.id());
-    seismograph::recorder(Configuration::default());
-
     let completed = events
         .iter()
         .find(|event| {
@@ -772,7 +768,7 @@ fn runtime_snapshot_constructors_configure_all_fields() {
 
 #[test]
 fn runtime_lifecycle_events_attach_caller_locations() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     enable_recording();
     let build_line = line!() + 1;
     let runtime = Runtime::builder("locations-on").build();
@@ -787,8 +783,6 @@ fn runtime_lifecycle_events_attach_caller_locations() {
     let stop_line = line!() + 1;
     runtime.stop();
     let events = runtime_events(runtime.id());
-    seismograph::recorder(Configuration::default());
-
     let line_for = |kind| {
         events
             .iter()
@@ -808,7 +802,6 @@ fn runtime_lifecycle_events_attach_caller_locations() {
     let dropped_id = dropped.id();
     drop(dropped);
     let dropped_events = runtime_events(dropped_id);
-    seismograph::recorder(Configuration::default());
     let stopped = dropped_events.iter().find(|event| event.kind == EventKind::RuntimeStopped).unwrap();
     assert_eq!(stopped.location, None);
 }
