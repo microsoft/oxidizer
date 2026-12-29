@@ -42,8 +42,10 @@ futures-core = { workspace = true }
 new_zealand = { workspace = true }
 testing = { path = "../testing" }
 
+# Exercises `DynReader`/`DynWriter`/`DynStream` with the public `bytesbuf_io::testing` fixtures,
+# keeping feature-independent dynamic-dispatch coverage in `dyn_io` without a feature gate.
 [[test]]
-name = "dyn_io"
+name = "dyn_io_fake"
 required-features = ["test-util"]
 
 [[test]]

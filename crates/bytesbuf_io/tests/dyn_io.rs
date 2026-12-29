@@ -4,8 +4,6 @@
 //! Integration tests for `dyn Read`, `dyn Write`, `dyn ReadWrite`, and zero-alloc
 //! steady-state `DynReader` / `DynWriter` / `DynStream`.
 
-#![cfg(feature = "test-util")]
-
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -22,7 +20,6 @@ use std::task::{Context, Poll, Waker};
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::dynamic::{DynRead, DynReadWrite, DynReader, DynStream, DynWrite, DynWriter};
 use bytesbuf_io::ext::ReadExt;
-use bytesbuf_io::testing::{FakeRead, FakeWrite, Null, Pending};
 use bytesbuf_io::{Error, Read, Write};
 
 // Wrapping `std::alloc::System` in a custom `#[global_allocator]` triggers a known
@@ -334,20 +331,36 @@ fn heterogeneous_zero_alloc_dyn_stream_and_custom_allocator_round_trip() {
     });
 }
 
-#[test]
-fn dyn_reader_and_dyn_writer_split_halves() {
-    futures::executor::block_on(async {
-        let mut reader = DynReader::new(FakeRead::new(BytesView::from_static(b"split-half-data")));
-        let mut writer = DynWriter::new(FakeWrite::new());
+/// Local pending-forever fixture avoiding any dependency on `test-util`.
+#[derive(Debug, Default)]
+struct PendingStream;
 
-        let data = reader.read_exactly(15).await.unwrap();
-        writer.write(data).await.unwrap();
+impl Read for PendingStream {
+    type Error = Infallible;
 
-        let mut null_stream = DynStream::new(Null::new());
-        null_stream.write(BytesView::from_static(b"discard")).await.unwrap();
-        let buf = null_stream.read().await.unwrap();
-        assert!(buf.is_empty());
-    });
+    async fn read(&mut self) -> Result<BytesBuf, Infallible> {
+        std::future::pending().await
+    }
+
+    async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, _: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Infallible> {
+        std::future::pending().await
+    }
+
+    async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        _: usize,
+        _: BytesBuf<A>,
+    ) -> Result<(usize, BytesBuf<A>), Infallible> {
+        std::future::pending().await
+    }
+}
+
+impl Write for PendingStream {
+    type Error = Infallible;
+
+    async fn write(&mut self, _: BytesView) -> Result<(), Infallible> {
+        std::future::pending().await
+    }
 }
 
 #[test]
@@ -355,7 +368,7 @@ fn dyn_stream_cancellation_and_reuse_after_drop() {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
 
-    let mut pending = DynStream::new(Pending::new());
+    let mut pending = DynStream::new(PendingStream);
     {
         let mut fut = pending.read();
         // SAFETY: `fut` is stack-pinned for this block and dropped before reuse.
@@ -1081,7 +1094,7 @@ fn dyn_write_forwards_tx_allocator_and_preferred_block_size() {
     }
 
     // Default `Write::tx_allocator` returns `Global`.
-    assert!(Null::new().tx_allocator().is_global());
+    assert!(EchoStream::default().tx_allocator().is_global());
 
     let hint = NonZeroUsize::new(16_384).unwrap();
     let alloc = BufferAllocator::with_preferred_block_size(Global, hint);
@@ -1212,10 +1225,10 @@ struct ExistingErrorStream;
 
 impl ExistingErrorStream {
     async fn make_error() -> Error {
-        Null::new()
+        EchoStream::default()
             .read_exactly(1)
             .await
-            .expect_err("Null always returns EOF error for non-zero exact read")
+            .expect_err("empty EchoStream always returns EOF error for non-zero exact read")
     }
 }
 
@@ -1493,7 +1506,7 @@ fn dyn_stream_and_pending_cancellation_cover_all_operations() {
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
 
-        let mut reader = DynReader::new(Pending::new());
+        let mut reader = DynReader::new(PendingStream);
         {
             let mut fut = pin!(reader.read_into(BytesBuf::with_capacity_in(8, alloc.clone())));
             assert!(fut.as_mut().poll(&mut cx).is_pending());
@@ -1505,7 +1518,7 @@ fn dyn_stream_and_pending_cancellation_cover_all_operations() {
             assert!(fut.as_mut().poll(&mut cx).is_pending());
         }
 
-        let mut writer = DynWriter::new(Pending::new());
+        let mut writer = DynWriter::new(PendingStream);
         {
             let mut fut = pin!(writer.write(BytesView::from_static(b"cancel")));
             assert!(fut.as_mut().poll(&mut cx).is_pending());
@@ -1606,14 +1619,6 @@ fn heap_slot_grows_reuses_and_regrows_for_larger_size_and_stricter_alignment() {
     assert_eq!(allocs, 0);
     #[cfg(miri)]
     let _ = allocs;
-}
-
-#[test]
-fn fake_read_trait_read_at_most_into_respects_exact_len() {
-    let mut reader = FakeRead::new(BytesView::from_static(b"abcdef"));
-    let (n, buf) = block_on_noop(Read::read_at_most_into(&mut reader, 3, BytesBuf::new())).unwrap();
-    assert_eq!(n, 3);
-    assert_eq!(buf.into_view(), b"abc");
 }
 
 #[test]

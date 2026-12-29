@@ -61,6 +61,15 @@ impl<A: Allocator + Clone + Send + Sync + 'static> Arena<A> {
 mod tests {
     use super::*;
 
+    /// Implementation-detail regression test verifying that `Arena::reserve` forwards the exact
+    /// `min_bytes` length to `alloc_uninit_slice_arc(min_bytes)` rather than under-allocating
+    /// (which would be unsound when `BytesBuf` writes all `min_bytes` bytes) or over-allocating
+    /// past the requested bump-chunk stride.
+    ///
+    /// Because 64 bytes is a multiple of the arena `Arc` header alignment while 65 bytes crosses
+    /// into the next aligned bump-chunk slot, comparing consecutive strides inside one chunk
+    /// detects both `min_bytes - 1` and `min_bytes + 1` regressions alongside the public capacity
+    /// and payload-isolation checks below.
     #[test]
     fn reserve_allocates_exact_requested_slice_length_in_bump_chunk() {
         let arena = Arena::builder().with_capacity(64 * 1024).build();
@@ -68,6 +77,12 @@ mod tests {
         let mut b64_b = arena.reserve(64);
         let mut b65_a = arena.reserve(65);
         let mut b65_b = arena.reserve(65);
+
+        assert_eq!(b64_a.remaining_capacity(), 64);
+        assert_eq!(b64_b.remaining_capacity(), 64);
+        assert_eq!(b65_a.remaining_capacity(), 65);
+        assert_eq!(b65_b.remaining_capacity(), 65);
+
         let p64_a = b64_a.first_unfilled_slice().as_ptr().addr();
         let p64_b = b64_b.first_unfilled_slice().as_ptr().addr();
         let p65_a = b65_a.first_unfilled_slice().as_ptr().addr();
@@ -78,5 +93,15 @@ mod tests {
             stride_65 > stride_64,
             "65-byte arena reserve stride ({stride_65}) must exceed 64-byte stride ({stride_64})"
         );
+
+        // Verify all four buffers own independent writable storage across their full capacity.
+        b64_a.put_byte_repeated(0x11, 64);
+        b64_b.put_byte_repeated(0x22, 64);
+        b65_a.put_byte_repeated(0x33, 65);
+        b65_b.put_byte_repeated(0x44, 65);
+        assert_eq!(b64_a.into_view(), [0x11; 64].as_slice());
+        assert_eq!(b64_b.into_view(), [0x22; 64].as_slice());
+        assert_eq!(b65_a.into_view(), [0x33; 65].as_slice());
+        assert_eq!(b65_b.into_view(), [0x44; 65].as_slice());
     }
 }
