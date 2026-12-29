@@ -204,6 +204,60 @@ fn check_wake_error(error: Option<i32>) {
     crate::backend::snmalloc::abort::require(matches!(error, Some(libc::ENOENT | libc::EDOM | libc::EINVAL)));
 }
 
+/// Runs the fatal-path fixture for a timed-out wait.
+#[cfg(test)]
+pub(crate) fn fatal_timed_out_wait() {
+    let word = AtomicU32::new(0);
+    // SAFETY: The live, aligned word matches the expected value, and the
+    // one-nanosecond timeout bounds this intentional failed wait.
+    let result = unsafe {
+        os_sync_wait_on_address_with_timeout(
+            word.as_ptr().cast(),
+            0,
+            std::mem::size_of::<u32>(),
+            0,
+            OS_CLOCK_MACH_ABSOLUTE_TIME,
+            1,
+        )
+    };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    assert_eq!(result, -1);
+    assert_eq!(error, Some(libc::ETIMEDOUT));
+    check_wait_result(result);
+}
+
+/// Runs the fatal-path fixture for an unexpected wait error.
+#[cfg(test)]
+pub(crate) fn fatal_unexpected_wait_error() {
+    check_wait_error(Some(libc::EINVAL));
+}
+
+/// Runs the fatal-path fixture for an unexpected wake error.
+#[cfg(test)]
+pub(crate) fn fatal_unexpected_wake_error() {
+    wake_one_with(std::ptr::without_provenance(RESERVE_MIN), |_, _, _| Err(Some(libc::EFAULT)));
+}
+
+/// Runs the fatal-path fixture for a wake error without an error number.
+#[cfg(test)]
+pub(crate) fn fatal_missing_wake_errno() {
+    wake_one_with(std::ptr::without_provenance(RESERVE_MIN), |_, _, _| Err(None));
+}
+
+/// Runs the fatal-path fixture for a null wake address.
+#[cfg(test)]
+pub(crate) fn fatal_null_wake_address() {
+    wake_one_with(std::ptr::null(), |_, _, _| panic!("null wake address must not reach the syscall"));
+}
+
+/// Runs the fatal-path fixture for a misaligned wake address.
+#[cfg(test)]
+pub(crate) fn fatal_misaligned_wake_address() {
+    wake_one_with(std::ptr::without_provenance(1), |_, _, _| {
+        panic!("misaligned wake address must not reach the syscall")
+    });
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -280,31 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn timed_out_test_wait_aborts_through_the_kernel_result_dispatch() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::hal::macos::tests::timed_out_test_wait_aborts_through_the_kernel_result_dispatch",
-            || {
-                let word = AtomicU32::new(0);
-                // SAFETY: The live, aligned word matches the expected value.
-                // A one-nanosecond timeout bounds this intentional failed wait.
-                let result = unsafe {
-                    os_sync_wait_on_address_with_timeout(
-                        word.as_ptr().cast(),
-                        0,
-                        std::mem::size_of::<u32>(),
-                        0,
-                        OS_CLOCK_MACH_ABSOLUTE_TIME,
-                        1,
-                    )
-                };
-                assert_eq!(result, -1);
-                assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ETIMEDOUT));
-                check_wait_result(result);
-            },
-        );
-    }
-
-    #[test]
     fn changed_words_do_not_block_and_departed_waiters_are_tolerated() {
         let word = AtomicU32::new(1);
         // SAFETY: The aligned word remains live and differs from the expected
@@ -369,53 +398,5 @@ mod tests {
             Err(Some(libc::EINVAL))
         }));
         assert_eq!(calls, 1);
-    }
-
-    #[test]
-    fn unexpected_wait_errors_abort_instead_of_retrying_forever() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::hal::macos::tests::unexpected_wait_errors_abort_instead_of_retrying_forever",
-            || {
-                check_wait_error(Some(libc::EINVAL));
-            },
-        );
-    }
-
-    #[test]
-    fn unexpected_wake_errors_abort_instead_of_losing_notifications() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::hal::macos::tests::unexpected_wake_errors_abort_instead_of_losing_notifications",
-            || wake_one_with(std::ptr::without_provenance(RESERVE_MIN), |_, _, _| Err(Some(libc::EFAULT))),
-        );
-    }
-
-    #[test]
-    fn missing_wake_errno_aborts_instead_of_losing_notifications() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::hal::macos::tests::missing_wake_errno_aborts_instead_of_losing_notifications",
-            || wake_one_with(std::ptr::without_provenance(RESERVE_MIN), |_, _, _| Err(None)),
-        );
-    }
-
-    #[test]
-    fn null_wake_addresses_abort_before_the_syscall() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::hal::macos::tests::null_wake_addresses_abort_before_the_syscall",
-            || {
-                wake_one_with(std::ptr::null(), |_, _, _| panic!("null wake address must not reach the syscall"));
-            },
-        );
-    }
-
-    #[test]
-    fn misaligned_wake_addresses_abort_before_the_syscall() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::hal::macos::tests::misaligned_wake_addresses_abort_before_the_syscall",
-            || {
-                wake_one_with(std::ptr::without_provenance(1), |_, _, _| {
-                    panic!("misaligned wake address must not reach the syscall")
-                });
-            },
-        );
     }
 }

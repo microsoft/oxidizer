@@ -58,8 +58,6 @@ impl<T: RedactedDisplay + ?Sized> RedactedToString for T {
 mod tests {
     use core::fmt::Write;
 
-    use insta::assert_snapshot;
-
     use crate::{DataClass, RedactedDisplay, RedactedToString, Redactor};
 
     /// A simple test redactor that passes through values with a tag.
@@ -87,18 +85,16 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn to_redacted_string_produces_correct_output() {
         let value = TestValue { text: "secret" };
         let result = value.to_redacted_string(&TagRedactor);
-        assert_snapshot!(result, @"[test/pii:secret]");
+        assert_eq!(result, "[test/pii:secret]");
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn to_redacted_string_is_nonempty_for_empty_input() {
         let value = TestValue { text: "" };
         let result = value.to_redacted_string(&TagRedactor);
-        assert_snapshot!(result, @"[test/pii:]");
+        assert_eq!(result, "[test/pii:]");
     }
 }

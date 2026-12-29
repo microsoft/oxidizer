@@ -65,6 +65,7 @@ seismograph = { path = "../seismograph", features = ["test-util"] }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 seismograph_rallocator = { path = "../seismograph_rallocator" }
 seismograph_runtime = { path = "../seismograph_runtime" }
+tempfile = { workspace = true }
 
 [[test]]
 name = "cli_monitor"

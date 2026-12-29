@@ -22,10 +22,20 @@ use std::cell::Cell;
 pub(crate) use aarch64::{pause, prefetch};
 #[cfg(target_os = "linux")]
 use linux as platform;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::{
+    fatal_unexpected_wait_error as fatal_linux_unexpected_wait_error, fatal_unexpected_wake_error as fatal_linux_unexpected_wake_error,
+};
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{Mutex, MutexGuard};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use macos::{
+    fatal_misaligned_wake_address as fatal_macos_misaligned_wake_address, fatal_missing_wake_errno as fatal_macos_missing_wake_errno,
+    fatal_null_wake_address as fatal_macos_null_wake_address, fatal_timed_out_wait as fatal_macos_timed_out_wait,
+    fatal_unexpected_wait_error as fatal_macos_unexpected_wait_error, fatal_unexpected_wake_error as fatal_macos_unexpected_wake_error,
+};
 pub(crate) use platform::{PAGE, RESERVE_MIN, release, wait, wake_one};
 #[cfg(target_os = "windows")]
 use win64 as platform;

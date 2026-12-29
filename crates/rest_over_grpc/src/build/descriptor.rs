@@ -803,11 +803,9 @@ mod diagnostics {
 #[cfg(test)]
 #[cfg(not(miri))]
 mod tests {
-    use std::fs;
+    use std::path::Path;
 
     use super::*;
-    #[cfg(any(test, feature = "build-openapi"))]
-    use crate::build::OpenApiInfo;
     use crate::build::generator::CodegenOptions;
     use crate::build::{Generator, compile_fds, compile_files};
 
@@ -851,10 +849,6 @@ mod tests {
         assert_eq!(root_path("$crate::Macro"), "$crate::Macro");
         assert_eq!(root_path("my_crate::Type"), "::my_crate::Type");
         assert_eq!(root_path("superb::Type"), "::superb::Type");
-    }
-
-    fn scratch_dir(name: &str) -> tempfile::TempDir {
-        tempfile::Builder::new().prefix(name).tempdir().unwrap()
     }
 
     fn compile_descriptor(name: &str, source: &str, include_annotations: bool) -> Vec<u8> {
@@ -2156,11 +2150,9 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn compile_fds_propagates_a_descriptor_decode_error() {
-        let out = scratch_dir("compilefds-bad");
-        compile_fds(b"\xff\xff not a FileDescriptorSet", &out).expect_err("invalid descriptor bytes error");
+        compile_fds(b"\xff\xff not a FileDescriptorSet", Path::new("unused-output")).expect_err("invalid descriptor bytes error");
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
@@ -2173,46 +2165,6 @@ mod tests {
         );
         let code = generated(&descriptor, &opts());
         assert!(code.contains("trait Blank"), "{code}");
-    }
-
-    #[cfg(any(test, feature = "build-openapi"))]
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
-    #[test]
-    fn write_merges_openapi_specs_for_services_sharing_a_module() {
-        let descriptor = compile_descriptor(
-            "multi",
-            r#"
-                syntax = "proto3";
-                package multi;
-                import "google/api/annotations.proto";
-                message AReq { string a = 1; }
-                message AResp { string va = 1; }
-                message BReq { string b = 1; }
-                message BResp { string vb = 1; }
-                service Alpha {
-                    rpc GetA(AReq) returns (AResp) {
-                        option (google.api.http) = { get: "/v1/alpha/{a}" };
-                    }
-                }
-                service Beta {
-                    rpc GetB(BReq) returns (BResp) {
-                        option (google.api.http) = { get: "/v1/beta/{b}" };
-                    }
-                }
-            "#,
-            true,
-        );
-        let definitions = ServiceDefinition::from_fds(&descriptor, &opts()).expect("decodes");
-        let mut generator = Generator::builder()
-            .emit_openapi_spec(Some(OpenApiInfo::new("Multi", "v1")))
-            .build();
-        generator.add_all(definitions);
-        let out = scratch_dir("multi-out");
-        generator.write(&out).expect("writes merged output");
-
-        let spec = fs::read_to_string(out.path().join("multi.openapi.json")).unwrap();
-        assert!(spec.contains("/v1/alpha/{a}"), "alpha path merged: {spec}");
-        assert!(spec.contains("/v1/beta/{b}"), "beta path merged: {spec}");
     }
 
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.

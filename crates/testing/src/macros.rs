@@ -13,6 +13,26 @@ macro_rules! assert_panic {
     };
 }
 
+/// Checks a base `Display` message and recognized continuations.
+///
+/// The continuation may contain a backtrace, a cause, or an enrichment entry.
+/// The macro panics for any other continuation. Use `assert_eq!` when the full
+/// rendered output is contractual.
+#[macro_export]
+macro_rules! assert_error_message {
+    ($error:expr, $expected:expr) => {{ $crate::assert_error_message_impl(&$error.to_string(), $expected) }};
+}
+
+#[doc(hidden)]
+#[track_caller]
+pub fn assert_error_message_impl(error_string: &str, expected: &str) {
+    let matches = error_string == expected
+        || error_string.strip_prefix(expected).is_some_and(|remainder| {
+            remainder.starts_with("\n\nBacktrace:\n") || remainder.starts_with("\ncaused by: ") || remainder.starts_with("\n> ")
+        });
+    assert!(matches, "left : {expected}\nright: {error_string}");
+}
+
 /// Installs the `#[ctor::ctor]` process-initialization function that initializes
 /// `tracing` for a test binary.
 ///

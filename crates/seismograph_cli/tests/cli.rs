@@ -25,3 +25,17 @@ fn command_list_matches_enabled_features() {
     assert_eq!(listed("monitor"), cfg!(feature = "monitor"));
     assert_eq!(listed("view"), cfg!(feature = "monitor"));
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "subprocess and filesystem behavior are exercised by native tests")]
+fn hotspot_exits_with_code_two_when_snapshot_is_missing() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("missing snapshot.seismograph");
+
+    let output = seismograph().arg("hotspot").arg(&path).output().unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains(&format!("snapshot file '{}'", path.display())), "{stderr}");
+}

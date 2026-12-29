@@ -23,7 +23,6 @@ all-features = true
 [dependencies]
 
 [dev-dependencies]
-insta = { workspace = true }
 ohno = { workspace = true }
 static_assertions = { workspace = true }
 testing = { path = "../testing" }

@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub(crate) use discovery::{current_directory, registry_directories};
+pub(crate) use discovery::{
+    current_directory, current_directory_in_root as current_directory_in, registry_directories, registry_directories_in,
+};
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use security::create_directory;
 pub(crate) use security::{create_descriptor, current_owner, directory_entries, open_directory, read_descriptor};
@@ -1075,7 +1077,8 @@ mod tests {
             assert_eq!(length, 3);
             // SAFETY: The caller supplies exactly three writable bytes to this synchronous fake.
             unsafe { bytes.copy_from_nonoverlapping(b"\x12\x34\x56".as_ptr(), 3) };
-            // SAFETY: The synchronous fake retains the caller's live writable OVERLAPPED storage.
+            // SAFETY: perform supplies writable stack-local OVERLAPPED storage for
+            // this synchronous call, and the fake does not retain the pointer.
             unsafe { (*overlapped).InternalHigh = 3 };
             1
         }

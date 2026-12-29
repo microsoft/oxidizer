@@ -31,7 +31,6 @@ serde = ["dep:serde_core"]
 serde_core = { workspace = true, optional = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
-insta = { workspace = true }
 serde_core = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 

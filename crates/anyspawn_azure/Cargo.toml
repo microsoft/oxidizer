@@ -59,6 +59,11 @@ tick = { path = "../tick", features = ["tokio", "test-util"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [[test]]
+name = "executor_process"
+harness = false
+required-features = ["azure-identity"]
+
+[[test]]
 name = "runtime"
 required-features = ["azure-identity"]
 

@@ -60,12 +60,25 @@ impl Listener {
         }
     }
 
+    /// Reports native Unix nonblocking state while preserving mock test boundaries.
+    #[cfg(all(test, unix))]
+    pub(super) fn is_nonblocking(&self) -> io::Result<bool> {
+        match self {
+            Self::System(inner) => inner.is_nonblocking(),
+            #[cfg(test)]
+            Self::Injected(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "mock listeners do not expose native nonblocking state",
+            )),
+        }
+    }
+
     pub(super) fn accept(&self) -> io::Result<Connection> {
         match self {
             Self::System(inner) => inner.accept().map(Connection::System),
             #[cfg(test)]
             Self::Injected(inner) => {
-                native_checkpoint(crate::io::IoOperation::Accept)?;
+                inner.checkpoint(crate::io::IoOperation::Accept)?;
                 inner.accept().map(Connection::Injected)
             }
         }
@@ -87,9 +100,22 @@ impl Connection {
             Self::System(inner) => inner.try_clone().map(Self::System),
             #[cfg(test)]
             Self::Injected(inner) => {
-                native_checkpoint(crate::io::IoOperation::Duplicate)?;
+                inner.checkpoint(crate::io::IoOperation::Duplicate)?;
                 inner.try_clone().map(Self::Injected)
             }
+        }
+    }
+
+    /// Reports native Unix nonblocking state while preserving mock test boundaries.
+    #[cfg(all(test, unix))]
+    pub(super) fn is_nonblocking(&self) -> io::Result<bool> {
+        match self {
+            Self::System(inner) => inner.is_nonblocking(),
+            #[cfg(test)]
+            Self::Injected(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "mock connections do not expose native nonblocking state",
+            )),
         }
     }
 
@@ -168,9 +194,11 @@ impl Write for Connection {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-pub(super) fn use_mocked_io() -> bool {
+pub(super) fn use_monitor_mock() -> bool {
     #[cfg(test)]
     {
+        // False routes through this native wrapper, which can still use an
+        // injected in-memory backend inside unit tests.
         TEST_NATIVE_RUNTIME.with_borrow(Option::is_none)
     }
     #[cfg(not(test))]
@@ -182,14 +210,6 @@ pub(super) fn use_mocked_io() -> bool {
 #[cfg(test)]
 thread_local! {
     static TEST_NATIVE_RUNTIME: std::cell::RefCell<Option<crate::io::mock::Runtime>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn native_checkpoint(operation: crate::io::IoOperation) -> io::Result<()> {
-    let runtime = TEST_NATIVE_RUNTIME
-        .with_borrow(Clone::clone)
-        .expect("an injected native owner is used within its owning backend scope");
-    runtime.checkpoint(operation)
 }
 
 #[cfg(test)]

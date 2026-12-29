@@ -5,6 +5,7 @@ files = ["crates/**"]
 exclude-files = [
     # Shared test fixtures are not production behavior.
     "crates/fetch_winhttp_impl/src/testing/**",
+    "crates/seismograph_protocol/src/testing.rs",
     "crates/fakeable_test/**",
     "crates/arty_testing/**",
     "crates/bytesbuf_testing/**",

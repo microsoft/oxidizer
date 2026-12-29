@@ -21,9 +21,25 @@ use seismograph_protocol::transport::Connection;
 use seismograph_protocol::{read_response, write_request};
 
 #[test]
-fn ordinary_native_startup_initializes_and_discovers_its_own_registry() {
-    let io = seismograph_protocol::io::MonitorIo::new_native();
-    let monitor = Monitor::builder().io(io.clone()).name("zero-setup-native").start().unwrap();
+fn native_startup_publishes_a_discoverable_monitor_in_a_supplied_root() {
+    #[cfg(unix)]
+    let temporary = {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let permissions = std::fs::Permissions::from_mode(0o700);
+        // /tmp leaves enough pathname headroom for Unix sockets. Reapplying the
+        // mode normalizes mode bits filtered by the process umask.
+        let directory = tempfile::Builder::new()
+            .permissions(permissions.clone())
+            .tempdir_in("/tmp")
+            .unwrap();
+        std::fs::set_permissions(directory.path(), permissions).unwrap();
+        directory
+    };
+    #[cfg(windows)]
+    let temporary = tempfile::tempdir().unwrap();
+    let io = seismograph_protocol::io::MonitorIo::new_native_in(temporary.path().to_owned());
+    let monitor = Monitor::builder().io(io.clone()).name("scoped-native").start().unwrap();
     let descriptor = monitor.descriptor().clone();
     let mut own_directory = None;
     for directory in seismograph_protocol::discovery::directories(&io).unwrap() {
@@ -54,26 +70,13 @@ fn ordinary_native_startup_initializes_and_discovers_its_own_registry() {
     assert!(matches!(read_response(&mut connection).unwrap(), (1, Response::Hello { .. })));
     drop(directory);
     let path = descriptor.endpoint.path().to_owned();
-    #[cfg(unix)]
-    let temporary_parent = path
-        .parent()
-        .filter(|parent| {
-            parent
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("seismograph-"))
-        })
-        .map(std::path::Path::to_owned);
     drop(monitor);
     assert!(!descriptor_path.exists());
     #[cfg(unix)]
-    {
-        assert!(!path.exists());
-        if let Some(temporary) = temporary_parent {
-            assert!(!temporary.exists());
-        }
-    }
+    assert!(!path.exists());
     #[cfg(windows)]
     assert!(!path.as_os_str().is_empty());
+    drop(temporary);
 }
 
 #[test]

@@ -65,6 +65,12 @@ impl Listener {
         self.runtime.state().listeners.get(&self.path).unwrap().nonblocking
     }
 
+    #[cfg(test)]
+    /// Runs a checkpoint through this listener's retained mock runtime.
+    pub(crate) fn checkpoint(&self, operation: IoOperation) -> io::Result<()> {
+        self.runtime.checkpoint(operation)
+    }
+
     pub(crate) fn accept(&self) -> io::Result<Connection> {
         let mut state = self.runtime.state();
         loop {
@@ -177,6 +183,12 @@ impl Connection {
             .upgrade()
             .map(|shared| Runtime { shared })
             .ok_or_else(|| io::ErrorKind::ConnectionAborted.into())
+    }
+
+    #[cfg(test)]
+    /// Runs a checkpoint through this connection's retained mock runtime.
+    pub(crate) fn checkpoint(&self, operation: IoOperation) -> io::Result<()> {
+        self.runtime()?.checkpoint(operation)
     }
 
     pub(crate) fn try_clone(&self) -> io::Result<Self> {
