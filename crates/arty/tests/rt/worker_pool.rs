@@ -978,7 +978,7 @@ fn assert_ending_in_a_blocking_function_releases_the_pool_on_a_new_thread(end: f
         reported.send((thread::current().id(), panicked)).unwrap();
     }));
     let (blocking_thread, panicked) = report.recv().unwrap();
-    let pool_thread = pool_dropped.recv_timeout(TEST_TIMEOUT).unwrap();
+    let pool_thread = testing::recv_with_watchdog(&pool_dropped).unwrap();
     drop(scheduler);
 
     assert!(panicked);

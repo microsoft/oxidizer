@@ -120,12 +120,12 @@ fn assert_blocking_pool_limit(max_threads: usize) {
     // interval of the pool. The extra 20 ms covers the resolution of its coarse clock. The pool
     // times growth with the system clock, which a test cannot control, so this waits in real time.
     let mut tasks = vec![spawn()];
-    assert_eq!(started.recv_timeout(TEST_TIMEOUT).unwrap(), "arty-blocking-0");
+    assert_eq!(testing::recv_with_watchdog(&started).unwrap(), "arty-blocking-0");
     tasks.extend([spawn(), spawn()]);
     thread::sleep(std::time::Duration::from_millis(120));
     tasks.push(spawn());
     if max_threads > 1 {
-        assert_eq!(started.recv_timeout(TEST_TIMEOUT).unwrap(), "arty-blocking-1");
+        assert_eq!(testing::recv_with_watchdog(&started).unwrap(), "arty-blocking-1");
     }
 
     gate.release();

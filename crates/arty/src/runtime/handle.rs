@@ -102,6 +102,7 @@ impl Runtime {
         // #[gamma::skip(cond.always_false, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         current_worker {
             crate::runtime::worker::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the off-thread teardown, a runtime that its own thread stops never drops its pool, so the regression test hangs.")]
             self.release_pool_elsewhere();
             self.shutdown_on_drop = false;
             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
@@ -133,6 +134,7 @@ impl Runtime {
     /// For example, a `ThreadPool` joins its async worker threads, which
     /// include the calling thread when an async worker drops the runtime.
     #[cold]
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Without the off-thread teardown, a runtime that its own thread ends never drops its pool, so the regression tests hang.")]
     fn release_pool_elsewhere(&self) {
         // If no thread starts, the runtime leaks instead of a drop that can wait for this thread.
         let core = std::mem::ManuallyDrop::new(performables::arc::Arc::clone(self.scheduler.dispatcher.core()));
@@ -159,6 +161,7 @@ impl Drop for Runtime {
         if on_runtime_thread {
             crate::runtime::worker::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
             // Start off-thread teardown after shutdown is published so queued tasks see shutdown, not cancellation.
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the off-thread teardown, a runtime that its own thread drops never drops its pool, so the regression test hangs.")]
             self.release_pool_elsewhere();
             // #[gamma::skip(cond.always_false, tag = "oom", reason = "The November 4 afternoon campaign exceeded its memory limit when this guard no longer prevented another panic during worker unwinding.")]
             if std::thread::panicking() {

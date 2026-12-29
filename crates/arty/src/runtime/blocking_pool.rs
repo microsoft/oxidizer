@@ -143,7 +143,8 @@ impl Scaling {
             .unwrap_or(u64::MAX)
             .saturating_add(1);
         if since == 0 {
-            self.queued_since_ms.store(now, Ordering::Relaxed);
+            // A submitter that read zero long ago must not replace an interval that another one started.
+            _ = self.queued_since_ms.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
             return false;
         }
         now.saturating_sub(since) >= GROWTH_INTERVAL_MS
