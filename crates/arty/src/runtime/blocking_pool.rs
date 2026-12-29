@@ -20,7 +20,9 @@ use crate::runtime::thread_pool::spawn_thread;
 /// How long, in milliseconds, tasks must stay queued before the pool adds a blocking thread.
 const GROWTH_INTERVAL_MS: u64 = 100;
 
-/// A `vicinal` pool that starts without blocking threads and adds them on demand, up to a limit.
+/// A `vicinal` pool that starts with one blocking thread and adds more on demand, up to a limit.
+///
+/// The runtime creates the pool for its first blocking task.
 #[derive(Debug)]
 pub(crate) struct BlockingPool {
     scheduler: vicinal::Scheduler,
@@ -30,6 +32,9 @@ pub(crate) struct BlockingPool {
 }
 
 impl BlockingPool {
+    /// Creates the pool and starts its first blocking thread.
+    ///
+    /// If the thread cannot start, this panics before the pool admits a task.
     pub(crate) fn new(
         name: RuntimeName,
         stack_size: usize,
@@ -47,7 +52,7 @@ impl BlockingPool {
             .expect("binding one worker group without workers cannot fail");
         let mut uptime = Stopwatch::new_coarse(clock);
         uptime.start();
-        Self {
+        let pool = Self {
             scheduler: pool.scheduler(),
             _pool: pool,
             scaling: Scaling {
@@ -62,21 +67,19 @@ impl BlockingPool {
                 queued_since_ms: AtomicU64::default(),
                 threads: AssertUnwindSafe(Mutex::default()),
             },
-        }
+        };
+        // #[gamma::skip(stmt.delete_call, literal.int_decrement, tag = "timeout", reason = "Without the first blocking thread, no blocking task runs, so tests waiting on blocking tasks hang.")]
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "A new pool has no thread, so grow starts exactly one thread for any limit above zero.")]
+        pool.scaling.grow(1);
+        pool
     }
 
-    /// Queues `f`, then adds a blocking thread if the pool has none or tasks stayed queued too long.
+    /// Queues `f`, then adds a blocking thread if tasks stayed queued too long.
     pub(crate) fn execute(&self, f: impl FnOnce() + Send + 'static) {
         self.scheduler.spawn_and_forget(f);
         // After admission, this thread reads queue state that it has just written.
         let scaling = &self.scaling;
-        let spawned = scaling.spawned.load(Ordering::Relaxed);
-        // #[gamma::skip(cond.always_false, cond.negate, relational.eq_to_ne, literal.int_increment, tag = "timeout", reason = "Skipping first-worker startup leaves zero blocking workers running, so tests waiting on blocking tasks hang.")]
-        if spawned == 0 {
-            // #[gamma::skip(stmt.delete_call, literal.int_decrement, tag = "timeout", reason = "Skipping first-worker startup leaves zero blocking workers running, so tests waiting on blocking tasks hang.")]
-            // #[gamma::skip(literal.int_increment, reason = "Only a concurrent race between two first submissions reaches grow(1) with one thread already started, which a test cannot order without timing.")]
-            scaling.grow(1);
-        } else if spawned < scaling.max_threads && scaling.backlog_lasted() {
+        if scaling.spawned.load(Ordering::Relaxed) < scaling.max_threads && scaling.backlog_lasted() {
             scaling.grow(scaling.max_threads);
         }
     }
@@ -208,7 +211,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pool_starts_without_threads_and_grows_after_a_lasting_backlog() {
+    fn a_pool_starts_one_thread_and_grows_after_a_lasting_backlog() {
         let control = ClockControl::new();
         let hardware = SystemHardware::fake(HardwareBuilder::from_counts(NonZeroUsize::new(3).unwrap(), NonZeroUsize::MIN));
         let pool = BlockingPool::new(
@@ -225,9 +228,9 @@ mod tests {
                 scaling.queued_since_ms.load(Ordering::Relaxed),
             )
         };
-        assert_eq!(state(), (0, 0));
+        assert_eq!(state(), (1, 0));
 
-        // The first task starts the first thread and blocks it until the test ends.
+        // The first task blocks the first thread until the test ends.
         let (started_tx, started) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         pool.execute(move || {
