@@ -2,31 +2,29 @@
 // Licensed under the MIT License.
 
 use std::pin::Pin;
-use std::task::{self, Poll};
+use std::task::{self, Poll, ready};
 
 use arty_executor::ShutdownCause;
 use events_once::PooledReceiver;
 use thread_aware::{Thread, ThreadAware};
 
 use super::JoinError;
-use super::channel::Located;
+use super::channel::{Delivery, Located};
 use crate::runtime::Shutdown;
-use crate::runtime::worker::asynchronous::LocalWorker as AsyncLocalWorker;
-use crate::runtime::worker::blocking::{LocalWorker as BlockingLocalWorker, PoolIdentity};
+use crate::runtime::worker::LocalWorker;
 
 #[cfg(test)]
 mod cancellation_tests {
     use arty_executor::TaskCompletion;
 
     use super::*;
-    use crate::task::handle::JoinHandlePool;
+    use crate::task::handle::join_channel;
 
     #[test]
     fn cancelled_sender_publishes_an_error_instead_of_only_closing_the_channel() {
-        let pool = JoinHandlePool::new(Shutdown::default());
-        let (mut handle, sender) = pool.handle::<()>();
+        let (mut handle, sender) = join_channel::<()>(&Shutdown::default());
         sender.cancelled(ShutdownCause::default());
-        let State::Pending { rx, .. } = &mut handle.state else {
+        let State::Pending(rx) = &mut handle.state else {
             panic!("a new join handle must retain its raw receiver");
         };
         let mut context = task::Context::from_waker(task::Waker::noop());
@@ -34,24 +32,19 @@ mod cancellation_tests {
     }
 
     #[test]
-    fn a_channel_that_closes_without_a_result_reports_the_runtime_state() {
+    fn a_channel_that_closes_without_a_result_reports_cancellation() {
         let events = events_once::EventLake::new();
         let relocating_events = events_once::EventLake::new();
-        for stopped in [false, true] {
-            let shutdown = Shutdown::default();
-            let (tx, rx) = events.rent();
-            let handle = JoinHandle::<()>::new(rx, shutdown.clone());
-            let (relocating_tx, relocating_rx) = relocating_events.rent();
-            let relocating = JoinHandle::<()>::relocating(relocating_rx, shutdown.clone());
-            if stopped {
-                shutdown.begin(ShutdownCause::default());
-            }
+        let (tx, rx) = events.rent();
+        let handle = JoinHandle::<()>::new(rx);
+        let (relocating_tx, relocating_rx) = relocating_events.rent();
+        let relocating = JoinHandle::<()>::relocating(relocating_rx);
 
-            drop((tx, relocating_tx));
+        drop((tx, relocating_tx));
 
-            for error in [handle.join().unwrap_err(), relocating.join().unwrap_err()] {
-                assert_eq!((error.is_shutdown(), error.is_cancelled()), (stopped, !stopped));
-            }
+        for error in [handle.join().unwrap_err(), relocating.join().unwrap_err()] {
+            assert!(error.is_cancelled());
+            assert!(!error.is_shutdown());
         }
     }
 }
@@ -65,8 +58,7 @@ mod cancellation_tests {
 ///
 /// # Panics
 ///
-/// Panics if polled after completion, or if a blocking task polls another task from the same
-/// blocking pool when the runtime uses [`ThreadPool`](crate::runtime::ThreadPool) directly.
+/// Panics if polled after completion.
 ///
 /// # Examples
 ///
@@ -87,24 +79,19 @@ where
 {
     #[debug(ignore)]
     state: State<R>,
-    blocking_pool: Option<PoolIdentity>,
 }
 
 enum State<R>
 where
     R: Send + 'static,
 {
-    Pending {
-        rx: PooledReceiver<Result<R, JoinError>>,
-        shutdown: Shutdown,
-    },
+    Pending(PooledReceiver<Delivery<R>>),
     /// The result carries the worker that produced it, and relocates from there.
     ///
     /// The function pointer keeps the [`ThreadAware`] bound on registration
     /// instead of every `JoinHandle`.
     PendingRelocating {
-        rx: PooledReceiver<Result<Located<R>, JoinError>>,
-        shutdown: Shutdown,
+        rx: PooledReceiver<Delivery<Located<R>>>,
         relocate: fn(&mut R, Option<&Thread>, &Thread),
     },
     Error(Option<ImmediateError>),
@@ -129,32 +116,23 @@ impl<R> JoinHandle<R>
 where
     R: Send + 'static,
 {
-    pub(super) fn new(rx: PooledReceiver<Result<R, JoinError>>, shutdown: Shutdown) -> Self {
-        Self {
-            state: State::Pending { rx, shutdown },
-            blocking_pool: None,
-        }
+    pub(super) fn new(rx: PooledReceiver<Delivery<R>>) -> Self {
+        Self { state: State::Pending(rx) }
     }
 
     /// Creates a handle that relocates a successful result from the worker that produced it.
-    pub(super) fn relocating(rx: PooledReceiver<Result<Located<R>, JoinError>>, shutdown: Shutdown) -> Self
+    pub(super) fn relocating(rx: PooledReceiver<Delivery<Located<R>>>) -> Self
     where
         R: ThreadAware,
     {
         Self {
-            state: State::PendingRelocating {
-                rx,
-                shutdown,
-                relocate: R::relocate,
-            },
-            blocking_pool: None,
+            state: State::PendingRelocating { rx, relocate: R::relocate },
         }
     }
 
     pub(crate) fn shutdown(cause: ShutdownCause) -> Self {
         Self {
             state: State::Error(Some(ImmediateError::Shutdown(cause))),
-            blocking_pool: None,
         }
     }
 
@@ -165,37 +143,13 @@ where
     pub(crate) fn invalid_destination() -> Self {
         Self {
             state: State::Error(Some(ImmediateError::InvalidDestination)),
-            blocking_pool: None,
         }
-    }
-
-    pub(crate) fn blocking_pool(mut self, pool: PoolIdentity) -> Self {
-        self.blocking_pool = Some(pool);
-        self
     }
 
     #[cfg(test)]
     pub(crate) fn join(self) -> Result<R, JoinError> {
         futures::executor::block_on(self)
     }
-}
-
-/// The error of a channel that closed without a result.
-///
-/// A sender that drops without a result publishes its own error. The channel
-/// closes without a value only if that publication fails.
-fn disconnected(shutdown: &Shutdown) -> JoinError {
-    match shutdown.state() {
-        crate::runtime::ShutdownState::Started => JoinError::shutdown(shutdown.error()),
-        crate::runtime::ShutdownState::Running => JoinError::cancelled(),
-    }
-}
-
-fn assert_not_current_blocking_pool(blocking_pool: Option<&PoolIdentity>) {
-    assert!(
-        !blocking_pool.is_some_and(BlockingLocalWorker::is_current_pool),
-        "blocking JoinHandle cannot be polled while the current blocking pool waits for it"
-    );
 }
 
 impl<R> Future for JoinHandle<R>
@@ -206,33 +160,28 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        // #[gamma::skip(call_result.default, reason = "The assertion returns unit; default_after still executes the assertion.")]
-        assert_not_current_blocking_pool(this.blocking_pool.as_ref());
 
         let result = match &mut this.state {
-            State::Pending { rx, shutdown } => Pin::new(rx)
-                .poll(cx)
-                .map(|result| result.unwrap_or_else(|_| Err(disconnected(shutdown)))),
-            State::PendingRelocating { rx, shutdown, relocate } => Pin::new(rx).poll(cx).map(|result| {
-                result
-                    .unwrap_or_else(|_| Err(disconnected(shutdown)))
-                    .map(|Located { mut value, source }| {
-                        if let Some(destination) = AsyncLocalWorker::current_thread() {
-                            relocate(&mut value, Some(&source), &destination);
-                        }
-                        value
-                    })
-            }),
-            State::Error(error) => Poll::Ready(Err(error
+            State::Pending(rx) => ready!(Pin::new(rx).poll(cx))
+                .unwrap_or_else(|_| Err(JoinError::cancelled()))
+                .map(|(value, _shutdown)| value),
+            State::PendingRelocating { rx, relocate } => {
+                let delivery = ready!(Pin::new(rx).poll(cx)).unwrap_or_else(|_| Err(JoinError::cancelled()));
+                delivery.map(|(Located { mut value, source }, _shutdown)| {
+                    if let Some(destination) = LocalWorker::current_thread() {
+                        relocate(&mut value, Some(&source), &destination);
+                    }
+                    value
+                })
+            }
+            State::Error(error) => Err(error
                 .take()
                 .expect("an immediate join error is returned exactly once")
-                .into_join_error())),
+                .into_join_error()),
             State::Completed => unreachable!("JoinHandle polled after completion"),
         };
 
-        if result.is_ready() {
-            this.state = State::Completed;
-        }
-        result
+        this.state = State::Completed;
+        Poll::Ready(result)
     }
 }

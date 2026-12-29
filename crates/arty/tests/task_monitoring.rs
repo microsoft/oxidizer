@@ -372,7 +372,7 @@ fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
             .iter()
             .filter(|event| event.kind == EventKind::WorkerStarted)
             .count(),
-        2
+        1
     );
     seismograph::recorder::clear_buffers().unwrap();
 
@@ -442,7 +442,7 @@ fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
 
     assert_eq!(
         capture.events.iter().filter(|event| event.kind == EventKind::WorkerStopped).count(),
-        2
+        1
     );
 }
 
@@ -469,7 +469,7 @@ fn blocking_tasks_record_queue_execution_timing_and_terminal_outcomes() {
             .iter()
             .filter(|event| event.kind == EventKind::WorkerStarted)
             .count(),
-        2
+        1
     );
     seismograph::recorder::clear_buffers().unwrap();
 
@@ -480,7 +480,8 @@ fn blocking_tasks_record_queue_execution_timing_and_terminal_outcomes() {
         release_rx.recv_timeout(TEST_TIMEOUT).unwrap();
     });
     started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
-    let completed = scheduler.spawn_blocking(|| 42);
+    let sized_capture = [1_u8; 17];
+    let completed = scheduler.spawn_blocking(move || i32::from(sized_capture[0]) + 41);
     let panicked = scheduler.spawn_blocking(|| panic!("recorded blocking panic"));
     release_tx.send(()).unwrap();
     blocker.join().unwrap();
@@ -512,12 +513,14 @@ fn blocking_tasks_record_queue_execution_timing_and_terminal_outcomes() {
     for events in tasks.values() {
         assert_queue_and_execution_timing(events, true);
         let started = events.iter().find(|event| event.kind == EventKind::BlockingTaskStarted);
-        let terminal = events.iter().find(|event| {
+        let mut terminals = events.iter().filter(|event| {
             matches!(
                 event.kind,
                 EventKind::BlockingTaskCompleted | EventKind::BlockingTaskPanicked | EventKind::BlockingTaskCanceled
             )
         });
+        let terminal = terminals.next();
+        assert!(terminals.next().is_none(), "a blocking task records one terminal event");
         match terminal.map(|event| event.kind) {
             Some(EventKind::BlockingTaskCompleted) => completed_tasks += 1,
             Some(EventKind::BlockingTaskPanicked) => panicked_tasks += 1,
@@ -542,13 +545,20 @@ fn blocking_tasks_record_queue_execution_timing_and_terminal_outcomes() {
             .count(),
         5
     );
+    assert!(
+        capture
+            .events
+            .iter()
+            .any(|event| event.kind == EventKind::BlockingTaskSpawned && event.runtime().unwrap().value_0 == 17),
+        "the spawn event records the closure size"
+    );
     assert_eq!(
         capture.events.iter().filter(|event| event.kind == EventKind::WorkerStopped).count(),
-        2
+        1
     );
 }
 
-/// Returns the worker that started each blocking function, and the number of functions that completed and panicked.
+/// Returns the thread that started each blocking function, and the number of functions that completed and panicked.
 fn blocking_runs(capture: &RuntimeCapture) -> (HashSet<seismograph::recorder::thread::ThreadId>, (usize, usize)) {
     let mut workers = HashSet::new();
     let (mut completed, mut panicked) = (0, 0);
@@ -567,7 +577,7 @@ fn blocking_runs(capture: &RuntimeCapture) -> (HashSet<seismograph::recorder::th
     miri,
     ignore = "Miri cannot access native snapshot symbols; native and cargo careful cover task symbolization"
 )]
-fn a_thread_of_an_application_pool_registers_once_and_records_each_function() {
+fn an_application_pool_records_nested_and_panicking_blocking_functions() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
     let name = "arty-application-pool-monitoring";
@@ -598,20 +608,7 @@ fn a_thread_of_an_application_pool_registers_once_and_records_each_function() {
     let capture = capture_runtime(name);
     let (workers, outcomes) = blocking_runs(&capture);
     assert_eq!(outcomes, (2, 1));
-    assert_eq!(workers.len(), 1, "the thread registers one worker for the pool");
-    let worker = workers.into_iter().next();
-    let transitions = |kind| {
-        capture
-            .events
-            .iter()
-            .filter(|event| event.kind == kind && Some(event.thread_id) == worker)
-            .count()
-    };
-    // The worker runs from the start of the outer function to its end, also while the nested function runs.
-    assert_eq!(
-        (transitions(EventKind::WorkerUnparked), transitions(EventKind::WorkerParked)),
-        (2, 2)
-    );
+    assert_eq!(workers.len(), 1, "all functions run on the same submitting thread");
 
     runtime.stop().unwrap();
 }
@@ -642,12 +639,6 @@ fn a_function_that_an_application_pool_forwards_records_the_thread_pool_thread_t
     let capture = capture_runtime(name);
     let (workers, outcomes) = blocking_runs(&capture);
     assert_eq!((workers.len(), outcomes), (1, (1, 0)));
-    assert!(
-        capture
-            .events
-            .iter()
-            .any(|event| event.kind == EventKind::WorkerUnparked && workers.contains(&event.thread_id))
-    );
     assert_ne!(thread, std::thread::current().id());
 
     runtime.stop().unwrap();

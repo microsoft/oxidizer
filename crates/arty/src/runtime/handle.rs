@@ -5,7 +5,6 @@ use crate::runtime::RuntimeControl;
 use crate::runtime::builder::RuntimeBuilder;
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::error::Error;
-use crate::runtime::thread::Registry;
 use crate::task::RuntimeScheduler;
 
 /// Owns an Arty runtime, its thread pool, and its shutdown.
@@ -34,7 +33,6 @@ use crate::task::RuntimeScheduler;
 pub struct Runtime {
     scheduler: RuntimeScheduler,
     control: RuntimeControl,
-    registry: Registry,
     shutdown_on_drop: bool,
 }
 
@@ -70,14 +68,9 @@ impl Runtime {
         &self.control
     }
 
-    /// Borrows the thread registry, which the runtime passes to `Pool::start`.
-    pub(crate) const fn registry(&self) -> &Registry {
-        &self.registry
-    }
-
     /// Returns the runtime's monitoring handle for collection tests.
     ///
-    /// Returns `None` when monitoring is disabled. Capture from a separate
+    /// Returns a disabled runtime handle when monitoring is disabled. Capture from a separate
     /// thread, not from an Arty worker that must answer the collection request.
     /// This does not change the process-wide recorder.
     #[cfg(test)]
@@ -108,7 +101,8 @@ impl Runtime {
         if
         // #[gamma::skip(cond.always_false, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         current_worker {
-            crate::runtime::worker::asynchronous::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
+            crate::runtime::worker::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
+            self.release_pool_elsewhere();
             self.shutdown_on_drop = false;
             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
             panic_shutdown_from_worker("Runtime::stop");
@@ -118,18 +112,8 @@ impl Runtime {
     }
 
     fn wait(&mut self) -> Result<(), Error> {
-        let core = performables::arc::Arc::clone(self.scheduler.dispatcher.core());
-        // Threads that drive a worker stop it on their own thread. A worker that
-        // no thread drives stops when its thread drives it again or drops it.
-        // #[gamma::skip(stmt.delete_call, reason = "Without the wait, stop can return before a thread leaves run or attach; no test can observe that order without timing.")]
-        core.wait_until_idle();
-        // Dropping the pool releases its threads. A `ThreadPool` joins its async
-        // worker threads here.
-        // #[gamma::skip(stmt.delete_call, reason = "For an application pool, shutdown_blocking releases the same pool next. A ThreadPool joins worker threads that already left run, and no test can observe that join without timing.")]
-        core.pool().release();
-        core.shutdown_blocking();
-        self.scheduler.dispatcher.release_retained_hooks();
-        self.scheduler.dispatcher.finish_monitoring();
+        let core = self.scheduler.dispatcher.core();
+        core.finish_teardown();
         if let Some(error) = self.scheduler.dispatcher.shutdown().error().or_else(|| core.failure()) {
             return Err(Error::shutdown_failure(error));
         }
@@ -139,52 +123,42 @@ impl Runtime {
     pub(crate) fn with_dispatcher(dispatcher: DispatcherClient) -> Self {
         Self {
             control: RuntimeControl::new(dispatcher.clone()),
-            registry: Registry::new(dispatcher.clone()),
             scheduler: RuntimeScheduler::new(dispatcher),
             shutdown_on_drop: true,
         }
     }
 
-    /// Drops the thread pool on a new thread, because the pool can wait for the calling thread.
+    /// Completes teardown on a new thread, because the pool can wait for the calling thread.
     ///
     /// For example, a `ThreadPool` joins its async worker threads, which
     /// include the calling thread when an async worker drops the runtime.
     #[cold]
     fn release_pool_elsewhere(&self) {
-        let core = performables::arc::Arc::clone(self.scheduler.dispatcher.core());
-        // If no thread starts, the pool leaks instead of a drop that can wait forever.
-        let pool = std::mem::ManuallyDrop::new(std::sync::Arc::clone(core.pool()));
+        // If no thread starts, the runtime leaks instead of a drop that can wait for this thread.
+        let core = std::mem::ManuallyDrop::new(performables::arc::Arc::clone(self.scheduler.dispatcher.core()));
         // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "December 1 campaign: this mutation exceeded the test timeout")]
-        _ = std::thread::Builder::new().spawn(move || {
-            let pool = std::mem::ManuallyDrop::into_inner(pool);
-            // The pool drops only after every worker stopped and every call into the pool returned.
-            // #[gamma::skip(stmt.delete_call, reason = "Without the wait, the pool can drop before a worker stops; no test can observe that order without timing.")]
-            core.wait_until_idle();
-            pool.release();
-        });
+        _ = std::thread::Builder::new().spawn(move || std::mem::ManuallyDrop::into_inner(core).finish_teardown());
     }
 }
 
 /// Returns whether the calling thread is an Arty async worker or runs a blocking function.
-fn on_runtime_thread() -> bool {
+pub(crate) fn on_runtime_thread() -> bool {
     // #[gamma::skip(logical.or_remove_right, tag = "timeout", reason = "Without the blocking check, a runtime that a blocking function drops waits for that function, so the regression test hangs.")]
-    crate::runtime::worker::WorkerMarker::is_current() || crate::runtime::thread::BlockingTask::is_running_here()
+    crate::runtime::worker::LocalWorker::is_attached() || crate::runtime::thread::BlockingTask::is_running_here()
 }
 
 impl Drop for Runtime {
     fn drop(&mut self) {
         let on_runtime_thread = on_runtime_thread();
-        // #[gamma::skip(cond.always_true, reason = "Off a runtime thread, both this thread and the new thread release the pool, and a race decides which drops it.")]
-        if on_runtime_thread {
-            self.release_pool_elsewhere();
-        }
         if !self.shutdown_on_drop {
             return;
         }
 
         let cause = self.scheduler.dispatcher.stop(arty_executor::ShutdownCause::default());
         if on_runtime_thread {
-            crate::runtime::worker::asynchronous::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
+            crate::runtime::worker::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
+            // Start off-thread teardown after shutdown is published so queued tasks see shutdown, not cancellation.
+            self.release_pool_elsewhere();
             // #[gamma::skip(cond.always_false, tag = "oom", reason = "The November 4 afternoon campaign exceeded its memory limit when this guard no longer prevented another panic during worker unwinding.")]
             if std::thread::panicking() {
                 return;
@@ -210,19 +184,9 @@ mod tests {
     fn worker_stop_disarms_drop_shutdown_before_reporting_the_programming_error() {
         let shutdown = crate::runtime::shutdown::Shutdown::default();
         let endpoint = worker_endpoint(
-            crate::runtime::worker::asynchronous::command_channel().0,
+            crate::runtime::worker::command_channel().0,
             Waker::noop().clone(),
             ThreadBuilder::default().build(std::thread::current().id()),
-            Worker::new(
-                Pool::new(
-                    crate::runtime::config::RuntimeName::default(),
-                    None,
-                    None,
-                    crate::runtime::monitoring::LateWorkers::closed(),
-                ),
-                shutdown.clone(),
-                seismograph_runtime::Runtime::disabled(""),
-            ),
         );
         let dispatcher = DispatcherClient::new(DispatcherCore::new(nonempty::NonEmpty::new(endpoint), shutdown, Vec::new(), None));
         let mut runtime = Runtime::with_dispatcher(dispatcher);
@@ -246,8 +210,7 @@ mod tests {
     use crate::runtime::ThreadPool;
     use crate::runtime::dispatch::DispatcherCore;
     use crate::runtime::testing::{JobQueue, worker_endpoint};
-    use crate::runtime::thread::{self, RemoteRequest, RemoteTask};
-    use crate::runtime::worker::blocking::{Pool, Worker};
+    use crate::runtime::thread::{self, Registry, RemoteRequest, RemoteTask};
     use crate::task::JoinError;
 
     #[test]

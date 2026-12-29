@@ -55,6 +55,8 @@ rt = [
     "dep:seismograph_runtime",
     "dep:smallvec",
     "dep:thread_aware",
+    "dep:vicinal",
+    "tick/coarse-time",
 ]
 test-util = ["tick/test-util", "many_cpus?/test-util"]
 
@@ -82,6 +84,7 @@ smallvec = { workspace = true, optional = true }
 thread_aware = { workspace = true, features = ["std", "derive"], optional = true }
 thread_aware_core = { workspace = true, features = ["std"] }
 tick = { workspace = true }
+vicinal = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gungraun = { workspace = true, features = ["default"] }
@@ -116,8 +119,9 @@ static_assertions = { workspace = true }
 tempfile.workspace = true
 testing = { path = "../testing" }
 thread_aware = { path = "../thread_aware", features = ["std", "derive", "test-utils"] }
-tick = { path = "../tick", features = ["test-util"] }
+tick = { path = "../tick", features = ["test-util", "coarse-time"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync"] }
+vicinal = { workspace = true }
 
 [[test]]
 name = "rt"
@@ -154,10 +158,6 @@ required-features = ["rt", "test-util"]
 
 [[test]]
 name = "block_on_spawn"
-required-features = ["rt"]
-
-[[test]]
-name = "blocking_wait_cycles"
 required-features = ["rt"]
 
 [[test]]

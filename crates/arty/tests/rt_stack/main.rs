@@ -12,9 +12,9 @@ define_support!();
 /// A stack size for pool threads, and the size of a stack frame that needs it.
 ///
 /// The frame does not fit on the default stack of a Rust thread, also not when
-/// mutation testing raises that default to 16 MiB with `RUST_MIN_STACK`.
+/// mutation testing raises that default to 32 MiB with `RUST_MIN_STACK`.
 const LARGE_STACK: usize = 64 * 1024 * 1024;
-const LARGE_FRAME: usize = 24 * 1024 * 1024;
+const LARGE_FRAME: usize = 40 * 1024 * 1024;
 
 #[expect(
     clippy::large_stack_arrays,

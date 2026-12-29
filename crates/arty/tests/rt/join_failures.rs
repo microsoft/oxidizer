@@ -8,7 +8,6 @@
 
 use std::error::Error as _;
 use std::future::{pending, poll_fn, ready};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -58,23 +57,34 @@ fn failure_kinds_are_distinct_and_thread_safe() {
     assert!(!format!("{shutdown:?}").is_empty());
 }
 #[test]
-fn blocking_callback_cannot_wait_for_blocking_work() {
+fn cancelled_blocking_closure_with_panicking_drop_does_not_unwind() {
+    struct PanickingDrop;
+
+    impl Drop for PanickingDrop {
+        fn drop(&mut self) {
+            panic!("blocking closure drop panicked");
+        }
+    }
+
+    let (tasks_tx, tasks_rx) = mpsc::channel::<arty::runtime::thread::BlockingTask>();
     let runtime = Runtime::builder()
-        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(2))
+        .thread_pool(crate::support::WithBlocking {
+            workers: ThreadPool::new().async_workers(1),
+            execute: move |task| tasks_tx.send(task).unwrap(),
+        })
         .build()
         .unwrap();
-    let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
-    let nested_scheduler = scheduler.clone();
-    let outer = scheduler.spawn_blocking(move || {
-        let mut inner = Vec::with_capacity(6);
-        for _ in 0..6 {
-            inner.push(nested_scheduler.spawn_blocking(|| 7));
-        }
-        let first = inner.into_iter().next().unwrap();
-        catch_unwind(AssertUnwindSafe(|| first.join())).is_err()
-    });
+    let guard = PanickingDrop;
+    let queued = runtime.scheduler().spawn_blocking(move || drop(guard));
+    let task = tasks_rx.try_recv().unwrap();
+    runtime.control().shutdown();
+    // The test thread runs the cancelled task, so an uncaught drop panic would fail the test.
+    task.run();
+    assert!(queued.join().unwrap_err().is_shutdown());
 
-    assert!(outer.join().unwrap());
+    let guard = PanickingDrop;
+    let rejected = runtime.scheduler().spawn_blocking(move || drop(guard));
+    assert!(rejected.join().unwrap_err().is_shutdown());
     runtime.stop().unwrap();
 }
 

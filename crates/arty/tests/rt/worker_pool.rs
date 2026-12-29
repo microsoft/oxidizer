@@ -797,7 +797,6 @@ fn a_job_names_the_worker_of_the_scheduler_that_submitted_it() {
 
 #[test]
 fn block_on_is_rejected_inside_a_job_of_a_third_party_pool() {
-    // Monitoring gives each job a pool context. Without it, the job runs without one.
     let runtime = Arc::new(
         Runtime::builder()
             .monitor(MonitorPolicy::disabled())
@@ -956,8 +955,10 @@ impl Drop for ReportsItsDrop {
     }
 }
 
-#[test]
-fn a_runtime_that_its_own_blocking_function_drops_releases_its_pool_on_a_new_thread() {
+/// Ends a runtime inside one of its own blocking functions, which panics and releases the pool on
+/// a thread that is neither the caller, the async worker, nor the blocking thread.
+#[cfg(test)]
+fn assert_ending_in_a_blocking_function_releases_the_pool_on_a_new_thread(end: fn(Runtime)) {
     let (dropped, pool_dropped) = mpsc::channel();
     let runtime = Runtime::builder()
         .thread_pool(ReportsItsDrop {
@@ -972,17 +973,26 @@ fn a_runtime_that_its_own_blocking_function_drops_releases_its_pool_on_a_new_thr
         .unwrap();
     let (reported, report) = mpsc::channel();
 
-    // Dropping the runtime inside one of its blocking functions panics.
     drop(scheduler.spawn_blocking(move || {
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(runtime))).is_err();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| end(runtime))).is_err();
         reported.send((thread::current().id(), panicked)).unwrap();
     }));
     let (blocking_thread, panicked) = report.recv().unwrap();
+    let pool_thread = pool_dropped.recv_timeout(TEST_TIMEOUT).unwrap();
     drop(scheduler);
-    let pool_thread = pool_dropped.recv().unwrap();
 
     assert!(panicked);
     assert!(![thread::current().id(), worker_thread, blocking_thread].contains(&pool_thread));
+}
+
+#[test]
+fn a_runtime_that_its_own_blocking_function_drops_releases_its_pool_on_a_new_thread() {
+    assert_ending_in_a_blocking_function_releases_the_pool_on_a_new_thread(drop);
+}
+
+#[test]
+fn a_runtime_that_its_own_blocking_function_stops_releases_its_pool_on_a_new_thread() {
+    assert_ending_in_a_blocking_function_releases_the_pool_on_a_new_thread(|runtime| _ = runtime.stop());
 }
 
 #[test]
@@ -1180,7 +1190,7 @@ fn a_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
 
 #[test]
 fn a_monitored_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
-    // With monitoring, the job carries the context of the forwarding pool to the `ThreadPool`.
+    // Monitoring is on but task recording is off, so the forwarded task carries no Seismograph record.
     let runtime = Runtime::builder()
         .monitor(MonitorPolicy::enabled())
         .thread_pool(ForwardWhenDropped {

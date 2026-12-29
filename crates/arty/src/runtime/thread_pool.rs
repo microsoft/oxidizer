@@ -5,27 +5,36 @@ use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering, fence};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::task::Waker;
 
 use many_cpus::{ProcessorSet, SystemHardware};
-use performables::sync::channel;
+use performables::sync::mutex::Mutex;
+use performables::sync::{channel, once};
+use tick::SimpleClock;
 
+use crate::runtime::blocking_pool::BlockingPool;
 use crate::runtime::config::RuntimeName;
 use crate::runtime::error::Error;
-use crate::runtime::monitoring::LateWorkers;
 use crate::runtime::thread::{self, BlockingTask, Registry, RemoteRequest, RemoteTask};
-use crate::runtime::worker::blocking::Pool;
 
-/// The default stack size of an async worker thread. A larger `RUST_MIN_STACK` value overrides it.
+/// The default stack size of a pool thread. A larger `RUST_MIN_STACK` value overrides it.
 // Match Rust's Tier-1 thread-stack baseline instead of platform-native defaults.
 const DEFAULT_STACK_SIZE: NonZeroUsize = NonZeroUsize::new(2 * 1024 * 1024).expect("the default stack size is nonzero");
 
 /// The default thread pool for an Arty runtime.
 ///
 /// Used when creating a [`Runtime`](crate::runtime::Runtime) without configuring a custom pool.
-/// Each async worker runs on its own pinned OS thread, and blocking functions run on an on-demand
-/// blocking thread pool.
+/// Each async worker runs on its own pinned OS thread. Blocking functions run on an internal pool
+/// that starts with zero blocking threads. The first blocking function starts a thread. When the
+/// pool queues a function and other functions stayed queued for 100 ms, it adds a thread, up to
+/// [`max_blocking_threads`](Self::max_blocking_threads) (by default, the number of available
+/// processors). A blocking function must not wait for another blocking function of the same
+/// runtime, because the wait can block forever.
+///
+/// Arty provides only minimal configuration for this blocking pool. If you need more control over
+/// blocking schedules, use a dedicated crate such as `vicinal` directly or in a custom
+/// [`Pool`](crate::runtime::thread::Pool).
 ///
 /// # Examples
 ///
@@ -40,13 +49,13 @@ pub struct ThreadPool {
     async_workers: AsyncWorkers,
     max_blocking_threads: Option<NonZeroUsize>,
     stack_size: Option<NonZeroUsize>,
+    runtime_name: once::OnceLock<RuntimeName>,
     // `start` only appends threads that started, and `drop` joins them. A panic
     // between these steps leaves a list of real threads, so the pool stays usable.
-    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
-    // The pool for jobs that another pool forwards to this one, created on the
-    // first job. A panicking initializer leaves the cell empty, and the pool
-    // catches the panics of its jobs, so a panic cannot leave it half changed.
-    forwarded: AssertUnwindSafe<OnceLock<Pool>>,
+    threads: AssertUnwindSafe<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    // Created on the first blocking task. A performables cell records every read, which Callgrind
+    // showed adds about 15 instructions to each blocking submission, so this is a std cell.
+    blocking: OnceLock<BlockingPool>,
     placement: Placement,
 }
 
@@ -58,8 +67,9 @@ impl ThreadPool {
             async_workers: AsyncWorkers::Count(1),
             max_blocking_threads: None,
             stack_size: None,
-            threads: Mutex::new(Vec::new()),
-            forwarded: AssertUnwindSafe(OnceLock::new()),
+            runtime_name: once::OnceLock::new(),
+            threads: AssertUnwindSafe(Mutex::const_new(Vec::new())),
+            blocking: OnceLock::new(),
             placement: Placement::new(),
         }
     }
@@ -83,7 +93,8 @@ impl ThreadPool {
         self
     }
 
-    /// Sets the maximum number of blocking threads.
+    /// Limits the number of blocking threads. The default limit is the number of available
+    /// processors.
     ///
     /// # Panics
     ///
@@ -95,7 +106,7 @@ impl ThreadPool {
         self
     }
 
-    /// Sets the stack size of pool threads in bytes.
+    /// Sets the stack size of pool threads in bytes. The default is 2 MiB.
     ///
     /// A larger `RUST_MIN_STACK` environment variable overrides this value.
     ///
@@ -109,26 +120,20 @@ impl ThreadPool {
         self
     }
 
-    #[cfg(test)]
-    pub(crate) const fn async_worker_count(&self) -> AsyncWorkers {
-        self.async_workers
+    pub(crate) fn blocking_pool(&self) -> &BlockingPool {
+        self.blocking.get_or_init(|| {
+            BlockingPool::new(
+                self.runtime_name.get().cloned().unwrap_or_default(),
+                self.thread_stack_size(|key| std::env::var(key).ok()),
+                self.max_blocking_threads,
+                SystemHardware::current().clone(),
+                &SimpleClock::new_system(),
+            )
+        })
     }
 
-    pub(crate) const fn blocking_config(&self) -> BlockingConfig {
-        BlockingConfig {
-            stack_size: self.stack_size,
-            max_threads: self.max_blocking_threads,
-        }
-    }
-
-    fn forwarded_pool(&self) -> &Pool {
-        // Forwarded jobs run with the monitoring of the forwarding pool, so these threads need no registration.
-        self.forwarded
-            .get_or_init(|| self.blocking_config().pool(RuntimeName::default(), LateWorkers::closed()))
-    }
-
-    /// Returns the stack size of async worker threads. `environment` reads `RUST_MIN_STACK`.
-    fn async_stack_size(&self, environment: impl FnOnce(&str) -> Option<String>) -> usize {
+    /// Returns the stack size of pool threads. `environment` reads `RUST_MIN_STACK`.
+    fn thread_stack_size(&self, environment: impl FnOnce(&str) -> Option<String>) -> usize {
         select_stack_size(self.stack_size.unwrap_or(DEFAULT_STACK_SIZE), environment)
     }
 }
@@ -144,8 +149,9 @@ impl thread::Pool for ThreadPool {
         // A zero-worker pool must still claim its one-time start and create zero
         // placement slots, but it has no reason to inspect the host topology.
         let placements = self.async_workers.system_placements();
-        let stack_size = self.async_stack_size(|name| std::env::var(name).ok());
+        let stack_size = self.thread_stack_size(|name| std::env::var(name).ok());
         let name = registry.runtime_name();
+        _ = self.runtime_name.set(name.clone());
         let slots = self.placement.create(placements.len())?;
         // Workers attach one after another, so that their order in the runtime
         // matches the index in their thread names.
@@ -169,7 +175,10 @@ impl thread::Pool for ThreadPool {
                     Err(error) => _ = ready_tx.send(Err(error)),
                 }
             })?;
-            self.threads.lock().unwrap_or_else(PoisonError::into_inner).push(thread);
+            self.threads
+                .lock_result()
+                .unwrap_or_else(performables::Error::into_inner)
+                .push(thread);
             // A closed channel without a message means that the thread panicked before it attached.
             ready_rx.recv().unwrap_or_else(|_| Err(Error::worker_panicked()))?;
         }
@@ -185,7 +194,7 @@ impl thread::Pool for ThreadPool {
     }
 
     fn execute_blocking(&self, task: BlockingTask) {
-        self.forwarded_pool().execute_job(task);
+        self.blocking_pool().execute(move || task.run());
     }
 }
 
@@ -194,22 +203,26 @@ impl Drop for ThreadPool {
         // The runtime drops its thread pool after every worker stopped, on a thread that is
         // not one of the pool's workers. A drop on a worker must not join its own thread.
         let current = std::thread::current().id();
-        let threads = self.threads.get_mut().unwrap_or_else(PoisonError::into_inner).drain(..);
-        for thread in threads.filter(|thread| thread.thread().id() != current) {
+        for thread in self.threads.get_mut().drain(..).filter(|thread| thread.thread().id() != current) {
             if let Err(panic) = thread.join() {
                 // The runtime already recorded the failure as its shutdown cause.
                 arty_executor::discard_task_panic_payload(panic);
             }
         }
-        // The forwarded blocking pool drops with its field after this, which joins its threads.
+        // The blocking pool drops with its field after this, which stops and joins its blocking threads.
     }
 }
+
+/// Padded to keep the placement counter, which every remote submission updates, on its own cache line.
+#[repr(align(128))]
+#[derive(Debug)]
+struct PaddedCounter(AtomicUsize);
 
 /// Gives the tasks that the runtime places to the async workers of a [`ThreadPool`] in turn.
 #[derive(Debug)]
 struct Placement {
     slots: OnceLock<Arc<[Slot]>>,
-    next: AtomicUsize,
+    next: PaddedCounter,
 }
 
 /// The queue and the waker of one async worker of a [`ThreadPool`].
@@ -229,7 +242,7 @@ impl Placement {
     const fn new() -> Self {
         Self {
             slots: OnceLock::new(),
-            next: AtomicUsize::new(0),
+            next: PaddedCounter(AtomicUsize::new(0)),
         }
     }
 
@@ -256,7 +269,7 @@ impl Placement {
         let Some(slots) = self.slots.get() else { return };
         let Some(count) = NonZeroUsize::new(slots.len()) else { return };
         // This counter only chooses a worker; it does not publish any worker state.
-        let index = self.next.fetch_add(1, Ordering::Relaxed) % count;
+        let index = self.next.0.fetch_add(1, Ordering::Relaxed) % count;
         let slot = &slots[index];
         // The pool keeps the receiver, so the channel never closes.
         _ = slot.sender.send(task);
@@ -369,24 +382,11 @@ impl AsyncWorkers {
     }
 }
 
-/// The blocking settings of a [`ThreadPool`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BlockingConfig {
-    stack_size: Option<NonZeroUsize>,
-    max_threads: Option<NonZeroUsize>,
-}
-
-impl BlockingConfig {
-    /// Creates the pool and starts its first thread, which registers in monitoring through `monitoring`.
-    pub(crate) fn pool(self, name: RuntimeName, monitoring: LateWorkers) -> Pool {
-        let stack_size = self.stack_size.map(|size| select_stack_size(size, |name| std::env::var(name).ok()));
-        let pool = Pool::new(name, stack_size, self.max_threads, monitoring);
-        pool.start();
-        pool
-    }
-}
-
-fn spawn_thread(name: &str, stack_size: usize, task: impl FnOnce() + Send + 'static) -> std::io::Result<std::thread::JoinHandle<()>> {
+pub(crate) fn spawn_thread(
+    name: &str,
+    stack_size: usize,
+    task: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     // #[gamma::skip(expr.decrement, expr.increment, reason = "Thread creation rounds a stack size up to whole pages, so one byte more or less changes nothing.")]
     std::thread::Builder::new().name(name.to_owned()).stack_size(stack_size).spawn(task)
 }
@@ -498,17 +498,13 @@ mod tests {
 
     #[test]
     fn settings_select_the_worker_count_and_the_blocking_configuration() {
-        assert_eq!(ThreadPool::new().async_worker_count(), AsyncWorkers::Count(1));
-        assert_eq!(ThreadPool::default().async_worker_count(), AsyncWorkers::Count(1));
-        assert_eq!(ThreadPool::per_processor().async_worker_count(), AsyncWorkers::PerProcessor);
-        assert_eq!(ThreadPool::new().async_workers(3).async_worker_count(), AsyncWorkers::Count(3));
-        assert_eq!(
-            ThreadPool::new().max_blocking_threads(3).stack_size(4096).blocking_config(),
-            BlockingConfig {
-                stack_size: NonZeroUsize::new(4096),
-                max_threads: NonZeroUsize::new(3),
-            }
-        );
+        assert_eq!(ThreadPool::new().async_workers, AsyncWorkers::Count(1));
+        assert_eq!(ThreadPool::default().async_workers, AsyncWorkers::Count(1));
+        assert_eq!(ThreadPool::per_processor().async_workers, AsyncWorkers::PerProcessor);
+        assert_eq!(ThreadPool::new().async_workers(3).async_workers, AsyncWorkers::Count(3));
+        let configured = ThreadPool::new().max_blocking_threads(3).stack_size(4096);
+        assert_eq!(configured.max_blocking_threads, NonZeroUsize::new(3));
+        assert_eq!(configured.stack_size, NonZeroUsize::new(4096));
     }
 
     #[test]
@@ -525,8 +521,8 @@ mod tests {
 
     #[test]
     fn async_workers_use_two_mebibytes_unless_configured() {
-        assert_eq!(ThreadPool::new().async_stack_size(|_| None), 2_097_152);
-        assert_eq!(ThreadPool::new().stack_size(4096).async_stack_size(|_| None), 4096);
+        assert_eq!(ThreadPool::new().thread_stack_size(|_| None), 2_097_152);
+        assert_eq!(ThreadPool::new().stack_size(4096).thread_stack_size(|_| None), 4096);
     }
 
     #[test]

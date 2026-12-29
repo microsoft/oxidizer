@@ -100,7 +100,7 @@ impl RuntimeScheduler {
         F: Future<Output = R> + 'a,
         R: Send + 'static,
     {
-        if crate::runtime::worker::WorkerMarker::is_current() || crate::runtime::thread::BlockingTask::is_running_here() {
+        if crate::runtime::on_runtime_thread() {
             return Err(Error::block_on_from_worker());
         }
         // Validate the ambient executor before any caller-borrowing work is submitted.
@@ -159,7 +159,9 @@ impl RuntimeScheduler {
     /// Runs a blocking function on the runtime's blocking pool.
     ///
     /// A panic in `body` returns through the [`JoinHandle`] without invoking
-    /// [`TaskPanic`](crate::runtime::hook::TaskPanic) or stopping the runtime.
+    /// [`TaskPanic`](crate::runtime::hook::TaskPanic) or stopping the runtime. On a
+    /// [`ThreadPool`](crate::runtime::ThreadPool), `body` must not wait for another blocking function
+    /// of the same runtime, because the wait can block forever.
     ///
     /// # Examples
     ///
@@ -175,8 +177,7 @@ impl RuntimeScheduler {
         B: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        let identity = TaskIdentity::from_location(Location::caller());
-        self.dispatcher.runtime_blocking_worker().spawn_blocking(body, identity)
+        self.dispatcher.core().spawn_blocking(body, Location::caller(), None)
     }
 }
 

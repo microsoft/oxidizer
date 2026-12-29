@@ -22,11 +22,18 @@ thread_local! {
     static BLOCKING_THREAD_EXIT: RefCell<Option<BlockingThreadExit>> = const { RefCell::new(None) };
 }
 
-struct BlockingThreadExit(mpsc::Sender<()>);
+struct BlockingThreadExit {
+    block_on_runtime: Arc<Runtime>,
+    exited: mpsc::Sender<bool>,
+}
 
 impl Drop for BlockingThreadExit {
     fn drop(&mut self) {
-        self.0.send(()).unwrap();
+        if !cfg!(miri) {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        let block_on_rejected = self.block_on_runtime.scheduler().block_on(async |_| ()).is_err();
+        self.exited.send(block_on_rejected).unwrap();
     }
 }
 
@@ -98,21 +105,26 @@ fn a_remote_task_wake_is_retained_before_the_runtime_worker_parks() {
 
 #[test]
 fn stop_waits_for_blocking_worker_thread_teardown() {
-    let runtime = runtime();
+    let source = runtime();
+    let block_on_runtime = Arc::new(runtime());
     let (exited, received) = mpsc::channel();
 
-    runtime
+    source
         .scheduler()
-        .spawn_blocking(move || {
-            BLOCKING_THREAD_EXIT.with(|exit| {
-                assert!(exit.replace(Some(BlockingThreadExit(exited))).is_none());
-            });
+        .spawn_blocking({
+            let block_on_runtime = Arc::clone(&block_on_runtime);
+            move || {
+                BLOCKING_THREAD_EXIT.with(|exit| {
+                    assert!(exit.replace(Some(BlockingThreadExit { block_on_runtime, exited })).is_none());
+                });
+            }
         })
         .join()
         .unwrap();
 
-    runtime.stop().unwrap();
-    received.try_recv().unwrap();
+    source.stop().unwrap();
+    assert!(received.try_recv().unwrap());
+    Arc::try_unwrap(block_on_runtime).unwrap().stop().unwrap();
 }
 
 #[test]

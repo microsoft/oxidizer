@@ -95,8 +95,6 @@ impl Drop for ReleaseBlockingGate {
 
 /// Exercises automatic pool growth and its configured thread limit with a blocked workload.
 fn assert_blocking_pool_limit(max_threads: usize) {
-    const QUEUED_TASK_COUNT: usize = 6;
-
     let runtime = Runtime::builder()
         .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(max_threads))
         .build()
@@ -107,44 +105,33 @@ fn assert_blocking_pool_limit(max_threads: usize) {
     });
     let _release_gate = ReleaseBlockingGate(Arc::clone(&gate));
     let scheduler = runtime.scheduler();
-    let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
-    let blocker = scheduler.spawn_blocking({
-        let gate = Arc::clone(&gate);
-        move || {
-            let worker = thread::current().id();
-            blocker_started_tx.send(worker).unwrap();
-            gate.wait();
-            worker
-        }
-    });
-    let blocker_worker = blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
-
-    let (queued_started_tx, queued_started_rx) = mpsc::channel();
-    // Keep enough callbacks blocked to exceed the pool's per-thread growth threshold.
-    let queued: [_; QUEUED_TASK_COUNT] = std::array::from_fn(|_| {
-        let gate = Arc::clone(&gate);
-        let queued_started_tx = queued_started_tx.clone();
+    let (started_tx, started) = mpsc::channel();
+    let spawn = || {
+        let (gate, started_tx) = (Arc::clone(&gate), started_tx.clone());
         scheduler.spawn_blocking(move || {
-            let worker = thread::current().id();
-            queued_started_tx.send(worker).unwrap();
+            let name = thread::current().name().unwrap().to_owned();
+            started_tx.send(name.clone()).unwrap();
             gate.wait();
-            worker
+            name
         })
-    });
-    drop(queued_started_tx);
+    };
 
+    // Occupy the first thread, then keep functions queued for longer than the 100 ms growth
+    // interval of the pool. The extra 20 ms covers the resolution of its coarse clock.
+    let mut tasks = vec![spawn()];
+    assert_eq!(started.recv_timeout(TEST_TIMEOUT).unwrap(), "arty-blocking-0");
+    tasks.extend([spawn(), spawn()]);
+    thread::sleep(std::time::Duration::from_millis(120));
+    tasks.push(spawn());
     if max_threads > 1 {
-        let growth_worker = queued_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
-        assert_ne!(growth_worker, blocker_worker);
+        assert_eq!(started.recv_timeout(TEST_TIMEOUT).unwrap(), "arty-blocking-1");
     }
 
     gate.release();
-    let mut worker_ids = HashSet::new();
-    worker_ids.insert(blocker.join().unwrap());
-    worker_ids.extend(queued.into_iter().map(|task| task.join().unwrap()));
+    let names: HashSet<_> = tasks.into_iter().map(|task| task.join().unwrap()).collect();
     runtime.stop().unwrap();
 
-    assert_eq!(worker_ids.len(), max_threads);
+    assert_eq!(names, (0..max_threads).map(|index| format!("arty-blocking-{index}")).collect());
 }
 
 #[test]
