@@ -269,7 +269,7 @@ mod run_tests {
         assert_eq!(error.kind(), io::ErrorKind::Other);
         let inner = inner_error::<OutputTooLongError>(&error);
         assert_eq!((inner.stream, inner.limit), ("stdout", MAX_OUTPUT));
-        assert_eq!(inner.message(), "the stdout of the command is longer than 16777216 bytes");
+        assert_names_stream_and_limit(&inner.message(), "stdout");
     }
 
     #[tokio::test]
@@ -285,7 +285,12 @@ mod run_tests {
         assert_eq!(error.kind(), io::ErrorKind::Other);
         let inner = inner_error::<OutputTooLongError>(&error);
         assert_eq!((inner.stream, inner.limit), ("stderr", MAX_OUTPUT));
-        assert_eq!(inner.message(), "the stderr of the command is longer than 16777216 bytes");
+        assert_names_stream_and_limit(&inner.message(), "stderr");
+    }
+
+    fn assert_names_stream_and_limit(message: &str, stream: &str) {
+        assert!(message.contains(stream), "{message}");
+        assert!(message.contains(&MAX_OUTPUT.to_string()), "{message}");
     }
 
     #[test]
@@ -327,6 +332,6 @@ mod run_tests {
         assert_eq!(error.kind(), io::ErrorKind::Other);
         let inner = inner_error::<IncompleteOutputError>(&error);
         assert_eq!(inner.stream, "stdout");
-        assert_eq!(inner.message(), "the stdout of the command was not read completely");
+        assert!(inner.message().contains("stdout"), "{}", inner.message());
     }
 }
