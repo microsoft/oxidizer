@@ -54,6 +54,7 @@ observed = { workspace = true }
 
 # external
 futures = { workspace = true, features = ["std"] }
+h2 = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
 http_extensions = { workspace = true }
@@ -81,6 +82,7 @@ fetch_tls = { path = "../fetch_tls", features = ["rustls", "native-tls"] }
 future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["std", "executor"] }
 http_extensions = { path = "../http_extensions", features = ["test-util"] }
+hyper = { workspace = true, features = ["server"] }
 hyper-rustls = { workspace = true, features = ["http1", "http2"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "http2", "tokio"] }
 insta = { workspace = true }
