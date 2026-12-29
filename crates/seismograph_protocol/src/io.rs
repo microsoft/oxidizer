@@ -951,14 +951,16 @@ mod tests {
         assert!(matches!(io.cleanup_descriptor(&path, Error::InvalidMessage), Error::InvalidMessage));
         control.fail_next(IoOperation::RemoveDescriptor, std_io::Error::other("cleanup refused"));
         let error = io.cleanup_descriptor(&path, Error::InvalidDescriptor);
-        let Error::Registry { source, .. } = error else {
+        let Error::Registry { path: actual, source } = &error else {
             panic!("cleanup failure must retain filesystem context");
         };
-        let details = source.get_ref().unwrap().downcast_ref::<DescriptorCleanup>().unwrap();
-        assert_eq!(
-            std::error::Error::source(details).unwrap().to_string(),
-            Error::InvalidDescriptor.to_string()
+        assert_eq!(actual, &path);
+        assert_eq!(source.kind(), std_io::ErrorKind::Other);
+        // Intentional implementation-detail check: cleanup must not mask the original descriptor failure.
+        assert!(
+            std::iter::successors(std::error::Error::source(&error), |source| std::error::Error::source(*source),)
+                .any(|source| matches!(source.downcast_ref::<Error>(), Some(Error::InvalidDescriptor)))
         );
-        assert!(details.to_string().contains("cleanup refused"));
+        assert!(error.to_string().contains("cleanup refused"));
     }
 }

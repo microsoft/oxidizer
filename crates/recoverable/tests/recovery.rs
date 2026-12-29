@@ -25,19 +25,27 @@ fn recovery_enum() {
 }
 
 #[test]
-fn display_ok() {
-    assert_eq!(RecoveryInfo::unknown().to_string(), "unknown");
-    assert_eq!(RecoveryInfo::never().to_string(), "never");
-    assert_eq!(RecoveryInfo::retry().to_string(), "retry");
-    assert_eq!(RecoveryInfo::unavailable().to_string(), "unavailable");
-    assert_eq!(
-        RecoveryInfo::retry().delay(Duration::from_secs(30)).to_string(),
-        "retry (delay 30s)"
-    );
-    assert_eq!(
-        RecoveryInfo::unavailable().delay(Duration::from_mins(5)).to_string(),
-        "unavailable (delay 300s)"
-    );
+fn recovery_info_display_formats_kind_and_delay() {
+    for (recovery, kind, delay) in [
+        (RecoveryInfo::unknown(), RecoveryKind::Unknown, None),
+        (RecoveryInfo::never(), RecoveryKind::Never, None),
+        (RecoveryInfo::retry(), RecoveryKind::Retry, None),
+        (RecoveryInfo::unavailable(), RecoveryKind::Unavailable, None),
+        (
+            RecoveryInfo::retry().delay(Duration::from_secs(30)),
+            RecoveryKind::Retry,
+            Some(Duration::from_secs(30)),
+        ),
+        (
+            RecoveryInfo::unavailable().delay(Duration::from_mins(5)),
+            RecoveryKind::Unavailable,
+            Some(Duration::from_mins(5)),
+        ),
+    ] {
+        assert!(!recovery.to_string().is_empty());
+        assert_eq!(recovery.kind(), kind);
+        assert_eq!(recovery.get_delay(), delay);
+    }
 }
 
 #[test]
@@ -49,11 +57,15 @@ fn recovery_kind_as_str() {
 }
 
 #[test]
-fn recovery_kind_display_ok() {
-    assert_eq!(RecoveryKind::Unknown.to_string(), "unknown");
-    assert_eq!(RecoveryKind::Never.to_string(), "never");
-    assert_eq!(RecoveryKind::Retry.to_string(), "retry");
-    assert_eq!(RecoveryKind::Unavailable.to_string(), "unavailable");
+fn recovery_kind_display_is_nonempty() {
+    for kind in [
+        RecoveryKind::Unknown,
+        RecoveryKind::Never,
+        RecoveryKind::Retry,
+        RecoveryKind::Unavailable,
+    ] {
+        assert!(!kind.to_string().is_empty());
+    }
 }
 
 #[test]

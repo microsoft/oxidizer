@@ -1142,7 +1142,9 @@ std::thread_local! {
 
 #[cfg(test)]
 mod tests {
-    // The size assertion includes the private BufferIdentity layout.
+    #[cfg(debug_assertions)]
+    use std::panic::catch_unwind;
+
     use super::*;
 
     #[test]
@@ -1228,11 +1230,11 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    #[should_panic(expected = "assertion failed: !span.is_empty()")]
     fn view_constructor_rejects_an_empty_internal_span() {
         let view = BytesView::from(vec![41]);
         let empty = view.spans_reversed[0].slice_checked(0..0).unwrap();
-        let _ = BytesView::from_spans_reversed(smallvec::smallvec![empty]);
+        let outcome = catch_unwind(|| BytesView::from_spans_reversed(smallvec::smallvec![empty]));
+        _ = outcome.unwrap_err();
     }
 
     #[test]

@@ -338,7 +338,9 @@ fn scoped_borrowed_storage_is_destroyed_before_success_or_error() {
         assert!(destroyed.load(Ordering::Acquire));
         match result {
             Ok(value) => assert_eq!((should_panic, value), (false, 42)),
-            Err(error) => assert!(should_panic && error.source().unwrap().downcast_ref::<JoinError>().unwrap().is_panic()),
+            Err(error) => {
+                assert!(should_panic && error.source().unwrap().downcast_ref::<JoinError>().unwrap().is_panic());
+            }
         }
     }
 }

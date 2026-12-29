@@ -144,6 +144,7 @@ mod tests {
     use std::hint::black_box;
 
     use alloc_tracker::{Allocator, Session};
+    use observed::enrichment::{EnrichFnExt, Enrichment, EnrichmentEntry};
 
     use super::*;
 
@@ -153,6 +154,19 @@ mod tests {
 
     // Native coverage retains enough repetitions to detect poll-context drift.
     const MEASURED_POLLS: usize = 1_000;
+    const POLL_REPETITIONS: usize = 1_000;
+
+    struct Layer(&'static str);
+
+    impl Enrichment for Layer {
+        fn into_entries(self) -> Vec<EnrichmentEntry> {
+            vec![EnrichmentEntry::unclassified(self.0, self.0)]
+        }
+    }
+
+    fn active_keys(sink: &Sink) -> Vec<String> {
+        sink.current_enrichments().iter().map(|entry| entry.key().to_string()).collect()
+    }
 
     #[test]
     #[cfg_attr(
@@ -181,6 +195,32 @@ mod tests {
             .operations()
             .find_map(|(name, operation)| (name == "poll_scope").then(|| operation.total_allocations_count()))
             .unwrap();
+
+        // This zero-allocation check intentionally depends on implementation details
+        // as an exceptional hot-path performance regression guard.
         assert_eq!(allocations, 0);
+    }
+
+    #[test]
+    fn repeated_single_sink_poll_scopes_restore_worker_context() {
+        let sink = Sink::builder("poll_context_test").build();
+        let task_context = (|| sink.transfer_context()).enrich(&sink, Layer("task"))();
+        let mut observer = ObservedTask::new(task_context);
+
+        (|| {
+            for _ in 0..POLL_REPETITIONS {
+                let worker_keys = active_keys(&sink);
+                // Distinct keys prove the task scope temporarily replaces the known worker scope.
+                assert_eq!(worker_keys, ["worker"]);
+
+                observer.poll_start();
+                assert_eq!(active_keys(&sink), ["task"]);
+                observer.poll_end(Poll::Pending);
+                assert_eq!(active_keys(&sink), worker_keys);
+            }
+        })
+        .enrich(&sink, Layer("worker"))();
+
+        assert!(sink.current_enrichments().is_empty());
     }
 }

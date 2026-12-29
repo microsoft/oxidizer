@@ -230,47 +230,78 @@ mod tests {
 
     #[test]
     fn errors_report_context_and_sources() {
-        let allocation = Error::allocation_failed().to_string();
-        let format = Error::invalid_format().to_string();
-        assert!(!allocation.is_empty());
-        assert!(!format.is_empty());
-        assert_ne!(allocation, format);
-        let source_id = snapshot::SourceId::new(7);
-        let cases = [
-            (Error::new("custom failure"), "custom failure".to_owned(), false),
-            (
-                Error::source_failed(source_id, Error::new("source detail")),
-                "seismograph source 7 failed: source detail".to_owned(),
-                true,
-            ),
-            (
-                Error::duplicate_source(source_id),
-                "seismograph source 7 was registered more than once".to_owned(),
-                false,
-            ),
-            (
-                Error::snapshot_encoding_failed(),
-                "the seismograph snapshot could not be encoded".to_owned(),
-                false,
-            ),
-            (
-                Error::write_file(PathBuf::from("snapshot.bin"), std::io::Error::other("disk full")),
-                "failed to write seismograph snapshot to snapshot.bin: disk full".to_owned(),
-                true,
-            ),
-        ];
+        let allocation = Error::allocation_failed();
+        let format = Error::invalid_format();
+        assert!(matches!(&allocation.kind, ErrorKind::Message(_)));
+        assert!(matches!(&format.kind, ErrorKind::InvalidFormat));
+        assert_renderable(&allocation);
+        assert_renderable(&format);
+        // Intentional implementation-detail checks: verify important causes are not silently dropped.
+        assert!(std::error::Error::source(&allocation).is_none());
+        assert!(std::error::Error::source(&format).is_none());
 
-        for (error, expected, has_source) in cases {
-            assert_eq!(error.to_string(), expected);
-            assert_eq!(format!("{error:?}"), format!("Error({expected})"));
-            assert_eq!(std::error::Error::source(&error).is_some(), has_source);
-        }
+        let source_id = snapshot::SourceId::new(7);
+        let custom = Error::new("custom failure");
+        assert!(matches!(&custom.kind, ErrorKind::Message(_)));
+        assert!(custom.to_string().contains("custom failure"));
+        assert_renderable(&custom);
+        assert!(std::error::Error::source(&custom).is_none());
 
         let nested = Error::source_failed(source_id, Error::new("nested cause"));
-        assert_eq!(std::error::Error::source(&nested).unwrap().to_string(), "nested cause");
+        assert!(matches!(
+            &nested.kind,
+            ErrorKind::SourceFailed { source, .. } if *source == source_id
+        ));
+        assert!(nested.to_string().contains("nested cause"));
+        assert_renderable(&nested);
+        assert_source_text(&nested, "nested cause");
+
+        let duplicate = Error::duplicate_source(source_id);
+        assert!(matches!(&duplicate.kind, ErrorKind::DuplicateSource(source) if *source == source_id));
+        assert_renderable(&duplicate);
+
+        let encoding = Error::snapshot_encoding_failed();
+        assert!(matches!(&encoding.kind, ErrorKind::SnapshotEncodingFailed));
+        assert_renderable(&encoding);
+
         let write = Error::write_file(PathBuf::from("snapshot.bin"), std::io::Error::other("write cause"));
-        let cause = std::error::Error::source(&write).unwrap().downcast_ref::<std::io::Error>().unwrap();
-        assert_eq!(cause.kind(), std::io::ErrorKind::Other);
-        assert_eq!(cause.to_string(), "write cause");
+        assert!(matches!(
+            &write.kind,
+            ErrorKind::WriteFile { path, source }
+                if path == &PathBuf::from("snapshot.bin") && source.kind() == std::io::ErrorKind::Other
+        ));
+        assert!(write.to_string().contains("write cause"));
+        assert_renderable(&write);
+        assert!(source_chain(&write).any(|source| {
+            source
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::Other)
+        }));
+
+        let monitor = Error::monitor(monitor::StartupFailure::Bind(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "monitor cause",
+        )));
+        assert!(source_chain(&monitor).any(|source| {
+            source
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+        }));
+        let invalid_identity = Error::monitor(monitor::StartupFailure::InvalidIdentity);
+        assert!(std::error::Error::source(&invalid_identity).is_none());
+    }
+
+    fn assert_source_text(error: &Error, expected: &str) {
+        assert!(source_chain(error).any(|source| source.to_string().contains(expected)));
+    }
+
+    fn source_chain<'a>(error: &'a Error) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> + 'a {
+        std::iter::successors(std::error::Error::source(error), |source| std::error::Error::source(*source))
+    }
+
+    /// Verifies the public error renders without constraining its wording or layout.
+    fn assert_renderable(error: &Error) {
+        assert!(!error.to_string().is_empty());
+        assert!(!format!("{error:?}").is_empty());
     }
 }

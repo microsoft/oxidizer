@@ -205,8 +205,14 @@ fn options_error_from_non_worker_thread_marks_context_unavailable_but_keeps_runt
     .join()
     .unwrap();
 
-    let source = error.source().unwrap().downcast_ref::<StdIoError>().unwrap();
-    assert_eq!(source.to_string(), "external options failed");
+    // Intentional implementation-detail check: verify external options failures retain their I/O cause.
+    assert!(
+        std::iter::successors(Some(&error as &(dyn StdError + 'static)), |error| (*error).source()).any(|source| {
+            source
+                .downcast_ref::<StdIoError>()
+                .is_some_and(|source| source.to_string() == "external options failed")
+        })
+    );
     assert_eq!(unavailable.to_string(), "I/O context is unavailable because initialization failed");
     assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
     assert!(context.thread.is_some());

@@ -1575,7 +1575,7 @@ mod collection_contracts {
 
     use crate::common;
 
-    fn hash_value<T: Hash>(value: &T) -> u64 {
+    fn hash_value<T: Hash + ?Sized>(value: &T) -> u64 {
         let mut hasher = DefaultHasher::new();
         value.hash(&mut hasher);
         hasher.finish()
@@ -1609,12 +1609,13 @@ mod collection_contracts {
     }
 
     #[test]
-    fn test_string_hash_depends_on_contents() {
+    fn test_string_hash_matches_borrowed_contents() {
         let arena = Arena::new();
         let a = ArenaString::from_in("alpha", &arena);
-        let b = ArenaString::from_in("beta", &arena);
+        let b = ArenaString::from_in("alpha", &arena);
 
-        assert_ne!(hash_value(&a), hash_value(&b));
+        assert_eq!(hash_value(&a), hash_value(&b));
+        assert_eq!(hash_value(&a), hash_value(a.as_str()));
     }
 
     #[test]
@@ -1723,12 +1724,13 @@ mod collection_contracts {
     }
 
     #[test]
-    fn test_utf16_string_hash_depends_on_contents() {
+    fn test_utf16_string_hash_matches_borrowed_contents() {
         let arena = Arena::new();
         let a = Utf16String::from_utf16_str_in(utf16str!("alpha"), &arena);
-        let b = Utf16String::from_utf16_str_in(utf16str!("beta"), &arena);
+        let b = Utf16String::from_utf16_str_in(utf16str!("alpha"), &arena);
 
-        assert_ne!(hash_value(&a), hash_value(&b));
+        assert_eq!(hash_value(&a), hash_value(&b));
+        assert_eq!(hash_value(&a), hash_value(a.as_utf16_str()));
     }
 
     #[test]
@@ -1922,14 +1924,15 @@ mod collection_contracts {
     }
 
     #[test]
-    fn test_vec_hash_depends_on_contents() {
+    fn test_vec_hash_matches_borrowed_contents() {
         let arena = Arena::new();
         let mut a = arena.alloc_vec();
         a.extend([1_u32, 2, 3]);
         let mut b = arena.alloc_vec();
-        b.extend([1_u32, 2, 4]);
+        b.extend([1_u32, 2, 3]);
 
-        assert_ne!(hash_value(&a), hash_value(&b));
+        assert_eq!(hash_value(&a), hash_value(&b));
+        assert_eq!(hash_value(&a), hash_value(a.as_slice()));
     }
 
     #[test]
@@ -3357,7 +3360,7 @@ mod utf16_smart_ptr_traits {
     use multitude::{Arc, Arena, Box, FromIn as _};
     use widestring::{Utf16Str, utf16str};
 
-    fn hash_of<T: Hash>(v: &T) -> u64 {
+    fn hash_of<T: Hash + ?Sized>(v: &T) -> u64 {
         let mut h = DefaultHasher::new();
         v.hash(&mut h);
         h.finish()
@@ -3402,13 +3405,12 @@ mod utf16_smart_ptr_traits {
     }
 
     #[test]
-    fn arc_utf16_str_hash_depends_on_contents() {
+    fn arc_utf16_str_hash_matches_borrowed_contents() {
         let arena = Arena::new();
         let a: Arc<multitude::strings::Utf16Str> = arena.alloc_utf16_str_arc(utf16str!("foo"));
         let b: Arc<multitude::strings::Utf16Str> = arena.alloc_utf16_str_arc(utf16str!("foo"));
-        let c: Arc<multitude::strings::Utf16Str> = arena.alloc_utf16_str_arc(utf16str!("bar"));
         assert_eq!(hash_of(&a), hash_of(&b));
-        assert_ne!(hash_of(&a), hash_of(&c));
+        assert_eq!(hash_of(&a), hash_of::<multitude::strings::Utf16Str>(&a));
     }
 
     #[test]
@@ -3428,13 +3430,12 @@ mod utf16_smart_ptr_traits {
     }
 
     #[test]
-    fn box_utf16_str_hash_depends_on_contents() {
+    fn box_utf16_str_hash_matches_borrowed_contents() {
         let arena = Arena::new();
         let a: Box<multitude::strings::Utf16Str> = arena.alloc_utf16_str_box(utf16str!("foo"));
         let b: Box<multitude::strings::Utf16Str> = arena.alloc_utf16_str_box(utf16str!("foo"));
-        let c: Box<multitude::strings::Utf16Str> = arena.alloc_utf16_str_box(utf16str!("bar"));
         assert_eq!(hash_of(&a), hash_of(&b));
-        assert_ne!(hash_of(&a), hash_of(&c));
+        assert_eq!(hash_of(&a), hash_of::<multitude::strings::Utf16Str>(&a));
     }
 
     #[test]

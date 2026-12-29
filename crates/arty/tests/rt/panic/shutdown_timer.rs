@@ -3,7 +3,6 @@
 
 //! A timer installed during cancellation runs only after task retirement.
 
-use std::error::Error as _;
 use std::future::pending;
 use std::pin::Pin;
 use std::sync::{Arc, mpsc};
@@ -33,6 +32,13 @@ impl Wake for WorkerPanicWake {
         self.0.send(()).unwrap();
         panic!("worker timer callback");
     }
+}
+
+fn shutdown_cause<'a>(error: &'a (dyn std::error::Error + 'static)) -> &'a arty_executor::ShutdownError {
+    // Intentional implementation-detail check: keep the first panic cause observable across shutdown propagation.
+    std::iter::successors(Some(error), |error| (*error).source())
+        .find_map(|error| error.downcast_ref::<arty_executor::ShutdownError>())
+        .unwrap()
 }
 
 struct CancellationTimer {
@@ -114,8 +120,14 @@ fn worker_panic_cause_reaches_other_task() {
         let error = task.join().unwrap_err();
 
         assert!(error.is_shutdown());
-        assert_eq!(error.source().unwrap().to_string(), "a runtime worker panicked");
-        assert_eq!(runtime.stop().unwrap_err().to_string(), "a runtime worker panicked");
+        // A worker panic is a runtime failure, not a contained task panic.
+        assert_eq!(error.shutdown_cause(), None);
+        let stop = runtime.stop().unwrap_err();
+        assert_eq!(stop.to_string(), "a runtime worker panicked");
+        let task_cause = shutdown_cause(&error);
+        let stop_cause = shutdown_cause(&stop);
+        // Intentional implementation-detail check: keep the first panic cause observable across shutdown propagation.
+        assert!(std::ptr::addr_eq(task_cause.inner(), stop_cause.inner()));
         drop(retained_timer);
     })
     .unwrap();

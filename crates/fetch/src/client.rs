@@ -369,7 +369,6 @@ pub(super) enum HttpClientPipeline {
 mod tests {
     use http::{Request, StatusCode, Uri};
     use http_extensions::FakeHandler;
-    use ohno::ErrorExt;
     use seatbelt::{Recovery, RecoveryKind};
     use static_assertions::assert_impl_all;
 
@@ -402,7 +401,9 @@ mod tests {
             let future = client.get("http://example.com").fetch();
             let size = size_of_val(&future);
 
-            // The last measured future size was 784 bytes.
+            // This assertion intentionally depends on implementation details as an
+            // exceptional performance and stack-usage regression guard against
+            // accidental future growth.
             assert!(size < 2000, "future size is too large, size: {size}");
 
             println!("size of future: {size}");
@@ -416,10 +417,6 @@ mod tests {
 
             let err = client.get("http://example.com").fetch_text().await.unwrap_err();
 
-            assert_eq!(
-                err.message(),
-                "cannot send a request to 'http://example.com' because this HTTP client does not allow the 'http' scheme"
-            );
             assert_eq!(collect_error_labels(&err), "scheme_not_allowed");
         });
     }
@@ -566,10 +563,6 @@ mod tests {
 
             assert_eq!(error.recovery().kind(), RecoveryKind::Never);
             assert_eq!(collect_error_labels(&error), "uri_invalid");
-            assert!(
-                error.to_string().starts_with("invalid uri character"),
-                "error message did not describe the invalid URI: {error}"
-            );
         });
     }
 

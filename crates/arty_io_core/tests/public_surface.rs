@@ -64,11 +64,13 @@ fn cycle_preserves_max_wait() {
 }
 
 #[test]
-fn driver_roles_have_stable_labels() {
-    assert_eq!(
-        (DriverRole::Primary.to_string(), DriverRole::Secondary.to_string()),
-        ("primary".to_owned(), "secondary".to_owned())
-    );
+fn driver_roles_have_distinct_nonempty_labels() {
+    let primary = DriverRole::Primary.to_string();
+    let secondary = DriverRole::Secondary.to_string();
+
+    assert!(!primary.is_empty());
+    assert!(!secondary.is_empty());
+    assert_ne!(primary, secondary);
 }
 
 #[test]

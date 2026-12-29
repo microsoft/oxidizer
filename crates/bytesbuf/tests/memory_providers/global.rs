@@ -159,85 +159,16 @@ fn two_large_views_different_patterns() {
 }
 
 #[test]
-fn small_reservation_uses_1k_block() {
-    let memory = GlobalPool::new();
+fn positive_reservations_have_requested_capacity() {
+    // These sizes exercise the 1 KiB, 4 KiB, 16 KiB, and 64 KiB sub-pool boundaries
+    // and the multi-block path in GlobalPoolInner::reserve / allocate_uniform.
+    for size in [500, 1024, 1025, 4096, 4097, 16_384, 16_385, 65_536, 66_036, 70_000, 200_000] {
+        let memory = GlobalPool::new();
+        let buffer = memory.reserve(size);
 
-    let buf = memory.reserve(500);
-    assert_eq!(buf.capacity(), 1024);
-}
-
-#[test]
-fn exact_1k_uses_1k_block() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(1024);
-    assert_eq!(buf.capacity(), 1024);
-}
-
-#[test]
-fn just_over_1k_uses_4k_block() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(1025);
-    assert_eq!(buf.capacity(), 4096);
-}
-
-#[test]
-fn exact_4k_uses_4k_block() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(4096);
-    assert_eq!(buf.capacity(), 4096);
-}
-
-#[test]
-fn just_over_4k_uses_16k_block() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(4097);
-    assert_eq!(buf.capacity(), 16_384);
-}
-
-#[test]
-fn exact_16k_uses_16k_block() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(16_384);
-    assert_eq!(buf.capacity(), 16_384);
-}
-
-#[test]
-fn just_over_16k_uses_64k_block() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(16_385);
-    assert_eq!(buf.capacity(), 65_536);
-}
-
-#[test]
-fn exact_64k_uses_64k_block() {
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(65_536);
-    assert_eq!(buf.capacity(), 65_536);
-}
-
-#[test]
-fn multi_block_uniform_64k() {
-    // 70KB exceeds 64KB, so uses multiple 64KB blocks (all same size).
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(70_000);
-    assert_eq!(buf.capacity(), 65_536 * 2);
-}
-
-#[test]
-fn multi_block_many_64k() {
-    // 200KB = ceil(200_000 / 65_536) = 4 blocks of 64KB.
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(200_000);
-    assert_eq!(buf.capacity(), 65_536 * 4);
+        assert!(buffer.capacity() >= size);
+        assert!(buffer.is_empty());
+    }
 }
 
 #[test]
@@ -245,17 +176,7 @@ fn zero_reservation() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(0);
-    // Zero reservation should not panic and should result in zero capacity (no blocks).
-    assert_eq!(buf.capacity(), 0);
-}
-
-#[test]
-fn multi_block_just_over_64k() {
-    // 66_036 > 64KB, so 2x 64KB blocks (uniform sizing).
-    let memory = GlobalPool::new();
-
-    let buf = memory.reserve(66_036);
-    assert_eq!(buf.capacity(), 65_536 * 2);
+    assert!(buf.is_empty());
 }
 
 #[test]

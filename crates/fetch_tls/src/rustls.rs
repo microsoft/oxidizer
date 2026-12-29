@@ -244,7 +244,8 @@ mod tests {
     #[test]
     fn server_certificate_verifier_stores_verifier() {
         let builder = TlsOptions::builder_rustls().server_certificate_verifier(|_| Arc::new(AcceptAll));
-        assert!(builder.backend.verifier_factory.is_some());
+        let verifier_factory = builder.backend.verifier_factory.unwrap();
+        assert!(!format!("{verifier_factory:?}").is_empty());
     }
 
     #[test]
@@ -507,9 +508,19 @@ mod tests {
     }
 
     #[test]
-    fn debug_for_server_cert_verifier_factory() {
-        let factory = ServerCertVerifierFactory::new(|_| Arc::new(AcceptAll));
+    fn server_cert_verifier_factory_returns_verifier_and_invokes_closure() {
+        use std::sync::atomic::{AtomicBool, Ordering};
 
-        assert!(format!("{factory:?}").contains("custom verifier factory"));
+        let called = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&called);
+        // `invoke` runs this closure inline on the same thread before the load and publishes no other state.
+        let factory = ServerCertVerifierFactory::new(move |_| {
+            observed.store(true, Ordering::Relaxed);
+            Arc::new(AcceptAll)
+        });
+        let verifier = factory.invoke(provider());
+
+        assert!(called.load(Ordering::Relaxed));
+        assert_eq!(verifier.supported_verify_schemes(), AcceptAll.supported_verify_schemes());
     }
 }

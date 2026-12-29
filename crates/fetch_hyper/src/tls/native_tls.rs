@@ -341,8 +341,6 @@ fn server_name(backend: &fetch_tls::NativeTlsBackend, destination: &Uri) -> Stri
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::error::Error as _;
-
     use anyspawn::Spawner;
     use bytes::Bytes;
     use fetch_options::TransportOptions;
@@ -728,7 +726,7 @@ mod tests {
     fn unsupported_scheme_is_rejected() {
         run_async(async {
             let connector: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
-                native_tls_backend(),
+                native_tls_backend_with_override(),
                 fake_connector(),
                 RequestFilter::HttpAndHttps,
                 &[Version::HTTP_11],
@@ -738,11 +736,18 @@ mod tests {
                 panic!("unsupported scheme should be rejected");
             };
 
-            let cause = error
-                .source()
-                .and_then(|source| source.downcast_ref::<UnsupportedScheme>())
-                .expect("unsupported scheme cause should be preserved");
-            assert_eq!(cause.0, "ftp");
+            // Intentional implementation-detail check: verify the TLS layer does not discard the native scheme error.
+            let mut current = Some(&error as &(dyn std::error::Error + 'static));
+            let mut found = false;
+            while let Some(source) = current {
+                if let Some(unsupported) = source.downcast_ref::<UnsupportedScheme>() {
+                    assert_eq!(unsupported.0, "ftp");
+                    found = true;
+                    break;
+                }
+                current = source.source();
+            }
+            assert!(found, "the unsupported native TLS scheme must remain in the source chain");
         });
     }
 
@@ -760,6 +765,7 @@ mod tests {
             };
 
             assert!(error.downcast_ref::<HttpsRequired>().is_some(), "got: {error}");
+            assert!(!error.to_string().is_empty());
         });
     }
 

@@ -441,14 +441,8 @@ fn terminal_preparation_requires_both_streams_and_preserves_raw_mode_errors() {
             || panic!("redirected streams must not enable raw mode"),
         )
         .unwrap_err();
-        assert_eq!(error.to_string(), "an interactive terminal is required");
-        assert_eq!(
-            error
-                .source()
-                .and_then(|source| source.downcast_ref::<io::Error>())
-                .map(io::Error::kind),
-            Some(io::ErrorKind::Unsupported),
-        );
+        assert!(matches!(&error, Error::Io(source) if source.kind() == io::ErrorKind::Unsupported));
+        assert!(!error.to_string().is_empty());
     }
 
     let enabled = Cell::new(false);

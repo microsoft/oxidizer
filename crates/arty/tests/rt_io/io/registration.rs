@@ -5,6 +5,15 @@
 
 use crate::io::*;
 
+fn assert_io_source(error: &(dyn StdError + 'static), message: &str) {
+    // Intentional implementation-detail check: verify registration failures retain the provider I/O cause.
+    assert!(std::iter::successors(Some(error), |error| (*error).source()).any(|source| {
+        source
+            .downcast_ref::<StdIoError>()
+            .is_some_and(|source| source.kind() == std::io::ErrorKind::Other && source.to_string() == message)
+    }));
+}
+
 #[test]
 fn options_failure_marks_context_unavailable_without_claiming_primary() {
     let runtime = runtime(1);
@@ -24,9 +33,7 @@ fn options_failure_marks_context_unavailable_without_claiming_primary() {
         })
         .join()
         .unwrap();
-    let source = error.source().unwrap().downcast_ref::<StdIoError>().unwrap();
-    assert_eq!(source.kind(), ErrorKind::Other);
-    assert_eq!(source.to_string(), "options failed");
+    assert_io_source(&error, "options failed");
 
     worker
         .spawn({
@@ -418,9 +425,10 @@ fn nested_context_retrieval_returns_error_and_stops_the_runtime() {
         .unwrap()
         .unwrap_err();
 
-    assert_eq!(
-        error.source().unwrap().to_string(),
-        "I/O context retrieval cannot be nested during initialization"
+    // Intentional implementation-detail check: verify the nested initialization failure reaches the caller.
+    assert!(
+        std::iter::successors(Some(&error as &(dyn StdError + 'static)), |error| (*error).source())
+            .any(<dyn StdError + 'static>::is::<DriverError>)
     );
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);

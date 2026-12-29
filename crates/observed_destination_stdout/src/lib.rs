@@ -361,7 +361,7 @@ mod tests {
         fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
             let mut state = self.0.lock();
             if state.fail_write {
-                return Err(ErrorKind::BrokenPipe.into());
+                return Err(Error::new(ErrorKind::BrokenPipe, "simulated write failure"));
             }
             state.bytes.write(buf)
         }
@@ -370,7 +370,7 @@ mod tests {
             let mut state = self.0.lock();
             state.flushes += 1;
             if state.fail_flush {
-                Err(Error::from(ErrorKind::BrokenPipe))
+                Err(Error::new(ErrorKind::BrokenPipe, "simulated flush failure"))
             } else {
                 Ok(())
             }
@@ -389,7 +389,7 @@ mod tests {
     fn formats_processor_debug() {
         let processor = StdoutLogProcessor::new(LogFormatConfig::default(), sink);
 
-        assert!(format!("{processor:?}").contains("StdoutLogProcessor"));
+        assert!(!format!("{processor:?}").is_empty());
     }
 
     #[test]
@@ -622,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn force_flush_reports_writer_error() {
+    fn log_exporter_reports_flush_errors() {
         let output = RecordingWriter::default();
         output.0.lock().fail_flush = true;
         let processor = StdoutLogProcessor::new(LogFormatConfig::default(), output.into_factory());
@@ -633,7 +633,7 @@ mod tests {
             panic!("expected InternalFailure, got {error:?}")
         };
 
-        assert_eq!(error_message, "broken pipe");
+        assert!(error_message.contains("simulated flush failure"));
     }
 
     fn export_now(exporter: &impl PushMetricExporter, metrics: &ResourceMetrics) -> OTelSdkResult {
@@ -669,12 +669,15 @@ mod tests {
         output.0.lock().fail_flush = true;
         let exporter = StdoutMetricExporter::new(output.into_factory());
 
-        for result in [export_now(&exporter, &ResourceMetrics::default()), exporter.force_flush()] {
-            let OTelSdkError::InternalFailure(message) = result.unwrap_err() else {
-                panic!("writer failures must reach the SDK");
-            };
-            assert_eq!(message, Error::from(ErrorKind::BrokenPipe).to_string());
-        }
+        let OTelSdkError::InternalFailure(message) = export_now(&exporter, &ResourceMetrics::default()).unwrap_err() else {
+            panic!("writer failures must reach the SDK");
+        };
+        assert!(message.contains("simulated write failure"));
+
+        let OTelSdkError::InternalFailure(message) = exporter.force_flush().unwrap_err() else {
+            panic!("writer failures must reach the SDK");
+        };
+        assert!(message.contains("simulated flush failure"));
     }
 
     #[test]

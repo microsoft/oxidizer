@@ -5,6 +5,21 @@
 
 use crate::io::*;
 
+fn assert_io_source(error: &(dyn StdError + 'static), message: &str) {
+    // Intentional implementation-detail check: verify I/O options errors survive wrapper propagation.
+    assert!(std::iter::successors(Some(error), |error| (*error).source()).any(|source| {
+        source
+            .downcast_ref::<StdIoError>()
+            .is_some_and(|source| source.to_string() == message)
+    }));
+}
+
+fn shutdown_cause(error: &JoinError) -> &arty_executor::ShutdownError {
+    std::iter::successors(Some(error as &(dyn StdError + 'static)), |error| (*error).source())
+        .find_map(|error| error.downcast_ref::<arty_executor::ShutdownError>())
+        .unwrap()
+}
+
 #[test]
 fn provider_panic_passes_through_on_the_assigned_worker() {
     let runtime = runtime(1);
@@ -54,11 +69,7 @@ fn scheduler_spawn_methods_accept_io_errors_as_outputs() {
         io.context::<TestContext<OptionsFailure>>(|| Err(Box::new(StdIoError::other("options failed")) as Box<dyn StdError + Send + Sync>))
     });
     let anywhere_error = anywhere.join().unwrap().unwrap_err();
-    assert_eq!(anywhere_error.to_string(), "options failed");
-    assert_eq!(
-        anywhere_error.source().unwrap().downcast_ref::<StdIoError>().unwrap().to_string(),
-        "options failed"
-    );
+    assert_io_source(&anywhere_error, "options failed");
 
     let at = cx.scheduler().spawn_at(&worker, io, |io| async move {
         io.context::<TestContext<SpawnAtOptionsFailure>>(|| {
@@ -66,11 +77,7 @@ fn scheduler_spawn_methods_accept_io_errors_as_outputs() {
         })
     });
     let at_error = at.join().unwrap().unwrap_err();
-    assert_eq!(at_error.to_string(), "options failed");
-    assert_eq!(
-        at_error.source().unwrap().downcast_ref::<StdIoError>().unwrap().to_string(),
-        "options failed"
-    );
+    assert_io_source(&at_error, "options failed");
     runtime.stop().unwrap();
 }
 
@@ -154,28 +161,14 @@ fn driver_failure_is_attached_to_tasks_cancelled_by_shutdown() {
     assert!(rejected.is_shutdown());
     assert!(!rejected.is_panic());
     assert_eq!(rejected.shutdown_cause(), None);
-    let shutdown = cancellation
-        .source()
-        .unwrap()
-        .downcast_ref::<arty_executor::ShutdownError>()
-        .unwrap();
-    assert_eq!(shutdown.to_string(), "driver construction failed");
-    assert!(std::ptr::addr_eq(
-        shutdown.inner(),
-        rejected
-            .source()
-            .unwrap()
-            .downcast_ref::<arty_executor::ShutdownError>()
-            .unwrap()
-            .inner()
-    ));
-    let mut source = Some(shutdown.inner());
-    let mut driver_error_found = false;
-    while let Some(error) = source {
-        driver_error_found |= error.downcast_ref::<DriverError>().is_some();
-        source = error.source();
-    }
-    assert!(driver_error_found);
+    let cancellation_shutdown = shutdown_cause(&cancellation);
+    let rejected_shutdown = shutdown_cause(&rejected);
+    // Intentional implementation-detail check: verify cancellation and rejection retain the same driver cause.
+    assert!(std::ptr::addr_eq(cancellation_shutdown.inner(), rejected_shutdown.inner()));
+    assert!(
+        std::iter::successors(Some(cancellation_shutdown.inner()), |error| (*error).source())
+            .any(<dyn StdError + 'static>::is::<DriverError>)
+    );
     assert_eq!(runtime.stop().unwrap_err().to_string(), "driver construction failed");
 }
 

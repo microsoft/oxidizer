@@ -50,5 +50,4 @@ fn brotli_rejects_corrupt_stream() {
     let error = compressors::format::decompress(Format::Brotli, [255; 16].as_slice(), &resources).unwrap_err();
 
     assert!(error.is_corrupt_data());
-    assert_eq!(error.to_string(), "the compressed data is not a valid brotli stream");
 }

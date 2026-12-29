@@ -30,6 +30,10 @@ impl hyper::rt::Timer for ClockTimer {
         let duration = deadline.saturating_duration_since(now);
         self.sleep(duration)
     }
+
+    fn now(&self) -> Instant {
+        self.0.instant()
+    }
 }
 
 #[pin_project::pin_project]
@@ -89,5 +93,16 @@ mod tests {
             timer.sleep_until(clock.instant()).await;
             assert_eq!(watch.elapsed(), Duration::ZERO);
         });
+    }
+
+    #[test]
+    fn now_uses_wrapped_clock() {
+        let control = ClockControl::new();
+        let timer = ClockTimer::new(control.to_clock());
+
+        let initial = timer.now();
+        control.advance(Duration::from_secs(1));
+
+        assert_eq!(timer.now(), initial + Duration::from_secs(1));
     }
 }
