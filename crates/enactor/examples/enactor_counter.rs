@@ -4,14 +4,10 @@
 //! Tell-driven counter updates, then an ask for the total.
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
-
-struct Increment {
-    by: u64,
-}
+use enactor::{Actor, ActorSystem, Context, Reply};
 
 enum CounterMessage {
-    Increment(Increment),
+    Increment(u64),
     Snapshot(Reply<u64>),
 }
 
@@ -24,7 +20,7 @@ impl Actor for CounterActor {
 
     async fn handle(&mut self, msg: CounterMessage, _ctx: &mut Context<CounterMessage>) {
         match msg {
-            CounterMessage::Increment(Increment { by }) => {
+            CounterMessage::Increment(by) => {
                 self.total += by;
             }
             CounterMessage::Snapshot(reply) => {
@@ -35,20 +31,16 @@ impl Actor for CounterActor {
 }
 
 #[arty::main]
-async fn main(cx: TaskContext) {
+async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let system = ActorSystem::new(&cx);
-    let counter: ActorRef<CounterMessage> = system.spawn(CounterActor { total: 0 });
+    let counter = system.spawn(CounterActor { total: 0 });
 
-    counter
-        .tell(CounterMessage::Increment(Increment { by: 2 }))
-        .await
-        .expect("first tell failed");
-    enactor::tell!(counter, CounterMessage::Increment(Increment { by: 3 }))
-        .await
-        .expect("second tell failed");
+    counter.tell(CounterMessage::Increment(2)).await?;
+    enactor::tell!(counter, CounterMessage::Increment(3)).await?;
 
-    let total = counter.ask(CounterMessage::Snapshot).await.expect("snapshot ask failed");
+    let total = counter.ask(CounterMessage::Snapshot).await?;
     assert_eq!(total, 5);
 
-    counter.stop().await.expect("stop failed");
+    counter.stop().await?;
+    Ok(())
 }

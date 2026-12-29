@@ -506,9 +506,9 @@ impl ActorSystem {
     #[track_caller]
     pub(crate) fn spawn_internal_task<D, F, R>(&self, thread: Option<Thread>, data: D, run: fn(D) -> F) -> (Thread, JoinHandle<R>)
     where
-        D: ThreadAware + Send + 'static,
+        D: ThreadAware + 'static,
         F: Future<Output = R> + 'static,
-        R: ThreadAware + Send + 'static,
+        R: ThreadAware + 'static,
     {
         let thread = thread.unwrap_or_else(|| self.cx.thread().clone());
         let scheduler = self.cx.scheduler();
@@ -546,10 +546,8 @@ where
     let (exit, supervisor, notify) = data.into_inner();
     let notice = notify(exit.await);
 
-    if let Err(closed) = supervisor.tell(notice).await {
-        // The supervisor mailbox is closed, so no actor is left to read the notice.
-        drop(closed);
-    }
+    // The supervisor can stop before the actor, so a failed send is not an error.
+    let _ = supervisor.tell(notice).await;
 }
 
 async fn run_end_report<E>(data: Unaware<(E, Supervisor)>)
