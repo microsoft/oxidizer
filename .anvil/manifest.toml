@@ -64,10 +64,6 @@ path = ".github/skills/code-review/SKILL.md"
 checksum = "sha256:89757a859b02397577c413369e30b9efe7481e10f9d991782d35ce0b0e61aca7"
 
 [[file]]
-path = ".github/skills/code-review/test-review.md"
-checksum = "sha256:5ec468a4f97e3855e2c8a7175d35b42738f9e980c9b097efa554c7a7a9f1544f"
-
-[[file]]
 path = ".github/workflows/anvil-pr-impl.yml"
 checksum = "sha256:4c0fecfcd2256a91a45b7e85f3ab818589ce09a10e3973d45c18c12d6b4f523e"
 
