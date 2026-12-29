@@ -100,3 +100,35 @@ const _: fn(&BlockingTask) -> Option<&Thread> = BlockingTask::worker;
 const _: fn(&Workers) -> usize = <Workers as ExactSizeIterator>::len;
 fn assert_join_output<F: Future<Output = Result<u32, JoinError>>>() {}
 const _: fn() = assert_join_output::<JoinHandle<u32>>;
+
+#[test]
+fn hook_error_preserves_io_error_as_its_source() {
+    for error in [
+        hook::Error::new(io::Error::new(io::ErrorKind::PermissionDenied, "hook failed")),
+        hook::Error::from(io::Error::new(io::ErrorKind::PermissionDenied, "hook failed")),
+    ] {
+        // Contractual: Display produces a non-empty diagnostic message.
+        assert!(!error.to_string().is_empty());
+
+        let source = StdError::source(&error)
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .unwrap();
+        assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+    }
+}
+
+#[test]
+fn thread_error_preserves_io_error_as_its_source() {
+    for error in [
+        thread::Error::new(io::Error::new(io::ErrorKind::TimedOut, "thread failed")),
+        thread::Error::from(io::Error::new(io::ErrorKind::TimedOut, "thread failed")),
+    ] {
+        // Contractual: Display produces a non-empty diagnostic message.
+        assert!(!error.to_string().is_empty());
+
+        let source = StdError::source(&error)
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .unwrap();
+        assert_eq!(source.kind(), io::ErrorKind::TimedOut);
+    }
+}

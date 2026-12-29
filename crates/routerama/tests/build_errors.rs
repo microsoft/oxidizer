@@ -39,6 +39,7 @@ fn an_invalid_path_is_reported() {
         .add_book(HttpMethod::GET, "/books/{")
         .build()
         .expect_err("the path template does not parse");
+    assert!(!error.to_string().is_empty());
     let source = error
         .source()
         .and_then(|source| source.downcast_ref::<ParseError>())

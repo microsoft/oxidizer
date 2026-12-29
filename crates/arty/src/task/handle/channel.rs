@@ -175,7 +175,7 @@ mod tests {
         let mut found = false;
         while let Some(current) = source {
             if let Some(shutdown) = current.downcast_ref::<arty_executor::ShutdownError>() {
-                assert!(std::ptr::eq(shutdown.inner(), expected.inner()));
+                assert!(std::ptr::addr_eq(shutdown.inner(), expected.inner()));
                 found = true;
                 break;
             }

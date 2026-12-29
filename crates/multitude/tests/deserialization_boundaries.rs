@@ -420,17 +420,13 @@ fn inner_deserialization_errors_propagate_through_root_owners() {
 
     let arena = Arena::new();
     let input = || BorrowedStrDeserializer::<ReplayError>::new("not a number");
-    let expected = <u8 as serde::Deserialize>::deserialize(input()).unwrap_err().to_string();
-    assert_eq!(
-        multitude::Rc::<u8>::deserialize_in(&arena, input()).unwrap_err().to_string(),
-        expected
-    );
-    assert_eq!(arena.deserialize_alloc::<u8, _>(input()).unwrap_err().to_string(), expected);
+    let expected = <u8 as serde::Deserialize>::deserialize(input()).unwrap_err();
+    assert_eq!(multitude::Rc::<u8>::deserialize_in(&arena, input()).unwrap_err(), expected);
+    assert_eq!(arena.deserialize_alloc::<u8, _>(input()).unwrap_err(), expected);
     assert_eq!(
         arena
             .deserialize_alloc_with_limits::<u8, _>(input(), DeserializationLimits::unlimited())
-            .unwrap_err()
-            .to_string(),
+            .unwrap_err(),
         expected
     );
     expect_error(arena.deserialize_json::<multitude::Arc<[u8]>, _>(r#"["bad"]"#));
