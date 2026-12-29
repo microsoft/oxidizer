@@ -22,9 +22,6 @@
 //! never be served while a handle to it is still live, and every handle must
 //! read back the payload its own allocation wrote.
 
-// Bolero needs filesystem isolation unavailable under Miri.
-#![cfg(not(miri))]
-
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::ptr::from_ref;
@@ -534,6 +531,17 @@ fn single_slot_local_exhaustion_and_reuse() {
 }
 
 #[test]
+fn fixed_multi_pool_script_runs_under_miri() {
+    // Admit two layouts, reject the third, attempt a boxed clone, then clone
+    // the live wide shared handle and drop its two references in sequence.
+    run(&[0, 2, 4, 6, 0, 1, 7, 5, 3, 6, 2, 7, 2, 7, 2]);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns and the fixed multi-pool script cover this target"
+)]
 fn multi_pool_invariants() {
     bolero::check!().for_each(|input: &[u8]| {
         run(input);

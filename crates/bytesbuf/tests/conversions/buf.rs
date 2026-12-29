@@ -5,7 +5,7 @@
 
 use bytes::BufMut;
 
-use crate::test_memory::TestMemory;
+use crate::conversions::test_memory::TestMemory;
 
 #[test]
 fn buf_mut_compat() {

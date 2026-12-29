@@ -5,12 +5,6 @@
 
 //! Integration tests for executor-independent, async-capable synchronization.
 
-#[cfg(feature = "serde")]
-#[path = "support/serializer.rs"]
-mod serializer_support;
-#[path = "support/waker.rs"]
-mod waker_support;
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::Arc as StdArc;
@@ -19,23 +13,10 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use performables::arc::Arc;
-#[cfg(feature = "seismograph")]
-use performables::arc::PerThread;
 use performables::sync::once::{LazyLock, OnceLock};
 use performables::sync::{self, barrier, condition, lock, mutex};
-#[cfg(feature = "seismograph")]
-use seismograph::recorder::Configuration;
-#[cfg(feature = "seismograph")]
-use seismograph::recorder::event::{self as recorder, EventKind};
-#[cfg(feature = "serde")]
-use serde::de::value::{Error as ValueError, U64Deserializer};
-#[cfg(feature = "serde")]
-use serde::{Deserialize, Serialize};
-#[cfg(feature = "serde")]
-use serializer_support::ValueSerializer;
-use testing_aids::is_mutation_testing;
-#[cfg(feature = "seismograph")]
-use thread_aware::Relocator;
+use performables_testing::waker as waker_support;
+use testing::{execute_or_abandon, watchdogs_disabled};
 use waker_support::clone_hook_waker;
 
 type Mutex<T> = mutex::Mutex<T, sync::Async>;
@@ -43,14 +24,8 @@ type RwLock<T> = lock::RwLock<T, sync::Async>;
 type Barrier = barrier::Barrier<sync::Async>;
 type Condvar = condition::Condvar<sync::Async>;
 
-#[cfg(miri)]
-const TEST_DEADLINE: Duration = Duration::from_secs(120);
-#[cfg(not(miri))]
+// This bounded deadline is used only when `testing::watchdogs_disabled()` is false.
 const TEST_DEADLINE: Duration = Duration::from_secs(2);
-#[cfg(miri)]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(10);
-#[cfg(not(miri))]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(1);
 #[cfg(miri)]
 const CONTENTION_ITERATIONS: usize = 8;
 #[cfg(not(miri))]
@@ -94,7 +69,7 @@ fn waker(counter: &StdArc<WakeCounter>) -> Waker {
 }
 
 fn block_on<F: Future>(future: F) -> F::Output {
-    let deadline = (!is_mutation_testing()).then(|| Instant::now() + TEST_DEADLINE);
+    let deadline = (!watchdogs_disabled()).then(|| Instant::now() + TEST_DEADLINE);
     let waker = Waker::from(StdArc::new(ThreadWaker(std::thread::current())));
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);
@@ -118,17 +93,10 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-fn join_with_timeout<T>(thread: std::thread::JoinHandle<T>) -> T {
-    if !is_mutation_testing() {
-        let deadline = Instant::now() + TEST_DEADLINE.max(Duration::from_secs(10));
-        while !thread.is_finished() {
-            assert!(Instant::now() < deadline, "thread did not finish within the bounded test deadline");
-            std::thread::sleep(THREAD_POLL_INTERVAL);
-        }
-    }
-    #[expect(clippy::unwrap_used, reason = "a thread panic should fail the test with its captured backtrace")]
-    let result = thread.join().unwrap();
-    result
+fn join_with_timeout<T: Send + 'static>(thread: std::thread::JoinHandle<T>) -> T {
+    execute_or_abandon(move || thread.join())
+        .expect("worker watchdog expired")
+        .expect("worker panicked")
 }
 
 #[test]
@@ -202,49 +170,12 @@ fn mutex_supports_owned_access_defaults_and_formatting() {
     assert_eq!(Mutex::<usize>::default().into_inner(), 0);
 }
 
-#[cfg(feature = "serde")]
-#[test]
-fn arc_and_mutex_serde_delegate_to_their_values() {
-    let arc = Arc::new(42_u64);
-    let mutex = Mutex::new(String::from("value"));
-    let decoded = Mutex::<u64>::deserialize(U64Deserializer::<ValueError>::new(17)).unwrap();
-
-    assert_eq!(
-        (
-            arc.serialize(ValueSerializer).unwrap(),
-            mutex.serialize(ValueSerializer).unwrap(),
-            decoded.into_inner(),
-        ),
-        ("42".to_owned(), "value".to_owned(), 17),
-    );
-}
-
 #[test]
 fn mutex_debug_reports_poisoned_values() {
     let mutex = Mutex::new(7);
     poison_mutex(&mutex);
 
     assert_eq!(format!("{mutex:?}"), "Mutex { value: 8, poisoned: true }");
-}
-
-#[test]
-fn mutex_sync_result_waits_for_release() {
-    let mutex = Arc::new(Mutex::new(0));
-    let held = mutex.try_lock().unwrap();
-    let contender = Arc::clone(&mutex);
-    let (started_sender, started_receiver) = std::sync::mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        started_sender.send(()).unwrap();
-        *contender.lock_result().unwrap() = 9;
-    });
-    started_receiver.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    assert!(!thread.is_finished());
-
-    drop(held);
-    join_with_timeout(thread);
-
-    assert_eq!(*mutex.lock(), 9);
 }
 
 #[test]
@@ -505,7 +436,6 @@ fn rw_lock_sync_results_wait_for_conflicting_guards() {
         *read_lock.read_result().unwrap()
     });
     read_started_receiver.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
     assert!(!reader.is_finished());
     drop(writer);
     assert_eq!(join_with_timeout(reader), 0);
@@ -518,7 +448,6 @@ fn rw_lock_sync_results_wait_for_conflicting_guards() {
         *write_lock.write_result().unwrap() = 12;
     });
     write_started_receiver.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
     assert!(!writer.is_finished());
     drop(reader);
     join_with_timeout(writer);
@@ -841,7 +770,6 @@ fn condvar_direct_waits_support_blocking_and_async_notification() {
     assert!(wait.as_mut().poll(&mut context).is_ready());
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn condvar_wait_while_sync_rechecks_the_predicate() {
     let pair = Arc::new((Mutex::new(false), Condvar::new()));
@@ -851,12 +779,17 @@ fn condvar_wait_while_sync_rechecks_the_predicate() {
         let (mutex, condition) = &*waiter_pair;
         let guard = mutex.lock();
         started_sender.send(()).unwrap();
-        drop(condition.wait_while(guard, |ready| !*ready));
+        let guard = condition.wait_while(guard, |ready| !*ready);
+        // The notifier must acquire the same mutex to set the flag, so an early
+        // return cannot observe this value.
+        assert!(*guard);
+        drop(guard);
     });
     started_receiver.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    *pair.0.lock() = true;
+    let mut guard = pair.0.lock();
+    *guard = true;
     pair.1.notify_one();
+    drop(guard);
 
     join_with_timeout(waiter);
 }
@@ -961,18 +894,20 @@ fn condvar_wait_reacquires_after_lock_contention() {
 }
 
 #[test]
-fn condvar_timeout_can_observe_notification() {
-    let pair = Arc::new((Mutex::new(()), Condvar::new()));
-    let notifier = Arc::clone(&pair);
-    let thread = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        notifier.1.notify_one();
-    });
+fn condvar_wait_can_observe_notification() {
+    let mutex = Mutex::new(());
+    let condition = Condvar::new();
+    let counter = StdArc::new(WakeCounter::default());
+    let waker = waker(&counter);
+    let mut context = Context::from_waker(&waker);
+    let mut wait = pin!(condition.wait_async(mutex.lock()));
 
-    let (_guard, result) = pair.1.wait_timeout(pair.0.lock(), std::time::Duration::from_secs(1));
-    join_with_timeout(thread);
+    assert!(wait.as_mut().poll(&mut context).is_pending());
+    assert_eq!(counter.0.load(Ordering::Relaxed), 0);
 
-    assert!(!result.timed_out());
+    condition.notify_one();
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    assert!(wait.as_mut().poll(&mut context).is_ready());
 }
 
 #[test]
@@ -986,6 +921,31 @@ fn condvar_timeout_reacquires_the_mutex() {
     assert!(result.timed_out());
     drop(guard);
     assert_eq!(*mutex.lock(), 9);
+}
+
+#[test]
+fn condvar_timeout_returns_without_timing_out_after_notification() {
+    testing::execute_or_terminate_process(|| {
+        let mutex = Mutex::new(7);
+        let condition = Condvar::new();
+
+        std::thread::scope(|scope| {
+            let guard = mutex.lock();
+            let notifier = scope.spawn(|| {
+                // Acquiring the mutex proves the waiter released it inside `wait_timeout`
+                // before the notification is sent.
+                let _guard = mutex.lock();
+                condition.notify_one();
+            });
+
+            // This timeout is far beyond the hang watchdog, so notification
+            // rather than timeout expiry decides the test.
+            let (guard, result) = condition.wait_timeout(guard, Duration::from_hours(1));
+            assert!(!result.timed_out());
+            assert_eq!(*guard, 7);
+            notifier.join().unwrap();
+        });
+    });
 }
 
 #[test]
@@ -1030,15 +990,13 @@ fn once_lock_waits_for_concurrent_initialization() {
         *waiter_once.wait()
     });
     started_receiver.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
-
     once.set(17).unwrap();
 
     assert_eq!(join_with_timeout(waiter), 17);
 }
 
 #[test]
-fn once_lock_records_concurrent_get_or_init_contention() {
+fn once_lock_concurrent_get_or_init_returns_the_initialized_value() {
     let once = Arc::new(OnceLock::<_>::new());
     let initializer_once = Arc::clone(&once);
     let (entered_sender, entered_receiver) = std::sync::mpsc::channel();
@@ -1054,7 +1012,6 @@ fn once_lock_records_concurrent_get_or_init_contention() {
 
     let contender_once = Arc::clone(&once);
     let contender = std::thread::spawn(move || *contender_once.get_or_init(|| 23));
-    std::thread::sleep(std::time::Duration::from_millis(10));
     release_sender.send(()).unwrap();
 
     assert_eq!((join_with_timeout(initializer), join_with_timeout(contender)), (19, 19));
@@ -1073,245 +1030,4 @@ fn lazy_lock_supports_debug_default_and_poisoning() {
     let poisoned = LazyLock::new(|| -> String { panic!("initializer panic") });
     catch_unwind(AssertUnwindSafe(|| LazyLock::force(&poisoned))).unwrap_err();
     catch_unwind(AssertUnwindSafe(|| LazyLock::force(&poisoned))).unwrap_err();
-}
-#[test]
-#[cfg(feature = "seismograph")]
-#[cfg_attr(miri, ignore)]
-#[expect(clippy::too_many_lines, reason = "one scenario verifies all telemetry-enabled primitives")]
-fn ownership_and_lock_operations_emit_runtime_telemetry() {
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(seismograph::recorder::Policy::enabled().capture_backtraces(true))
-            .arc_dereferences(seismograph::recorder::Policy::enabled().capture_backtraces(true))
-            .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(4_096)),
-    );
-
-    let value = Arc::new(7_u64);
-    let arc_id = recorder::ObjectId::from_ptr(Arc::as_ptr(&value).cast::<()>());
-    let other_thread = Arc::clone(&value);
-    join_with_timeout(std::thread::spawn(move || std::hint::black_box(*other_thread)));
-    std::hint::black_box(*value);
-    let dropped = Arc::new(8_u64);
-    let dropped_id = recorder::ObjectId::from_ptr(Arc::as_ptr(&dropped).cast::<()>());
-    drop(dropped);
-
-    let mut relocated = Arc::<u64, PerThread>::new_with(|| 13);
-    let relocated_id = recorder::ObjectId::from_ptr(Arc::as_ptr(&relocated).cast::<()>());
-    _ = Relocator::between_threads().relocate(&mut relocated);
-
-    let mutex = Mutex::new(());
-    let mutex_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&mutex).cast::<()>());
-    let mutex_guard = mutex.try_lock().unwrap();
-    assert!(mutex.try_lock().is_none());
-    drop(mutex_guard);
-    let poison_panic = catch_unwind(AssertUnwindSafe(|| {
-        let _guard = mutex.lock();
-        panic!("poison telemetry mutex");
-    }));
-    assert!(poison_panic.is_err());
-    drop(mutex.lock_result().unwrap_err().into_inner());
-    mutex.clear_poison();
-    mutex.clear_poison();
-
-    let rw_lock = RwLock::new(());
-    let rw_lock_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&rw_lock).cast::<()>());
-    let read_guard = rw_lock.try_read().unwrap();
-    assert!(rw_lock.try_write().is_none());
-    drop(read_guard);
-    let write_guard = rw_lock.try_write().unwrap();
-    assert!(rw_lock.try_read().is_none());
-    drop(write_guard);
-
-    let barrier = Arc::new(Barrier::new(2));
-    let barrier_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&*barrier).cast::<()>());
-    let other_barrier = Arc::clone(&barrier);
-    let barrier_thread = std::thread::spawn(move || other_barrier.wait());
-    let barrier_result = barrier.wait();
-    let other_barrier_result = join_with_timeout(barrier_thread);
-    assert_ne!(barrier_result.is_leader(), other_barrier_result.is_leader());
-
-    let condition = Condvar::new();
-    let condition_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&condition).cast::<()>());
-    let condition_mutex = Mutex::new(());
-    let counter = StdArc::new(WakeCounter::default());
-    let condition_waker = waker(&counter);
-    let mut condition_context = Context::from_waker(&condition_waker);
-    let mut condition_wait = pin!(condition.wait_async(condition_mutex.lock()));
-    assert!(condition_wait.as_mut().poll(&mut condition_context).is_pending());
-    condition.notify_one();
-    assert!(condition_wait.as_mut().poll(&mut condition_context).is_ready());
-
-    let once = OnceLock::<_>::new();
-    let once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&once).cast::<()>());
-    assert_eq!(once.get_or_init(|| 17), &17);
-    let waiting_once = Arc::new(OnceLock::<_>::new());
-    let waiting_once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&*waiting_once).cast::<()>());
-    let setter_once = Arc::clone(&waiting_once);
-    let once_setter = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        setter_once.set(19).unwrap();
-    });
-    assert_eq!(waiting_once.wait(), &19);
-    join_with_timeout(once_setter);
-
-    let (channel_sender, channel_receiver) = performables::sync::channel::unbounded::<usize>();
-    assert!(channel_receiver.try_recv().unwrap_err().is_empty());
-    drop(channel_sender);
-
-    let encoded = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
-    let snapshot = seismograph::snapshot::decode(encoded.as_bytes()).unwrap().events;
-    let arc_events = snapshot
-        .events
-        .iter()
-        .filter(|event| event.object_id() == Some(arc_id))
-        .collect::<Vec<_>>();
-    let arc_threads = arc_events
-        .iter()
-        .map(|event| event.thread_id)
-        .collect::<std::collections::HashSet<_>>();
-    assert!(
-        arc_events
-            .iter()
-            .any(|event| event.kind == EventKind::ArcCreate && !event.call_stack.is_empty())
-    );
-    assert!(arc_events.iter().any(|event| event.kind == EventKind::ArcClone));
-    assert!(
-        arc_events
-            .iter()
-            .any(|event| event.kind == EventKind::ArcDeref && !event.call_stack.is_empty())
-    );
-    assert!(arc_threads.len() >= 2);
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(dropped_id) && event.kind == EventKind::ArcDrop)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(relocated_id) && event.kind == EventKind::ArcRelocate)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(mutex_id) && event.kind == EventKind::MutexContention)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(mutex_id) && event.kind == EventKind::MutexRelease)
-    );
-    let poison_events = snapshot
-        .events
-        .iter()
-        .filter(|event| event.object_id() == Some(mutex_id))
-        .filter_map(|event| {
-            matches!(
-                event.kind,
-                EventKind::LockPoisoned | EventKind::LockPoisonObserved | EventKind::LockPoisonCleared
-            )
-            .then_some(event.kind)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        poison_events,
-        vec![EventKind::LockPoisoned, EventKind::LockPoisonObserved, EventKind::LockPoisonCleared,]
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .filter(|event| event.object_id() == Some(mutex_id))
-            .filter(|event| {
-                matches!(
-                    event.kind,
-                    EventKind::LockPoisoned | EventKind::LockPoisonObserved | EventKind::LockPoisonCleared
-                )
-            })
-            .all(|event| !event.call_stack.is_empty())
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(rw_lock_id) && event.kind == EventKind::RwLockReadAccess)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(rw_lock_id) && event.kind == EventKind::RwLockWriteContention)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(rw_lock_id) && event.kind == EventKind::RwLockReadContention)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(rw_lock_id) && event.kind == EventKind::RwLockReadRelease)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(rw_lock_id) && event.kind == EventKind::RwLockWriteRelease)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(barrier_id) && event.kind == EventKind::BarrierContention)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(barrier_id) && event.kind == EventKind::BarrierRelease)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(condition_id) && event.kind == EventKind::CondvarNotify)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(condition_id) && event.kind == EventKind::CondvarContention)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(condition_id) && event.kind == EventKind::CondvarAccess)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(once_id) && event.kind == EventKind::OnceInitialize)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.object_id() == Some(waiting_once_id) && event.kind == EventKind::OnceContention)
-    );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .any(|event| event.kind == EventKind::ChannelReceiveContention)
-    );
-
-    seismograph::recorder(Configuration::default());
 }

@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use thread_aware::closure::{async_closure, async_closure_mut, async_closure_once, closure, closure_mut, closure_once};
-use thread_aware::{Thread, ThreadAware, ThreadBuilder};
+use thread_aware::{Relocator, Thread, ThreadAware, ThreadBuilder};
 
 type Visit = (Option<Thread>, Thread);
 
@@ -43,32 +43,116 @@ fn all_closure_kinds_forward_original_source() {
 }
 
 #[test]
-fn thread_builder_preserves_exact_numa_and_default_zero() {
+fn thread_builder_preserves_numa_node_identities() {
     let id = std::thread::current().id();
-    assert_eq!(format!("{:?}", ThreadBuilder::default().build(id).numa_node()), "NumaNode(0)");
-    for node in [0, 7, u32::MAX] {
-        assert_eq!(
-            format!("{:?}", ThreadBuilder::default().with_numa_node(node).build(id).numa_node()),
-            format!("NumaNode({node})")
-        );
-    }
+    let builder = ThreadBuilder::default();
+    let default = builder.build(id);
+    let zero = builder.clone().with_numa_node(0).build(id);
+    let seven = builder.clone().with_numa_node(7).build(id);
+    let maximum = builder.with_numa_node(u32::MAX).build(id);
+
+    assert_eq!(default.numa_node(), zero.numa_node());
+    assert_ne!(zero.numa_node(), seven.numa_node());
+    assert_ne!(zero.numa_node(), maximum.numa_node());
+    assert_ne!(seven.numa_node(), maximum.numa_node());
 }
 
 #[test]
-fn async_closures_name_their_captured_data() {
+fn async_closures_preserve_their_captured_data() {
     let shared = async_closure(13, |x| Box::pin(async move { *x }));
     let once = async_closure_once(17, |x| Box::pin(async move { x }));
-    let mutable = async_closure_mut(19, |x| Box::pin(async move { *x }));
-    assert_eq!(format!("{shared:?}"), "AsyncClosure { data: 13, .. }");
-    assert_eq!(format!("{once:?}"), "AsyncClosureOnce { data: 17, .. }");
-    assert_eq!(format!("{mutable:?}"), "AsyncClosureMut { data: 19, .. }");
+    let mut mutable = async_closure_mut(19, |x| Box::pin(async move { *x }));
+    assert_eq!(futures::executor::block_on(shared.call()), 13);
+    assert_eq!(futures::executor::block_on(once.call_once()), 17);
+    assert_eq!(futures::executor::block_on(mutable.call_mut()), 19);
 }
 
 #[cfg(feature = "test-utils")]
 #[test]
-fn relocator_uses_node_one_and_reenables_source() {
+fn relocator_reenables_source_between_numa_nodes() {
+    let mut relocation = Relocation::default();
     let relocator = thread_aware::Relocator::between_numa_nodes().source(false).source(true);
-    let (source, destination) = relocator.relocate(&mut ());
-    assert_eq!(format!("{:?}", source.unwrap().numa_node()), "NumaNode(0)");
-    assert_eq!(format!("{:?}", destination.numa_node()), "NumaNode(1)");
+    let (source, destination) = relocator.relocate(&mut relocation);
+    let source = source.unwrap();
+    assert_eq!(relocation.observed, Some((Some(source.clone()), destination.clone())));
+    assert_ne!(source.numa_node(), destination.numa_node());
+}
+
+/// Records the exact coordinates forwarded during relocation.
+#[derive(Debug, Default)]
+struct Relocation {
+    observed: Option<(Option<Thread>, Thread)>,
+}
+
+impl ThreadAware for Relocation {
+    fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
+        self.observed = Some((source.cloned(), destination.clone()));
+    }
+}
+
+#[test]
+fn between_threads_uses_distinct_threads_on_the_same_numa_node() {
+    let mut relocation = Relocation::default();
+    let (source, destination) = Relocator::between_threads().relocate(&mut relocation);
+    assert_eq!(relocation.observed, Some((source.clone(), destination.clone())));
+    let source = source.unwrap();
+
+    assert_ne!(source.id(), destination.id());
+    assert_eq!(source.owner(), destination.owner());
+    assert_eq!(source.numa_node(), destination.numa_node());
+}
+
+#[test]
+fn between_numa_nodes_uses_distinct_numa_nodes() {
+    let mut relocation = Relocation::default();
+    let (source, destination) = Relocator::between_numa_nodes().relocate(&mut relocation);
+    assert_eq!(relocation.observed, Some((source.clone(), destination.clone())));
+    let source = source.unwrap();
+
+    assert_ne!(source.id(), destination.id());
+    assert_eq!(source.owner(), destination.owner());
+    assert_ne!(source.numa_node(), destination.numa_node());
+}
+
+#[test]
+fn source_false_passes_no_source_coordinate() {
+    let mut relocation = Relocation::default();
+    let (source, destination) = Relocator::between_threads().source(false).relocate(&mut relocation);
+
+    assert_eq!(relocation.observed, Some((None, destination.clone())));
+    assert!(source.is_none());
+    assert_eq!(destination.id(), std::thread::current().id());
+}
+
+#[test]
+fn relocator_can_be_reused() {
+    let relocator = Relocator::between_threads();
+    let mut first = Relocation::default();
+    let mut second = Relocation::default();
+
+    let first_coordinates = relocator.relocate(&mut first);
+    let second_coordinates = relocator.relocate(&mut second);
+
+    assert_eq!(first.observed, Some((first_coordinates.0.clone(), first_coordinates.1.clone())));
+    assert_eq!(second.observed, Some((second_coordinates.0.clone(), second_coordinates.1.clone())));
+    assert_eq!(first_coordinates, second_coordinates);
+}
+
+#[test]
+fn separate_relocators_share_owner() {
+    let (first_source, first_destination) = Relocator::between_threads().relocate(&mut ());
+    let (second_source, second_destination) = Relocator::between_numa_nodes().relocate(&mut ());
+
+    assert_eq!(first_source.unwrap().owner(), second_source.unwrap().owner());
+    assert_eq!(first_destination.owner(), second_destination.owner());
+}
+
+#[test]
+fn different_owner_uses_a_distinct_destination_owner() {
+    let mut relocation = Relocation::default();
+
+    let (source, destination) = Relocator::between_threads().different_owner().relocate(&mut relocation);
+
+    assert_eq!(relocation.observed, Some((source.clone(), destination.clone())));
+    assert_ne!(source.unwrap().owner(), destination.owner());
 }

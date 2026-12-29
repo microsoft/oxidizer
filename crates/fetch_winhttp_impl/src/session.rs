@@ -291,7 +291,6 @@ impl Error for SessionInitializationFailure {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::error::Error as _;
     use std::ffi::c_void;
     use std::panic::{RefUnwindSafe, UnwindSafe};
     use std::sync::Arc;
@@ -852,8 +851,18 @@ mod tests {
     fn an_initialization_failure_exposes_the_win_http_error_as_its_source() {
         let failure = SessionInitializationFailure::new(SessionInitializationOperation::Open, WinHttpError::new(8, WinHttpOperation::Open));
 
-        let source = failure.source().expect("the originating WinHTTP error is the source");
-
-        assert_eq!(source.to_string(), WinHttpError::new(8, WinHttpOperation::Open).to_string());
+        // Intentional implementation-detail check: verify initialization retains the originating native error.
+        let mut current = Some(&failure as &(dyn std::error::Error + 'static));
+        let mut source = None;
+        while let Some(error) = current {
+            if error.is::<WinHttpError>() {
+                source = error.downcast_ref::<WinHttpError>();
+                break;
+            }
+            current = error.source();
+        }
+        let source = source.expect("the initialization failure must retain its WinHttpError");
+        assert_eq!(source.code(), 8);
+        assert_eq!(source.operation(), WinHttpOperation::Open);
     }
 }

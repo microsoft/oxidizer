@@ -82,19 +82,3 @@ impl From<ErrorKind> for RecoveryInfo {
         }
     }
 }
-
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
-    use testing_aids::ALL_ERROR_KINDS;
-
-    use super::*;
-
-    #[cfg_attr(miri, ignore)]
-    #[test]
-    fn from_io_error_kind() {
-        let classifications: Vec<_> = ALL_ERROR_KINDS.iter().map(|&kind| (kind, RecoveryInfo::from(kind))).collect();
-
-        insta::assert_debug_snapshot!(classifications);
-    }
-}

@@ -35,6 +35,7 @@ enum KnownFolder {
 }
 
 impl Drop for KnownFolder {
+    #[cfg_attr(coverage_nightly, coverage(off))]
     fn drop(&mut self) {
         match self {
             Self::Native(pointer) => {
@@ -134,9 +135,21 @@ fn registry_path(base: &Path) -> PathBuf {
     base.join("Seismograph").join("monitor")
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) fn current_directory(owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
     finish_current_directory(
         prepare_current_directory(owner, local_app_data, create_directory, open_directory),
+        |path, file| RegistryDirectory {
+            path,
+            file,
+            temporary: None,
+        },
+    )
+}
+
+pub(crate) fn current_directory_in_root(root: &Path, owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+    finish_current_directory(
+        prepare_current_directory(owner, || Ok(root.to_owned()), create_directory, open_directory),
         |path, file| RegistryDirectory {
             path,
             file,
@@ -167,6 +180,17 @@ fn prepare_current_directory<T>(
 
 pub(crate) fn registry_directories() -> io::Result<DirectoryEntries> {
     discover_directories_with(current_owner, local_app_data, is_elevated, registry_directories_for)
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the shared scoped-registry API matches the fallible host discovery API"
+)]
+pub(crate) fn registry_directories_in(root: &Path, owner: &MonitorOwner) -> io::Result<DirectoryEntries> {
+    Ok(vec![Ok(DirectoryEntry {
+        path: registry_path(root),
+        owner: owner.clone(),
+    })])
 }
 
 fn discover_directories_with<D>(
@@ -955,7 +979,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native known-folder and profile APIs")]
+    #[cfg_attr(
+        miri,
+        ignore = "known-folder and profile lookup require native Windows APIs; native and cargo careful retain discovery coverage"
+    )]
     fn current_user_discovery_does_not_require_registry_provisioning() {
         let path = local_app_data().unwrap();
         assert!(path.is_absolute());
@@ -970,16 +997,20 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native profile enumeration is exercised by native and careful tests")]
     fn profile_discovery_preserves_current_user_lookup_failures() {
-        let owner = current_owner().unwrap();
-        let entries = registry_directories_for(owner.clone(), Err(io::Error::other("current folder unavailable")), true).unwrap();
+        let owner = MonitorOwner::WindowsSid("S-1-5-18".into());
+        let entries = registry_directories_with(
+            owner,
+            Err(io::Error::other("current folder unavailable")),
+            true,
+            |_, _, _| (0, ()),
+            |()| (),
+            |(), _, _, _| ERROR_NO_MORE_ITEMS,
+            |_| panic!("no-more-items must avoid profile lookup"),
+        )
+        .unwrap();
+
         assert_eq!(entries[0].as_ref().unwrap_err().to_string(), "current folder unavailable");
-        let base = local_app_data().unwrap();
-        let entries = registry_directories_for(owner.clone(), Ok(base.clone()), false).unwrap();
-        assert_eq!(entries.len(), 1);
-        let entry = entries.into_iter().next().unwrap().unwrap();
-        assert_eq!((entry.path, entry.owner), (base.join("Seismograph").join("monitor"), owner));
     }
 
     #[test]

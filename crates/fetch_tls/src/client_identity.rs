@@ -21,16 +21,16 @@ pub struct ClientIdentityError;
 ///
 /// # Example
 ///
-/// ```rust,no_run
+/// ```
 /// use fetch_tls::ClientIdentity;
 ///
-/// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let cert_pem = std::fs::read("client.pem")?;
-/// let key_pem = std::fs::read("client-key.pem")?;
-/// let identity = ClientIdentity::from_pem(&cert_pem, &key_pem)?;
+/// // These synthetic inputs demonstrate PEM parsing only. Real mTLS requires a
+/// // client certificate chain and matching private key that the TLS backend validates.
+/// let cert_pem = b"";
+/// let key_pem = b"-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-----END PRIVATE KEY-----\n";
+/// let identity = ClientIdentity::from_pem(cert_pem, key_pem)?;
 /// # let _ = identity;
-/// # Ok(())
-/// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct ClientIdentity {
     cert_chain: Vec<rustls_pki_types::CertificateDer<'static>>,
@@ -257,8 +257,10 @@ mod tests {
     }
 
     #[test]
-    // Miri cannot run the platform TLS FFI that validates these inputs.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS identity validation calls Windows CertOpenStore; native TLS tests cover invalid certificates"
+    )]
     fn build_native_identity_fails_for_invalid_certificate() {
         let identity = ClientIdentity::from_der(vec![vec![0xffu8, 0xff]], vec![0x30u8, 0x00]);
 

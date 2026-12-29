@@ -3,9 +3,8 @@
 
 //! Exact event counts for repeated polls, successful completion and final closure.
 
-#![cfg(feature = "seismograph")]
-
 use std::pin::Pin;
+use std::sync::{Mutex as StdMutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
 use performables::sync::barrier::Barrier;
@@ -16,45 +15,47 @@ use performables::sync::mutex::Mutex;
 use performables::sync::notify::Notify;
 use performables::sync::once::OnceLock;
 use performables::sync::{Async, Sync};
+use performables_testing::waker::clone_hook_waker;
 use seismograph::recorder::event::EventKind;
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
-use serial_test::serial;
 
-#[path = "support/waker.rs"]
-mod waker_support;
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: StdMutex<()> = StdMutex::new(());
 
-/// Turns on event recording for one test.
+/// Holds recorder isolation and restores the default configuration before unlocking.
 ///
-/// The recorder is shared by the whole process, so every test that uses it
-/// runs under `#[serial(recorder)]`. The drop turns recording off again, even
-/// when the test fails, so a failed test does not change the recorder of the
-/// next.
-struct Recording;
+/// `Drop` runs before `_lock` drops, so configuration remains isolated through
+/// every snapshot assertion.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
 
-impl Recording {
+impl RecordingGuard {
     fn start(events_per_thread: usize) -> Self {
+        let guard = Self {
+            _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        };
         seismograph::recorder(
             Configuration::default()
                 .general_events(Policy::enabled())
                 .event_capacity_per_thread(EventBufferCapacity::new(events_per_thread)),
         );
-        Self
+        guard
     }
 }
 
-impl Drop for Recording {
+impl Drop for RecordingGuard {
     fn drop(&mut self) {
         seismograph::recorder(Configuration::default());
     }
 }
 
 #[test]
-#[serial(recorder)]
 fn notification_during_waker_registration_records_exactly_one_success() {
-    let _recording = Recording::start(1024);
+    let _recording = RecordingGuard::start(1024);
     let notify = std::sync::Arc::new(Notify::<Async>::new());
     let signal = std::sync::Arc::clone(&notify);
-    let waker = waker_support::clone_hook_waker(move || signal.notify_one());
+    let waker = clone_hook_waker(move || signal.notify_one());
     let mut cx = Context::from_waker(&waker);
     let mut wait = Box::pin(notify.wait_async());
     delta(EventKind::NotifyAccess, 1, || {
@@ -68,9 +69,8 @@ fn notification_during_waker_registration_records_exactly_one_success() {
 }
 
 #[test]
-#[serial(recorder)]
 fn barrier_follower_records_access_only_when_its_generation_completes() {
-    let _recording = Recording::start(1024);
+    let _recording = RecordingGuard::start(1024);
     let barrier = std::sync::Arc::new(Barrier::<Async>::new(2));
     let mut first = Box::pin(barrier.wait_async());
     let mut cx = Context::from_waker(Waker::noop());
@@ -80,7 +80,7 @@ fn barrier_follower_records_access_only_when_its_generation_completes() {
     let after_leader = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
     let observed = std::sync::Arc::clone(&after_leader);
     let second_barrier = std::sync::Arc::clone(&barrier);
-    let waker = waker_support::clone_hook_waker(move || {
+    let waker = clone_hook_waker(move || {
         let mut leader = Box::pin(second_barrier.wait_async());
         let Poll::Ready(outcome) = leader.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
             panic!("the second arrival must complete the generation");
@@ -115,13 +115,12 @@ fn delta(kind: EventKind, expected: usize, operation: impl FnOnce()) {
 }
 
 #[test]
-#[serial(recorder)]
 #[cfg_attr(
     miri,
     ignore = "multi-primitive seismograph snapshot delta sweep is covered natively; other Miri tests in this target exercise completion telemetry"
 )]
 fn telemetry_records_one_contention_and_only_actual_state_transitions() {
-    let _recording = Recording::start(if cfg!(miri) { 128 } else { 1024 });
+    let _recording = RecordingGuard::start(if cfg!(miri) { 128 } else { 1024 });
     ready_lock_and_cell_events();
     notification_and_barrier_events();
     lock_contention_events();

@@ -199,7 +199,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native tests cover connector construction and platform TLS FFI")]
+    #[cfg_attr(
+        miri,
+        ignore = "the fixture uses native certificate parsing FFI to inject a build error; non-Miri tests verify propagation without panicking"
+    )]
     fn native_connector_build_failure_is_returned_without_panicking() {
         let (result, observed) = calls::record(true, || {
             NativeTlsOptions::new().build(&TlsBackendBuilder::new(), &SharedOptions::default())
@@ -236,7 +239,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover preconfigured options"
+    )]
     fn tls_options_from_tls_connector_wraps_as_preconfigured() {
         let connector = native_tls::TlsConnector::builder().build().expect("builds");
         let tls = TlsOptions::from(connector);
@@ -244,7 +250,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS identity validation calls Windows CertOpenStore; native TLS tests cover invalid identities"
+    )]
     fn build_fails_for_invalid_client_identity() {
         let identity = ClientIdentity::from_der(vec![vec![0xffu8, 0xff]], vec![0x30u8, 0x00]);
         let tls = TlsOptions::builder_native_tls().client_identity(identity).build();
@@ -254,7 +263,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover materialized connectors"
+    )]
     fn build_produces_tls_connector() {
         let (connector, overrides) = NativeTlsOptions::new()
             .build(&crate::TlsBackendBuilder::new(), &SharedOptions::default())
@@ -317,7 +329,10 @@ BqPhJRu3mmiSimquZzZdlYs=\n\
 -----END PRIVATE KEY-----\n";
 
     #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS certificate and PKCS#8 parsing call Windows FFI; native TLS tests cover identity re-encoding"
+    )]
     fn native_identity_reencodes_each_certificate_with_its_required_label() {
         let mut certificates = TEST_CERT_PEM.to_vec();
         certificates.extend_from_slice(TEST_CERT_PEM);
@@ -329,14 +344,20 @@ BqPhJRu3mmiSimquZzZdlYs=\n\
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS certificate and PKCS#8 parsing call Windows FFI; native TLS tests cover fixture identities"
+    )]
     fn native_identity_accepts_the_existing_certificate_and_key_fixture() {
         let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).unwrap();
         identity.build_native_identity().unwrap();
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover identity and ALPN forwarding"
+    )]
     fn connector_builder_receives_protocol_alpn_and_identity() {
         let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).unwrap();
         let tls = TlsOptions::builder_native_tls()
@@ -351,7 +372,10 @@ BqPhJRu3mmiSimquZzZdlYs=\n\
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS certificate parsing calls Windows CertOpenStore; native TLS tests cover root certificates"
+    )]
     fn root_certificate_setter_retains_the_exact_certificate() {
         let certificate = native_tls::Certificate::from_pem(TEST_CERT_PEM).unwrap();
         let expected = certificate.to_der().unwrap();
@@ -361,7 +385,10 @@ BqPhJRu3mmiSimquZzZdlYs=\n\
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS identity and connector construction call Windows FFI; native TLS tests cover valid identities"
+    )]
     fn build_applies_valid_client_identity() {
         // A valid certificate and key must pass through `build_native_identity`
         // and install on the `TlsConnector` builder.

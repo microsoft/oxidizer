@@ -847,15 +847,17 @@ impl<T: ?Sized + fmt::Display, M: Mode> fmt::Display for RwLockWriteGuard<'_, T,
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use crate::telemetry_test_util::EventCapture;
+
     #[test]
     #[cfg(any(test, feature = "seismograph"))]
     fn blocking_async_rwlock_pre_records_each_contention_once_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::telemetry_test_util::enable_recording();
+        let capture = EventCapture::new();
         let lock = super::RwLock::<_, crate::sync::Async>::new(11);
         let held = lock.write();
-        let before_read = crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockReadContention);
+        let before_read = capture.count(RecordedKind::RwLockReadContention);
         lock.wait_read_with_recorded_contention(|mut future| {
             assert!(future.contention_recorded);
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -863,12 +865,9 @@ mod tests {
             assert!(std::pin::Pin::new(&mut future).poll(&mut context).is_pending());
         });
         drop(held);
-        assert_eq!(
-            crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockReadContention),
-            before_read + 1
-        );
+        assert_eq!(capture.count(RecordedKind::RwLockReadContention), before_read + 1);
         let held = lock.read();
-        let before_write = crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockWriteContention);
+        let before_write = capture.count(RecordedKind::RwLockWriteContention);
         let guard = lock.write_result_with(|mut future| {
             assert!(future.contention_recorded);
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -881,16 +880,51 @@ mod tests {
             result
         });
         assert_eq!(*guard.unwrap(), 11);
-        assert_eq!(
-            crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockWriteContention),
-            before_write + 1
-        );
+        assert_eq!(capture.count(RecordedKind::RwLockWriteContention), before_write + 1);
     }
 
     use std::sync::Arc as StdArc;
     use std::task::{Wake, Waker};
 
     use super::*;
+
+    #[test]
+    fn blocking_result_methods_enter_the_injected_wait_path() {
+        testing::execute_or_terminate_process(|| {
+            let lock = StdArc::new(RwLock::<_, Async>::new(11));
+            let writer = lock.write();
+            let read_lock = StdArc::clone(&lock);
+            let (read_parked_sender, read_parked_receiver) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                crate::sync::effects::with_park(
+                    move || {
+                        read_parked_sender.send(()).unwrap();
+                        std::thread::park();
+                    },
+                    || assert_eq!(*read_lock.read_result().unwrap(), 11),
+                );
+            });
+            read_parked_receiver.recv().unwrap();
+            drop(writer);
+            reader.join().unwrap();
+
+            let reader = lock.read();
+            let write_lock = StdArc::clone(&lock);
+            let (write_parked_sender, write_parked_receiver) = std::sync::mpsc::channel();
+            let writer = std::thread::spawn(move || {
+                crate::sync::effects::with_park(
+                    move || {
+                        write_parked_sender.send(()).unwrap();
+                        std::thread::park();
+                    },
+                    || assert_eq!(*write_lock.write_result().unwrap(), 11),
+                );
+            });
+            write_parked_receiver.recv().unwrap();
+            drop(reader);
+            writer.join().unwrap();
+        });
+    }
 
     #[test]
     fn uncontended_async_rwlock_writer_does_not_wait() {

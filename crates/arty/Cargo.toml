@@ -92,6 +92,7 @@ arc-swap = { workspace = true }
 arty_executor = { path = "../arty_executor" }
 arty_io_host = { path = "../arty_io_host" }
 arty_macros = { path = "../arty_macros" }
+arty_testing = { workspace = true }
 bolero = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
 derive_more = { workspace = true, features = ["debug"] }
@@ -113,24 +114,43 @@ seismograph_runtime = { path = "../seismograph_runtime", features = ["test-util"
 smallvec = { workspace = true }
 static_assertions = { workspace = true }
 tempfile.workspace = true
-testing_aids = { path = "../testing_aids" }
+testing = { path = "../testing" }
 thread_aware = { path = "../thread_aware", features = ["std", "derive", "test-utils"] }
 tick = { path = "../tick", features = ["test-util"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync"] }
 
 [[test]]
-name = "io"
-required-features = ["rt", "macros"]
-path = "tests/io/main.rs"
+name = "rt"
+required-features = ["rt"]
+path = "tests/rt/main.rs"
 
 [[test]]
-name = "panic"
+name = "rt_io"
+required-features = ["rt"]
+path = "tests/rt_io/main.rs"
+
+[[test]]
+name = "rt_macros"
 required-features = ["rt", "macros"]
-path = "tests/panic/main.rs"
+path = "tests/rt_macros/main.rs"
+
+[[test]]
+name = "rt_macros_test_util"
+required-features = ["rt", "macros", "test-util"]
+path = "tests/rt_macros_test_util/main.rs"
+
+[[test]]
+name = "rt_stack"
+required-features = ["rt"]
+path = "tests/rt_stack/main.rs"
 
 [[test]]
 name = "behavior_contracts"
-required-features = ["rt", "macros", "test-util"]
+required-features = ["rt"]
+
+[[test]]
+name = "behavior_contracts_test_util"
+required-features = ["rt", "test-util"]
 
 [[test]]
 name = "block_on_spawn"
@@ -141,16 +161,8 @@ name = "blocking_wait_cycles"
 required-features = ["rt"]
 
 [[test]]
-name = "builder_contracts"
-required-features = ["rt"]
-
-[[test]]
 name = "construction"
 required-features = ["rt"]
-
-[[test]]
-name = "join_failures"
-required-features = ["rt", "macros"]
 
 [[test]]
 name = "public_paths"
@@ -158,19 +170,10 @@ required-features = ["rt"]
 
 [[test]]
 name = "public_surface"
+
+[[test]]
+name = "public_surface_test_util"
 required-features = ["test-util"]
-
-[[test]]
-name = "relocation"
-required-features = ["rt"]
-
-[[test]]
-name = "runtime_contracts"
-required-features = ["rt", "macros", "test-util"]
-
-[[test]]
-name = "runtime_hooks"
-required-features = ["rt"]
 
 [[test]]
 name = "scheduler"
@@ -181,36 +184,18 @@ name = "scoped_destruction"
 required-features = ["rt"]
 
 [[test]]
-name = "spawning"
-required-features = ["rt", "macros"]
-
-[[test]]
 name = "stop"
 required-features = ["rt"]
 
 [[test]]
 name = "task_monitoring"
 required-features = ["rt"]
-
-[[test]]
-name = "test_macro"
-required-features = ["rt", "macros", "test-util"]
-
-[[test]]
-name = "thread_teardown"
-required-features = ["rt"]
+# This target mutates the process-global Seismograph recorder. It must remain
+# separate from other runtime targets so recorder resets cannot affect them.
 
 [[test]]
 name = "time"
 required-features = ["rt", "macros"]
-
-[[test]]
-name = "worker_pool"
-required-features = ["rt"]
-
-[[test]]
-name = "worker_wait_guards"
-required-features = ["rt"]
 
 [[bench]]
 name = "arty_scheduling"

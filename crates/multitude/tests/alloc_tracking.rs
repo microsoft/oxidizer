@@ -16,9 +16,6 @@
 //! exact same workload reuses the arena's chunks and touches the system
 //! allocator **zero** times.
 
-// Excluded under Miri: these measure real system-allocator traffic, which Miri
-// (with its own allocator model) does not represent.
-#![cfg(not(miri))]
 #![allow(clippy::std_instead_of_core, reason = "test code uses std")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![allow(clippy::collection_is_never_read, reason = "tests retain Arc handles only to keep chunks alive")]
@@ -27,6 +24,7 @@ use alloc_tracker::{Allocator, Session};
 use multitude::{Arc, Arena};
 
 #[global_allocator]
+#[cfg(not(miri))]
 static ALLOCATOR: Allocator<std::alloc::System> = Allocator::system();
 
 /// Number of values per fill — large enough to span several chunks.
@@ -55,6 +53,10 @@ fn total_bytes_allocated(session: &Session, operation_name: &str) -> u64 {
 /// chunks: the first fill allocates from the system, but once warmed, a reset
 /// + identical refill touches the system allocator zero times.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover byte counts, while the lifecycle smoke test runs under Miri"
+)]
 fn reset_reuses_chunks_without_reallocating() {
     let mut arena = Arena::new();
     let session = quiet_session();
@@ -100,6 +102,10 @@ fn reset_reuses_chunks_without_reallocating() {
 /// re-allocating the same workload reuses the reclaimed chunks and touches the
 /// system allocator zero times.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover byte counts, while the lifecycle smoke test runs under Miri"
+)]
 fn dropping_all_arcs_reclaims_chunks_for_reuse() {
     let arena = Arena::new();
     let session = quiet_session();
@@ -151,6 +157,10 @@ fn dropping_all_arcs_reclaims_chunks_for_reuse() {
 /// warm-up, many fill/drop cycles reuse the same chunks, so the system
 /// allocator is touched zero times across all of them.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "measures native global-allocator traffic; native and cargo careful runs cover byte counts, while the lifecycle smoke test runs under Miri"
+)]
 fn steady_state_fill_and_drop_does_not_over_allocate() {
     let arena = Arena::new();
     let session = quiet_session();
@@ -161,6 +171,7 @@ fn steady_state_fill_and_drop_does_not_over_allocate() {
         for i in 0..WORKLOAD {
             hold.push(arena.alloc_arc(i as u64));
         }
+
         hold.clear();
     }
 
@@ -180,4 +191,18 @@ fn steady_state_fill_and_drop_does_not_over_allocate() {
         0,
         "steady-state fill/drop cycles must reuse chunks, not over-allocate from the system"
     );
+}
+
+#[test]
+fn short_reset_and_arc_release_lifecycle() {
+    let mut arena = Arena::new();
+    let values: Vec<_> = (0..8).map(|value| arena.alloc(value)).collect();
+    assert_eq!(values.iter().map(|value| **value).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>());
+    drop(values);
+    arena.reset();
+
+    let shared = arena.alloc_arc(11_u64);
+    let clone = shared.clone();
+    assert_eq!((*shared, *clone), (11, 11));
+    drop((shared, clone));
 }

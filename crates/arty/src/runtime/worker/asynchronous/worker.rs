@@ -95,7 +95,7 @@ pub(crate) struct Worker {
     // This drives moves the timers registered with the clock forward.
     clock_driver: ClockDriver,
 
-    // Cycle-local timestamps and wait budgets use precise system time.
+    // Cycle-local timestamps use the activated clock's precise time domain.
     cycle_clock: SimpleClock,
     signal: Arc<Signal>,
     // Wakes this worker. The thread pool receives it with each request for work.
@@ -144,7 +144,7 @@ impl Worker {
         let pool = std::sync::Arc::clone(dispatcher.core().pool());
         let shutdown = dispatcher.shutdown().clone();
         let (clock, clock_driver) = clock.activate(worker_waker.clone());
-        let cycle_clock = SimpleClock::new_system();
+        let cycle_clock = SimpleClock::from(&clock);
 
         let executor = Executor::builder()
             .owner_waker(worker_waker)
@@ -569,19 +569,16 @@ enum CycleAction {
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // These checks directly drive worker cycles, inject commands, and inspect private task state.
 mod tests {
-    #[cfg(not(miri))]
     #[derive(Clone)]
     struct ProbeContext {
         runtime_id: seismograph::recorder::runtime::RuntimeId,
         observed: Arc<std::sync::Mutex<Vec<Vec<seismograph::recorder::event::EventKind>>>>,
     }
 
-    #[cfg(not(miri))]
     impl ThreadAware for ProbeContext {
         fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
     }
 
-    #[cfg(not(miri))]
     impl IoContext for ProbeContext {
         type ContextOptions = Self;
         type Driver = Self;
@@ -598,7 +595,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(miri))]
     impl Driver for ProbeContext {
         fn waker(&self) -> Waker {
             Waker::noop().clone()
@@ -614,14 +610,10 @@ mod tests {
         }
     }
 
-    #[cfg(not(miri))]
     impl ProbeContext {
         fn park_events(&self) -> Vec<seismograph::recorder::event::EventKind> {
-            let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
-            seismograph::snapshot::decode(bytes.as_bytes())
+            seismograph::recorder::current_thread_events()
                 .unwrap()
-                .events
-                .events
                 .into_iter()
                 .filter(|event| {
                     matches!(
@@ -770,10 +762,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "seismograph snapshot encode/decode event-count assertion is covered natively; other Miri tests exercise scheduler relocation"
-    )]
     fn same_destination_scheduler_relocation_does_not_clone_a_replacement_blocking_binding() {
         use seismograph::recorder::EventBufferCapacity;
         use seismograph::recorder::event::{EventKind, ObjectId};
@@ -800,18 +788,11 @@ mod tests {
         let mut scheduler = context.scheduler().clone();
         let object = ObjectId::from_ptr(Arc::as_ptr(scheduler.blocking_worker()).cast::<()>());
         let count = || {
-            let owner = seismograph::recorder::thread_id();
-            seismograph::snapshot::decode(
-                seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default())
-                    .unwrap()
-                    .as_bytes(),
-            )
-            .unwrap()
-            .events
-            .events
-            .iter()
-            .filter(|event| event.thread_id == owner && event.kind == EventKind::ArcClone && event.object_id() == Some(object))
-            .count()
+            seismograph::recorder::current_thread_events()
+                .unwrap()
+                .iter()
+                .filter(|event| event.kind == EventKind::ArcClone && event.object_id() == Some(object))
+                .count()
         };
         let before = count();
         scheduler.relocate(None, context.thread());
@@ -852,21 +833,26 @@ mod tests {
         }
 
         let (commands, receiver) = command_channel();
-        let control = ClockControl::new().auto_advance_timers(false);
         let mut worker = test_worker(
             (commands, receiver),
             test_blocking_worker(),
-            control.clone().into(),
+            InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
-        worker.cycle_clock = control.to_simple_clock();
         let clock = worker_context(&worker).clock().clone();
         let waker = Waker::from(Shared::new(TriggerShutdown(worker.shutdown.clone())));
-        let mut timer = std::pin::pin!(clock.delay(Duration::from_millis(1)));
+        let duration = Duration::from_millis(1);
+        let mut timer = std::pin::pin!(clock.delay(duration));
         assert!(timer.as_mut().poll(&mut std::task::Context::from_waker(&waker)).is_pending());
-        control.advance(Duration::from_millis(1));
+        let control = ClockControl::new().auto_advance_timers(false);
+        // The timer remains on the system driver; this clock supplies only the controlled cycle sample.
+        worker.cycle_clock = control.to_simple_clock();
+        control.advance(duration + Duration::from_secs(1));
+
+        assert!(matches!(worker.shutdown.state(), ShutdownState::Running));
         let action = worker.prepare_cycle();
         assert!(matches!(action, CycleAction::Shutdown));
+        assert!(matches!(worker.shutdown.state(), ShutdownState::Started));
     }
 
     #[test]
@@ -1002,13 +988,11 @@ mod tests {
     use std::task::Wake;
     use std::thread;
 
+    use ::testing::async_test;
     use arty_executor::{ShutdownCause, TaskCompletion, TaskPanicPayload, discard_task_panic_payload};
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
-    #[cfg(not(miri))]
-    use events_once::BoxedSender;
-    use events_once::{Event, IntoValueError};
+    use events_once::{BoxedSender, Event, IntoValueError};
     use nonempty::NonEmpty;
-    use testing_aids::{TEST_TIMEOUT, async_test};
     use thread_aware::{ThreadAware, ThreadBuilder};
     use tick::ClockControl;
 
@@ -1264,7 +1248,6 @@ mod tests {
         })
     }
 
-    #[cfg(not(miri))]
     struct GeneratedWorkerScenario {
         commands: CommandSender,
         ready_task: Option<BoxedSender<()>>,
@@ -1283,7 +1266,6 @@ mod tests {
         progress_failure: Option<&'static str>,
     }
 
-    #[cfg(not(miri))]
     impl GeneratedWorkerScenario {
         const MAX_OPERATIONS: usize = 12;
         const MAX_CLEANUP_STEPS: usize = Self::MAX_OPERATIONS + 8;
@@ -1718,7 +1700,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn monitoring_cycles_only_park_when_waiting() {
         use seismograph::recorder::event::EventKind;
@@ -1786,46 +1767,50 @@ mod tests {
         seismograph::recorder(Configuration::default());
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn worker_without_primary_waits_for_timer_or_notification() {
         let (worker_ready, worker_setup) = mpsc::channel();
         let (step_done, step_completion) = mpsc::channel();
+        let (timed_wait_tx, timed_wait_rx) = mpsc::channel();
+        let (release_shutdown, shutdown_released) = mpsc::channel();
+        let signal = Arc::new(Signal::with_timed_wait_observer(timed_wait_tx));
+        let worker_signal = Arc::clone(&signal);
         let worker_thread = thread::spawn(move || {
             let (commands, command_rx) = command_channel();
-            let signal = Arc::new(Signal::default());
             let mut worker = test_worker(
                 (commands.clone(), command_rx),
                 test_blocking_worker(),
                 InactiveClock::new_isolated(),
-                Arc::clone(&signal),
+                Arc::clone(&worker_signal),
             );
             let clock = worker_context(&worker).clock().clone();
             let mut delay = Box::pin(clock.delay(Duration::from_mins(1)));
             assert!(delay.as_mut().poll(&mut std::task::Context::from_waker(Waker::noop())).is_pending());
-            signal.wait(Duration::ZERO);
-            worker_ready.send(Signal::waker(&signal)).unwrap();
+            while worker_signal.take_notification() {}
+            worker_ready.send(Signal::waker(&worker_signal)).unwrap();
 
             assert!(worker.execute_step().is_continue());
             step_done.send(()).unwrap();
 
             drop(delay);
             drop(clock);
+            testing::recv_with_watchdog(&shutdown_released).unwrap();
             commands.system_sender().send(SystemCommand::Shutdown).unwrap();
             worker.run();
         });
-        let worker_waker = worker_setup.recv_timeout(TEST_TIMEOUT).unwrap();
+        let worker_waker = testing::recv_with_watchdog(&worker_setup).unwrap();
 
-        assert_eq!(
-            step_completion.recv_timeout(Duration::from_millis(50)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        );
+        let wait = testing::recv_with_watchdog(&timed_wait_rx).unwrap();
+        assert!(!wait.is_zero());
+        assert!(wait <= Duration::from_mins(1));
+        assert!(matches!(step_completion.try_recv(), Err(mpsc::TryRecvError::Empty)));
         worker_waker.wake_by_ref();
-        step_completion.recv_timeout(TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&step_completion).unwrap();
+        assert!(!signal.is_notified());
+        release_shutdown.send(()).unwrap();
         worker_thread.join().unwrap();
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn first_cross_thread_timer_interrupts_established_idle_wait() {
         struct TimerWake(mpsc::Sender<()>);
@@ -1852,14 +1837,14 @@ mod tests {
             worker_ready.send((commands, worker_waker, clock)).unwrap();
             worker.run();
         });
-        let (commands, worker_waker, clock) = worker_setup.recv_timeout(TEST_TIMEOUT).unwrap();
-        wait_entry.recv_timeout(TEST_TIMEOUT).unwrap();
+        let (commands, worker_waker, clock) = testing::recv_with_watchdog(&worker_setup).unwrap();
+        testing::recv_with_watchdog(&wait_entry).unwrap();
         let (timer_fired, timer_completion) = mpsc::channel();
         let timer_waker = Waker::from(std::sync::Arc::new(TimerWake(timer_fired)));
         let mut delay = Box::pin(clock.delay(Duration::from_millis(1)));
 
         assert!(delay.as_mut().poll(&mut std::task::Context::from_waker(&timer_waker)).is_pending());
-        timer_completion.recv_timeout(TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&timer_completion).unwrap();
 
         drop(delay);
         drop(clock);
@@ -1868,7 +1853,6 @@ mod tests {
         worker_thread.join().unwrap();
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn timer_callback_direct_submission_notifies_worker() {
         struct SpawnOnWake {
@@ -1916,7 +1900,10 @@ mod tests {
         assert!(invoked.load(Ordering::Acquire));
     }
 
-    #[cfg(not(miri))]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads generated corpus files blocked by Miri isolation; native campaigns cover generated inputs"
+    )]
     #[test]
     fn generated_command_sequences_preserve_progress_and_close_admission() {
         bolero::check!().for_each(|input: &[u8]| {
@@ -1926,6 +1913,58 @@ mod tests {
             }
             scenario.finish();
         });
+    }
+
+    #[test]
+    fn bounded_command_sequences_preserve_progress_and_close_admission() {
+        const QUEUE_ONE_FACTORY: u8 = 0;
+        const QUEUE_FULL_BATCH: u8 = 15;
+        const READY_TASK: u8 = 1;
+        const READY_TIMER: u8 = 2;
+        const STEP: u8 = 3;
+        const QUEUE_SHUTDOWN: u8 = 4;
+
+        // Empty cleanup completes without command activity.
+        let empty_cleanup = [];
+        let mut scenario = GeneratedWorkerScenario::new();
+        for operation in empty_cleanup {
+            scenario.apply(operation);
+        }
+        scenario.finish();
+
+        // Pre-shutdown admission invokes a queued factory before shutdown closes admission.
+        let pre_shutdown = [QUEUE_ONE_FACTORY, READY_TASK, READY_TIMER, STEP, QUEUE_SHUTDOWN];
+        let mut scenario = GeneratedWorkerScenario::new();
+        for operation in pre_shutdown {
+            scenario.apply(operation);
+        }
+        assert!(scenario.factory_invocations.load(Ordering::Relaxed) >= 1);
+        scenario.finish();
+
+        // A full batch still allows ready task and timer work to progress.
+        let full_batch_progress = [READY_TIMER, STEP, READY_TASK, QUEUE_FULL_BATCH, STEP, QUEUE_SHUTDOWN];
+        let mut scenario = GeneratedWorkerScenario::new();
+        for operation in full_batch_progress {
+            scenario.apply(operation);
+        }
+        scenario.finish();
+
+        // Post-shutdown work rejects factories and preserves shutdown progress.
+        let post_shutdown = [
+            QUEUE_SHUTDOWN,
+            STEP,
+            READY_TIMER,
+            READY_TASK,
+            QUEUE_ONE_FACTORY,
+            QUEUE_ONE_FACTORY,
+            READY_TIMER,
+            STEP,
+        ];
+        let mut scenario = GeneratedWorkerScenario::new();
+        for operation in post_shutdown {
+            scenario.apply(operation);
+        }
+        scenario.finish();
     }
 
     #[test]
@@ -2070,13 +2109,21 @@ mod tests {
         worker.run();
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn final_timer_panic_occurs_after_executor_drop() {
-        struct PanicWake;
+        struct TaskDrop(Arc<AtomicBool>);
+
+        impl Drop for TaskDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        struct PanicWake(Arc<AtomicBool>);
 
         impl Wake for PanicWake {
             fn wake(self: std::sync::Arc<Self>) {
+                assert!(self.0.load(Ordering::Relaxed));
                 panic!("final timer callback");
             }
         }
@@ -2089,16 +2136,35 @@ mod tests {
             Arc::new(Signal::default()),
         );
         let clock = worker_context(&worker).clock().clone();
-        let mut timer = clock.delay(Duration::from_millis(1));
-        let waker = Waker::from(Arc::into_std_arc(Arc::new(PanicWake)));
+        let duration = Duration::from_secs(1);
+        let control = ClockControl::new().auto_advance_timers(false);
+        // Only the system driver dispatches timers; the separate cycle clock supplies the sampled time.
+        worker.cycle_clock = control.to_simple_clock();
+        let mut timer = clock.delay(duration);
+        let task_dropped = Arc::new(AtomicBool::new(false));
+        let waker = Waker::from(Arc::into_std_arc(Arc::new(PanicWake(Arc::clone(&task_dropped)))));
         assert!(Pin::new(&mut timer).poll(&mut std::task::Context::from_waker(&waker)).is_pending());
-        // Forgetting a timer is legal and avoids a second panic from the poisoned timer lock.
-        std::mem::forget(timer);
-        thread::sleep(Duration::from_millis(2));
+        let registered_at = Instant::now();
+        // Sampling after registration captures the elapsed time across any OS scheduling pause since
+        // the clock was frozen, so the test can advance the frozen clock to the timer's deadline.
+        worker.tasks.add_test({
+            let task_dropped = Arc::clone(&task_dropped);
+            async move {
+                let _drop = TaskDrop(task_dropped);
+                std::future::pending::<()>().await;
+            }
+        });
+        _ = worker.prepare_cycle();
+
+        // Account for elapsed wall-clock time so OS scheduling pauses cannot leave the frozen
+        // clock short of the registered timer's deadline.
+        control.advance(registered_at.saturating_duration_since(worker.cycle_clock.instant()) + duration);
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run()));
         assert_eq!(*outcome.unwrap_err().downcast::<&str>().unwrap(), "final timer callback");
+        drop(timer);
+        drop(commands);
     }
 
     #[test]
@@ -2142,10 +2208,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "native tests cover threaded orchestration; controlled nested-task shutdown retains Miri coverage"
-    )]
     fn smoke_test() {
         async_test(async || {
             // Run worker, execute one remote task which awaits a nested task, then shut down.
@@ -2373,7 +2435,7 @@ mod tests {
 
         worker.run();
 
-        dropped_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&dropped_rx).unwrap();
         assert!(!invoked.load(Ordering::Acquire));
     }
 
@@ -2504,7 +2566,6 @@ mod tests {
         drop(commands);
     }
 
-    #[cfg(not(miri))]
     fn park_observations(runtime_id: seismograph::recorder::runtime::RuntimeId) -> Vec<seismograph::recorder::event::EventKind> {
         use seismograph::recorder::event::EventKind;
 
@@ -2519,7 +2580,6 @@ mod tests {
             .collect()
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn monitoring_signal_shortcuts_only_park_when_waiting() {
         use seismograph::recorder::event::EventKind;
@@ -2544,15 +2604,12 @@ mod tests {
 
         let wake = Signal::waker(&signal);
         let notifier = thread::spawn(move || {
-            if testing_aids::is_mutation_testing() {
-                wait_entered.recv().unwrap();
-            } else {
-                wait_entered.recv_timeout(TEST_TIMEOUT).unwrap();
-            }
+            let observed = testing::recv_with_watchdog(&wait_entered);
             wake.wake();
+            observed
         });
         worker.wait_for_signal(None);
-        notifier.join().unwrap();
+        notifier.join().unwrap().unwrap();
         let events = park_observations(runtime.id());
         drop(worker);
         seismograph::recorder(Configuration::default());

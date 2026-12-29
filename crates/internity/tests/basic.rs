@@ -3,16 +3,13 @@
 
 //! Integration tests for the public `LocalLexicon` API.
 
-#[cfg(not(all(miri, windows)))]
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
-#[cfg(not(all(miri, windows)))]
 use std::thread;
-use std::time::Duration;
 
 use internity::{Lexicon, LocalLexicon, Reader, Sym, SymBuildHasher, SymMap, SymSet, ThreadedLexicon};
 
@@ -345,55 +342,69 @@ impl Hasher for ReentrantHasher {
 }
 
 #[test]
+#[cfg_attr(
+    all(miri, windows),
+    ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs when this reentry test parks a worker; native Windows tests and Linux Miri retain the multithreaded schedule"
+)]
 fn threaded_hasher_can_reenter_during_growth() {
-    let growth_attempts = if cfg!(miri) { 4 } else { 64 };
-    for bytes_input in [false, true] {
-        let callback = Arc::new(Mutex::new(None::<Box<dyn Fn() + Send + Sync>>));
-        let armed = Arc::new(AtomicBool::new(false));
-        let lexicon = Arc::new(ThreadedLexicon::with_hasher(ReentrantBuildHasher {
-            callback: Arc::clone(&callback),
-            armed: Arc::clone(&armed),
-        }));
-        let marker = lexicon.intern("marker");
-        let weak: Weak<ThreadedLexicon<ReentrantBuildHasher>> = Arc::downgrade(&lexicon);
-        *callback.lock().unwrap() = Some(Box::new(move || {
-            assert!(!weak.upgrade().unwrap().is_empty());
-        }));
-        armed.store(true, Ordering::Relaxed);
+    testing::execute_or_terminate_process(|| {
+        let growth_attempts = if cfg!(miri) { 4 } else { 64 };
+        for bytes_input in [false, true] {
+            let callback = Arc::new(Mutex::new(None::<Box<dyn Fn() + Send + Sync>>));
+            let armed = Arc::new(AtomicBool::new(false));
+            let lexicon = Arc::new(ThreadedLexicon::with_hasher(ReentrantBuildHasher {
+                callback: Arc::clone(&callback),
+                armed: Arc::clone(&armed),
+            }));
+            let marker = lexicon.intern("marker");
+            let weak: Weak<ThreadedLexicon<ReentrantBuildHasher>> = Arc::downgrade(&lexicon);
+            *callback.lock().unwrap() = Some(Box::new(move || {
+                assert!(!weak.upgrade().unwrap().is_empty());
+            }));
+            armed.store(true, Ordering::Relaxed);
 
-        let worker = Arc::clone(&lexicon);
-        let (send, receive) = mpsc::channel();
-        let handle = std::thread::spawn(move || {
-            let inserted: Vec<_> = (0..growth_attempts)
-                .map(|i| {
-                    let value = format!("candidate-{i}");
-                    let sym = if bytes_input {
-                        worker.intern_bytes(value.as_bytes()).unwrap()
-                    } else {
-                        worker.intern(&value)
-                    };
-                    (value, sym)
-                })
-                .collect();
-            send.send(inserted).unwrap();
-        });
-        let timeout = if cfg!(miri) {
-            Duration::from_mins(3)
-        } else {
-            Duration::from_secs(5)
-        };
-        let inserted = receive
-            .recv_timeout(timeout)
-            .expect("a custom hasher must not block re-entering a shard during growth");
-        handle.join().unwrap();
-        armed.store(false, Ordering::Relaxed);
-        assert_eq!(lexicon.get("marker"), Some(marker));
-        let reader = lexicon.as_ref().clone().freeze();
-        assert_eq!(reader.resolve(marker), "marker");
-        for (value, sym) in inserted {
-            assert_eq!(reader.resolve(sym), value);
+            let worker = Arc::clone(&lexicon);
+            let (send, receive) = mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let inserted: Vec<_> = (0..growth_attempts)
+                    .map(|i| {
+                        let value = format!("candidate-{i}");
+                        let sym = if bytes_input {
+                            worker.intern_bytes(value.as_bytes()).unwrap()
+                        } else {
+                            worker.intern(&value)
+                        };
+                        (value, sym)
+                    })
+                    .collect();
+                send.send(inserted).unwrap();
+            });
+            let inserted = receive
+                .recv()
+                .expect("a custom hasher must not block re-entering a shard during growth");
+            handle.join().unwrap();
+            armed.store(false, Ordering::Relaxed);
+            assert_eq!(lexicon.get("marker"), Some(marker));
+            let reader = lexicon.as_ref().clone().freeze();
+            assert_eq!(reader.resolve(marker), "marker");
+            for (value, sym) in inserted {
+                assert_eq!(reader.resolve(sym), value);
+            }
         }
-    }
+    });
+}
+
+#[test]
+#[cfg_attr(
+    all(miri, windows),
+    ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
+)]
+#[cfg_attr(
+    all(miri_strict_provenance, unix),
+    ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
+)]
+fn freeze_races_writer_and_stays_prefix_consistent_with_watchdog() {
+    testing::execute_or_terminate_process(freeze_races_writer_and_stays_prefix_consistent_impl);
 }
 
 #[test]
@@ -478,9 +489,12 @@ fn freeze_while_shared_copies_and_preserves_handles() {
 }
 
 #[test]
-#[cfg(not(all(miri, windows)))]
 #[cfg_attr(
-    miri_strict_provenance,
+    all(miri, windows),
+    ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
+)]
+#[cfg_attr(
+    all(miri_strict_provenance, unix),
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
 fn concurrent_intern_is_consistent() {
@@ -526,9 +540,12 @@ fn concurrent_intern_is_consistent() {
 }
 
 #[test]
-#[cfg(not(all(miri, windows)))]
 #[cfg_attr(
-    miri_strict_provenance,
+    all(miri, windows),
+    ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
+)]
+#[cfg_attr(
+    all(miri_strict_provenance, unix),
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
 fn concurrent_intern_then_concurrent_resolve() {
@@ -742,15 +759,8 @@ fn foreign_sym_resolves_to_none_without_panicking() {
 /// after) could surface a *non-prefix* set — e.g. `s9` present while `s3` is
 /// missing — so asserting the prefix property on every mid-flight snapshot
 /// guards the cross-shard consistency of `build_reader`.
-#[cfg(not(all(miri, windows)))]
-#[cfg_attr(
-    miri_strict_provenance,
-    ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
-)]
-#[test]
-fn freeze_races_writer_and_stays_prefix_consistent() {
+fn freeze_races_writer_and_stays_prefix_consistent_impl() {
     use std::collections::BTreeSet;
-    use std::sync::mpsc;
 
     // The properties under test are structural -- a freeze snapshot must be a
     // prefix, never a cross-shard tear -- so they hold at any size, provided the
@@ -795,8 +805,15 @@ fn freeze_races_writer_and_stays_prefix_consistent() {
     // A `recv` error means the writer terminated early (e.g. panicked) before the
     // rendezvous — join to surface the underlying failure instead of hanging.
     if reached_rx.recv().is_err() {
-        writer.join().expect("writer terminated before the mid rendezvous");
-        panic!("writer dropped the rendezvous channel without panicking");
+        match writer.join() {
+            Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+            Ok(()) => {
+                #[expect(clippy::panic, reason = "surface unexpected writer exit before rendezvous as test failure")]
+                {
+                    panic!("writer dropped the rendezvous channel without panicking");
+                }
+            }
+        }
     }
     {
         let reader = freezer_lex.clone().freeze();
@@ -829,6 +846,7 @@ fn freeze_races_writer_and_stays_prefix_consistent() {
         if done {
             break;
         }
+        std::thread::yield_now();
     }
 
     writer.join().expect("writer panicked");
@@ -927,9 +945,12 @@ fn threaded_intern_bytes_through_lexicon_trait() {
     assert_eq!(lexicon.freeze().resolve(a), "shared");
 }
 
-#[cfg(not(all(miri, windows)))]
 #[cfg_attr(
-    miri_strict_provenance,
+    all(miri, windows),
+    ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
+)]
+#[cfg_attr(
+    all(miri_strict_provenance, unix),
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
 #[test]

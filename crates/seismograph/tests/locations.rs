@@ -16,7 +16,6 @@ use seismograph::snapshot::{self, SnapshotOptions};
 // Windows Miri Stacked Borrows false positive in `std::sys::alloc::windows::dealloc`
 // for over-aligned allocations inside libtest. Keep native global-allocator tracking
 // out of Miri while still exercising the other location tests under Miri.
-#[cfg(not(miri))]
 mod tracking_allocator {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
@@ -34,6 +33,7 @@ mod tracking_allocator {
     pub(super) static OBSERVED_DEALLOCS: AtomicUsize = AtomicUsize::new(0);
 
     #[global_allocator]
+    #[cfg(not(miri))]
     static ALLOCATOR: TrackingAllocator = TrackingAllocator;
 
     // SAFETY: delegates directly to `std::alloc::System` and only reads a const-initialized
@@ -213,7 +213,10 @@ fn snapshot_codec_round_trips_mixed_static_and_owned_locations() {
     assert_eq!(decoded, model);
 }
 
-#[cfg(not(miri))]
+#[cfg_attr(
+    miri,
+    ignore = "allocation counting wraps the global System allocator and triggers Windows Miri libtest teardown failures; native and cargo careful retain the measurement"
+)]
 #[test]
 fn owned_location_creation_and_drop_are_suppressed_from_allocation_recording() {
     use std::sync::atomic::Ordering;

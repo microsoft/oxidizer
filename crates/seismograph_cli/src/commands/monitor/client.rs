@@ -7,7 +7,7 @@ use std::io;
 use std::io::Write as _;
 use std::path::PathBuf;
 #[cfg(test)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use seismograph_protocol::io::MonitorIo;
@@ -138,14 +138,9 @@ mod tests {
     use seismograph_protocol::write_response;
 
     use super::*;
-    use crate::commands::test_support::{accept_bounded, read_request_bounded, serve_script};
+    use crate::commands::test_support::{ScriptedServer, accept_bounded, read_request_bounded, serve_script};
 
-    type ScriptedServer = (
-        MonitorIo,
-        MonitorDescriptor,
-        mpsc::Receiver<Vec<(u64, Request)>>,
-        thread::JoinHandle<()>,
-    );
+    type ScriptedServerFixture = (MonitorIo, MonitorDescriptor, ScriptedServer);
 
     fn serve_raw_after_hello(
         expected: Request,
@@ -155,7 +150,6 @@ mod tests {
         let directory = Directory::current(&io).unwrap();
         let descriptor = descriptor_in(&directory, "worker", InstanceId::from_bytes([1; 16]));
         let listener = Listener::bind(&io, &descriptor).unwrap();
-        listener.set_nonblocking(true).unwrap();
         let reply = hello(RecordingConfiguration::default());
         let worker = thread::spawn(move || {
             let mut connection = accept_bounded(&listener);
@@ -176,12 +170,10 @@ mod tests {
                 .count()
         };
         let before = waits();
+        // A zero-time advance wakes a client already blocked in `Wait`; a fresh
+        // wait confirms its response-read deadline is set before time advances.
         control.advance_time(Duration::ZERO);
-        let watchdog = Instant::now() + Duration::from_secs(5);
-        while waits() <= before {
-            assert!(Instant::now() < watchdog, "client did not block on its response read");
-            thread::yield_now();
-        }
+        crate::commands::test_support::wait_until("client response-read deadline", || waits() > before);
     }
 
     fn descriptor_in(directory: &Directory, name: &str, instance_id: InstanceId) -> MonitorDescriptor {
@@ -196,21 +188,21 @@ mod tests {
         }
     }
 
-    fn serve(conversations: Vec<Vec<(u64, Response)>>) -> ScriptedServer {
+    fn serve(conversations: Vec<Vec<(u64, Response)>>) -> ScriptedServerFixture {
         scripted_server(conversations, false)
     }
 
-    fn serve_closing_after_handshake(conversations: Vec<Vec<(u64, Response)>>) -> ScriptedServer {
+    fn serve_closing_after_handshake(conversations: Vec<Vec<(u64, Response)>>) -> ScriptedServerFixture {
         scripted_server(conversations, true)
     }
 
-    fn scripted_server(conversations: Vec<Vec<(u64, Response)>>, disconnect: bool) -> ScriptedServer {
+    fn scripted_server(conversations: Vec<Vec<(u64, Response)>>, disconnect: bool) -> ScriptedServerFixture {
         let (io, _) = MonitorIo::new_mocked();
         let directory = Directory::current(&io).unwrap();
         let descriptor = descriptor_in(&directory, "worker", InstanceId::from_bytes([1; 16]));
         let listener = Listener::bind(&io, &descriptor).unwrap();
-        let (requests, worker) = serve_script(listener, conversations, disconnect);
-        (io, descriptor, requests, worker)
+        let server = serve_script(listener, conversations, disconnect);
+        (io, descriptor, server)
     }
 
     #[test]
@@ -219,14 +211,13 @@ mod tests {
             instance_id: InstanceId::from_bytes([1; 16]),
             recording: RecordingConfiguration::default(),
         };
-        let (io, descriptor, requests, worker) = serve(vec![
+        let (io, descriptor, server) = serve(vec![
             vec![(1, hello.clone()), (2, Response::Snapshot(vec![42]))],
             vec![(1, hello), (2, Response::Acknowledged)],
         ]);
         assert_eq!(capture_snapshot_and_stop(&io, &descriptor).unwrap(), vec![42]);
         clear_event_buffers(&io, &descriptor).unwrap();
-        let requests = requests.recv_timeout(Duration::from_secs(3)).unwrap();
-        worker.join().unwrap();
+        let requests = server.finish();
         assert_eq!(
             requests,
             [
@@ -244,11 +235,10 @@ mod tests {
             instance_id: InstanceId::from_bytes([1; 16]),
             recording: RecordingConfiguration::default(),
         };
-        let (io, descriptor, requests, worker) = serve_closing_after_handshake(vec![vec![(1, hello.clone())], vec![(1, hello)]]);
+        let (io, descriptor, server) = serve_closing_after_handshake(vec![vec![(1, hello.clone())], vec![(1, hello)]]);
         let stop = capture_snapshot_and_stop(&io, &descriptor).unwrap_err();
         let clear = clear_event_buffers(&io, &descriptor).unwrap_err();
-        let requests = requests.recv_timeout(Duration::from_secs(3)).unwrap();
-        worker.join().unwrap();
+        let requests = server.finish();
         assert!(matches!(stop, Error::Protocol(_)));
         assert!(matches!(clear, Error::Protocol(_)));
         assert_eq!(requests.len(), 4);
@@ -262,7 +252,7 @@ mod tests {
             instance_id: InstanceId::from_bytes([1; 16]),
             recording: RecordingConfiguration::default(),
         };
-        let (io, descriptor, requests, worker) = serve(vec![
+        let (io, descriptor, server) = serve(vec![
             vec![(1, hello.clone()), (2, Response::Acknowledged)],
             vec![(1, hello), (2, Response::Snapshot(Vec::new()))],
         ]);
@@ -272,13 +262,12 @@ mod tests {
             Err(Error::UnexpectedResponse)
         ));
         assert!(matches!(clear_event_buffers(&io, &descriptor), Err(Error::UnexpectedResponse)));
-        requests.recv_timeout(Duration::from_secs(3)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
     fn continue_uses_the_retain_request() {
-        let (io, descriptor, requests, worker) = serve(vec![vec![
+        let (io, descriptor, server) = serve(vec![vec![
             (
                 1,
                 Response::Hello {
@@ -289,8 +278,7 @@ mod tests {
             (2, Response::Snapshot(vec![7])),
         ]]);
         assert_eq!(capture_snapshot(&io, &descriptor, SnapshotOptions::default()).unwrap(), vec![7]);
-        let requests = requests.recv_timeout(Duration::from_secs(3)).unwrap();
-        worker.join().unwrap();
+        let requests = server.finish();
         assert_eq!(requests[1], (2, Request::CaptureSnapshot(SnapshotOptions::default())));
     }
 
@@ -303,10 +291,9 @@ mod tests {
 
     #[test]
     fn version_query_rejects_missing_remote_and_unexpected_responses() {
-        let (io, descriptor, requests, worker) = serve_closing_after_handshake(vec![vec![(1, hello(RecordingConfiguration::default()))]]);
+        let (io, descriptor, server) = serve_closing_after_handshake(vec![vec![(1, hello(RecordingConfiguration::default()))]]);
         assert!(matches!(server_version(&io, &descriptor), Err(Error::Protocol(_))));
-        assert_eq!(requests.recv().unwrap()[1], (2, Request::ReadServerVersion));
-        worker.join().unwrap();
+        assert_eq!(server.finish()[1], (2, Request::ReadServerVersion));
 
         for (id, response, expected) in [
             (
@@ -321,10 +308,9 @@ mod tests {
             ),
             (2, Response::Acknowledged, "monitor returned an unexpected response"),
         ] {
-            let (io, descriptor, requests, worker) = serve(vec![vec![(1, hello(RecordingConfiguration::default())), (id, response)]]);
+            let (io, descriptor, server) = serve(vec![vec![(1, hello(RecordingConfiguration::default())), (id, response)]]);
             assert_eq!(server_version(&io, &descriptor).unwrap_err().to_string(), expected);
-            requests.recv().unwrap();
-            worker.join().unwrap();
+            server.finish();
         }
     }
 
@@ -347,7 +333,7 @@ mod tests {
         let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadServerVersion, move |control, _server| {
             wait_for_client_read(control);
             control.advance_time(Duration::from_secs(10));
-            let _ = done_rx.recv_timeout(Duration::from_secs(1));
+            let _ = testing::recv_with_watchdog(&done_rx);
         });
 
         assert!(matches!(
@@ -387,13 +373,12 @@ mod tests {
         };
         let mut recording = RecordingConfiguration::default();
         recording.runtime_tasks.enabled = true;
-        let (io, descriptor, requests, worker) = serve(vec![
+        let (io, descriptor, server) = serve(vec![
             vec![(1, hello(recording)), (2, Response::RecorderActivity(activity.clone()))],
             vec![(1, hello(recording))],
         ]);
         let actual = recorder_activity(&io, &descriptor).unwrap();
-        let observed = requests.recv().unwrap();
-        worker.join().unwrap();
+        let observed = server.finish();
         let mut expected = activity;
         expected.statistics.recording = recording;
         assert_eq!(actual, expected);
@@ -404,10 +389,9 @@ mod tests {
     #[test]
     fn closed_activity_response_is_an_error_without_a_statistics_fallback() {
         let recording = RecordingConfiguration::default();
-        let (io, descriptor, requests, worker) = serve_closing_after_handshake(vec![vec![(1, hello(recording))]]);
+        let (io, descriptor, server) = serve_closing_after_handshake(vec![vec![(1, hello(recording))]]);
         assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::Protocol(_))));
-        let observed = requests.recv().unwrap();
-        worker.join().unwrap();
+        let observed = server.finish();
         assert_eq!(
             observed
                 .iter()
@@ -442,7 +426,7 @@ mod tests {
         let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadRecorderActivity, move |control, _server| {
             wait_for_client_read(control);
             control.advance_time(Duration::from_secs(10));
-            let _ = done_rx.recv_timeout(Duration::from_secs(1));
+            let _ = testing::recv_with_watchdog(&done_rx);
         });
         assert!(matches!(
             recorder_activity(&io, &descriptor),
@@ -451,29 +435,22 @@ mod tests {
         let _ = done_tx.send(());
         worker.join().unwrap();
 
-        let (io, descriptor, requests, worker) = serve(vec![vec![
+        let (io, descriptor, server) = serve(vec![vec![
             (1, hello(RecordingConfiguration::default())),
             (2, Response::Error("busy".into())),
         ]]);
         assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::Remote(message)) if message == "busy"));
-        requests.recv().unwrap();
-        worker.join().unwrap();
+        server.finish();
 
-        let (io, descriptor, requests, worker) = serve(vec![vec![
+        let (io, descriptor, server) = serve(vec![vec![
             (1, hello(RecordingConfiguration::default())),
             (3, Response::Acknowledged),
         ]]);
         assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::UnexpectedResponse)));
-        requests.recv().unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
-    fn publish_with_version(
-        io: &MonitorIo,
-        directory: &Directory,
-        descriptor: &MonitorDescriptor,
-        version: &str,
-    ) -> (mpsc::Receiver<Vec<(u64, Request)>>, thread::JoinHandle<()>) {
+    fn publish_with_version(io: &MonitorIo, directory: &Directory, descriptor: &MonitorDescriptor, version: &str) -> ScriptedServer {
         io.publish_descriptor(directory, descriptor).unwrap();
         let listener = Listener::bind(io, descriptor).unwrap();
         let reply = crate::commands::test_support::hello(descriptor, RecordingConfiguration::default());
@@ -492,7 +469,7 @@ mod tests {
         let (io, _) = MonitorIo::new_mocked();
         let directory = Directory::current(&io).unwrap();
         let descriptor = descriptor_in(&directory, "worker", InstanceId::from_bytes([1; 16]));
-        let (requests, worker) = publish_with_version(&io, &directory, &descriptor, "12.34.56-rc.7");
+        let server = publish_with_version(&io, &directory, &descriptor, "12.34.56-rc.7");
         let unavailable = descriptor_in(&directory, "unavailable", InstanceId::from_bytes([3; 16]));
         io.publish_descriptor(&directory, &unavailable).unwrap();
 
@@ -506,8 +483,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("worker", Some("12.34.56-rc.7"))]
         );
-        requests.recv().unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
@@ -520,11 +496,10 @@ mod tests {
             sampling_one_in: 8,
         };
         recording.cache = cache;
-        let (io, descriptor, requests, worker) = serve(vec![vec![(1, hello(recording))]]);
+        let (io, descriptor, server) = serve(vec![vec![(1, hello(recording))]]);
         // The scripted response needs the listener's instance identity, not its port.
         let result = handshake(&io, &descriptor).unwrap();
-        let requests = requests.recv().unwrap();
-        worker.join().unwrap();
+        let requests = server.finish();
 
         assert_eq!((result, requests), (recording, vec![(1, Request::Hello)],));
     }
@@ -540,10 +515,9 @@ mod tests {
             Response::Acknowledged,
         ];
         let actual = cases.map(|response| {
-            let (io, descriptor, requests, worker) = serve(vec![vec![(1, response)]]);
+            let (io, descriptor, server) = serve(vec![vec![(1, response)]]);
             let error = handshake(&io, &descriptor).unwrap_err().to_string();
-            requests.recv().unwrap();
-            worker.join().unwrap();
+            server.finish();
             error
         });
 
@@ -568,14 +542,13 @@ mod tests {
         };
         let mut authoritative = configuration;
         authoritative.event_capacity_per_thread = 1_024;
-        let (io, descriptor, requests, worker) = serve(vec![
+        let (io, descriptor, server) = serve(vec![
             vec![(1, hello(RecordingConfiguration::default())), (2, Response::Acknowledged)],
             vec![(1, hello(authoritative))],
         ]);
 
         let actual = set_recording(&io, &descriptor, configuration).unwrap();
-        let requests = requests.recv().unwrap();
-        worker.join().unwrap();
+        let requests = server.finish();
         assert_eq!(actual, authoritative);
 
         assert_eq!(
@@ -590,7 +563,7 @@ mod tests {
 
     #[test]
     fn set_recording_reports_rejection_without_a_readback() {
-        let (io, descriptor, requests, worker) = serve(vec![vec![
+        let (io, descriptor, server) = serve(vec![vec![
             (1, hello(RecordingConfiguration::default())),
             (2, Response::Error("configuration rejected".into())),
         ]]);
@@ -598,8 +571,7 @@ mod tests {
         configuration.cache.enabled = true;
 
         let error = set_recording(&io, &descriptor, configuration).unwrap_err().to_string();
-        let observed = requests.recv().unwrap();
-        worker.join().unwrap();
+        let observed = server.finish();
 
         assert_eq!(
             (error, observed.len()),
@@ -622,10 +594,9 @@ mod tests {
             ),
             (1, Response::Acknowledged, "monitor returned an unexpected response"),
         ] {
-            let (io, descriptor, requests, worker) = serve(vec![vec![(response_id, response)]]);
+            let (io, descriptor, server) = serve(vec![vec![(response_id, response)]]);
             let error = handshake(&io, &descriptor).unwrap_err().to_string();
-            requests.recv().unwrap();
-            worker.join().unwrap();
+            server.finish();
             assert_eq!(error, expected);
         }
     }
@@ -633,11 +604,10 @@ mod tests {
     #[test]
     fn unexpected_recording_write_response_is_not_reported_as_success() {
         let configuration = RecordingConfiguration::default();
-        let (io, descriptor, requests, worker) = serve(vec![vec![(1, hello(configuration)), (2, Response::Snapshot(Vec::new()))]]);
+        let (io, descriptor, server) = serve(vec![vec![(1, hello(configuration)), (2, Response::Snapshot(Vec::new()))]]);
 
         let error = set_recording(&io, &descriptor, configuration).unwrap_err().to_string();
-        requests.recv().unwrap();
-        worker.join().unwrap();
+        server.finish();
 
         assert_eq!(error, "monitor returned an unexpected response");
     }
@@ -645,14 +615,13 @@ mod tests {
     #[test]
     fn successful_write_requires_complete_configuration_readback() {
         let configuration = RecordingConfiguration::default();
-        let (io, descriptor, requests, worker) = serve(vec![
+        let (io, descriptor, server) = serve(vec![
             vec![(1, hello(configuration)), (2, Response::Acknowledged)],
             vec![(1, Response::Acknowledged)],
         ]);
 
         let error = set_recording(&io, &descriptor, configuration).unwrap_err().to_string();
-        requests.recv().unwrap();
-        worker.join().unwrap();
+        server.finish();
 
         assert_eq!(error, "monitor returned an unexpected response");
     }
@@ -662,13 +631,12 @@ mod tests {
         let options = SnapshotOptions {
             event_buffers: EventBufferDisposition::Release,
         };
-        let (io, descriptor, requests, worker) = serve(vec![vec![
+        let (io, descriptor, server) = serve(vec![vec![
             (1, hello(RecordingConfiguration::default())),
             (2, Response::Snapshot(vec![1, 2, 3])),
         ]]);
         let bytes = capture_snapshot(&io, &descriptor, options).unwrap();
-        let snapshot_requests = requests.recv().unwrap();
-        worker.join().unwrap();
+        let snapshot_requests = server.finish();
 
         let recording = RecordingConfiguration {
             cache: RecordingPolicy {
@@ -687,7 +655,7 @@ mod tests {
             allocated_bytes: 7,
             recording: RecordingConfiguration::default(),
         };
-        let (io, descriptor, requests, worker) = serve(vec![
+        let (io, descriptor, server) = serve(vec![
             vec![
                 (1, hello(RecordingConfiguration::default())),
                 (
@@ -702,8 +670,7 @@ mod tests {
         ]);
         let actual_statistics = recorder_activity(&io, &descriptor).unwrap().statistics;
         let statistics = RecorderStatistics { recording, ..statistics };
-        let statistics_requests = requests.recv().unwrap();
-        worker.join().unwrap();
+        let statistics_requests = server.finish();
 
         assert_eq!(
             (
@@ -733,7 +700,7 @@ mod tests {
             ..RecorderStatistics::default()
         };
         let current = RecordingConfiguration::default();
-        let (io, descriptor, requests, worker) = serve(vec![
+        let (io, descriptor, server) = serve(vec![
             vec![
                 (1, hello(current)),
                 (
@@ -748,8 +715,7 @@ mod tests {
         ]);
 
         let actual = recorder_activity(&io, &descriptor).unwrap().statistics;
-        requests.recv().unwrap();
-        worker.join().unwrap();
+        server.finish();
 
         assert_eq!(
             actual,
@@ -768,13 +734,11 @@ mod tests {
         ];
         let expected = cases.each_ref().map(|(_, _, expected)| (*expected).to_owned());
         let actual = cases.map(|(response_id, response, _)| {
-            let (io, descriptor, requests, worker) =
-                serve(vec![vec![(1, hello(RecordingConfiguration::default())), (response_id, response)]]);
+            let (io, descriptor, server) = serve(vec![vec![(1, hello(RecordingConfiguration::default())), (response_id, response)]]);
             let error = control::command(&io, &descriptor, &Request::ReadRecorderStatistics)
                 .unwrap_err()
                 .to_string();
-            requests.recv().unwrap();
-            worker.join().unwrap();
+            server.finish();
             error
         });
 
@@ -788,12 +752,11 @@ mod tests {
             Response::Error("hello failed".into()),
         ];
         let actual = handshakes.map(|response| {
-            let (io, descriptor, requests, worker) = serve(vec![vec![(1, response)]]);
+            let (io, descriptor, server) = serve(vec![vec![(1, response)]]);
             let error = control::command(&io, &descriptor, &Request::ReadRecorderStatistics)
                 .unwrap_err()
                 .to_string();
-            requests.recv().unwrap();
-            worker.join().unwrap();
+            server.finish();
             error
         });
         assert_eq!(
@@ -820,15 +783,13 @@ mod tests {
             b"invalid descriptor".to_vec(),
         );
         let second = descriptor_in(&directory, "zeta", InstanceId::from_bytes([1; 16]));
-        let (second_requests, second_worker) = publish_with_version(&io, &directory, &second, "current");
+        let second_server = publish_with_version(&io, &directory, &second, "current");
         let first = descriptor_in(&directory, "alpha", InstanceId::from_bytes([2; 16]));
-        let (first_requests, first_worker) = publish_with_version(&io, &directory, &first, "current");
+        let first_server = publish_with_version(&io, &directory, &first, "current");
 
         let instances = discover(&io).unwrap();
-        first_requests.recv().unwrap();
-        second_requests.recv().unwrap();
-        first_worker.join().unwrap();
-        second_worker.join().unwrap();
+        first_server.finish();
+        second_server.finish();
 
         assert_eq!(instances.warnings.len(), 1);
         assert!(instances.warnings[0].contains("invalid Seismograph monitor descriptor"));

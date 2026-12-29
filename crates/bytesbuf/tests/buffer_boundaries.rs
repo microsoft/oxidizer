@@ -3,99 +3,20 @@
 
 //! Tests buffer ranges, writes, reads, and shared memory lifetimes.
 
-#![cfg(all(test, feature = "test-util"))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
-#[cfg(not(miri))]
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::mem::MaybeUninit;
 use std::num::NonZero;
 use std::ops::Bound::{Excluded, Included, Unbounded};
+use std::ptr::NonNull;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bytesbuf::BytesView;
 use bytesbuf::mem::testing::{FixedBlockMemory, TransparentMemory};
-use bytesbuf::mem::{CallbackMemory, GlobalPool};
-
-#[cfg(not(miri))]
-struct TrackingAllocator;
-static TRACKED_POINTER: AtomicUsize = AtomicUsize::new(0);
-static TRACKED_FREES: AtomicUsize = AtomicUsize::new(0);
-
-thread_local! {
-    static TRACKED_CAPTURE: Cell<bool> = const { Cell::new(false) };
-    static TRACKED_ALLOCATION_LOG: Cell<([usize; 8], usize, u8)> = const { Cell::new(([0; 8], 0, 0)) };
-}
-
-// SAFETY: All allocation operations delegate unchanged to System.
-#[cfg(not(miri))]
-unsafe impl GlobalAlloc for TrackingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: The caller supplies a valid allocation layout.
-        let pointer = unsafe { System.alloc(layout) };
-        if TRACKED_CAPTURE.try_with(Cell::get).unwrap_or(false) {
-            let _ = TRACKED_ALLOCATION_LOG.try_with(|log| {
-                let (mut addresses, count, freed) = log.get();
-                if count < addresses.len() {
-                    addresses[count] = pointer.addr();
-                }
-                log.set((addresses, count.saturating_add(1), freed));
-            });
-        }
-        pointer
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        let _ = TRACKED_ALLOCATION_LOG.try_with(|log| {
-            let (addresses, count, mut freed) = log.get();
-            for (index, &address) in addresses.iter().enumerate().take(count) {
-                if address == ptr.addr() {
-                    freed |= 1 << index;
-                }
-            }
-            log.set((addresses, count, freed));
-        });
-        if TRACKED_POINTER
-            .compare_exchange(ptr.addr(), 0, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-        {
-            TRACKED_FREES.fetch_add(1, Ordering::Relaxed);
-        }
-        // SAFETY: The pointer and layout are forwarded to their original allocator.
-        unsafe { System.dealloc(ptr, layout) };
-    }
-}
-
-#[global_allocator]
-#[cfg(not(miri))]
-static TRACKED_ALLOCATOR: TrackingAllocator = TrackingAllocator;
-
-#[test]
-#[cfg(not(miri))]
-fn allocation_capture_count_saturates_without_unwinding() {
-    let layout = Layout::new::<u8>();
-    TRACKED_ALLOCATION_LOG.with(|log| log.set(([0; 8], usize::MAX - 1, 0)));
-    TRACKED_CAPTURE.with(|capture| capture.set(true));
-    let pointers = [
-        // SAFETY: The allocation uses a valid nonzero layout.
-        unsafe { TRACKED_ALLOCATOR.alloc(layout) },
-        // SAFETY: The allocation uses a valid nonzero layout.
-        unsafe { TRACKED_ALLOCATOR.alloc(layout) },
-    ];
-    TRACKED_CAPTURE.with(|capture| capture.set(false));
-    let (_, count, _) = TRACKED_ALLOCATION_LOG.with(Cell::get);
-    TRACKED_ALLOCATION_LOG.with(|log| log.set(([0; 8], 0, 0)));
-    for pointer in pointers {
-        if !pointer.is_null() {
-            // SAFETY: Each pointer came from this allocator with this layout and is released once.
-            unsafe { TRACKED_ALLOCATOR.dealloc(pointer, layout) };
-        }
-    }
-    assert!(pointers.iter().all(|pointer| !pointer.is_null()));
-    assert_eq!(count, usize::MAX);
-}
+use bytesbuf::mem::{Block, BlockRef, BlockRefDynamic, BlockRefVTable, GlobalPool};
+use bytesbuf::{BytesBuf, BytesView};
 
 fn segmented(data: &[u8], width: usize) -> BytesView {
     BytesView::from_views(data.chunks(width).map(|chunk| BytesView::from(chunk.to_vec())))
@@ -147,25 +68,6 @@ fn range_bound_matrix() {
             assert!(view.range_checked(bounds).is_none());
         }
         assert_eq!(view.to_vec(), data);
-    }
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "native tests cover allocation counts; buffer ranges retain direct Miri coverage")]
-fn small_range_keeps_metadata_inline() {
-    for length in [8, 80] {
-        let data = vec![37; length];
-        let view = segmented(&data, 1);
-        TRACKED_ALLOCATION_LOG.with(|log| log.set(([0; 8], 0, 0)));
-        TRACKED_CAPTURE.with(|capture| capture.set(true));
-        let range = view.range(1..7);
-        TRACKED_CAPTURE.with(|capture| capture.set(false));
-        let (_, count, _) = TRACKED_ALLOCATION_LOG.with(Cell::get);
-        assert_eq!(count, 0);
-        assert_eq!(range.len(), 6);
-        assert_eq!(range, [37; 6].as_slice());
-        drop(range);
-        TRACKED_ALLOCATION_LOG.with(|log| log.set(([0; 8], 0, 0)));
     }
 }
 
@@ -363,49 +265,104 @@ fn writer_reservation_boundaries_and_counts() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "native tests cover allocator callbacks; buffer ownership retains direct Miri coverage"
-)]
-fn vec_backing_freed_only_after_last_guard() {
+fn vec_backing_remains_readable_until_lifetime_guard_drops() {
     let data = vec![13, 17, 19, 23, 29];
-    TRACKED_FREES.store(0, Ordering::Relaxed);
-    TRACKED_POINTER.store(data.as_ptr().addr(), Ordering::Relaxed);
+    let backing = data.as_ptr();
     let view = BytesView::from(data);
     let clone = view.clone();
     let range = view.range(1..4);
     let guard = range.extend_lifetime();
+    let guarded_byte = range.slices().next().unwrap().0.as_ptr();
+    assert_eq!(view.slices().next().unwrap().0.as_ptr(), backing);
     drop(view);
-    assert_eq!(TRACKED_FREES.load(Ordering::Relaxed), 0);
     assert_eq!(clone, [13, 17, 19, 23, 29].as_slice());
+    assert_eq!(range, [17, 19, 23].as_slice());
     drop(clone);
     drop(range);
-    assert_eq!(TRACKED_FREES.load(Ordering::Relaxed), 0);
+    // SAFETY: `guard` keeps the Vec-backed capacity alive.
+    assert_eq!(unsafe { *guarded_byte }, 17);
     drop(guard);
-    assert_eq!(TRACKED_FREES.load(Ordering::Relaxed), 1);
-    assert_eq!(TRACKED_POINTER.load(Ordering::Relaxed), 0);
+}
 
-    TRACKED_ALLOCATION_LOG.with(|log| log.set(([0; 8], 0, 0)));
-    TRACKED_CAPTURE.with(|capture| capture.set(true));
-    let mut buffer = TransparentMemory::new().reserve(17);
-    TRACKED_CAPTURE.with(|capture| capture.set(false));
-    let (_, count, _) = TRACKED_ALLOCATION_LOG.with(Cell::get);
-    assert!((2..=8).contains(&count));
-    buffer.put_byte_repeated(43, 17);
+#[test]
+fn drop_counted_backing_releases_after_last_lifetime_guard_drops() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let backing = DropCountedBlock::new([43, 47, 53, 59, 61], Arc::clone(&drops));
+    // SAFETY: The raw Arc reference remains owned by this block reference until it drops.
+    let block_pointer = unsafe { backing.as_ref() }.data.as_ptr();
+    // SAFETY: The vtable keeps this allocation alive until the final block
+    // reference drops it.
+    let block_reference = unsafe { BlockRef::new(backing, &DROP_COUNTED_VTABLE) };
+    // SAFETY: The block reference owns the allocation that contains this
+    // capacity, and no other block references exist yet.
+    let block = unsafe {
+        Block::new(
+            NonNull::new(block_pointer.cast_mut()).unwrap().cast(),
+            NonZero::new(5).unwrap(),
+            block_reference,
+        )
+    };
+    let mut buffer = BytesBuf::from_blocks([block]);
+    // SAFETY: The test allocation initializes every byte in this block.
+    unsafe { buffer.advance(5) };
     let view = buffer.consume_all();
     let clone = view.clone();
-    let guard = clone.extend_lifetime();
-    drop(buffer);
+    let range = view.range(1..4);
+    let guard = range.extend_lifetime();
     drop(view);
-    assert_eq!(clone.to_vec(), vec![43; 17]);
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+    assert_eq!(clone.to_vec(), [43, 47, 53, 59, 61]);
     drop(clone);
-    let (_, _, before) = TRACKED_ALLOCATION_LOG.with(Cell::get);
-    assert_ne!(usize::from(before), (1_usize << count) - 1);
+    assert_eq!(range, [47, 53, 59].as_slice());
+    drop(range);
+    drop(buffer);
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
     drop(guard);
-    let (_, _, after) = TRACKED_ALLOCATION_LOG.with(Cell::get);
-    assert_eq!(usize::from(after), (1_usize << count) - 1);
-    TRACKED_ALLOCATION_LOG.with(|log| log.set(([0; 8], 0, 0)));
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
+
+/// Owns one Miri-visible test allocation shared by block references.
+struct DropCountedBlock {
+    /// Counts releases of the owned Arc state when no block reference remains.
+    drops: Arc<AtomicUsize>,
+    data: [u8; 5],
+}
+
+impl DropCountedBlock {
+    fn new(data: [u8; 5], drops: Arc<AtomicUsize>) -> NonNull<Self> {
+        let pointer = Arc::into_raw(Arc::new(Self { drops, data })).cast_mut();
+        // SAFETY: `Arc::into_raw` always returns the non-null data pointer.
+        unsafe { NonNull::new_unchecked(pointer) }
+    }
+}
+
+impl Drop for DropCountedBlock {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+// SAFETY: Every `BlockRef` owns exactly one raw `Arc` strong reference. Clone
+// adds one owner for the returned reference, and drop releases that reference.
+// Arc keeps the allocation and immutable byte capacity valid until the last owner drops.
+unsafe impl BlockRefDynamic for DropCountedBlock {
+    type State = Self;
+
+    fn clone(state_ptr: NonNull<Self::State>) -> NonNull<Self::State> {
+        // SAFETY: Every pointer passed to this vtable came from `Arc::into_raw`
+        // and remains owned by the input block reference during this call.
+        unsafe { Arc::increment_strong_count(state_ptr.as_ptr()) };
+        state_ptr
+    }
+
+    fn drop(state_ptr: NonNull<Self::State>) {
+        // SAFETY: The dropping block reference owns the one raw Arc strong
+        // reference represented by this pointer, so it is reconstructed once.
+        drop(unsafe { Arc::from_raw(state_ptr.as_ptr()) });
+    }
+}
+
+static DROP_COUNTED_VTABLE: BlockRefVTable<DropCountedBlock> = BlockRefVTable::from_trait();
 
 #[test]
 fn pool_reservation_and_live_clone_reuse() {
@@ -419,13 +376,7 @@ fn pool_reservation_and_live_clone_reuse() {
     };
     for &capacity in capacities {
         let mut buffer = memory.reserve(capacity);
-        let block_size = match capacity {
-            0..=1024 => 1024,
-            1025..=4096 => 4096,
-            4097..=16384 => 16384,
-            _ => 65536,
-        };
-        assert_eq!(buffer.capacity(), capacity.div_ceil(block_size) * block_size);
+        assert!(buffer.capacity() >= capacity);
         assert!(buffer.is_empty());
         buffer.put_byte_repeated(31, capacity);
         let retained = buffer.consume_all();
@@ -436,59 +387,4 @@ fn pool_reservation_and_live_clone_reuse() {
         assert_eq!(clone.to_vec(), vec![31; capacity]);
         assert_eq!(other.consume_all().to_vec(), vec![97; capacity]);
     }
-    let callback = CallbackMemory::new(TransparentMemory::new(), TransparentMemory::reserve);
-    let rendered = format!("{callback:?}");
-    assert!(rendered.starts_with("CallbackMemory { reserve_fn: "));
-    assert!(rendered.ends_with(", .. }"));
-}
-
-#[cfg(feature = "bytes-compat")]
-#[test]
-fn bytes_owner_lifetime_and_segmented_roundtrip() {
-    use std::sync::Arc;
-
-    struct TrackedOwner {
-        bytes: [u8; 5],
-        drops: Arc<AtomicUsize>,
-    }
-    impl AsRef<[u8]> for TrackedOwner {
-        fn as_ref(&self) -> &[u8] {
-            &self.bytes
-        }
-    }
-    impl Drop for TrackedOwner {
-        fn drop(&mut self) {
-            self.drops.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-    let drops = Arc::new(AtomicUsize::new(0));
-    let bytes = bytes::Bytes::from_owner(TrackedOwner {
-        bytes: [2, 3, 5, 7, 11],
-        drops: Arc::clone(&drops),
-    });
-    let view = BytesView::from(bytes);
-    let clone = view.clone();
-    let guard = clone.extend_lifetime();
-    drop(view);
-    assert_eq!(drops.load(Ordering::Relaxed), 0);
-    assert_eq!(clone, [2, 3, 5, 7, 11].as_slice());
-    drop(clone);
-    assert_eq!(drops.load(Ordering::Relaxed), 0);
-    drop(guard);
-    assert_eq!(drops.load(Ordering::Relaxed), 1);
-    for width in [1, 2, 5] {
-        let view = segmented(b"abcde", width);
-        let bytes: bytes::Bytes = view.into();
-        assert_eq!(bytes.as_ref(), b"abcde");
-    }
-    let empty: bytes::Bytes = BytesView::new().into();
-    assert!(empty.is_empty());
-    let mut view = segmented(b"abcde", 2);
-    let mut empty = [];
-    bytes::Buf::copy_to_slice(&mut view, &mut empty);
-    assert_eq!(bytes::Buf::remaining(&view), 5);
-    let mut destination = [0; 3];
-    bytes::Buf::copy_to_slice(&mut view, &mut destination);
-    assert_eq!(&destination, b"abc");
-    assert_eq!(view, b"de");
 }

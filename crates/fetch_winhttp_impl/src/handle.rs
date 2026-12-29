@@ -229,6 +229,6 @@ mod tests {
         let session = SessionHandle::new(raw, facade);
 
         assert_eq!(session.raw(), raw);
-        assert!(matches!(session.bindings(), BindingsFacade::Mock(_)));
+        assert!(matches!(session.bindings(), BindingsFacade::Mock { .. }));
     }
 }

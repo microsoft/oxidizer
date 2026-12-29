@@ -119,9 +119,17 @@
 //! use thread_aware::ThreadAware;
 //!
 //! #[derive(Debug, Clone, ThreadAware)]
-//! struct Point {
-//!     x: i32,
-//!     y: i32,
+//! struct Scratch;
+//!
+//! #[derive(Debug, Clone, ThreadAware)]
+//! struct Dictionary;
+//!
+//! // The derive forwards relocation to both fields so they can adapt to the
+//! // destination worker's memory.
+//! #[derive(Debug, Clone, ThreadAware)]
+//! struct Encoder {
+//!     scratch: Scratch,
+//!     dictionary: Dictionary,
 //! }
 //! # }
 //! # }

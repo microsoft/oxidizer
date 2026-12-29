@@ -548,12 +548,8 @@ mod tests {
         app.handle_key(KeyCode::Enter);
         app.handle_key(KeyCode::F(1));
         let before = app.help.as_ref().unwrap().document.clone();
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        while !app.filters.applied.is_active() {
-            assert!(Instant::now() < deadline, "filter completion did not arrive");
-            app.poll_filter();
-            std::thread::yield_now();
-        }
+        assert!(app.wait_for_filter());
+        assert!(app.filters.applied.is_active());
         assert_eq!(app.help.as_ref().unwrap().context, Context::RuntimeWorkers);
         assert_eq!(app.help.as_ref().unwrap().document, before);
     }

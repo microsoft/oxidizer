@@ -93,7 +93,7 @@ macro_rules! __metabench_main {
             }
         }
 
-        fn main() {
+        pub(crate) fn main() {
             if let Err(error) = $crate::__private::run(
                 $crate::__private::EngineSet::both_with_unit(
                     __metabench_criterion::run,

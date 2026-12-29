@@ -3,7 +3,8 @@
 
 //! Tests scoped allocation hints through the public API.
 
-use std::future::{poll_fn, ready};
+use std::cell::RefCell;
+use std::future::poll_fn;
 use std::task::{Context, Poll, Waker};
 
 use allocation_hints::heaps::{self, Heap, Kind, bump, thread_heap, thread_heap_request};
@@ -86,12 +87,25 @@ fn async_hint_is_active_only_while_polling() {
 }
 
 #[test]
-fn async_hint_debug_includes_heap_and_future() {
+fn async_hint_restores_and_reapplies_across_pending_poll() {
     let heap = Heap::new();
-    let future = with_hint_async(&heap, ready(42));
-
-    assert_eq!(
-        format!("{future:?}"),
-        format!("WithHint {{ heap: {heap:?}, future: Ready(Some(42)) }}")
+    let observations = RefCell::new(Vec::new());
+    let mut polls = 0;
+    let future = with_hint_async(
+        &heap,
+        poll_fn(|_| {
+            observations.borrow_mut().push(active_hint().map(heaps::ActiveHint::id));
+            polls += 1;
+            if polls == 1 { Poll::Pending } else { Poll::Ready(42) }
+        }),
     );
+    let mut future = Box::pin(future);
+    let mut context = Context::from_waker(Waker::noop());
+
+    assert!(!format!("{future:?}").is_empty());
+    assert!(future.as_mut().poll(&mut context).is_pending());
+    assert_eq!(active_hint(), None);
+    assert_eq!(future.as_mut().poll(&mut context), Poll::Ready(42));
+    assert_eq!(active_hint(), None);
+    assert_eq!(observations.borrow().as_slice(), [Some(heap.id()), Some(heap.id())]);
 }

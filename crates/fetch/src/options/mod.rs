@@ -49,7 +49,6 @@ pub(crate) struct ClientOptions {
 mod tests {
     use super::*;
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn client_options_default_uses_https_filter() {
         let options = ClientOptions::default();

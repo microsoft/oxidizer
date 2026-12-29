@@ -89,7 +89,7 @@ mod tests {
         let (descriptor, listener) = publish_monitor(&client);
         let active = hello(&descriptor, full_configuration());
         let disabled = hello(&descriptor, RecordingConfiguration::default());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, active.clone())],
@@ -120,9 +120,8 @@ mod tests {
         .unwrap();
         assert_eq!(slept.get(), Some(Duration::from_secs(3)));
         assert_eq!(files.file_bytes(path).as_deref(), Some([4, 5].as_slice()));
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = server.finish();
         insta::assert_debug_snapshot!("capture_timed_requests", observed);
-        worker.join().unwrap();
     }
 
     #[test]
@@ -173,7 +172,7 @@ mod tests {
 
         let (client, descriptor, listener) = fixture();
         let active = hello(&descriptor, full_configuration());
-        let (requests, worker) = serve(listener, vec![vec![(1, active)]]);
+        let server = serve(listener, vec![vec![(1, active)]]);
         let dir_error = run_with(
             &TimedArgs {
                 process_id: 42,
@@ -187,15 +186,14 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(dir_error.to_string(), "failed to prepare output directory: mkdir denied");
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
     fn does_not_start_after_a_failed_reset() {
         let (client, descriptor, listener) = fixture();
         let active = hello(&descriptor, full_configuration());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, active.clone())],
@@ -218,15 +216,14 @@ mod tests {
             error.to_string(),
             "failed to reset recording: monitor rejected the request: reset denied"
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
     fn stops_an_unconfirmed_recording_before_sleeping() {
         let (client, descriptor, listener) = fixture();
         let disabled = hello(&descriptor, RecordingConfiguration::default());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, disabled.clone())],
@@ -251,7 +248,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("recording state could not be confirmed"));
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = server.finish();
         assert_eq!(
             observed
                 .into_iter()
@@ -266,11 +263,9 @@ mod tests {
                 RecordingConfiguration::default()
             ],
         );
-        worker.join().unwrap();
-
         let (client, descriptor, listener) = fixture();
         let disabled = hello(&descriptor, RecordingConfiguration::default());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, disabled.clone())],
@@ -296,15 +291,14 @@ mod tests {
         .to_string();
         assert!(error.contains("recording state could not be confirmed"));
         assert!(error.contains("Also failed to stop recording: monitor rejected the request: cleanup stop denied"));
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
     fn does_not_sleep_after_a_rejected_start() {
         let (client, descriptor, listener) = fixture();
         let disabled = hello(&descriptor, RecordingConfiguration::default());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, disabled.clone())],
@@ -329,8 +323,7 @@ mod tests {
             error.to_string(),
             "failed to start recording: monitor rejected the request: timed start denied"
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
@@ -338,7 +331,7 @@ mod tests {
         let (client, descriptor, listener) = fixture();
         let disabled = hello(&descriptor, RecordingConfiguration::default());
         let active = hello(&descriptor, full_configuration());
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, disabled.clone())],
@@ -365,7 +358,6 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("failed to capture snapshot"));
         assert!(message.contains("failed to stop recording"));
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 }

@@ -38,6 +38,18 @@ fn take_action<F>(action: &mut Option<F>) -> F {
     action.take().unwrap_or_else(|| crate::backend::snmalloc::abort::abort())
 }
 
+/// Runs the fatal-path fixture for an action that unwinds while holding the combiner.
+#[cfg(test)]
+pub(crate) fn fatal_unwinding_action() {
+    Combining::new(0).with(|_| panic!("unwind a combining action"));
+}
+
+/// Runs the fatal-path fixture for an action consumed more than once.
+#[cfg(test)]
+pub(crate) fn fatal_consumed_action() {
+    take_action::<fn()>(&mut None);
+}
+
 impl Drop for AbortOnUnwind {
     fn drop(&mut self) {
         if !self.completed {
@@ -298,23 +310,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unwinding_action_aborts_without_leaving_a_queue_owner() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::combining::tests::unwinding_action_aborts_without_leaving_a_queue_owner",
-            || {
-                Combining::new(0).with(|_| panic!("unwind a combining action"));
-            },
-        );
-    }
-
-    #[test]
-    fn consumed_action_aborts_instead_of_running_twice() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::combining::tests::consumed_action_aborts_instead_of_running_twice",
-            || {
-                take_action::<fn()>(&mut None);
-            },
-        );
+    fn action_is_taken_once() {
         let mut action = Some(|| 123);
         assert_eq!(take_action(&mut action)(), 123);
         assert!(action.is_none());

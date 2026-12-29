@@ -11,29 +11,13 @@ pub(crate) struct InvalidProbeArguments;
 
 #[ohno::error]
 #[display("probe {level} index is out of bounds")]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "retain structured indices without changing existing worker diagnostics")
-)]
 pub(crate) struct ProbeIndexOutOfBounds {
     pub(crate) level: &'static str,
-    pub(crate) index: usize,
-    pub(crate) count: usize,
 }
 
 #[ohno::error]
 #[display("probe iterator selection does not match the native case")]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "retain structured selection details without changing existing worker diagnostics"
-    )
-)]
-pub(crate) struct ProbeSelectionMismatch {
-    pub(crate) iterator: bool,
-    pub(crate) iteration: Option<usize>,
-}
+pub(crate) struct ProbeSelectionMismatch;
 
 #[ohno::error]
 #[display("native probe case count exceeds {limit}")]

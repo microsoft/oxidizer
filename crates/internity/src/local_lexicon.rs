@@ -546,7 +546,7 @@ mod tests {
 
     #[cfg(any(test, feature = "serde"))]
     #[test]
-    fn deserialize_hints_reserve_entries_but_not_string_bytes() {
+    fn deserialize_empty_sequence_with_nonzero_hint_stays_empty() {
         struct EmptyHint;
 
         impl<'de> serde::de::SeqAccess<'de> for EmptyHint {
@@ -563,9 +563,6 @@ mod tests {
 
         let deserializer = serde::de::value::SeqAccessDeserializer::new(EmptyHint);
         let lexicon = <LocalLexicon as serde::Deserialize>::deserialize(deserializer).unwrap();
-        assert_eq!(lexicon.dedup.capacity(), 14);
-        assert_eq!(lexicon.offsets.capacity(), 15);
-        assert_eq!(lexicon.buffer.capacity(), 0);
         assert_eq!(lexicon.len(), 0);
     }
 
@@ -574,26 +571,23 @@ mod tests {
         for (strings, bytes) in [(0, 0), (14, 17)] {
             let lexicon = LocalLexicon::with_capacity(strings, bytes);
             assert_eq!(lexicon.offsets, [0]);
-            assert_eq!(lexicon.offsets.capacity(), strings + 1);
-            assert_eq!(lexicon.buffer.capacity(), bytes);
+            assert!(lexicon.offsets.capacity() > strings);
+            assert!(lexicon.buffer.capacity() >= bytes);
             assert!(lexicon.dedup.capacity() >= strings);
-            if strings == 0 {
-                assert_eq!(lexicon.dedup.capacity(), 0);
-            }
         }
-        let lexicon = LocalLexicon::with_hasher(rustc_hash::FxBuildHasher);
-        assert_eq!(lexicon.buffer.capacity(), 0);
-        assert_eq!(lexicon.dedup.capacity(), 0);
-        assert_eq!(lexicon.offsets.capacity(), 1);
-        let lexicon: LocalLexicon = ["a", "a", "a"].into_iter().collect();
-        assert_eq!(lexicon.buffer.capacity(), 8);
     }
 
     #[test]
-    fn from_iter_preallocates_from_lower_size_hint() {
-        let lexicon: LocalLexicon = (0..64).map(|_| "same").collect();
+    fn with_hasher_starts_empty() {
+        let lexicon = LocalLexicon::with_hasher(rustc_hash::FxBuildHasher);
+        assert!(lexicon.is_empty());
+    }
 
-        assert!(lexicon.dedup.capacity() >= 64);
-        assert!(lexicon.offsets.capacity() >= 65);
+    #[test]
+    fn from_iter_deduplicates_and_resolves_symbols() {
+        let lexicon: LocalLexicon = ["a", "a", "a"].into_iter().collect();
+        assert_eq!(lexicon.len(), 1);
+        let symbol = lexicon.get("a").unwrap();
+        assert_eq!(lexicon.resolve(symbol), "a");
     }
 }

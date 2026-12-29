@@ -58,17 +58,8 @@
 //! The derive macro is in [`thread_aware`]. A library can use that crate as an implementation
 //! dependency while its public API uses types from this crate:
 //!
-//! ```ignore
-//! // An implementation dependency, not part of the public API.
-//! use thread_aware::ThreadAware;
-//!
-//! /// A codec with a scratch buffer that follows its nearest memory.
-//! #[derive(ThreadAware)]
-//! pub struct Encoder {
-//!     scratch: Scratch,
-//!     dictionary: Dictionary,
-//! }
-//! ```
+//! See the [`thread_aware` derive
+//! example](https://docs.rs/thread_aware/latest/thread_aware/#examples) for a complete consumer.
 //!
 //! The derive forwards `relocate` to `scratch` and `dictionary`. Callers of `Encoder` do not need
 //! to name [`thread_aware`].

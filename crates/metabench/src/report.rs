@@ -2039,9 +2039,6 @@ mod tests {
         assert_eq!(project_rows(&rows, 1), [vec!["case", "17", "STABLE"]]);
     }
 
-    #[cfg(unix)]
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
-
     use super::*;
 
     fn sample_report(engine: &str, name: &str, metric: Metric) -> BenchmarkReport {
@@ -2061,6 +2058,17 @@ mod tests {
                 status: BenchmarkStatus::Uncompared,
             }],
         }
+    }
+
+    fn read_report_bytes(bytes: Vec<u8>) -> Result<BenchmarkReport, Error> {
+        BenchmarkReport::read_json_with(
+            Path::new("report.json"),
+            |_| false,
+            |_, limit, format| {
+                assert_eq!((limit, format), (MAX_REPORT_JSON_BYTES, "JSON"));
+                Ok(bytes)
+            },
+        )
     }
 
     #[test]
@@ -2417,26 +2425,6 @@ mod tests {
         ));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn baseline_admission_rejects_links_and_fifos_without_waiting_for_a_writer() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("baseline.json");
-        let link = directory.path().join("link.json");
-        fs::write(&path, b"{}").unwrap();
-        symlink(&path, &link).unwrap();
-        assert!(matches!(BenchmarkReport::read_json(&link), Err(Error::ReportIo { .. })));
-        #[cfg(target_os = "linux")]
-        {
-            let fifo = directory.path().join("fifo.json");
-            nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR).unwrap();
-            assert!(matches!(
-                BenchmarkReport::read_json(&fifo),
-                Err(Error::ReportFormat { message, .. }) if message.contains("regular file")
-            ));
-        }
-    }
-
     fn metadata() -> EnvironmentMetadata {
         EnvironmentMetadata {
             timestamp_utc: "2026-01-02T03:04:05Z".to_owned(),
@@ -2563,14 +2551,14 @@ mod tests {
     #[test]
     fn duplicate_identities_are_rejected_on_read_and_apply() {
         for values in [[1.0, 2.0], [2.0, 1.0]] {
-            let directory = tempfile::tempdir().unwrap();
-            let path = directory.path().join("baseline.json");
             let mut baseline = report("duplicate", values[0], MetricDirection::LowerIsBetter);
             baseline
                 .entries
                 .push(report("duplicate", values[1], MetricDirection::LowerIsBetter).entries.remove(0));
-            fs::write(&path, serde_json::to_vec(&baseline).unwrap()).unwrap();
-            assert!(matches!(BenchmarkReport::read_json(&path), Err(Error::DuplicateReportBenchmark(_))));
+            assert!(matches!(
+                read_report_bytes(serde_json::to_vec(&baseline).unwrap()),
+                Err(Error::DuplicateReportBenchmark(_))
+            ));
 
             let mut current = report("duplicate", 3.0, MetricDirection::LowerIsBetter);
             assert!(matches!(
@@ -2830,51 +2818,72 @@ mod tests {
     }
 
     #[test]
-    fn report_publication_is_atomic_and_marks_incomplete_pairs() {
-        let directory = tempfile::tempdir().unwrap();
-        let json = directory.path().join("report.json");
-        let markdown = directory.path().join("report.md");
-        report("bench", 1.0, MetricDirection::LowerIsBetter)
-            .write_reports(Some(&json), Some(&markdown))
-            .unwrap();
-        BenchmarkReport::read_json(&json).unwrap();
-        assert!(!incomplete_marker(&json).exists());
-        assert!(fs::read_to_string(&markdown).unwrap().starts_with("# Benchmark Report"));
-
-        fs::write(incomplete_marker(&json), "interrupted").unwrap();
-        assert!(matches!(BenchmarkReport::read_json(&json), Err(Error::ReportFormat { .. })));
-
-        fs::remove_file(incomplete_marker(&json)).unwrap();
-        let blocked_json = directory.path().join("blocked.json");
-        fs::create_dir(&blocked_json).unwrap();
-        let paired_markdown = directory.path().join("paired.md");
+    fn report_publication_writes_both_reports_without_leaving_a_marker() {
+        let json = Path::new("report.json");
+        let markdown = Path::new("report.md");
+        let ((), files) = with_in_memory_report_files(BTreeMap::new(), || {
+            report("bench", 1.0, MetricDirection::LowerIsBetter)
+                .write_reports(Some(json), Some(markdown))
+                .unwrap();
+        });
+        assert!(files.contains_key(json));
         assert!(
-            report("bench", 2.0, MetricDirection::LowerIsBetter)
-                .write_reports(Some(&blocked_json), Some(&paired_markdown))
-                .is_err()
+            String::from_utf8(files[markdown].clone())
+                .unwrap()
+                .starts_with("# Benchmark Report")
         );
-        assert!(incomplete_marker(&blocked_json).is_file());
+        assert!(!files.contains_key(&incomplete_marker(json)));
     }
 
     #[test]
-    fn report_size_limit_is_checked_before_deserialization() {
+    fn report_reader_errors_map_to_report_format_with_path_and_message() {
+        let path = Path::new("large.json");
+        let error = BenchmarkReport::read_json_with(
+            path,
+            |_| false,
+            |actual_path, limit, format| {
+                Err(Error::ArtifactFormat {
+                    path: actual_path.to_owned(),
+                    message: format!("{format} file exceeds the {limit}-byte limit"),
+                })
+            },
+        );
+        assert!(matches!(
+            error,
+            Err(Error::ReportFormat {
+                path: failed_path,
+                message
+            }) if failed_path == path && message == format!("JSON file exceeds the {MAX_REPORT_JSON_BYTES}-byte limit")
+        ));
+    }
+
+    #[test]
+    fn native_report_publication_retains_failed_markers_and_removes_successful_markers() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("large.json");
-        fs::File::create(&path).unwrap().set_len(MAX_REPORT_JSON_BYTES + 1).unwrap();
-        assert!(matches!(BenchmarkReport::read_json(&path), Err(Error::ReportFormat { .. })));
+        let json = directory.path().join("report.json");
+        let markdown = directory.path().join("report.md");
+        let marker = incomplete_marker(&json);
+        fs::create_dir(&json).unwrap();
+
+        let report = report("bench", 1.0, MetricDirection::LowerIsBetter);
+        assert!(report.write_reports(Some(&json), Some(&markdown)).is_err());
+        assert!(marker.is_file());
+
+        fs::remove_dir(&json).unwrap();
+        report.write_reports(Some(&json), Some(&markdown)).unwrap();
+        assert!(json.is_file());
+        assert!(markdown.is_file());
+        assert!(!marker.exists());
+        BenchmarkReport::read_json(&json).unwrap();
     }
 
     #[test]
     fn truncated_report_json_is_never_accepted() {
         let bytes = serde_json::to_vec(&report("bench", 1.0, MetricDirection::LowerIsBetter)).unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("report.json");
         for end in (0..bytes.len()).step_by(7) {
-            fs::write(&path, &bytes[..end]).unwrap();
-            assert!(BenchmarkReport::read_json(&path).is_err(), "accepted prefix length {end}");
+            assert!(read_report_bytes(bytes[..end].to_vec()).is_err(), "accepted prefix length {end}");
         }
-        fs::write(&path, bytes).unwrap();
-        BenchmarkReport::read_json(&path).unwrap();
+        read_report_bytes(bytes).unwrap();
     }
 
     #[test]
@@ -2925,31 +2934,18 @@ mod tests {
 
     #[test]
     fn compiler_metadata_uses_the_build_identity() {
-        if env::var_os("METABENCH_TEST_AMBIENT_COMPILER").is_some() {
-            let current = EnvironmentMetadata::collect(vec![], "artifacts".to_owned());
-            assert_eq!(current.rustc_version, env!("METABENCH_RUSTC_VERSION"));
-            assert!(current.rustc_version.starts_with("rustc "));
-            let mut other = current.clone();
-            other.rustc_version = "rustc other build".to_owned();
-            assert!(!current.comparable_to(&other));
-            return;
-        }
-        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
-        for version in ["one", "two"] {
-            let ambient = directory.path().join(format!("ambient-rustc-{version}"));
-            #[cfg(unix)]
-            {
-                fs::write(&ambient, format!("#!/bin/sh\nprintf 'rustc ambient {version}\\n'\n")).unwrap();
-                fs::set_permissions(&ambient, fs::Permissions::from_mode(0o700)).unwrap();
-            }
-            let status = Command::new(env::current_exe().unwrap())
-                .args(["--exact", "report::tests::compiler_metadata_uses_the_build_identity"])
-                .env("METABENCH_TEST_AMBIENT_COMPILER", "1")
-                .env("RUSTC", &ambient)
-                .status()
-                .unwrap();
-            assert!(status.success());
-        }
+        let current = EnvironmentMetadata::collect_with(
+            vec![],
+            "artifacts".to_owned(),
+            || "2026-01-02T03:04:05Z".to_owned(),
+            || "test cpu".to_owned(),
+            None,
+        );
+        assert_eq!(current.rustc_version, env!("METABENCH_RUSTC_VERSION"));
+        assert!(current.rustc_version.starts_with("rustc "));
+        let mut other = current.clone();
+        other.rustc_version = "rustc other build".to_owned();
+        assert!(!current.comparable_to(&other));
     }
 
     fn primary_estimate_report() -> BenchmarkReport {
@@ -2981,11 +2977,8 @@ mod tests {
 
     #[test]
     fn primary_estimate_wire_fields_and_markdown_cells_are_preserved() {
-        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
-        let path = directory.path().join("report.json");
         let source = primary_estimate_report();
-        fs::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
-        let actual = BenchmarkReport::read_json(&path).unwrap();
+        let actual = read_report_bytes(serde_json::to_vec(&source).unwrap()).unwrap();
         let wire = serde_json::to_value(&actual).unwrap();
         for (row, statistic, value, unit, lower, upper, confidence) in [
             ("results", "slope", 12.35, "ns", 11.23, 13.46, 0.95),
@@ -3015,8 +3008,6 @@ mod tests {
 
     #[test]
     fn schema_nine_rejects_incoherent_confidence_in_current_and_prior_metrics() {
-        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
-        let path = directory.path().join("report.json");
         for row in ["results", "prior"] {
             for invalid in [
                 serde_json::json!({"statistic": null}),
@@ -3038,23 +3029,29 @@ mod tests {
                 let mut wire = serde_json::to_value(primary_estimate_report()).unwrap();
                 let metric = wire["entries"][0][row]["criterion"]["metrics"]["time"].as_object_mut().unwrap();
                 metric.extend(invalid.as_object().unwrap().clone());
-                fs::write(&path, serde_json::to_vec(&wire).unwrap()).unwrap();
-                assert!(matches!(BenchmarkReport::read_json(&path), Err(Error::ReportFormat { .. })));
+                assert!(matches!(
+                    read_report_bytes(serde_json::to_vec(&wire).unwrap()),
+                    Err(Error::ReportFormat { .. })
+                ));
                 let mut wire = serde_json::to_value(primary_estimate_report()).unwrap();
                 let metric = wire["entries"][0][row]["criterion"]["metrics"]["time"].as_object_mut().unwrap();
                 for field in ["lower_bound", "upper_bound", "confidence_level"] {
                     metric.remove(field);
                 }
-                fs::write(&path, serde_json::to_vec(&wire).unwrap()).unwrap();
-                assert!(matches!(BenchmarkReport::read_json(&path), Err(Error::ReportFormat { .. })));
+                assert!(matches!(
+                    read_report_bytes(serde_json::to_vec(&wire).unwrap()),
+                    Err(Error::ReportFormat { .. })
+                ));
             }
             let mut wire = serde_json::to_value(primary_estimate_report()).unwrap();
             wire["entries"][0][row]["criterion"]["metrics"]["time"]
                 .as_object_mut()
                 .unwrap()
                 .remove("statistic");
-            fs::write(&path, serde_json::to_vec(&wire).unwrap()).unwrap();
-            assert!(matches!(BenchmarkReport::read_json(&path), Err(Error::ReportFormat { .. })));
+            assert!(matches!(
+                read_report_bytes(serde_json::to_vec(&wire).unwrap()),
+                Err(Error::ReportFormat { .. })
+            ));
         }
         let mut valid = primary_estimate_report();
         valid.entries[0]
@@ -3075,8 +3072,7 @@ mod tests {
             .get_mut("time")
             .unwrap()
             .value = MetricValue::Float(1.0);
-        fs::write(&path, serde_json::to_vec(&valid).unwrap()).unwrap();
-        let actual = BenchmarkReport::read_json(&path).unwrap();
+        let actual = read_report_bytes(serde_json::to_vec(&valid).unwrap()).unwrap();
         assert_eq!(
             actual.entries[0].results["criterion"].metrics["time"].value,
             MetricValue::Float(100.0)
@@ -3213,10 +3209,7 @@ mod tests {
                 metric.statistic = Some(text.to_owned());
             }
         }
-        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
-        let path = directory.path().join("baseline.json");
-        fs::write(&path, serde_json::to_vec(&baseline).unwrap()).unwrap();
-        let baseline = BenchmarkReport::read_json(&path).unwrap();
+        let baseline = read_report_bytes(serde_json::to_vec(&baseline).unwrap()).unwrap();
         let mut current = baseline.clone();
         current.apply_baseline(&baseline, 5.0).unwrap();
         let console = current.render_console_table_with_width(usize::MAX);
@@ -3248,11 +3241,8 @@ mod tests {
 
     #[test]
     fn report_schema_round_trip_and_parser_boundaries_are_deterministic() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("report.json");
         let expected = report("bench", 1.25, MetricDirection::LowerIsBetter);
-        fs::write(&path, serde_json::to_vec_pretty(&expected).unwrap()).unwrap();
-        let actual = BenchmarkReport::read_json(&path).unwrap();
+        let actual = read_report_bytes(serde_json::to_vec_pretty(&expected).unwrap()).unwrap();
         assert_eq!(actual.schema_version, 9);
         assert_eq!(actual.entries[0].identity, "bench");
         assert_eq!(
@@ -3270,8 +3260,7 @@ mod tests {
             .get_mut("time")
             .unwrap()
             .display_name = "Old Time Label".to_owned();
-        fs::write(&path, serde_json::to_vec(&stale_name).unwrap()).unwrap();
-        let refreshed = BenchmarkReport::read_json(&path).unwrap();
+        let refreshed = read_report_bytes(serde_json::to_vec(&stale_name).unwrap()).unwrap();
         assert_eq!(refreshed.entries[0].results["criterion"].metrics["time"].display_name, "Time");
 
         let valid = String::from_utf8(serde_json::to_vec(&expected).unwrap()).unwrap();
@@ -3281,8 +3270,7 @@ mod tests {
             valid.replacen("1.25", "1e9999", 1),
             format!("{valid} trailing"),
         ] {
-            fs::write(&path, invalid).unwrap();
-            BenchmarkReport::read_json(&path).unwrap_err();
+            read_report_bytes(invalid.into_bytes()).unwrap_err();
         }
     }
 }

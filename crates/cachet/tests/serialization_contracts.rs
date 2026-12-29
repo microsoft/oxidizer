@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use bytesbuf::mem::GlobalPool;
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 #[cfg(feature = "serialize")]
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
