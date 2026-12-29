@@ -1089,6 +1089,21 @@ impl std::error::Error for StartupFailure {
 }
 
 #[cfg(test)]
+/// Yields while waiting for worker-published state.
+///
+/// The deadline stays local to each test and is disabled under Miri and
+/// mutation testing, where it cannot reliably detect the missing transition.
+fn wait_until_test(description: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = (!testing::watchdogs_disabled()).then(|| Instant::now() + testing::TEST_TIMEOUT);
+    while !condition() {
+        if let Some(deadline) = deadline {
+            assert!(Instant::now() < deadline, "timed out waiting for {description}");
+        }
+        thread::yield_now();
+    }
+}
+
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod io_tests;
 
@@ -1506,21 +1521,16 @@ mod tests {
 
     #[cfg_attr(coverage_nightly, coverage(off))] // OS scheduling makes the number of polling iterations nondeterministic.
     fn wait_for_active_clients(monitor: &Monitor, expected: usize) {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let active_count = monitor
+        wait_until_test("active client count", || {
+            monitor
                 .active_clients
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .streams
-                .len();
-            if active_count == expected {
-                break;
-            }
-            assert!(Instant::now() < deadline, "listener did not accept the expected clients");
-            thread::sleep(Duration::from_millis(10));
-        }
+                .len()
+                == expected
+        });
     }
 
     #[cfg_attr(miri, ignore)]
@@ -1695,15 +1705,8 @@ mod tests {
 
         let mut stream = Connection::connect(&io, monitor.descriptor(), Duration::from_secs(2)).unwrap();
         seismograph_protocol::write_request(&mut stream, 1, &Request::ReadRecorderStatistics).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            if let Some(error) = monitor.last_error() {
-                assert_eq!(error, "monitor handshake is required");
-                break;
-            }
-            assert!(Instant::now() < deadline, "listener did not publish its client error");
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until_test("monitor last error", || monitor.last_error().is_some());
+        assert_eq!(monitor.last_error().as_deref(), Some("monitor handshake is required"));
     }
 
     #[cfg_attr(miri, ignore)]

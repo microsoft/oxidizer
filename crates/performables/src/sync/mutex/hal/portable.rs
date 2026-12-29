@@ -180,7 +180,8 @@ mod tests {
         } else {
             Duration::from_secs(5)
         };
-        let result = if testing::is_mutation_testing() {
+        // Miri and mutation runs retain the blocking receive without a progress watchdog.
+        let result = if testing::watchdogs_disabled() {
             finished_rx.recv().unwrap()
         } else {
             finished_rx.recv_timeout(deadline).unwrap()
@@ -271,7 +272,7 @@ mod tests {
             Duration::from_secs(5)
         };
         for _ in 0..WAITERS {
-            if testing::is_mutation_testing() {
+            if testing::watchdogs_disabled() {
                 finished_rx.recv().unwrap();
             } else {
                 finished_rx.recv_timeout(deadline).unwrap();

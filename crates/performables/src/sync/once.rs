@@ -197,10 +197,17 @@ impl<T, M: Mode> OnceLock<T, M> {
     /// Blocks until the cell is initialized and returns the stored value.
     #[track_caller]
     pub fn wait(&self) -> &T {
+        self.wait_with(StdOnceLock::wait)
+    }
+
+    /// Runs a blocking wait through a caller-supplied operation so tests can
+    /// deterministically establish contention before the underlying wait.
+    #[track_caller]
+    fn wait_with<'a>(&'a self, wait: impl FnOnce(&'a StdOnceLock<T>) -> &'a T) -> &'a T {
         if self.value.get().is_none() {
             self.record(EventKind::OnceContention);
         }
-        let value = self.value.wait();
+        let value = wait(&self.value);
         self.record(EventKind::OnceAccess);
         value
     }
@@ -701,6 +708,31 @@ mod tests {
 
     use super::{Async, OnceLock, StateAsync, StateSync, StdOnceLock, Sync, Turn};
     use crate::sync::test_waker::{WakerCounts, counting_waker};
+
+    #[cfg(any(test, feature = "seismograph"))]
+    #[test]
+    fn blocking_wait_records_contention_only_while_empty() {
+        use seismograph::recorder::event::EventKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let cell = OnceLock::<_>::new();
+        let before_contention = capture.count(EventKind::OnceContention);
+        let before_access = capture.count(EventKind::OnceAccess);
+
+        assert_eq!(
+            cell.wait_with(|raw| {
+                raw.set(17).unwrap();
+                raw.wait()
+            }),
+            &17
+        );
+        assert_eq!(capture.count(EventKind::OnceContention), before_contention + 1);
+        assert_eq!(capture.count(EventKind::OnceAccess), before_access + 1);
+
+        assert_eq!(cell.wait(), &17);
+        assert_eq!(capture.count(EventKind::OnceContention), before_contention + 1);
+        assert_eq!(capture.count(EventKind::OnceAccess), before_access + 2);
+    }
 
     #[cfg(any(test, feature = "seismograph"))]
     #[test]

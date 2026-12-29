@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::future::poll_fn;
 use std::sync::Arc;
 use std::task::{Wake, Waker};
 use std::time::Instant;
@@ -48,8 +49,21 @@ async fn run_driver(
     mut wait_observer: impl FnMut(Option<Instant>, Option<WaitOutcome>),
 ) {
     while let Ok(next_timer) = driver.advance_timers(now()) {
-        wait_observer(next_timer, None);
-        let outcome = wait_for_driver_event(&notify, next_timer).await;
+        let mut wait = std::pin::pin!(wait_for_driver_event(&notify, next_timer));
+        let mut observed_pending = false;
+        let outcome = poll_fn(|context| {
+            let outcome = wait.as_mut().poll(context);
+            // #[gamma::skip(logical.and_remove_left, logical.and_remove_right, logical.and_to_or, tag = "equivalent", reason = "Clock::new_tokio supplies a no-op wait_observer, so deduplicating pending notifications has no observable effect on production behavior.")]
+            if outcome.is_pending() && !observed_pending {
+                // Polling `wait` registered `Notify` interest, so reporting `None` now gives the
+                // shutdown test a safe point to drop the clock and verify wake-on-drop.
+                // #[gamma::skip(stmt.delete_assign, assign_value.default, literal.bool_flip, tag = "equivalent", reason = "Clock::new_tokio supplies a no-op wait_observer, so deduplicating pending notifications has no observable effect on production behavior.")]
+                observed_pending = true;
+                wait_observer(next_timer, None);
+            }
+            outcome
+        })
+        .await;
         wait_observer(next_timer, Some(outcome));
     }
 }
@@ -62,10 +76,12 @@ impl Clock {
     /// Panics if called outside of a Tokio runtime context.
     #[must_use]
     pub fn new_tokio() -> Self {
-        Self::new_tokio_core().0
+        Self::new_tokio_core(|_, _| {}).0
     }
 
-    fn new_tokio_core() -> (Self, ::tokio::task::JoinHandle<()>) {
+    fn new_tokio_core(
+        wait_observer: impl FnMut(Option<Instant>, Option<WaitOutcome>) + Send + 'static,
+    ) -> (Self, ::tokio::task::JoinHandle<()>) {
         // The Tokio clock is driven by a single background task that advances a shared timer
         // set. We use the shared inactive-clock variant because the single driver must observe
         // timers registered by clones on any Tokio worker.
@@ -73,7 +89,7 @@ impl Clock {
         let driver_waker = Waker::from(Arc::new(DriverWake(Arc::clone(&notify))));
         let (clock, driver) = crate::runtime::InactiveClock::new_shared().activate(driver_waker);
 
-        let join_handle = ::tokio::spawn(run_driver(driver, notify, Instant::now, |_, _| {}));
+        let join_handle = ::tokio::spawn(run_driver(driver, notify, Instant::now, wait_observer));
 
         (clock, join_handle)
     }
@@ -86,29 +102,37 @@ mod tests {
     use std::task::{Context, Poll};
     use std::time::Duration;
 
-    use testing::TEST_TIMEOUT;
-
     use super::*;
 
     #[derive(Debug)]
     struct CountingWake(AtomicUsize);
 
     fn run_with_paused_time(test: impl Future<Output = ()>) {
-        ::tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
-            .build()
-            .unwrap()
-            .block_on(test);
+        testing::execute_or_terminate_process(|| {
+            ::tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(test);
+        });
+    }
+
+    fn run_runtime_test(test: impl Future<Output = ()>) {
+        testing::execute_or_terminate_process(|| {
+            ::tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(test);
+        });
     }
 
     async fn next_driver_event(
         observed_events: &mut ::tokio::sync::mpsc::UnboundedReceiver<(Option<Instant>, Option<WaitOutcome>)>,
     ) -> (Option<Instant>, Option<WaitOutcome>) {
-        ::tokio::time::timeout(Duration::from_secs(1), observed_events.recv())
-            .await
-            .unwrap()
-            .unwrap()
+        observed_events.recv().await.unwrap()
     }
 
     async fn next_driver_event_without_time_advance(
@@ -306,20 +330,21 @@ mod tests {
     }
 
     #[cfg_attr(miri, ignore)] // The logic we call talks to the real OS, which Miri cannot do.
-    #[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn hidden_driver_task_finishes_when_clock_is_dropped() {
-        // Unit access is required because the public API intentionally hides the driver task's
-        // join handle; public timing and relocation behavior is covered by integration tests.
-        let (clock, handle) = Clock::new_tokio_core();
+    #[test]
+    fn hidden_driver_task_finishes_when_clock_is_dropped() {
+        run_runtime_test(async {
+            // Unit access is required because the public API intentionally hides the driver task's
+            // join handle; public timing and relocation behavior is covered by integration tests.
+            let (entered_wait, mut wait_observer) = ::tokio::sync::mpsc::unbounded_channel();
+            let (clock, handle) = Clock::new_tokio_core(move |deadline, outcome| {
+                if outcome.is_none() {
+                    entered_wait.send((deadline, outcome)).unwrap();
+                }
+            });
+            wait_observer.recv().await.unwrap();
+            drop(clock);
 
-        ::tokio::time::timeout(TEST_TIMEOUT, clock.delay(Duration::from_millis(15)))
-            .await
-            .unwrap();
-        drop(clock);
-
-        ::tokio::time::timeout(TEST_TIMEOUT, handle)
-            .await
-            .expect("the hidden driver task must terminate after its final clock owner is dropped")
-            .unwrap();
+            handle.await.unwrap();
+        });
     }
 }

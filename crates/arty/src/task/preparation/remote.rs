@@ -117,7 +117,7 @@ mod tests {
         .join()
         .unwrap();
 
-        observed.recv_timeout(testing::TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&observed).unwrap();
     }
 
     #[test]

@@ -6,16 +6,26 @@
 
 //! Integration tests for [`anyspawn_azure::Runtime`].
 //!
-//! These drive the runtime adapter on a real Tokio spawner and clock.
+//! These drive the runtime adapter on Tokio, using a paused Tokio clock and a
+//! manually advanced `tick` clock where time control is part of the scenario.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use anyspawn::Spawner;
 use anyspawn_azure::Runtime;
 use azure_core::async_runtime::AsyncRuntime;
-use azure_core::time::Duration;
-use tick::Clock;
+use azure_core::time::Duration as AzureDuration;
+use tick::{Clock, ClockControl};
+struct AbortDrop(mpsc::Sender<()>);
+
+impl Drop for AbortDrop {
+    fn drop(&mut self) {
+        _ = self.0.send(());
+    }
+}
 
 #[tokio::test]
 async fn runtime_spawn_runs_task_to_completion() {
@@ -83,27 +93,65 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
     );
 }
 
-#[tokio::test]
-async fn runtime_abort_resolves_without_waiting() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+#[test]
+fn runtime_abort_resolves_without_waiting() {
+    testing::execute_or_terminate_process(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+                let (dropped, task_dropped) = mpsc::channel();
+                let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+                let guard = AbortDrop(dropped);
+                let mut task = runtime.spawn(Box::pin(async move {
+                    let _guard = guard;
+                    started_tx.send(()).unwrap();
+                    std::future::pending::<()>().await;
+                }));
 
-    // The task never completes on its own; aborting must wake the waiter so the
-    // await resolves rather than hanging forever. The timeout bounds the wait so
-    // a broken `abort` fails the test promptly instead of hanging.
-    let task = runtime.spawn(Box::pin(std::future::pending::<()>()));
-    task.abort();
-
-    tokio::time::timeout(std::time::Duration::from_secs(10), task)
-        .await
-        .expect("abort should wake the waiter so the task resolves promptly")
-        .unwrap();
+                started_rx.await.unwrap();
+                task.abort();
+                // Under paused Tokio time, the runtime drains all runnable tasks (including the
+                // aborted task) before auto-advancing the simulated clock. If `abort()` failed to
+                // wake the task (e.g., under mutation testing), the runtime becomes idle and
+                // immediately advances simulated time so the test fails deterministically without
+                // real-time waiting or hanging.
+                let outcome = tokio::time::timeout(Duration::from_secs(1), &mut task)
+                    .await
+                    .expect("aborted task should complete before simulated time advances");
+                outcome.unwrap();
+                task_dropped.try_recv().expect("aborted task should have dropped its guard");
+            });
+    });
 }
 
 #[tokio::test]
-async fn runtime_sleep_completes() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+async fn runtime_sleep_completes_when_the_clock_advances() {
+    /// Records whether polling registered a wake through the controlled clock.
+    struct WakeFlag(AtomicBool);
 
-    runtime.sleep(Duration::milliseconds(1)).await;
+    impl std::task::Wake for WakeFlag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let control = ClockControl::new();
+    let runtime = Runtime::new(Spawner::new_tokio(None), control.to_clock());
+    let delay = AzureDuration::milliseconds(1);
+    let mut sleep = runtime.sleep(delay);
+    let woken = Arc::new(WakeFlag(AtomicBool::new(false)));
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut context = Context::from_waker(&waker);
+
+    assert!(matches!(sleep.as_mut().poll(&mut context), Poll::Pending));
+    assert!(!woken.0.load(Ordering::SeqCst));
+    control.advance(Duration::try_from(delay).unwrap());
+    assert!(woken.0.load(Ordering::SeqCst));
+    assert!(matches!(sleep.as_mut().poll(&mut context), Poll::Ready(())));
 }
 
 #[tokio::test]

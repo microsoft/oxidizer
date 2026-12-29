@@ -3,14 +3,15 @@
 
 //! Tests ownership and shutdown through the public compatibility API.
 
-use std::future::pending;
+use std::future::{Future as _, pending};
 use std::sync::{Arc, mpsc};
+use std::task::Poll;
 
 use arty::runtime::{Runtime, ThreadPool};
 use arty_tokio::TokioCompatExt as _;
 use tokio::runtime::{Builder, Handle};
 
-use crate::support::{TEST_TIMEOUT, stop_bounded};
+use crate::support::stop_bounded;
 
 #[test]
 fn owned_runtime_stays_alive_until_blocking_shutdown_completes() {
@@ -50,23 +51,34 @@ fn worker_shutdown_cancels_arty_task_awaited_by_tokio_blocking_task() {
             .block_on(async move |cx| {
                 let task = cx.scheduler().spawn(async |_| pending::<()>().await);
                 drop(tokio::task::spawn_blocking(move || {
-                    started.send(()).unwrap();
-                    let error = Handle::current().block_on(task).unwrap_err();
+                    let mut task = Box::pin(task);
+                    let mut started = Some(started);
+                    let error = Handle::current()
+                        .block_on(std::future::poll_fn(|cx| match task.as_mut().poll(cx) {
+                            Poll::Pending => {
+                                if let Some(started) = started.take() {
+                                    started.send(()).unwrap();
+                                }
+                                Poll::Pending
+                            }
+                            Poll::Ready(result) => Poll::Ready(result),
+                        }))
+                        .unwrap_err();
                     cancelled.send(error.is_shutdown()).unwrap();
                 }));
-                ready.recv_timeout(TEST_TIMEOUT).unwrap();
+                testing::recv_with_watchdog(&ready).unwrap();
                 cx.control().clone()
             })
             .unwrap();
 
         let _shutdown_result = runtime.scheduler().block_on(async move |_| control.shutdown());
 
-        let cancelled = cancellation.recv_timeout(TEST_TIMEOUT).unwrap();
+        let cancelled = testing::recv_with_watchdog(&cancellation).unwrap();
         runtime.stop().unwrap();
         finished.send(cancelled).unwrap();
     });
 
-    assert!(completion.recv_timeout(TEST_TIMEOUT).unwrap());
+    assert!(testing::recv_with_watchdog(&completion).unwrap());
     shutdown.join().unwrap();
 }
 
@@ -111,7 +123,7 @@ fn external_runtime_is_not_retained_when_it_shuts_down_first() {
         drop(tokio);
         dropped.send(()).unwrap();
     });
-    completion.recv_timeout(TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&completion).unwrap();
     drop_runtime.join().unwrap();
     assert!(weak.upgrade().is_none());
 
@@ -139,7 +151,7 @@ fn cross_runtime_ownership_cycle_is_broken_during_shutdown() {
                 started.send(()).unwrap();
                 let () = never_completes.await.unwrap();
             }));
-            ready.recv_timeout(TEST_TIMEOUT).unwrap();
+            testing::recv_with_watchdog(&ready).unwrap();
         })
         .unwrap();
 

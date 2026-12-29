@@ -49,6 +49,7 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 tempfile = { workspace = true }
+testing = { path = "../testing" }
 
 [[test]]
 name = "registry_transport"

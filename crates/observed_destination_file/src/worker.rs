@@ -162,7 +162,7 @@ impl Worker {
 
     fn run(mut self, receive_wake: impl FnMut(&Receiver<()>, Duration) -> Result<(), ChannelError>) -> Result<(), String> {
         self.serve(receive_wake);
-        self.report_dropped_events(SystemTime::now());
+        self.report_dropped_events(self.clock.system_time());
         let result = self.flush_pending();
         let ack = self.shutdown_ack.take();
         // Finish all writer I/O, including destruction, before acknowledging.
@@ -263,7 +263,7 @@ impl Worker {
     fn report_dropped_events_if_due(&mut self) {
         let now = self.clock.instant();
         if now >= self.next_dropped_event_check {
-            self.report_dropped_events(SystemTime::now());
+            self.report_dropped_events(self.clock.system_time());
             self.next_dropped_event_check = now + DROPPED_EVENT_WARN_INTERVAL;
         }
     }
@@ -464,7 +464,7 @@ mod tests {
             LogFormatConfig::minimal(),
             Arc::new(AtomicU64::new(0)),
             DEFAULT_FLUSH_INTERVAL,
-            SimpleClock::new_system(),
+            SimpleClock::new_frozen(),
         )
     }
 
@@ -593,10 +593,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-    )]
     fn idle_worker_reports_losses_when_the_report_is_due() {
         let control = tick::ClockControl::new();
         let output = Arc::new(Mutex::new(Vec::new()));
@@ -967,22 +963,26 @@ mod tests {
     )]
     fn shutdown_timeout_does_not_join_blocked_writer_and_repeated_calls_are_noops() {
         use opentelemetry_sdk::logs::LogProcessor as _;
-        let (entered_tx, entered_rx) = bounded(1);
-        let (release_tx, release_rx) = bounded(1);
-        let processor = processor_with_writer(
-            Box::new(BlockingWriter::new(entered_tx, release_rx, &Arc::new(Mutex::new(Vec::new())))),
-            DEFAULT_BUFFER_SIZE,
-            DEFAULT_QUEUE_CAPACITY,
-        );
-        processor.inner.log_tx.send(queued_log("final record")).unwrap();
-        assert!(matches!(
-            processor.shutdown_with_timeout(Duration::from_millis(20)),
-            Err(OTelSdkError::Timeout(_))
-        ));
-        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        processor.shutdown().unwrap();
-        processor.force_flush().unwrap();
-        release_tx.send(()).unwrap();
+        testing::execute_or_terminate_process(|| {
+            let (entered_tx, entered_rx) = bounded(1);
+            let (release_tx, release_rx) = bounded(1);
+            let processor = processor_with_writer(
+                Box::new(BlockingWriter::new(entered_tx, release_rx, &Arc::new(Mutex::new(Vec::new())))),
+                DEFAULT_BUFFER_SIZE,
+                DEFAULT_QUEUE_CAPACITY,
+            );
+            processor.inner.log_tx.send(queued_log("final record")).unwrap();
+            // The closed writer gate prevents shutdown acknowledgement, so a zero API timeout
+            // is deterministic while the process watchdog detects a test that actually stalls.
+            assert!(matches!(
+                processor.shutdown_with_timeout(Duration::ZERO),
+                Err(OTelSdkError::Timeout(_))
+            ));
+            entered_rx.recv().unwrap();
+            processor.shutdown().unwrap();
+            processor.force_flush().unwrap();
+            release_tx.send(()).unwrap();
+        });
     }
 
     #[test]
@@ -1026,13 +1026,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-    )]
     fn shutdown_reports_remaining_losses() {
         let output = Arc::new(Mutex::new(Vec::new()));
-        let (worker, inputs) = worker_with_inputs(Box::new(SharedWriter(Arc::clone(&output))), 0, SimpleClock::new_system());
+        let (worker, inputs) = worker_with_inputs(Box::new(SharedWriter(Arc::clone(&output))), 0, SimpleClock::new_frozen());
         // Simulates three records that the processor dropped since the last report.
         inputs.dropped_event_count.store(3, Ordering::Relaxed);
         let (ack_tx, ack_rx) = oneshot();
@@ -1278,10 +1274,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-    )]
     fn due_drop_warning_write_failure_is_reported_by_flush() {
         // A frozen clock keeps the next deadline fixed between the checks below.
         let control = tick::ClockControl::new();
@@ -1357,7 +1349,7 @@ mod tests {
         let mut worker = worker_with_writer(Box::new(io::sink()), log_rx);
         let (wake_tx, wake_rx) = bounded(1);
         worker.wake_rx = wake_rx;
-        worker.next_dropped_event_check = Instant::now();
+        worker.next_dropped_event_check = worker.clock.instant();
 
         assert!(worker.wait_for_wake(&mut Receiver::recv_timeout));
         wake_tx.send(()).unwrap();
@@ -1413,7 +1405,7 @@ mod tests {
             worker.resource_header.print_once(&mut io::sink()).unwrap();
             if warning {
                 worker.dropped_event_count.store(1, Ordering::Relaxed);
-                worker.report_dropped_events(SystemTime::now());
+                worker.report_dropped_events(SystemTime::UNIX_EPOCH);
             } else {
                 log_tx.send(queued_log("buffered record")).unwrap();
             }
@@ -1480,10 +1472,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-    )]
     fn dropped_event_warning_takes_counter_since_last_check() {
         let (_log_tx, log_rx) = unbounded();
         let dropped_event_count = Arc::new(AtomicU64::new(3));
@@ -1495,7 +1483,7 @@ mod tests {
             LogFormatConfig::minimal(),
             Arc::clone(&dropped_event_count),
             DEFAULT_FLUSH_INTERVAL,
-            SimpleClock::new_system(),
+            SimpleClock::new_frozen(),
         );
         let first_check = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10);
         let second_check = first_check + std::time::Duration::from_mins(1);
@@ -1511,10 +1499,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-    )]
     fn dropped_event_warning_is_written_to_log_file() {
         let (_log_tx, log_rx) = unbounded();
         let writer = Arc::new(Mutex::new(Vec::new()));
@@ -1526,7 +1510,7 @@ mod tests {
             LogFormatConfig::minimal(),
             Arc::new(AtomicU64::new(0)),
             DEFAULT_FLUSH_INTERVAL,
-            SimpleClock::new_system(),
+            SimpleClock::new_frozen(),
         );
         let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(70);
 

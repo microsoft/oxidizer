@@ -27,7 +27,10 @@ mod tier {
     async fn get_returns_none_after_per_entry_ttl() {
         let cache = InMemoryCache::<String, i32>::new();
         cache
-            .insert("key".to_string(), CacheEntry::expires_at(42, Duration::ZERO, SystemTime::now()))
+            .insert(
+                "key".to_string(),
+                CacheEntry::expires_at(42, Duration::ZERO, SystemTime::UNIX_EPOCH),
+            )
             .await
             .unwrap();
 
@@ -44,7 +47,10 @@ mod tier {
 
         // Re-insert same key with zero TTL (should expire immediately via expire_after_update)
         cache
-            .insert("key".to_string(), CacheEntry::expires_at(99, Duration::ZERO, SystemTime::now()))
+            .insert(
+                "key".to_string(),
+                CacheEntry::expires_at(99, Duration::ZERO, SystemTime::UNIX_EPOCH),
+            )
             .await
             .unwrap();
 

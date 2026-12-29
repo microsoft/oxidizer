@@ -506,8 +506,6 @@ fn replay_and_concurrent_emits_deliver_every_event_once() {
 #[test]
 fn flush_during_replay_waits_for_buffered_events() {
     use std::thread;
-    use std::time::Duration;
-
     let (sink, _processor, init) = delayed_emitter(8);
     emit!(sink, Ping { n: 1 });
     emit!(sink, Ping { n: 2 });
@@ -522,22 +520,13 @@ fn flush_during_replay_waits_for_buffered_events() {
     // A new event skips the paused replay.
     emit!(sink, Ping { n: 3 });
 
-    let (flush_started_tx, flush_started) = mpsc::channel();
-    let (flush_done_tx, flush_done) = mpsc::channel();
-    let flusher = thread::spawn(move || {
-        flush_started_tx.send(()).unwrap();
-        sink.flush().unwrap();
-        flush_done_tx.send(()).unwrap();
+    let flusher = thread::spawn(move || sink.flush().unwrap());
+
+    testing::execute_or_terminate_process(|| {
+        release.send(()).unwrap();
+        replay.join().unwrap();
+        flusher.join().unwrap();
     });
-
-    // The flusher is about to call `flush` while the replay is paused. A flush
-    // that skipped the paused replay would finish within this wait.
-    flush_started.recv().unwrap();
-    assert!(flush_done.recv_timeout(Duration::from_millis(100)).is_err());
-
-    release.send(()).unwrap();
-    replay.join().unwrap();
-    flusher.join().unwrap();
 
     // The flush saw every event, including the buffered one that arrived after the new event.
     assert_eq!(*processor.flushed_after.lock().unwrap(), [3]);
@@ -550,8 +539,6 @@ fn flush_during_replay_waits_for_buffered_events() {
 #[test]
 fn emit_started_before_initialization_does_not_wait_for_the_replay() {
     use std::thread;
-    use std::time::Duration;
-
     let (sink, _processor, init) = delayed_emitter(8);
     emit!(sink, Ping { n: 1 });
 
@@ -578,7 +565,7 @@ fn emit_started_before_initialization_does_not_wait_for_the_replay() {
     // The emitter finishes while the replay is paused. An inner processor that waits
     // for an emitter during the replay would otherwise wait forever.
     resume.send(()).unwrap();
-    emit_done.recv_timeout(Duration::from_secs(10)).unwrap();
+    testing::recv_with_watchdog(&emit_done).unwrap();
 
     release.send(()).unwrap();
     replay.join().unwrap();

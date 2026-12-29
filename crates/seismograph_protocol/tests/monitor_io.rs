@@ -16,7 +16,7 @@ mod tests {
     use std::io::{self, Read as _, Write as _};
     use std::path::Path;
     use std::sync::mpsc;
-    use std::time::{Duration, Instant, UNIX_EPOCH};
+    use std::time::{Duration, UNIX_EPOCH};
     use std::{fs, thread};
 
     use seismograph_protocol::discovery::{self, Directory};
@@ -62,12 +62,20 @@ mod tests {
         }
     }
 
-    fn wait_for_blocked(control: &MonitorIoControl) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !control.operations().contains(&IoOperation::Wait) {
-            assert!(Instant::now() < deadline, "mock transport did not block");
-            thread::yield_now();
+    fn wait_for_blocked<T>(control: &MonitorIoControl, worker: thread::JoinHandle<T>) -> thread::JoinHandle<T> {
+        testing::execute_or_terminate_process(|| {
+            while !control.operations().contains(&IoOperation::Wait) {
+                if worker.is_finished() {
+                    return;
+                }
+                thread::yield_now();
+            }
+        });
+        if worker.is_finished() {
+            worker.join().unwrap();
+            panic!("worker exited before blocking on I/O");
         }
+        worker
     }
 
     #[test]
@@ -488,9 +496,9 @@ mod tests {
         let mut clone = server.try_clone().unwrap();
         let (sender, receiver) = mpsc::channel();
         let worker = thread::spawn(move || sender.send(clone.read(&mut [0]).unwrap_err().kind()).unwrap());
-        wait_for_blocked(&control);
+        let worker = wait_for_blocked(&control, worker);
         control.advance_time(Duration::from_secs(10));
-        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), io::ErrorKind::TimedOut);
+        assert_eq!(testing::recv_with_watchdog(&receiver).unwrap(), io::ErrorKind::TimedOut);
         worker.join().unwrap();
     }
 
@@ -502,9 +510,9 @@ mod tests {
         client.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
         let (sender, receiver) = mpsc::channel();
         let worker = thread::spawn(move || sender.send(client.write(&[1]).unwrap_err().kind()).unwrap());
-        wait_for_blocked(&control);
+        let worker = wait_for_blocked(&control, worker);
         control.advance_time(Duration::from_secs(3));
-        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), io::ErrorKind::TimedOut);
+        assert_eq!(testing::recv_with_watchdog(&receiver).unwrap(), io::ErrorKind::TimedOut);
         worker.join().unwrap();
     }
 
@@ -515,13 +523,10 @@ mod tests {
         let cancellation = server.try_clone().unwrap();
         let (sender, receiver) = mpsc::channel();
         let worker = thread::spawn(move || sender.send(server.read(&mut [0]).unwrap_err().kind()).unwrap());
-        wait_for_blocked(&control);
+        let worker = wait_for_blocked(&control, worker);
         control.fail_next(IoOperation::Close, io::Error::other("injected close failure"));
         assert_eq!(cancellation.close().unwrap_err().kind(), io::ErrorKind::Other);
-        assert_eq!(
-            receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
-            io::ErrorKind::ConnectionAborted
-        );
+        assert_eq!(testing::recv_with_watchdog(&receiver).unwrap(), io::ErrorKind::ConnectionAborted);
         worker.join().unwrap();
     }
 
@@ -555,10 +560,10 @@ mod tests {
         peer.write_all(b"SGMP").unwrap();
         let (sender, receiver) = mpsc::channel();
         let worker = thread::spawn(move || sender.send(read_request(&mut connection)).unwrap());
-        wait_for_blocked(&control);
+        let worker = wait_for_blocked(&control, worker);
         control.fail_next(IoOperation::Read, io::ErrorKind::PermissionDenied.into());
         peer.write_all(&[8]).unwrap();
-        let error = receiver.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err();
+        let error = testing::recv_with_watchdog(&receiver).unwrap().unwrap_err();
         assert_eq!(error_kind(&error), io::ErrorKind::PermissionDenied);
         worker.join().unwrap();
     }

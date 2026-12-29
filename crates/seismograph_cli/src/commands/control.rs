@@ -532,21 +532,19 @@ mod tests {
         let directory = Directory::current(&io).unwrap();
         let (_other_descriptor, _other_listener) = publish_pid(&io, &directory, 10, 1);
         let (target_descriptor, target_listener) = publish_pid(&io, &directory, 42, 2);
-        let (requests, worker) = serve(
+        let server = serve(
             target_listener,
             vec![vec![(1, hello(&target_descriptor, RecordingConfiguration::default()))]],
         );
         let found = target(&io, 42).unwrap();
         assert_eq!(found.descriptor.process_id, 42);
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
 
         let (io, _) = MonitorIo::new_mocked();
         let (descriptor, listener) = publish_monitor(&io);
-        let (requests, worker) = serve(listener, vec![vec![(1, Response::Error("handshake denied".into()))]]);
+        let server = serve(listener, vec![vec![(1, Response::Error("handshake denied".into()))]]);
         assert!(matches!(target(&io, descriptor.process_id), Err(Error::Remote(message)) if message == "handshake denied"));
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
@@ -561,14 +559,13 @@ mod tests {
             b"corrupt".to_vec(),
         );
         let (descriptor, listener) = publish_pid(&io, &directory, 42, 7);
-        let (requests, worker) = serve(listener, vec![vec![(1, hello(&descriptor, RecordingConfiguration::default()))]]);
+        let server = serve(listener, vec![vec![(1, hello(&descriptor, RecordingConfiguration::default()))]]);
 
         let found = discover(&io).unwrap();
         assert_eq!(found.monitors.len(), 1);
         assert_eq!(found.monitors[0].descriptor.process_id, 42);
         assert!(found.warnings.len() >= 2);
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
 
         let (io, control) = MonitorIo::new_mocked();
         let original_owner = io.current_owner().unwrap();
@@ -582,7 +579,7 @@ mod tests {
         let second_directory = Directory::current(&io).unwrap();
         control.set_administrator(true);
         let (descriptor, listener) = publish_pid(&io, &second_directory, 42, 8);
-        let (requests, worker) = serve(listener, vec![vec![(1, hello(&descriptor, RecordingConfiguration::default()))]]);
+        let server = serve(listener, vec![vec![(1, hello(&descriptor, RecordingConfiguration::default()))]]);
         control.fail_next(IoOperation::Enumerate, io::Error::other("cannot enumerate earlier registry"));
 
         let found = discover(&io).unwrap();
@@ -594,8 +591,7 @@ mod tests {
                 .iter()
                 .any(|warning| warning.contains("cannot enumerate earlier registry"))
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
     }
 
     #[test]
@@ -610,7 +606,6 @@ mod tests {
 
         let (io, control) = MonitorIo::new_mocked();
         let (descriptor, listener) = publish_monitor(&io);
-        listener.set_nonblocking(true).unwrap();
         let reply = hello(&descriptor, RecordingConfiguration::default());
         thread::scope(|scope| {
             let client = scope.spawn(|| set_recording(&io, &descriptor, RecordingConfiguration::default()));
@@ -671,7 +666,7 @@ mod tests {
                 .collect(),
             ..RecorderActivity::default()
         };
-        let (requests, worker) = serve(
+        let server = serve(
             listener,
             vec![
                 vec![(1, reply.clone()), (2, Response::RecorderActivity(large_activity))],
@@ -686,12 +681,10 @@ mod tests {
             recorder_activity(&io, &descriptor),
             Err(Error::Remote(message)) if message == "readback denied"
         ));
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.join().unwrap();
+        server.finish();
 
         let (io, control) = MonitorIo::new_mocked();
         let (descriptor, listener) = publish_monitor(&io);
-        listener.set_nonblocking(true).unwrap();
         let reply = hello(&descriptor, RecordingConfiguration::default());
         let waits = || {
             control
@@ -703,11 +696,7 @@ mod tests {
         let wait_for_client = || {
             let before = waits();
             control.advance_time(Duration::ZERO);
-            let watchdog = Instant::now() + Duration::from_secs(5);
-            while waits() <= before {
-                assert!(Instant::now() < watchdog, "client did not block on read");
-                thread::yield_now();
-            }
+            crate::commands::test_support::wait_until("client mock wait after handshake", || waits() > before);
         };
 
         thread::scope(|scope| {

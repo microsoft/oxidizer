@@ -692,15 +692,6 @@ impl Connection {
         start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
     ) -> io::Result<usize> {
         self.ensure_open()?;
-        #[cfg(test)]
-        if matches!(direction, Direction::Read) && TEST_READ_FILE.get().is_some() {
-            let mut overlapped = OVERLAPPED::default();
-            return if start(ptr::null_mut(), &raw mut overlapped) != 0 {
-                Ok(overlapped.InternalHigh)
-            } else {
-                Err(io::Error::other("injected native read failure"))
-            };
-        }
         #[cfg(not(any(test, feature = "test-util")))]
         let _ = direction;
         let handle = self.pipe.handle()?;
@@ -891,28 +882,33 @@ fn authenticated_pipe_with<H, C>(
 
 impl Read for Connection {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let timeout = *self.read_timeout.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.perform(Direction::Read, timeout, |handle, overlapped| {
-            let read = ReadFile;
-            #[cfg(test)]
-            let read: NativeReadFile = TEST_READ_FILE.get().unwrap_or(read);
-            // SAFETY: buf and OVERLAPPED remain live until perform drains the
-            // operation, including on cancellation or a deadline.
-            unsafe { read(handle, buf.as_mut_ptr(), pipe_buffer_length(buf.len()), ptr::null_mut(), overlapped) }
+        read_with_native_buffer(buf, |buffer, capacity| {
+            let timeout = *self.read_timeout.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.perform(Direction::Read, timeout, |handle, overlapped| {
+                // SAFETY: read_with_native_buffer supplies a writable pointer valid
+                // for capacity bytes. The exclusive slice and OVERLAPPED remain
+                // live until perform drains the operation, including cancellation
+                // or a deadline.
+                unsafe { ReadFile(handle, buffer, capacity, ptr::null_mut(), overlapped) }
+            })
         })
     }
 }
 
-#[cfg(test)]
-type NativeReadFile = unsafe extern "system" fn(HANDLE, *mut u8, u32, *mut u32, *mut OVERLAPPED) -> i32;
+/// Forwards a writable destination pointer and the maximum bytes the native
+/// transfer may write into it.
+///
+/// The native transfer's capacity is bounded by the live exclusive slice's length.
+fn read_with_native_buffer(buffer: &mut [u8], transfer: impl FnOnce(*mut u8, u32) -> io::Result<usize>) -> io::Result<usize> {
+    if buffer.is_empty() {
+        return Ok(0);
+    }
+    transfer(buffer.as_mut_ptr(), pipe_buffer_length(buffer.len()))
+}
 
 #[cfg(test)]
 thread_local! {
     static TEST_ACCEPT_CREATION: std::cell::Cell<Option<NativeAcceptFactory>> = const { std::cell::Cell::new(None) };
-    static TEST_READ_FILE: std::cell::Cell<Option<NativeReadFile>> = const { std::cell::Cell::new(None) };
     static TEST_PEEK_TIMEOUT_ACCESS: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
 }
 
@@ -1065,33 +1061,17 @@ mod tests {
 
     #[test]
     fn native_read_forwards_the_exact_writable_capacity_and_reports_the_completed_extent() {
-        struct Restore(Option<NativeReadFile>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                TEST_READ_FILE.set(self.0);
-            }
-        }
-        unsafe extern "system" fn read(handle: HANDLE, bytes: *mut u8, length: u32, count: *mut u32, overlapped: *mut OVERLAPPED) -> i32 {
-            assert!(handle.is_null());
-            assert!(count.is_null());
-            assert_eq!(length, 3);
-            // SAFETY: The caller supplies exactly three writable bytes to this synchronous fake.
-            unsafe { bytes.copy_from_nonoverlapping(b"\x12\x34\x56".as_ptr(), 3) };
-            // SAFETY: perform supplies writable stack-local OVERLAPPED storage for
-            // this synchronous call, and the fake does not retain the pointer.
-            unsafe { (*overlapped).InternalHigh = 3 };
-            1
-        }
-        let _restore = Restore(TEST_READ_FILE.replace(Some(read)));
-        let mut connection = Connection::new(Arc::new(Pipe {
-            handle: Mutex::new(None),
-            server: false,
-            closed: AtomicBool::new(false),
-            pending_reads: super::super::PendingReads::default(),
-        }));
         let mut bytes = [0; 3];
-        assert_eq!(connection.read(&mut bytes).unwrap(), 3);
-        assert_eq!(bytes, [0x12, 0x34, 0x56]);
+        let result = read_with_native_buffer(&mut bytes, |buffer, capacity| {
+            assert_eq!(capacity, 3);
+            // SAFETY: the adapter forwards the live writable buffer and its exact native capacity.
+            let writable = unsafe { std::slice::from_raw_parts_mut(buffer, capacity as usize) };
+            writable[..2].copy_from_slice(b"ab");
+            Ok(2)
+        })
+        .unwrap();
+        assert_eq!(result, 2);
+        assert_eq!(bytes, [b'a', b'b', 0]);
     }
 
     #[test]

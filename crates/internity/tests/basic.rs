@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 #[cfg(not(all(miri, windows)))]
 use std::thread;
-use std::time::Duration;
 
 use internity::{Lexicon, LocalLexicon, Reader, Sym, SymBuildHasher, SymMap, SymSet, ThreadedLexicon};
 
@@ -346,54 +345,61 @@ impl Hasher for ReentrantHasher {
 
 #[test]
 fn threaded_hasher_can_reenter_during_growth() {
-    let growth_attempts = if cfg!(miri) { 4 } else { 64 };
-    for bytes_input in [false, true] {
-        let callback = Arc::new(Mutex::new(None::<Box<dyn Fn() + Send + Sync>>));
-        let armed = Arc::new(AtomicBool::new(false));
-        let lexicon = Arc::new(ThreadedLexicon::with_hasher(ReentrantBuildHasher {
-            callback: Arc::clone(&callback),
-            armed: Arc::clone(&armed),
-        }));
-        let marker = lexicon.intern("marker");
-        let weak: Weak<ThreadedLexicon<ReentrantBuildHasher>> = Arc::downgrade(&lexicon);
-        *callback.lock().unwrap() = Some(Box::new(move || {
-            assert!(!weak.upgrade().unwrap().is_empty());
-        }));
-        armed.store(true, Ordering::Relaxed);
+    testing::execute_or_terminate_process(|| {
+        let growth_attempts = if cfg!(miri) { 4 } else { 64 };
+        for bytes_input in [false, true] {
+            let callback = Arc::new(Mutex::new(None::<Box<dyn Fn() + Send + Sync>>));
+            let armed = Arc::new(AtomicBool::new(false));
+            let lexicon = Arc::new(ThreadedLexicon::with_hasher(ReentrantBuildHasher {
+                callback: Arc::clone(&callback),
+                armed: Arc::clone(&armed),
+            }));
+            let marker = lexicon.intern("marker");
+            let weak: Weak<ThreadedLexicon<ReentrantBuildHasher>> = Arc::downgrade(&lexicon);
+            *callback.lock().unwrap() = Some(Box::new(move || {
+                assert!(!weak.upgrade().unwrap().is_empty());
+            }));
+            armed.store(true, Ordering::Relaxed);
 
-        let worker = Arc::clone(&lexicon);
-        let (send, receive) = mpsc::channel();
-        let handle = std::thread::spawn(move || {
-            let inserted: Vec<_> = (0..growth_attempts)
-                .map(|i| {
-                    let value = format!("candidate-{i}");
-                    let sym = if bytes_input {
-                        worker.intern_bytes(value.as_bytes()).unwrap()
-                    } else {
-                        worker.intern(&value)
-                    };
-                    (value, sym)
-                })
-                .collect();
-            send.send(inserted).unwrap();
-        });
-        let timeout = if cfg!(miri) {
-            Duration::from_mins(3)
-        } else {
-            Duration::from_secs(5)
-        };
-        let inserted = receive
-            .recv_timeout(timeout)
-            .expect("a custom hasher must not block re-entering a shard during growth");
-        handle.join().unwrap();
-        armed.store(false, Ordering::Relaxed);
-        assert_eq!(lexicon.get("marker"), Some(marker));
-        let reader = lexicon.as_ref().clone().freeze();
-        assert_eq!(reader.resolve(marker), "marker");
-        for (value, sym) in inserted {
-            assert_eq!(reader.resolve(sym), value);
+            let worker = Arc::clone(&lexicon);
+            let (send, receive) = mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let inserted: Vec<_> = (0..growth_attempts)
+                    .map(|i| {
+                        let value = format!("candidate-{i}");
+                        let sym = if bytes_input {
+                            worker.intern_bytes(value.as_bytes()).unwrap()
+                        } else {
+                            worker.intern(&value)
+                        };
+                        (value, sym)
+                    })
+                    .collect();
+                send.send(inserted).unwrap();
+            });
+            let inserted = receive
+                .recv()
+                .expect("a custom hasher must not block re-entering a shard during growth");
+            handle.join().unwrap();
+            armed.store(false, Ordering::Relaxed);
+            assert_eq!(lexicon.get("marker"), Some(marker));
+            let reader = lexicon.as_ref().clone().freeze();
+            assert_eq!(reader.resolve(marker), "marker");
+            for (value, sym) in inserted {
+                assert_eq!(reader.resolve(sym), value);
+            }
         }
-    }
+    });
+}
+
+#[test]
+#[cfg(not(all(miri, windows)))]
+#[cfg_attr(
+    miri_strict_provenance,
+    ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
+)]
+fn freeze_races_writer_and_stays_prefix_consistent_with_watchdog() {
+    testing::execute_or_terminate_process(freeze_races_writer_and_stays_prefix_consistent_impl);
 }
 
 #[test]
@@ -747,10 +753,8 @@ fn foreign_sym_resolves_to_none_without_panicking() {
     miri_strict_provenance,
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
-#[test]
-fn freeze_races_writer_and_stays_prefix_consistent() {
+fn freeze_races_writer_and_stays_prefix_consistent_impl() {
     use std::collections::BTreeSet;
-    use std::sync::mpsc;
 
     // The properties under test are structural -- a freeze snapshot must be a
     // prefix, never a cross-shard tear -- so they hold at any size, provided the
@@ -795,8 +799,15 @@ fn freeze_races_writer_and_stays_prefix_consistent() {
     // A `recv` error means the writer terminated early (e.g. panicked) before the
     // rendezvous — join to surface the underlying failure instead of hanging.
     if reached_rx.recv().is_err() {
-        writer.join().expect("writer terminated before the mid rendezvous");
-        panic!("writer dropped the rendezvous channel without panicking");
+        match writer.join() {
+            Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+            Ok(()) => {
+                #[expect(clippy::panic, reason = "surface unexpected writer exit before rendezvous as test failure")]
+                {
+                    panic!("writer dropped the rendezvous channel without panicking");
+                }
+            }
+        }
     }
     {
         let reader = freezer_lex.clone().freeze();
@@ -829,6 +840,7 @@ fn freeze_races_writer_and_stays_prefix_consistent() {
         if done {
             break;
         }
+        std::thread::yield_now();
     }
 
     writer.join().expect("writer panicked");

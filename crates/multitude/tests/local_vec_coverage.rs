@@ -824,6 +824,21 @@ fn conversion_traits_build_vectors_from_all_supported_inputs() {
 }
 
 #[test]
+fn split_off_tail_freezes_into_boxed_slice_via_fallback() {
+    let arena = LocalArena::new();
+    let mut values = arena.alloc_vec::<u32>();
+    values.extend([1, 2, 3, 4]);
+
+    // The nonempty, non-ZST tail lacks the reusable allocation prefix described
+    // by `LocalVec::into_boxed_slice`, so it selects the O(n) copy fallback.
+    let tail = values.split_off(1);
+    let frozen = tail.into_boxed_slice();
+
+    assert_eq!(&*frozen, &[2, 3, 4]);
+    assert_eq!(values.as_slice(), &[1]);
+}
+
+#[test]
 fn freeze_covers_in_place_fallback_leak_box_rc_and_allocation_errors() {
     let arena = LocalArena::new();
     let mut source = arena.alloc_vec::<u32>();

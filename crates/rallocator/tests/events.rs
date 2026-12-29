@@ -379,7 +379,7 @@ fn stopped_frees_emit_nothing_and_restart_uses_only_current_operation_data() {
 }
 
 #[test]
-#[ignore = "flaky test due to allocator address reuse across recording snapshots; tracked in https://dev.azure.com/O365Exchange/O365%20Core/_workitems/edit/8362868"]
+#[ignore = "flaky test due to allocator address reuse across recording snapshots; tracked in https://dev.azure.com/O365Exchange/O365%20Core/_workitems/edit/8362868; re-enable once work item 8362868 isolates recording snapshots from allocator address reuse"]
 fn realloc_preserves_native_pointer_rules_and_records_successful_layout_changes() {
     let _recording = Recording::start();
     let layout = Layout::from_size_align(17, 8).unwrap();

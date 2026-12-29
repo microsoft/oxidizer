@@ -10,7 +10,7 @@
 #![cfg_attr(coverage_nightly, coverage(off))]
 
 use std::io::{self, Read as _};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use seismograph::monitor::Monitor;
 use seismograph_protocol::discovery::{self, Directory};
@@ -110,15 +110,15 @@ fn injected_monitor_publishes_captures_and_removes_its_own_descriptor() {
 #[test]
 fn dropping_an_injected_monitor_cancels_a_partial_frame_without_advancing_time() {
     use std::io::Write as _;
-    use std::time::Instant;
-
     let (io, control) = MonitorIo::new_mocked();
     let initial = io.instant();
     let monitor = Monitor::builder().io(io.clone()).name("worker").start().unwrap();
     assert!(monitor.client_connections().unwrap().is_empty());
     let mut connection = Connection::connect(&io, monitor.descriptor(), Duration::from_secs(1)).unwrap();
     connection.write_all(b"SGMP").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = (!testing::watchdogs_disabled()).then(|| Instant::now() + testing::TEST_TIMEOUT);
+    // The client writes only the 4-byte `SGMP` prefix. The first read consumes
+    // it, and the second read shows that `read_exact` requested the rest.
     while control
         .operations()
         .iter()
@@ -126,7 +126,9 @@ fn dropping_an_injected_monitor_cancels_a_partial_frame_without_advancing_time()
         .count()
         < 2
     {
-        assert!(Instant::now() < deadline, "server did not start the second partial-header read");
+        if let Some(deadline) = deadline {
+            assert!(Instant::now() < deadline, "timed out waiting for the second IoOperation::Read");
+        }
         std::thread::yield_now();
     }
     let server = monitor.client_connections().unwrap().pop().unwrap();

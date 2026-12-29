@@ -308,7 +308,7 @@ fn simple_clock_conversions_preserve_controlled_time() {
 }
 
 #[test]
-fn delay_ignores_real_time_until_controlled_time_advances() {
+fn delay_completes_after_controlled_time_advances_past_deadline() {
     let control = ClockControl::new();
     let clock = control.to_clock();
     let mut delay = Delay::new(&clock, Duration::from_millis(1));
@@ -404,7 +404,7 @@ fn manual_advance_then_evaluates_enabled_automatic_timer_advance() {
 }
 
 #[test]
-fn periodic_timer_ignores_real_time_until_controlled_time_advances() {
+fn periodic_timer_completes_after_controlled_time_advances_past_deadline() {
     let control = ClockControl::new();
     let clock = control.to_clock();
     let mut timer = Timer::new(&clock, Duration::from_millis(1));
@@ -734,34 +734,72 @@ fn public_debug_output_reports_clock_control_offset_and_timer_count() {
     );
 }
 
-#[cfg(feature = "tokio")]
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn timeout_and_periodic_timer_cover_both_tokio_outcomes() {
-    let clock = Clock::new_tokio();
-    let timeout = async {
-        clock.delay(Duration::from_secs(10)).await;
-    }
-    .timeout(&clock, Duration::from_millis(10))
-    .await
-    .unwrap_err();
+#[test]
+fn controlled_timeout_expires_at_manual_deadline() {
+    let control = ClockControl::new();
+    let clock = control.to_clock();
+    let mut timeout = std::pin::pin!(
+        async {
+            clock.delay(Duration::from_secs(10)).await;
+        }
+        .timeout(&clock, Duration::from_millis(10))
+    );
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(timeout.as_mut().poll(&mut context).is_pending());
+    control.advance(Duration::from_millis(10));
+    let Poll::Ready(Err(timeout)) = timeout.as_mut().poll(&mut context) else {
+        panic!("the controlled timeout must be ready at its deadline");
+    };
     assert!(timeout.is_timeout());
     let source = timeout.source().unwrap().downcast_ref::<std::io::Error>().unwrap();
     assert_eq!(source.kind(), std::io::ErrorKind::TimedOut);
+}
 
-    let value = async {
-        clock.delay(Duration::from_millis(1)).await;
-        10
-    }
-    .timeout(&clock, Duration::from_secs(10))
-    .await
-    .unwrap();
+#[test]
+fn controlled_timeout_returns_value_before_deadline() {
+    let control = ClockControl::new();
+    let clock = control.to_clock();
+    let mut context = Context::from_waker(Waker::noop());
+    let mut value = std::pin::pin!(
+        async {
+            clock.delay(Duration::from_millis(1)).await;
+            10
+        }
+        .timeout(&clock, Duration::from_secs(10))
+    );
+    assert!(value.as_mut().poll(&mut context).is_pending());
+    control.advance(Duration::from_millis(1));
+    let Poll::Ready(Ok(value)) = value.as_mut().poll(&mut context) else {
+        panic!("the controlled value must be ready before its timeout");
+    };
     assert_eq!(value, 10);
+}
 
+#[test]
+fn controlled_periodic_timer_advances_between_consecutive_ticks() {
+    let control = ClockControl::new();
+    let clock = control.to_clock();
+    let mut context = Context::from_waker(Waker::noop());
     let mut timer = Timer::new(&clock, Duration::from_millis(1));
-    let first = timer.next().await;
-    let second = timer.next().await;
-    assert!(second.observed_at() >= first.observed_at());
+    let first = {
+        let mut next = std::pin::pin!(timer.next());
+        assert!(next.as_mut().poll(&mut context).is_pending());
+        control.advance(Duration::from_millis(1));
+        let Poll::Ready(tick) = next.as_mut().poll(&mut context) else {
+            panic!("the first controlled tick must be ready");
+        };
+        tick
+    };
+    let second = {
+        let mut next = std::pin::pin!(timer.next());
+        assert!(next.as_mut().poll(&mut context).is_pending());
+        control.advance(Duration::from_millis(1));
+        let Poll::Ready(tick) = next.as_mut().poll(&mut context) else {
+            panic!("the second controlled tick must be ready");
+        };
+        tick
+    };
+    assert_eq!(second.observed_at().duration_since(first.observed_at()), Duration::from_millis(1));
 }
 
 fn poll_delay(delay: &mut Delay) -> Poll<()> {

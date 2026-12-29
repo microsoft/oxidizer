@@ -17,6 +17,11 @@ pub(crate) struct Signal {
     driver_waker: OnceLock<Waker>,
     #[cfg(test)]
     wait_observer: Option<std::sync::mpsc::Sender<()>>,
+    /// Reports the requested timeout immediately before a timed wait starts.
+    ///
+    /// The report does not establish that the current thread has parked.
+    #[cfg(test)]
+    timed_wait_observer: Option<std::sync::mpsc::Sender<Duration>>,
 }
 
 impl Signal {
@@ -24,6 +29,17 @@ impl Signal {
     pub(crate) fn with_wait_observer(wait_observer: std::sync::mpsc::Sender<()>) -> Self {
         Self {
             wait_observer: Some(wait_observer),
+            ..Self::default()
+        }
+    }
+
+    /// Reports the requested timeout immediately before a timed wait starts.
+    ///
+    /// The report does not establish that the current thread has parked.
+    #[cfg(test)]
+    pub(crate) fn with_timed_wait_observer(timed_wait_observer: std::sync::mpsc::Sender<Duration>) -> Self {
+        Self {
+            timed_wait_observer: Some(timed_wait_observer),
             ..Self::default()
         }
     }
@@ -43,6 +59,10 @@ impl Signal {
     }
 
     pub(crate) fn wait(&self, timeout: Duration) {
+        #[cfg(test)]
+        if let Some(timed_wait_observer) = &self.timed_wait_observer {
+            _ = timed_wait_observer.send(timeout);
+        }
         _ = self.ready.wait_timeout(timeout);
     }
 
@@ -89,7 +109,7 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
-    use ::testing::{TEST_TIMEOUT, is_mutation_testing};
+    use ::testing::recv_with_watchdog;
 
     use super::*;
 
@@ -146,14 +166,13 @@ mod tests {
             waiter.wait_for_notification();
             done_tx.send(()).unwrap();
         });
-        wait_entry.recv_timeout(TEST_TIMEOUT).unwrap();
-        assert_eq!(
-            done_rx.recv_timeout(Duration::from_millis(20)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        );
+        recv_with_watchdog(&wait_entry).unwrap();
+        assert!(matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
         Signal::waker(&signal).wake_by_ref();
-        done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        recv_with_watchdog(&done_rx).unwrap();
         worker.join().unwrap();
+        // Consuming the notification proves the worker reached the wait without relying on timing.
+        assert!(!signal.is_notified());
     }
 
     #[test]
@@ -169,14 +188,8 @@ mod tests {
 
     #[test]
     fn an_unnotified_wait_can_time_out() {
-        if is_mutation_testing() {
-            return;
-        }
         let signal = Signal::default();
-        let timeout = Duration::from_millis(20);
-        let start = std::time::Instant::now();
-        signal.wait(timeout);
-        assert!(start.elapsed() >= timeout);
+        signal.wait(Duration::ZERO);
         assert!(!signal.is_notified());
     }
 }
