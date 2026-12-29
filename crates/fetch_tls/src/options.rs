@@ -65,7 +65,7 @@ pub(crate) enum TlsOptionsKind {
 /// These rustls options use defaults. The client library must configure the
 /// rustls crypto provider on [`TlsBackendBuilder`] before it builds the backend:
 ///
-/// ```rust,no_run
+/// ```rust
 /// # #[cfg(feature = "rustls")] {
 /// use fetch_tls::TlsOptions;
 ///
@@ -75,7 +75,7 @@ pub(crate) enum TlsOptionsKind {
 ///
 /// These native TLS options use defaults. They do not need environment values:
 ///
-/// ```rust,no_run
+/// ```rust
 /// # #[cfg(feature = "native-tls")] {
 /// use fetch_tls::TlsOptions;
 ///

@@ -185,15 +185,22 @@ impl Builder {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// This example requires the `test-util` feature (which enables `monitor`
+    /// and `seismograph_protocol/test-util`).
+    ///
+    /// ```
+    /// # fn main() {
+    /// # #[cfg(feature = "test-util")] {
+    /// # (|| {
     /// use seismograph::monitor::Monitor;
     /// use seismograph_protocol::io::MonitorIo;
     ///
-    /// let monitor = Monitor::builder()
-    ///     .name("worker")
-    ///     .io(MonitorIo::new_native())
-    ///     .start()?;
+    /// let (io, _) = MonitorIo::new_mocked();
+    /// let monitor = Monitor::builder().name("worker").io(io).start()?;
     /// # Ok::<(), seismograph::Error>(())
+    /// # })().unwrap();
+    /// # }
+    /// # }
     /// ```
     #[must_use]
     pub fn io(mut self, io: MonitorIo) -> Self {

@@ -17,9 +17,38 @@
 //!
 //! # Quick Start
 //!
-//! ```ignore
-//! // Any Service<CacheOperation> can become a cache tier
-//! let tier = ServiceAdapter::new(my_service);
+//! ```
+//! use std::future::ready;
+//!
+//! use cachet_service::{CacheOperation, CacheResponse, ServiceAdapter};
+//! use cachet_tier::{CacheTier, Error};
+//! use layered::Service;
+//!
+//! // This lookup-only stub handles reads. A real backend handles every CacheOperation variant.
+//! struct LocalService;
+//!
+//! impl Service<CacheOperation<String, i32>> for LocalService {
+//!     type Out = Result<CacheResponse<i32>, Error>;
+//!
+//!     fn execute(
+//!         &self,
+//!         input: CacheOperation<String, i32>,
+//!     ) -> impl Future<Output = Self::Out> + Send {
+//!         match input {
+//!             CacheOperation::Get(_) => ready(Ok(CacheResponse::Get(None))),
+//!             _ => ready(Err(Error::from_message("unsupported operation"))),
+//!         }
+//!     }
+//! }
+//!
+//! # fn main() -> Result<(), Error> {
+//! # futures::executor::block_on(async {
+//! let tier = ServiceAdapter::<String, i32, _>::new(LocalService);
+//! let value = tier.get(&"key".to_string()).await?;
+//! assert!(value.is_none());
+//! # Ok::<(), Error>(())
+//! # })
+//! # }
 //! ```
 //!
 //! # Use Cases

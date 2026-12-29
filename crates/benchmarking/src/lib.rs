@@ -14,7 +14,7 @@
 //! Open one allocation measurement per Criterion sample so the measurement
 //! overhead is amortized across every requested iteration:
 //!
-//! ```no_run
+//! ```
 //! use std::alloc::System;
 //! use std::hint::black_box;
 //!

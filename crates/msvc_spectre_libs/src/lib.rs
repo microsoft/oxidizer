@@ -2,6 +2,10 @@
 // Licensed under the MIT License.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![expect(
+    clippy::needless_doctest_main,
+    reason = "the crate-level example shows a complete src/main.rs file including fn main"
+)]
 #![doc(html_logo_url = "https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg")]
 #![doc(html_favicon_url = "https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg")]
 
@@ -60,7 +64,7 @@
 //! MSVC_SPECTRE_REQUIRED_LINK_ARGS_x86_64_pc_windows_msvc = "/CETCOMPAT"
 //! ```
 //!
-//! ```rust,ignore
+//! ```rust
 //! // src/main.rs -- unchanged; this crate needs no source-level use.
 //! fn main() {
 //!     println!("linked against the Spectre-mitigated CRT");

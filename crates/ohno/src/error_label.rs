@@ -85,14 +85,11 @@ impl ErrorLabel {
     /// assert_eq!(TIMEOUT, "timeout");
     /// ```
     ///
-    /// On debug builds, invalid characters cause a panic (compile-time error in
-    /// `const` context):
+    /// On debug builds, invalid characters cause a panic (a compile-time error in
+    /// a `const` context):
     ///
-    /// ```ignore
-    /// # use ohno::ErrorLabel;
-    /// // Fails to compile on debug builds because of the space character.
-    /// const BAD: ErrorLabel = ErrorLabel::from_static("has space");
-    /// ```
+    /// `ErrorLabel::from_static("has space")` is invalid because the value contains
+    /// a space.
     #[must_use]
     pub const fn from_static(label: &'static str) -> Self {
         debug_assert!(

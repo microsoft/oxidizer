@@ -29,11 +29,13 @@ use crate::telemetry::cache::{WithRequestIdExt, next_request_id};
 ///
 /// # Examples
 ///
-/// ```ignore
-/// use anyspawn::Spawner;
+/// ```
 /// use std::time::Duration;
 ///
-/// let refresh = TimeToRefresh::new(Duration::from_secs(300), Spawner::new_tokio(None));
+/// use anyspawn::Spawner;
+/// use cachet::TimeToRefresh;
+///
+/// let refresh = TimeToRefresh::<String>::new(Duration::from_secs(300), Spawner::new_tokio(None));
 /// ```
 pub struct TimeToRefresh<K> {
     /// The duration after which a cached entry should be refreshed.

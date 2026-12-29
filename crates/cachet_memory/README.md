@@ -31,15 +31,11 @@ use cachet_tier::{CacheEntry, CacheTier};
 let cache = InMemoryCacheBuilder::<String, i32>::new()
     .max_capacity(1000)
     .time_to_live(Duration::from_secs(300))
-    .build()
-    .expect("Failed to build cache");
+    .build()?;
 
-cache
-    .insert("key".to_string(), CacheEntry::new(42))
-    .await
-    .unwrap();
-let value = cache.get(&"key".to_string()).await.unwrap();
-assert_eq!(*value.unwrap().value(), 42);
+cache.insert("key".to_string(), CacheEntry::new(42)).await?;
+let value = cache.get(&"key".to_string()).await?;
+assert_eq!(value.as_ref().map(|entry| *entry.value()), Some(42));
 ```
 
 ## Features
@@ -91,7 +87,7 @@ TTL/TTI unset or set them to a sufficiently high ceiling.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/cachet_memory">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbejeJIJ3wjSIbQ4FD8_ZrIe0bdNSA5y85nYcbNmCiuslgqq1hZIKCbWNhY2hldF9tZW1vcnlmMC4xMS4ygmtjYWNoZXRfdGllcmUwLjYuNA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbPM5AwnbgIcUbpadlWbCxx3kbZYr6bQn_pDAbKgDFZc3rt9RhZIKCbWNhY2hldF9tZW1vcnlmMC4xMS4ygmtjYWNoZXRfdGllcmUwLjYuNA
  [__link0]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=InMemoryCache
  [__link1]: https://docs.rs/cachet_memory/0.11.2/cachet_memory/?search=InMemoryCacheBuilder
  [__link10]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheEntry::expires_after

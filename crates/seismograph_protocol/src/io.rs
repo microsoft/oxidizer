@@ -12,17 +12,24 @@
 //! directories, listeners, and connections retain a clone; methods on those
 //! objects do not need another I/O argument.
 //!
-//! ```no_run
+//! ```
+//! # fn main() {
+//! # #[cfg(feature = "test-util")] {
+//! # (|| {
 //! use seismograph_protocol::discovery::Directory;
 //! use seismograph_protocol::io::MonitorIo;
 //!
-//! let io = MonitorIo::new_native();
+//! // A fresh mocked registry starts empty until a monitor registers through the same `io`.
+//! let (io, _) = MonitorIo::new_mocked();
 //! let directory = Directory::current(&io)?;
 //! for descriptor in directory.descriptors()? {
 //!     let descriptor = descriptor?;
 //!     println!("{}: {}", descriptor.owner, descriptor.endpoint);
 //! }
 //! # Ok::<(), seismograph_protocol::Error>(())
+//! # })().unwrap();
+//! # }
+//! # }
 //! ```
 //!
 //! # Mocked I/O

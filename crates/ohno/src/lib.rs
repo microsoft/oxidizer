@@ -73,6 +73,7 @@
 //!
 //! ```rust
 //! // Simple error without extra fields
+//! /// Failed to parse the input.
 //! #[ohno::error]
 //! pub struct ParseError;
 //!
@@ -355,41 +356,99 @@
 //!
 //! **Supported syntax patterns:**
 //!
+//! The remaining patterns reuse the `#[ohno::error]` `MyError` declaration.
+//!
 //! 1. **Simple string literals:**
 //!
-//! ```ignore
-//! #[enrich_err("failed to process request")]
-//! fn process() -> Result<(), MyError> { /* ... */ }
+//! ```
+//! #[ohno::error]
+//! struct MyError;
+//! #[ohno::enrich_err("failed to process request")]
+//! fn process() -> Result<(), MyError> {
+//!     Err(MyError::caused_by(std::io::Error::other(
+//!         "request rejected",
+//!     )))
+//! }
+//!
+//! if let Err(error) = process() {
+//!     println!("{error}");
+//! }
 //! ```
 //!
 //! 2. **Parameter interpolation:**
 //!
-//! ```ignore
-//! #[enrich_err("failed to read file: {path}")]
-//! fn read_file(path: &str) -> Result<String, MyError> { /* ... */ }
+//! ```
+//! # #[ohno::error]
+//! # struct MyError;
+//! #[ohno::enrich_err("failed to read file: {path}")]
+//! fn read_file(path: &str) -> Result<String, MyError> {
+//!     Err(MyError::caused_by(std::io::Error::other(
+//!         "permission denied",
+//!     )))
+//! }
+//!
+//! if let Err(error) = read_file("config.toml") {
+//!     println!("{error}");
+//! }
 //! ```
 //!
 //! 3. **Complex expressions with method calls:**
 //!
-//! ```ignore
+//! ```
 //! use std::path::Path;
+//! # #[ohno::error]
+//! # struct MyError;
 //!
-//! #[enrich_err("failed to read file: {}", path.display())]
-//! fn read_file(path: &Path) -> Result<String, MyError> { /* ... */ }
+//! #[ohno::enrich_err("failed to read file: {}", path.display())]
+//! fn read_file(path: &Path) -> Result<String, MyError> {
+//!     Err(MyError::caused_by(std::io::Error::other(
+//!         "permission denied",
+//!     )))
+//! }
+//!
+//! if let Err(error) = read_file(Path::new("config.toml")) {
+//!     println!("{error}");
+//! }
 //! ```
 //!
 //! 4. **Multiple expressions and calculations:**
 //!
-//! ```ignore
-//! #[enrich_err("processed {} items with total size {} bytes", items.len(), total_size)]
-//! fn process_items(items: &[String], total_size: usize) -> Result<(), MyError> { /* ... */ }
+//! ```
+//! # #[ohno::error]
+//! # struct MyError;
+//! #[ohno::enrich_err(
+//!     "processed {} items with total size {} bytes",
+//!     items.len(),
+//!     total_size
+//! )]
+//! fn process_items(items: &[String], total_size: usize) -> Result<(), MyError> {
+//!     let _ = (items, total_size);
+//!     Err(MyError::caused_by(std::io::Error::other(
+//!         "processing failed",
+//!     )))
+//! }
+//!
+//! if let Err(error) = process_items(&["one".into(), "two".into()], 7) {
+//!     println!("{error}");
+//! }
 //! ```
 //!
 //! 5. **Mixed parameter interpolation and format expressions:**
 //!
-//! ```ignore
-//! #[enrich_err("user {user} failed operation with {} items", items.len())]
-//! fn user_operation(user: &str, items: &[String]) -> Result<(), MyError> { /* ... */ }
+//! ```
+//! # #[ohno::error]
+//! # struct MyError;
+//! #[ohno::enrich_err("user {user} failed operation with {} items", items.len())]
+//! fn user_operation(user: &str, items: &[String]) -> Result<(), MyError> {
+//!     let _ = (user, items);
+//!     Err(MyError::caused_by(std::io::Error::other(
+//!         "operation failed",
+//!     )))
+//! }
+//!
+//! if let Err(error) = user_operation("Ada", &["one".into()]) {
+//!     println!("{error}");
+//! }
 //! ```
 //!
 //! All patterns include file and line information automatically:

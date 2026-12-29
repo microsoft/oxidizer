@@ -264,15 +264,18 @@ impl HttpClientBuilder {
     ///
     /// # Example
     ///
-    /// ```rust,no_run
-    /// # #[cfg(feature = "rustls")]
-    /// # {
+    /// ```rust
+    /// # fn main() {
+    /// # #[cfg(all(feature = "rustls", feature = "test-util"))] {
+    /// # use fetch::fake::FakeDeps;
     /// # use fetch::tls::TlsOptions;
-    /// # use fetch::HttpClientBuilder;
-    /// # fn example(builder: HttpClientBuilder) {
+    /// # use fetch::HttpClient;
+    /// # use http::StatusCode;
+    /// # let builder = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default());
     /// let client = builder
     ///     .tls_options(TlsOptions::builder_rustls().build())
     ///     .build();
+    /// # let _ = client;
     /// # }
     /// # }
     /// ```
