@@ -34,8 +34,13 @@ impl Drop for BlockingThreadExit {
         if !cfg!(miri) {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
-        let block_on_rejected = self.block_on_runtime.scheduler().block_on(async |_| ()).is_err();
-        self.exited.send(block_on_rejected).unwrap();
+        // The guard rejects `block_on` before the factory runs, unlike a failure of the task.
+        let factory_ran = AtomicBool::new(false);
+        let result = self.block_on_runtime.scheduler().block_on(|_| {
+            factory_ran.store(true, Ordering::Relaxed);
+            async {}
+        });
+        self.exited.send(result.is_err() && !factory_ran.load(Ordering::Relaxed)).unwrap();
     }
 }
 
