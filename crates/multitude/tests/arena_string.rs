@@ -1,13 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(
-    dead_code,
-    unused_imports,
-    clippy::unnecessary_safety_comment,
-    reason = "shared test helpers cover feature-gated paths"
-)]
-
 //! Tests for [`String`]: the growable arena-backed string builder.
 
 #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
@@ -801,7 +794,6 @@ mod arena_str {
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::redundant_clone, reason = "tests exercise Clone explicitly")]
     use core::cmp::Ordering;
-    use std::collections::{BTreeMap, HashMap};
     use std::thread;
 
     use multitude::Arena;
@@ -1064,7 +1056,6 @@ mod storage_and_ownership {
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::doc_markdown, reason = "doc comments cite raw identifier names")]
     use multitude::Arena;
-    use multitude::strings::String as MString;
 
     #[test]
     fn with_capacity_zero_does_not_allocate() {
@@ -1211,7 +1202,6 @@ mod format_macro {
 mod string_zero_copy_freeze {
     use std::thread;
 
-    use multitude::strings::String;
     use multitude::{Arc, Arena, Box};
 
     #[test]
@@ -1279,16 +1269,8 @@ mod string_zero_copy_freeze {
 }
 
 mod str_smart_ptr_traits {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
     use multitude::{Arc, Arena, Box};
-
-    fn hash_of<T: Hash + ?Sized>(v: &T) -> u64 {
-        let mut h = DefaultHasher::new();
-        v.hash(&mut h);
-        h.finish()
-    }
+    use multitude_testing::hash_of;
 
     // --- Arc<str> -----------------------------------------------------------
 

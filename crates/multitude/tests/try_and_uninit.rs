@@ -10,10 +10,9 @@
 #![allow(clippy::assertions_on_result_states, reason = "tests assert Result states directly")]
 #![allow(clippy::cast_possible_truncation, reason = "test code casts small known-bounded indices")]
 
-use common::{FailingAllocator, SendFailingAllocator};
 use multitude::Arena;
 use multitude::vec::Vec as MVec;
-use multitude_testing as common;
+use multitude_testing::{FailingAllocator, SendFailingAllocator};
 
 // ===========================================================================
 // A. Local uninit / zeroed family
@@ -410,16 +409,15 @@ mod alloc_panics_on_failing_allocator {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use multitude::Arena;
+    use multitude_testing::{FailingAllocator, SendFailingAllocator};
     #[cfg(feature = "utf16")]
     use widestring::utf16str;
-
-    use crate::common::{FailingAllocator, SyncFailingAllocator};
 
     fn fa() -> Arena<FailingAllocator> {
         Arena::new_in(FailingAllocator::new(0))
     }
-    fn sfa() -> Arena<SyncFailingAllocator> {
-        Arena::new_in(SyncFailingAllocator::new(0))
+    fn sfa() -> Arena<SendFailingAllocator> {
+        Arena::new_in(SendFailingAllocator::new(0))
     }
 
     #[test]
@@ -766,13 +764,12 @@ mod try_alloc_returns_err_on_failing_allocator {
     #![allow(clippy::needless_borrows_for_generic_args, reason = "tests prefer explicit borrows")]
     #![allow(clippy::redundant_slicing, reason = "tests prefer explicit slicing")]
     use multitude::Arena;
+    use multitude_testing::SendFailingAllocator;
     #[cfg(feature = "utf16")]
     use widestring::utf16str;
 
-    use crate::common::SyncFailingAllocator;
-
-    fn fa() -> Arena<SyncFailingAllocator> {
-        Arena::new_in(SyncFailingAllocator::new(0))
+    fn fa() -> Arena<SendFailingAllocator> {
+        Arena::new_in(SendFailingAllocator::new(0))
     }
 
     #[test]
@@ -971,7 +968,6 @@ mod uninit_drop_init_from_iter {
     #![allow(clippy::missing_panics_doc, reason = "test code")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
     #![allow(clippy::items_after_statements, reason = "test layout")]
-    #![allow(dead_code, reason = "test scaffolding may be conditionally used")]
     #![allow(clippy::large_stack_arrays, reason = "test allocations are intentional")]
     #![allow(clippy::collection_is_never_read, reason = "tests retain handles to keep chunks alive")]
     #![allow(clippy::cast_possible_truncation, reason = "test code: bounded test indices")]
@@ -987,28 +983,18 @@ mod uninit_drop_init_from_iter {
     #![allow(clippy::needless_borrow, reason = "tests prefer explicit borrows")]
     #![allow(clippy::needless_borrows_for_generic_args, reason = "tests prefer explicit borrows")]
     #![allow(clippy::redundant_slicing, reason = "tests prefer explicit slicing")]
-    use std::sync::Arc as StdArc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use multitude::Arena;
-
-    #[derive(Clone)]
-    struct Counted(StdArc<AtomicUsize>);
-    impl Drop for Counted {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
+    use multitude_testing::DropCounter;
 
     #[test]
     fn alloc_slice_fill_iter_drop_type_runs_drop_when_handle_drops() {
-        let counter = StdArc::new(AtomicUsize::new(0));
+        let counter = DropCounter::new();
         {
             let a = Arena::new();
-            let _handle = a.alloc_slice_fill_iter((0..4).map(|_| Counted(counter.clone())));
-            assert_eq!(counter.load(Ordering::Relaxed), 0);
+            let _handle = a.alloc_slice_fill_iter((0..4).map(|_| counter.clone()));
+            assert_eq!(counter.count(), 0);
         }
-        assert_eq!(counter.load(Ordering::Relaxed), 4);
+        assert_eq!(counter.count(), 4);
     }
 }
 
