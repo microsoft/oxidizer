@@ -105,16 +105,17 @@ other destinations and processors of the sink get every event.
 use observed::Severity;
 use observed_destination_stdout::{stdout_logs, stdout_metrics};
 use observed_otel::log;
-use observed_otel::sampling::{EventSampler, EventSamplingContext};
+use observed_otel::sampling::{EventSampler, EventSamplingContext, SamplingBatch};
 
-/// Decides to send every warning and error, and 10% of the other events.
+/// Sends every warning and error, and 10% of the other events.
 struct TenPercentBelowWarning;
 
 impl EventSampler for TenPercentBelowWarning {
-    fn should_sample(&self, context: &EventSamplingContext<'_>) -> bool {
+    fn should_sample(&self, context: EventSamplingContext<'_>) -> SamplingBatch {
         match context.event().severity() {
-            Some(severity) if severity >= Severity::Warn => true,
-            _ => fastrand::f64() < 0.1,
+            Some(severity) if severity >= Severity::Warn => SamplingBatch::one(context),
+            _ if fastrand::f64() < 0.1 => SamplingBatch::one(context),
+            _ => SamplingBatch::empty(),
         }
     }
 }
@@ -128,13 +129,18 @@ let sink = observed_otel::builder()
 ```
 
 Each `sampled` call adds a separate sampler. A metric destination in a
-pipeline counts only the events that the pipeline’s sampler decides to send.
+pipeline counts only the events that the pipeline’s sampler sends.
 
 [`should_sample`][__link13] runs once for each
 event that at least one of the destinations and processors in the pipeline
 is interested in. It gets a [`sampling::EventSamplingContext`][__link14] with the
 event and the values of its fields and enrichment entries by name. The
-values are not redacted.
+values are not redacted. It returns a [`sampling::SamplingBatch`][__link15] with the
+events to send.
+
+A sampler can also hold events and send them later, for example to send
+debug events only if an error follows. See the “Holding events” section of
+[`EventSampler`][__link16].
 
 The pipeline uses the sink’s redaction policy and resource, together with
 any that it sets itself. For a data class or resource key that both set,
@@ -146,7 +152,7 @@ the pipeline’s own setting is used.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_otel">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbZBOGHIPCpYgbwkDvMqRSwgcbjMIhTQfNY1cb_oAS-K91MpthZIOCaG9ic2VydmVkZjAuMzIuMoJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS42gm1vYnNlcnZlZF9vdGVsZTAuMS4y
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbHAxOklkU3Cwbii0aWChN5ycbLj5Vwm8H2robFslSXryabxFhZIOCaG9ic2VydmVkZjAuMzIuMoJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS42gm1vYnNlcnZlZF9vdGVsZTAuMS4y
  [__link0]: https://docs.rs/observed/0.32.2/observed/?search=Sink
  [__link1]: builder()
  [__link10]: metric()
@@ -154,6 +160,8 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link12]: processor_builder()
  [__link13]: https://docs.rs/observed_otel/0.1.2/observed_otel/?search=sampling::EventSampler::should_sample
  [__link14]: https://docs.rs/observed_otel/0.1.2/observed_otel/?search=sampling::EventSamplingContext
+ [__link15]: https://docs.rs/observed_otel/0.1.2/observed_otel/?search=sampling::SamplingBatch
+ [__link16]: https://docs.rs/observed_otel/0.1.2/observed_otel/?search=sampling::EventSampler
  [__link2]: https://docs.rs/observed/0.32.2/observed/?search=Sink
  [__link3]: https://docs.rs/observed/0.32.2/observed/?search=Sink::composite
  [__link4]: https://docs.rs/observed_destination_core/0.29.6/observed_destination_core/?search=FlushableMetricsProvider

@@ -106,16 +106,17 @@
 //! use observed::Severity;
 //! use observed_destination_stdout::{stdout_logs, stdout_metrics};
 //! use observed_otel::log;
-//! use observed_otel::sampling::{EventSampler, EventSamplingContext};
+//! use observed_otel::sampling::{EventSampler, EventSamplingContext, SamplingBatch};
 //!
-//! /// Decides to send every warning and error, and 10% of the other events.
+//! /// Sends every warning and error, and 10% of the other events.
 //! struct TenPercentBelowWarning;
 //!
 //! impl EventSampler for TenPercentBelowWarning {
-//!     fn should_sample(&self, context: &EventSamplingContext<'_>) -> bool {
+//!     fn should_sample(&self, context: EventSamplingContext<'_>) -> SamplingBatch {
 //!         match context.event().severity() {
-//!             Some(severity) if severity >= Severity::Warn => true,
-//!             _ => fastrand::f64() < 0.1,
+//!             Some(severity) if severity >= Severity::Warn => SamplingBatch::one(context),
+//!             _ if fastrand::f64() < 0.1 => SamplingBatch::one(context),
+//!             _ => SamplingBatch::empty(),
 //!         }
 //!     }
 //! }
@@ -131,13 +132,18 @@
 //! ```
 //!
 //! Each `sampled` call adds a separate sampler. A metric destination in a
-//! pipeline counts only the events that the pipeline's sampler decides to send.
+//! pipeline counts only the events that the pipeline's sampler sends.
 //!
 //! [`should_sample`](sampling::EventSampler::should_sample) runs once for each
 //! event that at least one of the destinations and processors in the pipeline
 //! is interested in. It gets a [`sampling::EventSamplingContext`] with the
 //! event and the values of its fields and enrichment entries by name. The
-//! values are not redacted.
+//! values are not redacted. It returns a [`sampling::SamplingBatch`] with the
+//! events to send.
+//!
+//! A sampler can also hold events and send them later, for example to send
+//! debug events only if an error follows. See the "Holding events" section of
+//! [`EventSampler`](sampling::EventSampler).
 //!
 //! The pipeline uses the sink's redaction policy and resource, together with
 //! any that it sets itself. For a data class or resource key that both set,

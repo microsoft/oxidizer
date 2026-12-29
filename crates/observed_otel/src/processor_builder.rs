@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use data_privacy::RedactionEngine;
 use observed::processing::EventProcessor;
 use observed_destination_core::{DestinationResult, IntoLogDestination, IntoMetricDestination, LogDestination, MetricDestination};
 use opentelemetry_sdk::Resource;
@@ -9,7 +10,7 @@ use opentelemetry_sdk::metrics::{MeterProviderBuilder, SdkMeterProvider};
 use performables::arc::Arc;
 
 use crate::redaction_policy::engine_from_layers;
-use crate::sampling::{EventSampler, SamplingProcessor};
+use crate::sampling::{BuiltProcessor, EventSampler, SamplingProcessor};
 use crate::{DestinationOverlay, LogEventProcessor, MetricEventProcessor, RedactionPolicy};
 
 /// The arguments of one [`ProcessorBuilder::sampled`] call.
@@ -188,7 +189,8 @@ impl ProcessorBuilder {
     /// Returns an error when destination setup fails, for example when a file
     /// cannot be opened or an ETW provider cannot be connected.
     pub fn build(self) -> DestinationResult<Vec<Arc<dyn EventProcessor>>> {
-        self.build_processors(None, &[])
+        let (processors, _) = self.build_processors(None, &[])?;
+        Ok(processors.into_iter().map(BuiltProcessor::into_processor).collect())
     }
 
     /// Builds the processors on top of the settings of the builders that this
@@ -196,13 +198,15 @@ impl ProcessorBuilder {
     /// `parent_resources` are their resources, outermost first. This builder's
     /// own redaction policy and resource are added to them. For a data class
     /// or resource key that both set, this builder's setting is used.
+    ///
+    /// Also returns the engine of the resulting redaction policy.
     fn build_processors(
         self,
         parent_redaction: Option<&RedactionPolicy>,
         parent_resources: &[Resource],
-    ) -> DestinationResult<Vec<Arc<dyn EventProcessor>>> {
+    ) -> DestinationResult<(Vec<BuiltProcessor>, RedactionEngine)> {
         let Self {
-            mut processors,
+            processors,
             log_destinations,
             metric_destinations,
             sampled_pipelines,
@@ -216,12 +220,14 @@ impl ProcessorBuilder {
         };
         let resources: Vec<Resource> = parent_resources.iter().cloned().chain(resource).collect();
         let dest_processors = assemble_processors(log_destinations, metric_destinations, redaction.clone(), &resources)?;
-        processors.extend(dest_processors);
+        let raw_processors = processors.into_iter().map(|processor| BuiltProcessor::Plain(processor, None));
+        let mut processors: Vec<_> = raw_processors.chain(dest_processors).collect();
         for SampledPipeline { sampler, pipeline } in sampled_pipelines {
-            let pipeline_processors = pipeline.build_processors(redaction.as_ref(), &resources)?;
-            processors.push(Arc::new(SamplingProcessor::new(sampler, pipeline_processors)).coerce::<dyn EventProcessor>(|arc| arc));
+            let (pipeline_processors, engine) = pipeline.build_processors(redaction.as_ref(), &resources)?;
+            let processor = SamplingProcessor::new(sampler, pipeline_processors, engine);
+            processors.push(BuiltProcessor::Sampling(processor));
         }
-        Ok(processors)
+        Ok((processors, redaction.unwrap_or_default().build()))
     }
 }
 
@@ -232,9 +238,9 @@ fn assemble_processors(
     metric_destinations: Vec<ErasedMetricDestination>,
     redaction: Option<RedactionPolicy>,
     resources: &[Resource],
-) -> DestinationResult<Vec<Arc<dyn EventProcessor>>> {
+) -> DestinationResult<Vec<BuiltProcessor>> {
     let baseline = redaction.unwrap_or_default();
-    let mut processors: Vec<Arc<dyn EventProcessor>> = Vec::new();
+    let mut processors: Vec<BuiltProcessor> = Vec::new();
 
     // One `SdkLoggerProvider` + one `LogEventProcessor` per log
     // destination, so per-destination `Resource` / `RedactionPolicy`
@@ -257,7 +263,9 @@ fn assemble_processors(
         builder = (dest.apply)(builder)?;
         let provider = builder.build();
 
-        processors.push(Arc::new(LogEventProcessor::new(provider, dest_engine)).coerce::<dyn EventProcessor>(|arc| arc));
+        let own_engine = dest.redaction_overlay.is_some().then(|| dest_engine.clone());
+        let processor = Arc::new(LogEventProcessor::new(provider, dest_engine)).coerce::<dyn EventProcessor>(|arc| arc);
+        processors.push(BuiltProcessor::Plain(processor, own_engine));
     }
 
     // Same per-destination treatment for metric destinations, plus
@@ -276,8 +284,10 @@ fn assemble_processors(
         builder = (dest.apply)(builder)?;
         let provider = builder.build();
 
-        processors
-            .push(Arc::new(MetricEventProcessor::new(provider, dest_engine, dest.scope_override)).coerce::<dyn EventProcessor>(|arc| arc));
+        let own_engine = dest.redaction_overlay.is_some().then(|| dest_engine.clone());
+        let processor =
+            Arc::new(MetricEventProcessor::new(provider, dest_engine, dest.scope_override)).coerce::<dyn EventProcessor>(|arc| arc);
+        processors.push(BuiltProcessor::Plain(processor, own_engine));
     }
 
     Ok(processors)

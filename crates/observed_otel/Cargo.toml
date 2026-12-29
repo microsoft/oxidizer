@@ -45,7 +45,7 @@ data_privacy = { workspace = true }
 observed = { workspace = true }
 observed_destination_core = { workspace = true }
 observed_utils = { workspace = true }
-opentelemetry = { workspace = true, features = ["logs", "metrics"] }
+opentelemetry = { workspace = true, features = ["logs", "metrics", "trace"] }
 opentelemetry_sdk = { workspace = true, features = ["logs", "metrics", "trace"] }
 performables = { workspace = true }
 rustc-hash = { workspace = true }
@@ -54,6 +54,7 @@ thread_local = { workspace = true }
 tick = { workspace = true }
 
 [dev-dependencies]
+alloc_tracker = { workspace = true }
 criterion = { workspace = true }
 fastrand = { workspace = true }
 log = { workspace = true }
@@ -61,7 +62,6 @@ metabench = { path = "../metabench" }
 observed_destination_file = { path = "../observed_destination_file" }
 observed_destination_memory = { path = "../observed_destination_memory" }
 observed_destination_stdout = { path = "../observed_destination_stdout" }
-opentelemetry = { workspace = true, features = ["trace"] }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 tick = { path = "../tick", features = ["test-util"] }
