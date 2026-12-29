@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 //! Direct same-pool blocking joins must be rejected instead of starving their pool.
-#![cfg(not(miri))]
 
 use std::cell::RefCell;
 use std::future::Future as _;

@@ -207,8 +207,11 @@ mod multitude_arena {
             "needs-drop arc fast path must install a real drop shim"
         );
     }
-    #[cfg(not(miri))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter slice ownership tests run under Miri"
+    )]
     fn alloc_slice_fill_with_arc_drop_long_succeeds() {
         #[derive(Clone)]
         struct D;
@@ -247,10 +250,19 @@ mod multitude_arena {
             // reserved slot ends up in a chunk that gets evicted before
             // the closure returns. The outer must then take the
             // `commit_alloc_after_eviction` branch.
-            // 2048 u64 allocs still force multiple refills with this 4 KiB
-            // normal-allocation cap, so the reserved chunk is evicted.
-            for _ in 0..2048_u32 {
-                let _ = arena_ref.alloc::<u64>(0);
+            #[cfg(miri)]
+            {
+                // This normal uninitialized allocation exceeds the warmed
+                // starter chunk's remaining capacity but remains below the
+                // oversized-allocation cutover, forcing a normal refill that
+                // evicts the reserved chunk.
+                let _evict = arena_ref.alloc_uninit::<[u8; 1024]>();
+            }
+            #[cfg(not(miri))]
+            {
+                for _ in 0..2048_u32 {
+                    let _ = arena_ref.alloc::<u64>(0);
+                }
             }
             D(counter)
         });

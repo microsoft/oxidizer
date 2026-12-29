@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 #![allow(missing_docs, reason = "test code")]
-#![cfg(not(miri))] // miri doesn't work well with `insta` snapshots
 
 //! Tests for `Spawner` implementations.
 
@@ -11,30 +10,39 @@ use thread_aware::ThreadAware;
 
 static_assertions::assert_impl_all!(Spawner: Send, Sync, ThreadAware);
 
-#[tokio::test]
-async fn tokio_spawn_and_await() {
-    let spawner = Spawner::new_tokio(None);
-    let result = spawner.spawn(async { 42 }).await.unwrap();
-    assert_eq!(result, 42);
+#[test]
+fn tokio_spawn_and_await() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    runtime.block_on(async {
+        let spawner = Spawner::new_tokio(None);
+        let result = spawner.spawn(async { 42 }).await.unwrap();
+        assert_eq!(result, 42);
+    });
 }
 
-#[tokio::test]
-async fn tokio_spawn_fire_and_forget() {
-    let spawner = Spawner::new_tokio(None);
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let () = spawner
-        .spawn(async move {
-            tx.send(42).unwrap();
-        })
-        .await
-        .unwrap();
+#[test]
+fn tokio_spawn_fire_and_forget() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    runtime.block_on(async {
+        let spawner = Spawner::new_tokio(None);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let () = spawner
+            .spawn(async move {
+                tx.send(42).unwrap();
+            })
+            .await
+            .unwrap();
 
-    assert_eq!(rx.await.unwrap(), 42);
+        assert_eq!(rx.await.unwrap(), 42);
+    });
 }
 
 #[test]
 fn tokio_with_handle_spawn_and_await() {
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    // Use an I/O-free multi-thread runtime because Tokio runtime selection is the subject under test.
+    let rt = tokio::runtime::Builder::new_multi_thread().build().unwrap();
     let spawner = Spawner::new_tokio(rt.handle().clone());
 
     // Spawning with an explicit handle works even outside a Tokio runtime context.
@@ -44,44 +52,50 @@ fn tokio_with_handle_spawn_and_await() {
 
 #[test]
 fn tokio_with_handle_spawner_debug() {
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    // The runtime only supplies an explicit handle for the `tokio(handle)` Debug
+    // check. Tokio I/O stays disabled because Miri on Windows does not support
+    // the I/O driver's initialization.
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let spawner = Spawner::new_tokio(rt.handle().clone());
     let debug_str = format!("{spawner:?}");
     assert_eq!(debug_str, r#"Spawner("tokio(handle)")"#);
 }
 
-#[tokio::test]
-async fn tokio_spawn_anywhere() {
-    let spawner = Spawner::new_tokio(None);
-    let result = spawner.spawn_anywhere(42_i32, |x| async move { x + 1 }).await.unwrap();
-    assert_eq!(result, 43);
+#[test]
+fn tokio_spawn_anywhere() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    runtime.block_on(async {
+        let spawner = Spawner::new_tokio(None);
+        let result = spawner.spawn_anywhere(42_i32, |x| async move { x + 1 }).await.unwrap();
+        assert_eq!(result, 43);
+    });
 }
 
 #[test]
 fn tokio_with_handle_spawn_anywhere() {
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    // Use an I/O-free multi-thread runtime because Tokio runtime selection is the subject under test.
+    let rt = tokio::runtime::Builder::new_multi_thread().build().unwrap();
     let spawner = Spawner::new_tokio(Some(rt.handle().clone()));
     let result = rt.block_on(spawner.spawn_anywhere(10_i32, |x| async move { x * 2 })).unwrap();
     assert_eq!(result, 20);
 }
 
-#[tokio::test]
-async fn tokio_spawner_debug() {
-    let spawner = Spawner::new_tokio(None);
-    let debug_str = format!("{spawner:?}");
-    assert_eq!(debug_str, r#"Spawner("tokio")"#);
-}
-
-#[tokio::test]
-async fn tokio_spawn_blocking() {
-    let spawner = Spawner::new_tokio(None);
-    let result = spawner.spawn_blocking(|| 21 * 2).await.unwrap();
-    assert_eq!(result, 42);
+#[test]
+fn tokio_spawn_blocking() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    runtime.block_on(async {
+        let spawner = Spawner::new_tokio(None);
+        let result = spawner.spawn_blocking(|| 21 * 2).await.unwrap();
+        assert_eq!(result, 42);
+    });
 }
 
 #[test]
 fn tokio_with_handle_spawn_blocking() {
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    // Use an I/O-free multi-thread runtime because Tokio runtime selection is the subject under test.
+    let rt = tokio::runtime::Builder::new_multi_thread().build().unwrap();
     let spawner = Spawner::new_tokio(rt.handle().clone());
     let result = rt.block_on(spawner.spawn_blocking(|| 7 * 6)).unwrap();
     assert_eq!(result, 42);
@@ -89,7 +103,8 @@ fn tokio_with_handle_spawn_blocking() {
 
 #[test]
 fn tokio_handle_spawner_preserves_its_runtime_after_relocation() {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    // Use an I/O-free multi-thread runtime because Tokio runtime selection is the subject under test.
+    let runtime = tokio::runtime::Builder::new_multi_thread().build().unwrap();
     let original = Spawner::new_tokio(runtime.handle().clone());
     let mut relocated = original.clone();
     _ = thread_aware::Relocator::between_threads().relocate(&mut relocated);
@@ -137,8 +152,9 @@ fn tokio_builder_selects_the_runtime_at_each_spawn() {
 
 #[test]
 fn tokio_builder_preserves_an_explicit_runtime() {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let other = tokio::runtime::Runtime::new().unwrap();
+    // Use I/O-free multi-thread runtimes because runtime selection is the subject under test.
+    let runtime = tokio::runtime::Builder::new_multi_thread().build().unwrap();
+    let other = tokio::runtime::Builder::new_multi_thread().build().unwrap();
     for spawner in [
         Spawner::builder_tokio(runtime.handle().clone()).build(),
         Spawner::builder_tokio(Some(runtime.handle().clone())).build(),

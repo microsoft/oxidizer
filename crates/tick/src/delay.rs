@@ -143,10 +143,6 @@ mod tests {
     use crate::ClockControl;
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "native and cargo careful cover the system timer source; controlled completion tests remain under Miri"
-    )]
     fn completion_poll_unregisters_an_expired_timer_before_driver_dispatch() {
         let clock = Clock::new_system_frozen();
         let mut delay = Delay::new(&clock, Duration::from_millis(3));

@@ -14,10 +14,9 @@
 //! snapshot files near the number of behaviours instead of the number of inputs, and it puts the
 //! variants of one behaviour on screen together.
 //!
-//! insta reads the workspace from disk, which miri's isolation rejects, so the whole file is
-//! `not(miri)`. CI also excludes this crate from the miri job.
-
-#![cfg(not(miri))]
+//! Anvil excludes `ohno_macros_impl` from Miri runs at the package level. Direct Miri runs
+//! ignore these disk-backed snapshot tests, while native and `cargo careful` runs verify the
+//! snapshots.
 
 use ohno_macros_impl::{derive_error, enrich_err, error};
 use proc_macro2::TokenStream;
@@ -106,6 +105,10 @@ fn cases<I: IntoIterator<Item = (&'static str, String)>>(rendered: I) -> String 
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn every_struct_shape_generates_its_items() {
     let output = cases([
         (
@@ -143,6 +146,10 @@ fn every_struct_shape_generates_its_items() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn an_input_that_cannot_hold_a_core_is_rejected() {
     let output = cases([
         (
@@ -192,6 +199,10 @@ fn an_input_that_cannot_hold_a_core_is_rejected() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_thread_through_every_impl() {
     let output = cases([
         (
@@ -217,6 +228,10 @@ fn generics_thread_through_every_impl() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn the_suppressing_flags_remove_their_items() {
     let output = cases([
         (
@@ -246,6 +261,10 @@ fn the_suppressing_flags_remove_their_items() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn a_suppressing_flag_takes_no_arguments() {
     let output = cases([
         (
@@ -271,6 +290,10 @@ fn a_suppressing_flag_takes_no_arguments() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn a_template_lowers_to_a_literal_or_a_format_call() {
     let output = cases([
         (
@@ -305,6 +328,10 @@ fn a_template_lowers_to_a_literal_or_a_format_call() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn a_faulty_template_is_reported() {
     let output = cases([
         (
@@ -341,6 +368,10 @@ fn a_faulty_template_is_reported() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn a_positional_argument_is_scoped_to_self() {
     let forms: [(&'static str, TokenStream); 8] = [
         ("bare name", quote!(path)),
@@ -358,6 +389,10 @@ fn a_positional_argument_is_scoped_to_self() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn a_numeric_argument_roots_at_a_tuple_field() {
     let forms: [(&'static str, TokenStream); 3] = [
         ("integer literal", quote!(0)),
@@ -378,6 +413,10 @@ fn a_numeric_argument_roots_at_a_tuple_field() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn an_argument_may_call_a_method_of_self() {
     let output = cases([
         ("bare call", displayed(&quote!(#[display("value {}", describe())]))),
@@ -391,6 +430,10 @@ fn an_argument_may_call_a_method_of_self() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn a_faulty_positional_argument_is_reported() {
     let output = cases([
         ("a self. prefix", displayed(&quote!(#[display("value {}", self.path)]))),
@@ -412,6 +455,10 @@ fn a_faulty_positional_argument_is_reported() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn an_argument_that_cannot_follow_self_is_reported() {
     // Each of these takes a different path through the root walk: an associated path, a literal
     // receiver, a qualified path, a suffixed literal (which is not a tuple index), a parenthesized
@@ -441,6 +488,10 @@ fn an_argument_that_cannot_follow_self_is_reported() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn a_from_attribute_generates_its_conversions() {
     let output = cases([
         (
@@ -490,6 +541,10 @@ fn a_from_attribute_generates_its_conversions() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn a_faulty_from_attribute_is_reported() {
     let output = cases([
         (
@@ -550,6 +605,10 @@ fn a_faulty_from_attribute_is_reported() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn the_error_attribute_adds_a_core_to_every_struct_shape() {
     let output = cases([
         (
@@ -581,6 +640,10 @@ fn the_error_attribute_adds_a_core_to_every_struct_shape() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn the_error_attribute_leaves_the_authors_own_attributes_alone() {
     let output = cases([
         (
@@ -642,6 +705,10 @@ fn the_error_attribute_leaves_the_authors_own_attributes_alone() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn the_error_attribute_reports_what_it_cannot_rewrite() {
     let output = cases([
         (
@@ -694,6 +761,10 @@ fn the_error_attribute_reports_what_it_cannot_rewrite() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn the_enrich_attribute_wraps_the_body_and_enriches_the_error() {
     let output = cases([
         (
@@ -793,6 +864,10 @@ fn the_enrich_attribute_wraps_the_body_and_enriches_the_error() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn the_enrich_attribute_reports_what_it_cannot_enrich() {
     let output = cases([
         (
@@ -832,6 +907,10 @@ fn the_enrich_attribute_reports_what_it_cannot_enrich() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn an_unparsable_derive_input_is_reported() {
     let output = derived(quote!(
         fn not_a_type() {}

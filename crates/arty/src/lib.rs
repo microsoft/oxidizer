@@ -77,7 +77,7 @@
 //! - `test-util` enables testing utilities such as [`ClockControl`](crate::time::ClockControl).
 //!   Enable it only in dev-dependencies.
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 extern crate self as arty;
 
 use arty_io_core as _;

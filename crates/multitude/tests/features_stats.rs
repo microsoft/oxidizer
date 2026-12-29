@@ -594,8 +594,12 @@ mod multitude_arena {
             drop(arena.alloc_arc(0xAB_u64));
         }
 
-        const WARMUP: usize = 16;
-        const BATCH: usize = 64;
+        // Miri keeps enough warm-up cycles for the cache class ratchet and a
+        // measured reset sample that detects a fresh allocation every cycle.
+        // Keep the batch large enough for the tolerance expression to remain
+        // nonzero and permit sub-linear growth.
+        const WARMUP: usize = if cfg!(miri) { 8 } else { 16 };
+        const BATCH: usize = if cfg!(miri) { 16 } else { 64 };
 
         let mut arena = Arena::new();
         for _ in 0..WARMUP {
@@ -1001,7 +1005,7 @@ mod multitude_arena {
             // `alloc_str_box` runs through the shared-chunk path
             // (`impl_alloc_str_box_prefixed_shared`).
             let len = if cfg!(miri) { 5 * 1024 } else { 12 * 1024 };
-            let s: std::string::String = (0..len).map(|_| 'a').collect();
+            let s = "a".repeat(len);
             let _ = arena.alloc_str_box(&s);
             let after = arena.stats().oversized_chunks_allocated;
             assert!(
@@ -1046,7 +1050,7 @@ mod multitude_arena {
             // 4088 for a clean multiple-of-8 boundary.
             let len: usize = 4088;
             debug_assert_eq!(1 + len.div_ceil(core::mem::size_of::<usize>()).max(1), 512);
-            let s: std::string::String = (0..len).map(|_| 'a').collect();
+            let s = "a".repeat(len);
             let _ = arena.alloc_str_box(&s);
             let after = arena.stats().oversized_chunks_allocated;
             assert_eq!(

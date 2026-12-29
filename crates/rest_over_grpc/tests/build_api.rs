@@ -5,7 +5,6 @@
 //! service definitions, generating/writing code, the descriptor pipeline, and
 //! the smaller building blocks.
 
-#![cfg(not(miri))] // filesystem I/O is unsupported under Miri.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -16,6 +15,10 @@ use http_path_template::{Grammar, PathTemplate};
 use rest_over_grpc::build::{Binding, Generator, HttpRule, ResponseBody, ServiceDefinition};
 use routerama::HttpMethod;
 
+#[cfg_attr(
+    miri,
+    ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+)]
 #[test]
 fn supplied_annotation_sources_override_vendored_defaults() {
     let files = [
@@ -62,6 +65,10 @@ fn trait_collisions_use_the_dispatchers_rust_module_path() {
     );
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "full code generation and syn parsing exceed the Miri budget; native and cargo careful retain this coverage"
+)]
 #[test]
 fn dispatcher_request_paths_cannot_be_shadowed_by_handler_generics() {
     for (module, request, expected) in [
@@ -82,6 +89,10 @@ fn dispatcher_request_paths_cannot_be_shadowed_by_handler_generics() {
     }
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "full code generation and syn/prettyplease formatting exceed the Miri budget; native and cargo careful retain this coverage"
+)]
 #[test]
 fn manual_dispatch_preserves_relative_paths_and_distinct_handler_names() {
     use syn::visit::Visit;
@@ -162,6 +173,10 @@ fn rule(rpc: &str, method: HttpMethod, pattern: &str) -> HttpRule {
     )
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "full code generation exceeds the Miri budget; native and cargo careful retain this coverage"
+)]
 #[test]
 fn generator_renders_and_inspects_services() {
     let mut library = ServiceDefinition::new("Library", None);
@@ -198,6 +213,10 @@ fn generator_rejects_invalid_service_identifiers_and_escapes_keywords() {
     assert!(transcoder.to_string().contains("r#type :: r#type"));
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "temporary filesystem writes are unsupported under Miri; native and cargo careful retain this coverage"
+)]
 #[test]
 fn generator_writes_one_file_per_module() {
     let dir = tempfile::tempdir().unwrap();
@@ -216,6 +235,10 @@ fn generator_writes_one_file_per_module() {
     assert!(written.contains("trait Library"));
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "temporary filesystem writes are unsupported under Miri; native and cargo careful retain this coverage"
+)]
 #[test]
 fn generator_concatenates_services_sharing_a_module() {
     let dir = tempfile::tempdir().unwrap();
@@ -288,6 +311,10 @@ mod descriptor {
     "#;
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain descriptor decoding"
+    )]
     fn from_fds_decodes_annotated_services() {
         let descriptor = descriptor_set(PROTO);
         let options = DescriptorOptions::new()
@@ -298,6 +325,10 @@ mod descriptor {
         assert_eq!(services[0].trait_name(), "ThingService");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn dotted_json_names_are_rejected_in_query_reachable_messages() {
         let decode = |extra_field: &str| {
@@ -320,6 +351,10 @@ mod descriptor {
         assert!(error.to_string().contains("metadata.name"), "{error}");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn revisiting_a_message_does_not_skip_other_list_elements() {
         let descriptor = descriptor_set(
@@ -337,6 +372,10 @@ mod descriptor {
         assert!(error.to_string().contains("book_id"), "{error}");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "temporary filesystem access and in-process protox compilation are unsupported under Miri; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn compile_fds_writes_generated_code() {
         let descriptor = descriptor_set(PROTO);
@@ -368,6 +407,10 @@ mod descriptor {
         assert_eq!(error.to_string(), format!("failed to decode the descriptor set: {source}"));
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "temporary filesystem access and in-process protox compilation are unsupported under Miri; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn compile_fds_rejects_a_package_named_like_the_dispatcher_before_writing() {
         let descriptor = descriptor_set(&PROTO.replace("package api;", "package Transcoder;"));
@@ -379,6 +422,10 @@ mod descriptor {
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "temporary filesystem access and in-process protox compilation are unsupported under Miri; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn compile_fds_reports_a_write_error() {
         let descriptor = descriptor_set(PROTO);

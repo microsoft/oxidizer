@@ -2,13 +2,13 @@
 // Licensed under the MIT License.
 
 //! Allocator-backed capture cleanup through source failure and unwinding.
-#![cfg(not(miri))]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use seismograph::snapshot::{SnapshotContext, SnapshotOptions, Source, SourceData, SourceId};
 
+#[cfg(not(miri))]
 rallocator::rallocator!(backend = snmalloc);
 
 static MODE: AtomicUsize = AtomicUsize::new(0);
@@ -55,6 +55,10 @@ fn capture(_context: SnapshotContext<'_>) -> Result<SourceData, seismograph::Err
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "uses native snmalloc VM reservations and CPU prefetch instructions that have no Miri backend; native allocator suites and Linux cargo careful retain this capture path"
+)]
 fn allocator_backed_capture_recovers_after_source_error_and_panic() {
     let _recording = Recording::acquire();
     let retained = vec![0xa5; 32_768];

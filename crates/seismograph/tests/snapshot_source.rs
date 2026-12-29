@@ -6,7 +6,10 @@
 use seismograph::snapshot::{self, SnapshotOptions, SourceId, SourceSnapshot};
 
 #[test]
-#[cfg_attr(miri, ignore = "tests native filesystem output and write errors")]
+#[cfg_attr(
+    miri,
+    ignore = "the test writes and reads native filesystem paths to verify output and OS errors; native and cargo careful retain file persistence coverage"
+)]
 fn snapshot_file_persistence_uses_the_caller_path() {
     use std::error::Error;
 

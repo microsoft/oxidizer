@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#![cfg(not(miri))]
+
 //! Snapshot tests for both entry points: what they expand to, and what they reject.
 //!
 //! For a procedural macro the generated code *is* the behaviour, so every case snapshots the
@@ -15,11 +17,8 @@
 //! so a snapshot reads on its own and a diff still names the row that moved. A one-line
 //! diagnostic is asserted inline instead, where the input is already next to it.
 //!
-//! insta cannot run under miri: `insta::_macro_support::get_cargo_workspace` reads from disk
-//! and miri's isolation rejects that, so this whole file is compiled out under miri. The
-//! crate opts out through package-level Anvil Miri metadata, so that costs no CI coverage.
-
-#![cfg(not(miri))]
+//! Every test in this target uses disk-backed `insta` snapshots. Native and `cargo careful`
+//! runs verify macro expansion; the package is also excluded from the Anvil Miri run.
 
 use observed_macros_impl::{derive_enrichment, event};
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};

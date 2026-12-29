@@ -3,7 +3,7 @@
 
 //! Build API regression oracles using descriptors assembled entirely in memory.
 
-#![cfg(all(feature = "build", not(miri)))] // safe build-time codegen is covered natively and under cargo careful; runtime transcoding tests remain under Miri.
+#![cfg(feature = "build")]
 
 use http_path_template::{Grammar, PathTemplate};
 use rest_over_grpc::build::{Binding, DescriptorOptions, Generator, HttpRule, RequestBody, ResponseBody, ServiceDefinition};
@@ -246,6 +246,7 @@ fn api_descriptor(
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn request_field_conflicts_are_checked_per_message_for_both_spellings() {
     let decode = |name: &str, json_name: &str| {
         let mut book = field("book_id", 1, 9, "", false);
@@ -397,6 +398,7 @@ fn descriptor_errors_and_body_defaults() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn descriptor_request_override_keeps_the_dispatcher_scope() {
     for (streaming, path) in [(false, "self::SharedInput"), (true, " self :: SharedInput")] {
         let options = DescriptorOptions::new().extern_path(".demo.api.Input", path);
@@ -411,6 +413,7 @@ fn descriptor_request_override_keeps_the_dispatcher_scope() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn descriptor_enum_overrides_resolve_from_the_dispatcher() {
     let descriptor = descriptor(&annotation(2, "/v/{state}", "", ""), false, false);
     for (options, expected) in [

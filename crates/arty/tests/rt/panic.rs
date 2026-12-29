@@ -32,7 +32,6 @@ mod rejected_borrowing;
 mod relocation;
 mod scoped;
 mod self_wake;
-#[cfg(not(miri))]
 mod shutdown_timer;
 mod stop_race;
 mod waker_lifetimes;

@@ -537,6 +537,7 @@ mod tests {
     use std::pin::Pin;
     use std::task::Context;
 
+    use future_assert::FutureTestExt as _;
     use thread_aware::Relocator;
 
     use super::*;
@@ -553,7 +554,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn merger_can_be_relocated_between_threads() {
         let mut merger = Merger::<String, String, PerThread>::new();
         let cell = Arc::new(PanicAwareCell::new());
@@ -600,14 +600,13 @@ mod tests {
         assert!(Arc::ptr_eq(&result, &other_cell));
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn cleanup_after_completion() {
+    #[test]
+    fn cleanup_after_completion() {
         let group: Merger<String, String> = Merger::new();
         assert!(group.is_empty());
 
         // Single call should clean up after completion
-        let result = group.execute("key1", || async { "Result".to_string() }).await;
+        let result = group.execute("key1", || async { "Result".to_string() }).unwrap_ready();
         assert_eq!(result, Ok("Result".to_string()));
         assert!(group.is_empty(), "Map should be empty after single call completes");
 
@@ -630,9 +629,9 @@ mod tests {
         assert_eq!(group.len(), 1);
 
         release.send(()).unwrap();
-        assert_eq!(leader.await, Ok("Result".to_string()));
+        assert_eq!(leader.unwrap_ready(), Ok("Result".to_string()));
         for follower in followers {
-            assert_eq!(follower.await, Ok("Result".to_string()));
+            assert_eq!(follower.unwrap_ready(), Ok("Result".to_string()));
         }
 
         assert!(group.is_empty(), "Map should be empty after all concurrent calls complete");
@@ -644,7 +643,7 @@ mod tests {
 
         assert_eq!(group.len(), 3);
 
-        let (r1, r2, r3) = tokio::join!(fut1, fut2, fut3);
+        let (r1, r2, r3) = (fut1.unwrap_ready(), fut2.unwrap_ready(), fut3.unwrap_ready());
         assert_eq!(r1, Ok("A".to_string()));
         assert_eq!(r2, Ok("B".to_string()));
         assert_eq!(r3, Ok("C".to_string()));
@@ -652,9 +651,8 @@ mod tests {
         assert!(group.is_empty(), "Map should be empty after all keys complete");
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn catch_unwind_works() {
+    #[test]
+    fn catch_unwind_works() {
         // Verify that catch_unwind actually catches panics in async code
         let result = AssertUnwindSafe(async {
             panic!("test panic");
@@ -662,14 +660,13 @@ mod tests {
             42i32
         })
         .catch_unwind()
-        .await;
+        .unwrap_ready();
 
         assert!(result.is_err(), "catch_unwind should catch the panic");
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn panic_aware_cell_catches_panic() {
+    #[test]
+    fn panic_aware_cell_catches_panic() {
         let cell = PanicAwareCell::<String>::new();
         let result = cell
             .get_or_init(async {
@@ -677,7 +674,7 @@ mod tests {
                 #[expect(unreachable_code, reason = "Required to satisfy return type after panic")]
                 "never".to_string()
             })
-            .await;
+            .unwrap_ready();
 
         let err = result.as_ref().unwrap_err();
         assert_eq!(err.message(), "test panic");

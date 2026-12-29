@@ -7,7 +7,10 @@ use fundle_macros_impl_testing::expand_fundle_newtype;
 use syn::{ItemStruct, parse_quote};
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn basic_expansion() {
     let item: ItemStruct = parse_quote! {
         #[newtype]
@@ -18,7 +21,10 @@ fn basic_expansion() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_where() {
     let item: ItemStruct = parse_quote! {
         #[newtype]
@@ -29,7 +35,10 @@ fn generics_where() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_inline_bound() {
     let item: ItemStruct = parse_quote! {
         #[newtype]

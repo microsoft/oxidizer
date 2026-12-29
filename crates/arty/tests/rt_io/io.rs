@@ -41,7 +41,16 @@ where
     type Output = R;
 
     fn join(self) -> Result<Self::Output, JoinError> {
-        testing::execute_or_terminate_process(|| futures::executor::block_on(self))
+        #[cfg(miri)]
+        {
+            // Miri reports deadlocks directly, so creating a separate watchdog
+            // thread adds another interpreted OS thread without more coverage.
+            futures::executor::block_on(self)
+        }
+        #[cfg(not(miri))]
+        {
+            testing::execute_or_terminate_process(|| futures::executor::block_on(self))
+        }
     }
 }
 static INVARIANT_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -631,12 +640,6 @@ fn worker_schedulers(runtime: &Runtime, workers: usize) -> Vec<Scheduler> {
         .collect();
     assert_eq!(schedulers.len(), workers);
     schedulers
-}
-
-fn flush_workers(workers: &[Scheduler]) {
-    for worker in workers {
-        worker.spawn(async |_| {}).join().unwrap();
-    }
 }
 
 fn wait_until(mut condition: impl FnMut() -> bool) {

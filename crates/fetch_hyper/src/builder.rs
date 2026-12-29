@@ -326,6 +326,8 @@ fn apply_http_version_preference(hyper_builder: &mut legacy::Builder, versions: 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use bytes::Bytes;
@@ -541,67 +543,65 @@ mod tests {
         (header[3], payload)
     }
 
-    #[tokio::test]
-    #[cfg_attr(
-        all(miri, windows),
-        ignore = "native Windows tests cover HTTP/2 handshakes; Tokio runtime initialization uses IOCP"
-    )]
-    async fn http2_keep_alive_uses_the_configured_intervals() {
-        use futures::StreamExt;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[test]
+    fn http2_keep_alive_uses_the_configured_intervals() {
+        crate::testing::run_async(async {
+            use futures::StreamExt;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        for policy in [
-            ConnectionKeepAlive::active_connections(Duration::from_secs(7), Duration::from_secs(3)),
-            ConnectionKeepAlive::active_and_idle_connections(Duration::from_secs(7), Duration::from_secs(3)),
-        ] {
-            let control = tick::ClockControl::new();
-            let (sleeps, mut observed) = futures::channel::mpsc::unbounded();
-            let (io, mut peer) = tokio::io::duplex(8192);
-            let connector = ScriptedH2Connector(std::sync::Arc::new(std::sync::Mutex::new(Some(io))));
-            let mut options = TransportOptions::default();
-            options.supported_http_versions = vec![Version::HTTP_2];
-            options.connection_keep_alive = policy;
-            options.http_2.adaptive_window = false;
-            let mut builder = configure_hyper_builder(Spawner::new_tokio(None), &control.to_clock(), &options);
-            builder.timer(ControlledH2Timer {
-                clock: control.to_clock(),
-                sleeps,
-            });
-            let client = builder.build::<_, http_body_util::Empty<Bytes>>(connector);
-            let request = tokio::spawn(async move { client.get("http://in-memory.invalid/".parse().unwrap()).await });
-            let mut preface = [0; 24];
-            peer.read_exact(&mut preface).await.unwrap();
-            assert_eq!(h2_frame(&mut peer).await.0, 4);
-            peer.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).await.unwrap();
-            assert_eq!(observed.next().await.unwrap(), Duration::from_secs(7));
-            control.advance(Duration::from_secs(7));
-            loop {
-                let (kind, payload) = h2_frame(&mut peer).await;
-                if kind == 6 {
-                    assert_eq!(payload.len(), 8);
-                    break;
+            for policy in [
+                ConnectionKeepAlive::active_connections(Duration::from_secs(7), Duration::from_secs(3)),
+                ConnectionKeepAlive::active_and_idle_connections(Duration::from_secs(7), Duration::from_secs(3)),
+            ] {
+                let control = tick::ClockControl::new();
+                let (sleeps, mut observed) = futures::channel::mpsc::unbounded();
+                let (io, mut peer) = tokio::io::duplex(8192);
+                let connector = ScriptedH2Connector(std::sync::Arc::new(std::sync::Mutex::new(Some(io))));
+                let mut options = TransportOptions::default();
+                options.supported_http_versions = vec![Version::HTTP_2];
+                options.connection_keep_alive = policy;
+                options.http_2.adaptive_window = false;
+                let mut builder = configure_hyper_builder(Spawner::new_tokio(None), &control.to_clock(), &options);
+                builder.timer(ControlledH2Timer {
+                    clock: control.to_clock(),
+                    sleeps,
+                });
+                let client = builder.build::<_, http_body_util::Empty<Bytes>>(connector);
+                let request = tokio::spawn(async move { client.get("http://in-memory.invalid/".parse().unwrap()).await });
+                let mut preface = [0; 24];
+                peer.read_exact(&mut preface).await.unwrap();
+                assert_eq!(h2_frame(&mut peer).await.0, 4);
+                peer.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).await.unwrap();
+                assert_eq!(observed.next().await.unwrap(), Duration::from_secs(7));
+                control.advance(Duration::from_secs(7));
+                loop {
+                    let (kind, payload) = h2_frame(&mut peer).await;
+                    if kind == 6 {
+                        assert_eq!(payload.len(), 8);
+                        break;
+                    }
+                }
+                let mut timeout = observed.next().await.unwrap();
+                if timeout == Duration::from_secs(7) {
+                    timeout = observed.next().await.unwrap();
+                }
+                assert_eq!(timeout, Duration::from_secs(3));
+                control.advance(Duration::from_secs(3));
+                let error = request.await.unwrap().unwrap_err();
+                assert_eq!(
+                    crate::recoverability::detect_recoverability(&error),
+                    seatbelt::RecoveryInfo::retry()
+                );
+                let mut source: &(dyn std::error::Error + 'static) = &error;
+                loop {
+                    if let Some(error) = source.downcast_ref::<hyper::Error>() {
+                        assert!(error.is_timeout(), "{error:?}");
+                        break;
+                    }
+                    source = source.source().unwrap();
                 }
             }
-            let mut timeout = observed.next().await.unwrap();
-            if timeout == Duration::from_secs(7) {
-                timeout = observed.next().await.unwrap();
-            }
-            assert_eq!(timeout, Duration::from_secs(3));
-            control.advance(Duration::from_secs(3));
-            let error = request.await.unwrap().unwrap_err();
-            assert_eq!(
-                crate::recoverability::detect_recoverability(&error),
-                seatbelt::RecoveryInfo::retry()
-            );
-            let mut source: &(dyn std::error::Error + 'static) = &error;
-            loop {
-                if let Some(error) = source.downcast_ref::<hyper::Error>() {
-                    assert!(error.is_timeout(), "{error:?}");
-                    break;
-                }
-                source = source.source().unwrap();
-            }
-        }
+        });
     }
 
     async fn h2_settings(options: Http2Options, keep_alive: ConnectionKeepAlive) -> Vec<(u16, u32)> {
@@ -638,36 +638,32 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
-    #[cfg_attr(
-        all(miri, windows),
-        ignore = "native Windows tests cover HTTP/2 handshakes; Tokio runtime initialization uses IOCP"
-    )]
-    async fn http2_window_settings_are_encoded_on_the_wire() {
-        for adaptive in [false, true] {
-            let mut options = Http2Options::default();
-            options.initial_stream_window_size = Some(123_456);
-            options.adaptive_window = adaptive;
-            let settings = h2_settings(options, ConnectionKeepAlive::Disabled).await;
-            assert!(settings.contains(&(4, if adaptive { 65_535 } else { 123_456 })), "{settings:?}");
-        }
+    #[test]
+    fn http2_window_settings_are_encoded_on_the_wire() {
+        crate::testing::run_async(async {
+            for adaptive in [false, true] {
+                let mut options = Http2Options::default();
+                options.initial_stream_window_size = Some(123_456);
+                options.adaptive_window = adaptive;
+                let settings = h2_settings(options, ConnectionKeepAlive::Disabled).await;
+                assert!(settings.contains(&(4, if adaptive { 65_535 } else { 123_456 })), "{settings:?}");
+            }
+        });
     }
 
-    #[tokio::test]
-    #[cfg_attr(
-        all(miri, windows),
-        ignore = "native Windows tests cover HTTP/2 handshakes; Tokio runtime initialization uses IOCP"
-    )]
-    async fn configured_timer_supports_keep_alive_handshake() {
-        let mut options = Http2Options::default();
-        options.initial_stream_window_size = Some(123_456);
-        options.adaptive_window = false;
-        let settings = h2_settings(
-            options,
-            ConnectionKeepAlive::active_connections(Duration::from_secs(7), Duration::from_secs(3)),
-        )
-        .await;
-        assert!(settings.contains(&(4, 123_456)), "{settings:?}");
+    #[test]
+    fn configured_timer_supports_keep_alive_handshake() {
+        crate::testing::run_async(async {
+            let mut options = Http2Options::default();
+            options.initial_stream_window_size = Some(123_456);
+            options.adaptive_window = false;
+            let settings = h2_settings(
+                options,
+                ConnectionKeepAlive::active_connections(Duration::from_secs(7), Duration::from_secs(3)),
+            )
+            .await;
+            assert!(settings.contains(&(4, 123_456)), "{settings:?}");
+        });
     }
 
     #[test]
@@ -693,7 +689,13 @@ mod tests {
     }
 
     fn tls() -> TlsBackend {
-        native_tls::TlsConnector::new().unwrap().into()
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth()
+            .into()
     }
 
     fn make_builder_with(options: TransportOptions) -> HyperTransportBuilder<FakeConnector, crate::testing::FakeStream> {
@@ -730,6 +732,12 @@ mod tests {
         assert_eq!(builder.options.supported_http_versions, [Version::HTTP_11, Version::HTTP_2]);
     }
 
+    #[test]
+    fn builder_debug_formats_without_panicking() {
+        let builder = make_builder();
+        _ = format!("{builder:?}");
+    }
+
     fn http_and_https_options() -> TransportOptions {
         let mut options = TransportOptions::default();
         options.request_filter = RequestFilter::HttpAndHttps;
@@ -737,10 +745,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn builder_defaults_and_setters() {
         let defaults = make_builder();
-        insta::assert_debug_snapshot!("defaults", defaults);
+        assert_eq!(defaults.options.request_filter, RequestFilter::Https);
+        assert_eq!(defaults.options.supported_http_versions, [Version::HTTP_11, Version::HTTP_2]);
+        assert_eq!(defaults.pool_index, PoolIndex::new(0));
 
         let mut options = TransportOptions::default();
         options.request_filter = RequestFilter::HttpAndHttps;
@@ -749,7 +758,16 @@ mod tests {
         options.connection_pool.connection_lifetime = ConnectionLifetime::fixed(Duration::from_mins(1));
         options.http_2 = fetch_options::Http2Options::default().initial_stream_window_size(1024 * 1024);
         let configured = make_builder_with(options).pool_index(PoolIndex::new(42));
-        insta::assert_debug_snapshot!("configured", configured);
+
+        assert_eq!(configured.options.request_filter, RequestFilter::HttpAndHttps);
+        assert_eq!(configured.options.supported_http_versions, [Version::HTTP_2]);
+        assert_eq!(configured.options.connect_timeout, Duration::from_secs(7));
+        assert_eq!(
+            configured.options.connection_pool.connection_lifetime.resolve(),
+            Some(Duration::from_mins(1))
+        );
+        assert_eq!(configured.options.http_2.initial_stream_window_size, Some(1024 * 1024));
+        assert_eq!(configured.pool_index, PoolIndex::new(42));
     }
 
     #[test]
@@ -772,7 +790,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn new_applies_transport_options_to_builder() {
         let mut options = TransportOptions::default();
         options.request_filter = RequestFilter::HttpAndHttps;
@@ -792,7 +809,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn new_applies_active_connections_keep_alive() {
         let mut options = TransportOptions::default();
         options.connection_keep_alive = ConnectionKeepAlive::active_connections(Duration::from_secs(5), Duration::from_secs(10));
@@ -805,7 +821,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn new_applies_unlimited_idle_timeout() {
         let mut options = TransportOptions::default();
         options.connection_pool = options.connection_pool.connection_idle_timeout(None);
@@ -817,46 +832,54 @@ mod tests {
         ));
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn built_transport_adds_client_attributes_to_connection_events() {
-        let (sink, processor) = test_emitter(TEST_ID);
-        let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let handler = HyperTransportBuilder::new(
-            FakeConnector::new_pending_response(response_bytes, clock.clone()),
-            Spawner::new_tokio(None),
-            clock,
-            HttpBodyBuilder::new_fake(),
-            http_and_https_options(),
-            sink,
-        )
-        .client_attributes("tokio", "hyper", "tokio", "books")
-        .build(tls());
-        handler.execute(crate::testing::create_test_request()).await.unwrap();
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native transport tests retain connection-event coverage"
+    )]
+    fn built_transport_adds_client_attributes_to_connection_events() {
+        crate::testing::run_async(async {
+            let (sink, processor) = test_emitter(TEST_ID);
+            let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
+            let handler = HyperTransportBuilder::new(
+                FakeConnector::new_pending_response(response_bytes, clock.clone()),
+                Spawner::new_tokio(None),
+                clock,
+                HttpBodyBuilder::new_fake(),
+                http_and_https_options(),
+                sink,
+            )
+            .client_attributes("tokio", "hyper", "tokio", "books")
+            .build(tls());
+            handler.execute(crate::testing::create_test_request()).await.unwrap();
 
-        let client_fields: Vec<_> = processor
-            .events()
-            .iter()
-            .map(|event| {
-                event
-                    .dimensions()
-                    .into_iter()
-                    .filter(|(key, _)| ["fetch.runtime", "fetch.transport", "fetch.io", "http.client.name"].contains(&key.as_str()))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let expected = vec![
-            ("fetch.io".to_owned(), Value::from("tokio")),
-            ("fetch.runtime".to_owned(), Value::from("tokio")),
-            ("fetch.transport".to_owned(), Value::from("hyper")),
-            ("http.client.name".to_owned(), Value::from("books")),
-        ];
-        assert_eq!(client_fields, [expected.clone(), expected]);
+            let client_fields: Vec<_> = processor
+                .events()
+                .iter()
+                .map(|event| {
+                    event
+                        .dimensions()
+                        .into_iter()
+                        .filter(|(key, _)| ["fetch.runtime", "fetch.transport", "fetch.io", "http.client.name"].contains(&key.as_str()))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let expected = vec![
+                ("fetch.io".to_owned(), Value::from("tokio")),
+                ("fetch.runtime".to_owned(), Value::from("tokio")),
+                ("fetch.transport".to_owned(), Value::from("hyper")),
+                ("http.client.name".to_owned(), Value::from("books")),
+            ];
+            assert_eq!(client_fields, [expected.clone(), expected]);
+        });
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native transport tests retain HTTP/2-only construction"
+    )]
     fn build_with_h2_only_sets_http2_only_flag() {
         // We can't easily inspect hyper's internal flag, but we can at least
         // exercise the build path with HTTP/2-only configuration to confirm
@@ -875,85 +898,98 @@ mod tests {
         .build(tls());
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn hyper_transport_clones_share_underlying_service() {
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        let handler = HyperTransportBuilder::new(
-            FakeConnector::new_success(response_bytes, clock.clone()),
-            Spawner::new_tokio(None),
-            clock,
-            HttpBodyBuilder::new_fake(),
-            http_and_https_options(),
-            Sink::noop(),
-        )
-        .build(tls());
-        let cloned = handler.clone();
-        let _ = format!("{cloned:?}");
-        let resp = cloned.execute(crate::testing::create_test_request()).await.unwrap();
-        assert_eq!(resp.status(), 200);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn hyper_transport_into_dynamic_service_executes_request() {
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        let handler = HyperTransportBuilder::new(
-            FakeConnector::new_success(response_bytes, clock.clone()),
-            Spawner::new_tokio(None),
-            clock,
-            HttpBodyBuilder::new_fake(),
-            http_and_https_options(),
-            Sink::noop(),
-        )
-        .build(tls());
-
-        let service: DynamicService<HttpRequest, Result<HttpResponse>> = handler.into();
-        let resp = service.execute(crate::testing::create_test_request()).await.unwrap();
-        assert_eq!(resp.status(), 200);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn build_uses_constructor_body_builder() {
-        // Pin the constructor-owned body builder path through transport construction.
-        let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let handler = HyperTransportBuilder::new(
-            FakeConnector::new_success(response_bytes, clock.clone()),
-            Spawner::new_tokio(None),
-            clock,
-            HttpBodyBuilder::new_fake(),
-            http_and_https_options(),
-            Sink::noop(),
-        )
-        .build(tls());
-        let resp = handler.execute(crate::testing::create_test_request()).await.unwrap();
-        assert_eq!(resp.status(), 200);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn spawner_executor_runs_future() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        let executor = SpawnerExecutor(Spawner::new_tokio(None));
-        let fired = Arc::new(AtomicBool::new(false));
-        let fired_clone = Arc::clone(&fired);
-        hyper::rt::Executor::execute(&executor, async move {
-            fired_clone.store(true, Ordering::SeqCst);
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native transport tests retain clone coverage"
+    )]
+    fn hyper_transport_clones_share_underlying_service() {
+        crate::testing::run_async(async {
+            let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
+            let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            let handler = HyperTransportBuilder::new(
+                FakeConnector::new_success(response_bytes, clock.clone()),
+                Spawner::new_tokio(None),
+                clock,
+                HttpBodyBuilder::new_fake(),
+                http_and_https_options(),
+                Sink::noop(),
+            )
+            .build(tls());
+            let cloned = handler.clone();
+            let _ = format!("{cloned:?}");
+            let resp = cloned.execute(crate::testing::create_test_request()).await.unwrap();
+            assert_eq!(resp.status(), 200);
         });
-        // Yield briefly so the spawned task can run.
-        for _ in 0..50 {
-            if fired.load(Ordering::SeqCst) {
-                break;
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native transport tests retain service-conversion coverage"
+    )]
+    fn hyper_transport_into_dynamic_service_executes_request() {
+        crate::testing::run_async(async {
+            let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
+            let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            let handler = HyperTransportBuilder::new(
+                FakeConnector::new_success(response_bytes, clock.clone()),
+                Spawner::new_tokio(None),
+                clock,
+                HttpBodyBuilder::new_fake(),
+                http_and_https_options(),
+                Sink::noop(),
+            )
+            .build(tls());
+
+            let service: DynamicService<HttpRequest, Result<HttpResponse>> = handler.into();
+            let resp = service.execute(crate::testing::create_test_request()).await.unwrap();
+            assert_eq!(resp.status(), 200);
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native transport tests retain body-builder coverage"
+    )]
+    fn build_uses_constructor_body_builder() {
+        crate::testing::run_async(async {
+            // Pin the constructor-owned body builder path through transport construction.
+            let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
+            let handler = HyperTransportBuilder::new(
+                FakeConnector::new_success(response_bytes, clock.clone()),
+                Spawner::new_tokio(None),
+                clock,
+                HttpBodyBuilder::new_fake(),
+                http_and_https_options(),
+                Sink::noop(),
+            )
+            .build(tls());
+            let resp = handler.execute(crate::testing::create_test_request()).await.unwrap();
+            assert_eq!(resp.status(), 200);
+        });
+    }
+
+    #[test]
+    fn spawner_executor_runs_future() {
+        crate::testing::run_async(async {
+            let executor = SpawnerExecutor(Spawner::new_tokio(None));
+            let fired = Arc::new(AtomicBool::new(false));
+            let fired_clone = Arc::clone(&fired);
+            hyper::rt::Executor::execute(&executor, async move {
+                fired_clone.store(true, Ordering::SeqCst);
+            });
+            // Yield briefly so the spawned task can run.
+            for _ in 0..50 {
+                if fired.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-        }
-        assert!(fired.load(Ordering::SeqCst));
+            assert!(fired.load(Ordering::SeqCst));
+        });
     }
 
     #[test]

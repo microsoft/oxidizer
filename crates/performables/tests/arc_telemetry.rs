@@ -3,8 +3,6 @@
 
 //! Conditional drop recording preserves logical Arc lifetimes.
 
-#![cfg(not(miri))]
-
 use std::sync::{Mutex, MutexGuard};
 
 use performables::arc::{Arc, PerThread};

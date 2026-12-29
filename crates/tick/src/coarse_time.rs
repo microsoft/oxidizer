@@ -14,9 +14,38 @@ pub(crate) struct Timestamp(
 );
 
 impl Timestamp {
-    #[cfg(all(test, any(target_os = "linux", windows), not(miri)))]
-    pub(crate) const fn for_test(value: Duration) -> Self {
-        Self(value)
+    #[cfg(test)]
+    pub(crate) fn for_test(value: Duration) -> Self {
+        #[cfg(all(any(target_os = "linux", windows), not(miri)))]
+        {
+            Self(value)
+        }
+
+        #[cfg(any(miri, not(any(target_os = "linux", windows))))]
+        {
+            let base = Instant::now();
+            Self(base.checked_add(value).expect("test timestamp offset must fit the Instant domain"))
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_pair(start: Duration, end: Duration) -> (Self, Self) {
+        #[cfg(all(any(target_os = "linux", windows), not(miri)))]
+        {
+            (Self(start), Self(end))
+        }
+
+        #[cfg(any(miri, not(any(target_os = "linux", windows))))]
+        {
+            // Sharing one clock reading makes the pair's difference depend
+            // only on the supplied offsets. Both offsets must remain
+            // representable when added to this reading.
+            let base = Instant::now();
+            (
+                Self(base.checked_add(start).expect("test start offset must fit the Instant domain")),
+                Self(base.checked_add(end).expect("test end offset must fit the Instant domain")),
+            )
+        }
     }
 
     pub(crate) fn elapsed_since(self, start: Self) -> Duration {
@@ -70,19 +99,16 @@ pub(crate) fn now() -> Timestamp {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
-#[cfg(all(test, any(target_os = "linux", windows), not(miri)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn elapsed_time_saturates_for_out_of_order_samples() {
-        assert_eq!(
-            Timestamp(Duration::from_nanos(15)).elapsed_since(Timestamp(Duration::from_nanos(10))),
-            Duration::from_nanos(5)
-        );
-        assert_eq!(
-            Timestamp(Duration::from_nanos(10)).elapsed_since(Timestamp(Duration::from_nanos(15))),
-            Duration::ZERO
-        );
+        let (earlier, later) = Timestamp::for_test_pair(Duration::from_nanos(10), Duration::from_nanos(15));
+        let (later_again, earlier_again) = Timestamp::for_test_pair(Duration::from_nanos(15), Duration::from_nanos(10));
+
+        assert_eq!(later.elapsed_since(earlier), Duration::from_nanos(5));
+        assert_eq!(earlier_again.elapsed_since(later_again), Duration::ZERO);
     }
 }

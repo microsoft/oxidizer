@@ -3,8 +3,6 @@
 
 //! Recording changes do not alter native mutex ownership or poisoning.
 
-#![cfg(not(miri))]
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex as StdMutex, MutexGuard};
 

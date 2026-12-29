@@ -17,7 +17,10 @@ use fetch_winhttp_impl::testing::{Http3Server, ResponsePlan, TestServer, client,
 use http::{HeaderMap, HeaderValue, Version};
 use tick::Clock;
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn unknown_length_upload_is_streamed_before_the_response() {
     let server = TestServer::http([ResponsePlan::ok("stream received")]);
@@ -47,7 +50,10 @@ fn unknown_length_upload_is_streamed_before_the_response() {
     assert!(snapshot.requests[0].trailers.is_none());
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn http1_is_negotiated_and_reported() {
     // A negotiated-protocol value of `0` makes `parse_protocol_used` query
@@ -69,7 +75,10 @@ fn http1_is_negotiated_and_reported() {
     assert_eq!(snapshot.requests[0].version, Version::HTTP_11);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn http2_is_negotiated_and_reported() {
     let server = TestServer::https([ResponsePlan::ok("http2")], &["localhost"]);
@@ -88,7 +97,10 @@ fn http2_is_negotiated_and_reported() {
     assert_eq!(snapshot.requests[0].version, Version::HTTP_2);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn http2_streams_unknown_length_uploads_and_preserves_response_trailers() {
     let server = TestServer::https(
@@ -121,7 +133,10 @@ fn http2_streams_unknown_length_uploads_and_preserves_response_trailers() {
     assert_eq!(snapshot.requests[0].version, Version::HTTP_2);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn http3_streams_an_unknown_length_request_and_reports_the_protocol() {
     let server = Http3Server::start([
@@ -152,7 +167,10 @@ fn http3_streams_an_unknown_length_request_and_reports_the_protocol() {
     assert_eq!(snapshot.requests[0].version, Version::HTTP_3);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and loopback server calls are unavailable in Miri; native Windows protocol tests cover negotiation and version-specific framing"
+)]
 #[test]
 fn required_http3_does_not_fall_back_when_quic_is_unavailable() {
     let tcp_only_server = TestServer::https([ResponsePlan::ok("must not fall back")], &["localhost"]);

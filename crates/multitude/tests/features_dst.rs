@@ -480,7 +480,43 @@ mod multitude_arena_collections {
             } else {
                 Arena::new_in(tracker.clone())
             };
+            // Distinct sentinel values make sampled-position mixups observable.
+            #[cfg(miri)]
+            let sentinels = (len > 3).then(|| [(0, 17_u64), (len / 2, 29), (len - 1, 31)]);
+            #[cfg(not(miri))]
             let source: Vec<u64> = (0..len).map(|index| u64::try_from(index + 17).unwrap()).collect();
+            #[cfg(miri)]
+            let source = {
+                // The large Miri case bulk-initializes `source`, then samples the
+                // first, middle, and last positions after arena drop to bound
+                // interpreted comparison work while exercising the full copy.
+                let mut source = std::vec![23_u64; len];
+                if let Some(sentinels) = sentinels {
+                    for (index, value) in sentinels {
+                        source[index] = value;
+                    }
+                } else {
+                    if len > 0 {
+                        source[0] = 17;
+                    }
+                    if len > 1 {
+                        source[len / 2] = 29;
+                        source[len - 1] = 31;
+                    }
+                }
+                source
+            };
+            let assert_values = |actual: &[u64]| {
+                assert_eq!(actual.len(), len);
+                #[cfg(miri)]
+                if let Some(sentinels) = sentinels {
+                    for (index, expected) in sentinels {
+                        assert_eq!(actual[index], expected);
+                    }
+                    return;
+                }
+                assert_eq!(actual, source);
+            };
             let layout = Layout::array::<u64>(len).unwrap();
             let initialize = |ptr: *mut [u64]| {
                 // SAFETY: each caller below supplies the exact slice layout and metadata.
@@ -500,9 +536,9 @@ mod multitude_arena_collections {
             let scalar = unsafe { arena.alloc_dst_box::<u64>(Layout::new::<u64>(), (), initialize_scalar) };
             drop(arena);
             assert_eq!(*scalar, 913);
-            assert_eq!(&*boxed, source);
-            assert_eq!(&*rc, source);
-            assert_eq!(&*arc, source);
+            assert_values(&boxed);
+            assert_values(&rc);
+            assert_values(&arc);
         }
         assert_eq!(tracker.live_chunks(), 0);
         assert_eq!(tracker.live_bytes(), 0);

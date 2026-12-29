@@ -63,6 +63,7 @@ tower-service = { workspace = true, optional = true }
 
 [dev-dependencies]
 alloc_tracker = { workspace = true }
+arty = { path = "../arty", features = ["macros"] }
 benchmarking = { path = "../benchmarking" }
 criterion = { workspace = true }
 data_privacy = { path = "../data_privacy" }
@@ -70,7 +71,6 @@ fastrand = { workspace = true }
 futures = { workspace = true, features = ["executor"] }
 futures-util = { workspace = true, features = ["alloc"] }
 http = { workspace = true }
-insta = { workspace = true, features = ["json"] }
 jiff = { workspace = true, default-features = true, features = ["std", "serde"] }
 layered = { path = "../layered", features = ["tower-service", "dynamic-service"] }
 observed_testing = { path = "../observed_testing" }
@@ -198,13 +198,15 @@ required-features = ["hedging"]
 name = "breaker"
 required-features = ["breaker"]
 
+# Each chaos suite exercises layered and Tower paths through a shared helper
+# bounded on both service traits, so the Tower dependency gates the whole suite.
 [[test]]
 name = "chaos_injection"
-required-features = ["chaos-injection"]
+required-features = ["chaos-injection", "tower-service"]
 
 [[test]]
 name = "chaos_latency"
-required-features = ["chaos-latency"]
+required-features = ["chaos-latency", "tower-service"]
 
 [[test]]
 name = "configuration"

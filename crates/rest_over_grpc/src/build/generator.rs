@@ -105,7 +105,7 @@ impl Generator {
     }
 
     /// The configured OpenAPI document metadata, if any.
-    #[cfg(all(test, not(miri), any(test, feature = "build-openapi")))]
+    #[cfg(test)]
     pub(crate) fn openapi_info(&self) -> Option<&OpenApiInfo> {
         self.openapi.as_ref()
     }
@@ -360,11 +360,15 @@ pub fn compile_fds(descriptor_set: impl AsRef<[u8]>, out_dir: impl AsRef<Path>) 
     write_files(files, out_dir.as_ref(), &mut |path, bytes| std::fs::write(path, bytes)).map_err(DescriptorError::io)
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation exceeds the Miri budget; native and cargo careful cover generation"
+    )]
     #[test]
     fn case_only_module_collisions_fail_before_any_write() {
         let mut books = ServiceDefinition::new("Books", None);
@@ -398,6 +402,10 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "build-openapi"))]
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation exceeds the Miri budget; native and cargo careful cover generation"
+    )]
     #[test]
     fn render_failure_returns_before_invoking_any_output_writer() {
         use prost_types::{DescriptorProto, FileDescriptorProto, FileDescriptorSet};
@@ -483,7 +491,6 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn new_and_default_builder_share_the_defaults() {
         for generator in [Generator::new(), Generator::builder().build()] {
@@ -494,7 +501,6 @@ mod tests {
         }
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn emit_tonic_bridge_toggles_the_tonic_option() {
         assert!(Generator::builder().emit_tonic_bridge(true).build().codegen_options().emit_tonic);
@@ -502,7 +508,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "build-openapi"))]
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn emit_openapi_spec_stores_the_optional_info() {
         let none = Generator::builder().emit_openapi_spec(None).build();
@@ -516,6 +521,10 @@ mod tests {
         assert_eq!(info.version(), "v3");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation exceeds the Miri budget; native and cargo careful cover generation"
+    )]
     #[test]
     fn write_propagates_failure_from_each_output() {
         let mut service = ServiceDefinition::new("Library", None);
@@ -560,6 +569,10 @@ mod tests {
         }
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation exceeds the Miri budget; native and cargo careful cover generation"
+    )]
     #[test]
     fn merged_openapi_uses_one_template_and_unique_ids_across_services_and_bindings() {
         use std::collections::BTreeSet;
@@ -637,6 +650,10 @@ mod tests {
         assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "full descriptor-to-code generation exceeds the Miri budget; native and cargo careful cover generation"
+    )]
     #[test]
     fn bridges_with_matching_snake_case_names_scope_their_converters() {
         let mut first = ServiceDefinition::new("FooBar", None);

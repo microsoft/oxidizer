@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+#[cfg(test)]
+use futures::executor::block_on;
 use layered::Service;
 use observed::emit;
 use tick::Clock;
@@ -320,7 +322,7 @@ where
 mod tests {
     use std::future::poll_fn;
 
-    use layered::{Execute, Layer};
+    use layered::{Execute, Layer, Service as _};
     use observed::Severity;
     use observed_testing::{TEST_ID, test_emitter};
     use tick::ClockControl;
@@ -330,53 +332,59 @@ mod tests {
     use crate::testing::{FailReadyService, expected_event};
     use crate::typestates::Set;
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn layer_ensure_defaults() {
         let context = ResilienceContext::<String, String>::new(Clock::new_frozen()).name("test_pipeline");
         let layer: RetryLayer<String, String, NotSet, NotSet> = Retry::layer("test_retry", &context);
         let layer = layer.recovery_with(|_, _| RecoveryInfo::never()).clone_input();
 
-        insta::assert_debug_snapshot!(layer);
+        let service = layer.layer(Execute::new(|value: String| async move { value }));
+        assert_eq!(service.shared.max_attempts, 4);
+        assert!(matches!(service.shared.backoff.0.backoff_type, Backoff::Exponential));
+        assert_eq!(service.shared.backoff.0.base_delay, Duration::from_millis(10));
+        assert!(service.shared.backoff.0.max_delay.is_none());
+        assert!(service.shared.backoff.0.use_jitter);
+        assert_eq!(block_on(service.execute("accepted".to_owned())), "accepted");
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn retries_exhausted_ensure_telemetry_reported() {
-        let (sink, processor) = test_emitter(TEST_ID);
-        let context = ResilienceContext::<String, String>::new(ClockControl::default().auto_advance_timers(true).to_clock())
-            .name("test_pipeline")
-            .sink(sink);
+    #[test]
+    fn retries_exhausted_ensure_telemetry_reported() {
+        block_on(async {
+            let (sink, processor) = test_emitter(TEST_ID);
+            let context = ResilienceContext::<String, String>::new(ClockControl::default().auto_advance_timers(true).to_clock())
+                .name("test_pipeline")
+                .sink(sink);
 
-        let service = create_ready_retry_layer_core(RecoveryInfo::retry(), &context)
-            .clone_input_with(move |input, _args| Some(input.clone()))
-            .max_retry_attempts(2)
-            .backoff(Backoff::Constant)
-            .base_delay(Duration::from_millis(250))
-            .use_jitter(false)
-            .recovery_with(move |_input, _args| RecoveryInfo::retry())
-            .layer(Execute::new(move |v: String| async move { v }));
+            let service = create_ready_retry_layer_core(RecoveryInfo::retry(), &context)
+                .clone_input_with(move |input, _args| Some(input.clone()))
+                .max_retry_attempts(2)
+                .backoff(Backoff::Constant)
+                .base_delay(Duration::from_millis(250))
+                .use_jitter(false)
+                .recovery_with(move |_input, _args| RecoveryInfo::retry())
+                .layer(Execute::new(move |v: String| async move { v }));
 
-        let _result = service.execute("test".to_string()).await;
+            let _result = service.execute("test".to_string()).await;
 
-        let event = |index: u32, is_last: bool, delay: f64| {
-            expected_event(
-                "seatbelt.retry",
-                Severity::Warn,
-                "attempt failed",
-                "test_pipeline",
-                "test_retry",
-                "retry",
-            )
-            .dimension("resilience.attempt.index", index)
-            .dimension("resilience.attempt.is_last", is_last)
-            .dimension("resilience.attempt.recovery.kind", "retry")
-            .dimension("resilience.retry.delay", delay)
-        };
-        assert_eq!(
-            processor.events(),
-            [event(0, false, 0.25), event(1, false, 0.25), event(2, true, 0.0)]
-        );
+            let event = |index: u32, is_last: bool, delay: f64| {
+                expected_event(
+                    "seatbelt.retry",
+                    Severity::Warn,
+                    "attempt failed",
+                    "test_pipeline",
+                    "test_retry",
+                    "retry",
+                )
+                .dimension("resilience.attempt.index", index)
+                .dimension("resilience.attempt.is_last", is_last)
+                .dimension("resilience.attempt.recovery.kind", "retry")
+                .dimension("resilience.retry.delay", delay)
+            };
+            assert_eq!(
+                processor.events(),
+                [event(0, false, 0.25), event(1, false, 0.25), event(2, true, 0.0)]
+            );
+        });
     }
 
     fn create_ready_retry_layer_core(
@@ -389,7 +397,6 @@ mod tests {
             .max_delay(Duration::from_secs(9999)) // protect against infinite backoff
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn retry_future_debug_contains_struct_name() {
         let future = RetryFuture::<String> {
@@ -400,18 +407,19 @@ mod tests {
         assert!(debug_output.contains("RetryFuture"));
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn poll_ready_propagates_inner_error() {
-        let context = ResilienceContext::<String, Result<String, String>>::new(Clock::new_frozen()).name("test");
-        let layer = Retry::layer("test_retry", &context)
-            .recovery_with(|_, _| RecoveryInfo::never())
-            .clone_input();
+    #[test]
+    fn poll_ready_propagates_inner_error() {
+        block_on(async {
+            let context = ResilienceContext::<String, Result<String, String>>::new(Clock::new_frozen()).name("test");
+            let layer = Retry::layer("test_retry", &context)
+                .recovery_with(|_, _| RecoveryInfo::never())
+                .clone_input();
 
-        let mut service = layer.layer(FailReadyService);
+            let mut service = layer.layer(FailReadyService);
 
-        poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
-            .await
-            .unwrap_err();
+            poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
+                .await
+                .unwrap_err();
+        });
     }
 }

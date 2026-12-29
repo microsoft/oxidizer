@@ -3,8 +3,6 @@
 
 //! Notification events use the outer object identity and live recording policy.
 
-#![cfg(not(miri))]
-
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};

@@ -63,47 +63,50 @@ mod tests {
     use crate::error_labels::collect_error_labels;
     use crate::handlers::Dispatch;
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn buffers_response_body() {
-        let inner = Dispatch::new_fake(FakeHandler::from(StatusCode::OK));
-        let handler = Buffering { inner };
+    #[test]
+    fn buffers_response_body() {
+        futures::executor::block_on(async {
+            let inner = Dispatch::new_fake(FakeHandler::from(StatusCode::OK));
+            let handler = Buffering { inner };
 
-        let request = HttpRequestBuilder::new_fake().uri("https://example.com/path").build().unwrap();
+            let request = HttpRequestBuilder::new_fake().uri("https://example.com/path").build().unwrap();
 
-        let response = handler.execute(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+            let response = handler.execute(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
 
-        // A buffered body is cloneable.
-        assert!(response.body().try_clone().is_some());
+            // A buffered body is cloneable.
+            assert!(response.body().try_clone().is_some());
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn propagates_inner_handler_error() {
-        let inner = Dispatch::new_fake(FakeHandler::never_completes());
-        let handler = Buffering { inner };
+    #[test]
+    fn propagates_inner_handler_error() {
+        futures::executor::block_on(async {
+            let inner = Dispatch::new_fake(FakeHandler::from_fn(|_| panic!("invalid request must not reach the transport")));
+            let handler = Buffering { inner };
 
-        // Request without scheme/authority triggers a validation error in Dispatch.
-        let request = http::Request::get(Uri::from_static("/no-authority"))
-            .body(HttpBodyBuilder::new_fake().empty())
-            .unwrap();
+            // Request without scheme/authority triggers a validation error in Dispatch.
+            let request = http::Request::get(Uri::from_static("/no-authority"))
+                .body(HttpBodyBuilder::new_fake().empty())
+                .unwrap();
 
-        let result: Result<HttpResponse> = handler.execute(request).await;
-        let error = result.unwrap_err();
-        assert_eq!(collect_error_labels(&error), "uri_origin_missing");
+            let result: Result<HttpResponse> = handler.execute(request).await;
+            let error = result.unwrap_err();
+            assert_eq!(collect_error_labels(&error), "uri_origin_missing");
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn layer_constructs_handler() {
-        let layer = Buffering::layer();
-        let inner = Dispatch::new_fake(FakeHandler::from(StatusCode::NO_CONTENT));
-        let handler = layer.layer(inner);
+    #[test]
+    fn layer_constructs_handler() {
+        futures::executor::block_on(async {
+            let layer = Buffering::layer();
+            let inner = Dispatch::new_fake(FakeHandler::from(StatusCode::NO_CONTENT));
+            let handler = layer.layer(inner);
 
-        let request = HttpRequestBuilder::new_fake().uri("https://example.com/test").build().unwrap();
+            let request = HttpRequestBuilder::new_fake().uri("https://example.com/test").build().unwrap();
 
-        let response = handler.execute(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            let response = handler.execute(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        });
     }
 }

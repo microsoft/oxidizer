@@ -770,7 +770,6 @@ fn condvar_direct_waits_support_blocking_and_async_notification() {
     assert!(wait.as_mut().poll(&mut context).is_ready());
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn condvar_wait_while_sync_rechecks_the_predicate() {
     let pair = Arc::new((Mutex::new(false), Condvar::new()));

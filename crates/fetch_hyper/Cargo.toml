@@ -86,7 +86,6 @@ futures = { workspace = true, features = ["std", "executor"] }
 http_extensions = { path = "../http_extensions", features = ["test-util"] }
 hyper-rustls = { workspace = true, features = ["http1", "http2"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "http2", "tokio"] }
-insta = { workspace = true }
 native-tls = { workspace = true, features = ["alpn"] }
 observed_testing = { path = "../observed_testing" }
 ohno = { workspace = true, features = ["test-util"] }

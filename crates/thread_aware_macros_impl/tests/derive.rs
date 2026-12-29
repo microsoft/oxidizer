@@ -15,7 +15,10 @@ fn expand(input: proc_macro2::TokenStream) -> String {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn struct_basic() {
     let input = quote! {
         #[derive(ThreadAware)]
@@ -25,7 +28,10 @@ fn struct_basic() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn struct_attr_skip() {
     let input = quote! {
         #[derive(ThreadAware)]
@@ -38,7 +44,10 @@ fn struct_attr_skip() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn tuple_struct_and_enum() {
     let input = quote! {
         #[derive(ThreadAware)]
@@ -52,7 +61,10 @@ fn tuple_struct_and_enum() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_add_bounds() {
     // Both parameters gain a ThreadAware bound: the traversal reaches U through the marker's
     // type argument exactly as it reaches T directly.
@@ -64,7 +76,10 @@ fn generics_add_bounds() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_prebound_bare_no_dup() {
     // Ensures no duplicate ThreadAware bound when already present.
     let input = quote! {
@@ -75,7 +90,10 @@ fn generics_prebound_bare_no_dup() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_prebound_fq_no_dup() {
     // Ensures no duplicate bound when already present with fully-qualified path.
     let input = quote! {
@@ -86,7 +104,10 @@ fn generics_prebound_fq_no_dup() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_ref_usage_adds_bound() {
     let input = quote! {
         #[derive(ThreadAware)]
@@ -96,7 +117,10 @@ fn generics_ref_usage_adds_bound() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_tuple_usage_adds_bound() {
     let input = quote! {
         #[derive(ThreadAware)]
@@ -106,7 +130,10 @@ fn generics_tuple_usage_adds_bound() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_array_usage_adds_bound() {
     let input = quote! {
         #[derive(ThreadAware)]
@@ -116,7 +143,10 @@ fn generics_array_usage_adds_bound() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn error_unknown_attr() {
     let input = quote! {
         #[derive(ThreadAware)]
@@ -126,7 +156,10 @@ fn error_unknown_attr() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn phantom_data_named_fields() {
     // PhantomData in named fields is relocated through its own no-op impl, and the parameter
     // inside it takes the ordinary bound.
@@ -141,7 +174,10 @@ fn phantom_data_named_fields() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn phantom_data_unnamed_fields() {
     // PhantomData in tuple fields is relocated through its own no-op impl, and the parameter
     // inside it takes the ordinary bound.
@@ -153,7 +189,10 @@ fn phantom_data_unnamed_fields() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn union_not_supported() {
     let input = quote! {
         #[derive(ThreadAware)]
@@ -163,7 +202,10 @@ fn union_not_supported() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_group_usage_adds_bound() {
     // Covers Type::Group case by synthetically wrapping a type in a group node.
     use syn::{TypeGroup, parse_quote, token};
@@ -201,7 +243,10 @@ fn generics_group_usage_adds_bound() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn enum_unnamed_phantom_data() {
     // PhantomData in enum unnamed fields is relocated like any other field.
     let input = quote! {
@@ -215,7 +260,10 @@ fn enum_unnamed_phantom_data() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn enum_named_phantom_data() {
     // PhantomData in enum named fields is relocated like any other field, so the binding is
     // used and no `field: _` pattern is needed.
@@ -236,7 +284,10 @@ fn enum_named_phantom_data() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn struct_unit() {
     // Unit structs should simply return self.
     let input = quote! {
@@ -247,7 +298,10 @@ fn struct_unit() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_paren_adds_bound() {
     // Covers Type::Paren case: parenthesized types like `(T)` should add ThreadAware bound.
     let input = quote! {
@@ -260,7 +314,10 @@ fn generics_paren_adds_bound() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn phantom_only_generic_gets_thread_aware_bound() {
     // A parameter named only inside `PhantomData` takes the ordinary bound, like one reached
     // anywhere else. Without it the impl cannot satisfy the `ThreadAware: Send` supertrait.
@@ -272,7 +329,10 @@ fn phantom_only_generic_gets_thread_aware_bound() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn raw_pointer_variance_marker_binds_nothing() {
     // The recommended form for a raw-pointer variance marker. A function-pointer payload is
     // `Send` for every `T`, and the traversal does not enter it, so no bound is emitted and
@@ -285,7 +345,10 @@ fn raw_pointer_variance_marker_binds_nothing() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn skipped_generic_field_gets_self_send_predicate() {
     // A skipped field is never relocated, so it needs no `ThreadAware` bound - only the
     // `Self: Send` predicate that keeps the supertrait satisfied.
@@ -300,7 +363,10 @@ fn skipped_generic_field_gets_self_send_predicate() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn relocated_and_phantom_param_shares_one_bound() {
     // A parameter reached both directly and through a marker's type argument takes a single
     // `ThreadAware` bound - the two traversal paths converge on the same parameter.
@@ -312,7 +378,10 @@ fn relocated_and_phantom_param_shares_one_bound() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn unrelated_trait_named_thread_aware_does_not_suppress_the_bound() {
     // Comparing only the final path segment would treat `local::ThreadAware` as the real trait
     // and drop the bound the generated body needs.
@@ -324,7 +393,10 @@ fn unrelated_trait_named_thread_aware_does_not_suppress_the_bound() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn prebound_bare_thread_aware_assumed_real() {
     // The real trait, written by the user, must still suppress the generated duplicate -
     // otherwise clippy reports the redundancy against the user's own source line.
@@ -336,7 +408,10 @@ fn prebound_bare_thread_aware_assumed_real() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn no_skipped_field_means_no_self_send_predicate() {
     // Every field is relocated, so `Self: Send` follows from the per-parameter bounds.
     let input = quote! {
@@ -347,7 +422,10 @@ fn no_skipped_field_means_no_self_send_predicate() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn user_where_clause_is_preserved() {
     // Generated bounds land inline on the impl generics, so the author's own `where` clause
     // has to survive untouched beside them.
@@ -365,7 +443,10 @@ fn user_where_clause_is_preserved() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_lifetime_and_const_params_untouched() {
     // Only type parameters can carry bounds; lifetimes and const generics are skipped.
     // The field shape is one the crate can actually relocate, so the pinned expansion is one

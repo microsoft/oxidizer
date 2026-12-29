@@ -11,7 +11,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use routerama_build::Generator;
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 use super::http_rule::HttpRule;
 use super::route::Route;
 
@@ -33,7 +33,7 @@ fn route_to_routerama(route: &Route) -> routerama_build::Route {
 
 /// Generates a standalone router for unit tests that exercise bare route emission.
 #[must_use]
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 fn generate_router(rules: impl IntoIterator<Item = HttpRule>) -> TokenStream {
     let routes: Vec<Route> = rules.into_iter().flat_map(HttpRule::lower).collect();
     generate_router_with_visibility(&routes, true)
@@ -51,7 +51,7 @@ pub(crate) fn generate_router_with_visibility(routes: &[Route], public: bool) ->
     generator.generate()
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 mod tests {
     use http_path_template::{Grammar, PathTemplate};
     use routerama::HttpMethod;
@@ -70,6 +70,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "router token rendering and syntax formatting exceed the Miri budget; native and cargo careful cover generated code"
+    )]
     fn generated_code_is_valid_rust_and_uses_the_rest_runtime() {
         let code = generate_router(rules(&[
             ("GetShelf", HttpMethod::GET, "/v1/shelves/{shelf}"),
@@ -85,6 +89,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "router token rendering and syntax formatting exceed the Miri budget; native and cargo careful cover generated code"
+    )]
     fn embedded_router_can_be_emitted_private() {
         let routes: Vec<Route> = rules(&[("GetShelf", HttpMethod::GET, "/v1/shelves/{shelf}")])
             .into_iter()
@@ -96,6 +104,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "router token rendering and syntax formatting exceed the Miri budget; native and cargo careful cover generated code"
+    )]
     fn empty_router_is_valid() {
         let file: syn::File = syn::parse2(generate_router(std::iter::empty())).expect("valid");
         let pretty = prettyplease::unparse(&file);
@@ -103,6 +115,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "router token rendering and syntax formatting exceed the Miri budget; native and cargo careful cover generated code"
+    )]
     fn custom_verb_router_is_valid() {
         let code = generate_router(rules(&[
             ("Get", HttpMethod::GET, "/v1/shelves/{shelf}"),
@@ -115,6 +131,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "router token rendering and syntax formatting exceed the Miri budget; native and cargo careful cover generated code"
+    )]
     fn conflicting_routes_emit_a_compile_error() {
         let code = generate_router(rules(&[
             ("GetBook", HttpMethod::GET, "/v1/books/{book}"),
@@ -127,6 +147,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "router token rendering and syntax formatting exceed the Miri budget; native and cargo careful cover generated code"
+    )]
     fn generate_router_is_standalone_and_covers_additional_bindings() {
         let rule = rules(&[("GetShelf", HttpMethod::GET, "/v1/shelves/{shelf}")])
             .pop()
@@ -141,6 +165,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "router token rendering and syntax formatting exceed the Miri budget; native and cargo careful cover generated code"
+    )]
     fn distinct_method_or_verb_or_shape_do_not_conflict() {
         let code = generate_router(rules(&[
             ("GetBook", HttpMethod::GET, "/v1/books/{book}"),

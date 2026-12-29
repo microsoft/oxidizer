@@ -56,45 +56,47 @@ mod inner_rejection {
         fn on_operation_complete(&self, _event: &CacheOperationEvent<'_>) {}
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn wrapper_propagates_inner_rejection() {
-        let clock = Clock::new_frozen();
-        let inner = RejectingTier {
-            storage: MockCache::new(),
-            control: None,
-        };
-        let wrapper = Cache::builder(clock).storage(inner).name("test").build();
+    #[test]
+    fn wrapper_propagates_inner_rejection() {
+        futures::executor::block_on(async {
+            let clock = Clock::new_frozen();
+            let inner = RejectingTier {
+                storage: MockCache::new(),
+                control: None,
+            };
+            let wrapper = Cache::builder(clock).storage(inner).name("test").build();
 
-        let outcome = wrapper.insert("key".to_string(), CacheEntry::new(1)).await.unwrap();
+            let outcome = wrapper.insert("key".to_string(), CacheEntry::new(1)).await.unwrap();
 
-        assert_eq!(outcome, InsertOutcome::Rejected);
+            assert_eq!(outcome, InsertOutcome::Rejected);
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn wrapper_records_inner_rejection_duration() {
-        let control = ClockControl::new();
-        let clock = control.to_clock();
-        let duration = Duration::from_millis(7);
-        let durations = Arc::new(Mutex::new(Vec::new()));
-        let inner = RejectingTier {
-            storage: MockCache::new(),
-            control: Some(control),
-        };
-        let cache = cachet::Cache::builder::<String, i32>(clock)
-            .storage(inner)
-            .event_handler(RejectionDurationHandler {
-                durations: Arc::clone(&durations),
-            })
-            .build();
+    #[test]
+    fn wrapper_records_inner_rejection_duration() {
+        futures::executor::block_on(async {
+            let control = ClockControl::new();
+            let clock = control.to_clock();
+            let duration = Duration::from_millis(7);
+            let durations = Arc::new(Mutex::new(Vec::new()));
+            let inner = RejectingTier {
+                storage: MockCache::new(),
+                control: Some(control),
+            };
+            let cache = cachet::Cache::builder::<String, i32>(clock)
+                .storage(inner)
+                .event_handler(RejectionDurationHandler {
+                    durations: Arc::clone(&durations),
+                })
+                .build();
 
-        let outcome = cache.insert("key".to_string(), CacheEntry::new(1)).await.unwrap();
+            let outcome = cache.insert("key".to_string(), CacheEntry::new(1)).await.unwrap();
 
-        assert_eq!(outcome, InsertOutcome::Rejected);
-        assert_eq!(*durations.lock().unwrap(), vec![duration]);
-        assert!(cache.get("key").await.unwrap().is_none());
-        cache.invalidate("key").await.unwrap();
-        cache.clear().await.unwrap();
+            assert_eq!(outcome, InsertOutcome::Rejected);
+            assert_eq!(*durations.lock().unwrap(), vec![duration]);
+            assert!(cache.get("key").await.unwrap().is_none());
+            cache.invalidate("key").await.unwrap();
+            cache.clear().await.unwrap();
+        });
     }
 }

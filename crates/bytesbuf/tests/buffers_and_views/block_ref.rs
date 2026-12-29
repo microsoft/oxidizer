@@ -5,7 +5,9 @@
 
 //! Tests behavior through the public API.
 
+use std::hint::black_box;
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 use std::sync::atomic::{self, AtomicUsize};
 
 use bytesbuf::mem::{BlockMeta, BlockRef, BlockRefDynamic, BlockRefDynamicWithMeta, BlockRefVTable};
@@ -56,9 +58,35 @@ unsafe impl BlockRefDynamicWithMeta for TestBlock {
     }
 }
 
+/// Gives runtime-constructed vtables a stateless type that is safe in static cells.
+struct RuntimeTestBlock;
+
+// SAFETY: The trait methods delegate to the thread-safe `TestBlock` implementation.
+unsafe impl BlockRefDynamic for RuntimeTestBlock {
+    type State = TestBlock;
+
+    fn clone(state_ptr: NonNull<Self::State>) -> NonNull<Self::State> {
+        <TestBlock as BlockRefDynamic>::clone(state_ptr)
+    }
+
+    fn drop(state_ptr: NonNull<Self::State>) {
+        <TestBlock as BlockRefDynamic>::drop(state_ptr);
+    }
+}
+
+// SAFETY: The metadata operation delegates to the thread-safe `TestBlock` implementation.
+unsafe impl BlockRefDynamicWithMeta for RuntimeTestBlock {
+    fn meta(state_ptr: NonNull<Self::State>) -> NonNull<dyn BlockMeta> {
+        <TestBlock as BlockRefDynamicWithMeta>::meta(state_ptr)
+    }
+}
+
 const TEST_BLOCK_REF_FNS: BlockRefVTable<TestBlock> = BlockRefVTable::from_trait_with_meta();
 
 const TEST_BLOCK_REF_FNS_WITHOUT_META: BlockRefVTable<TestBlock> = BlockRefVTable::from_trait();
+
+static RUNTIME_TEST_BLOCK_REF_FNS: OnceLock<BlockRefVTable<RuntimeTestBlock>> = OnceLock::new();
+static RUNTIME_TEST_BLOCK_REF_FNS_WITHOUT_META: OnceLock<BlockRefVTable<RuntimeTestBlock>> = OnceLock::new();
 
 #[test]
 fn smoke_test() {
@@ -134,11 +162,65 @@ fn without_meta_returns_none_meta() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+fn vtable_runtime_construction_with_meta() {
+    // Indirect calls keep the const constructors on the runtime coverage path.
+    let constructor = black_box(BlockRefVTable::<RuntimeTestBlock>::from_trait_with_meta as fn() -> BlockRefVTable<RuntimeTestBlock>);
+    let vtable = RUNTIME_TEST_BLOCK_REF_FNS.get_or_init(constructor);
+
+    let meta_ptr = NonNull::new(Box::into_raw(Box::new(TestBlockMeta {
+        label: "runtime metadata".to_string(),
+    })))
+    .unwrap();
+    let with_meta_block_ptr = NonNull::new(Box::into_raw(Box::new(TestBlock {
+        ref_count: AtomicUsize::new(1),
+        meta: Some(meta_ptr),
+    })))
+    .unwrap();
+
+    // SAFETY: The block remains allocated until the `BlockRef` releases its ownership.
+    let with_meta_block_ref = unsafe { BlockRef::new(with_meta_block_ptr, vtable) };
+    let meta = with_meta_block_ref.meta().unwrap();
+    assert_eq!(meta.downcast_ref::<TestBlockMeta>().unwrap().label, "runtime metadata");
+
+    drop(with_meta_block_ref);
+
+    // SAFETY: The block is no longer accessed by a `BlockRef`.
+    let ref_count = unsafe { with_meta_block_ptr.as_ref() }.ref_count.load(atomic::Ordering::Relaxed);
+    assert_eq!(ref_count, 0);
+    // SAFETY: The block was allocated by `Box` and its ownership has been released.
+    drop(unsafe { Box::from_raw(with_meta_block_ptr.as_ptr()) });
+    // SAFETY: The metadata was allocated by `Box` and is no longer referenced by the block.
+    drop(unsafe { Box::from_raw(meta_ptr.as_ptr()) });
+}
+
+#[test]
+fn vtable_runtime_construction_without_meta() {
+    // Indirect calls keep the const constructors on the runtime coverage path.
+    let constructor = black_box(BlockRefVTable::<RuntimeTestBlock>::from_trait as fn() -> BlockRefVTable<RuntimeTestBlock>);
+    let vtable = RUNTIME_TEST_BLOCK_REF_FNS_WITHOUT_META.get_or_init(constructor);
+
+    let without_meta_block_ptr = NonNull::new(Box::into_raw(Box::new(TestBlock {
+        ref_count: AtomicUsize::new(1),
+        meta: None,
+    })))
+    .unwrap();
+
+    // SAFETY: The block remains allocated until the `BlockRef` releases its ownership.
+    let without_meta_block_ref = unsafe { BlockRef::new(without_meta_block_ptr, vtable) };
+    assert!(without_meta_block_ref.meta().is_none());
+
+    drop(without_meta_block_ref);
+
+    // SAFETY: The block is no longer accessed by a `BlockRef`.
+    let ref_count = unsafe { without_meta_block_ptr.as_ref() }.ref_count.load(atomic::Ordering::Relaxed);
+    assert_eq!(ref_count, 0);
+    // SAFETY: The block was allocated by `Box` and its ownership has been released.
+    drop(unsafe { Box::from_raw(without_meta_block_ptr.as_ptr()) });
+}
+
+#[test]
 fn from_trait_with_meta_vtable_handles_clone_correctly() {
-    // Create vtable at runtime to ensure we measure test coverage.
-    // We leak the Box to get a 'static reference, which is okay as long as Miri is not looking.
-    let vtable: &'static BlockRefVTable<TestBlock> = Box::leak(Box::new(BlockRefVTable::from_trait_with_meta()));
+    const VTABLE: BlockRefVTable<TestBlock> = BlockRefVTable::from_trait_with_meta();
 
     let block_ptr = NonNull::new(Box::into_raw(Box::new(TestBlock {
         ref_count: AtomicUsize::new(1),
@@ -148,7 +230,7 @@ fn from_trait_with_meta_vtable_handles_clone_correctly() {
 
     // SAFETY: block_ptr must remain valid for reads and writes until drop()
     // is called via the dynamic fns. It is - we clean it up at the end.
-    let block_ref = unsafe { BlockRef::new(block_ptr, vtable) };
+    let block_ref = unsafe { BlockRef::new(block_ptr, &VTABLE) };
 
     // Clone the block ref
     let block_ref_clone = block_ref.clone();
@@ -172,11 +254,8 @@ fn from_trait_with_meta_vtable_handles_clone_correctly() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 fn from_trait_vtable_handles_clone_correctly() {
-    // Create vtable at runtime to ensure we measure test coverage.
-    // We leak the Box to get a 'static reference, which is okay as long as Miri is not looking.
-    let vtable: &'static BlockRefVTable<TestBlock> = Box::leak(Box::new(BlockRefVTable::from_trait()));
+    const VTABLE: BlockRefVTable<TestBlock> = BlockRefVTable::from_trait();
 
     let block_ptr = NonNull::new(Box::into_raw(Box::new(TestBlock {
         ref_count: AtomicUsize::new(1),
@@ -186,7 +265,7 @@ fn from_trait_vtable_handles_clone_correctly() {
 
     // SAFETY: block_ptr must remain valid for reads and writes until drop()
     // is called via the dynamic fns. It is - we clean it up at the end.
-    let block_ref = unsafe { BlockRef::new(block_ptr, vtable) };
+    let block_ref = unsafe { BlockRef::new(block_ptr, &VTABLE) };
 
     // Clone the block ref
     let block_ref_clone = block_ref.clone();
