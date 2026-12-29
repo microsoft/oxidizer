@@ -40,6 +40,8 @@ mod cancellation_tests {
         let (relocating_tx, relocating_rx) = relocating_events.rent();
         let relocating = JoinHandle::<()>::relocating(relocating_rx);
 
+        // Only a raw channel closes without a result. A `Sender` always sends a result, which
+        // reports shutdown after the runtime stopped, so the handle keeps no shutdown state.
         drop((tx, relocating_tx));
 
         for error in [handle.join().unwrap_err(), relocating.join().unwrap_err()] {

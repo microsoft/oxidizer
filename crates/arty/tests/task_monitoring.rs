@@ -572,6 +572,16 @@ fn blocking_runs(capture: &RuntimeCapture) -> (HashSet<seismograph::recorder::th
     (workers, (completed, panicked))
 }
 
+/// Asserts that the threads that ran blocking functions record no worker events.
+fn assert_no_worker_events(capture: &RuntimeCapture, threads: &HashSet<seismograph::recorder::thread::ThreadId>) {
+    assert!(!capture.events.iter().any(|event| {
+        matches!(
+            event.kind,
+            EventKind::WorkerStarted | EventKind::WorkerParked | EventKind::WorkerUnparked
+        ) && threads.contains(&event.thread_id)
+    }));
+}
+
 #[test]
 #[cfg_attr(
     miri,
@@ -609,6 +619,7 @@ fn an_application_pool_records_nested_and_panicking_blocking_functions() {
     let (workers, outcomes) = blocking_runs(&capture);
     assert_eq!(outcomes, (2, 1));
     assert_eq!(workers.len(), 1, "all functions run on the same submitting thread");
+    assert_no_worker_events(&capture, &workers);
 
     runtime.stop().unwrap();
 }

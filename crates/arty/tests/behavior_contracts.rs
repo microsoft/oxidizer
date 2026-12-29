@@ -117,7 +117,8 @@ fn assert_blocking_pool_limit(max_threads: usize) {
     };
 
     // Occupy the first thread, then keep functions queued for longer than the 100 ms growth
-    // interval of the pool. The extra 20 ms covers the resolution of its coarse clock.
+    // interval of the pool. The extra 20 ms covers the resolution of its coarse clock. The pool
+    // times growth with the system clock, which a test cannot control, so this waits in real time.
     let mut tasks = vec![spawn()];
     assert_eq!(started.recv_timeout(TEST_TIMEOUT).unwrap(), "arty-blocking-0");
     tasks.extend([spawn(), spawn()]);
@@ -142,6 +143,40 @@ fn blocking_pool_grows_when_overloaded_below_its_limit() {
 #[test]
 fn blocking_pool_growth_respects_its_configured_limit() {
     assert_blocking_pool_limit(1);
+}
+
+#[test]
+fn concurrent_blocking_submissions_all_run_within_the_thread_limit() {
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(2))
+        .build()
+        .unwrap();
+    let scheduler = runtime.scheduler();
+    let start = std::sync::Barrier::new(4);
+    let names: HashSet<String> = thread::scope(|scope| {
+        let submitters: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    #[expect(
+                        clippy::needless_collect,
+                        reason = "submitting every task before joining any keeps the submissions concurrent"
+                    )]
+                    let tasks: Vec<_> = (0..64)
+                        .map(|_| scheduler.spawn_blocking(|| thread::current().name().unwrap().to_owned()))
+                        .collect();
+                    tasks.into_iter().map(|task| task.join().unwrap()).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        submitters.into_iter().flat_map(|submitter| submitter.join().unwrap()).collect()
+    });
+    runtime.stop().unwrap();
+
+    assert!(
+        names.is_subset(&HashSet::from(["arty-blocking-0".to_owned(), "arty-blocking-1".to_owned()])),
+        "{names:?}"
+    );
 }
 
 #[test]

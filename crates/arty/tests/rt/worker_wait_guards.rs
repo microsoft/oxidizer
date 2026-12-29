@@ -29,6 +29,8 @@ struct BlockingThreadExit {
 
 impl Drop for BlockingThreadExit {
     fn drop(&mut self) {
+        // The pause delays the end of the thread. A stop that does not wait for its blocking threads
+        // then returns before this destructor reports, which the test detects.
         if !cfg!(miri) {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
