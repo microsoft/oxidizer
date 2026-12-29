@@ -68,9 +68,8 @@ impl BlockingPool {
                 threads: AssertUnwindSafe(Mutex::default()),
             },
         };
-        // #[gamma::skip(stmt.delete_call, literal.int_decrement, tag = "timeout", reason = "Without the first blocking thread, no blocking task runs, so tests waiting on blocking tasks hang.")]
-        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "A new pool has no thread, so grow starts exactly one thread for any limit above zero.")]
-        pool.scaling.grow(1);
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the first blocking thread, no blocking task runs, so tests waiting on blocking tasks hang.")]
+        pool.scaling.grow();
         pool
     }
 
@@ -80,7 +79,7 @@ impl BlockingPool {
         // After admission, this thread reads queue state that it has just written.
         let scaling = &self.scaling;
         if scaling.spawned.load(Ordering::Relaxed) < scaling.max_threads && scaling.backlog_lasted() {
-            scaling.grow(scaling.max_threads);
+            scaling.grow();
         }
     }
 }
@@ -154,13 +153,13 @@ impl Scaling {
                 .is_ok()
     }
 
-    /// Starts one blocking thread unless the pool already has `limit` threads.
+    /// Starts one blocking thread unless the pool already has `max_threads` threads.
     #[cold]
-    // #[gamma::skip(fn_value.unit, parameter.default_shadow, tag = "timeout", reason = "Without spawning a blocking worker, submitted blocking tasks never run and tests hang.")]
-    fn grow(&self, limit: usize) {
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Without spawning a blocking worker, submitted blocking tasks never run and tests hang.")]
+    fn grow(&self) {
         let mut threads = self.threads.lock_result().unwrap_or_else(performables::Error::into_inner);
         // #[gamma::skip(cond.always_true, cond.negate, relational.ge_to_le, tag = "timeout", reason = "Returning early when threads is empty prevents the first blocking worker from starting, so tests hang.")]
-        if threads.len() >= limit {
+        if threads.len() >= self.max_threads {
             return;
         }
         let worker = self.group.add_worker();
@@ -264,7 +263,7 @@ mod tests {
         scaling.queued_since_ms.store(1, Ordering::Relaxed);
         assert_eq!(submit(), (2, 1));
         recv_with_watchdog(&done).unwrap();
-        scaling.grow(2);
+        scaling.grow();
         assert_eq!(state().0, 2);
         release.send(()).unwrap();
     }
