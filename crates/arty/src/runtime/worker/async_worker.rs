@@ -252,7 +252,7 @@ impl Worker {
         Cycle::Continue
     }
 
-    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Without waiting for a signal, the worker never emits parking events and monitoring tests waiting for worker park hang.")]
+    // #[gamma::skip(fn_value.unit, parameter.default_shadow, tag = "timeout", reason = "Without the wait or its deadline, the worker never parks or never wakes for its timer, so tests waiting for either hang.")]
     fn wait_for_signal(&self, deadline: Option<Instant>) {
         let wait = deadline.map(|deadline| self.wait_until(deadline));
         if wait == Some(Duration::ZERO) || self.signal.take_notification() {
@@ -387,6 +387,7 @@ impl Worker {
             .expect("the worker takes jobs only after system command processing found it ready");
         let pool = context.dispatcher().core().pool();
         let request = RemoteRequest::new(context.thread(), &self.waker);
+        // #[gamma::skip(expr.increment, tag = "timeout", reason = "Counting more jobs than the pool gave keeps the worker from waiting, so tests that wait for the worker to park hang.")]
         pool.drain_remote(&request, JOBS_PER_CYCLE, |job| job.start(context, &self.tasks))
     }
 

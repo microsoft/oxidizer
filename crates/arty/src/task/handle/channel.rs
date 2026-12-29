@@ -141,9 +141,8 @@ fn is_worker_detached(cause: &ShutdownCause) -> bool {
 
 impl<R: Send + 'static> Drop for Sender<R> {
     fn drop(&mut self) {
-        let Some((tx, shutdown)) = self.0.take() else {
-            return;
-        };
+        // `publish` skips this drop, so the sender still holds its channel here.
+        let Some((tx, shutdown)) = self.0.take() else { return };
         // A sender drops without a result when a pool drops a blocking function, or
         // when a worker discards a submission. The error records whether the runtime
         // stopped at this moment, so a later shutdown does not change it.

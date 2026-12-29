@@ -142,8 +142,9 @@ impl Runtime {
 }
 
 /// Returns whether the calling thread is an Arty async worker or runs a blocking function.
+// #[gamma::skip(fn_value.bool_false, tag = "timeout", reason = "Without the check, a runtime that its own worker or blocking function stops waits for that thread, so the regression test hangs.")]
 pub(crate) fn on_runtime_thread() -> bool {
-    // #[gamma::skip(logical.or_remove_right, tag = "timeout", reason = "Without the blocking check, a runtime that a blocking function drops waits for that function, so the regression test hangs.")]
+    // #[gamma::skip(logical.or_remove_right, logical.or_to_and, tag = "timeout", reason = "Without the blocking check, a runtime that a blocking function drops waits for that function, so the regression test hangs.")]
     crate::runtime::worker::LocalWorker::is_attached() || crate::runtime::thread::BlockingTask::is_running_here()
 }
 

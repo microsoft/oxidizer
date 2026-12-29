@@ -319,6 +319,7 @@ impl DispatcherCore {
         // Dropping the pool releases its threads. A `ThreadPool` joins its async
         // worker threads and shuts down its blocking pool here.
         self.pool.release();
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the release, stop never drops retained hook data, so a test that waits for that drop hangs.")]
         self.release_retained_hooks();
         self.monitoring.finish();
     }

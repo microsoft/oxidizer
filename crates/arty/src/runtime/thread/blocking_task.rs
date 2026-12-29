@@ -81,6 +81,7 @@ impl<F, R: Send + 'static, M: BlockingMonitor> Drop for BlockingJob<F, R, M> {
     fn drop(&mut self) {
         if let Some(pending) = self.pending.take() {
             // #[gamma::skip(call_result.default, tag = "equivalent", reason = "cancel returns unit; default_after preserves its side effects and unit result.")]
+            // #[gamma::skip(call.replace_with_default, stmt.delete_call, tag = "timeout", reason = "Without the cancellation, a runtime that the dropped function owns waits for the execute call that drops it, so the regression test hangs.")]
             cancel(pending);
         }
     }
@@ -88,6 +89,7 @@ impl<F, R: Send + 'static, M: BlockingMonitor> Drop for BlockingJob<F, R, M> {
 
 /// Drops a job that did not run, as if it ran as a blocking task.
 #[cold]
+// #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Without the cancellation, a runtime that the dropped function owns waits for the execute call that drops it, so the regression test hangs.")]
 fn cancel<F, R: Send + 'static, M: BlockingMonitor>((body, result_tx, monitoring): (F, Sender<R>, M)) {
     // #[gamma::skip(call.replace_with_default, stmt.delete_call, tag = "timeout", reason = "Without the cancellation, a runtime that the dropped function owns waits for the execute call that drops it, so the regression test hangs.")]
     as_blocking_task(|| {
@@ -174,6 +176,7 @@ impl BlockingTask {
     }
 
     /// Returns whether the calling thread is a `ThreadPool` blocking thread or runs a blocking task now.
+    // #[gamma::skip(fn_value.bool_false, tag = "timeout", reason = "Without the marker, stopping a runtime from one of its blocking functions waits for that function, so the regression test hangs.")]
     pub(crate) fn is_running_here() -> bool {
         RUNNING_BLOCKING.get()
     }

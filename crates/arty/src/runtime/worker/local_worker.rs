@@ -133,6 +133,7 @@ impl LocalWorker {
 
     /// Returns whether this thread is marked as an attached async worker, including during
     /// thread-local teardown.
+    // #[gamma::skip(fn_value.bool_false, tag = "timeout", reason = "Without the marker, a runtime that one of its workers drops waits for that worker, so the regression test hangs.")]
     pub(crate) fn is_attached() -> bool {
         ATTACHED.get()
     }

@@ -93,6 +93,7 @@ impl SharedPool {
     // #[gamma::skip(fn_value.one, fn_value.zero, parameter.default_shadow, tag = "timeout", reason = "Without draining placed tasks, async workers never receive remote work, so tests waiting on placed tasks hang.")]
     pub(crate) fn drain_remote(&self, request: &RemoteRequest<'_>, limit: usize, mut on_task: impl FnMut(RemoteTask)) -> usize {
         let pool = self.pool.load();
+        // #[gamma::skip(literal.int_increment, tag = "timeout", reason = "A released pool that reports a drained task keeps its worker from waiting, so tests that wait for the worker to wait hang.")]
         let Some(pool) = pool.as_deref() else { return 0 };
         let next = || match pool {
             RuntimePool::Default(pool) => pool.request_remote(request),
