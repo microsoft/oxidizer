@@ -319,7 +319,7 @@ pub use transform::{Codec, DecodeOutcome, Encoder, TransformCodec, TransformEnco
 // deterministically (never poisoned into the "disabled" state) and lets per-test
 // thread-local subscribers compose safely. See `docs/tracing-tests.md`.
 #[cfg(test)]
-testing_aids::init_tracing!();
+::testing::init_tracing!();
 
 #[cfg(test)]
 pub(crate) mod testing;

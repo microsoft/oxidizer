@@ -5,7 +5,7 @@
 
 #![cfg(test)]
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 mod telemetry_attributes {
     use cachet::telemetry::attributes::*;
@@ -131,7 +131,7 @@ mod events {
     #[test]
     fn logs_emit_at_correct_severity_levels() {
         use cachet::CacheTier;
-        use testing_aids::tracing_logs::Capture;
+        use testing::tracing_logs::Capture;
         futures::executor::block_on(async {
             let storage = MockCache::<String, i32>::new();
             let cache = Cache::builder(Clock::new_frozen())
@@ -170,7 +170,7 @@ mod events {
         let storage = MockCache::<String, i32>::new();
         let cache = Cache::builder(Clock::new_frozen()).storage(storage).build();
         futures::executor::block_on(cache.insert("key".into(), CacheEntry::new(42))).unwrap();
-        let capture = testing_aids::tracing_logs::Capture::new();
+        let capture = testing::tracing_logs::Capture::new();
         let _guard = tracing::subscriber::set_default(capture.subscriber());
         assert!(futures::executor::block_on(cache.get("key")).unwrap().is_some());
         assert!(capture.output().is_empty());

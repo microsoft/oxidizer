@@ -118,6 +118,14 @@ required-features = ["std", "serde"]
 name = "no_std_api"
 
 [[test]]
+name = "no_std_serde_api"
+required-features = ["serde"]
+
+[[test]]
+name = "internity_threaded_type_contracts"
+required-features = ["std"]
+
+[[test]]
 name = "bolero_internity"
 required-features = ["std"]
 

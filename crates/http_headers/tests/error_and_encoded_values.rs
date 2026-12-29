@@ -13,7 +13,7 @@ mod decode_error {
     use std::fmt::{self, Write};
 
     use http_headers::sink::{InsertError, InsertErrorKind};
-    use http_headers::{DecodeError, DecodeErrorKind, FieldName};
+    use http_headers::{DecodeError, DecodeErrorKind, FieldName, FieldValue};
 
     struct FailAfter {
         writes_left: usize,
@@ -110,6 +110,16 @@ mod decode_error {
             assert!(!distinct.insert(error));
         }
         assert_eq!(distinct.len(), 4);
+    }
+
+    #[test]
+    fn insert_error_converts_from_expected_error_types() {
+        let invalid_value = FieldValue::from_bytes(b"bad\r\nvalue").unwrap_err();
+        assert_eq!(InsertError::from(invalid_value).kind(), InsertErrorKind::InvalidValue);
+
+        let mut bytes = Vec::<u8>::new();
+        let reserve_err = bytes.try_reserve(usize::MAX).unwrap_err();
+        assert_eq!(InsertError::from(reserve_err).kind(), InsertErrorKind::AllocationFailed);
     }
 }
 

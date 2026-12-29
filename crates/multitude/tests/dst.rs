@@ -12,7 +12,7 @@
 
 #![cfg(feature = "dst")]
 
-mod common;
+use multitude_testing as common;
 
 mod dst {
     #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]

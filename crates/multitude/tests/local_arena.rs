@@ -10,8 +10,6 @@
 
 //! Public behavior tests for `LocalArena`.
 
-mod common;
-
 use core::alloc::Layout;
 use core::cell::{Cell, RefCell};
 use core::marker::PhantomPinned;
@@ -21,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use allocator_api2::alloc::{AllocError, Allocator, Global};
 use multitude::{LocalArena, LocalArenaBuilder, LocalBox, LocalRc};
+use multitude_testing as common;
 static_assertions::assert_impl_all!(LocalArenaBuilder<Global>: Unpin);
 static_assertions::assert_not_impl_any!(LocalBox<str>: Clone);
 static_assertions::assert_not_impl_any!(LocalBox<u64>: Clone);

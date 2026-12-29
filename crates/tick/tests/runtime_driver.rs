@@ -10,7 +10,7 @@ use std::task::{Context, RawWaker, RawWakerVTable, Wake, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use testing_aids::TEST_TIMEOUT;
+use testing::TEST_TIMEOUT;
 use thread_aware::{ThreadAware, ThreadBuilder};
 use tick::runtime::InactiveClock;
 use tick::{Clock, Timer};

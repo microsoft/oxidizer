@@ -7,7 +7,7 @@
 //! access; dedicated tests cover the underlying unsafe paths under Miri.
 #![cfg(not(miri))]
 
-mod common;
+use multitude_testing as common;
 
 mod bolero_lifecycle {
     #![allow(clippy::std_instead_of_core, reason = "test code uses std")]

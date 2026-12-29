@@ -535,8 +535,8 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             move || barrier.wait()
         });
-        let deadline = (!testing_aids::is_mutation_testing())
-            .then(|| std::time::Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 2 }));
+        let deadline =
+            (!testing::is_mutation_testing()).then(|| std::time::Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 2 }));
         while Barrier::<Async>::count(barrier.raw.state.load(Ordering::Acquire)) == 0 {
             if let Some(deadline) = deadline {
                 assert!(

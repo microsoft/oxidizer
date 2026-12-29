@@ -3,8 +3,6 @@
 
 //! Public runtime paths, auto traits, and construction signatures.
 
-#![cfg(feature = "rt")]
-
 use std::error::Error as StdError;
 use std::fmt::Debug;
 use std::io;

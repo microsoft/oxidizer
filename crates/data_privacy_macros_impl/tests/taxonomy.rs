@@ -6,7 +6,7 @@
 use data_privacy_macros_impl::taxonomy::taxonomy;
 use insta::assert_snapshot;
 use quote::quote;
-use testing_aids::render_expansion;
+use testing::render_expansion;
 
 #[test]
 fn test_taxonomy_impl_empty_args() {

@@ -10,7 +10,7 @@
 
 //! Drop and teardown reentrancy tests.
 
-mod common;
+use multitude_testing as common;
 
 mod arena_drop_reentrancy {
     #![allow(clippy::std_instead_of_core, reason = "tests use std")]

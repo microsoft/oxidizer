@@ -9,14 +9,14 @@
 // The capture bridge asserts the subscriber was installed at process start, so install it
 // here. Integration binaries do not run the crate-root `#[cfg(test)]` initialization. See
 // docs/tracing-tests.md.
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 use std::time::Duration;
 
 use cachet::{Cache, CacheEntry};
 use serial_test::serial;
-use testing_aids::TEST_TIMEOUT;
-use testing_aids::tracing_logs::write_to_stdout_and_buffer;
+use testing::TEST_TIMEOUT;
+use testing::tracing_logs::write_to_stdout_and_buffer;
 use tick::Clock;
 
 /// Inserting past the configured `max_capacity` of the underlying moka cache

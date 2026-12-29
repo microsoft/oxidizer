@@ -86,7 +86,7 @@ mod tests {
     use std::task::{Context, Poll};
     use std::time::Duration;
 
-    use testing_aids::TEST_TIMEOUT;
+    use testing::TEST_TIMEOUT;
 
     use super::*;
 

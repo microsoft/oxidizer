@@ -180,7 +180,7 @@ mod tests {
         } else {
             Duration::from_secs(5)
         };
-        let result = if testing_aids::is_mutation_testing() {
+        let result = if testing::is_mutation_testing() {
             finished_rx.recv().unwrap()
         } else {
             finished_rx.recv_timeout(deadline).unwrap()
@@ -271,7 +271,7 @@ mod tests {
             Duration::from_secs(5)
         };
         for _ in 0..WAITERS {
-            if testing_aids::is_mutation_testing() {
+            if testing::is_mutation_testing() {
                 finished_rx.recv().unwrap();
             } else {
                 finished_rx.recv_timeout(deadline).unwrap();

@@ -41,7 +41,7 @@ Filtering tests delegate admission to real OpenTelemetry destination processors
 and record accepted metadata without invoking SDK log delivery. This keeps
 destination-interest and buffering assertions independent of the SDK's delivery
 clock. Other integration tests cover exported records. All SDK-backed tests share
-the ownership fixture in `tests/support`.
+the [ownership fixture](../tests/integration/support/mod.rs).
 
 Tracing's interest-cache rebuild temporarily upgrades subscriber
 references under its dispatcher-registry lock. If that temporary reference becomes

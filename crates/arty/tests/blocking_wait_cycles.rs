@@ -2,11 +2,7 @@
 // Licensed under the MIT License.
 
 //! Direct same-pool blocking joins must be rejected instead of starving their pool.
-
-#![cfg(feature = "rt")]
 #![cfg(not(miri))]
-
-mod panic_support;
 
 use std::cell::RefCell;
 use std::future::Future as _;
@@ -14,8 +10,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::task::{Context, Waker};
 
+use arty_testing::define_panic_support;
 use panic_support::runtime;
-use testing_aids::{TEST_TIMEOUT, is_mutation_testing};
+use testing::{TEST_TIMEOUT, is_mutation_testing};
+
+define_panic_support!();
 
 thread_local! {
     static JOIN_ON_DROP: RefCell<Option<JoinOnDrop>> = const { RefCell::new(None) };

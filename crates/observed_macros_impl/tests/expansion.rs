@@ -24,7 +24,7 @@
 use observed_macros_impl::{derive_enrichment, event};
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 use quote::quote;
-use testing_aids::{render_expansion, tokenize};
+use testing::{render_expansion, tokenize};
 
 fn expand_event(attr: &str, item: &str) -> String {
     render_expansion(&event(tokenize(attr), tokenize(item)).expect("the event attribute expands"))

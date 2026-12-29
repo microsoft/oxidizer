@@ -3,7 +3,9 @@
 
 //! Process-wide allocation accounting for workspace benchmarks.
 //!
-//! Compiled under the `benchmarking` feature for measurement binaries.
+//! This module exists so allocation claims in `docs/PERF.md` can be measured
+//! without any project-authored `unsafe` outside this crate. It is compiled
+//! only under the `private-test-util` feature and is never part of a normal build.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint;
@@ -87,7 +89,7 @@ fn lock_counters_inner(mut try_acquire: impl FnMut() -> bool, after_attempt: &mu
 /// # Examples
 ///
 /// ```
-/// # #[cfg(all(feature = "benchmarking", feature = "std"))]
+/// # #[cfg(all(feature = "private-test-util", feature = "std"))]
 /// # {
 /// let stats = http_headers_simd::tracking::AllocationStats::default();
 /// assert_eq!(stats.allocations, 0);
@@ -115,7 +117,7 @@ pub struct AllocationStats {
 /// # Examples
 ///
 /// ```no_run
-/// # #[cfg(all(feature = "benchmarking", feature = "std"))]
+/// # #[cfg(all(feature = "private-test-util", feature = "std"))]
 /// # {
 /// use http_headers_simd::tracking::TrackingAllocator;
 ///
@@ -132,7 +134,7 @@ impl TrackingAllocator {
     /// # Examples
     ///
     /// ```
-    /// # #[cfg(all(feature = "benchmarking", feature = "std"))]
+    /// # #[cfg(all(feature = "private-test-util", feature = "std"))]
     /// # {
     /// let allocator = http_headers_simd::tracking::TrackingAllocator::new();
     /// let _ = allocator;
@@ -231,7 +233,7 @@ fn record(bytes: usize) {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(all(feature = "benchmarking", feature = "std"))]
+/// # #[cfg(all(feature = "private-test-util", feature = "std"))]
 /// # {
 /// let stats = http_headers_simd::tracking::allocation_stats();
 /// assert!(stats.peak_live_bytes >= stats.live_bytes);
@@ -253,7 +255,7 @@ pub fn allocation_stats() -> AllocationStats {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(all(feature = "benchmarking", feature = "std"))]
+/// # #[cfg(all(feature = "private-test-util", feature = "std"))]
 /// # {
 /// use http_headers_simd::tracking::{allocation_stats, reset_peak_live_bytes};
 ///
@@ -274,7 +276,7 @@ pub fn reset_peak_live_bytes() {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(all(feature = "benchmarking", feature = "std"))]
+/// # #[cfg(all(feature = "private-test-util", feature = "std"))]
 /// # {
 /// use http_headers_simd::tracking::{AllocationStats, allocation_delta};
 ///

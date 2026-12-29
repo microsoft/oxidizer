@@ -24,8 +24,36 @@
 #![allow(clippy::needless_borrows_for_generic_args, reason = "explicit borrows clarify intent in tests")]
 
 use multitude::Arena;
+use multitude_testing as common;
 
-mod common;
+/// Test-only allocator that returns an address beyond the supported address range.
+///
+/// The arena must reject this synthetic allocation before any code dereferences it.
+#[derive(Clone, Copy, Default)]
+struct BadAddressAllocator;
+
+// SAFETY: The synthetic pointer is used only by the rejection regression tests below;
+// the arena rejects it before any consumer can dereference it or forward it for deallocation.
+unsafe impl allocator_api2::alloc::Allocator for BadAddressAllocator {
+    fn allocate(&self, layout: core::alloc::Layout) -> Result<core::ptr::NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+        let size = layout.size();
+        let align = layout.align();
+        if size == 0 || align == 0 {
+            return Err(allocator_api2::alloc::AllocError);
+        }
+
+        let target_end_floor = 1usize << (usize::BITS - 1);
+        let unaligned_start = target_end_floor.checked_sub(size).ok_or(allocator_api2::alloc::AllocError)?;
+        let mask = align - 1;
+        let start_addr = unaligned_start.checked_add(mask).ok_or(allocator_api2::alloc::AllocError)? & !mask;
+        // The arena observes the high-half address and rejects it before dereferencing the pointer.
+        let pointer = core::ptr::without_provenance_mut::<u8>(start_addr);
+        let pointer = core::ptr::NonNull::new(pointer).expect("the high address bit makes the synthetic address nonzero");
+        Ok(core::ptr::NonNull::slice_from_raw_parts(pointer, size))
+    }
+
+    unsafe fn deallocate(&self, _ptr: core::ptr::NonNull<u8>, _layout: core::alloc::Layout) {}
+}
 
 #[test]
 fn allocator_accessor() {
@@ -131,39 +159,10 @@ fn reset_deallocation_panic_preserves_shared_reference_accounting() {
     }
     let retained = arena.alloc_arc(0xABCD_u32);
     assert_eq!(allocator.live_allocations(), 2);
-    #[cfg(feature = "stats")]
-    let generation_before_failed_reset = arena.stats();
-
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| arena.reset()));
     assert!(result.is_err(), "the first retired-chunk deallocation must panic");
     assert_eq!(allocator.live_allocations(), 1, "only the retained Arc's chunk remains");
-    #[cfg(feature = "stats")]
-    {
-        let after = arena.stats();
-        assert_eq!(
-            after.normal_chunks_allocated_since_reset,
-            generation_before_failed_reset.normal_chunks_allocated_since_reset
-        );
-        assert_eq!(
-            after.oversized_chunks_allocated_since_reset,
-            generation_before_failed_reset.oversized_chunks_allocated_since_reset
-        );
-        assert_eq!(
-            after.backing_bytes_allocated_since_reset,
-            generation_before_failed_reset.backing_bytes_allocated_since_reset
-        );
-    }
-
     arena.reset();
-    #[cfg(feature = "stats")]
-    {
-        let after = arena.stats();
-        assert_eq!(after.normal_chunks_allocated_since_reset, 0);
-        assert_eq!(after.oversized_chunks_allocated_since_reset, 0);
-        assert_eq!(after.backing_bytes_allocated_since_reset, 0);
-        assert_eq!(after.normal_chunks_reused_since_reset, 0);
-        assert_eq!(after.relocations_since_reset, 0);
-    }
     {
         // Advance the normal cache floor. If reset incorrectly reclaimed the
         // Arc's chunk into the cache, this evicts and deallocates it; otherwise
@@ -239,17 +238,6 @@ fn try_alloc_string_with_capacity_zero_works() {
     assert_eq!(s.len(), 0);
 }
 
-#[cfg(feature = "utf16")]
-#[test]
-fn empty_utf16_lossy_strings_do_not_allocate() {
-    let arena = Arena::builder().byte_budget(0).build();
-    let little = arena.try_alloc_string_from_utf16le_lossy([]).unwrap();
-    let big = arena.try_alloc_string_from_utf16be_lossy([]).unwrap();
-
-    assert!(little.is_empty());
-    assert!(big.is_empty());
-}
-
 #[test]
 fn try_alloc_vec_with_capacity_succeeds() {
     let arena = Arena::new();
@@ -267,109 +255,6 @@ fn try_alloc_vec_with_capacity_zero_works() {
     let v: multitude::vec::Vec<u8, _> = arena.try_alloc_vec_with_capacity(0).unwrap();
     assert_eq!(v.capacity(), 0);
     assert_eq!(v.len(), 0);
-}
-
-#[cfg(feature = "stats")]
-#[test]
-fn arena_stats_report_cache_reuse_and_resets() {
-    let mut arena = Arena::builder().with_capacity(64 * 1024).build();
-    let initial = arena.stats();
-    assert_eq!(initial.cached_chunks, 1);
-    assert_eq!(initial.cached_bytes, 64 * 1024);
-    assert_eq!(initial.total_bytes_allocated, 64 * 1024);
-    assert_eq!(initial.peak_bytes_allocated, 64 * 1024);
-    assert_eq!(initial.normal_chunks_reused, 0);
-    assert_eq!(initial.resets, 0);
-    assert_eq!(initial.normal_chunks_allocated_since_reset, 1);
-    assert_eq!(initial.oversized_chunks_allocated_since_reset, 0);
-    assert_eq!(initial.backing_bytes_allocated_since_reset, 64 * 1024);
-    assert_eq!(initial.normal_chunks_reused_since_reset, 0);
-    assert_eq!(initial.relocations_since_reset, 0);
-
-    let value = arena.alloc(1_u64);
-    drop(value);
-    let active = arena.stats();
-    assert_eq!(active.cached_chunks, 0);
-    assert_eq!(active.cached_bytes, 0);
-    assert_eq!(active.normal_chunks_reused, 1);
-    assert_eq!(active.normal_chunks_reused_since_reset, 1);
-
-    arena.reset();
-    let reset = arena.stats();
-    assert_eq!(reset.cached_chunks, 0);
-    assert_eq!(reset.cached_bytes, 0);
-    assert_eq!(reset.resets, 1);
-    assert_eq!(reset.normal_chunks_allocated_since_reset, 0);
-    assert_eq!(reset.oversized_chunks_allocated_since_reset, 0);
-    assert_eq!(reset.backing_bytes_allocated_since_reset, 0);
-    assert_eq!(reset.normal_chunks_reused_since_reset, 0);
-    assert_eq!(reset.relocations_since_reset, 0);
-
-    let value = arena.alloc(2_u64);
-    drop(value);
-    let reused = arena.stats();
-    assert_eq!(reused.normal_chunks_reused, 1);
-    assert_eq!(reused.normal_chunks_reused_since_reset, 0);
-}
-
-#[cfg(feature = "stats")]
-#[test]
-fn arena_stats_report_oversized_bytes_and_relocations_since_reset() {
-    let mut arena = Arena::new();
-    let source = vec![0_u8; OVERSIZED_BYTES];
-    let oversized = arena.alloc_slice_copy_box(&source);
-    let mut values = arena.alloc_vec_with_capacity::<u64>(1);
-    let blocker = arena.alloc(0_u64);
-    drop(blocker);
-    values.extend(0..1_000);
-    let active = arena.stats();
-    assert_eq!(active.oversized_chunks_allocated_since_reset, 1);
-    assert!(active.backing_bytes_allocated_since_reset >= OVERSIZED_BYTES as u64);
-    assert!(active.relocations_since_reset > 0);
-    assert_eq!(active.relocations_since_reset, active.relocations);
-
-    drop(values);
-    drop(oversized);
-    arena.reset();
-    let reset = arena.stats();
-    assert_eq!(reset.oversized_chunks_allocated_since_reset, 0);
-    assert_eq!(reset.backing_bytes_allocated_since_reset, 0);
-    assert_eq!(reset.relocations_since_reset, 0);
-    assert_eq!(reset.relocations, active.relocations);
-
-    let oversized = arena.alloc_slice_copy_box(&source);
-    let mut values = arena.alloc_vec_with_capacity::<u64>(1);
-    let blocker = arena.alloc(0_u64);
-    drop(blocker);
-    values.extend(0..1_000);
-    let next_generation = arena.stats();
-    assert_eq!(next_generation.oversized_chunks_allocated_since_reset, 1);
-    assert_eq!(next_generation.oversized_chunks_allocated, active.oversized_chunks_allocated + 1);
-    assert!(next_generation.backing_bytes_allocated_since_reset >= OVERSIZED_BYTES as u64);
-    assert!(next_generation.relocations_since_reset > 0);
-    assert_eq!(
-        next_generation.relocations,
-        active.relocations + next_generation.relocations_since_reset
-    );
-
-    drop(values);
-    drop(oversized);
-}
-
-#[cfg(feature = "stats")]
-#[test]
-fn arena_stats_preserve_peak_after_oversized_storage_is_released() {
-    let arena = Arena::new();
-    let source = vec![0_u8; OVERSIZED_BYTES];
-    let value = arena.alloc_slice_copy_box(&source);
-    let live = arena.stats();
-    assert!(live.total_bytes_allocated >= OVERSIZED_BYTES as u64);
-    assert_eq!(live.peak_bytes_allocated, live.total_bytes_allocated);
-
-    drop(value);
-    let released = arena.stats();
-    assert_eq!(released.total_bytes_allocated, 0);
-    assert_eq!(released.peak_bytes_allocated, live.peak_bytes_allocated);
 }
 
 /// Size that forces an oversized one-shot chunk allocation (i.e. a
@@ -569,7 +454,7 @@ fn slice_iterator_destructor_panic_drops_initialized_elements() {
 // High-half addresses are rejected before pointer arithmetic.
 #[test]
 fn local_chunk_allocate_rejects_high_address_from_pathological_allocator() {
-    let arena = Arena::builder_in(common::BadAddressAllocator).build();
+    let arena = Arena::builder_in(BadAddressAllocator).build();
     let result = arena.try_alloc_with(|| 0_u64);
     assert!(result.is_err(), "high-address allocator must produce AllocError");
 }
@@ -577,7 +462,7 @@ fn local_chunk_allocate_rejects_high_address_from_pathological_allocator() {
 #[test]
 fn chunk_allocate_rejects_high_address_from_pathological_allocator() {
     use multitude::AllocError;
-    let arena = Arena::builder_in(common::BadAddressAllocator).build();
+    let arena = Arena::builder_in(BadAddressAllocator).build();
     let result: Result<multitude::Arc<u64, _>, AllocError> = arena.try_alloc_arc_with(|| 0_u64);
     assert!(result.is_err(), "high-address allocator must produce AllocError");
     assert!(result.unwrap_err().is_capacity_overflow());
@@ -659,36 +544,6 @@ mod reset {
         assert_eq!(COUNT.load(Ordering::SeqCst), 5, "reset must not double-drop alloc handles");
     }
 
-    #[cfg(feature = "stats")]
-    #[test]
-    fn reset_retains_local_current_and_avoids_fresh_alloc() {
-        // Use the largest class so a regression that returns the current
-        // chunk would leave it visible in the cache instead of evicting it
-        // through the high-water filter.
-        let mut arena = Arena::builder().with_capacity(64 * 1024).build();
-        let _ = arena.alloc(0_u64);
-
-        let stats_before = arena.stats();
-        assert!(stats_before.normal_chunks_allocated >= 1);
-
-        arena.reset();
-
-        let stats_after_reset = arena.stats();
-        assert_eq!(stats_after_reset.normal_chunks_allocated, stats_before.normal_chunks_allocated);
-        assert_eq!(stats_after_reset.cached_chunks, 0, "the rewound current chunk stays installed");
-
-        let _ = arena.alloc(1_u64);
-        let stats_after_realloc = arena.stats();
-        assert_eq!(
-            stats_after_realloc.normal_chunks_allocated, stats_before.normal_chunks_allocated,
-            "reset should retain the current chunk instead of allocating a fresh one"
-        );
-        assert_eq!(
-            stats_after_realloc.normal_chunks_reused, stats_before.normal_chunks_reused,
-            "allocating after reset must not need a cache pop"
-        );
-    }
-
     #[test]
     fn reset_preserves_smart_owner_from_retired_mixed_chunk() {
         let allocator = common::SendTrackingAllocator::new();
@@ -715,22 +570,6 @@ mod reset {
         assert_eq!(allocator.live_chunks(), 0);
     }
 
-    #[cfg(feature = "stats")]
-    #[test]
-    fn reset_preserves_lifetime_chunk_count_across_phases() {
-        let mut arena = Arena::new();
-        let mut last = 0;
-        for _ in 0..3 {
-            for _ in 0..10 {
-                let _ = arena.alloc(0_u64);
-            }
-            let now = arena.stats().normal_chunks_allocated;
-            assert!(now >= last, "lifetime chunks_allocated must be monotonic across resets");
-            last = now;
-            arena.reset();
-        }
-    }
-
     #[test]
     fn reset_reuses_current_chunk_with_tight_byte_budget() {
         // Tight budget: only one chunk worth.
@@ -741,29 +580,6 @@ mod reset {
         // Should be able to allocate again from the retained chunk without
         // tripping the budget.
         let _ = arena.alloc(1_u8);
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn reset_works_with_pinned_chunks() {
-        // Allocate a couple of near-max_normal_alloc buffers to put the
-        // (class-7, 64 KiB) starter chunk into use. `MaybeUninit<[u8;
-        // 4000]>` skips per-byte init; a couple of them is enough to
-        // exercise the reset-and-rewind path without a long alloc loop.
-        let mut arena: Arena = Arena::builder().max_normal_alloc(4 * 1024).with_capacity(64 * 1024).build();
-        for _ in 0..2 {
-            let _ = arena.alloc(core::mem::MaybeUninit::<[u8; 4000]>::uninit());
-        }
-        let chunks_before = arena.stats().normal_chunks_allocated;
-        assert!(chunks_before >= 1, "expected at least one chunk allocation, got {chunks_before}");
-
-        arena.reset();
-        let _ = arena.alloc(0_u64);
-        assert_eq!(
-            arena.stats().normal_chunks_allocated,
-            chunks_before,
-            "no fresh chunk allocation expected"
-        );
     }
 
     #[test]
@@ -811,39 +627,6 @@ mod reset {
         h.join().unwrap();
         // Arena still usable.
         let _ = arena.alloc_arc(11_u32);
-    }
-
-    /// Reset preserves reusable shared chunks, so repeated cycles grow chunk
-    /// count sub-linearly.
-    #[cfg(feature = "stats")]
-    #[test]
-    fn reset_does_not_allocate_a_fresh_chunk_per_cycle() {
-        // One allocation per cycle keeps the Miri workload bounded.
-        fn build(arena: &Arena) {
-            drop(arena.alloc_arc(0xAB_u64));
-        }
-
-        const WARMUP: usize = 16;
-        const BATCH: usize = 64;
-
-        let mut arena = Arena::new();
-        for _ in 0..WARMUP {
-            build(&arena);
-            arena.reset();
-        }
-        let before = arena.stats().normal_chunks_allocated;
-        for _ in 0..BATCH {
-            build(&arena);
-            arena.reset();
-        }
-        let grew_by = arena.stats().normal_chunks_allocated - before;
-
-        // Chunk growth must remain comfortably sub-linear.
-        assert!(
-            grew_by < BATCH as u64 / 8,
-            "reset must not allocate a fresh chunk per cycle: \
-             {grew_by} new chunks over {BATCH} cycles (buggy code allocates ~{BATCH})",
-        );
     }
 
     /// A nested-`Arc` structure stays valid and drops cleanly across
@@ -1203,40 +986,6 @@ mod large_alloc {
         assert_eq!(chars.last(), Some('🦀'));
     }
 
-    #[cfg(feature = "utf16")]
-    #[test]
-    fn alloc_utf16_string_with_capacity_above_chunk_units() {
-        let arena = Arena::new();
-        // capacity is measured in `u16` code units; OVER_CHUNK code units
-        // is 131 074 bytes of buffer. The interesting property is that
-        // `with_capacity` past the chunk boundary returns a usable
-        // buffer of the requested capacity. We don't need to fill the
-        // whole capacity — a small write at the start and another past
-        // the chunk-byte boundary confirms the buffer is indexable
-        // throughout. This keeps the Miri cost (which is dominated by
-        // per-byte UTF-8 → UTF-16 transcoding) bounded to a tiny push.
-        let mut s = arena.alloc_utf16_string_with_capacity(OVER_CHUNK);
-        s.push_from_str("a");
-        assert_eq!(s.len(), 1);
-        assert_eq!(s.as_slice()[0], u16::from(b'a'));
-    }
-
-    #[cfg(feature = "utf16")]
-    #[test]
-    fn alloc_utf16_string_grows_from_small_to_past_chunk_boundary() {
-        let arena = Arena::new();
-        let mut s = arena.alloc_utf16_string();
-        // Reserve past the boundary in one call to bound the Miri workload.
-        s.push_from_str("hello");
-        s.reserve(OVER_CHUNK);
-        assert!(s.capacity() >= 5 + OVER_CHUNK);
-        s.push_from_str("y");
-        assert_eq!(s.len(), 6);
-        let v = s.as_slice();
-        assert_eq!(v[0], u16::from(b'h'));
-        assert_eq!(v[5], u16::from(b'y'));
-    }
-
     #[test]
     fn many_oversized_allocations_in_one_arena() {
         // The property under test is that an arena tolerates *multiple*
@@ -1329,101 +1078,9 @@ mod large_alloc {
     // DST (Rc<[T]>/Arc<[T]>/Box<[T]>) allocations > 64 KiB via the dst path
     // ============================================================================
 
-    #[cfg(feature = "dst")]
-    #[test]
-    fn alloc_dst_arc_slice_above_chunk_boundary() {
-        use std::sync::Arc as StdArc;
-        use std::sync::atomic::{AtomicUsize, Ordering as StdOrd};
-
-        // 64-byte payload + StdArc so each `Counted` is 72 bytes; only
-        // ~1024 elements are needed to cross the 64 KiB chunk boundary,
-        // dramatically fewer than the per-byte alternative.
-        #[derive(Clone)]
-        struct Counted {
-            _pad: [u8; 64],
-            c: StdArc<AtomicUsize>,
-        }
-        impl Drop for Counted {
-            fn drop(&mut self) {
-                self.c.fetch_add(1, StdOrd::Relaxed);
-            }
-        }
-
-        let counter = StdArc::new(AtomicUsize::new(0));
-        // Choose `len` so `len * size_of::<Counted>` crosses the 64 KiB
-        // chunk boundary.
-        let n = CHUNK_BYTES / core::mem::size_of::<Counted>() + 8;
-        {
-            let arena = Arena::new();
-            let layout = core::alloc::Layout::array::<Counted>(n).unwrap();
-            assert!(layout.size() > CHUNK_BYTES, "test must drive the oversized DST shared path");
-            // SAFETY: init fills every slot of the slice fat pointer.
-            let arc: multitude::Arc<[Counted]> = unsafe {
-                arena.alloc_dst_arc::<[Counted]>(layout, n, |p: *mut [Counted]| {
-                    for i in 0..n {
-                        let slot: *mut Counted = (p as *mut Counted).add(i);
-                        core::ptr::write(
-                            slot,
-                            Counted {
-                                _pad: [0; 64],
-                                c: counter.clone(),
-                            },
-                        );
-                    }
-                })
-            };
-            assert_eq!(arc.len(), n);
-            drop(arena);
-            assert_eq!(counter.load(StdOrd::Relaxed), 0, "Counted::drop must wait for the last Arc to drop");
-            drop(arc);
-        }
-        assert_eq!(counter.load(StdOrd::Relaxed), n);
-    }
-
-    #[cfg(feature = "dst")]
-    #[test]
-    fn alloc_dst_arc_slice_non_drop_above_chunk_boundary() {
-        // Drives the oversized shared DST path: byte size must exceed
-        // CHUNK_BYTES (64 KiB). 33 000 u16s = 66 KiB, just over the
-        // boundary — large enough to exercise the path without paying
-        // the per-element init cost u16::MAX times under Miri.
-        const LEN: usize = 33_000;
-        let arena = Arena::new();
-        let layout = core::alloc::Layout::array::<u16>(LEN).unwrap();
-        assert!(layout.size() > CHUNK_BYTES, "test must drive the oversized DST shared path");
-        // SAFETY: init fills every element via a single bulk write
-        // followed by 3 spot writes to verify the boundary semantics.
-        let arc: multitude::Arc<[u16]> = unsafe {
-            arena.alloc_dst_arc::<[u16]>(layout, LEN, |p: *mut [u16]| {
-                let raw = p as *mut u16;
-                core::ptr::write_bytes(raw, 0, LEN);
-                raw.write(0xCAFE);
-                raw.add(LEN / 2).write(0xBABE);
-                raw.add(LEN - 1).write(0xBEEF);
-            })
-        };
-        assert_eq!(arc.len(), LEN);
-        assert_eq!(arc[0], 0xCAFE);
-        assert_eq!(arc[LEN / 2], 0xBABE);
-        assert_eq!(arc[LEN - 1], 0xBEEF);
-    }
-
     // ============================================================================
     // BytesBuf integration > 64 KiB
     // ============================================================================
-
-    #[cfg(feature = "bytesbuf")]
-    #[test]
-    fn bytesbuf_reserve_above_chunk_boundary() {
-        use bytesbuf::mem::Memory;
-        #[cfg(miri)]
-        let arena = Arena::builder().max_normal_alloc(4096).build();
-        #[cfg(not(miri))]
-        let arena = Arena::new();
-        let size = if cfg!(miri) { 4097 } else { OVER_CHUNK };
-        let _buf = arena.reserve(size);
-        // Returning proves the oversized shared path terminates.
-    }
 }
 
 mod fast_path_correctness {
@@ -1440,9 +1097,6 @@ mod fast_path_correctness {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use multitude::Arena;
-
-    #[cfg(feature = "stats")]
-    use crate::common;
 
     /// Mutex to serialize tests that use global drop counters.
     static DROP_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -1689,104 +1343,6 @@ mod fast_path_correctness {
         }
     }
 
-    #[cfg(feature = "stats")]
-    #[test]
-    fn filling_chunk_triggers_new_allocation() {
-        // Allocate u64s until we overflow whatever chunk size the arena
-        // settled on. With adaptive sizing the first chunk is the
-        // smallest class (1 KiB), so the count just needs to be enough to
-        // confirm that more than a handful of u64s pack in.
-        let arena = Arena::builder().build();
-        // Prime: first allocation triggers a chunk alloc
-        let _prime = arena.alloc(0);
-        let initial_chunks = arena.stats().normal_chunks_allocated;
-        assert_eq!(initial_chunks, 1);
-        let mut count = 0_u64;
-        while arena.stats().normal_chunks_allocated == initial_chunks {
-            let r = arena.alloc(count);
-            assert_eq!(*r, count);
-            let ptr = std::ptr::from_ref::<u64>(&*r) as usize;
-            assert_eq!(ptr % align_of::<u64>(), 0);
-            count += 1;
-            assert!(count < 2000, "should have triggered new chunk by now");
-        }
-        // The chunk boundary was crossed
-        assert!(count > 50, "chunk should hold many u64s, got {count}");
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn filling_chunk_arc_triggers_new_allocation() {
-        let arena = Arena::builder().build();
-        // Prime
-        let _prime = arena.alloc_arc(0_u64);
-        let initial_chunks = arena.stats().normal_chunks_allocated;
-        let mut handles = Vec::new();
-        let mut count = 0_u64;
-        while arena.stats().normal_chunks_allocated == initial_chunks {
-            let arc = arena.alloc_arc(count);
-            let ptr = &raw const *arc as usize;
-            assert_eq!(ptr % align_of::<u64>(), 0);
-            handles.push(arc);
-            count += 1;
-            assert!(count < 20_000, "should have triggered new chunk by now");
-        }
-        assert!(count > 10, "chunk should hold many Arc<u64>s");
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn oversize_alloc_goes_to_oversized_chunk() {
-        // Default max_normal_alloc for 64 KiB chunks = 16 KiB.
-        // Allocate something larger than that.
-        let arena = Arena::new();
-        assert_eq!(arena.stats().oversized_chunks_allocated, 0);
-        let mut big = arena.alloc([0u8; 32 * 1024]);
-        big[0] = 42;
-        assert_eq!(big[0], 42);
-        assert!(arena.stats().oversized_chunks_allocated >= 1);
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn oversize_arc_goes_to_oversized_chunk() {
-        let arena = Arena::new();
-        assert_eq!(arena.stats().oversized_chunks_allocated, 0);
-        let big = arena.alloc_arc([0u8; 32 * 1024]);
-        assert_eq!(big[0], 0);
-        assert!(arena.stats().oversized_chunks_allocated >= 1);
-    }
-
-    /// A value that requires a `DropEntry`.
-    #[cfg(feature = "stats")]
-    struct Droppable(u64);
-    #[cfg(feature = "stats")]
-    #[expect(clippy::empty_drop, reason = "empty Drop impl is intentional to trigger DropEntry path")]
-    impl Drop for Droppable {
-        fn drop(&mut self) {
-            // no-op; existence of Drop impl triggers DropEntry path
-        }
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn drop_items_pack_efficiently_in_chunk() {
-        // The smallest chunk must fit at least ten values and their entries.
-        let arena = Arena::builder().build();
-        let _prime = arena.alloc(Droppable(0));
-        let initial_chunks = arena.stats().normal_chunks_allocated;
-        let mut count = 0_u64;
-        while arena.stats().normal_chunks_allocated == initial_chunks && count < 500 {
-            let r = arena.alloc(Droppable(count));
-            assert_eq!(r.0, count);
-            count += 1;
-        }
-        assert!(
-            count > 10,
-            "Only {count} Droppable items fit in chunk — alignment math may be corrupted"
-        );
-    }
-
     // String pinning: the fast-path str allocation must pin the chunk so it
     // survives eviction. Without pinning, a filled chunk would be freed and
     // the returned &mut str would dangle.
@@ -1895,155 +1451,9 @@ mod chunk_capacity {
     #![allow(clippy::items_after_statements, reason = "test-local types live next to their usage")]
     #![allow(clippy::doc_markdown, reason = "doc comments cite raw identifier names")]
     #![allow(dead_code, reason = "test structs retain payload fields to control size")]
-    #[cfg(feature = "stats")]
-    use multitude::{Arena, Box};
 
     #[expect(unused_imports, reason = "common helpers are feature-dependent")]
     use crate::common;
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn reserve_budget_admits_exact_fit() {
-        // Match the budget to one preallocated 512-byte chunk plus its header.
-        let probe = Arena::builder().byte_budget(1024 * 1024).with_capacity(512).build();
-        assert_eq!(probe.stats().normal_chunks_allocated, 1);
-        drop(probe);
-
-        // 1 KiB is enough to cover header (<512 bytes) + 512 payload, so
-        // the exact-fit budget admits exactly one chunk's worth.
-        let arena = Arena::builder().byte_budget(1024).with_capacity(512).build();
-        assert_eq!(
-            arena.stats().normal_chunks_allocated,
-            1,
-            "byte_budget == total bytes for one chunk must admit allocation"
-        );
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn release_budget_runs_when_chunk_freed() {
-        // A 5 MiB budget is enough for one 64 KiB chunk plus header but
-        // not for two. A single 8 KiB uninit box is enough to force a
-        // chunk allocation; no need for eight (the loop was for a prior
-        // version of this test that needed cache eviction).
-        let arena = Arena::builder().byte_budget(5 * 1024 * 1024).build();
-        let box1 = arena.alloc_uninit_box::<[u8; 8 * 1024]>();
-        assert!(arena.stats().normal_chunks_allocated >= 1);
-        drop(box1);
-        drop(arena);
-        // If `release_budget` is a no-op, recreating an arena with the
-        // same budget would fail to satisfy the same workload. The
-        // user-observable invariant: a fresh arena with the same budget
-        // admits the same allocation.
-        let arena2 = Arena::builder().byte_budget(5 * 1024 * 1024).build();
-        let _box2 = arena2.alloc_uninit_box::<[u8; 8 * 1024]>();
-        assert!(arena2.stats().normal_chunks_allocated >= 1);
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn acquire_local_boundary_does_not_route_oversized() {
-        // Set max_normal_alloc to the minimum permitted (4 KiB).
-        let arena = Arena::builder().max_normal_alloc(4 * 1024).build();
-        // Allocate a value of exactly 4 KiB (no Drop → no entry_size, no
-        // align slack vs align_of::<usize>()).
-        #[repr(align(8))]
-        struct Block([u64; 512]); // 4096 bytes exactly
-        let _b = arena.alloc_box(Block([0_u64; 512]));
-        let s = arena.stats();
-        // Alignment slack may route this boundary-sized value to a one-shot
-        // chunk, but it must allocate successfully.
-        assert!(s.normal_chunks_allocated + s.oversized_chunks_allocated >= 1);
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn acquire_shared_boundary_does_not_route_oversized() {
-        let arena = Arena::builder().max_normal_alloc(4 * 1024).build();
-        #[repr(align(8))]
-        struct Block([u64; 512]);
-        let _a = arena.alloc_arc(Block([0_u64; 512]));
-        let s = arena.stats();
-        assert!(s.normal_chunks_allocated + s.oversized_chunks_allocated >= 1);
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn acquire_local_class_ceiling_is_correct() {
-        // The property under test: the size-class ratchet caps at the
-        // largest cacheable class (class 7 = 64 KiB total). After the
-        // first few refills ratchet there, subsequent refills stay at
-        // class 7 — they don't keep doubling. To observe this we allocate
-        // a handful of ~13 KiB boxes (under MAX_NORMAL_ALLOC = 16 KiB, so
-        // still routed through the normal cache) and confirm none route to
-        // oversized. Five ~13 KiB boxes total > 64 KiB, so they span ≥ 2
-        // class-7 chunks, proving the ratchet stays at class 7 rather than
-        // degrading or escaping. Larger-but-fewer boxes keep the byte
-        // threshold while minimising the per-allocation Miri cost.
-        let arena = Arena::new();
-        let mut keep: Vec<Box<core::mem::MaybeUninit<[u8; 13 * 1024]>>> = Vec::new();
-        for _ in 0..5 {
-            keep.push(arena.alloc_uninit_box::<[u8; 13 * 1024]>());
-        }
-        let s = arena.stats();
-        assert_eq!(s.oversized_chunks_allocated, 0);
-        assert!(
-            s.normal_chunks_allocated >= 2,
-            "5 × 13 KiB boxes must span ≥ 2 class-7 chunks, got {}",
-            s.normal_chunks_allocated
-        );
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn high_water_ratchet_grows_chunks() {
-        let arena = Arena::builder().with_capacity(512).build();
-        // Preallocation should have created exactly one 512-byte (class 0) chunk.
-        assert_eq!(arena.stats().normal_chunks_allocated, 1);
-        // Allocate a single 8 KiB blob: the 512-byte starter chunk can't
-        // fit it, forcing a refill that ratchets the high-water mark to
-        // a ≥ class-5 (8 KiB) chunk.
-        #[repr(align(8))]
-        struct Blob([u8; 8 * 1024]); // 8 KiB
-        let _b1 = arena.alloc_box(Blob([0; 8 * 1024]));
-        // Allocate a second 8 KiB blob: doesn't fit in the tail of the
-        // first refilled chunk, so it forces another refill. With the
-        // ratchet intact, that fresh chunk is at the larger class (≥ 8
-        // KiB) and absorbs the blob normally. With the ratchet reversed
-        // (`> → <`), the fresh chunk would shrink below 8 KiB, the blob
-        // couldn't fit, and the alloc would route to an oversized chunk.
-        let _b2 = arena.alloc_box(Blob([0; 8 * 1024]));
-        // No oversized routes:
-        assert_eq!(arena.stats().oversized_chunks_allocated, 0);
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn preallocate_total_bytes_uses_sum_not_product() {
-        // Budget set just large enough for header + 64 KiB payload (one
-        // class-7 chunk). With `+` the total ≈ header + 64 KiB → fits.
-        // With `*` the total ≈ header * 64 KiB → vastly over budget →
-        // build would panic. We assert successful build.
-        let arena = Arena::builder().byte_budget(128 * 1024).with_capacity(64 * 1024).build();
-        assert_eq!(arena.stats().normal_chunks_allocated, 1);
-
-        let arena2 = Arena::builder().byte_budget(128 * 1024).with_capacity(64 * 1024).build();
-        assert_eq!(arena2.stats().normal_chunks_allocated, 1);
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn cache_pop_serves_preallocated_chunk() {
-        let arena = Arena::builder().with_capacity(64 * 1024).build();
-        assert_eq!(arena.stats().normal_chunks_allocated, 1);
-        // Allocate a small arc — should reuse the cached chunk.
-        let _a = arena.alloc_arc(42_u64);
-        assert_eq!(
-            arena.stats().normal_chunks_allocated,
-            1,
-            "small arc must reuse preallocated 64 KiB chunk; if pop returned None, the counter would be 2"
-        );
-    }
 }
 
 mod chunk_layout {
@@ -2120,50 +1530,6 @@ mod chunk_layout {
         );
     }
 
-    #[cfg(feature = "stats")]
-    #[test]
-    fn min_class_for_bytes_consistency() {
-        // 512 → class 0 → exactly 512 bytes preallocated
-        let arena = Arena::builder().with_capacity(512).build();
-        assert_eq!(arena.stats().normal_chunks_allocated, 1);
-
-        // 513 → class 1 (1 KiB) → one chunk
-        let arena = Arena::builder().with_capacity(513).build();
-        assert_eq!(arena.stats().normal_chunks_allocated, 1);
-
-        // 1024 → class 1 (1 KiB) exactly
-        let arena = Arena::builder().with_capacity(1024).build();
-        assert_eq!(arena.stats().normal_chunks_allocated, 1);
-
-        // 1025 → class 2 (2 KiB) → one chunk
-        let arena = Arena::builder().with_capacity(1025).build();
-        assert_eq!(arena.stats().normal_chunks_allocated, 1);
-
-        // 65536 → class 7 (64 KiB) → one chunk
-        let arena = Arena::builder().with_capacity(65536).build();
-        assert_eq!(arena.stats().normal_chunks_allocated, 1);
-
-        // 65537 → saturates at class 7 → two 64 KiB chunks (ceil-div).
-        let arena = Arena::builder().with_capacity(65537).build();
-        assert_eq!(arena.stats().normal_chunks_allocated, 2);
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn to_thin_ptr_returns_chunk_address() {
-        let arena = Arena::builder().with_capacity(1024).with_capacity(2048).build();
-        // The final capacity setting supplies a cached chunk for the Arc.
-        let prealloc = arena.stats().normal_chunks_allocated;
-        assert!(prealloc >= 1);
-        // One arc should reuse the cache — counter should not grow.
-        let _a = arena.alloc_arc(7_u64);
-        assert_eq!(
-            arena.stats().normal_chunks_allocated,
-            prealloc,
-            "small arc must reuse preallocated chunk (kills `to_thin_ptr → null`)"
-        );
-    }
-
     #[test]
     fn chunk_payload_alignment_supports_drop_entries() {
         #[derive(Debug)]
@@ -2185,205 +1551,6 @@ mod chunk_layout {
         }
         assert_eq!(c.load(Ordering::Relaxed), 256);
     }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn resolve_capacity_64kib_yields_single_chunk() {
-        let arena = Arena::builder().with_capacity(64 * 1024).build();
-        assert_eq!(arena.stats().normal_chunks_allocated, 1);
-        let arena2 = Arena::builder().with_capacity(64 * 1024).build();
-        assert_eq!(arena2.stats().normal_chunks_allocated, 1);
-    }
-}
-
-mod allocation_boundaries {
-    #![cfg(feature = "stats")]
-    #![allow(clippy::unwrap_used, reason = "test code")]
-    #![allow(clippy::missing_panics_doc, reason = "test code")]
-    #![allow(clippy::std_instead_of_core, reason = "test code")]
-    #![allow(clippy::empty_drop, reason = "test code: probe types use empty Drop on purpose")]
-    #![allow(clippy::items_after_statements, reason = "test code")]
-    #![allow(dead_code, reason = "test code: probe payload fields are intentionally inert")]
-    use multitude::{Arc, Arena, ArenaBuilder};
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
-    const MAX_NORMAL_ALLOC: usize = 16 * 1024;
-    const PREFIX_BYTES: usize = core::mem::size_of::<usize>();
-
-    #[test]
-    fn alloc_str_box_at_boundary_takes_inner_path_not_outer_oversized() {
-        let arena = Arena::new();
-        let len = MAX_NORMAL_ALLOC - PREFIX_BYTES;
-        let s = "b".repeat(len);
-        let b = arena.alloc_str_box(&s);
-        assert_eq!(b.len(), len);
-        let s = arena.stats();
-        assert!(s.normal_chunks_allocated + s.oversized_chunks_allocated >= 1);
-        assert_eq!(s.oversized_chunks_allocated, 0);
-    }
-
-    #[test]
-    fn alloc_str_arc_at_boundary_takes_inner_path_not_outer_oversized() {
-        let arena: Arena = Arena::new();
-        let len = MAX_NORMAL_ALLOC - PREFIX_BYTES;
-        let s = "c".repeat(len);
-        let arc: Arc<str> = arena.alloc_str_arc(&s);
-        assert_eq!(arc.len(), len);
-        let s = arena.stats();
-        assert!(s.normal_chunks_allocated + s.oversized_chunks_allocated >= 1);
-    }
-
-    #[test]
-    fn alloc_str_arc_past_boundary_uses_oversized() {
-        let arena: Arena = Arena::new();
-        let len = MAX_NORMAL_ALLOC + 16;
-        let s = "q".repeat(len);
-        let arc: Arc<str> = arena.alloc_str_arc(&s);
-        assert_eq!(arc.len(), len);
-        assert!(arena.stats().oversized_chunks_allocated >= 1);
-    }
-
-    #[cfg(feature = "utf16")]
-    #[test]
-    fn alloc_utf16_str_arc_at_boundary_takes_inner_path_not_outer_oversized() {
-        use widestring::Utf16Str;
-        let max_normal_alloc = if cfg!(miri) { 4 * 1024 } else { MAX_NORMAL_ALLOC };
-        let arena: Arena = Arena::builder().max_normal_alloc(max_normal_alloc).build();
-        let len = (max_normal_alloc - PREFIX_BYTES) / 2;
-        let buf: Vec<u16> = vec![u16::from(b'z'); len];
-        let src = Utf16Str::from_slice(&buf).unwrap();
-        let arc = arena.alloc_utf16_str_arc(src);
-        assert_eq!(arc.len(), len);
-        let s = arena.stats();
-        assert!(s.normal_chunks_allocated + s.oversized_chunks_allocated >= 1);
-    }
-
-    #[cfg(feature = "utf16")]
-    #[test]
-    fn alloc_utf16_str_arc_past_boundary_uses_oversized() {
-        use widestring::Utf16Str;
-        let max_normal_alloc = if cfg!(miri) { 4 * 1024 } else { MAX_NORMAL_ALLOC };
-        let arena: Arena = Arena::builder().max_normal_alloc(max_normal_alloc).build();
-        let len = (max_normal_alloc - PREFIX_BYTES) / 2 + 16;
-        let buf: Vec<u16> = vec![u16::from(b'w'); len];
-        let src = Utf16Str::from_slice(&buf).unwrap();
-        let arc = arena.alloc_utf16_str_arc(src);
-        assert_eq!(arc.len(), len);
-        assert!(arena.stats().oversized_chunks_allocated >= 1);
-    }
-
-    #[test]
-    fn alloc_str_simple_ref_at_max_normal_alloc_boundary_takes_inner_path() {
-        // A non-power-of-two threshold leaves room for the follow-on byte in
-        // the same normal chunk.
-        let arena = Arena::builder().max_normal_alloc(5000).build();
-        let _ = arena.alloc_str("x".repeat(5000));
-        let _ = arena.alloc_str("y");
-        assert_eq!(
-            arena.stats().normal_chunks_allocated,
-            1,
-            "boundary alloc_str must route via inner refill (which keeps the chunk as `current`), not the oversized pin path"
-        );
-    }
-
-    #[test]
-    fn alloc_str_simple_ref_past_max_normal_alloc_uses_oversized() {
-        let arena = Arena::builder().max_normal_alloc(5000).build();
-        let _ = arena.alloc_str("x".repeat(5001));
-        assert!(arena.stats().oversized_chunks_allocated >= 1);
-    }
-
-    #[cfg(feature = "utf16")]
-    #[test]
-    fn alloc_utf16_str_arc_above_max_chunk_bytes_uses_oversized() {
-        use widestring::Utf16Str;
-        // Use the minimum threshold to keep the oversized Miri workload small.
-        let arena: Arena = Arena::builder().max_normal_alloc(4096).build();
-        // 2049 u16s = 4098 payload bytes, strictly above 4 KiB.
-        let len_u16 = 2049_usize;
-        let buf: Vec<u16> = vec![u16::from(b'a'); len_u16];
-        let src = Utf16Str::from_slice(&buf).unwrap();
-        let arc = arena.alloc_utf16_str_arc(src);
-        assert_eq!(arc.len(), len_u16);
-        assert!(arena.stats().oversized_chunks_allocated >= 1);
-    }
-
-    #[test]
-    fn alloc_with_drop_type_no_eviction_returns_correct_value() {
-        struct DropProbe(u64);
-        impl Drop for DropProbe {
-            fn drop(&mut self) {}
-        }
-        let arena: Arena = Arena::new();
-        let r = arena.alloc_with::<DropProbe, _>(|| DropProbe(0x1234_5678_9abc_def0));
-        assert_eq!(r.0, 0x1234_5678_9abc_def0);
-    }
-
-    #[test]
-    fn align_up_used_by_oversized_dst_alloc_produces_aligned_pointer() {
-        use allocator_api2::alloc::{Allocator, Layout};
-
-        let arena: Arena = Arena::new();
-        let allocator: &Arena = &arena;
-        let layout = Layout::from_size_align(48, 16).unwrap();
-        let p = allocator.allocate(layout).unwrap();
-        let addr = p.as_ptr().cast::<u8>() as usize;
-        assert_eq!(addr % 16, 0, "align_up must produce a 16-aligned pointer");
-        // SAFETY: `p` came from `allocator.allocate(layout)` with the same layout.
-        unsafe { allocator.deallocate(p.cast(), layout) };
-    }
-
-    #[cfg(feature = "utf16")]
-    #[test]
-    fn alloc_utf16_str_arc_small_string_stays_in_normal_chunk() {
-        use widestring::Utf16Str;
-        let arena: Arena = Arena::new();
-        let buf: Vec<u16> = vec![u16::from(b'b'); 10];
-        let src = Utf16Str::from_slice(&buf).unwrap();
-        let arc = arena.alloc_utf16_str_arc(src);
-        assert_eq!(arc.len(), 10);
-        assert_eq!(
-            arena.stats().oversized_chunks_allocated,
-            0,
-            "small utf16 alloc must take the fast path, not the outer oversized helper (shared)"
-        );
-    }
-
-    #[test]
-    fn alloc_str_box_small_stays_in_normal_chunk() {
-        let arena = Arena::new();
-        let b = arena.alloc_str_box("world");
-        assert_eq!(b.len(), 5);
-        assert_eq!(
-            arena.stats().oversized_chunks_allocated,
-            0,
-            "small str alloc must take the fast path"
-        );
-    }
-
-    #[test]
-    fn alloc_str_arc_small_stays_in_normal_chunk() {
-        let arena: Arena = Arena::new();
-        let arc: Arc<str> = arena.alloc_str_arc("test");
-        assert_eq!(arc.len(), 4);
-        assert_eq!(
-            arena.stats().oversized_chunks_allocated,
-            0,
-            "small str alloc must take the fast path (shared)"
-        );
-    }
-
-    #[test]
-    fn drop_of_owned_in_chunk_decrements_refcount_releases_chunk() {
-        use multitude::Arc;
-        let arena: Arena = Arena::new();
-        let arc: Arc<u64> = arena.alloc_arc(7_u64);
-        assert_eq!(*arc, 7);
-        drop(arc);
-        drop(arena);
-    }
 }
 
 mod fallible_allocation {
@@ -2399,9 +1566,6 @@ mod fallible_allocation {
     use allocator_api2::alloc::Global;
     use multitude::{Arc, Arena, ArenaBuilder};
 
-    #[cfg(feature = "std")]
-    use crate::common;
-
     #[test]
     fn try_alloc_simple_ref_returns_mutable_reference() {
         let arena = Arena::<Global>::new();
@@ -2416,31 +1580,6 @@ mod fallible_allocation {
         let arena = Arena::<Global>::new();
         let arc = arena.try_alloc_uninit_arc::<u32>().unwrap();
         drop(arc);
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn try_alloc_arc_with_needs_drop_value_runs_drop_on_arena_teardown() {
-        use std::sync::Mutex;
-
-        struct D(&'static Mutex<u32>);
-        impl Drop for D {
-            fn drop(&mut self) {
-                *self.0.lock().unwrap() += 1;
-            }
-        }
-
-        static DROPS: Mutex<u32> = Mutex::new(0);
-        let baseline = *DROPS.lock().unwrap();
-        let arena = Arena::<Global>::new();
-        let a = arena.try_alloc_arc(D(&DROPS)).unwrap();
-        drop(a);
-        drop(arena);
-        assert_eq!(
-            *DROPS.lock().unwrap() - baseline,
-            1,
-            "needs-drop arc fast path must install a real drop shim"
-        );
     }
 
     #[test]
@@ -2460,20 +1599,6 @@ mod fallible_allocation {
     }
 
     // Per-value reference counting permits drop slices longer than `u16::MAX`.
-
-    #[cfg(all(feature = "std", not(miri)))]
-    #[test]
-    fn alloc_slice_fill_with_arc_drop_long_succeeds() {
-        #[derive(Clone)]
-        struct D;
-        #[expect(clippy::empty_drop, reason = "Drop impl makes needs_drop::<D>() true")]
-        impl Drop for D {
-            fn drop(&mut self) {}
-        }
-        let arena = Arena::<Global>::new();
-        let arc = arena.alloc_slice_fill_with_arc(u16::MAX as usize + 1, |_| D);
-        assert_eq!(arc.len(), u16::MAX as usize + 1);
-    }
 
     #[test]
     fn try_alloc_slice_fill_with_oversized() {
@@ -2518,46 +1643,6 @@ mod fallible_allocation {
         assert_eq!(arc[2047], 2047);
     }
 
-    #[cfg(feature = "std")]
-    #[test]
-    fn alloc_with_closure_induced_eviction_commits_drop_entry() {
-        use std::sync::Arc as StdArc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        // `Send` drop type (the deferred-drop `alloc_with` path requires
-        // `T: Send`; a `!Send` value here would be a soundness hazard at
-        // cross-thread arena teardown).
-        struct D(StdArc<AtomicU32>);
-        impl Drop for D {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-
-        let drops = StdArc::new(AtomicU32::new(0));
-        let arena = Arena::builder().max_normal_alloc(4096).build();
-        // Warm up so the outer `alloc_with` below takes the fast path
-        // (the cold slow path bypasses the eviction-commit branch).
-        let _ = arena.alloc::<u64>(0);
-        let counter = drops.clone();
-        let arena_ref = &arena;
-        let outer = arena.alloc_with(move || {
-            // Fill the current chunk so the OUTER allocation's
-            // reserved slot ends up in a chunk that gets evicted before
-            // the closure returns. The outer must then take the
-            // `commit_alloc_after_eviction` branch.
-            // 2048 u64 allocs still force multiple refills with this 4 KiB
-            // normal-allocation cap, so the reserved chunk is evicted.
-            for _ in 0..2048_u32 {
-                let _ = arena_ref.alloc::<u64>(0);
-            }
-            D(counter)
-        });
-        drop(outer);
-        drop(arena);
-        assert_eq!(drops.load(Ordering::Relaxed), 1, "outer D's drop must run via eviction commit path");
-    }
-
     #[test]
     fn refill_local_oversized_chunk_capacity() {
         // `with_capacity` preallocates space; verify the arena
@@ -2572,611 +1657,6 @@ mod fallible_allocation {
     fn refill_shared_oversized_chunk_capacity() {
         let arena = Arena::builder().with_capacity(128 * 1024).build();
         let _ = arena.alloc_arc::<u8>(0);
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    #[should_panic(expected = "multitude: allocation failed:")]
-    fn alloc_slice_copy_panics_when_refill_fails() {
-        let alloc = common::FailingAllocator::new(1);
-        let arena = Arena::new_in(alloc);
-        // Consume the first chunk's bump space, then force a refill that
-        // the exhausted allocator cannot satisfy.
-        let _filler = arena.alloc_slice_fill_with::<u8, _>(256, |_| 0);
-        let src: alloc::vec::Vec<u8> = alloc::vec![0_u8; 4096];
-        let _ = arena.alloc_slice_copy(&*src);
-    }
-}
-
-#[cfg(all(feature = "stats", not(miri)))] // pure safe allocation-counter accounting is covered natively and under cargo careful; arena core/drop/layout tests cover Miri.
-mod allocation_accounting {
-    #![allow(clippy::items_after_statements, reason = "test-local types are declared near use")]
-    #![allow(clippy::clone_on_ref_ptr, reason = "tests exercise method-call clone syntax")]
-    #![allow(dead_code, reason = "helper fields preserve test layouts")]
-    #![allow(unfulfilled_lint_expectations, reason = "expectations depend on active features")]
-    #![allow(clippy::undocumented_unsafe_blocks, reason = "unsafe test setup is documented at each call site")]
-    #![allow(clippy::multiple_unsafe_ops_per_block, reason = "tests group related unsafe operations")]
-    #![allow(clippy::cast_possible_truncation, reason = "test values fit the target type")]
-    #![allow(clippy::cast_sign_loss, reason = "test values are non-negative")]
-    #![allow(clippy::empty_drop, reason = "empty Drop impls mark drop-sensitive types")]
-    #![allow(clippy::assertions_on_result_states, reason = "tests assert error returns directly")]
-    #![allow(clippy::empty_line_after_doc_comments, reason = "test documentation is adjacent to declarations")]
-    use multitude::Box as ArenaBox;
-    #[repr(align(64))]
-    #[derive(Debug)]
-    #[expect(dead_code, reason = "helper drives over-alignment tests")]
-    struct Align64(u32);
-
-    use multitude::vec::Vec as ArenaVec;
-    use multitude::{Arc, Arena, ArenaBuilder};
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common::{self, DropCounter, FailingAllocator, SendFailingAllocator};
-
-    #[test]
-    fn preallocate_one_shared_actually_allocates_chunk() {
-        let arena = Arena::builder().with_capacity(1024).build();
-        assert!(
-            arena.stats().normal_chunks_allocated >= 1,
-            "with_capacity(1024) must preallocate at least one chunk"
-        );
-    }
-
-    #[test]
-    fn resolve_capacity_uses_correct_class_minus_one_clamp() {
-        // 128 KiB > MAX_CHUNK_BYTES (= 64 KiB), so target_class saturates
-        // at NUM_CHUNK_CLASSES - 1 = 7 → 64 KiB chunks → 2 chunks.
-        let arena = Arena::builder().with_capacity(128 * 1024).build();
-        assert_eq!(
-            arena.stats().normal_chunks_allocated,
-            2,
-            "128 KiB shared capacity should preallocate exactly two 64 KiB chunks"
-        );
-
-        // Same for local, to exercise the equivalent path through
-        // `preallocate_one_local`.
-        let arena2 = Arena::builder().with_capacity(128 * 1024).build();
-        assert_eq!(arena2.stats().normal_chunks_allocated, 2);
-    }
-
-    #[test]
-    fn oversized_shared_guard_drop_releases_on_panic() {
-        // Each oversized arc below uses an 8 KiB blob (1024 u64s) which
-        // is still > max_normal_alloc(4096) and so routes oversized.
-        // The budget fits one modest oversized chunk, requiring panic cleanup
-        // before the next allocation.
-        let arena = Arena::builder().byte_budget(18 * 1024).max_normal_alloc(4096).build();
-
-        // Trigger the panic-during-init oversized path on the Arc/Box.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = arena.try_alloc_arc_with::<[u64; 1024], _>(|| panic!("boom"));
-        }));
-        assert!(result.is_err(), "panic must propagate");
-
-        // Stats should reflect that a chunk was allocated *and*
-        // reconciled (not leaked).
-        let stats_after_panic = arena.stats();
-        assert!(
-            stats_after_panic.oversized_chunks_allocated >= 1,
-            "first arc alloc should have acquired an oversized chunk"
-        );
-
-        // A second oversized arc must succeed under the tight budget,
-        // proving the first chunk's bytes were credited back. With the
-        // guard's drop a no-op, the leaked chunk pins the budget and
-        // this allocation returns Err.
-        let arc_ok = arena.try_alloc_arc::<[u64; 1024]>([7_u64; 1024]);
-        assert!(
-            arc_ok.is_ok(),
-            "second oversized arc must succeed after first panic (budget released)"
-        );
-    }
-
-    #[test]
-    fn min_class_for_bytes_classifies_513_below_saturation() {
-        // 4 KiB budget easily covers (header + 1 KiB) but not a 64 KiB chunk.
-        let res = Arena::builder().byte_budget(4 * 1024).with_capacity(513).try_build();
-        assert!(res.is_ok(), "513 must resolve to class 1 (1 KiB), fitting a 4 KiB budget");
-    }
-
-    #[test]
-    fn min_class_inner_loop_uses_strict_less() {
-        // Probe: an unbudgeted arena easily allocates a 1 KiB chunk and a
-        // 2 KiB chunk; the difference is observed only via the budget.
-        // (Header is bounded; we pick numbers with comfortable margin.)
-        let ok = Arena::builder().byte_budget(1500).with_capacity(513).try_build();
-        assert!(
-            ok.is_ok(),
-            "513 must resolve to class 1 (1 KiB); a budget of 1500 bytes (>1 KiB) admits one chunk"
-        );
-    }
-
-    #[test]
-    fn reserve_budget_admits_exact_equal() {
-        fn ok(b: usize) -> bool {
-            Arena::builder().byte_budget(b).with_capacity(512).try_build().is_ok()
-        }
-        fn bisect(probe: impl Fn(usize) -> bool) -> usize {
-            let (mut lo, mut hi) = (1_usize, 64 * 1024_usize);
-            assert!(probe(hi));
-            while lo + 1 < hi {
-                let m = usize::midpoint(lo, hi);
-                if probe(m) {
-                    hi = m;
-                } else {
-                    lo = m;
-                }
-            }
-            hi
-        }
-        // `exact` is the smallest budget that admits one preallocated 512-byte
-        // chunk — i.e. its total allocation size. The budget check is
-        // `new > byte_budget`, so a budget exactly equal to the total must
-        // admit and one byte less must reject.
-        let exact = bisect(ok);
-        assert!(ok(exact), "byte_budget == chunk total must admit (exact-equal under `>`)");
-        assert!(
-            !ok(exact - 1),
-            "byte_budget == chunk total - 1 must reject under unmutated `>` (exact={exact})"
-        );
-    }
-
-    #[test]
-    fn release_budget_frees_accounted_bytes() {
-        let arena = Arena::builder().byte_budget(128 * 1024).max_normal_alloc(4 * 1024).build();
-        let big1 = arena.alloc_box([0u8; 80 * 1024]);
-        let s1 = arena.stats();
-        assert_eq!(s1.oversized_chunks_allocated, 1);
-        drop(big1);
-        let big2 = arena.alloc_box([0u8; 80 * 1024]);
-        let s2 = arena.stats();
-        assert_eq!(s2.oversized_chunks_allocated, 2);
-        drop(big2);
-        drop(arena);
-    }
-
-    #[test]
-    fn acquire_shared_total_bytes_is_sum_not_product() {
-        let arena = Arena::builder().byte_budget(2 * 1024).build();
-        // First arc forces a fresh chunk. Unmutated header + 512
-        // <= 2 KiB succeeds; mutated header * 512 >> 2 KiB fails.
-        let res = arena.try_alloc_arc(0u32);
-        assert!(res.is_ok(), "header + payload must sum (not multiply) for budget check");
-    }
-
-    #[test]
-    fn arc_with_size_equal_max_normal_routes_normal() {
-        let arena = Arena::builder().max_normal_alloc(4096).build();
-        #[repr(align(8))]
-        struct Block([u64; 512]); // 4096 bytes exactly
-        let _a = arena.alloc_arc(Block([0u64; 512]));
-        let s = arena.stats();
-        assert!(s.normal_chunks_allocated + s.oversized_chunks_allocated >= 1);
-    }
-
-    #[test]
-    fn oversized_shared_guard_drop_releases_chunk_on_panic() {
-        let arena = Arena::builder().byte_budget(256 * 1024).max_normal_alloc(4096).build();
-        // First oversized arc with a panicking initialiser.
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // 8 KiB arc whose init panics.
-            let _a: multitude::Arc<[u64; 1024]> = arena.alloc_arc_with(|| panic!("test"));
-        }));
-        assert!(res.is_err());
-        // Without the Drop running reconcile_swap_out, the chunk is
-        // unreleased and the byte_budget is exhausted. We probe via
-        // a second oversized arc.
-        let _a2: multitude::Arc<[u64; 1024]> = arena.alloc_arc([0u64; 1024]);
-        let s = arena.stats();
-        assert_eq!(s.oversized_chunks_allocated, 2);
-    }
-
-    #[test]
-    fn arc_at_max_normal_limit_allocates_chunk() {
-        let arena = Arena::builder().max_normal_alloc(4096).build();
-        let _arc = arena.alloc_arc([0u8; 4096]);
-        let stats = arena.stats();
-        assert!(stats.normal_chunks_allocated + stats.oversized_chunks_allocated >= 1);
-    }
-
-    /// Verifies the one-shot oversized routing for chunks at the
-    /// `max_normal_alloc` boundary.
-    ///
-    /// `try_alloc_uninit_slice_arc::<u8>(max_normal_alloc)` reserves a
-    /// length prefix + drop-entry placeholder on top of the payload, so
-    /// the worst-case payload exceeds `max_normal_alloc` and routes to
-    /// a dedicated one-shot oversized chunk. With the one-shot fix in
-    /// place, that chunk is **not** installed as `current`, so a
-    /// subsequent small `Arc<u8>` allocation forces refilling
-    /// `current` with a fresh normal chunk.
-    #[test]
-    fn alloc_slice_arc_at_max_normal_alloc_uses_dedicated_oversized_chunk() {
-        const MAX_NORMAL: usize = 16 * 1024;
-        let arena = Arena::builder().max_normal_alloc(MAX_NORMAL).build();
-        let before_normal = arena.stats().normal_chunks_allocated;
-        let before_oversized = arena.stats().oversized_chunks_allocated;
-        let big = arena
-            .try_alloc_uninit_slice_arc::<u8>(MAX_NORMAL)
-            .expect("alloc at max_normal_alloc must succeed");
-        assert_eq!(big.len(), MAX_NORMAL);
-        let after_big_normal = arena.stats().normal_chunks_allocated;
-        let after_big_oversized = arena.stats().oversized_chunks_allocated;
-        assert_eq!(
-            after_big_oversized - before_oversized,
-            1,
-            "boundary slice must come from a dedicated one-shot oversized chunk",
-        );
-        assert_eq!(
-            after_big_normal, before_normal,
-            "oversized routing must not touch the normal-chunk count",
-        );
-        let tiny = arena.alloc_arc(0_u8);
-        assert_eq!(*tiny, 0);
-        let after_tiny_normal = arena.stats().normal_chunks_allocated;
-        let after_tiny_oversized = arena.stats().oversized_chunks_allocated;
-        assert_eq!(
-            after_tiny_normal - after_big_normal,
-            1,
-            "follow-up tiny Arc must refill `current` with a fresh normal chunk",
-        );
-        assert_eq!(
-            after_tiny_oversized, after_big_oversized,
-            "follow-up tiny Arc must not allocate another oversized chunk",
-        );
-    }
-
-    #[test]
-    fn alloc_slice_just_above_max_normal_alloc_uses_oversized_path_shared() {
-        let arena = Arena::builder().max_normal_alloc(8 * 1024).build();
-        let before = arena.stats().oversized_chunks_allocated;
-        let n = (8 * 1024) / core::mem::size_of::<u32>() + 1;
-        let _a: Arc<[u32]> = arena.alloc_slice_fill_with_arc(n, |_| 0_u32);
-        let after = arena.stats().oversized_chunks_allocated;
-        assert_eq!(after - before, 1);
-    }
-
-    #[test]
-    fn vec_realloc_first_growth_does_not_count_as_relocation() {
-        // Initial buffer allocation is not a relocation.
-        let arena = Arena::new();
-        let mut v: ArenaVec<'_, u32> = arena.alloc_vec();
-        v.push(0);
-        let r1 = arena.stats().relocations;
-        // First push triggered the initial allocation; that's not a
-        // relocation.
-        assert_eq!(r1, 0);
-        // Subsequent grows that move the buffer are relocations.
-        for i in 1..1000_u32 {
-            v.push(i);
-        }
-        assert!(arena.stats().relocations >= 1);
-    }
-
-    #[test]
-    fn vec_resize_with_reserves_exactly_required_amount() {
-        let arena = Arena::new();
-        let mut v: ArenaVec<'_, u8> = arena.alloc_vec();
-        v.push(0_u8);
-        // After this resize, the vec's capacity must be >= 4.
-        v.resize_with(4, || 99_u8);
-        assert_eq!(v.as_slice(), &[0_u8, 99, 99, 99]);
-    }
-
-    #[test]
-    fn arena_builder_capacity_preallocates_correct_chunk_count() {
-        use multitude::ArenaBuilder;
-        let arena: Arena = Arena::builder().with_capacity(64 * 1024).build();
-        // Preallocation creates >= 1 chunk before any user allocation.
-        assert!(arena.stats().normal_chunks_allocated >= 1);
-    }
-
-    #[test]
-    fn chunk_release_returns_budget() {
-        use multitude::ArenaBuilder;
-        let arena: Arena = Arena::builder().byte_budget(64 * 1024 * 1024).build();
-        for _ in 0..32 {
-            let a: Arc<u32> = arena.alloc_arc(7);
-            drop(a);
-        }
-        // After many alloc-drop cycles, the running budget shouldn't have
-        // monotonically grown (it must drop back as chunks are released).
-        assert!(arena.stats().normal_chunks_allocated > 0);
-    }
-
-    #[test]
-    fn small_arc_allocations_do_not_use_oversized_chunks() {
-        let arena = Arena::new();
-        for i in 0_u32..256 {
-            let _a: Arc<u32> = arena.alloc_arc(i);
-        }
-        assert_eq!(arena.stats().oversized_chunks_allocated, 0);
-    }
-
-    #[test]
-    fn small_box_allocations_do_not_use_oversized_chunks() {
-        let arena = Arena::new();
-        for i in 0_u32..256 {
-            let _b: ArenaBox<u32> = arena.alloc_box(i);
-        }
-        assert_eq!(arena.stats().oversized_chunks_allocated, 0);
-    }
-
-    #[test]
-    fn small_aligned_allocations_do_not_use_oversized_chunks() {
-        let arena = Arena::new();
-        for _ in 0..32 {
-            let _a: Arc<Align64> = arena.alloc_arc(Align64(0));
-        }
-        assert_eq!(arena.stats().oversized_chunks_allocated, 0);
-    }
-
-    #[test]
-    fn small_drop_arc_allocations_do_not_use_oversized_chunks() {
-        use core::cell::Cell;
-        struct D<'a>(&'a Cell<u32>);
-        impl Drop for D<'_> {
-            fn drop(&mut self) {
-                self.0.set(self.0.get() + 1);
-            }
-        }
-        // SAFETY: read-only counter shared via reference.
-        unsafe impl Send for D<'_> {}
-        unsafe impl Sync for D<'_> {}
-        let c = Cell::new(0);
-        let arena = Arena::new();
-        for _ in 0..32 {
-            let _a: Arc<D<'_>> = arena.alloc_arc(D(&c));
-        }
-        assert_eq!(arena.stats().oversized_chunks_allocated, 0);
-    }
-
-    #[test]
-    fn slow_path_arc_allocs_do_not_use_oversized_chunks() {
-        let arena = Arena::new();
-        // Ratchet the chunk class via a few large uninit fillers
-        // (`alloc_uninit_arc` skips per-byte init cost).
-        for _ in 0..4 {
-            let _filler: Arc<core::mem::MaybeUninit<[u8; 8 * 1024]>> = arena.alloc_uninit_arc::<[u8; 8 * 1024]>();
-        }
-        for i in 0_u32..16 {
-            let _a: Arc<u32> = arena.alloc_arc(i);
-        }
-        assert_eq!(arena.stats().oversized_chunks_allocated, 0);
-    }
-
-    #[test]
-    fn slow_path_drop_arc_allocs_do_not_use_oversized_chunks() {
-        use core::cell::Cell;
-        struct D<'a>(&'a Cell<u32>);
-        impl Drop for D<'_> {
-            fn drop(&mut self) {
-                self.0.set(self.0.get() + 1);
-            }
-        }
-        // SAFETY: only references shared state via &Cell.
-        unsafe impl Send for D<'_> {}
-        unsafe impl Sync for D<'_> {}
-        let c = Cell::new(0);
-        let arena = Arena::new();
-        // Drive the chunk-class ratchet via a few large uninit
-        // allocations rather than 8 × 8 KiB filled allocs; under Miri,
-        // `alloc_uninit_arc` skips the per-byte init cost.
-        for _ in 0..2 {
-            let _filler: Arc<core::mem::MaybeUninit<[u8; 8 * 1024]>> = arena.alloc_uninit_arc::<[u8; 8 * 1024]>();
-        }
-        // A short burst still reaches the peak-class slow refill path; a
-        // mutated `needed` computation would route the first one oversized.
-        for _ in 0..32 {
-            let _a: Arc<D<'_>> = arena.alloc_arc(D(&c));
-        }
-        assert_eq!(arena.stats().oversized_chunks_allocated, 0);
-    }
-
-    #[test]
-    fn vec_into_box_allocates_no_additional_local_chunk() {
-        let arena = Arena::new();
-        let mut v: ArenaVec<'_, u32> = arena.alloc_vec_with_capacity(8);
-        for i in 0..4_u32 {
-            v.push(i);
-        }
-        let chunks_before = arena.stats().normal_chunks_allocated;
-        let _b: ArenaBox<[u32]> = v.into_boxed_slice();
-        assert_eq!(arena.stats().normal_chunks_allocated, chunks_before);
-    }
-
-    #[test]
-    fn chunk_release_budget_remains_bounded_through_many_cycles() {
-        use multitude::ArenaBuilder;
-        let arena: Arena = Arena::builder().byte_budget(2 * 1024 * 1024).build();
-        // Any leak in the release-budget bookkeeping compounds linearly
-        // with the cycle count, so a handful of iterations is enough
-        // to expose a leak; the test gains nothing from a large count
-        // and Miri pays for every cycle.
-        for _ in 0..8 {
-            let _a: Arc<[u8; 1024]> = arena.alloc_arc([0_u8; 1024]);
-        }
-    }
-}
-
-#[cfg(feature = "stats")]
-mod oversized_routing {
-    use multitude::Arena;
-
-    // is_oversized: threshold == max_normal_alloc routes via normal path
-    #[test]
-    fn is_oversized_routes_shared_at_threshold_via_normal() {
-        const MNA: usize = 4 * 1024;
-        let arena = Arena::builder().max_normal_alloc(MNA).build();
-        let before_normal = arena.stats().normal_chunks_allocated;
-        let before_oversized = arena.stats().oversized_chunks_allocated;
-        // wcp = MNA exactly: strong prefix (4) + value (MNA-8) + arc block align (4).
-        let _arc = arena.alloc_arc([0_u8; MNA - 8]);
-        let after_normal = arena.stats().normal_chunks_allocated;
-        let after_oversized = arena.stats().oversized_chunks_allocated;
-        assert!(after_normal > before_normal);
-        assert_eq!(
-            after_oversized, before_oversized,
-            "threshold must NOT route oversized (kills `>=` mutant)"
-        );
-    }
-
-    #[test]
-    fn is_oversized_routes_shared_above_threshold_via_oversized() {
-        const MNA: usize = 4 * 1024;
-        let arena = Arena::builder().max_normal_alloc(MNA).build();
-        let before_oversized = arena.stats().oversized_chunks_allocated;
-        // wcp = MNA + 1: strong prefix (4) + value (MNA-7) + arc block align (4).
-        let _arc = arena.alloc_arc([0_u8; MNA - 7]);
-        let after_oversized = arena.stats().oversized_chunks_allocated;
-        assert!(
-            after_oversized > before_oversized,
-            "above-threshold must route oversized (kills `==` mutant)"
-        );
-    }
-
-    #[test]
-    fn is_oversized_routes_local_at_threshold_via_normal() {
-        const MNA: usize = 4 * 1024;
-        let arena = Arena::builder().max_normal_alloc(MNA).build();
-        let before_normal = arena.stats().normal_chunks_allocated;
-        let before_oversized = arena.stats().oversized_chunks_allocated;
-        let s = "x".repeat(MNA);
-        let _r = arena.alloc_str(&s);
-        let after_normal = arena.stats().normal_chunks_allocated;
-        let after_oversized = arena.stats().oversized_chunks_allocated;
-        assert!(after_normal > before_normal);
-        assert_eq!(after_oversized, before_oversized, "threshold must NOT route oversized");
-    }
-
-    #[test]
-    fn is_oversized_routes_local_above_threshold_via_oversized() {
-        const MNA: usize = 4 * 1024;
-        let arena = Arena::builder().max_normal_alloc(MNA).build();
-        let before_oversized = arena.stats().oversized_chunks_allocated;
-        let s = "x".repeat(MNA + 1);
-        let _r = arena.alloc_str(&s);
-        let after_oversized = arena.stats().oversized_chunks_allocated;
-        assert!(after_oversized > before_oversized);
-    }
-
-    // A normal buffer strictly below the threshold may reclaim its tail.
-    #[test]
-    fn shrink_to_fit_reclaims_strictly_below_max_normal_alloc() {
-        let mna = 4 * 1024;
-        let arena: Arena = Arena::builder().max_normal_alloc(mna).build();
-        // cap = mna - 16 ensures refill_hint = cap + 16 = mna <= mna, so the Vec
-        // is allocated in the normal current chunk (not oversized) and its end IS
-        // at the bump cursor. The freezable buffer reserves the `Arc<[u8]>` freeze
-        // prefix, so the hint is `cap + 16` (≈12B strong+len prefix + 4B
-        // alignment slack); `total_bytes` stays strictly below the threshold.
-        let cap = mna - 16;
-        let mut v: multitude::vec::Vec<'_, u8> = arena.alloc_vec_with_capacity(cap);
-        v.extend_from_slice([7_u8; 16]);
-        assert_eq!(v.capacity(), cap);
-        v.shrink_to_fit();
-        assert_eq!(v.capacity(), v.len(), "Vec strictly below max_normal_alloc must reclaim tail");
-    }
-
-    // The saturated current chunk remains reusable after reset.
-    #[test]
-    fn local_cache_floor_advances_so_post_reset_alloc_reuses_chunk() {
-        let mut arena = Arena::new();
-        // Repeated refills saturate the class ratchet.
-        let stride = 1024_usize;
-        for _ in 0..8 {
-            let s = "y".repeat(stride);
-            let _r = arena.alloc_str(&s);
-        }
-        let before_reset = arena.stats().normal_chunks_allocated;
-        arena.reset();
-        // Reset retains and rewinds the saturated current chunk.
-        let _ = arena.alloc(0_u8);
-        let after_reset = arena.stats().normal_chunks_allocated;
-        assert!(
-            after_reset - before_reset <= 1,
-            "post-reset alloc must reuse cached saturated-class chunk; got {} fresh allocs (kills floor-bump mutants)",
-            after_reset - before_reset,
-        );
-    }
-
-    // `config().max_normal_alloc` decides whether an allocation routes to the
-    // normal-cache size classes or to a one-shot oversized chunk. Set a
-    // non-default `max_normal_alloc` below the default `16 * 1024` and allocate
-    // at a size between the two: the config gates it to oversized.
-    #[test]
-    fn config_returns_custom_max_normal_alloc_local() {
-        // Default max_normal_alloc = 16 KiB. Set 4 KiB and request a 12 KiB
-        // local allocation: routes to oversized.
-        let arena: Arena = Arena::builder().max_normal_alloc(4 * 1024).build();
-        let baseline = arena.stats().oversized_chunks_allocated;
-        let _ = arena.alloc_slice_fill_with::<u8, _>(12 * 1024, |_| 0);
-        let after = arena.stats().oversized_chunks_allocated;
-        assert!(
-            after > baseline,
-            "12 KiB local allocation with 4 KiB max_normal_alloc must route to an oversized chunk; stats: {after} vs baseline {baseline}",
-        );
-    }
-
-    #[test]
-    fn config_returns_custom_max_normal_alloc_shared() {
-        let arena: Arena = Arena::builder().max_normal_alloc(4 * 1024).build();
-        let baseline = arena.stats().oversized_chunks_allocated;
-        // `alloc_str_box` runs through the shared-chunk path
-        // (`impl_alloc_str_box_prefixed_shared`).
-        let len = if cfg!(miri) { 5 * 1024 } else { 12 * 1024 };
-        let s: std::string::String = (0..len).map(|_| 'a').collect();
-        let _ = arena.alloc_str_box(&s);
-        let after = arena.stats().oversized_chunks_allocated;
-        assert!(
-            after > baseline,
-            "12 KiB shared allocation with 4 KiB max_normal_alloc must route to an oversized chunk; stats: {after} vs baseline {baseline}",
-        );
-    }
-
-    // `if min_payload > self.config.max_normal_alloc { allocate_oversized }`:
-    // at `min_payload == max_normal_alloc` the allocation stays on the normal
-    // cache path.
-    #[test]
-    fn acquire_local_at_max_normal_alloc_boundary_stays_normal_class() {
-        let mna = 4 * 1024;
-        let arena: Arena = Arena::builder().max_normal_alloc(mna).build();
-        let baseline = arena.stats().oversized_chunks_allocated;
-        // `worst_case_slice_payload::<u8>(len) = len * 1 + align_of::<u8>()
-        //  = len + 1`; choose `len == mna - 1` so the refill_hint =
-        // `min_payload` arrives at `acquire_local` exactly equal to
-        // `max_normal_alloc`, which stays on the normal path.
-        let len = mna - 1;
-        let _ = arena.alloc_slice_fill_with::<u8, _>(len, |_| 0);
-        let after = arena.stats().oversized_chunks_allocated;
-        assert_eq!(
-            after - baseline,
-            0,
-            "min_payload == max_normal_alloc must stay on the normal cache path",
-        );
-    }
-
-    #[test]
-    fn acquire_shared_at_max_normal_alloc_boundary_stays_normal_class() {
-        let mna = 4 * 1024;
-        let arena: Arena = Arena::builder().max_normal_alloc(mna).build();
-        let baseline = arena.stats().oversized_chunks_allocated;
-        // `impl_alloc_str_box_prefixed_shared` calls
-        // `refill_shared(words * size_of::<usize>())`. With
-        // `words = 1 + len.div_ceil(8).max(1)`, picking `len` so that
-        // `words * 8 == mna` lands at the boundary. For `mna = 4096`,
-        // `words = 512`, so we need `1 + ceil(len/8) == 512` ⇒
-        // `ceil(len/8) == 511` ⇒ `len in 4081..=4088` covers it; choose
-        // 4088 for a clean multiple-of-8 boundary.
-        let len: usize = 4088;
-        debug_assert_eq!(1 + len.div_ceil(core::mem::size_of::<usize>()).max(1), 512);
-        let s: std::string::String = (0..len).map(|_| 'a').collect();
-        let _ = arena.alloc_str_box(&s);
-        let after = arena.stats().oversized_chunks_allocated;
-        assert_eq!(
-            after - baseline,
-            0,
-            "min_payload == max_normal_alloc must stay on the normal cache path (shared)",
-        );
     }
 }
 
@@ -3199,32 +1679,6 @@ mod construction_boundaries {
         let arena: Arena = Arena::builder().build();
         let r = arena.alloc(99_u64);
         assert_eq!(*r, 99);
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn preallocate_with_max_class_capacity_does_not_double_ratchet() {
-        // A builder that pins a capacity class produces exactly one chunk; a
-        // subsequent allocation within it must not trigger a re-preallocation.
-        let arena = Arena::builder().with_capacity(512).build();
-        let s = arena.stats();
-        assert_eq!(s.normal_chunks_allocated, 1);
-        // Allocate within the preallocated chunk: no new chunk acquired.
-        let _ = arena.alloc(0_u32);
-        let s2 = arena.stats();
-        assert_eq!(s2.normal_chunks_allocated, 1);
-    }
-
-    #[cfg(feature = "stats")]
-    #[test]
-    fn preallocate_shared_with_capacity_does_not_double_ratchet() {
-        let arena = Arena::builder().with_capacity(512).build();
-        let s = arena.stats();
-        assert_eq!(s.normal_chunks_allocated, 1);
-        // First arc within preallocated chunk: still 1.
-        let _ = arena.alloc_arc(0_u32);
-        let s2 = arena.stats();
-        assert_eq!(s2.normal_chunks_allocated, 1);
     }
 }
 
@@ -4032,24 +2486,6 @@ mod oversized_paths_coverage {
         assert_eq!(typed[123].0, 123);
     }
 
-    #[cfg(feature = "utf16")]
-    #[test]
-    fn alloc_utf16_str_arc_oversized() {
-        let arena = oversized_utf16_arena();
-        let s = "a".repeat(OVERSIZED_UTF16_LEN);
-        let u = arena.alloc_utf16_str_arc_from_str(&s);
-        assert_eq!(u.len(), OVERSIZED_UTF16_LEN);
-    }
-
-    #[cfg(feature = "utf16")]
-    #[test]
-    fn alloc_utf16_str_box_oversized() {
-        let arena = oversized_utf16_arena();
-        let s = "b".repeat(OVERSIZED_UTF16_LEN);
-        let u = arena.alloc_utf16_str_box_from_str(&s);
-        assert_eq!(u.len(), OVERSIZED_UTF16_LEN);
-    }
-
     #[test]
     fn alloc_zeroed_arc_oversized() {
         use core::mem::MaybeUninit;
@@ -4149,17 +2585,6 @@ mod growth_and_conversion {
     }
 
     // `From<Box<Utf16Str>> for Box<[u16]>` zero-copy retag.
-    #[cfg(feature = "utf16")]
-    #[test]
-    fn box_utf16str_into_box_u16_slice_retags_without_copy() {
-        use widestring::utf16str;
-        let arena = Arena::new();
-        let b = arena.alloc_utf16_str_box(utf16str!("hello"));
-        let raw = b.as_widestring_utf16_str().as_slice().as_ptr();
-        let u16box: multitude::Box<[u16]> = multitude::Box::from(b);
-        assert_eq!((*u16box).as_ptr(), raw, "Box<Utf16Str> -> Box<[u16]> retag must not copy");
-        assert_eq!(&*u16box, utf16str!("hello").as_slice());
-    }
 }
 
 mod alloc_drop_behavior {
@@ -4690,20 +3115,6 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    #[cfg(feature = "stats")]
-    fn small_drop_arcs_use_normal_chunks() {
-        let _guard = reset_drop_counter();
-        let arena = Arena::builder().build();
-        let _a1 = arena.alloc_arc_with(|| DropTracker(1));
-        let _a2 = arena.alloc_arc_with(|| DropTracker(2));
-        let stats = arena.stats();
-        assert_eq!(
-            stats.oversized_chunks_allocated, 0,
-            "small arcs should use normal chunks, not oversized"
-        );
-    }
-
-    #[test]
     fn arc_with_drops_every_initialized_value() {
         let _guard = reset_drop_counter();
         let arena = Arena::new();
@@ -4874,13 +3285,6 @@ mod alloc_hot_path_behavior {
         let arena = Arena::new();
         let big = vec![0u8; 64 * 1024];
         let _alloc = arena.alloc_slice_copy(&big);
-    }
-
-    #[test]
-    #[cfg(feature = "stats")]
-    fn initial_allocation_fits_two_chunk_budget() {
-        let arena = Arena::builder().byte_budget(128 * 1024).build();
-        let _v = arena.alloc(42u64);
     }
 
     #[test]
@@ -5513,14 +3917,6 @@ mod alloc_invariants_audit {
         assert_eq!(drops.get(), 1, "the original element drops with the Vec");
     }
 
-    #[cfg(feature = "dst")]
-    #[allow(dead_code, reason = "helper kept after moving its consumers to dst.rs; preserved for future tests")]
-    struct OneByteDrop(#[allow(dead_code)] u8);
-    #[cfg(feature = "dst")]
-    impl Drop for OneByteDrop {
-        fn drop(&mut self) {}
-    }
-
     #[test]
     fn realloc_preserves_data_across_growth() {
         let arena = Arena::new();
@@ -5902,9 +4298,6 @@ mod string_slice_utf16_behavior {
     #![allow(clippy::assertions_on_result_states, reason = "tests deliberately assert error returns")]
     #[expect(unused_imports, reason = "documentation of test target types")]
     use multitude::strings::String as ArenaString;
-    #[cfg(feature = "utf16")]
-    #[expect(unused_imports, reason = "documentation of test target types")]
-    use multitude::strings::Utf16String;
     use multitude::vec::Vec as ArenaVec;
     use multitude::{Arc, Arena};
 
@@ -6057,16 +4450,6 @@ mod string_slice_utf16_behavior {
         assert_eq!(&*s, "abcXghi");
     }
 
-    #[test]
-    #[cfg(all(debug_assertions, feature = "utf16"))]
-    fn utf16_try_push_str_at_exact_capacity_no_grow() {
-        let arena = Arena::new();
-        let mut s = arena.alloc_utf16_string_with_capacity(8);
-        s.push_from_str("abcd");
-        s.try_push_from_str("efgh").unwrap();
-        assert_eq!(s.len(), 8);
-    }
-
     #[repr(align(64))]
     #[derive(Debug)]
     struct Align64(u32);
@@ -6190,8 +4573,6 @@ mod public_surface_behavior {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
-    #[cfg(feature = "dst")]
-    use multitude::Arc;
     use multitude::vec::{CollectIn, Vec};
     use multitude::{Arena, ArenaBuilder};
 
@@ -6279,34 +4660,6 @@ mod public_surface_behavior {
     }
 
     #[test]
-    #[cfg(feature = "dst")]
-    fn alloc_dst_arc_rejects_excessive_alignment() {
-        let arena: Arena = Arena::new();
-        let huge_align = 128 * 1024_usize;
-        let layout = core::alloc::Layout::from_size_align(huge_align, huge_align).unwrap();
-        let r = unsafe {
-            arena.try_alloc_dst_arc::<[u8]>(layout, 0_usize, |_| {
-                unreachable!("init must not be called when allocation fails");
-            })
-        };
-        assert!(r.is_err());
-    }
-
-    #[test]
-    #[cfg(feature = "dst")]
-    fn alloc_dst_box_rejects_excessive_alignment() {
-        let arena: Arena = Arena::new();
-        let huge_align = 128 * 1024_usize;
-        let layout = core::alloc::Layout::from_size_align(huge_align, huge_align).unwrap();
-        let r = unsafe {
-            arena.try_alloc_dst_box::<[u8]>(layout, 0_usize, |_| {
-                unreachable!("init must not be called when allocation fails");
-            })
-        };
-        assert!(r.is_err());
-    }
-
-    #[test]
     fn try_alloc_string_with_capacity_huge_returns_err() {
         let arena: Arena = Arena::new();
         // Try a capacity that overflows when adding the prefix size.
@@ -6363,39 +4716,6 @@ mod public_surface_behavior {
         let arena = Arena::new();
         let v: Vec<u32, _> = (0..10_u32).filter(|_| false).collect_in(&arena);
         assert!(v.is_empty());
-    }
-
-    #[test]
-    #[cfg(feature = "dst")]
-    fn alloc_dst_arc_runs_drop_on_chunk_teardown() {
-        use core::sync::atomic::{AtomicUsize, Ordering as Ord};
-
-        static DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
-        DROP_COUNT.store(0, Ord::SeqCst);
-
-        struct Tracked(#[expect(dead_code, reason = "field exists only for size")] u32);
-        impl Drop for Tracked {
-            fn drop(&mut self) {
-                let _ = DROP_COUNT.fetch_add(1, Ord::SeqCst);
-            }
-        }
-
-        let arena: Arena = Arena::new();
-        {
-            let layout = core::alloc::Layout::array::<Tracked>(1).unwrap();
-            // SAFETY: layout matches [Tracked; 1]; init writes one Tracked.
-            let arc: Arc<[Tracked]> = unsafe {
-                arena.alloc_dst_arc::<[Tracked]>(layout, 1_usize, |fat: *mut [Tracked]| {
-                    fat.cast::<Tracked>().write(Tracked(0xCAFE_F00D));
-                })
-            };
-            assert_eq!(arc.len(), 1);
-            let h = thread::spawn(move || arc.len());
-            let val = h.join().unwrap();
-            assert_eq!(val, 1);
-        }
-        drop(arena);
-        assert_eq!(DROP_COUNT.load(Ord::SeqCst), 1, "drop must run exactly once");
     }
 
     // Use ArenaBuilder type (covered by allocator_in test) to silence

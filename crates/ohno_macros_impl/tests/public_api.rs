@@ -22,7 +22,7 @@
 use ohno_macros_impl::{derive_error, enrich_err, error};
 use proc_macro2::TokenStream;
 use quote::quote;
-use testing_aids::{render_expansion, render_tokens_lossy};
+use testing::{render_expansion, render_tokens_lossy};
 
 /// One case body: the source a user would write, then what the macro turns it into.
 ///
