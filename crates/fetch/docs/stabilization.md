@@ -192,3 +192,32 @@ Their current behavior comes from `fetch_hyper`, so another transport cannot gua
 settings to callers.
 
 No bundled transport currently reads `TransportOptions::extra`.
+
+## 9. Connection orchestration and transport-layer boundaries
+
+The current bundled Hyper/Arty path is a strict vertical pipeline: `fetch_hyper` owns HTTP and
+the TLS connector (configured by `fetch_tls`), wrapping `fetch_mio`. Domain Name System (DNS)
+resolution uses `std::net::ToSocketAddrs` on a blocking thread, and IPv4/IPv6 connection racing
+lives inside the Layer-4 raw TCP connector in `fetch_mio`. In this pipeline, `fetch_mio`
+establishes the selected TCP connection, then `fetch_hyper` layers TLS and HTTP on top of it.
+
+Happy Eyeballs—racing concurrent connection attempts across addresses and address families—is
+one concrete scenario that this boundary does not fully support. Full Happy Eyeballs v2
+(Request for Comments (RFC) 8305 §3) recommends asynchronous, independent IPv6 (`AAAA`) and
+IPv4 (`A`) DNS queries so a slow or failing query for one address family does not block
+connection attempts on addresses from the other family.
+
+Happy Eyeballs v3 can include HTTPS/SVCB service binding records, racing QUIC/HTTP/3 against TCP+TLS,
+Application-Layer Protocol Negotiation (ALPN) selection, and Encrypted Client Hello (ECH) retries.
+That decision process cannot live inside a raw TCP connector below TLS and HTTP. One candidate
+design introduces a higher-level connection orchestrator above DNS, TCP+TLS, and any future
+QUIC transport, with raw TCP connectors such as `fetch_mio` acting as single-address dialers.
+
+Happy Eyeballs is only one example. Unknown unknowns remain around how `fetch` factors DNS
+resolution, multi-protocol transport selection, TLS-coupled retries, and transport-level versus
+orchestrator-level configuration. These decisions affect the transport plug-in model, TLS
+configuration, connection management, and timeout scope from items 1–4.
+
+This design space is unresolved. Before `fetch` 1.0 stabilization, `fetch` must decide this
+architecture or explicitly scope it out of 1.0 while preserving an evolvable boundary for
+future connection orchestration.

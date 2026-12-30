@@ -59,3 +59,14 @@ tuning: its connector leaves send and receive buffer sizes at their operating-sy
 enables `TCP_NODELAY`. See the
 [Mio connector design](../../fetch_mio/docs/design.md). Callers must account for this difference when
 they move a client between runtimes.
+
+## Connection orchestration (open design space)
+
+The current bundled Hyper/Arty path performs blocking name resolution and Layer-4 TCP connection
+racing inside `fetch_mio`, below TLS and HTTP. Factoring Domain Name System (DNS) resolution and
+multi-protocol connection orchestration remains an open design question to resolve before `fetch`
+1.0 stabilization. Motivating scenarios include full Happy Eyeballs v2/v3 with asynchronous DNS,
+racing QUIC/HTTP/3 against TCP, HTTPS/SVCB service binding records, and Encrypted Client Hello (ECH)
+retries. Broader unknown unknowns may further affect this boundary. See [the stabilization
+question](stabilization.md#9-connection-orchestration-and-transport-layer-boundaries) and the
+[deferred work item](../TODO.md).
