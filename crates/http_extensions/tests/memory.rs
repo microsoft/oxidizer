@@ -37,17 +37,8 @@ fn body_builder_defaults_to_global() {
     assert!(BytesBuf::with_capacity_in(17, builder.allocator().clone()).capacity() >= 17);
 }
 
-#[cfg(feature = "json")]
 #[test]
-fn lazy_json_can_be_read_repeatedly() {
-    let builder = HttpBodyBuilder::new(&Clock::new_frozen());
-    let mut json = futures::executor::block_on(builder.text(r#""payload""#).into_json_ref::<String>()).unwrap();
-    assert_eq!(json.read().unwrap(), "payload");
-    assert_eq!(json.read().unwrap(), "payload");
-}
-
-#[test]
-fn custom_allocator_serves_slice_text_and_json_bodies() {
+fn custom_allocator_serves_slice_and_text_bodies() {
     let allocs = Arc::new(Mutex::new(Vec::new()));
     let builder = HttpBodyBuilder::new_in(
         ObservedAllocator {
@@ -58,7 +49,5 @@ fn custom_allocator_serves_slice_text_and_json_bodies() {
 
     assert_eq!(BytesView::try_from(builder.slice(b"payload")).unwrap(), b"payload");
     assert_eq!(BytesView::try_from(builder.text("payload")).unwrap(), b"payload");
-    #[cfg(feature = "json")]
-    assert_eq!(BytesView::try_from(builder.json(&"payload").unwrap()).unwrap(), b"\"payload\"");
     assert!(allocs.lock().unwrap().len() >= 2);
 }

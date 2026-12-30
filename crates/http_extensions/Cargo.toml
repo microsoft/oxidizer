@@ -142,7 +142,7 @@ name = "body_and_routing"
 required-features = ["json"]
 
 [[test]]
-name = "memory"
+name = "memory_json"
 required-features = ["json"]
 
 # >>> anvil-managed: anvil-lints
